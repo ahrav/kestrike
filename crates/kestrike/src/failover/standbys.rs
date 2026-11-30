@@ -71,7 +71,7 @@ pub struct Zone(pub u16);
 /// The most entries a census holds.
 pub const MAX_SLOTS: usize = 4096;
 
-pub(crate) const CENSUS_VERSION: u16 = 1;
+const CENSUS_VERSION: u16 = 1;
 const CENSUS_FIXED: usize = 4 + 2 + 2 + 2;
 const CENSUS_ENTRY: usize = 4 + 4 + 8 + 4 + 8;
 
@@ -417,7 +417,7 @@ pub enum Need {
 /// The need of the shard `record` holds, judged with `lost`, the reconciler's evidence that a host is gone. A record
 /// at `E = 0`, whose fresh first acquisition has not run, and a record naming a standby `lost` does not show gone
 /// need nothing. [`need_of`] also counts the owner or named standby as lost if its attach to the active volume has
-/// ended, and, with the owner lost, a named standby whose live attach of the active volume holds no enrolled pair.
+/// ended.
 pub fn need(record: &ShardRecord, lost: impl Fn(Host) -> bool) -> Option<Need> {
     if record.attempts == 0 || record.standby.is_some_and(|standby| !lost(standby)) {
         return None;
@@ -430,24 +430,18 @@ pub fn need(record: &ShardRecord, lost: impl Fn(Host) -> bool) -> Option<Need> {
 }
 
 /// For the active volume, ENDED-GRANTS-NOTHING makes an ended attach count as a loss of the owner or named standby.
-/// When the owner counts as lost, a named standby whose live attach of the active volume holds no enrolled pair
-/// counts as lost too: a takeover needs the standby's pair, so such a shard needs [`Need::Fresh`].
 pub fn need_of(
     record: &ShardRecord,
     volume: &VolumeRecord,
     lost: impl Fn(Host) -> bool,
 ) -> Option<Need> {
     let active = volume.volume == record.active;
-    let ended = |host| active && volume.live(host).is_none();
-    let pairless = |host| active && record.standby == Some(host) && volume.enrolled(host).is_none();
-    let owner_lost = lost(record.owner) || ended(record.owner);
     need(record, |host| {
-        lost(host) || ended(host) || (owner_lost && pairless(host))
+        lost(host) || (active && volume.live(host).is_none())
     })
 }
 
-/// Applies the ended-attach check from [`need_of`] to `record.standby`: the record names `host` standby and `host`
-/// holds no live attach of the active volume.
+/// Applies the active-volume attachment check from [`need_of`] to `record.standby`.
 pub fn standby_ended(record: &ShardRecord, volume: &VolumeRecord, host: Host) -> bool {
     record.standby == Some(host) && volume.volume == record.active && volume.live(host).is_none()
 }
@@ -472,9 +466,8 @@ pub enum Refusal {
 /// shard record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Attach {
-    /// The candidate holds a live attach whose pair is enrolled, or whose pair can enroll: the recorded pairs stay
-    /// below [`Bounds::pair_cap`] and its entry's key is free, the checks [`Closed::of`] applies to a live attach. Its
-    /// designation uses that attach.
+    /// The candidate holds a live attach whose pair is enrolled or whose entry's key is free, the one check
+    /// [`Closed::of`] applies to a live attach, so its designation uses that attach.
     Live,
     /// A candidate with zero live attaches qualifies for a new attach entry when it passes every [`Closed::of`]
     /// check.
@@ -504,8 +497,7 @@ pub enum Closed {
     /// The record holds [`MAX_EVENTS`] events and no gone entry it can shed for the host, or the entry number the
     /// attach takes gives no [`attachment_key`].
     EntryCap,
-    /// The record's pairs and its live attaches awaiting enrollment reach [`Bounds::pair_cap`] for a new attach, or the
-    /// record's pairs reach it for a live attach awaiting enrollment.
+    /// The record's pairs and its live attaches awaiting enrollment reach [`Bounds::pair_cap`].
     PairCap,
     /// The host's own entry blocks a new attach (ATTACH-AFTER-GONE). A retained `Ended` entry blocks it until
     /// reclamation marks the entry gone. A latest format-2 detach or force-detach blocks it while that event stays the
@@ -520,10 +512,8 @@ impl Closed {
     /// The bound at which `volume` admits no attach of `host` under the owner's `bounds`, `None` when it admits one.
     /// The checks run in this order:
     ///
-    /// 1. A live attach of `host`: `None` when its pair is enrolled; `PairCap` when it holds no enrolled pair and the
-    ///    recorded pairs reach [`Bounds::pair_cap`], the bound at which `enroll_standby` refuses `Enrollment::Full`;
-    ///    `None` when its entry's key is free; otherwise the key's bound, `EntryCap` for an entry number with no key
-    ///    and `KeyTaken` for a key a recorded pair holds.
+    /// 1. A live attach of `host`: `None` when its pair is enrolled or its entry's key is free; otherwise the key's
+    ///    bound, `EntryCap` for an entry number with no key and `KeyTaken` for a key a recorded pair holds.
     /// 2. `OwnEntry` while `host` holds a retained `Ended` entry or its latest event is a format-2 detach or
     ///    force-detach.
     /// 3. `LiveCap` at [`MAX_ATTACHED`] live attaches.
@@ -539,17 +529,20 @@ impl Closed {
             Some(_) => None,
         };
         if let Some(seq) = volume.live(host) {
-            return match volume.enrolled(host) {
-                Some(_) => None,
-                None if volume.pairs.len() >= bounds.pair_cap() => Some(Self::PairCap),
-                None => key(seq),
-            };
+            return volume.enrolled(host).map_or_else(|| key(seq), |_| None);
         }
+        let ended = volume
+            .events
+            .iter()
+            .any(|event| event.host == host && event.kind == EventKind::Ended);
+        let detached = volume
+            .latest(host)
+            .is_some_and(|(_, event)| matches!(event.kind, EventKind::Detach | EventKind::Force));
         let awaiting = volume
             .live_hosts()
             .filter(|&live| volume.enrolled(live).is_none())
             .count();
-        if own_entry_closed(volume, host) {
+        if ended || detached {
             Some(Self::OwnEntry)
         } else if volume.live_hosts().count() >= MAX_ATTACHED {
             Some(Self::LiveCap)
@@ -564,19 +557,6 @@ impl Closed {
             None
         }
     }
-}
-
-/// Whether `host`'s own entries of `volume` admit no new attach of it ([`Closed::OwnEntry`]): `host` holds no live
-/// attach, and it holds a retained `Ended` entry or its latest event is a format-2 detach or force-detach.
-pub(crate) fn own_entry_closed(volume: &VolumeRecord, host: Host) -> bool {
-    let ended = volume
-        .events
-        .iter()
-        .any(|event| event.host == host && event.kind == EventKind::Ended);
-    let detached = volume
-        .latest(host)
-        .is_some_and(|(_, event)| matches!(event.kind, EventKind::Detach | EventKind::Force));
-    volume.live(host).is_none() && (ended || detached)
 }
 
 /// The admission of one designation: the census zone, the shard, the `(g, owner, E)` its census slot is reserved

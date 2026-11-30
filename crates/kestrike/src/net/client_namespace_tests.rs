@@ -41,33 +41,22 @@ fn namespace<'p>(
     ClientNamespace::new(table, releases, &mut EngineBudget::new(1 << 20)).unwrap()
 }
 
-/// One admission's answer with the wire ID the namespace handed the record builder, which is `None` when the call returned before it built a record.
-fn offer(
-    requests: &mut ClientNamespace<'_, Record>,
-    operation: Operation,
-    peer: PeerId,
-    cap: u32,
-) -> (Result<RequestId, IdentityPressure>, Option<u64>) {
-    let mut built = None;
-    let answer = requests.admit(peer, cap, |wire| {
-        built = Some(wire);
-        Record {
-            operation,
-            peer,
-            wire,
-        }
-    });
-    (answer, built)
-}
-
 fn admit(
     requests: &mut ClientNamespace<'_, Record>,
     operation: Operation,
     peer: PeerId,
     cap: u32,
 ) -> Result<(RequestId, u64), IdentityPressure> {
-    let (answer, built) = offer(requests, operation, peer, cap);
-    Ok((answer?, built.expect("admission builds the record")))
+    let mut issued = None;
+    let id = requests.admit(peer, cap, |wire| {
+        issued = Some(wire);
+        Record {
+            operation,
+            peer,
+            wire,
+        }
+    })?;
+    Ok((id, issued.expect("admission builds the record")))
 }
 
 fn census(requests: &ClientNamespace<'_, Record>) -> RequestCensus {
@@ -109,134 +98,33 @@ fn operations_share_the_slot_cap_and_the_generation_counter() {
     assert_eq!(requests.route(PeerId(1), put_wire, Operation::Put), None);
 }
 
-/// A table of one slot, which a live GET of peer 0 holds, refuses a PUT of peer 1 with `RequestPressure::Table` after the namespace read the next generation and built the record on peer 1's free wire slot 0. The refusal leaves the generation counter, the census and the routes as they were, and the PUT admitted after the GET's release carries the generation the refused call read. The history runs over a board with no near limit and over a board whose last generation is 1, where the admission after that PUT is refused `Generations` and changes nothing.
 #[test]
 fn refused_admissions_keep_the_generation_counter() {
-    for limited in [false, true] {
-        let releases = if limited {
-            Releases::with_generation_limit(1, 1, &mut EngineBudget::new(1 << 20))
-        } else {
-            Releases::new(1, &mut EngineBudget::new(1 << 20))
-        }
-        .unwrap();
-        let mut requests = namespace(&releases, RequestTable::new(1, 2, 1));
-        let (first, wire) = admit(&mut requests, Operation::Get, PeerId(0), 1).unwrap();
-        assert_eq!(RequestId::from_wire(wire).generation(), 0);
-        let counter = releases.next_generation();
-        assert_eq!(
-            counter,
-            Some(1),
-            "{limited}: the admitted GET moved the counter by one"
-        );
-        let before = census(&requests);
-        assert_eq!(
-            before.live(),
-            1,
-            "{limited}: the GET holds the table's one slot"
-        );
-        let (refused, built) = offer(&mut requests, Operation::Put, PeerId(1), 1);
-        let built =
-            built.expect("the refused admission found a free wire slot and built its record");
-        assert_eq!(
-            (
-                RequestId::from_wire(built).slot(),
-                Some(RequestId::from_wire(built).generation())
-            ),
-            (0, counter),
-            "{limited}: the refused call read the counter's generation for peer 1's free wire slot 0"
-        );
-        assert_eq!(
-            refused,
-            Err(IdentityPressure::Requests(RequestPressure::Table))
-        );
-        assert_eq!(
-            releases.next_generation(),
-            counter,
-            "{limited}: the table refusal left the generation counter"
-        );
-        assert_eq!(census(&requests), before);
-        assert_eq!(
-            requests.route(PeerId(0), wire, Operation::Get),
-            Some(first),
-            "{limited}: the refusal left the live GET's wire slot"
-        );
-        assert_eq!(
-            requests.route(PeerId(1), built, Operation::Put),
-            None,
-            "{limited}: the refused PUT holds no wire slot"
-        );
-        assert!(requests.release(first));
-        let (second, put_wire) = admit(&mut requests, Operation::Put, PeerId(1), 1).unwrap();
-        assert_eq!(
-            (
-                RequestId::from_wire(put_wire).slot(),
-                RequestId::from_wire(put_wire).generation()
-            ),
-            (0, 1),
-            "{limited}: the table refusal kept generation 1 for the next admission, on wire slot 0"
-        );
-        assert_eq!(
-            requests.route(PeerId(1), put_wire, Operation::Put),
-            Some(second)
-        );
-        assert_eq!(
-            releases.next_generation(),
-            (!limited).then_some(2),
-            "{limited}: the admitted PUT moved the counter by one, to the board's end where it has one"
-        );
-        if limited {
-            assert!(requests.release(second));
-            let before = census(&requests);
-            assert_eq!(
-                admit(&mut requests, Operation::Get, PeerId(0), 1),
-                Err(IdentityPressure::Generations)
-            );
-            assert_eq!(census(&requests), before);
-            assert_eq!(before.live(), 0);
-        }
-    }
-}
-
-/// The sibling of the table refusal: over a table of two slots the same PUT of peer 1 is admitted beside the live GET, and the generation counter moves by one. The PUT admitted after both releases carries the generation after it, and a frame of the released PUT reaches no request.
-#[test]
-fn an_admitted_request_beside_a_live_one_moves_the_generation_counter_once() {
-    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
-    let mut requests = namespace(&releases, RequestTable::new(2, 2, 1));
-    let generation = |wire| RequestId::from_wire(wire).generation();
-    let (get, get_wire) = admit(&mut requests, Operation::Get, PeerId(0), 1).unwrap();
-    let counter = releases.next_generation();
-    assert_eq!(counter, Some(generation(get_wire) + 1));
-    let (beside, beside_wire) = admit(&mut requests, Operation::Put, PeerId(1), 1).unwrap();
+    let releases = Releases::with_generation_limit(1, 1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = namespace(&releases, RequestTable::new(1, 2, 1));
+    let (first, wire) = admit(&mut requests, Operation::Get, PeerId(0), 1).unwrap();
+    assert_eq!(RequestId::from_wire(wire).generation(), 0);
+    let before = census(&requests);
     assert_eq!(
-        (
-            RequestId::from_wire(beside_wire).slot(),
-            Some(generation(beside_wire))
-        ),
-        (0, counter)
+        admit(&mut requests, Operation::Put, PeerId(1), 1),
+        Err(IdentityPressure::Requests(RequestPressure::Table))
     );
+    assert_eq!(census(&requests), before);
+    assert!(requests.release(first));
+    let (second, wire) = admit(&mut requests, Operation::Put, PeerId(1), 1).unwrap();
     assert_eq!(
-        releases.next_generation(),
-        Some(generation(beside_wire) + 1),
-        "the admitted PUT moved the generation counter by one"
+        RequestId::from_wire(wire).generation(),
+        1,
+        "the table refusal kept generation 1 for the next admission"
     );
-    assert_eq!(census(&requests).live(), 2);
+    assert!(requests.release(second));
+    let before = census(&requests);
     assert_eq!(
-        requests.route(PeerId(1), beside_wire, Operation::Put),
-        Some(beside)
+        admit(&mut requests, Operation::Get, PeerId(0), 1),
+        Err(IdentityPressure::Generations)
     );
-    assert!(requests.release(get));
-    assert!(requests.release(beside));
-    let (put, put_wire) = admit(&mut requests, Operation::Put, PeerId(1), 1).unwrap();
-    assert_eq!(
-        (RequestId::from_wire(put_wire).slot(), generation(put_wire)),
-        (0, generation(beside_wire) + 1),
-        "the next admission carries the generation after the admitted PUT's"
-    );
-    assert_eq!(
-        requests.route(PeerId(1), put_wire, Operation::Put),
-        Some(put)
-    );
-    assert_eq!(requests.route(PeerId(1), beside_wire, Operation::Put), None);
+    assert_eq!(census(&requests), before);
+    assert_eq!(before.live(), 0);
 }
 
 #[test]

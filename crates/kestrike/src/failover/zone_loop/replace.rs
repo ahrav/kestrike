@@ -81,7 +81,9 @@ use crate::failover::records::{
 use crate::failover::report::status::AttachOutcome;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::actuate::{Budget, Reason, Tick, Verdict, backoff_us, records};
+use crate::failover::zone_loop::actuate::{
+    Budget, Reason, Tick, Verdict, backoff_us, records, verdict_of,
+};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::ZoneView;
@@ -225,7 +227,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let held = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
             Ok(read) => read.into_value(),
-            Err(error) => return (self.failed(error.into()), None),
+            Err(error) => return (verdict_of(error.into()), None),
         };
         if held.state >= VolumeState::Retired {
             if record.spare.is_some_and(|(spare, _)| spare == volume) {
@@ -397,16 +399,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// Writes the replacement's attach event for `host` after a read of the shard record, in this call, that holds
-    /// `observed`'s tenure (`Self::tenure`), for a host `admits` admits on the tick's view.
+    /// `observed`'s tenure (`Self::tenure`).
     fn record_replacement(
         &mut self,
         tick: &Tick<'_>,
         (observed, volume, host): (&ShardRecord, VolumeId, Host),
         budget: &mut Budget,
     ) -> (Verdict, Option<Replaced>) {
-        if let Some(verdict) = admits(tick.view, observed, host) {
-            return (verdict, None);
-        }
         let found = tick.view.hosts.iter().find(|view| view.entry.host == host);
         let Some(report) = found.and_then(|view| view.report.as_deref()) else {
             return (Verdict::Wait(Reason::Unreported), None);
@@ -498,7 +497,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         {
             Ok(read) if tenure(read.value()) == tenure(observed) => Ok(()),
             Ok(_) => Err(Verdict::Wait(Reason::Moved)),
-            Err(error) => Err(self.failed(error.into())),
+            Err(error) => Err(verdict_of(error.into())),
         }
     }
 
@@ -509,7 +508,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn unmoved(&mut self, shard: Shard, observed: &Receipt) -> Result<(), Verdict> {
         let current = match self.reconciler.read::<Receipt>(Key::Replacement(shard)) {
             Ok(read) => read.into_value(),
-            Err(error) => return Err(self.failed(error.into())),
+            Err(error) => return Err(verdict_of(error.into())),
         };
         match current == *observed {
             true => Ok(()),

@@ -1074,15 +1074,19 @@ impl DestGuard {
         true
     }
 
-    /// Allocates the bits of `context`'s ranges once; false when the allocator refuses either. The key words start
-    /// empty and [`apply`](Self::apply) grows them by doubling, so every guard holds fewer than twice its entries, or
-    /// four words, whatever the routing.
+    /// Allocates the bits of `context`'s ranges once, and room for the key words of a sixteenth more entries than an
+    /// even share of the slot's rows, so the words of an evenly routed slot never move; false when the allocator
+    /// refuses either.
     fn allocate(&mut self, context: &Context) -> bool {
         if self.slots.is_empty() {
             let (slots, units) = (context.slots.div_ceil(64), context.units.div_ceil(64));
             match (zeros(slots as usize), zeros(units as usize)) {
                 (Some(slots), Some(marked)) => (self.slots, self.marked) = (slots, marked),
                 _ => return false,
+            }
+            let share = (context.named as usize).saturating_sub(1) * ROWS / context.destinations;
+            if self.words.try_reserve_exact(share + share / 16).is_err() {
+                return false;
             }
         }
         true
@@ -1252,17 +1256,6 @@ fn shares(limits: &LoadLimits, destinations: usize) -> (u64, u64) {
     let payload = limits.payload_end.saturating_sub(limits.payload_start);
     let slots = slot_bits(limits).div_ceil(count).max(1);
     (slots, payload.div_ceil(count).max(1))
-}
-
-/// The bytes the guards of a decode of `units` units under `limits` over `destinations` destinations hold at most in
-/// their buffers, whatever the routing of the rows: each guard's slot and unit bitmaps and the four key words of a
-/// vector's least capacity, and per row of a full slot its key fingerprint word, which may double while its guard's
-/// words grow, beside the seal's sort scratch.
-pub(crate) fn guard_buffers(units: u32, limits: &LoadLimits, destinations: usize) -> u128 {
-    let count = destinations.max(1);
-    let rows = u128::from(units.saturating_sub(1)) * ROWS as u128;
-    let guard = guard_len(shares(limits, count)) + 4 * size_of::<u64>() as u128;
-    count as u128 * guard + rows * 3 * size_of::<u64>() as u128
 }
 
 fn guard_len((slots, payload): (u64, u64)) -> u128 {
@@ -1818,9 +1811,9 @@ impl SlotDecode {
     /// The estimated peak bytes a decode of `units` units under `limits` over `destinations` holds with at most
     /// `windows` windows of `window_len` bytes held and up to `SPARES` emptied read buffers kept for reuse, each
     /// counted as a full held window, beside its suffix's replay. Per row of a full slot: its entry with
-    /// its routing fingerprint, its one extent's word in its window's run, and its drop bit in a mask of up to two
-    /// bits a row; per destination, its guard's buffers as [`guard_buffers`] counts them; and per window of the slot
-    /// and destination, four chunk handles, four pending places and
+    /// its routing fingerprint, its one extent's word in its window's run, its key fingerprint word, which may double
+    /// while it grows past its guard's reservation, beside the seal's sort scratch, and its drop bit in a mask of up
+    /// to two bits a row; and per window of the slot and destination, four chunk handles, four pending places and
     /// two masks of the least capacity, four words. A held window also counts each row's slot and span pieces
     /// twice, in its destination's list and in the window's marks, each list holding up to its reservation or twice
     /// its length. `None` when the estimate overflows `usize`.
@@ -1833,7 +1826,7 @@ impl SlotDecode {
         let count = destinations.max(1);
         let share = shares(limits, count);
         let pieces = (u64::from(DIRECT_UNITS).div_ceil(share.1) + 1).min(count as u64) as usize;
-        let per_row = size_of::<Loaded>() + size_of::<u64>();
+        let per_row = size_of::<Loaded>() + size_of::<u64>() + 3 * size_of::<u64>();
         let window_row = size_of::<Row>() + size_of::<CaptureEntry>() + 2 * size_of::<u64>();
         let facts_row = 4 * (size_of::<u64>() + pieces * size_of::<(u64, u64)>());
         let window_unit = 3 * size_of::<(usize, Option<Vec<Row>>)>()
@@ -1867,7 +1860,7 @@ impl SlotDecode {
         let total = (rows * per_row as u128 + u128::from(units) * 8 + rows.div_ceil(4))
             .checked_add(held)?
             .checked_add(chunks.checked_mul(chunk as u128)?)?
-            .checked_add(guard_buffers(units, limits, count) + count as u128 * guard as u128)?
+            .checked_add(count as u128 * (guard_len(share) + guard as u128))?
             .checked_add(fixed as u128 + count as u128 * queues as u128)?;
         usize::try_from(total).ok()
     }

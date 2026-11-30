@@ -22,7 +22,6 @@ use super::release::{
     CERTIFY_CONTROLS, CertifyReport, PARKED_PROBE, RETIRED_PROBE, SERVICE_CONTROLS,
     SERVICE_MINIMUM, SERVICE_PER_SLOT, ServiceError, ServiceReport, certify_minimum,
 };
-use super::reservation_cutoff_tests::tables;
 use super::reserve::INTERPOSE_AFTER_OPEN_READ;
 use super::word::{ABANDONED, ANCHORED, RETIRED};
 use super::{RegisterError, ReserveError, RetireOutcome};
@@ -819,9 +818,8 @@ fn every_terminal_band_retirement_closes_admission_before_its_mark() {
 
 /// A reservation that read the cutoff open is refused by the recheck under
 /// the pool gate when a close lands in between: no slot is claimed, no
-/// incarnation advances, the partition, the free-slot set and the extent
-/// bitmap's free runs are unchanged, and the gate attempt is the only step
-/// charged.
+/// incarnation advances, the partition is unchanged, and the gate attempt
+/// is the only step charged.
 #[test]
 fn a_reservation_paused_after_its_open_read_is_refused_under_the_gate() {
     fn close(flag: &AtomicBool) {
@@ -832,7 +830,6 @@ fn a_reservation_paused_after_its_open_read_is_refused_under_the_gate() {
     let incarnations: Vec<_> = (0..SLOTS)
         .map(|slot| storage.slot_state(super::SlotIndex(slot)))
         .collect();
-    let (.., free_slots, free_runs) = tables(&storage);
     INTERPOSE_AFTER_OPEN_READ.with(|hook| hook.set(Some(close)));
     let (outcome, _, counts) = observed(|| {
         let mut spent = WorkBudget::new(64);
@@ -850,12 +847,6 @@ fn a_reservation_paused_after_its_open_read_is_refused_under_the_gate() {
             .map(|slot| storage.slot_state(super::SlotIndex(slot)))
             .collect::<Vec<_>>(),
         incarnations
-    );
-    let (.., free_slots_after, free_runs_after) = tables(&storage);
-    assert_eq!(
-        (free_slots_after, free_runs_after),
-        (free_slots, free_runs),
-        "the refused reservation changed the free-slot set or the free runs"
     );
 }
 

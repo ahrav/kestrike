@@ -166,7 +166,7 @@ impl Geometry {
     /// for each of at most that many victims; each victim's extents after
     /// its first take one more call each, since a visit returns one; plus
     /// two full stage cycles.
-    pub(super) const fn funded_limit(&self) -> usize {
+    const fn funded_limit(&self) -> usize {
         self.slots * (self.slots + self.largest_extents() - 1) + 2 * MaintainStage::ALL.len()
     }
 

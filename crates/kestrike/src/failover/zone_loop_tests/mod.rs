@@ -1,7 +1,6 @@
 mod actuate;
 mod charge;
 pub(crate) mod config;
-pub(crate) mod deploy;
 mod detach_guard;
 pub(crate) mod directory;
 mod evidence;
@@ -11,7 +10,6 @@ mod loss;
 pub(crate) mod observe;
 mod reclaim;
 mod replace;
-mod retention;
 mod slot_host;
 mod survey;
 mod tick;

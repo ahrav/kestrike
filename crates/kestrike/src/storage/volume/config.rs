@@ -226,12 +226,11 @@ pub(crate) const TEST_FEED: super::super::coverage::FeedContract =
         contract: 1,
     };
 
-/// The metadata units of [`test_volume`]: the root area of [`ROOT_UNITS`](crate::failover::records::ROOT_UNITS) units
-/// and the eight units past it.
+/// The metadata units of [`test_volume`]: the two root slots and fourteen blocks past them.
 #[cfg(test)]
 pub(crate) const TEST_METADATA_UNITS: u64 = 16;
 
-/// A [`TEST_METADATA_UNITS`]-unit metadata prefix, the root area and the units past it, precedes the `payload_bytes` payload, so the volume's `raw_bytes` are `payload_bytes + TEST_METADATA_UNITS * IO_UNIT`.
+/// A [`TEST_METADATA_UNITS`]-unit metadata prefix, two 4096-byte root slots and the blocks past them, precedes the `payload_bytes` payload, so the volume's `raw_bytes` are `payload_bytes + TEST_METADATA_UNITS * IO_UNIT`.
 #[cfg(test)]
 pub(crate) fn test_volume(payload_bytes: usize, slot_count: usize) -> VolumeConfig {
     test_volume_with(payload_bytes, TEST_METADATA_UNITS, slot_count)

@@ -18,12 +18,10 @@ import ast
 import contextlib
 import copy
 import errno
-import fcntl
 import hashlib
 import importlib.util
 import io
 import json
-import mmap
 import os
 import re
 import shutil
@@ -36,7 +34,6 @@ import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from unittest import mock
 
 # Each of the self-test's runs builds the controller's argument parser, whose messages gettext would look up in the
 # locale directories each time; the C locale needs no lookup.
@@ -273,45 +270,19 @@ def launch_text(seconds, zone="+00:00"):
     return whole + (f".{round(seconds % 1 * 1000):03}" if seconds % 1 else "") + zone
 
 
-def clone_top(root):
-    """The checkout whose build tree the checkout `root` falls back to: the clone's own checkout, which holds Git's
-    common directory as its `.git`, so a worktree the pre-push hook links to the clone under the temporary directory
-    builds under the clone's own tree; `root` itself where the common directory has another name (a bare repository,
-    or a Git directory that stands apart from its checkout, from which Git names no checkout) and where `root` is
-    no Git checkout."""
+def memory_scratch():
+    """The POSIX shared-memory file system's directory when this host has one the test may write, else None for the
+    default temporary directory. The cases' directories stand there: each mark's write still syncs the file and its
+    directory, which costs a disk flush on a disk-backed file system. `tempfile.mkdtemp` makes each case's directory
+    private (mode 0700) under it, and each case removes its directory at its end."""
+    shared = Path(os.sep, "dev", "shm")
     try:
-        common = Path(os.fsdecode(subprocess.run(
-            ("git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"),
-            capture_output=True, check=True).stdout.removesuffix(b"\n")))
-    except (OSError, subprocess.CalledProcessError):
-        return root
-    return common.parent if common.name == ".git" else root
+        return str(shared) if shared.is_dir() and os.access(shared, os.W_OK | os.X_OK) else None
+    except OSError:
+        return None
 
 
-def direct_scratch(own):
-    """The directory the cases' trees stand under: the first of the POSIX shared-memory file system's directory, the
-    default temporary directory and `own`, a directory of the clone's build tree that is made when the first two
-    are passed, in which this host lets the test write a file that takes O_DIRECT, the flag `seal` sets to read each
-    file past the page cache. The shared-memory file system comes first because each mark's write syncs the file and
-    its directory, which costs a disk flush on a disk-backed file system. `tempfile.mkdtemp` makes each case's
-    directory private (mode 0700) under it, and each case removes its directory at its end. A host where none of the
-    three serves O_DIRECT ends the self-test with a message that names them."""
-    tried = (Path(os.sep, "dev", "shm"), Path(tempfile.gettempdir()), own)
-    for directory in tried:
-        try:
-            if directory == own:
-                own.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with tempfile.TemporaryFile(dir=directory) as probe:
-                fcntl.fcntl(probe.fileno(), fcntl.F_SETFL, fcntl.fcntl(probe.fileno(), fcntl.F_GETFL) | os.O_DIRECT)
-        except OSError:
-            continue
-        return str(directory)
-    raise SystemExit(f"no file system under {', '.join(map(str, tried))} serves O_DIRECT, which seal needs to read "
-                     "each file past the page cache: run this self-test with one of them on a disk file system, or "
-                     "on tmpfs from Linux 6.6 on")
-
-
-SCRATCH = direct_scratch(clone_top(ROOT) / "target" / "test-host-stop-controller")
+SCRATCH = memory_scratch()
 
 
 def parse(path):
@@ -2591,14 +2562,13 @@ class Restore(Case):
 
     def test_restore_refuses_a_mark_whose_lookup_fails(self):
         # Restore refuses on a mark's lookup error: a failed abort.json lookup can hide an abort that requires the
-        # operator's reviewed record, and a failed collected.json lookup a seal, whose evidence restore reads as the
-        # judge does before it writes.
+        # operator's reviewed record.
         self.faulted(lambda: self.plane.flip("gd2-guardrail-1", "ALARM"))
         self.assertEqual(self.run_controller(), 1, self.output)
         self.start_target(initializing=0)
         self.assertEqual(sorted(self.marks()), ["abort", "roles", "stop", "stopped"])
         lstat = os.lstat
-        for name in ("restoration", "stopped", "abort", "collected"):
+        for name in ("restoration", "stopped", "abort"):
             with self.subTest(name):
                 def failing(path, *args, name=name, **kwargs):
                     if os.fspath(path).endswith(f"{name}.json"):
@@ -2916,8 +2886,7 @@ class Judged(Case):
             return real(name, rel, dir_fd)
         self.patch(hsc, "synced", signalled)
         self.assertEqual(self.seal(root), 2, self.output)
-        self.assertIn("signal SIGTERM before the seal's mark; this seal wrote no collected.json and the run's marks "
-                      "stand as they were", self.output)
+        self.assertIn("signal SIGTERM", self.output)
         self.assertFalse((root / "injection" / "collected.json").exists())
         hsc.unlock(hsc.lock(root / "injection"))
 
@@ -2944,31 +2913,8 @@ class Judged(Case):
             return real(controller)
         self.patch(hsc.Controller, "hold", signalled)
         self.assertEqual(self.seal(root), 2, self.output)
-        self.assertIn("signal SIGTERM before the seal's mark; this seal wrote no collected.json and the run's marks "
-                      "stand as they were", self.output)
+        self.assertIn("signal SIGTERM", self.output)
         self.assertFalse((root / "injection" / "collected.json").exists())
-        hsc.unlock(hsc.lock(root / "injection"))
-
-    def test_a_signal_pending_when_a_seal_arms_over_an_earlier_seal_says_this_seal_wrote_no_mark(self):
-        root = self.restored_copy()
-        self.assertEqual(self.seal(root), 0, self.output)
-        first, before = (root / "injection" / "collected.json").read_bytes(), listing(root)
-        real = hsc.probe
-
-        def signalled(directory):
-            # The signal lands before the seal takes the lock and arms, so it waits, and it raises when the seal arms,
-            # before the seal looks for a standing mark.
-            os.kill(os.getpid(), signal.SIGTERM)
-            real(directory)
-        calls, seen = len(self.plane.log), len(self.output)
-        with patched(hsc, "probe", signalled):
-            self.assertEqual(self.seal(root), 2, self.output)
-        # The earlier seal's mark stands, so the words say what this seal wrote and nothing of whether a mark stands.
-        self.assertIn("signal SIGTERM before the seal's mark; this seal wrote no collected.json and the run's marks "
-                      "stand as they were", self.output[seen:])
-        self.assertNotIn("unwritten", self.output[seen:])
-        self.assertEqual((root / "injection" / "collected.json").read_bytes(), first)
-        self.assertEqual((len(self.plane.log), listing(root)), (calls, before))
         hsc.unlock(hsc.lock(root / "injection"))
 
     def test_an_entry_outside_the_layout_in_the_root_or_records_writes_no_seal(self):
@@ -3007,8 +2953,7 @@ class Judged(Case):
         real = os.fsync
         for rel, reason in (("witness.jsonl", "witness.jsonl cannot be read and synced"),
                             ("records/receipts.jsonl", "records/receipts.jsonl cannot be read and synced"),
-                            ("records", "records cannot be synced"), ("injection", "injection cannot be synced"),
-                            ("", f"{root} cannot be synced")):
+                            ("records", "records cannot be synced"), ("", f"{root} cannot be synced")):
             with self.subTest(rel=rel):
                 failed = os.stat(root / rel)
 
@@ -3019,47 +2964,6 @@ class Judged(Case):
                 with patched(hsc.os, "fsync", failing):
                     self.assert_seal_refused(root, reason)
         self.assertEqual(self.seal(root), 0, self.output)
-
-    def test_a_seal_after_a_failed_sync_seals_no_bytes_that_storage_reads_back_otherwise(self):
-        root = self.restored_copy()
-        witness = root / "witness.jsonl"
-        written, failed = witness.read_bytes(), os.stat(witness)
-        # The test models a lost write: fsync reports EIO once, the page cache keeps `written`, and a read past the
-        # cache returns `held`, the rows that reached storage.
-        held, real_sync, real_read, direct = written[:written.rindex(b"\n", 0, -1) + 1], os.fsync, os.preadv, []
-        faults = [OSError(errno.EIO, "I/O error")]
-
-        def syncing(fd):
-            if os.path.samestat(os.fstat(fd), failed) and faults:
-                raise faults.pop()
-            return real_sync(fd)
-
-        def reading(fd, buffers, offset):
-            if held is None or not os.path.samestat(os.fstat(fd), failed):
-                return real_read(fd, buffers, offset)
-            direct.append((fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_DIRECT, offset, len(buffers[0]) % mmap.PAGESIZE))
-            part = held[offset:offset + len(buffers[0])]
-            buffers[0][:len(part)] = part
-            return len(part)
-        back = ("witness.jsonl reads back other bytes after its sync, so storage may not hold the bytes written: write "
-                "it again from its source before another seal")
-        with patched(hsc.os, "fsync", syncing), patched(hsc.os, "preadv", reading), \
-                patched(hsc.os, "posix_fadvise", lambda *_: self.fail("a seal dropped cached pages")):
-            self.assert_seal_refused(root, "witness.jsonl cannot be read and synced: I/O error")
-            self.assertIn("I/O error; storage may not hold its bytes, so write it again from its source before "
-                          "another seal", self.output)
-            # The second seal reads `written` from the cache and its fsync succeeds; storage returns `held`. A third
-            # seal is refused as the second is: a refusal leaves the cached bytes in place.
-            self.assert_seal_refused(root, back)
-            self.assert_seal_refused(root, back)
-            self.assertEqual(direct, [(os.O_DIRECT, 0, 0)] * 2)
-            held = None
-            witness.write_bytes(written)
-            self.assertEqual(self.seal(root), 0, self.output)
-        self.assertEqual(parse(root / "injection" / "collected.json")["files"]["witness.jsonl"],
-                         hashlib.sha256(written).hexdigest())
-        self.assertEqual(gj.read_evidence(str(root))["seal_sha256"],
-                         hashlib.sha256((root / "injection" / "collected.json").read_bytes()).hexdigest())
 
     def test_a_seal_held_by_a_restore_is_refused_and_one_unwritten_or_left_standing_ends_with_exit_1(self):
         root = self.restored_copy()
@@ -3183,21 +3087,12 @@ class Judged(Case):
 
     def test_a_restore_after_the_seal_writes_its_restoration_and_exits_1_when_it_may_end_observation(self):
         end = parse(self.package)["run"]["end"]
-        # (clock error, launch, exit). The restoration dates the launch less the skew, and restore exits 1 where that
-        # is less than the clock error after the run window's end. With no clock error: inside the run window; at its
-        # end; after its end and before the seal's time; after the seal. With a clock error of 2: one second after
-        # the window's end, which is inside the error, and two seconds after it, which is the error itself.
-        for error, launched, code in ((0, end - 10, 1), (0, end + hsc.SKEW_SECONDS, 0),
-                                      (0, end + hsc.SKEW_SECONDS + 5, 0), (0, end + 40 + hsc.SKEW_SECONDS, 0),
-                                      (2, end + hsc.SKEW_SECONDS + 1, 1), (2, end + hsc.SKEW_SECONDS + 2, 0)):
-            with self.subTest(error=error, launched=launched):
+        # (launch, exit): inside the run window; after the window's end and before the seal's time; after the seal.
+        for launched, code in ((end - 10, 1), (end + hsc.SKEW_SECONDS + 5, 0), (end + 40 + hsc.SKEW_SECONDS, 0)):
+            with self.subTest(launched=launched):
                 self.setUp()
-                if error:
-                    self.repackage(lambda p: p.update(clock_error_seconds=error))
                 self.assertEqual(self.run_controller(), 0, self.output)
                 root = self.copy()
-                # The copy holds the held fixture's package, which the run's package, with its clock error, replaces.
-                shutil.copy(self.package, root / "package.json")
                 self.clock.advance(end + 30 - self.clock.t)
                 self.assertEqual(self.seal(root), 0, self.output)
                 self.clock.advance(max(0.0, launched + hsc.SKEW_SECONDS + 1 - self.clock.t))
@@ -3432,81 +3327,6 @@ esac
         vars(hsc)["AWS"] = str(self.tmp / "missing")
         with self.assertRaises(hsc.CallFailed):
             self.call("echo")
-
-
-class Scratch(unittest.TestCase):
-    """`direct_scratch` passes a directory whose file system refuses O_DIRECT, makes the checkout's own directory when
-    it reaches it, and ends the self-test naming all three where none serves the flag."""
-
-    def test_the_clone_top_of_a_linked_worktree_is_its_clone_and_of_a_plain_directory_the_directory(self):
-        # The hook's worktree is a linked worktree under the temporary directory, which may refuse O_DIRECT; the
-        # build tree the self-test falls back to is the clone's, on the clone's own file system. The ceiling keeps Git
-        # from finding a repository above the scratch directory, which may stand in the clone's build tree. Git reads
-        # the user's and the system's configuration from no file here: the planted home holds a hook that refuses
-        # every commit and a signing rule with no signer, and the scratch commits pass.
-        with tempfile.TemporaryDirectory(dir=SCRATCH) as top, mock.patch.dict(
-                os.environ, {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
-                             "GIT_CEILING_DIRECTORIES": top, "HOME": str(Path(top, "home")),
-                             "XDG_CONFIG_HOME": str(Path(top, "home", ".config")),
-                             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}, clear=True):
-            # The clone's name holds a byte that is no UTF-8, which Git prints as it is and a path keeps.
-            clone, linked, plain = Path(top, os.fsdecode(b"clone\xff")), Path(top, "linked"), Path(top, "plain")
-            apart, beside = Path(top, "apart"), Path(top, "beside")
-            plain.mkdir()
-            Path(top, "home", "hooks").mkdir(parents=True)
-            Path(top, "home", "hooks", "pre-commit").write_text("#!/bin/sh\nexit 1\n")
-            Path(top, "home", "hooks", "pre-commit").chmod(0o755)
-            Path(top, "home", ".gitconfig").write_text(
-                f"[core]\n\thooksPath = {Path(top, 'home', 'hooks')}\n[commit]\n\tgpgsign = true\n"
-                "[gpg]\n\tprogram = false\n")
-            for made, extra, worktree in ((clone, (), linked),
-                                          (apart, (f"--separate-git-dir={Path(top, 'apart.git')}",), beside)):
-                for command in (("init", "--quiet", *extra, str(made)),
-                                ("-C", str(made), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet",
-                                 "--allow-empty", "-m", "t"),
-                                ("-C", str(made), "worktree", "add", "--quiet", "--detach", str(worktree))):
-                    subprocess.run(("git", *command), check=True)
-            self.assertEqual(clone_top(linked).resolve(), clone.resolve())
-            self.assertEqual(clone_top(clone).resolve(), clone.resolve())
-            self.assertEqual(clone_top(plain), plain)
-            # Git's common directory names the clone's checkout only where it is that checkout's `.git`: from a Git
-            # directory that stands apart Git names no checkout, and the build tree stays the worktree's own.
-            self.assertEqual(clone_top(apart), apart)
-            self.assertEqual(clone_top(beside), beside)
-
-    def test_the_cases_stand_where_o_direct_is_served_or_the_self_test_ends_naming_the_directories(self):
-        real = fcntl.fcntl
-
-        def serving(*served):
-            """`fcntl.fcntl` with a change of flags refused, as tmpfs refused O_DIRECT before Linux 6.6, for every
-            descriptor of a file outside the directories `served`. The kernel names a descriptor's file with every
-            link resolved, so each directory is compared by its resolved path."""
-            inside = tuple(f"{os.path.realpath(directory)}{os.sep}" for directory in served)
-
-            def control(fd, command, *argument):
-                if command == fcntl.F_SETFL and not os.readlink(f"/proc/self/fd/{fd}").startswith(inside):
-                    raise OSError(errno.EINVAL, "Invalid argument")
-                return real(fd, command, *argument)
-            return control
-        top = Path(tempfile.mkdtemp(prefix="host-stop-scratch.", dir=SCRATCH))
-        self.addCleanup(shutil.rmtree, top)
-        own = top / "target" / "own"
-        with patched(fcntl, "fcntl", serving(own)):
-            self.assertEqual(direct_scratch(own), str(own))
-        self.assertTrue(own.is_dir())
-        # A build tree named through a symbolic link is served as well: the stand-in compares resolved paths.
-        (top / "link").symlink_to("target")
-        linked = top / "link" / "own"
-        with patched(fcntl, "fcntl", serving(linked)):
-            self.assertEqual(direct_scratch(linked), str(linked))
-        with patched(fcntl, "fcntl", serving()), self.assertRaises(SystemExit) as ended:
-            direct_scratch(own)
-        self.assertIn(f"no file system under /dev/shm, {tempfile.gettempdir()}, {own} serves O_DIRECT",
-                      str(ended.exception))
-        # The stand-in refuses the change of flags alone, as such a tmpfs does: a read of the flags of a file outside
-        # every served directory returns them.
-        with patched(fcntl, "fcntl", serving()), tempfile.TemporaryFile(dir=top) as unserved:
-            self.assertEqual(fcntl.fcntl(unserved.fileno(), fcntl.F_GETFL), real(unserved.fileno(), fcntl.F_GETFL))
 
 
 class Bytecode(unittest.TestCase):

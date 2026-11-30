@@ -19,7 +19,7 @@ use super::{ExtentLocator, ReadEvent, ReadStatus};
 use crate::sim::round::{Act, Actor, round};
 
 /// Payload bytes of every object here: three full 8,192-byte chunks and part of a fourth.
-pub(super) const PAYLOAD: usize = 3 * 8192 + 100;
+const PAYLOAD: usize = 3 * 8192 + 100;
 
 /// The extent slot `slot` holds.
 fn locator(storage: &Storage<TestPlatform>, slot: usize) -> ExtentLocator {
@@ -44,7 +44,7 @@ fn writes_after(control: &SimControl, from: usize) -> Vec<CommandToken> {
 
 /// Ticks the device and polls the volume at the device clock `turns` times,
 /// one controller round each, returning each read's end.
-pub(super) fn ends(dev: &mut Device<'_, '_>, turns: usize) -> Vec<ReadStatus> {
+fn ends(dev: &mut Device<'_, '_>, turns: usize) -> Vec<ReadStatus> {
     let mut out = Vec::with_capacity(16);
     let mut ended = Vec::new();
     for _ in 0..turns {
@@ -196,8 +196,8 @@ fn a_misdirected_fill_publishes_bytes_that_read_back_as_typed_rejections() {
 }
 
 /// What a read of a damaged record shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Expect {
+#[derive(Debug, Clone, Copy)]
+enum Expect {
     /// A typed header rejection and no byte.
     Header,
     /// The mismatch of this chunk after exactly the chunks before it.

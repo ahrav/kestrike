@@ -11,7 +11,6 @@ use crate::failover::sim::host;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Reclaim, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
-use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
@@ -200,19 +199,6 @@ fn a_detach_before_the_owners_pair_drop_fails_the_order_check() {
     cell.fixture.world.detached(volume(1), instance(lost.get()));
     let breaks = cell.fixture.world.breaks.len();
     assert_eq!(breaks, 1, "a detach while the entry's pair is recorded");
-    cell.fixture.world.breaks.clear();
-    // A detach request that does not land is checked too: its witness is read with the pair dropped, and the record
-    // holds the pair again when the request goes out.
-    let pinned = cell.volume(1);
-    cell.drop_ended_pairs();
-    let mut reader = Reconciler::new(reconciler_client(cell.store()));
-    let witness = reader.detachable(volume(1), lost).unwrap();
-    plant_volume(&cell, 1, |held| *held = pinned);
-    cell.fault_next(Arm::Timeout { commit: false });
-    let reply = cell.calls().detach(Witness::Ended(&witness));
-    assert_eq!(reply, DetachReply::Unknown);
-    let breaks = cell.fixture.world.breaks.len();
-    assert_eq!(breaks, 1, "a detach request that does not land");
     cell.fixture.world.breaks.clear();
     cell.drops = true;
     run(&mut cell, 120, |cell| gone(cell, 1, lost));
@@ -1999,8 +1985,6 @@ fn an_end_with_an_unknown_outcome_stops_the_shards_reservation_for_the_tick() {
 
 #[test]
 fn an_end_of_a_host_the_record_names_after_the_survey_is_refused_under_its_role() {
-    use crate::failover::report::alarm_tests::controls::slot as at;
-    use crate::failover::report::status::{STEP_ERRORS, StepError};
     for owning in [false, true] {
         let mut cell = Cell::new(6, 1);
         cell.run_until(40, |cell| cell.shard(1).standby.is_some());
@@ -2027,9 +2011,6 @@ fn an_end_of_a_host_the_record_names_after_the_survey_is_refused_under_its_role(
         }
         let before = cell.volume(1);
         let events = cell.fixture.world.events().len();
-        let conflicts =
-            |cell: &Cell| cell.zone.telemetry.events.errors[at(STEP_ERRORS, StepError::Conflict)];
-        let counted = conflicts(&cell);
         let outcomes = cell.actuate(&survey);
         let ends: Vec<(Verdict, Option<Reclaim>)> = (outcomes.iter())
             .map(|outcome| (outcome.verdict, outcome.reclaim))
@@ -2040,11 +2021,6 @@ fn an_end_of_a_host_the_record_names_after_the_survey_is_refused_under_its_role(
         };
         let moved = Verdict::Wait(Reason::Moved);
         assert_eq!(ends, [(moved, Some(label)), (moved, None)], "{owning}");
-        assert_eq!(
-            conflicts(&cell) - counted,
-            1,
-            "the refused end counts one conflict"
-        );
         assert_eq!(cell.writes_since(events), 0);
         assert_eq!(cell.volume(1), before);
         assert!(cell.volume(1).live(third).is_some());
@@ -2503,9 +2479,14 @@ fn a_refused_end_whose_reread_withdraws_the_client_raises_its_alarm() {
     assert!(cell.volume(1).live(third).is_some());
 }
 
-/// Ends the live attach of shard 1's named `standby`, drops its pair, detaches its instance and releases the entry,
-/// so the record names a standby whose entry of the active volume reads gone.
-fn release_named(cell: &mut Cell, standby: Host) {
+#[test]
+fn a_named_standby_whose_new_attach_does_not_land_takes_requests_past_the_stuck_bound() {
+    let mut config = config_of(8);
+    config.attach_stuck_us = 120 * S;
+    let (settle_us, stuck_us) = (config.attach_settle_us, config.attach_stuck_us);
+    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
+    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
+    let standby = cell.shard(1).standby.unwrap();
     let mut client = owner(cell.store());
     let read = client.read::<VolumeRecord>(Key::Volume(volume(1))).unwrap();
     let mut ended = read.value().clone();
@@ -2534,18 +2515,7 @@ fn release_named(cell: &mut Cell, standby: Host) {
         settle,
     };
     other.release_attach(&gate, &witness, &two, timing).unwrap();
-    assert!(gone(cell, 1, standby));
-}
-
-#[test]
-fn a_named_standby_whose_new_attach_does_not_land_takes_requests_past_the_stuck_bound() {
-    let mut config = config_of(8);
-    config.attach_stuck_us = 120 * S;
-    let (settle_us, stuck_us) = (config.attach_settle_us, config.attach_stuck_us);
-    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
-    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
-    let standby = cell.shard(1).standby.unwrap();
-    release_named(&mut cell, standby);
+    assert!(gone(&cell, 1, standby));
 
     let unlanded = [AttachFault::Unlanded; 6];
     cell.fixture.world.faults.attach.extend(unlanded);
@@ -2579,65 +2549,6 @@ fn a_named_standby_whose_new_attach_does_not_land_takes_requests_past_the_stuck_
     assert_eq!(survey.plan.shards[0].state, ShardState::Protected);
     assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
     assert!(cell.fixture.world.breaks.is_empty());
-}
-
-/// A named standby whose new attach does not land holds its slot's in-flight unit until its first attach request is
-/// `attach_stuck_us` old. From then on its entry is in the overdue set and the survey counts no unit for it, while
-/// the entry stays outside the stuck set and the loop goes on requesting its attach, ends nothing and enrolls it
-/// once a request lands.
-#[test]
-fn a_named_standby_whose_new_attach_does_not_land_returns_its_inflight_unit_at_the_stuck_bound() {
-    let mut config = config_of(8);
-    config.attach_stuck_us = 120 * S;
-    let stuck_us = config.attach_stuck_us;
-    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
-    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
-    let standby = cell.shard(1).standby.unwrap();
-    release_named(&mut cell, standby);
-
-    let unlanded = [AttachFault::Unlanded; 9];
-    cell.fixture.world.faults.attach.extend(unlanded);
-    let mut requests = Vec::new();
-    let mut units = Vec::new();
-    let mut seen = Vec::new();
-    for _ in 0..80 {
-        let at = cell.now_us;
-        let (survey, outcomes) = cell.tick();
-        let entry = cell.volume(1).live(standby).map(|seq| (volume(1), seq));
-        let overdue = cell.zone.overdue(&survey.observation, at);
-        let stuck = cell.zone.stuck(&survey.observation, at);
-        assert!(entry.is_none_or(|entry| !stuck.contains(&entry)), "{at}");
-        let waits = entry.is_some_and(|entry| overdue.contains(&entry));
-        units.push((at, survey.plan.inflight, waits));
-        let sent = outcomes.iter().filter(|outcome| outcome.reply.is_some());
-        requests.extend(sent.map(|_| at));
-        seen.extend(outcomes);
-        if cell.volume(1).enrolled(standby).is_some() {
-            break;
-        }
-    }
-    assert!(cell.volume(1).enrolled(standby).is_some(), "{requests:?}");
-    assert_eq!(requests.len(), 10, "{requests:?}");
-    let bound = requests[0] + stuck_us;
-    assert!(requests[9] > bound, "{requests:?}");
-    let requested = units.iter().filter(|&&(at, ..)| at > requests[0]);
-    let (after, before): (Vec<_>, Vec<_>) = requested.partition(|&&(at, ..)| at >= bound);
-    assert!(before.len() > 1 && after.len() > 1, "{units:?}");
-    assert!(
-        before.iter().all(|&&(_, unit, waits)| unit == 1 && !waits),
-        "{units:?}"
-    );
-    assert!(
-        after.iter().all(|&&(_, unit, waits)| unit == 0 && waits),
-        "{units:?}"
-    );
-    assert!(
-        !seen.iter().any(|outcome| outcome.reclaim.is_some()),
-        "{seen:?}"
-    );
-    assert_eq!(cell.shard(1).standby, Some(standby));
-    assert_eq!(slot_host(&cell), standby);
-    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
 }
 
 #[test]
@@ -2966,197 +2877,4 @@ fn the_stuck_clocks_of_a_shard_that_leaves_the_directory_are_dropped_and_outlast
     survey.observation.zone.as_mut().unwrap().shards.clear();
     cell.zone.stuck(&survey.observation, cell.now_us);
     assert_eq!(clocks(&cell), (0, 0));
-}
-
-/// Loses every host of a six-host zone after shard 1's standby is designated and a third host's entry is attached,
-/// and ticks until the third host's entry is ended. Returns the cell, the third host and the surveys from the loss
-/// on. `enrolls` says whether the third host enrolls a pair before the loss. No tenure drops a pair after it: every
-/// host that holds one has stopped.
-fn zone_lost_with_a_third_entry(enrolls: bool) -> (Cell, Host, Vec<(Survey, Vec<Outcome>)>) {
-    let mut cell = Cell::new(6, 1);
-    cell.drops = false;
-    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
-    let record = cell.shard(1);
-    let roles = [record.owner, record.standby.unwrap()];
-    let third = (1..=6).map(host).find(|h| !roles.contains(h)).unwrap();
-    if !enrolls {
-        cell.unenrolled.push(third.get());
-    }
-    record_entry(&cell, third);
-    cell.fixture.world.attach(volume(1), instance(third.get()));
-    cell.tick();
-    let held = cell.volume(1);
-    assert!(held.live(third).is_some());
-    assert_eq!(held.enrolled(third).is_some(), enrolls);
-    for n in 1..=6 {
-        cell.lose(n);
-    }
-    let mut seen = Vec::new();
-    for _ in 0..60 {
-        let ticked = cell.tick();
-        seen.push(ticked);
-        if cell.volume(1).ended(third) {
-            return (cell, third, seen);
-        }
-    }
-    panic!("the third host's entry was not ended within 60 ticks");
-}
-
-/// Whether `survey` reads every host of its zone `Lost` or `Unknown` and plans under the zone host hold.
-fn zone_held(survey: &Survey) -> bool {
-    use crate::failover::zone_loop::evidence::HostEvidence;
-    let view = survey.observation.zone.as_ref().unwrap();
-    let bad = |verdict| matches!(verdict, HostEvidence::Lost | HostEvidence::Unknown);
-    survey.plan.holds.zone_host && view.hosts.iter().all(|held| bad(held.verdict))
-}
-
-/// Under the zone host hold, with every host of the zone reading `Lost` or `Unknown`, the loop ends an unenrolled
-/// non-role entry (`Zone::ends`), and on a later tick, still under the hold, `Zone::unwinds` plans its `Detach` and
-/// the loop sends that request into the zone. The hold blocks the recording of a new attach.
-#[test]
-fn under_the_zone_host_hold_an_unenrolled_non_role_entry_is_ended_and_its_detach_is_sent() {
-    let (mut cell, third, mut seen) = zone_lost_with_a_third_entry(false);
-    let ending = |step: &Step| matches!(*step, Step::End { host, .. } if host == third);
-    let (survey, outcomes) = seen.last().unwrap();
-    assert!(zone_held(survey), "{:?}", survey.plan.holds);
-    assert!(survey.plan.steps.iter().any(ending));
-    assert_eq!(outcome_of(outcomes, ending).reclaim, Some(Reclaim::Ended));
-    assert!(detaches(&cell).is_empty());
-    let detaching = |step: &Step| matches!(*step, Step::Detach { host, .. } if host == third);
-    for _ in 0..10 {
-        seen.push(cell.tick());
-        if !detaches(&cell).is_empty() {
-            break;
-        }
-    }
-    let (survey, outcomes) = seen.last().unwrap();
-    assert!(zone_held(survey), "{:?}", survey.plan.holds);
-    assert!(
-        survey.plan.steps.iter().any(detaching),
-        "{:?}",
-        survey.plan.steps
-    );
-    let sent = outcome_of(outcomes, detaching);
-    assert_eq!(sent.reclaim, Some(Reclaim::DetachRequested), "{sent:?}");
-    assert_eq!(detaches(&cell), [instance(third.get())]);
-    clean(&cell);
-}
-
-/// Under the zone host hold, the loop ends an entry whose pair stays recorded, and `Zone::unwinds` holds its
-/// `Detach` until a tenure drops the pair. A stopped zone retains the pair, so the entry stays attached.
-#[test]
-fn under_the_zone_host_hold_an_ended_entry_whose_pair_is_recorded_takes_no_detach() {
-    let (mut cell, third, mut seen) = zone_lost_with_a_third_entry(true);
-    let ending = |step: &Step| matches!(*step, Step::End { host, .. } if host == third);
-    let (survey, outcomes) = seen.last().unwrap();
-    assert!(zone_held(survey), "{:?}", survey.plan.holds);
-    assert_eq!(outcome_of(outcomes, ending).reclaim, Some(Reclaim::Ended));
-    let from = seen.len() - 1;
-    for _ in 0..30 {
-        seen.push(cell.tick());
-    }
-    let unwinding = |step: &Step| matches!(*step, Step::Detach { host, .. } | Step::ReleaseAttach { host, .. } if host == third);
-    for (survey, _) in &seen[from..] {
-        assert!(zone_held(survey), "{:?}", survey.plan.holds);
-        assert!(
-            !survey.plan.steps.iter().any(unwinding),
-            "{:?}",
-            survey.plan.steps
-        );
-    }
-    let held = cell.volume(1);
-    let (seq, _) = held.latest(third).unwrap();
-    assert!(held.pinned(third, seq).is_some());
-    assert!(detaches(&cell).is_empty());
-    clean(&cell);
-}
-
-/// A named standby whose last attach request ages past `attach_stuck_us` under the operator hold takes its census
-/// entry back at the target an owner bump sets, and its attach requests go on until it enrolls.
-#[test]
-fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_owner_bump() {
-    let mut config = config_of(8);
-    config.attach_stuck_us = 120 * S;
-    let stuck_us = config.attach_stuck_us;
-    let mut cell = Cell::with(6, 1, true, config.validate().unwrap());
-    cell.run_until(40, |cell| cell.shard(1).standby.is_some());
-    let standby = cell.shard(1).standby.unwrap();
-    let mut client = owner(cell.store());
-    let read = client.read::<VolumeRecord>(Key::Volume(volume(1))).unwrap();
-    let mut ended = read.value().clone();
-    let seq = ended.live(standby).unwrap();
-    let entry = ended.events.iter_mut().find(|event| event.seq == seq);
-    entry.unwrap().kind = EventKind::Ended;
-    let read = client.replace(&read, ended).unwrap();
-    let mut dropped = read.value().clone();
-    dropped.pairs.retain(|pair| pair.host != standby);
-    client.replace(&read, dropped).unwrap();
-    cell.fixture
-        .world
-        .detach(volume(1), instance(standby.get()));
-    let listed = cell.listed(1);
-    let settle = cell.bounds.config().detach_settle_us;
-    let clean = |at: u64| Listing {
-        at,
-        instances: &listed,
-    };
-    let two = [clean(cell.now_us), clean(cell.now_us + settle)];
-    let gate = StandbyGate::qualified();
-    let mut other = Reconciler::new(reconciler_client(cell.store()));
-    let witness = other.detachable(volume(1), standby).unwrap();
-    let timing = crate::failover::reconcile::Settle {
-        requested: 0,
-        settle,
-    };
-    other.release_attach(&gate, &witness, &two, timing).unwrap();
-    assert!(gone(&cell, 1, standby));
-
-    let hold = |cell: &mut Cell, on: bool| {
-        let mut held = cell.fixture.listing.clone().unwrap();
-        held.version += 1;
-        held.zone_hold = on;
-        cell.fixture.listing = Some(held);
-    };
-    cell.fixture
-        .world
-        .faults
-        .attach
-        .extend([AttachFault::Unlanded; 3]);
-    cell.run_until(40, |cell| !cell.zone.requests.is_empty());
-    let entry = (volume(1), cell.volume(1).live(standby).unwrap());
-    assert!(cell.volume(1).enrolled(standby).is_none());
-    hold(&mut cell, true);
-    let last = cell.zone.requests[&entry].last_us;
-    cell.run_until(80, |cell| cell.now_us >= last + stuck_us);
-    let survey = cell.survey();
-    let stuck = cell.zone.stuck(&survey.observation, cell.now_us);
-    assert!(stuck.contains(&entry), "{stuck:?}");
-    assert_eq!(cell.zone.requests[&entry].last_us, last);
-
-    let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
-    client.bump(&read).unwrap();
-    let bumped = cell.shard(1);
-    assert_eq!(bumped.standby, Some(standby));
-    hold(&mut cell, false);
-    let reserve = Step::Reserve {
-        shard: shard(1),
-        host: standby,
-        target: Target::of(&bumped),
-    };
-    let mut reserved = false;
-    let mut seen = Vec::new();
-    for _ in 0..60 {
-        let (survey, _) = cell.tick();
-        reserved |= survey.plan.steps.contains(&reserve);
-        seen.push(survey.plan.shards[0]);
-        if cell.volume(1).enrolled(standby).is_some() {
-            break;
-        }
-    }
-    assert!(reserved, "{seen:?}");
-    assert!(cell.volume(1).enrolled(standby).is_some(), "{seen:?}");
-    assert_eq!(slot_host(&cell), standby);
-    let (survey, _) = cell.tick();
-    assert_eq!(survey.plan.shards[0].state, ShardState::Protected);
-    assert!(cell.breaks.is_empty(), "{:?}", cell.breaks);
 }

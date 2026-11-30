@@ -30,17 +30,6 @@ pub(super) fn storage_with(edit: impl FnOnce(&mut VolumeConfig)) -> Storage<Test
     storage
 }
 
-/// [`storage_with`] over a metadata prefix of [`PREFIX_UNITS`](super::super::owner_fixture::PREFIX_UNITS) units ahead
-/// of the same payload, then `edit`.
-pub(super) fn prefixed_storage_with(edit: impl FnOnce(&mut VolumeConfig)) -> Storage<TestPlatform> {
-    storage_with(|volume| {
-        let prefix = super::super::owner_fixture::PREFIX_UNITS;
-        let grown = (prefix - volume.metadata_units) as usize * super::super::IO_UNIT;
-        (volume.raw_bytes, volume.metadata_units) = (volume.raw_bytes + grown, prefix);
-        edit(volume);
-    })
-}
-
 /// `slot`'s position word.
 pub(super) fn position(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
     let live = storage.live_pool().unwrap();

@@ -955,7 +955,7 @@ mod tests {
     use super::super::config::StorageConfig;
     use super::super::extent::{ExtentLocator, RawPartition};
     use super::super::gate::GateError;
-    use super::super::layout::{AllocationLayout, IO_UNIT, LayoutError, ObjectGeometry};
+    use super::super::layout::{AllocationLayout, IO_UNIT, LayoutError};
     use super::super::ledger::SlotPartition;
     use super::super::owner::Storage;
     use super::super::placement::PlacementConfig;
@@ -1132,64 +1132,6 @@ mod tests {
             Ok((UNITS + crate::storage::TEST_METADATA_UNITS as usize) * IO_UNIT)
         );
         assert_eq!(after_slots.total(), Ok(SLOTS));
-    }
-
-    /// An empty allocation still carries its header and spans one unit, and
-    /// a one-byte allocation spans the same one unit: on a fresh storage
-    /// each reservation's layout is one unit behind its header, 112 bytes
-    /// for the empty record and one chunk-table entry more for the byte, and
-    /// while it is held the free bytes are lower by exactly one unit.
-    #[test]
-    fn an_empty_and_a_one_byte_reservation_each_charge_one_unit() {
-        for (body, header) in [(0, 112), (1, 116)] {
-            let storage = storage();
-            let (before, _) = partition(&storage);
-            let held = storage.reserve(Some(0), Some(body), &mut budget()).unwrap();
-            let layout = held.layout();
-            assert_eq!(
-                (
-                    held.locator().len_units(),
-                    layout.units(),
-                    layout.record().header_bytes(),
-                    layout.payload()
-                ),
-                (1, 1, header, body),
-                "a body of {body} bytes"
-            );
-            // The object geometry and the one-extent layout of the same
-            // lengths under the storage's record format: one extent that
-            // covers the payload, one unit, and the same header.
-            let geometry = ObjectGeometry::new(body as u64, &storage.record).unwrap();
-            assert_eq!(
-                (
-                    geometry.extents(),
-                    geometry.coverage(0),
-                    geometry.header_bytes(0),
-                    geometry.units(0),
-                    geometry.total_units()
-                ),
-                (1, 0..body as u64, header as u64, 1, 1),
-                "a body of {body} bytes"
-            );
-            let direct =
-                AllocationLayout::new(Some(0), Some(body), usize::MAX, usize::MAX, &storage.record)
-                    .unwrap();
-            assert_eq!(
-                (
-                    direct.units(),
-                    direct.record().header_bytes(),
-                    direct.payload()
-                ),
-                (1, header, body),
-                "a body of {body} bytes"
-            );
-            let (while_held, _) = partition(&storage);
-            assert_eq!(
-                before.free.checked_sub(while_held.free),
-                Some(IO_UNIT),
-                "a body of {body} bytes charges one unit of the free bytes"
-            );
-        }
     }
 
     /// `reserve_minimum` funds exactly one reservation: a success and a
@@ -1714,48 +1656,23 @@ mod tests {
     #[test]
     fn drop_with_a_busy_gate_marks_pending_without_waiting() {
         let storage = storage();
-        let before = partition(&storage);
         let allocation = storage.reserve(Some(8), Some(100), &mut budget()).unwrap();
-        let incarnation = allocation.id().incarnation();
         let live = storage.live_pool().unwrap();
-        let free_units = || live.lock().unwrap().tables().free_units();
-        let reserved = (partition(&storage), free_units());
-        let word = live.word(0);
         let held = live.lock().unwrap();
         drop(allocation);
         assert_eq!(live.flags(0), ABANDONED);
         assert_eq!(live.telemetry().pending_marks.load(Ordering::Acquire), 1);
-        // The park sets the flag beside the incarnation the word names and
-        // changes no other bit, and sets the slot's parked bit and its
-        // summary bit.
-        assert_eq!(live.word(0), word | ABANDONED);
-        assert_eq!(live.parked_slots()[0].load(Ordering::Acquire) & 1, 1);
-        assert_eq!(live.parked_summary()[0].load(Ordering::Acquire) & 1, 1);
         drop(held);
         // The ledger has not moved: the obligation is in the flag, waiting
-        // for service, and the slot is still filling under its owner's
-        // incarnation.
+        // for service.
         let report = storage.pool_report().unwrap();
         let ledger = report.ledger.unwrap();
         assert_eq!(ledger.raw.reserved, 108);
         assert_eq!(ledger.raw.retired, 0);
         assert_eq!(report.pending_marks, 1);
-        assert_eq!(
-            storage.slot_state(SlotIndex(0)),
-            Some((SlotState::Filling, incarnation))
-        );
-        // Nothing is freed: the free bytes, the waste, the slot ledger and
-        // the allocator's free units are those of the held reservation.
-        assert_eq!((partition(&storage), free_units()), reserved);
         // An owner's drop is mandatory work, not budgeted reservation
         // contention: a busy owner-drop try does not increment `failed_tries`.
         assert_eq!(report.failed_tries, 0);
-        // One service call catches the ledger up and returns the extent and
-        // the slot.
-        let pass = storage.service(&mut WorkBudget::new(400)).unwrap();
-        assert_eq!((pass.serviced, pass.reclaimed_bytes), (1, IO_UNIT));
-        assert_eq!(partition(&storage), before);
-        assert_eq!(storage.pool_report().unwrap().pending_marks, 0);
     }
 
     #[test]

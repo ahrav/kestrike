@@ -172,8 +172,7 @@ class JudgeTlc(unittest.TestCase):
         if self.argv is not None:
             (self.evidence / "tlc.argv").write_text("\n".join(self.argv) + "\n")
         (self.evidence / "tlc.exit").write_text(f"{self.exit}\n")
-        output = self.argv[judge_tlc.OUTPUT] if self.argv is not None and len(self.argv) > judge_tlc.OUTPUT else ""
-        (self.evidence / "tlc.txt").write_text(f"Evidence: {output}\nAll expected outcomes verified.\n")
+        (self.evidence / "tlc.txt").write_text("All expected outcomes verified.\n")
         (self.evidence / "results.json").write_text(json.dumps({
             "jar_sha256": self.jar_sha, "runtime": self.runtime, "results": list(self.results.values())}))
 
@@ -218,40 +217,6 @@ class JudgeTlc(unittest.TestCase):
         with mock.patch.object(judge_tlc, "static_contract", wraps=judge_tlc.static_contract) as contract:
             self.assertEqual(report, judge_tlc.derive(self.evidence, "0" * 40, "pr")[0])
         self.assertEqual(contract.call_count, 1)
-
-    def test_evidence_moved_off_the_lane_judges_alike_only_away_from_its_host(self):
-        report, receipt = self.judge()
-        with tempfile.TemporaryDirectory(prefix="kestrike-tlc-moved-") as moved:
-            moved = Path(moved) / "evidence-tlc-7-1"
-            shutil.copytree(self.evidence, moved)
-            self.assertEqual(judge_tlc.derive(moved, "0" * 40, "pr", host=False), (report, receipt))
-            self.assertIn("not python3", judge_tlc.derive(moved, "0" * 40, "pr")[0]["reason"])
-            argv = (moved / "tlc.argv").read_text().splitlines()
-            jar = Path(argv[judge_tlc.JAR])
-            for name, position, value, credited in (
-                    ("a jar of the identity's name in another directory", judge_tlc.JAR, f"/gone/link/{jar.name}", False),
-                    ("a jar of another name", judge_tlc.JAR, str(jar.with_name("other.jar")), False),
-                    ("an output directory of another name", judge_tlc.OUTPUT, str(Path(argv[judge_tlc.OUTPUT]).with_name("out")), False)):
-                with self.subTest(name):
-                    changed = list(argv)
-                    changed[position] = value
-                    (moved / "tlc.argv").write_text("\n".join(changed) + "\n")
-                    judged = judge_tlc.derive(moved, "0" * 40, "pr", host=False)[0]
-                    self.assertEqual(judged["code"] == 0, credited, judged)
-                    if not credited:
-                        self.assertIn("not python3", judged["reason"])
-            (moved / "tlc.argv").write_text("\n".join(argv) + "\n")
-            printed = (moved / "tlc.txt").read_text()
-            (moved / "tlc.txt").write_text(printed.replace(f"Evidence: {argv[judge_tlc.OUTPUT]}", "Evidence: /elsewhere/tlc", 1))
-            judged = judge_tlc.derive(moved, "0" * 40, "pr", host=False)[0]
-            self.assertIn("the runner's output names", judged["reason"])
-            (moved / "tlc.txt").write_text(printed)
-        self.assertEqual(judge_tlc.derive(self.evidence, "0" * 40, "pr")[0]["code"], 0)
-        own = (self.evidence / "tlc.txt").read_text()
-        (self.evidence / "tlc.txt").write_text(own.replace("Evidence: ", "Evidence: /elsewhere", 1))
-        judged = judge_tlc.derive(self.evidence, "0" * 40, "pr")[0]
-        self.assertIn("the runner's output names", judged["reason"])
-        (self.evidence / "tlc.txt").write_text(own)
 
     def test_a_failure_of_the_span_rule_keeps_the_credit(self):
         """Planted: the rule raises `RuntimeError`; each model's value names its first case by name and the error, and
@@ -843,14 +808,7 @@ class JudgeTlc(unittest.TestCase):
         """Resolving a path of the recorded command raises, as Python 3.9 does on a symbolic-link loop: the judge
         refuses the command by that reason and writes its report."""
         self.write()
-        resolve = judge_tlc.Path.resolve
-
-        def looping(path, *args, **kwargs):
-            if path.name == "hit-gate.py":
-                return resolve(path, *args, **kwargs)
-            raise RuntimeError("Symlink loop")
-
-        with mock.patch.object(judge_tlc.Path, "resolve", looping):
+        with mock.patch.object(judge_tlc.Path, "resolve", side_effect=RuntimeError("Symlink loop")):
             report, _ = self.refused(2, "names a path that does not resolve: Symlink loop", write=False)
         self.assertEqual(report["credited"], False)
 

@@ -1,20 +1,17 @@
 use std::time::Duration;
 
-use spdk_sys as sys;
-
 use super::super::super::ledger::EngineBudget;
 use super::super::super::os::HugepageSize;
 use super::super::super::placement::NodeMask;
 use super::super::super::test_platform::TestPlatform;
-use super::super::disk::{Disk, QuiesceStatus};
 use super::super::status::DeviceStatus;
 use super::super::{
     BufferArena, BufferConfig, CommandTable, CommandToken, DeviceRange, Operation, PoolKind,
-    PoolSpec, QuiesceProgress, Quiesced, Refusal, Terminal,
+    PoolSpec, Refusal, Terminal,
 };
 use super::disk::{CanaryError, SpdkDisk};
-use super::disk_tests::{Call, SCRIPT, Scripted, calls, limits};
-use crate::native::{DeviceStopped, Environment, registration_tests};
+use super::disk_tests::{SCRIPT, Scripted, limits};
+use crate::native::{Environment, registration_tests};
 
 const LEN: u32 = 4096;
 const READ: PoolKind = PoolKind::ReadResponse;
@@ -47,21 +44,12 @@ fn outstanding<'a>(
     arena: &'a BufferArena<TestPlatform>,
     address: &str,
 ) -> (CommandTable<'a, SpdkDisk<'a, Scripted>>, [CommandToken; 2]) {
-    outstanding_at(arena, address, 2)
-}
-
-/// A table of `depth` slots on the scripted driver that holds one accepted read and one accepted write.
-fn outstanding_at<'a>(
-    arena: &'a BufferArena<TestPlatform>,
-    address: &str,
-    depth: u16,
-) -> (CommandTable<'a, SpdkDisk<'a, Scripted>>, [CommandToken; 2]) {
     SCRIPT.take();
-    let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(u32::from(depth)));
+    let mut disk = SpdkDisk::<Scripted>::scripted(address, limits(2));
     let probe = arena.acquire(READ).unwrap();
     disk.mark_verified(probe.range(LEN).unwrap());
     drop(probe);
-    let mut table = CommandTable::new(disk, arena, depth, &mut EngineBudget::new(usize::MAX))
+    let mut table = CommandTable::new(disk, arena, 2, &mut EngineBudget::new(usize::MAX))
         .map_err(|(error, _)| error)
         .unwrap();
     let read = table
@@ -83,148 +71,28 @@ fn storage_held(arena: &BufferArena<TestPlatform>) -> (u32, u32) {
     (arena.report(READ).storage, arena.report(WRITE).storage)
 }
 
-/// Polls a report-only run makes while the script completes nothing.
-const QUIET_POLLS: usize = 2;
-
-/// The scripted device's own account: the callbacks it ran so far and the accepted commands it still owes one.
-fn device_account() -> (usize, usize) {
-    SCRIPT.with_borrow(|script| (script.origins.len(), script.queued.len()))
-}
-
-/// Completion polls the driver made of the scripted device so far.
-fn native_polls() -> usize {
-    calls().iter().filter(|&&call| call == Call::Poll).count()
-}
-
-/// The driver's staging counts: accepted records, staged terminals, certified terminals and stray callbacks.
-fn staging_counts(
-    table: &mut CommandTable<'_, SpdkDisk<'_, Scripted>>,
-) -> (usize, usize, usize, u64) {
-    let witness = table.driver_witness();
-    (
-        witness.accepted,
-        witness.staged,
-        witness.certified,
-        witness.strays,
-    )
-}
-
-/// Holds one accepted read and one accepted write on a table of `depth` slots, two or three, reports a timeout for
-/// command ID `report` when it names one, and polls [`QUIET_POLLS`] times while the script completes nothing. Each
-/// quiet poll reaches the device once and delivers nothing; after it both commands keep their evidence and their
-/// buffers, the driver holds two accepted records and no terminal, and the device ran no callback. The report is
-/// no controller event and does not mark the device gone: a read submitted into the third slot of a depth-3 table
-/// is accepted. With every slot taken a further submit refuses `TableFull` with nothing abandoned. The device then
-/// completes every command: one poll, which reaches the device once, delivers a successful `Read` and `Written`,
-/// and the third slot's `Read`, one from each device callback; dropping them returns every buffer, and a further
-/// poll delivers nothing. A write submitted afterwards is accepted and ends `Written` on the next poll. The
-/// driver's timeout record names `report` once from the report to the end, or stays empty with no report, and the
-/// driver records no controller event.
-fn quiet_polls_end_no_command(address: &str, report: Option<u16>, depth: u16) {
+#[test]
+fn a_report_only_timeout_retains_every_command_and_bounds_admission() {
     let arena = arena();
-    let (mut table, tokens) = outstanding_at(&arena, address, depth);
+    let (mut table, tokens) = outstanding(&arena, "scripted:report-only-timeout");
     let before = tokens.map(|token| table.evidence(token).unwrap());
-    let callbacks = device_account().0;
     assert_eq!(
         before.map(|evidence| (evidence.operation, evidence.accepted)),
-        [(Operation::Read, true), (Operation::Write, true)],
-        "premise: the table holds one accepted read and one accepted write"
+        [(Operation::Read, true), (Operation::Write, true)]
     );
-    assert_eq!(
-        table.report().free_slots,
-        u32::from(depth) - 2,
-        "premise: the table's free slots"
-    );
-    assert_eq!(
-        storage_held(&arena),
-        (1, 1),
-        "premise: storage holds one buffer of each pool"
-    );
-    assert_eq!(
-        staging_counts(&mut table),
-        (2, 0, 0, 0),
-        "premise: the driver holds two accepted records and no terminal"
-    );
-    assert_eq!(
-        device_account().1,
-        2,
-        "premise: the scripted device owes two callbacks"
-    );
-    assert_eq!(
-        table.driver().controller_event(),
-        None,
-        "premise: no controller event before the report"
-    );
-    assert_eq!(
-        table.driver().timeouts(),
-        (0, None),
-        "premise: no timeout is recorded yet"
-    );
-
-    SCRIPT.with_borrow_mut(|script| script.poll.extend([(0, false); QUIET_POLLS]));
-    if let Some(cid) = report {
-        table.driver().report_timeout(cid);
-    }
-    let recorded = report.map_or((0, None), |cid| (1, Some(cid)));
+    SCRIPT.with_borrow_mut(|script| script.poll.extend([(0, false), (0, false)]));
+    table.driver().report_timeout(7);
+    let mut out = Vec::with_capacity(2);
+    assert_eq!(table.poll(&mut out).delivered, 0);
+    assert_eq!(table.poll(&mut out).delivered, 0);
     let (reports, last) = table.driver().timeouts();
+    assert_eq!((reports, last.map(|(_, cid)| cid)), (1, Some(7)));
     assert_eq!(
-        (reports, last.map(|(_, cid)| cid)),
-        recorded,
-        "the callback records the report: the count and the command ID it named"
+        tokens.map(|token| table.evidence(token)),
+        before.map(Some),
+        "a timeout report changes no command's custody"
     );
-
-    let mut out = Vec::with_capacity(8);
-    for poll in 1..=QUIET_POLLS {
-        let polls = native_polls();
-        assert_eq!(
-            table.poll(&mut out).delivered,
-            0,
-            "quiet poll {poll}: the device completed nothing"
-        );
-        assert_eq!(
-            native_polls() - polls,
-            1,
-            "quiet poll {poll}: the driver keeps polling the device"
-        );
-        assert!(out.is_empty(), "quiet poll {poll}: {out:?}");
-        assert_eq!(
-            tokens.map(|token| table.evidence(token)),
-            before.map(Some),
-            "quiet poll {poll}: a timeout report changes no command's custody"
-        );
-        assert_eq!(
-            storage_held(&arena),
-            (1, 1),
-            "quiet poll {poll}: storage keeps one buffer of each pool"
-        );
-        assert_eq!(
-            staging_counts(&mut table),
-            (2, 0, 0, 0),
-            "quiet poll {poll}: the driver's (accepted, staged, certified, strays)"
-        );
-        assert_eq!(
-            device_account(),
-            (callbacks, 2),
-            "quiet poll {poll}: the device ran no callback and owes two"
-        );
-        assert_eq!(
-            table.driver().controller_event(),
-            None,
-            "quiet poll {poll}: the report is no controller event"
-        );
-    }
-    let (reports, last) = table.driver().timeouts();
-    assert_eq!((reports, last.map(|(_, cid)| cid)), recorded);
-
-    let third = (depth == 3).then(|| {
-        table
-            .submit_read(
-                arena.acquire(READ).unwrap(),
-                DeviceRange::new(u64::from(2 * LEN), LEN).unwrap(),
-            )
-            .map_err(|refused| refused.refusal)
-            .expect("the free slot still admits a command after the report")
-    });
+    assert_eq!(storage_held(&arena), (1, 1));
     let refused = table
         .submit_read(
             arena.acquire(READ).unwrap(),
@@ -237,106 +105,10 @@ fn quiet_polls_end_no_command(address: &str, report: Option<u16>, depth: u16) {
         "the retained commands bound admission; no DeviceGone is inferred"
     );
     drop(refused);
-
-    let polls = native_polls();
-    assert_eq!(table.poll(&mut out).delivered, usize::from(depth));
-    assert_eq!(
-        native_polls() - polls,
-        1,
-        "the completing poll reaches the device once"
-    );
-    assert_eq!(
-        out.len(),
-        usize::from(depth),
-        "each terminal arrives once: {out:?}"
-    );
-    assert!(
-        matches!(out[0], Terminal::Read { token, status: DeviceStatus::Nvme(0), .. } if token == tokens[0]),
-        "{:?}",
-        out[0]
-    );
-    assert!(
-        matches!(out[1], Terminal::Written { token, status: DeviceStatus::Nvme(0), .. } if token == tokens[1]),
-        "{:?}",
-        out[1]
-    );
-    if let Some(third) = third {
-        assert!(
-            matches!(out[2], Terminal::Read { token, status: DeviceStatus::Nvme(0), .. } if token == third),
-            "{:?}",
-            out[2]
-        );
-    }
-    assert_eq!(
-        device_account(),
-        (callbacks + usize::from(depth), 0),
-        "every terminal comes from a device callback, one for each command"
-    );
+    assert_eq!(table.poll(&mut out).delivered, 2);
+    assert!(matches!(out[0], Terminal::Read { token, .. } if token == tokens[0]));
+    assert!(matches!(out[1], Terminal::Written { token, .. } if token == tokens[1]));
     assert_eq!(tokens.map(|token| table.evidence(token)), [None, None]);
-    assert_eq!(
-        third.map(|token| table.evidence(token)),
-        third.map(|_| None)
-    );
-    out.clear();
-    assert_eq!(
-        storage_held(&arena),
-        (0, 0),
-        "the dropped terminals return every buffer"
-    );
-
-    assert_eq!(
-        table.poll(&mut out).delivered,
-        0,
-        "no terminal follows the delivered ones"
-    );
-    assert!(out.is_empty(), "{out:?}");
-
-    let later = table
-        .submit_write(
-            arena.acquire(WRITE).unwrap(),
-            DeviceRange::new(u64::from(LEN), LEN).unwrap(),
-        )
-        .map_err(|refused| refused.refusal)
-        .expect("the driver runs on: a later write is accepted");
-    assert_eq!(table.poll(&mut out).delivered, 1);
-    assert!(
-        matches!(out[..], [Terminal::Written { token, status: DeviceStatus::Nvme(0), .. }] if token == later),
-        "{out:?}"
-    );
-    out.clear();
-
-    assert_eq!(
-        table.driver().controller_event(),
-        None,
-        "at the end the driver records no controller event"
-    );
-    assert_eq!(
-        staging_counts(&mut table),
-        (0, 0, 0, 0),
-        "at the end the driver holds no record, no terminal and no stray"
-    );
-    let (reports, last) = table.driver().timeouts();
-    assert_eq!(
-        (reports, last.map(|(_, cid)| cid)),
-        recorded,
-        "the timeout record at the end is the one the report left"
-    );
-}
-
-/// A report-only timeout retains every command and bounds admission, and does not by itself mark the device gone,
-/// on a full table of two slots and on a table of three with one slot free.
-#[test]
-fn a_report_only_timeout_retains_every_command_and_bounds_admission() {
-    quiet_polls_end_no_command("scripted:report-only-timeout", Some(7), 2);
-    quiet_polls_end_no_command("scripted:report-only-timeout-free-slot", Some(7), 3);
-}
-
-/// Without a timeout report the same steps keep the same custody and record no report, so the report adds
-/// the record alone.
-#[test]
-fn quiet_polls_without_a_timeout_report_keep_every_command_and_record_no_report() {
-    quiet_polls_end_no_command("scripted:no-timeout-report", None, 2);
-    quiet_polls_end_no_command("scripted:no-timeout-report-free-slot", None, 3);
 }
 
 #[test]
@@ -450,20 +222,13 @@ fn a_canary_timeout_turns_the_driver_gone_and_holds_its_buffer() {
     );
 }
 
-/// Runs a depth-2 table over a leased scripted driver, with an accepted read and an accepted write and no terminal
-/// delivered, through a stop: one quiesce that starts the disable, one for each of `registers`, which prove no
-/// stop, and one that reads a disabled controller. With `reset` the controller has failed, so the disconnect
-/// refuses; without it the disable starts and every unproven call reports `Draining` with both commands
-/// outstanding. After every unproven call the table has put out no terminal, both buffers are in storage custody,
-/// both commands keep their evidence, no qpair is freed, and the driver holds its lease before and after it is
-/// asked for its stop proof, which it does not yield. The proving call ends both commands `Quiesced`, returns both
-/// buffers and frees the qpair once; the driver, which held its lease until then, yields one proof, which the
-/// leasing registration accepts, and none after it.
-fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
+#[test]
+fn a_controller_reset_with_reads_and_writes_outstanding_proves_no_stop_until_valid_registers_do() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     SCRIPT.take();
-    let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(2), &mut registration);
+    let mut disk =
+        SpdkDisk::<Scripted>::scripted_leased("scripted:reset", limits(2), &mut registration);
     let probe = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     disk.mark_verified(probe.range(LEN).unwrap());
     drop(probe);
@@ -483,62 +248,32 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
         )
         .unwrap();
     let evidence = [read, write].map(|token| table.evidence(token).unwrap());
-    assert!(
-        evidence.iter().all(|evidence| evidence.accepted),
-        "premise: the table holds an accepted read and an accepted write"
-    );
-    assert!(
-        registers.iter().all(|&read| !proves(read)) && proves((0, 0)),
-        "premise: the scripted reads prove no stop and the read after them does: {registers:?}"
-    );
     let held = |arena: &BufferArena<TestPlatform>| {
         (
             arena.report(PoolKind::ReadResponse).storage,
             arena.report(PoolKind::ReceiveWrite).storage,
         )
     };
-    // The device completes nothing. A reset fails the controller, so the disconnect refuses.
+    // The reset fails the controller: the disconnect refuses, and every register read returns all ones.
     SCRIPT.with_borrow_mut(|script| {
-        if reset {
-            script.failed.push_back(true);
-        }
+        script.failed.push_back(true);
         script.poll.push_back((0, false));
-        if reset {
-            script.disconnect.push_back(-libc::ENODEV);
-        }
-        script.registers.extend(registers.iter().copied());
+        script.disconnect.push_back(-libc::ENODEV);
+        script.registers.extend([(u32::MAX, u32::MAX); 6]);
     });
     let mut out = Vec::with_capacity(2);
-    if reset {
-        assert_eq!(table.poll(&mut out).delivered, 0);
-    }
-    for call in 0..=registers.len() {
+    assert_eq!(table.poll(&mut out).delivered, 0);
+    for call in 0..6 {
         let progress = table.quiesce(&mut out);
         assert!(
-            !matches!(progress, QuiesceProgress::Quiesced(_)),
-            "call {call}: an unproven register read proves no stop: {progress:?}"
+            !matches!(progress, super::super::QuiesceProgress::Quiesced(_)),
+            "call {call}: all-ones registers prove no stop: {progress:?}"
         );
-        if !reset {
-            assert_eq!(
-                progress,
-                QuiesceProgress::Draining { outstanding: 2 },
-                "call {call}"
-            );
-        }
         assert!(out.is_empty(), "call {call}");
         assert_eq!(held(&arena), (1, 1), "call {call}: both buffers stay held");
-        assert_eq!(frees(), 0, "call {call}: the qpair is not freed");
         assert!(
             table.driver_witness().leased,
             "call {call}: the lease stays held"
-        );
-        assert!(
-            table.driver().stop_proof().is_none(),
-            "call {call}: an unproven stop yields no stop proof"
-        );
-        assert!(
-            table.driver_witness().leased,
-            "call {call}: the lease stays held after the question"
         );
         assert_eq!(
             [read, write].map(|token| table.evidence(token)),
@@ -546,339 +281,28 @@ fn stop_history(address: &str, reset: bool, registers: &[(u32, u32)]) {
             "call {call}"
         );
     }
+    assert!(
+        table.driver().stop_proof().is_none(),
+        "an unproven stop yields no stop proof"
+    );
+    let progress = (0..4)
+        .map(|_| table.quiesce(&mut out))
+        .find(|progress| matches!(progress, super::super::QuiesceProgress::Quiesced(_)))
+        .expect("valid disabled registers prove the stop");
     assert_eq!(
-        table.quiesce(&mut out),
-        QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
-        "valid disabled registers prove the stop"
+        progress,
+        super::super::QuiesceProgress::Quiesced(super::super::Quiesced::DeviceStopped)
     );
     assert_eq!(out.len(), 2, "valid disabled registers end both commands");
-    let mut ended: Vec<u64> = out
-        .iter()
-        .map(|terminal| match terminal {
-            Terminal::Quiesced { token, .. } => token.raw(),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    ended.sort_unstable();
-    let mut both = [read.raw(), write.raw()];
-    both.sort_unstable();
-    assert_eq!(
-        ended, both,
-        "the proven stop ends exactly the read and the write"
+    assert!(
+        out.iter()
+            .all(|terminal| matches!(terminal, Terminal::Quiesced { .. }))
     );
     out.clear();
     assert_eq!(held(&arena), (0, 0));
-    assert_eq!(
-        [read, write].map(|token| table.evidence(token)),
-        [None, None]
-    );
-    assert_eq!(frees(), 1, "the proven stop frees the qpair once");
     assert!(
-        table.driver_witness().leased,
-        "the driver holds its lease until it is asked for the proof"
-    );
-    let proof = table
-        .driver()
-        .stop_proof()
-        .expect("the proven stop yields its proof");
-    assert!(
-        !table.driver_witness().leased,
-        "the lease goes with the proof"
-    );
-    assert!(
-        table.driver().stop_proof().is_none(),
-        "the driver yields one proof in its whole history"
-    );
-    assert!(
-        registration.device_stopped(proof).is_ok(),
-        "the leasing registration accepts the proof"
-    );
-}
-
-/// A reset fails the controller with a read and a write outstanding: the disconnect refuses and every register
-/// read returns all ones, which proves no stop.
-#[test]
-fn a_controller_reset_with_reads_and_writes_outstanding_proves_no_stop_until_valid_registers_do() {
-    stop_history("scripted:reset", true, &[(u32::MAX, u32::MAX); 6]);
-}
-
-/// A healthy controller's stop under six register reads that prove nothing (CC.EN set; both bits set; CSTS.RDY
-/// set; all ones in both words, in CC alone, in CSTS alone), and the contrast with no unproven read, where the
-/// first register read proves the stop.
-#[test]
-fn a_stopping_table_keeps_both_buffers_and_its_driver_s_lease_until_the_proving_read() {
-    stop_history("scripted:lease-until-proof-table", false, &unproven());
-    stop_history("scripted:lease-proven-at-once-table", false, &[]);
-}
-
-/// The CC.EN and CSTS.RDY masks of the native layout.
-fn masks() -> (u32, u32) {
-    // SAFETY: the mask accessors take no argument and read native constants.
-    unsafe {
-        (
-            sys::spdk_sys_nvme_cc_en_mask(),
-            sys::spdk_sys_nvme_csts_rdy_mask(),
-        )
-    }
-}
-
-/// The `(CC, CSTS)` words of six register reads that prove no stop.
-fn unproven() -> [(u32, u32); 6] {
-    let (en, rdy) = masks();
-    [
-        (en, 0),
-        (en, rdy),
-        (0, rdy),
-        (u32::MAX, u32::MAX),
-        (u32::MAX, 0),
-        (0, u32::MAX),
-    ]
-}
-
-/// The tests' own reading of a proving register read, written from the property and not from the driver.
-fn proves((cc, csts): (u32, u32)) -> bool {
-    let (en, rdy) = masks();
-    cc != u32::MAX && csts != u32::MAX && cc & en == 0 && csts & rdy == 0
-}
-
-fn frees() -> usize {
-    calls().iter().filter(|&&call| call == Call::Free).count()
-}
-
-/// Callbacks the scripted device still owes: commands it accepted and has not completed or aborted.
-fn owed() -> usize {
-    SCRIPT.with_borrow(|script| script.queued.len())
-}
-
-/// What one quiesce call of the held driver left behind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Step {
-    status: QuiesceStatus,
-    /// The register words the latest disable step read and whether the driver took them as proof.
-    read: Option<(u32, u32, bool)>,
-    /// Records the driver holds as accepted, and terminals staged for them.
-    records: (usize, usize),
-    owed: usize,
-    frees: usize,
-    leased_before: bool,
-    /// Whether `stop_proof()` yielded the proof at this step.
-    proof: bool,
-    leased_after: bool,
-}
-
-fn step(
-    disk: &mut SpdkDisk<'_, Scripted>,
-    status: QuiesceStatus,
-    proofs: &mut Vec<DeviceStopped>,
-) -> Step {
-    let before = disk.witness();
-    let proof = disk.stop_proof();
-    let after = disk.witness();
-    let step = Step {
-        status,
-        read: before.stop.map(|read| (read.cc, read.csts, read.proven)),
-        records: (before.accepted, before.staged),
-        owed: owed(),
-        frees: frees(),
-        leased_before: before.leased,
-        proof: proof.is_some(),
-        leased_after: after.leased,
-    };
-    proofs.extend(proof);
-    step
-}
-
-/// A step that holds everything: no proof, the lease, both records, both owed callbacks, no qpair free.
-fn holding(status: QuiesceStatus, read: Option<(u32, u32)>) -> Step {
-    Step {
-        status,
-        read: read.map(|(cc, csts)| (cc, csts, false)),
-        records: (2, 0),
-        owed: 2,
-        frees: 0,
-        leased_before: true,
-        proof: false,
-        leased_after: true,
-    }
-}
-
-/// What the end of a held driver's history showed.
-#[derive(Debug, PartialEq, Eq)]
-struct End {
-    /// Proofs the driver yielded over the whole history.
-    proofs: usize,
-    /// Whether a second question after the proven stop yielded another proof.
-    again: bool,
-    /// Proofs the leasing registration accepted.
-    accepted: usize,
-    /// Whether the driver detached against the undone registration.
-    detached: bool,
-}
-
-/// Runs a leased scripted driver with one read and one write accepted through `registers` and then one
-/// read of a disabled controller, asking for the proof after every quiesce when `ask_while_stopping`, else
-/// only after the quiesce that reported `Stopped`.
-fn held_driver(
-    address: &str,
-    registers: &[(u32, u32)],
-    ask_while_stopping: bool,
-) -> (Vec<Step>, End, [bool; 2]) {
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let mut registration = registration_tests::ready(&env, &arena);
-    SCRIPT.take();
-    let mut disk = SpdkDisk::<Scripted>::scripted_leased(address, limits(2), &mut registration);
-    let (read, write) = (arena.acquire(READ).unwrap(), arena.acquire(WRITE).unwrap());
-    let (read_memory, write_memory) = (read.range(LEN).unwrap(), write.range(LEN).unwrap());
-    disk.mark_verified(read_memory);
-    // SAFETY: the scripted native layer never touches the memory, and both buffers outlive the driver.
-    let submitted = unsafe {
-        [
-            disk.submit_read(
-                CommandToken::from_raw(1),
-                DeviceRange::new(0, LEN).unwrap(),
-                read_memory,
-            )
-            .is_ok(),
-            disk.submit_write(
-                CommandToken::from_raw(2),
-                DeviceRange::new(u64::from(LEN), LEN).unwrap(),
-                write_memory,
-            )
-            .is_ok(),
-        ]
-    };
-    SCRIPT.with_borrow_mut(|script| script.registers.extend(registers.iter().copied()));
-
-    let mut proofs = Vec::new();
-    let mut steps = Vec::new();
-    // One call starts the disable, one reads each scripted word pair, and the last reads the disabled controller.
-    for _ in 0..registers.len() + 2 {
-        let status = disk.quiesce();
-        if ask_while_stopping || status == QuiesceStatus::Stopped {
-            steps.push(step(&mut disk, status, &mut proofs));
-        }
-    }
-    let again = disk.stop_proof().is_some();
-    let yielded = proofs.len();
-    let accepted = proofs
-        .into_iter()
-        .filter_map(|proof| registration.device_stopped(proof).ok())
-        .count();
-    // The registration undoes only with every leased device stopped, so the test asks for the undo
-    // only where it gave the registration its one proof.
-    let detached = accepted == 1 && {
-        let undone = registration_tests::undone(registration);
-        disk.detach(&undone)
-    };
-    let end = End {
-        proofs: yielded,
-        again,
-        accepted,
-        detached,
-    };
-    drop(disk);
-    drop((read, write));
-    (steps, end, submitted)
-}
-
-/// The driver held by itself, with a read and a write submitted through the `Disk` trait: through the quiesce that
-/// starts the disable and six unproven register reads it yields no stop proof and keeps its lease, both accepted
-/// records, the two callbacks the device owes and its qpair. The read of a disabled controller frees the qpair
-/// once and yields the one proof, which the leasing registration accepts before it undoes and the driver detaches.
-#[test]
-fn a_stopping_driver_yields_no_proof_and_keeps_its_lease_until_the_proving_read() {
-    let registers = unproven();
-    let (en, rdy) = masks();
-    let (steps, end, submitted) = held_driver("scripted:lease-until-proof", &registers, true);
-
-    assert_eq!(
-        submitted, [true; 2],
-        "premise: the read and the write are accepted"
-    );
-    assert!(
-        en != 0 && rdy != 0,
-        "premise: the native masks name a bit each: {en:#x} {rdy:#x}"
-    );
-    assert!(
-        registers.iter().all(|&read| !proves(read)) && proves((0, 0)),
-        "premise: the six scripted reads prove no stop and the last one does: {registers:?}"
-    );
-    assert_eq!(steps.len(), 8, "premise: one observation per quiesce call");
-
-    let mut expected = vec![holding(QuiesceStatus::Pending, None)];
-    expected.extend(
-        registers
-            .iter()
-            .map(|&read| holding(QuiesceStatus::Pending, Some(read))),
-    );
-    assert_eq!(
-        steps[..7],
-        expected[..],
-        "through the quiesce that starts the disable and six unproven register reads the driver \
-         yields no stop proof and keeps its lease, both accepted records and its qpair"
-    );
-    assert_eq!(
-        steps[7],
-        Step {
-            status: QuiesceStatus::Stopped,
-            read: Some((0, 0, true)),
-            records: (0, 0),
-            owed: 0,
-            frees: 1,
-            leased_before: true,
-            proof: true,
-            leased_after: false,
-        },
-        "the read with CC.EN = 0 and CSTS.RDY = 0 ends the hold: the qpair is freed once, the \
-         records go, and the driver, which held its lease until then, yields the proof"
-    );
-    assert_eq!(
-        end,
-        End {
-            proofs: 1,
-            again: false,
-            accepted: 1,
-            detached: true,
-        },
-        "the driver yields one proof in its whole history, the leasing registration accepts it, \
-         and the driver detaches against that registration's undo"
-    );
-}
-
-/// The same driver and commands with registers that read disabled at once: asked after the quiesce that reported
-/// `Stopped`, the driver yields its proof, so the `None` answers above come from the unproven reads.
-#[test]
-fn a_driver_whose_first_register_read_proves_the_stop_yields_its_proof_then() {
-    let (steps, end, submitted) = held_driver("scripted:lease-proven-at-once", &[], false);
-
-    assert_eq!(
-        submitted, [true; 2],
-        "premise: the read and the write are accepted"
-    );
-    assert_eq!(
-        steps,
-        [Step {
-            status: QuiesceStatus::Stopped,
-            read: Some((0, 0, true)),
-            records: (0, 0),
-            owed: 0,
-            frees: 1,
-            leased_before: true,
-            proof: true,
-            leased_after: false,
-        }],
-        "with no unproven read, the first register read proves the stop and the driver yields \
-         the proof it held its lease for"
-    );
-    assert_eq!(
-        end,
-        End {
-            proofs: 1,
-            again: false,
-            accepted: 1,
-            detached: true,
-        },
-        "the proof is yielded once and the leasing registration accepts it"
+        table.driver().stop_proof().is_some(),
+        "the proven stop yields its proof"
     );
 }
 

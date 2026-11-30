@@ -1,7 +1,7 @@
-//! The activation record at [`UNIT`], the first prefix unit past the root area, and the step that writes it once and reads it back before recovery or serving.
+//! The activation record at unit 0 and the step that writes it once and reads it back before recovery or serving.
 //!
 //! - The record holds the magic `IMGCACT1`, version 1, the volume's name field, `g` and `a` as little-endian `u32`, the session `g·2^32 + a` as a little-endian `u64`, and a crc32c over the 4 KiB unit with the crc field read as zero; every other byte is zero.
-//! - ONE-WRITE: [`ActivationStep::start`] submits the one write of [`UNIT`] and panics on a second call.
+//! - ONE-WRITE: [`ActivationStep::start`] submits the one write of unit 0 and panics on a second call.
 //! - The caller calls [`ActivationStep::written`] at the write's successful completion and [`ActivationStep::read`] at each read-back's completion.
 //! - A torn or empty read-back triggers one retry; a second torn or empty read-back ends the step with [`Action::Refused`]. A whole record ends it with `Refused` immediately if it identifies another volume or tenure or violates `encode`'s record format. `Refused` refuses the activating attempt; the record carries no authority, so the fresh path requests no volume replacement for it and the next start restarts on the same volume.
 //! - The crc32c folds the header, then the bytes from the start of the tail's first 128-byte chunk that holds a nonzero byte to the unit's end, from the tail's first byte when that chunk is the unit's first; zero runs carry it across the crc field and the zero bytes before them, so it equals the crc32c of the whole unit with the crc field read as zero.
@@ -10,15 +10,14 @@
 use super::super::device::IO_UNIT;
 use super::super::record::Crc32c;
 use super::super::recovery::{Session, field, zero};
-use crate::failover::records::{ACTIVATION_UNIT, VOLUME, VolumeId};
+use crate::failover::records::{VOLUME, VolumeId};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration, session_of};
 
-/// The activation record's prefix unit, outside both root blocks on every unit the root area admits.
-pub const UNIT: u64 = ACTIVATION_UNIT;
+pub const UNIT: u64 = 0;
 pub const RECORD_LEN: usize = 4096;
 
 const MAGIC: [u8; 8] = *b"IMGCACT1";
-pub(crate) const VERSION: u16 = 1;
+const VERSION: u16 = 1;
 const VERSION_AT: usize = 8;
 const VOLUME_AT: usize = 10;
 const GENERATION_AT: usize = VOLUME_AT + VOLUME;
@@ -200,7 +199,7 @@ impl ActivationStep {
         }
     }
 
-    /// Encodes the step's record into `record`, the write's buffer, and submits the write of [`UNIT`].
+    /// Encodes the step's record into `record`, the write's buffer, and submits the write of unit 0.
     ///
     /// # Panics
     ///
@@ -217,7 +216,7 @@ impl ActivationStep {
         Action::Submit(Command::Write { unit: UNIT })
     }
 
-    /// Submits the read-back of [`UNIT`]; the caller calls it at the write's successful completion.
+    /// Submits the read-back of unit 0; the caller calls it at the write's successful completion.
     ///
     /// # Panics
     ///

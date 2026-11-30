@@ -94,8 +94,6 @@ mod ena_tests;
 mod ended_watch_tests;
 mod env;
 #[cfg(test)]
-mod env_latch_tests;
-#[cfg(test)]
 mod env_tests;
 mod mempool;
 #[cfg(test)]

@@ -10,7 +10,6 @@
 
 use crate::failover::loss::Health;
 use crate::failover::report::Members;
-use crate::failover::rollout::{Reason, State};
 use crate::failover::standbys::{Closed, Need, Zone};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::Blocker;
@@ -44,23 +43,16 @@ labels! {
     Standby, pub STANDBYS, [
         /// The record names a standby whose host reads live.
         Named,
-        /// The survey reads the shard enrolling past its reservation, in phase `Reserved` or later, or enrolling
-        /// with the reservation the tick's plan admitted. Either condition applies regardless of exposure relative
-        /// to the standby target. A shard whose census slot the survey reads under another state reads by its named
-        /// standby and its exposure.
+        /// An enrollment holds the shard's census slot, or the tick's plan admitted its reservation. Either
+        /// condition applies regardless of exposure relative to the standby target.
         Enrolling,
-        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
-        /// for at most the zone's standby target.
+        /// The shard has had no live named standby for at most the zone's standby target.
         Within,
-        /// The shard has had no live named standby whose pair is enrolled for its live attach of the active volume
-        /// for longer than the zone's standby target.
+        /// The shard has had no live named standby for longer than the zone's standby target.
         Past,
-        /// The survey could not judge the standby: the shard is unread, or its named standby holds a live attach
-        /// of the active volume with its pair enrolled and its host reads unknown or in conflict, in every survey
-        /// state but an enrollment that reads `Enrolling`.
+        /// The survey could not judge the standby: the shard is unread or its named standby's host reads unknown.
         Unknown,
-        /// The shard needs no standby yet: its record stands at `E = 0`, or the store holds no shard record and the
-        /// census no slot for it.
+        /// The shard needs no standby yet: its record stands at `E = 0` or is absent.
         Unneeded,
     ]
 }
@@ -333,9 +325,9 @@ pub struct ZonePart {
     /// Active volumes by health, in [`health_at`] order.
     pub volumes: [u32; HEALTHS],
     /// The listed volumes that read impaired or lost, hold a volume record short of retired and are named by no
-    /// shard record the tick read and by no receipt the tick read of a later generation than its shard record: a
-    /// displaced volume whose retirement no process finished reads here. `None` on a tick whose volume listing,
-    /// census, shard records, volume-record lookups or receipt rereads of delisted shards were incomplete. The tick reads only the directory's shards, so the active volume of a shard the directory omits
+    /// shard record or replacement receipt the tick read: a displaced volume whose retirement no process finished
+    /// reads here. `None` on a tick whose volume listing, census, shard records or volume-record lookups were
+    /// incomplete. The tick reads only the directory's shards, so the active volume of a shard the directory omits
     /// counts here too while it reads impaired or lost.
     pub unnamed_volumes: Option<u64>,
     pub hosts: Hosts,
@@ -344,11 +336,6 @@ pub struct ZonePart {
     pub events: Events,
     /// Shards the rows leave out among those [`ExceptionRow::admits`] names.
     pub omitted: u32,
-    /// The deploy gate's state and reason at the loop's last deploy phase; both `None` while the phase is not open.
-    pub gate_state: Option<State>,
-    pub gate_reason: Option<Reason>,
-    /// Shards whose record names an owner whose attach of the active volume reads ended or gone.
-    pub owners_ended: u32,
     pub rows: Vec<ExceptionRow>,
 }
 
@@ -393,9 +380,6 @@ impl ZonePart {
             },
             events: Events::default(),
             omitted: 0,
-            gate_state: None,
-            gate_reason: None,
-            owners_ended: 0,
             rows: Vec::new(),
         }
     }

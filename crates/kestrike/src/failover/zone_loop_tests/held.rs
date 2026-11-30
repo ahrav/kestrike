@@ -36,7 +36,7 @@ fn bump(fixture: &Fixture, n: u32) {
 
 /// The held restart's entry for a restart that read `read`.
 fn held(read: &ShardRecord) -> VolumeEntry {
-    let status = crate::host::agent::tests::held_final(read, crate::host::link::tests::run(7));
+    let status = crate::host::agent::tests::held_final(read, 7);
     status.entry.expect("the held restart's entry")
 }
 
@@ -149,8 +149,12 @@ fn a_held_restart_entry_matches_only_its_owner_volume_generation_and_one_attempt
 }
 
 /// The readers of an entry's tenure, at `E` and `E + 1`: the join keeps the entry out of `ShardRecords::entries` and
-/// sets `ShardRecords::held` for it; the standby census credits nothing; `device_hold`, which `holds_device` reads,
-/// reads no hold.
+/// in `ShardRecords::held`; the standby census credits nothing; `device_hold`, which `holds_device` reads, reads no
+/// hold. The status builder is judged in `a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome`,
+/// the alarm evaluator in
+/// `failover::report::alarm_tests::a_held_restart_entry_pages_unknown_recovery_write_alone_and_starts_no_counter_series`
+/// and the heartbeat in
+/// `host::agent::tests::a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry`.
 #[test]
 fn every_reader_of_an_entry_s_tenure_reads_the_held_restart_entry_as_a_diagnostic_at_e_and_e_plus_one()
  {
@@ -191,7 +195,7 @@ fn every_reader_of_an_entry_s_tenure_reads_the_held_restart_entry_as_a_diagnosti
             "bumps {bumps}: {:?}",
             records.entries
         );
-        assert!(records.held, "bumps {bumps}");
+        assert_eq!(records.held, Some((host(2), entry)), "bumps {bumps}");
         let owner = (view.hosts.iter())
             .find(|view| view.entry.host == host(2))
             .unwrap();

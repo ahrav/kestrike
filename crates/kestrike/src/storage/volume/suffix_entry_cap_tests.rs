@@ -12,13 +12,15 @@
 //!
 //! Each of these histories attempts a fill that would push the record past its entry cap.
 //! - In the first tenure: 41 fills, a checkpoint of them, the suffix opens, one more fill.
-//! - During the first pass in the first tenure: the capture pass starts after 41 fills and the tenure acknowledges
-//!   the fill of key 42, an unrecorded insertion that releases the pass. A replacement pass refuses
-//!   `TooManyEntries` while the membership of 42 lies past the cap, so no checkpoint omits key 42.
+//! - Replacement in the first tenure: the capture pass starts after 41 fills. The tenure acknowledges the fill of
+//!   key 42, publishes the pass's checkpoint and opens the suffix, so the membership is 42 and the checkpoint holds
+//!   41 entries. The tenure attempts a replacement of key 42, whose insert would be the record's 42nd entry.
+//!   The history judges the keys a record holds: the 41 checkpoint keys, and key 42 when its replacement is
+//!   acknowledged.
 //! - During a second pass in the first tenure: the first pass starts after 39 fills, the tenure acknowledges the
-//!   fills of keys 40 and 41, which release it, and publishes a replacement pass whose checkpoint holds the 41
-//!   members. The suffix opens, a second pass starts, the tenure attempts the fill of key 42 while it is in flight,
-//!   and publishes the pass, whose checkpoint holds the 41 members at its cut. The insert of key 42 would be that
+//!   fills of keys 40 and 41 and publishes the pass's checkpoint of 39 entries, and the suffix opens at a
+//!   membership of 41. A second pass starts, the tenure attempts the fill of key 42 while it is in flight, and
+//!   publishes the pass, whose checkpoint holds the 41 members at its cut. The insert of key 42 would be that
 //!   record's 42nd entry.
 //! - In a successor, beside an entry its load omitted: the first tenure publishes a checkpoint of 41 fills. The
 //!   second tenure attaches under a fenced coverage that holds version 0 of one checkpoint key, so it serves 40 keys
@@ -58,17 +60,11 @@
 //! successor whose load misreads the block and which publishes nothing; and, under a layout whose entry cap of 82
 //! covers the 64 slots, a successor that fills before any checkpoint of its own.
 //!
-//! After 40 fills, the first tenure fills key 41 during capture, which releases the pass, and its replacement pass
-//! checkpoints the 41 keys. Replacing key 41 through the suffix keeps the recorded set at the entry cap.
+//! After 40 fills, the first tenure fills key 41 during capture. Replacing key 41 through the suffix brings the
+//! recorded set to the entry cap.
 //!
-//! After 38 fills, the first tenure fills keys 39 and 40 during capture and checkpoints them through a
-//! replacement pass. The fill of key 41 during the second pass brings that pass's record to the entry cap.
-//!
-//! The first tenure's fills during its first pass follow the comment in `Storage::cut_intact`: a published proof
-//! makes the membership recoverable, so a fill acknowledged while the pass is in flight is in the checkpoint that
-//! publishes or the pass does not publish. Once an unrecorded change released a pass, a replacement pass holds the
-//! suffix required, so a fill or an invalidation attempted while it is in flight refuses `History` before its
-//! acknowledgment.
+//! After 38 fills, the first tenure fills keys 39 and 40 during capture. The fill of key 41 during the second pass
+//! brings that pass's record to the entry cap.
 
 use super::super::sim_tests::{PREFIX, storage, storage_of};
 use super::super::tests::{live, tick};
@@ -100,8 +96,7 @@ use crate::storage::volume_fixture::{
     Device, MEDIA, arena_with, attach_under, bootstrap, fenced, read_back,
 };
 use crate::storage::{
-    CaptureError, FillPublishError, InvalidateError, MetadataOutcome, ReadStatus, ServingAuthority,
-    Storage, WarmSource, WorkBudget,
+    MetadataOutcome, ReadStatus, ServingAuthority, Storage, WarmSource, WorkBudget,
 };
 
 thread_local! {
@@ -142,17 +137,7 @@ fn body(n: u8) -> [u8; 40] {
 
 /// Attempts the fill of `key(n)`, services both shards' fill tables and returns whether the fill was acknowledged.
 fn acknowledged<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>, n: u8) -> bool {
-    attempted(storage, dev, n).is_ok()
-}
-
-/// Attempts the fill of `key(n)`, services both shards' fill tables and returns the publication's refusal, `Ok` for
-/// an acknowledged fill.
-fn attempted<'s>(
-    storage: &'s Storage<TestPlatform>,
-    dev: &mut Device<'s, '_>,
-    n: u8,
-) -> Result<(), FillPublishError> {
-    let published = fill(storage, dev, &key(n), &body(n)).map(drop);
+    let published = fill(storage, dev, &key(n), &body(n)).is_ok();
     for shard in 0..2 {
         storage
             .service_fills(
@@ -175,21 +160,6 @@ fn start_pass(storage: &Storage<TestPlatform>) -> u32 {
         .capture_lock()
         .expect("premise: the capture mutex")
         .counter()
-}
-
-/// Returns `counter`, or the counter of a replacement pass when an unrecorded change released pass `counter`: the
-/// released pass ends and a new one starts.
-fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
-    match storage.submit_capture_unit(counter, || ()) {
-        Err(CaptureError::Released) => {
-            finish(storage, counter).expect("premise: the released pass ends");
-            start_pass(storage)
-        }
-        submitted => {
-            assert_eq!(submitted, Ok(()), "premise: the pass in flight can publish");
-            counter
-        }
-    }
 }
 
 /// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
@@ -292,21 +262,22 @@ fn fresh_records() -> Shared {
 /// The first tenure executes these steps in field order around its checkpoint of keys `1..=before`.
 #[derive(Clone, Copy, Default)]
 struct First {
-    /// While the first capture pass is in flight, the tenure acknowledges fills for this many keys following
-    /// `before`. Their insertions are unrecorded and release the pass, so the tenure ends it and publishes a
-    /// replacement pass, whose checkpoint holds them.
+    /// After the capture cut and before the suffix opens, the tenure acknowledges fills for this many keys
+    /// following `before`. Those keys remain in memory only.
     unrecorded: u8,
     /// The tenure invalidates this key once its suffix is open.
     removed: Option<u8>,
     /// Through its open suffix, the tenure attempts fills for this many keys following `before`. The first
-    /// `min(after, unrecorded)` attempts replace keys filled during the first pass.
+    /// `min(after, unrecorded)` attempts target memory-only keys.
     after: u8,
     /// The tenure starts a second capture pass, attempts fills for this many keys following every earlier key
-    /// while the pass is in flight, and publishes the pass. Its checkpoint holds every member at its cut.
+    /// while the pass is in flight, and publishes the pass. Its checkpoint holds every member at its cut, the
+    /// memory-only keys among them.
     second: u8,
 }
 
-/// The returned keys are every key whose fill the tenure acknowledged and that no invalidation removed.
+/// The returned keys are the checkpoint keys that survive invalidation plus the keys whose fills the suffix
+/// acknowledges, and the memory-only keys once a second pass checkpoints them.
 fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
@@ -349,9 +320,7 @@ fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
             acknowledged(&storage, &mut dev, n),
             "premise: the fill of key {n} while the capture pass is in flight is acknowledged"
         );
-        kept.push(n);
     }
-    let counter = replaced(&storage, counter);
     let committed = publish_pass(
         &storage,
         &mut dev,
@@ -380,7 +349,7 @@ fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
         kept.retain(|&k| k != n);
     }
     for n in before + 1..=before + plan.after {
-        if acknowledged(&storage, &mut dev, n) && !kept.contains(&n) {
+        if acknowledged(&storage, &mut dev, n) {
             kept.push(n);
         }
     }
@@ -402,6 +371,10 @@ fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
             (&read, own, named),
             (session, counter),
         );
+        let checkpointed: Vec<u8> = (before + 1..=before + plan.unrecorded)
+            .filter(|n| !kept.contains(n))
+            .collect();
+        kept.extend(checkpointed);
     }
     landed(&storage, &mut dev);
     drop(dev);
@@ -472,7 +445,7 @@ struct Tenure {
 
 /// The device unit of the first block of the first tenure's suffix: the first unit behind the checkpoint slots.
 fn first_block() -> u32 {
-    crate::failover::records::FIRST_SLOT_UNIT as u32 + layout().slots * layout().slot_units
+    1 + layout().slots * layout().slot_units
 }
 
 /// A warm tenure of session `(3, e)`, whose fenced coverage holds version 0 of each key of `covered`: it bumps `E`
@@ -787,147 +760,34 @@ fn a_suffix_fill_that_reaches_the_entry_cap_is_served_after_host_loss() {
     );
 }
 
-/// A fill acknowledged while a cold tenure's first capture pass is in flight is served after host loss. The fill's
-/// insertion is unrecorded, since the tenure's suffix is neither required nor open, and its step lies above the
-/// pass's `t0`: the pass is released, and the replacement pass that publishes holds the fill.
+/// Replacing the memory-only key would add a recorded entry when the checkpoint already holds `cap` entries.
 #[test]
-fn every_fill_acknowledged_during_the_first_capture_pass_is_served_after_host_loss() {
+fn every_recorded_key_is_served_after_a_replacement_of_a_memory_only_fill_past_the_entry_cap() {
+    let cap = layout().entries as u8;
     let (records, medium, kept) = first_tenure(
-        1,
+        cap,
         First {
             unrecorded: 1,
+            after: 1,
             ..First::default()
         },
     );
-    assert_eq!(kept, [1, 2], "premise: both fills are acknowledged");
     let Tenure { outcome, lost, .. } =
         warm_tenure(&records, &medium, (4, &[]), &kept, Warm::default());
     assert!(
         outcome == MetadataOutcome::Open && lost.is_empty(),
-        "a retained entry outside every damage set was lost on host loss: the first tenure acknowledged the fill of \
-         key 1, started its first capture pass, acknowledged the fill of key 2 while the pass was in flight and \
-         published; the successor's warm load ended {outcome:?} on undamaged media and keys {lost:?} do not serve \
-         their bytes"
+        "a retained entry outside every damage set was lost on host loss: the first tenure published a checkpoint \
+         of {cap} fills under an entry cap of {cap}, acknowledged one more fill while its capture pass was in \
+         flight and attempted a replacement of that key through its suffix; its records hold {} keys, the \
+         successor's warm load ended {outcome:?} on undamaged media and keys {lost:?} do not serve their bytes",
+        kept.len()
     );
 }
 
-/// A cold first tenure at the entry cap starts its first capture pass and acknowledges one more fill while the pass
-/// is in flight. The unrecorded insertion releases the pass, and a replacement pass refuses `TooManyEntries` while
-/// the membership lies past the cap: no pass publishes a checkpoint that omits the fill.
+/// Replacing the memory-only key brings the recorded set to the entry cap: the suffix acknowledges it and the
+/// successor serves that key with every checkpoint key.
 #[test]
-fn a_fill_past_the_entry_cap_during_the_first_pass_leaves_no_pass_that_omits_it() {
-    let cap = layout().entries as u8;
-    let storage = storage(1);
-    let buffers = arena_with(4, 9);
-    let medium = media(MEDIA);
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
-    let (mut volume, control) =
-        attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
-    bootstrap(&mut volume, &control);
-    let mut dev = Device { volume, control };
-    for n in 1..=cap {
-        assert!(
-            acknowledged(&storage, &mut dev, n),
-            "premise: the fill of key {n} before the pass is acknowledged"
-        );
-    }
-    let counter = start_pass(&storage);
-    let past = acknowledged(&storage, &mut dev, cap + 1);
-    let released = storage.submit_capture_unit(counter, || ());
-    let ended = finish(&storage, counter);
-    let again = storage.start_capture(usize::from(cap), true, 1024);
-    assert_eq!(
-        (past, released, ended, again),
-        (
-            true,
-            Err(CaptureError::Released),
-            Ok(()),
-            Err(CaptureError::TooManyEntries)
-        ),
-        "the fill of key {} during the first pass releases it and no replacement pass starts past the cap",
-        cap + 1
-    );
-}
-
-/// Once a fill during the first pass released it, the replacement pass holds the suffix required: a fill and an
-/// invalidation attempted while it is in flight each refuse `History` before their acknowledgment, the invalidated
-/// entry stays, the pass publishes, and once the suffix opens the next fill is acknowledged through it. The
-/// successor serves every acknowledged key.
-#[test]
-fn a_replacement_pass_refuses_fills_until_the_suffix_opens_and_publishes() {
-    let storage = storage(1);
-    let buffers = arena_with(4, 9);
-    let medium = media(MEDIA);
-    let session = session_at(3, 3).get();
-    let authority = ServingAuthority::fixture_under(session_at(3, 3));
-    let (mut volume, control) =
-        attach_under(&storage, &buffers, &medium, authority).expect("premise: the cold attach");
-    bootstrap(&mut volume, &control);
-    let mut dev = Device { volume, control };
-    let records = fresh_records();
-    let mut host = client(&records);
-    let read = host
-        .read::<ShardRecord>(StoreKey::Shard(shard()))
-        .expect("premise: the shard record reads");
-    let own = Own::of(read.value());
-    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
-    assert!(
-        acknowledged(&storage, &mut dev, 1),
-        "premise: the fill of key 1 is acknowledged"
-    );
-    let first = start_pass(&storage);
-    assert!(
-        acknowledged(&storage, &mut dev, 2),
-        "premise: the fill of key 2 during the first pass is acknowledged"
-    );
-    let counter = replaced(&storage, first);
-    let during = attempted(&storage, &mut dev, 3);
-    let removal = storage
-        .invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20))
-        .map(|done| done.removed.is_some());
-    let mut reader = storage.register().expect("premise: a reader registers");
-    let kept = lookup(&mut reader, &key(1), 4).is_ok();
-    drop(reader);
-    assert_eq!(
-        (removal, kept),
-        (Err(InvalidateError::History), true),
-        "the replacement pass refuses the invalidation of key 1 before its acknowledgment and keeps its entry"
-    );
-    let committed = publish_pass(
-        &storage,
-        &mut dev,
-        (&mut host, &mut possible),
-        (&read, own, None),
-        (session, counter),
-    );
-    let (_, opened) = open_suffix(
-        &mut host,
-        &mut possible,
-        (committed, own),
-        (&storage, &[]),
-        BOUNDS,
-    )
-    .expect("premise: the tenure's suffix is recorded");
-    let after = attempted(&storage, &mut dev, 4);
-    landed(&storage, &mut dev);
-    drop(dev);
-    assert_eq!(
-        (counter != first, during, opened, after),
-        (true, Err(FillPublishError::History), true, Ok(())),
-        "the replacement pass refuses the fill of key 3 before its acknowledgment, publishes, and the suffix opens \
-         and acknowledges key 4"
-    );
-    let tenure = warm_tenure(&records, &medium, (4, &[]), &[1, 2, 4], Warm::default());
-    assert_eq!(
-        (tenure.outcome, tenure.lost),
-        (MetadataOutcome::Open, Vec::new())
-    );
-}
-
-/// Replacing the key filled during the first pass keeps the recorded set at the entry cap: the suffix acknowledges
-/// it and the successor serves that key with every checkpoint key.
-#[test]
-fn a_replacement_of_a_first_pass_fill_at_the_entry_cap_is_served_after_host_loss() {
+fn a_replacement_of_a_memory_only_fill_that_reaches_the_entry_cap_is_served_after_host_loss() {
     let cap = layout().entries as u8;
     let (records, medium, kept) = first_tenure(
         cap - 1,
@@ -949,12 +809,13 @@ fn a_replacement_of_a_first_pass_fill_at_the_entry_cap_is_served_after_host_loss
     );
 }
 
-/// Two fills during the first pass bring the membership to the entry cap, and the replacement pass checkpoints
-/// them, so a record of a second pass rebuilds every member at its cut beside each insert recorded after it. A fill
-/// of a new key while that second pass is in flight would be that record's entry past the cap: every fill
-/// acknowledged is served after host loss.
+/// A second pass checkpoints the two memory-only fills that brought the membership to the entry cap, so the record
+/// it publishes rebuilds every member at its cut beside each insert recorded after it. A fill of a new key while
+/// that pass is in flight would be that record's entry past the cap: every fill acknowledged is served after host
+/// loss.
 #[test]
-fn every_fill_acknowledged_during_a_second_pass_at_the_entry_cap_is_served_after_host_loss() {
+fn every_fill_acknowledged_during_a_pass_that_checkpoints_memory_only_fills_is_served_after_host_loss()
+ {
     let cap = layout().entries as u8;
     let (records, medium, kept) = first_tenure(
         cap - 2,
@@ -966,7 +827,7 @@ fn every_fill_acknowledged_during_a_second_pass_at_the_entry_cap_is_served_after
     );
     assert!(
         kept.len() >= usize::from(cap),
-        "premise: the replacement pass checkpoints the fills during the first pass"
+        "premise: the second pass checkpoints the memory-only fills"
     );
     let Tenure { outcome, lost, .. } =
         warm_tenure(&records, &medium, (4, &[]), &kept, Warm::default());

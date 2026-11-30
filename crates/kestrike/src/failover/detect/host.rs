@@ -40,14 +40,8 @@
 //!   an empty vote list never arises here, because a peer with no DEAD vote is not judged.
 //! - DECLARED-FRESH: a peer's declared reading counts, in its local evidence, in [`Watch::liveness`] and so in the
 //!   reading a prober answers with, only from the window close that read it until a heartbeat that reports the
-//!   peer healthy is admitted; the declared reading then reads gray. An unobserved close reads a declaration gray.
-//!   The SELF-SUSPICION count uses the fresh declaration from the close before that gray mask and before an
-//!   exhausted probe cycle's UNKNOWN mask.
-//!   The declared count reads the health bit of each admitted heartbeat in sequence order, whatever its age: an
-//!   unhealthy heartbeat delivered late counts until a newer healthy one is admitted, and the replay floor refuses
-//!   every older one after it. A sender whose newer heartbeats trail older unhealthy ones by `D` windows can
-//!   therefore read declared after it recovered, which costs an avoidable move and leaves ownership to the takeover
-//!   compare-and-swap.
+//!   peer healthy is admitted; the declared reading then reads gray. The SELF-SUSPICION count uses the fresh
+//!   declaration from the close before an exhausted probe cycle's UNKNOWN mask.
 //! - DECLARED-BRAKE: while the declarations of at least `self_suspect` peers stand, every declared suspicion and
 //!   declared vote reads gray to the arbiter, so a correlated declaration nominates only with a second observer
 //!   class, and silent peers still nominate. A peer's declaration stands from its first declared reading until a
@@ -249,9 +243,9 @@ struct Watched {
     boot: Option<([u8; 16], u64)>,
     /// The highest boot stamp admitted for this host. Admitting a lower stamp preserves the floor.
     stamp_floor: u64,
-    /// The last admitted healthy heartbeat's observation generation and the greatest receipt time in the current run
-    /// of healthy heartbeats in that generation; `None` from an admitted unhealthy heartbeat until the next healthy
-    /// one.
+    /// The observation generation the last admitted heartbeat arrived in and its latest receipt time in that
+    /// generation. A track, a retrack and a reboot each open a newer generation, and the heartbeat that establishes
+    /// a reboot arrives in the generation it opens.
     heard: Option<(ObservationGeneration, u64)>,
     liveness: Liveness,
     phase: Phase,
@@ -726,15 +720,12 @@ impl Watch {
         p.boot = Some(boot);
         p.stamp_floor = p.stamp_floor.max(header.booted_at_us);
         let generation = peer_of(&self.detector, p.slot).generation();
-        // A receipt time may precede an earlier heartbeat's, and the later of the two dates the evidence. An unhealthy
-        // heartbeat clears `p.heard`, so the next healthy heartbeat starts a new run of receipt times.
-        p.heard = header.healthy.then(|| {
-            let at = match p.heard {
-                Some((heard, at)) if heard == generation => at.max(now),
-                _ => now,
-            };
-            (generation, at)
-        });
+        // A receipt time may precede an earlier heartbeat's, and the later of the two dates the evidence.
+        let at = match p.heard {
+            Some((heard, at)) if heard == generation => at.max(now),
+            _ => now,
+        };
+        p.heard = Some((generation, at));
         if header.healthy && header.pending == 0 {
             p.idle = p.idle.saturating_add(1);
         }
@@ -1247,19 +1238,18 @@ impl Watch {
             .map(|p| self.evidence(p))
     }
 
-    /// Whether an ALIVE reading of `host` rests on a recent healthy heartbeat at `now`: the newest heartbeat the
-    /// detector admitted reported the peer healthy and arrived in the peer's current observation generation, the
-    /// latest receipt time among the healthy heartbeats admitted in that generation since the last unhealthy one is
-    /// at most `h + jitter` before `now` and less than `D·h - tau - jitter` before it, and the peer's counters hold
-    /// fewer than `D` consecutive empty windows and fewer than `D` stalled windows. The age is the elapsed time from
-    /// that receipt time to `now` on this observer's clock.
+    /// Whether an ALIVE reading of `host` rests on a recent heartbeat at `now`: the detector admitted one in the
+    /// peer's current observation generation at most `h + jitter` before `now` and less than `D·h - tau - jitter`
+    /// before it, and the peer's counters hold fewer than `D` consecutive empty windows and fewer than `D` stalled
+    /// windows. The age is this observer's elapsed time since the receipt, so the answer depends on no window
+    /// boundary.
     ///
     /// An observer that suspects a silent `host` has closed `D` empty windows, so `host`'s last heartbeat reached it
     /// at least `D·h` earlier by its clock. Where that heartbeat reached this observer at most `jitter` later and
     /// the two clocks differ by at most `tau` over that span, it is at least `D·h - tau - jitter` old here, and
-    /// `hears` is false. Healthy heartbeats that arrive at most `h + jitter` apart with no unhealthy one between them
-    /// keep `hears` true between arrivals where `2·jitter + tau < (D - 1)·h`; under bounds with a larger jitter or
-    /// clock error the second limit reads false for the rest of such a gap.
+    /// `hears` is false. Heartbeats that arrive at most `h + jitter` apart keep `hears` true between arrivals where
+    /// `2·jitter + tau < (D - 1)·h`; under bounds with a larger jitter or clock error the second limit reads false
+    /// for the rest of such a gap.
     pub fn hears(&self, host: Host, now: u64) -> bool {
         let b = &self.bounds.detect;
         // Invariant: `new` validated `d * h > tau + jitter + h`, so neither term overflows and the second is at least

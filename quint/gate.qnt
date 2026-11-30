@@ -51,8 +51,8 @@ module gate {
     st' = if (ok) {...st, step: REPORT, pending: false, ev: event("acquire", "ok")}
       else {...refused(st, "command", "acquire"), failed: ACQUIRE, machine: "withdrawn"}
   }
-  /// The Report completes with `view`. The sole view passes the gate: the machine crosses the boundary, the driver
-  /// admits medium commands once, the readiness word loads and the bootstrap submits its first medium command.
+  /// The Report completes with `view`. The sole view passes the gate: the driver admits medium commands once, the
+  /// machine crosses the boundary, the readiness word loads and the bootstrap submits its first medium command.
   /// Retirement evidence withdraws the machine with the flip request; a deposing status withdraws it with none.
   action report(view: str): bool = all {count, running(st), st.pending, st.step == REPORT,
     st' = if (view == "sole") {...st, pending: false, outcome: "fenced", machine: "recovering", admissions: st.admissions + 1,

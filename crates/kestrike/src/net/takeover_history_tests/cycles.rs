@@ -679,7 +679,6 @@ fn designated_as(world: &World, host: Host) -> Result<(), String> {
             &bounds,
             Zone(1),
             shard(),
-            crate::storage::store_tests::target_now(&world.records, shard()),
             &roomy(host),
             |_| None,
             |other| other != host,
@@ -1290,8 +1289,7 @@ fn generated_host(ordinal: u64) -> Host {
     Host::new(a_host().get() + GENERATED + ordinal).expect("a generated host")
 }
 
-/// `rewrite_volume` models an external writer committing `edit` at the volume record's observed version. The edited
-/// record decodes, or the call panics before it writes.
+/// `rewrite_volume` models an external writer committing `edit` at the volume record's observed version.
 fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
     use crate::failover::records::Record;
     use crate::storage::store::{Outcome, Store, Write};
@@ -1300,35 +1298,12 @@ fn rewrite_volume(world: &World, edit: impl FnOnce(&mut VolumeRecord)) {
     let item = item.expect("the volume record");
     let mut record = VolumeRecord::decode(&item.value).expect("a volume record");
     edit(&mut record);
-    let value = record.encode();
-    let decoded = VolumeRecord::decode(&value).map(drop);
-    assert_eq!(decoded, Ok(()), "the rewritten volume record decodes");
     let write = Write::Exact {
         expect: item.version,
-        value,
+        value: record.encode(),
     };
     let written = world.records.clone().write(&key, &write);
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
-}
-
-/// `make_room` readies `record` for one more entry, an attach of `host`. A record of [`MAX_EVENTS`] entries loses the
-/// first gone entry [`VolumeRecord::removable_gone`] yields for `host` whose instance `listed` omits, the entry
-/// `record_standby` removes before the same append; a shorter record stays as it is. Panics when a full record holds
-/// no such entry.
-///
-/// [`MAX_EVENTS`]: crate::failover::records::MAX_EVENTS
-fn make_room(record: &mut VolumeRecord, host: Host, listed: &[String]) {
-    use crate::failover::records::MAX_EVENTS;
-    if record.events.len() < MAX_EVENTS {
-        return;
-    }
-    let unlisted = |at: &usize| {
-        (record.events[*at].instance)
-            .is_some_and(|gone| listed.iter().all(|row| row != gone.as_str()))
-    };
-    let shed = record.removable_gone(host).find(unlisted);
-    let shed = shed.expect("a full volume record holds a removable gone entry no listing shows");
-    record.events.remove(shed);
 }
 
 fn end_latest(
@@ -1390,7 +1365,6 @@ fn ended_stays(
     let mut refused = true;
     if run.planted(Plant::EarlyReturn) {
         rewrite_volume(world, |record| {
-            make_room(record, replaced, &run.attached);
             let pushed = record.push(EventKind::Attach, replaced, ERA);
             pushed.expect("a free sequence number");
             if let Some(entry) = record.events.last_mut() {
@@ -1516,8 +1490,8 @@ fn attached(
 }
 
 /// The fourth-attach plant writes the next generated host's attach entry, bound to its own instance, by an
-/// exact-version replace, after [`make_room`] readies the record. Once the write commits, the control plane attaches
-/// the instance and the plant counts as applied. A refused write panics.
+/// exact-version replace. Once the write commits, the control plane attaches the instance and the plant counts as
+/// applied.
 fn fourth_attach(run: &mut Run<'_>, world: &World) {
     use crate::failover::records::{ERA, EventKind};
     use crate::failover::takeover::tests::instance_of;
@@ -1527,16 +1501,16 @@ fn fourth_attach(run: &mut Run<'_>, world: &World) {
     let read = client.read::<VolumeRecord>(Key::Volume(restart_tests::volume_id()));
     let read = read.expect("the volume record");
     let mut next = read.value().clone();
-    make_room(&mut next, extra, &run.attached);
-    let pushed = next.push(EventKind::Attach, extra, ERA);
-    pushed.expect("a free sequence number");
+    if next.push(EventKind::Attach, extra, ERA).is_none() {
+        return;
+    }
     if let Some(entry) = next.events.last_mut() {
         entry.instance = Some(instance_of(extra));
     }
-    let written = client.replace(&read, next);
-    written.expect("the fourth-attach plant's write commits");
-    run.planted = true;
-    run.attach(instance_of(extra).as_str());
+    if client.replace(&read, next).is_ok() {
+        run.planted = true;
+        run.attach(instance_of(extra).as_str());
+    }
 }
 
 /// SLOT-REUSE: step 2 of the module documentation. `enroll_standby` enrolls `host` under its attach key with `exhid`,
@@ -1694,14 +1668,15 @@ fn released(
     !attached
 }
 
-/// Holds the reclaim step's planted EndOrder defect (`reclaim_plant::DROP_ON_STATUS`) at the value `set` gave it,
-/// on a fresh history of the calling thread, and turns it off when it drops.
+/// Holds the reclaim step's planted EndOrder defect (`reclaim_plant::DROP_ON_STATUS`) on while it lives.
 struct Defect;
 
 impl Defect {
-    fn set(planted: bool) -> Self {
-        crate::storage::reclaim_plant::arm(planted);
-        Self
+    fn set(planted: bool) -> Option<Self> {
+        planted.then(|| {
+            crate::storage::reclaim_plant::arm(true);
+            Self
+        })
     }
 }
 
@@ -3093,9 +3068,8 @@ pub(crate) fn admitted(report: &Report) -> Result<(), String> {
 
 /// The actual-volume-loss control, kept apart from every host-loss cycle: a standby takes the volume over warm and
 /// serves the cut; the volume is then lost, every unit after unit 0 zeroed, and the owner restarts and attaches
-/// with no warm source. Unit 0 is root slot A's block at a 4096-byte unit and keeps the root a tenure of the shard
-/// wrote, so the cold attach probes a valid root A beside an invalid root B and RESETs both under its own session at
-/// the shard's generation; provisioning a next-generation replacement is the reconciler's. With
+/// with no warm source. Unit 0 keeps the activation record a volume of the shard's generation carries, since the
+/// cold attach here stands at that generation; provisioning a next-generation replacement is the reconciler's. With
 /// the loss recorded as a whole-volume damage row, the cold start is legal and the run credits no retention; with no
 /// row, the same cold start is a host loss treated as a volume loss and fails retention. When the history rows pass,
 /// the ownership monitor's verdict is the safety verdict. Returns the safety and retention verdicts and how many

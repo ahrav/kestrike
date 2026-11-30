@@ -1,13 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use crate::failover::attachments::Unlisted;
 use crate::failover::loss::Health;
-use crate::failover::records::{ERA, Host, VolumeId};
+use crate::failover::records::{ERA, VolumeId};
 use crate::failover::report::tests as report_tests;
-use crate::failover::report::{
-    BOOTS, BootAdmission, BuildIdentity, Gauge, HostReport, Reader, ReportKey, Writer,
-};
+use crate::failover::report::{BOOTS, BuildIdentity, Gauge, HostReport, Reader, ReportKey, Writer};
 use crate::failover::sim::host;
 use crate::failover::standbys::Zone as ZoneNumber;
 use crate::failover::standbys::tests::report_of;
@@ -80,30 +78,8 @@ struct Zone {
     rule: HostRule,
     directory: Directory<ReconcilerProjection>,
     reports: ReportMemory,
-    slots: Slots,
     instances: InstanceMemory,
     tick: u64,
-}
-
-/// The slots a reader keeps each host's boots in while it keeps fewer than [`BOOTS`] of them: a boot keeps the slot
-/// of its first report.
-#[derive(Default)]
-struct Slots(BTreeMap<Host, Vec<[u8; 16]>>);
-
-impl Slots {
-    fn admission(&mut self, report: &HostReport) -> BootAdmission {
-        let boots = self.0.entry(report.writer.host).or_default();
-        match boots.iter().position(|&boot| boot == report.writer.boot) {
-            Some(slot) => BootAdmission::Kept { slot },
-            None => {
-                assert!(boots.len() < BOOTS, "a test feeds at most {BOOTS} boots");
-                boots.push(report.writer.boot);
-                BootAdmission::New {
-                    slot: boots.len() - 1,
-                }
-            }
-        }
-    }
 }
 
 impl Zone {
@@ -114,7 +90,6 @@ impl Zone {
             rule: HostRule::of(bounds),
             directory,
             reports,
-            slots: Slots::default(),
             instances: InstanceMemory::new(bounds),
             tick: 0,
         }
@@ -134,12 +109,7 @@ impl Zone {
     }
 
     fn report(&mut self, sequence: u64, now_us: u64) {
-        self.accept(report(1, sequence), now_us);
-    }
-
-    fn accept(&mut self, report: HostReport, now_us: u64) {
-        let admission = self.slots.admission(&report);
-        self.reports.accepted(report, admission, now_us);
+        self.reports.accepted(report(1, sequence), now_us);
     }
 
     fn observe(
@@ -188,14 +158,6 @@ impl Zone {
         let state = self.directory.host(host(number)).unwrap().state;
         let silence = self.reports.silence(host(number), now_us);
         verdict(&self.rule, state, silence, self.evidence(number))
-    }
-
-    /// `loop_verdict` computes the verdict that `ZoneLoop::verdicts` gives host 1.
-    fn loop_verdict(&self, now_us: u64) -> HostEvidence {
-        let state = self.directory.host(host(1)).unwrap().state;
-        let silence = self.reports.silence(host(1), now_us);
-        let answered_us = self.reports.answered_us(host(1), now_us);
-        tick_evidence(&self.rule, state, silence, answered_us, self.evidence(1))
     }
 }
 
@@ -252,7 +214,7 @@ fn a_new_boot_at_the_same_sequence_is_an_advance() {
     zone.report(3, START);
     let mut rebooted = report(1, 3);
     rebooted.writer.boot = [0x5c; 16];
-    zone.accept(rebooted.clone(), START + 50 * S);
+    zone.reports.accepted(rebooted.clone(), START + 50 * S);
     zone.list(Ok(&[running(1)]), START + 50 * S);
     assert_eq!(zone.verdict(START + 50 * S), HostEvidence::Live);
 }
@@ -263,7 +225,7 @@ fn a_report_of_a_superseded_boot_is_no_advance_and_the_live_boot_advances_again(
     zone.report(1, START);
     let mut rebooted = report(1, 1);
     rebooted.writer.boot = [0x5c; 16];
-    zone.accept(rebooted.clone(), START + S);
+    zone.reports.accepted(rebooted.clone(), START + S);
     let stamped = silence(true, 49 * S);
     assert_eq!(zone.reports.silence(host(1), START + 50 * S), stamped);
     zone.report(2, START + 50 * S);
@@ -274,13 +236,13 @@ fn a_report_of_a_superseded_boot_is_no_advance_and_the_live_boot_advances_again(
         silence(true, 54 * S)
     );
     rebooted.sequence = 2;
-    zone.accept(rebooted.clone(), START + 60 * S);
+    zone.reports.accepted(rebooted.clone(), START + 60 * S);
     assert_eq!(
         zone.reports.silence(host(1), START + 60 * S),
         silence(true, 0)
     );
     rebooted.sequence = 3;
-    zone.accept(rebooted.clone(), START + 70 * S);
+    zone.reports.accepted(rebooted.clone(), START + 70 * S);
     assert_eq!(
         zone.reports.silence(host(1), START + 70 * S),
         silence(true, 0)
@@ -292,49 +254,28 @@ fn a_report_of_a_superseded_boot_is_no_advance_and_the_live_boot_advances_again(
     );
 }
 
-/// Each earlier boot holds its own rise since the last stamp, so a rise of another earlier boot leaves it, and
-/// every stamp clears them all: a current-boot advance, a promotion and a new boot.
 #[test]
-fn each_earlier_boot_holds_its_own_rise_until_a_stamp() {
+fn a_higher_sequence_of_another_earlier_boot_moves_the_returning_mark() {
     let mut zone = Zone::new();
     let of_boot = |boot: u8, sequence: u64| {
         let mut report = report(1, sequence);
         report.writer.boot = [boot; 16];
         report
     };
-    let held = |zone: &Zone| {
-        let latest = zone.reports.latest(host(1)).unwrap();
-        (latest.writer.boot[0], latest.sequence)
-    };
-    let stamped = |zone: &Zone, now_us: u64| zone.reports.silence(host(1), now_us).silent_us;
-    zone.accept(of_boot(1, 1), START);
-    zone.accept(of_boot(2, 1), START + S);
-    zone.accept(of_boot(3, 1), START + 2 * S);
-    zone.accept(of_boot(1, 2), START + 10 * S);
-    zone.accept(of_boot(2, 2), START + 20 * S);
-    assert_eq!(stamped(&zone, START + 20 * S), 18 * S);
-    zone.accept(of_boot(1, 3), START + 30 * S);
-    assert_eq!((stamped(&zone, START + 30 * S), held(&zone)), (0, (1, 3)));
-    zone.accept(of_boot(2, 3), START + 40 * S);
+    zone.reports.accepted(of_boot(1, 1), START);
+    zone.reports.accepted(of_boot(2, 1), START + S);
+    zone.reports.accepted(of_boot(3, 1), START + 2 * S);
+    zone.reports.accepted(of_boot(1, 2), START + 10 * S);
+    zone.reports.accepted(of_boot(2, 2), START + 20 * S);
+    zone.reports.accepted(of_boot(1, 3), START + 30 * S);
     assert_eq!(
-        (stamped(&zone, START + 40 * S), held(&zone)),
-        (10 * S, (1, 3))
+        zone.reports.silence(host(1), START + 30 * S),
+        silence(true, 28 * S)
     );
-    zone.accept(of_boot(2, 4), START + 50 * S);
-    assert_eq!((stamped(&zone, START + 50 * S), held(&zone)), (0, (2, 4)));
-    zone.accept(of_boot(1, 4), START + 60 * S);
-    zone.accept(of_boot(4, 1), START + 70 * S);
-    assert_eq!((stamped(&zone, START + 70 * S), held(&zone)), (0, (4, 1)));
-    zone.accept(of_boot(1, 5), START + 80 * S);
+    zone.reports.accepted(of_boot(1, 4), START + 40 * S);
     assert_eq!(
-        (stamped(&zone, START + 80 * S), held(&zone)),
-        (10 * S, (4, 1))
-    );
-    zone.accept(of_boot(4, 2), START + 90 * S);
-    zone.accept(of_boot(1, 6), START + 100 * S);
-    assert_eq!(
-        (stamped(&zone, START + 100 * S), held(&zone)),
-        (10 * S, (4, 2))
+        zone.reports.silence(host(1), START + 40 * S),
+        silence(true, 0)
     );
 }
 
@@ -348,7 +289,7 @@ fn a_report_the_memory_already_recorded_keeps_the_current_boot_and_the_held_repo
     zone.report(1, START);
     let mut rebooted = report(1, 1);
     rebooted.writer.boot = [0x5c; 16];
-    zone.accept(rebooted.clone(), START + S);
+    zone.reports.accepted(rebooted.clone(), START + S);
     zone.report(2, START + 50 * S);
     let first_boot = report(1, 2).writer.boot;
     let held = |zone: &Zone| {
@@ -364,7 +305,7 @@ fn a_report_the_memory_already_recorded_keeps_the_current_boot_and_the_held_repo
         );
     };
     unchanged(&zone);
-    zone.accept(rebooted, START + 55 * S);
+    zone.reports.accepted(rebooted, START + 55 * S);
     unchanged(&zone);
     zone.report(1, START + 56 * S);
     unchanged(&zone);
@@ -407,9 +348,8 @@ impl Sealer {
 }
 
 fn intake(reader: &mut Reader, reports: &mut ReportMemory, bytes: &[u8], now_us: u64) {
-    let accepted = reader.accept_boot(bytes, |_| Some(ReportKey::derive(&KEY)));
-    let (report, admission) = accepted.unwrap();
-    reports.accepted(report, admission, now_us);
+    let accepted = reader.accept(bytes, |_| Some(ReportKey::derive(&KEY)));
+    reports.accepted(accepted.unwrap(), now_us);
 }
 
 #[test]
@@ -462,107 +402,6 @@ fn reports_alternating_between_two_recorded_boots_keep_the_host_live() {
     }
     assert_eq!(zone.verdict(now_us), HostEvidence::Live);
     assert_eq!(zone.reports.silence(host(1), now_us), silence(true, 0));
-}
-
-/// Once a third boot becomes current, alternating reports from the two earlier boots keep the last advance within
-/// `TICK`, and the host reads live in the raw verdict and in the loop's.
-#[test]
-fn two_earlier_boots_that_alternate_keep_the_running_host_live() {
-    let mut zone = Zone::new();
-    let mut reader = Reader::default();
-    let (mut backlog, mut running, mut stray) = (Sealer::new(), Sealer::new(), Sealer::new());
-    intake(&mut reader, &mut zone.reports, &backlog.seal(1_000), START);
-    let first = running.seal(2_000);
-    intake(&mut reader, &mut zone.reports, &first, START + S);
-    let stray = stray.seal(500);
-    intake(&mut reader, &mut zone.reports, &stray, START + 2 * S);
-    let mut now_us = START + 2 * S;
-    for period in 1..=20 {
-        now_us = START + period * TICK;
-        let delayed = backlog.seal(1_000 + period);
-        intake(&mut reader, &mut zone.reports, &delayed, now_us);
-        now_us += S;
-        let live = running.seal(2_000 + period);
-        intake(&mut reader, &mut zone.reports, &live, now_us);
-        zone.list(Ok(&[impaired(1)]), now_us);
-    }
-    let silent_us = zone.reports.silence(host(1), now_us).silent_us;
-    assert!(silent_us <= TICK, "the last stamp is {silent_us} us old");
-    assert_eq!(zone.verdict(now_us), HostEvidence::Live);
-    assert_eq!(zone.loop_verdict(now_us), HostEvidence::Live);
-}
-
-/// After five boots, delayed higher sequences of the boots the reader still keeps stamp no advance and leave the
-/// last boot's report latest, so a terminated instance never reads `Conflict` and reads lost once the last advance
-/// is past the silent window.
-#[test]
-fn a_delayed_report_of_a_boot_the_reader_keeps_stamps_no_advance() {
-    let mut zone = Zone::new();
-    let mut reader = Reader::default();
-    let mut boots: Vec<Sealer> = (0..5).map(|_| Sealer::new()).collect();
-    let order = [(1, 2_000), (2, 3_000), (3, 4_000), (0, 1_000), (4, 5_000)];
-    let mut now_us = START;
-    for (boot, sealed_at_us) in order {
-        let bytes = boots[boot].seal(sealed_at_us);
-        intake(&mut reader, &mut zone.reports, &bytes, now_us);
-        now_us += S;
-    }
-    let last = now_us - S;
-    let held = |zone: &Zone| zone.reports.latest(host(1)).unwrap().writer.boot;
-    let last_boot = held(&zone);
-    zone.hold(&[terminated(1)], last, last + 50 * S);
-    let delayed = [(1, 2_010), (2, 3_010), (3, 4_010)];
-    for (window, (boot, sealed_at_us)) in (1..).zip(delayed) {
-        let at = last + window * 55 * S;
-        zone.hold(&[terminated(1)], at - 5 * S, at);
-        let bytes = boots[boot].seal(sealed_at_us);
-        intake(&mut reader, &mut zone.reports, &bytes, at);
-        assert_eq!(
-            zone.reports.silence(host(1), at),
-            silence(true, at - last),
-            "the delayed report of boot {boot} stamped an advance"
-        );
-        assert_eq!(held(&zone), last_boot);
-        assert_ne!(zone.verdict(at), HostEvidence::Conflict);
-        assert_ne!(zone.loop_verdict(at), HostEvidence::Conflict);
-    }
-    assert_eq!(zone.verdict(last + 165 * S), HostEvidence::Lost);
-}
-
-/// A memory that restarts beside a reader that keeps its boots, as on a directory that names another instance,
-/// takes the first report as its baseline, and the later delayed reports of the boots the reader keeps stamp no
-/// advance, so the terminated instance reads lost a silent window after the baseline.
-#[test]
-fn a_restarted_memory_stamps_no_boot_the_reader_keeps() {
-    let mut zone = Zone::new();
-    let mut reader = Reader::default();
-    let mut boots: Vec<Sealer> = (0..3).map(|_| Sealer::new()).collect();
-    for (boot, sealer) in (0u64..).zip(boots.iter_mut()) {
-        let bytes = sealer.seal(1_000 * (boot + 1));
-        intake(&mut reader, &mut zone.reports, &bytes, START + boot * S);
-    }
-    zone.redirect(renamed(1), START + 3 * S);
-    for (boot, sealer) in (0u64..).zip(boots.iter_mut()) {
-        let bytes = sealer.seal(1_000 * (boot + 1) + 10);
-        intake(
-            &mut reader,
-            &mut zone.reports,
-            &bytes,
-            START + (boot + 1) * TICK,
-        );
-    }
-    let baseline = START + TICK;
-    assert_eq!(
-        zone.reports.silence(host(1), START + 3 * TICK),
-        silence(false, 2 * TICK)
-    );
-    let lost = baseline + 61 * S;
-    zone.hold(&[terminated(9)], START + 3 * TICK, lost);
-    assert_eq!(zone.verdict(lost), HostEvidence::Lost);
-    assert_eq!(zone.loop_verdict(lost), HostEvidence::Unknown);
-    let answered = START + 3 * TICK + 61 * S;
-    zone.hold(&[terminated(9)], lost, answered);
-    assert_eq!(zone.loop_verdict(answered), HostEvidence::Lost);
 }
 
 #[test]
@@ -618,11 +457,11 @@ fn a_superseded_boot_s_report_leaves_the_current_boot_s_report_latest() {
     zone.report(1, START);
     let mut rebooted = report(1, 1);
     rebooted.writer.boot = [0x5c; 16];
-    zone.accept(rebooted.clone(), START + S);
+    zone.reports.accepted(rebooted.clone(), START + S);
     let stamped = zone.reports.silence(host(1), START + 10 * S);
     let mut delayed = report(1, 7);
     delayed.host.detector.self_suspect_us = Some(9);
-    zone.accept(delayed.clone(), START + 10 * S);
+    zone.reports.accepted(delayed.clone(), START + 10 * S);
     let latest = zone.reports.latest(host(1)).unwrap();
     assert_eq!((latest.writer.boot, latest.sequence), ([0x5c; 16], 1));
     assert_eq!(zone.reports.silence(host(1), START + 10 * S), stamped);
@@ -637,19 +476,19 @@ fn the_boot_that_keeps_advancing_becomes_current_again() {
     zone.report(1, START);
     let mut running = report(1, 1);
     running.writer.boot = [0x5c; 16];
-    zone.accept(running.clone(), START + S);
+    zone.reports.accepted(running.clone(), START + S);
     let mut stray = report(1, 9);
     stray.writer.boot = [0x7d; 16];
-    zone.accept(stray.clone(), START + 2 * S);
+    zone.reports.accepted(stray.clone(), START + 2 * S);
     running.sequence = 2;
-    zone.accept(running.clone(), START + 40 * S);
+    zone.reports.accepted(running.clone(), START + 40 * S);
     assert_eq!(
         zone.reports.latest(host(1)).unwrap().writer.boot,
         [0x7d; 16],
         "one rise is a contender"
     );
     running.sequence = 3;
-    zone.accept(running.clone(), START + 50 * S);
+    zone.reports.accepted(running.clone(), START + 50 * S);
     let latest = zone.reports.latest(host(1)).unwrap();
     assert_eq!((latest.writer.boot, latest.sequence), ([0x5c; 16], 3));
     assert_eq!(zone.reports.silence(host(1), START + 50 * S).silent_us, 0);
@@ -860,62 +699,6 @@ fn a_listing_gap_restarts_dwells_and_a_tick_without_a_listing_has_no_evidence() 
     assert_eq!(zone.verdict(START + 410 * S), HostEvidence::Unknown);
 }
 
-/// A complete listing continues the dwells and absence counts of the previous one only when it comes at most
-/// `LISTING_GAP_TICKS` numbered ticks and at most `LISTING_GAP_TICKS` tick periods of loop time after it. A listing
-/// three numbered ticks on restarts them however little loop time passed, and so does a listing whose loop time
-/// precedes the previous one's.
-#[test]
-fn a_listing_past_the_numbered_gap_or_back_in_time_restarts_dwells_and_counts() {
-    let first = START + 20 * S + S / 2;
-    let mut zone = Zone::new();
-    zone.list(Ok(&[]), first);
-    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
-    zone.tick += LISTING_GAP_TICKS;
-    zone.list(Ok(&[]), START + 40 * S + S / 10);
-    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
-
-    let mut zone = Zone::new();
-    zone.list(Ok(&[]), first);
-    zone.tick += LISTING_GAP_TICKS - 1;
-    zone.list(Ok(&[]), first + 2 * TICK);
-    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 2 });
-
-    let stopped_us = |zone: &Zone| match zone.evidence(1) {
-        InstanceEvidence::Listed { stopped_us, .. } => stopped_us,
-        other => panic!("{other:?}"),
-    };
-    let mut zone = Zone::new();
-    zone.list(Ok(&[stopped(1)]), START + 100 * S);
-    zone.list(Ok(&[stopped(1)]), START + 95 * S);
-    zone.list(Ok(&[stopped(1)]), START + 115 * S);
-    assert_eq!(stopped_us(&zone), 20 * S);
-    zone.list(Ok(&[]), START + 120 * S);
-    zone.list(Ok(&[]), START + 110 * S);
-    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
-
-    let error = [(
-        volume(1),
-        condition(ListedVolumeState::Error, VolumeStatus::Impaired),
-    )];
-    let mut memory = VolumeMemory::new(&bounds());
-    memory.observe(Ok(&error), 1, first).unwrap();
-    let late = START + 40 * S + S / 10;
-    memory
-        .observe(Ok(&error), 1 + LISTING_GAP_TICKS + 1, late)
-        .unwrap();
-    assert_eq!(memory.health(volume(1), 4), Some(Health::Impaired));
-    let mut memory = VolumeMemory::new(&bounds());
-    memory.observe(Ok(&error), 1, first).unwrap();
-    memory
-        .observe(Ok(&error), 1 + LISTING_GAP_TICKS, late)
-        .unwrap();
-    assert_eq!(memory.health(volume(1), 3), Some(Health::Lost));
-    let mut memory = VolumeMemory::new(&bounds());
-    memory.observe(Ok(&error), 1, first).unwrap();
-    memory.observe(Ok(&error), 2, first - S).unwrap();
-    assert_eq!(memory.health(volume(1), 2), Some(Health::Impaired));
-}
-
 #[test]
 fn a_second_listing_in_one_tick_counts_no_further_absence() {
     let mut zone = Zone::new();
@@ -1020,8 +803,8 @@ fn a_host_of_another_zone_has_no_instance_or_report_evidence() {
     let mut zone = Zone::of(Directory::new(foreign, keys).unwrap());
     let now = START + 900 * S;
     zone.hold(&[running(1), running(2)], START, now - TICK);
-    zone.accept(report(2, 1), now - TICK);
-    zone.accept(report(2, 2), now);
+    zone.reports.accepted(report(2, 1), now - TICK);
+    zone.reports.accepted(report(2, 2), now);
     zone.list(Ok(&[running(1), running(2)]), now);
     assert_eq!(zone.evidence(2), InstanceEvidence::Unlisted);
     assert_eq!(zone.reports.silence(host(2), now), silence(false, 0));
@@ -1690,13 +1473,11 @@ fn differing_rows_for_one_volume_make_the_listing_unusable_in_either_order() {
 fn report_memory_drops_the_hosts_the_directory_leaves_out() {
     let mut reports = ReportMemory::default();
     reports.track(&directory(2, 1), START);
-    let mut slots = Slots::default();
-    for sequence in [1, 2] {
-        for writer in [1, 2] {
-            let report = report(writer, sequence);
-            let admission = slots.admission(&report);
-            reports.accepted(report, admission, START + (sequence - 1) * S);
-        }
+    for writer in [1, 2] {
+        reports.accepted(report(writer, 1), START);
+    }
+    for writer in [1, 2] {
+        reports.accepted(report(writer, 2), START + S);
     }
     reports.track(&directory(1, 1), START + S);
     assert!(reports.silence(host(1), START + S).advanced);
@@ -1707,7 +1488,7 @@ fn report_memory_drops_the_hosts_the_directory_leaves_out() {
 fn report_memory_holds_no_report_of_an_instance_the_directory_replaced() {
     let mut reports = ReportMemory::default();
     reports.track(&directory(1, 1), START);
-    reports.accepted(report(1, 1), BootAdmission::New { slot: 0 }, START);
+    reports.accepted(report(1, 1), START);
     assert_eq!(reports.latest(host(1)).map(|held| held.sequence), Some(1));
     let mut renamed = listing(1, 1);
     renamed.hosts[0].instance = instance(9);
@@ -1802,85 +1583,6 @@ fn an_adverse_relist_in_one_tick_starts_no_count() {
     assert_eq!(memory.health(volume(1), 2), Some(Health::Impaired));
     memory.observe(Ok(&[(volume(1), error)]), 3, at(3)).unwrap();
     assert_eq!(memory.health(volume(1), 3), Some(Health::Lost));
-}
-
-/// A second listing inside a tick keeps an absence count or an error run above one as it stands, a contrary
-/// second listing ends it, and the next tick's listing counts from there.
-#[test]
-fn a_repeat_inside_a_tick_keeps_a_count_above_one_and_a_contrary_repeat_ends_it() {
-    let mut zone = Zone::new();
-    let now = START + 100 * S;
-    zone.list(Ok(&[]), now);
-    zone.list(Ok(&[]), now + TICK);
-    zone.relist(&[], now + TICK + S);
-    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 2 });
-    zone.relist(&[running(1)], now + TICK + 2 * S);
-    zone.list(Ok(&[]), now + 2 * TICK);
-    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
-
-    let error = [(
-        volume(1),
-        condition(ListedVolumeState::Error, VolumeStatus::Impaired),
-    )];
-    let serving = [(
-        volume(1),
-        condition(ListedVolumeState::InUse, VolumeStatus::Ok),
-    )];
-    let mut memory = VolumeMemory::new(&custom_bounds());
-    for tick in 0..4 {
-        observe(&mut memory, &error, tick);
-    }
-    assert_eq!(memory.health(volume(1), 3), Some(Health::Lost));
-    memory.observe(Ok(&error), 3, at(3) + S).unwrap();
-    assert_eq!(memory.health(volume(1), 3), Some(Health::Lost));
-    memory.observe(Ok(&serving), 3, at(3) + 2 * S).unwrap();
-    observe(&mut memory, &error, 4);
-    assert!(memory.erring(volume(1), 4));
-    assert_eq!(memory.health(volume(1), 4), Some(Health::Impaired));
-}
-
-/// A failed listing and a listing with two differing rows for one volume leave their own tick without a complete
-/// listing at once: a judgement on that tick reads no health and an incomplete view, even with the judged volume
-/// the only one named.
-#[test]
-fn a_failed_or_conflicting_listing_leaves_its_own_tick_incomplete_at_once() {
-    let error = condition(ListedVolumeState::Error, VolumeStatus::Impaired);
-    let serving = condition(ListedVolumeState::InUse, VolumeStatus::Ok);
-    let conflicting = [(volume(1), error), (volume(1), serving)];
-    for listing in [Err(Unlisted), Ok(&conflicting[..])] {
-        let mut memory = VolumeMemory::new(&bounds());
-        observe(&mut memory, &[(volume(1), error)], 0);
-        assert!(memory.judge(volume(1), &named(&[1]), 0).complete);
-        assert_eq!(memory.observe(listing, 0, at(0) + S), Err(Unlisted));
-        let judged = memory.judge(volume(1), &named(&[1]), 0);
-        assert_eq!(
-            (judged.health, judged.complete),
-            (None, false),
-            "{listing:?}"
-        );
-        assert_eq!(memory.unavailable(0).count(), 0);
-    }
-}
-
-/// A listing whose tick number precedes the previous listing's restarts the dwells, the absence counts and the
-/// error runs.
-#[test]
-fn a_listing_of_an_earlier_tick_restarts_dwells_and_counts() {
-    let mut zone = Zone::new();
-    zone.tick = 3;
-    zone.relist(&[], START + 100 * S);
-    zone.tick = 2;
-    zone.relist(&[], START + 100 * S + TICK);
-    assert_eq!(zone.evidence(1), InstanceEvidence::Absent { ticks: 1 });
-
-    let error = [(
-        volume(1),
-        condition(ListedVolumeState::Error, VolumeStatus::Impaired),
-    )];
-    let mut memory = VolumeMemory::new(&bounds());
-    observe(&mut memory, &error, 3);
-    memory.observe(Ok(&error), 2, at(4)).unwrap();
-    assert_eq!(memory.health(volume(1), 2), Some(Health::Impaired));
 }
 
 /// Only the first complete listing in a tick can count toward an instance absence or a volume error run. A later
@@ -1978,8 +1680,7 @@ fn the_answered_window_holds_loss_to_its_configured_bound() {
 
 /// The run of complete views keeps a repeat's value within a tick, extends on the next tick, restarts after a gap
 /// or a change of active volume, and confirms a loss after `needed` views. A confirmation carries to the next tick
-/// of the same lost volume while each judgement reads it lost; one first earned on a tick does not survive an
-/// incomplete repeat of that tick, and a judgement that reads the volume not lost ends a carried one for the tick.
+/// of the same lost volume; one first earned on a tick does not survive an incomplete repeat of that tick.
 #[test]
 fn a_view_run_counts_numbered_ticks_of_one_active_volume() {
     let a = VolumeId::new("vol-0a").unwrap();
@@ -2075,21 +1776,6 @@ fn a_view_run_counts_numbered_ticks_of_one_active_volume() {
     assert!(
         !next(Some(two), b, 7, false, true).confirmed,
         "another volume"
-    );
-    let broken = next(Some(two), a, 7, true, false);
-    assert_eq!(
-        broken,
-        run(Some(a), 7, 3, false, false),
-        "not lost ends the carried confirmation"
-    );
-    assert_eq!(
-        next(Some(broken), a, 7, false, true),
-        run(Some(a), 7, 0, false, false),
-        "lost again on the tick, incomplete"
-    );
-    assert!(
-        next(Some(broken), a, 7, true, true).confirmed,
-        "lost again on the tick, complete past the run"
     );
     let saturated = run(Some(a), 5, u32::MAX, true, false);
     assert_eq!(next(Some(saturated), a, 6, true, true).views, u32::MAX);

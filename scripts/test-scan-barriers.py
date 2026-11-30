@@ -4,8 +4,6 @@ decoder vectors against both predicates, neighbor barriers, admission
 refusals with the inspected extent, artifact selection and the build identity."""
 
 import contextlib
-import copy
-import hashlib
 import importlib.util
 import io
 import json
@@ -64,20 +62,12 @@ def elf(functions, machine=scan.EM_AARCH64, kind=scan.ET_DYN, flags=scan.SHF_EXE
     return image[:len(image) - truncate] if truncate else image
 
 
-def recorded(path):
-    """The JSON document a scan wrote at `path`; a missing or undecodable file fails the calling test."""
-    try:
-        return json.loads(Path(path).read_text())
-    except (OSError, ValueError) as error:
-        raise AssertionError(f"the scan left no JSON document at {path}: {error}") from error
-
-
 class ScanBarriers(unittest.TestCase):
     def run_scan(self, image, sites=SITES):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "kestrike"
             path.write_bytes(image)
-            code, report, _ = scan.scan(path, sites, IDENTITY, {"profile": "dev"})
+            code, report = scan.scan(path, sites, IDENTITY, {"profile": "dev"})
         return code, report
 
     def site(self, report, name):
@@ -193,7 +183,7 @@ class ScanBarriers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "kestrike"
             path.write_bytes(elf([("begin", [ISH]), ("run", [ISHLD])]))
-            code, report, _ = scan.scan(path, SITES, suffixed, None)
+            code, report = scan.scan(path, SITES, suffixed, None)
         self.assertEqual(code, scan.CREDITED, report)
 
     def test_a_demangler_that_drops_a_name_is_refused(self):
@@ -201,7 +191,7 @@ class ScanBarriers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "kestrike"
             path.write_bytes(elf([("begin", [ISH]), ("run", [ISHLD])]))
-            code, report, _ = scan.scan(path, SITES, dropping, None)
+            code, report = scan.scan(path, SITES, dropping, None)
         self.assertEqual(code, scan.REFUSED)
         self.assertIn("returned", report["reason"])
 
@@ -216,8 +206,7 @@ class ScanBarriers(unittest.TestCase):
             for sites in ([], [{"site": "a", "symbol": "s", "order": "seqcst"}],
                           [{"site": "a", "symbol": "s", "order": "release"}, {"site": "b", "symbol": "s", "order": "release"}],
                           [{"site": "a", "order": "release"}], [{"site": "a", "symbol": "", "order": "release"}],
-                          [{"site": "a", "symbol": 5, "order": "release"}], ["a"], [{"symbol": "s", "order": "release"}],
-                          [{"site": "a", "symbol": "s", "order": "release"}, {"site": "a", "symbol": "t", "order": "release"}]):
+                          [{"site": "a", "symbol": 5, "order": "release"}], ["a"], [{"symbol": "s", "order": "release"}]):
                 path.write_text(json.dumps({"sites": sites}))
                 with self.subTest(sites=sites), self.assertRaises(scan.Refusal):
                     scan.load_declaration(path)
@@ -257,7 +246,7 @@ class ScanBarriers(unittest.TestCase):
             revision = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
             self.assertEqual(identity, {
                 "revision": revision, "ci": {"GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"},
-                "executable": str(exe), "sha256": hashlib.sha256(b"").hexdigest(), "profile": "test", "cargo_profile": profile, "lto": "false",
+                "executable": str(exe), "profile": "test", "cargo_profile": profile, "lto": "false",
                 "profile_env": {"CARGO_PROFILE_DEV_LTO": "false", "CARGO_PROFILE_DEV_OPT_LEVEL": "1"},
                 "rustflags": "-C symbol-mangling-version=v0", "target_features": ["neon", "lse"],
                 "native_build": ["- SPDK 25.5.1", "- rustc 1.99.0"]})
@@ -287,88 +276,6 @@ class ScanBarriers(unittest.TestCase):
                               "--declaration", str(tmp / "decl.json"), "--demangler", "cat"])
             self.assertEqual(code, scan.MISSING)
             self.assertEqual(self.site(json.loads((tmp / "r.json").read_text()), "run")["verdict"], "fail")
-
-    def test_the_extents_record_judges_to_the_report_it_was_scanned_with(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            (tmp / "x").write_bytes(elf([("begin", [NOP, ISH, RET]), ("run", [ISHST, RET])]))
-            (tmp / "decl.json").write_text(json.dumps({"sites": SITES}))
-            code = scan.main(["scan", "--executable", str(tmp / "x"), "--output", str(tmp / "r.json"),
-                              "--declaration", str(tmp / "decl.json"), "--demangler", "cat",
-                              "--extents", str(tmp / "e.json")])
-            report, extents = json.loads((tmp / "r.json").read_text()), json.loads((tmp / "e.json").read_text())
-        self.assertEqual(code, scan.MISSING)
-        self.assertEqual(extents["sha256"], report["sha256"])
-        self.assertEqual(scan.judge(extents, SITES), (code, report["sites"], report["credited"]))
-        extents["sites"]["run"]["words"][0] = f"{ISH:#010x}"
-        self.assertEqual(scan.judge(extents, SITES)[0], scan.CREDITED)
-        del extents["sites"]["run"]
-        self.assertEqual(self.site({"sites": scan.judge(extents, SITES)[1]}, "run")["verdict"], "refused")
-
-    def test_an_extents_record_of_another_machine_or_shape_is_malformed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            (tmp / "x").write_bytes(elf([("begin", [NOP, ISH, RET]), ("run", [ISHLD, RET])]))
-            (tmp / "decl.json").write_text(json.dumps({"sites": SITES}))
-            scan.main(["scan", "--executable", str(tmp / "x"), "--output", str(tmp / "r.json"),
-                       "--declaration", str(tmp / "decl.json"), "--demangler", "cat", "--extents", str(tmp / "e.json")])
-            extents = recorded(tmp / "e.json")
-        self.assertEqual(scan.judge(extents, SITES)[0], scan.CREDITED)
-        site = extents["sites"]["begin"]
-        for name, edit in (("machine", lambda e: e.update(machine="x86_64")), ("no machine", lambda e: e.pop("machine")),
-                           ("float size", lambda e: e["sites"]["begin"].update(size=float(site["size"]))),
-                           ("words past the size", lambda e: e["sites"]["begin"].update(words=[*site["words"], f"{NOP:#010x}"])),
-                           ("unaligned address", lambda e: e["sites"]["begin"].update(address="0x1002")),
-                           ("address no hex", lambda e: e["sites"]["begin"].update(address=4096)),
-                           ("calls no list", lambda e: e["sites"]["begin"].update(calls="f"))):
-            with self.subTest(name=name):
-                changed = copy.deepcopy(extents)
-                edit(changed)
-                with self.assertRaises(ValueError):
-                    scan.judge(changed, SITES)
-
-    def test_a_scan_of_another_executable_than_its_identity_hashed_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            (tmp / "x").write_bytes(elf([("begin", [NOP, ISH, RET]), ("run", [ISHLD, RET])]))
-            identity = {"executable": str(tmp / "x"), "sha256": "0" * 64}
-            code, report, extents = scan.scan(tmp / "x", SITES, IDENTITY, identity)
-            self.assertEqual((code, extents), (scan.REFUSED, None))
-            self.assertIn("the build identity hashed", report["reason"])
-            identity["sha256"] = scan.sha256_of(tmp / "x")
-            self.assertEqual(scan.scan(tmp / "x", SITES, IDENTITY, identity)[0], scan.CREDITED)
-
-    def test_a_scan_refuses_an_output_that_is_a_link_or_lies_under_one(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            (tmp / "x").write_bytes(elf([("begin", [NOP, ISH, RET]), ("run", [ISHLD, RET])]))
-            (tmp / "decl.json").write_text(json.dumps({"sites": SITES}))
-            (tmp / "target").write_text("kept\n")
-            (tmp / "real").mkdir()
-            (tmp / "linked").symlink_to(tmp / "real")
-            for output, extents in (("r.json", "e.json"), ("r.json", "target-link"), ("target-link", "e.json"),
-                                    ("linked/r.json", "e.json")):
-                with self.subTest(output=output, extents=extents):
-                    for name in ("r.json", "e.json", "target-link"):
-                        (tmp / name).unlink(missing_ok=True)
-                    (tmp / "target-link").symlink_to(tmp / "target")
-                    err = io.StringIO()
-                    with contextlib.redirect_stderr(err):
-                        code = scan.main(["scan", "--executable", str(tmp / "x"), "--output", str(tmp / output),
-                                          "--declaration", str(tmp / "decl.json"), "--demangler", "cat",
-                                          "--extents", str(tmp / extents)])
-                    self.assertEqual((tmp / "target").read_text(), "kept\n")
-                    self.assertEqual(list((tmp / "real").iterdir()), [])
-                    if "target-link" in (output, extents) or output.startswith("linked"):
-                        self.assertEqual(code, scan.REFUSED, err.getvalue())
-                        self.assertIn("link", err.getvalue())
-                    else:
-                        self.assertEqual(code, scan.CREDITED, err.getvalue())
-            (tmp / "r.json").unlink(missing_ok=True)
-            code = scan.main(["scan", "--executable", str(tmp / "missing"), "--output", str(tmp / "r.json"),
-                              "--declaration", str(tmp / "decl.json"), "--demangler", "cat", "--extents", str(tmp / "e2.json")])
-            self.assertEqual(code, scan.REFUSED)
-            self.assertFalse((tmp / "e2.json").exists())
 
 
 if __name__ == "__main__":

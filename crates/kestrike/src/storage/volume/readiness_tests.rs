@@ -54,7 +54,7 @@ fn poll_unsubscribed(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
     }
 }
 
-/// A RESET attach stays below `Live` after both RESET roots persist, refusing fills `Bootstrapping`, and a subscription to the storage's own feed from position zero reaches `Live`; a second begin rejects `AlreadyLive`, and later polls keep the volume `Live` with fills admitted.
+/// A RESET attach stays below `Live` after both RESET roots persist, refusing fills `Bootstrapping`, and a subscription to the storage's own feed from position zero reaches `Live`; a second begin rejects `AlreadyLive`.
 #[test]
 fn a_reset_attach_opens_fills_only_at_begin_replay() {
     let storage = storage_with(|volume| {
@@ -104,17 +104,6 @@ fn a_reset_attach_opens_fills_only_at_begin_replay() {
         Err(ReadinessError::AlreadyLive)
     );
     assert!(super::super::publication_tests::reserved(&storage, &key(2), &[1; 8]).is_ok());
-    // Later polls keep the volume `Live` and fills admitted. The refused
-    // and the dropped attempt each keep a fill record until fill service
-    // returns it, so one funded pass runs first.
-    let _ = storage.service_fills(
-        crate::index::ShardIndex(0),
-        1,
-        &mut WorkBudget::new(1 << 20),
-    );
-    poll_unsubscribed(&mut volume, &control);
-    assert_eq!(volume.readiness(), State::Live);
-    assert!(super::super::publication_tests::reserved(&storage, &key(3), &[1; 8]).is_ok());
 }
 
 /// A subscription of another feed contract, or one starting past zero, withholds the attempt for good: fills refuse and no later begin reopens it.

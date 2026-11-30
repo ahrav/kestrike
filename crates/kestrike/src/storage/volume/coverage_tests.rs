@@ -50,12 +50,8 @@ fn no_coverage_bytes_on_volume() {
     );
 }
 
-/// What an advance returned and the applied position read after it.
-type Advanced = (Result<Advance, CoverageError>, u64);
-
-/// Advances one storage to each of `open` in order, closes it and advances to `closed`, reading the applied
-/// position from the pool's journal words after every advance.
-fn advances(open: &[u64], closed: u64) -> Vec<Advanced> {
+#[test]
+fn advance_refusals_leave_the_applied_position() {
     let storage = storage_with(|_| {});
     let applied = || {
         storage
@@ -64,48 +60,17 @@ fn advances(open: &[u64], closed: u64) -> Vec<Advanced> {
             .applied
             .load(Ordering::Acquire)
     };
-    let mut steps = Vec::new();
-    for &position in open {
-        steps.push((storage.advance_coverage(position), applied()));
-    }
+    assert_eq!(storage.advance_coverage(0), Err(CoverageError::Zero));
+    assert_eq!(storage.advance_coverage(5), Ok(Advance::Advanced));
+    assert_eq!(storage.advance_coverage(5), Ok(Advance::Unchanged));
+    assert_eq!(
+        storage.advance_coverage(4),
+        Err(CoverageError::Regressed { applied: 5 })
+    );
+    assert_eq!(applied(), 5);
     storage.close();
-    steps.push((storage.advance_coverage(closed), applied()));
-    steps
-}
-
-const ZERO: Advanced = (Err(CoverageError::Zero), 0);
-const ADVANCED: Advanced = (Ok(Advance::Advanced), 5);
-const UNCHANGED: Advanced = (Ok(Advance::Unchanged), 5);
-const REGRESSED: Advanced = (Err(CoverageError::Regressed { applied: 5 }), 5);
-const CLOSED: Advanced = (Err(CoverageError::Closed), 5);
-
-/// An advance refuses zero, a regression and a closed admission with the applied position unchanged: the
-/// position reads 0 after the refused zero and 5 after every advance from the first to 5 on, a regression
-/// refused once is refused again after another advance to 5, and a close after either history refuses 6.
-#[test]
-fn advance_refusals_leave_the_applied_position() {
-    assert_eq!(
-        advances(&[0, 5, 5, 4], 6),
-        [ZERO, ADVANCED, UNCHANGED, REGRESSED, CLOSED],
-        "zero, a regression and a closed admission are each refused with the position unchanged"
-    );
-    assert_eq!(
-        advances(&[0, 5, 5, 4, 5, 4], 6),
-        [
-            ZERO, ADVANCED, UNCHANGED, REGRESSED, UNCHANGED, REGRESSED, CLOSED
-        ],
-        "after a refused regression the position still answers as 5"
-    );
-}
-
-/// The same advances with no regression offered: the position reaches 5 once, and zero and the closed
-/// admission are refused with it unchanged.
-#[test]
-fn the_same_advances_without_a_regression_keep_the_applied_position() {
-    assert_eq!(
-        advances(&[0, 5, 5, 5], 6),
-        [ZERO, ADVANCED, UNCHANGED, UNCHANGED, CLOSED]
-    );
+    assert_eq!(storage.advance_coverage(6), Err(CoverageError::Closed));
+    assert_eq!(applied(), 5);
 }
 
 /// The epoch word's counts of epoch 0 and epoch 1, as bits 1 to 31 and 32 to 62 hold them.

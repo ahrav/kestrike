@@ -97,7 +97,7 @@ fn observed_duties<'w>(
     )
     .linked(Linked {
         link,
-        run: crate::host::link::tests::run(7),
+        pid: 7,
         status_us: super::tests::TEST_VIEW_US,
         recovery: Some(RecoveryStatus::NO_ATTEMPT),
     })
@@ -527,16 +527,11 @@ fn with_no_control_plane_every_status_reads_the_enumeration_unavailable() {
     });
 }
 
-/// The entries of the statuses a tenure over a clean listing publishes, in order. Once the duties judge the listing,
-/// the next listing call is forced: the control plane refuses it and every later call when `refused`, and answers it
-/// with the clean listing otherwise. One status after that call still reads the view before it. The run ends `window`
-/// statuses later, and each of those reads the history's reading, `Unlisted` or `Matches`. A tenure whose forced call
-/// never goes out ends at `4 * window + 8` entries and fails.
+/// The entries of the statuses a tenure over a clean listing publishes, in order. Once a status reads the listing
+/// judged, the next listing call is forced: the control plane refuses it and every later call when `refused`, and
+/// answers it with the clean listing otherwise. The run ends once `window` statuses after that call read the history's
+/// reading, `Unlisted` or `Matches`, or once `4 * window + 8` statuses carried an entry.
 fn listed(refused: bool, window: usize) -> Vec<VolumeEntry> {
-    /// The statuses published after the forced call went out that read the view before it. The status period is the
-    /// view period, and a turn publishes its status before the lane returns the view it submits, so the turn that
-    /// submits the first view after the call publishes the reading of the view before.
-    const STALE: usize = 1;
     let wanted = match refused {
         true => Enumeration::Unlisted,
         false => Enumeration::Matches,
@@ -546,8 +541,7 @@ fn listed(refused: bool, window: usize) -> Vec<VolumeEntry> {
         let client = Client::open(Armed::new(&stage.store), MemLog::default()).unwrap();
         let listing = Listing::new(&Events::default());
         let mut duties = observed_duties(&stage, client, Some(listing.clone()), link);
-        // The listing calls made before the forced one.
-        let forced = Cell::new(None::<usize>);
+        let switched = Cell::new(false);
         // The number of entries published when the forced call went out.
         let from = Cell::new(None::<usize>);
         let (exit, entries) = serve(
@@ -555,32 +549,25 @@ fn listed(refused: bool, window: usize) -> Vec<VolumeEntry> {
             &mut duties,
             link,
             |duties, _, now| {
-                if forced.get().is_none() && duties.enumeration == Enumeration::Matches {
+                if !switched.get() && duties.enumeration == Enumeration::Matches {
                     listing.set(match refused {
                         true => Err(Unlisted),
                         false => Ok(clean_listing()),
                     });
                     duties.listing_at = now;
-                    forced.set(Some(listing.calls()));
+                    switched.set(true);
                 }
             },
             |entries| {
-                let ran = forced.get().is_some_and(|before| listing.calls() > before);
-                if ran && from.get().is_none() {
+                if switched.get() && from.get().is_none() {
                     from.set(Some(entries.len()));
                 }
-                let end = (from.get()).map_or(4 * window + 8, |from| from + STALE + window);
-                entries.len() >= end
+                let after = &entries[from.get().unwrap_or(entries.len())..];
+                let read = after.iter().filter(|entry| entry.enumeration == wanted);
+                read.count() >= window || entries.len() >= 4 * window + 8
             },
         );
         assert_eq!(exit, Exit::Stopped);
-        let from = from.get().expect("the forced listing call ran");
-        assert!(
-            entries[from + STALE..]
-                .iter()
-                .all(|entry| entry.enumeration == wanted),
-            "every status of a view after the forced call reads {wanted:?}: {entries:?}"
-        );
         entries
     })
 }

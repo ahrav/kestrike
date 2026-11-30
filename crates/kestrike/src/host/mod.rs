@@ -27,14 +27,11 @@
 //!   so a role that the records stopped supporting refuses at that step.
 //! - READ-ORDER: the role read takes the volume record before the shard record, as every check of
 //!   `failover::poll` does.
-//! - STARTING-ORDER: the incarnations of one volume run one at a time and publish to one status cell. The
-//!   supervisor that starts them gives each the [`link::Incarnation`] that [`link::Incarnation::next`] assigns after
-//!   the volume's last one, and every status the incarnation publishes carries it. An incarnation publishes a
-//!   `Starting` status before its recovery runs, and may wait for [`link::StatusCell::waiting`] to read `false`, for
-//!   at most one status period ([`duties::STATUS_US`]), before its sequence runs. The supervisor finishes or abandons
-//!   the previous incarnation's [`recover::hand_over`] before the next incarnation publishes, so a final status never
-//!   replaces a successor's untaken one in the cell, and the agent drops a predecessor's status it takes after a
-//!   successor's (INCARNATION-ORDER in [`agent`]). The agent's held-restart latch
+//! - STARTING-ORDER: the incarnations of one volume run one at a time and publish to one status cell. An
+//!   incarnation publishes a `Starting` status before its recovery runs, and may wait for
+//!   [`link::StatusCell::waiting`] to read `false`, for at most one status period ([`duties::STATUS_US`]), before
+//!   its sequence runs. The supervisor finishes or abandons the previous incarnation's [`recover::hand_over`] before
+//!   the next incarnation publishes, so a final status never replaces a successor's. The agent's held-restart latch
 //!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status, and a report the agent sealed before taking
 //!   it can carry the earlier latch past the new incarnation's bump for at most one report period.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the
@@ -59,7 +56,7 @@ pub use exit::{Exit, Refusal, Rerun};
 pub use gate::HostGate;
 pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
-pub use link::{Inbound, Incarnation, Link, Status};
+pub use link::{Inbound, Link, Status};
 pub use recover::{
     Ended, Recovery, Role, Signals, Sources, Tenure, hand_over, held_status, recover, role,
     stand_by, survey,

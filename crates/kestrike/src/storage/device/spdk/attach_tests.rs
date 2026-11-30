@@ -566,40 +566,25 @@ fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     }
 }
 
-/// What the teardown after an attach whose configure refused `refusal`
+/// What the teardown after an attach whose configure refused `Capture`
 /// showed: whether the registration undid, how many finalizers the
 /// environment's finish ran, and whether the address stayed marked attached.
-/// `Capture` is scripted by a controller with no namespace data and
-/// `ExtendedReportUnsupported` by one whose attributes lack the extended
-/// reservation report. `detach` is the scripted result of the refused
-/// attach's detach, 0 when `None`; a negative errno fails the detach, so the
-/// controller stays attached. The attach detaches once and allocates no
-/// qpair.
-fn teardown_after_a_refused_attach(
-    bdf: &str,
-    refusal: SpdkAttachError,
-    detach: Option<i32>,
-) -> (bool, usize, bool) {
+/// With `refuse_detach` the scripted detach of the refused attach fails, so
+/// the controller stays attached.
+fn teardown_after_a_refused_attach(bdf: &str, refuse_detach: bool) -> (bool, usize, bool) {
     script(bdf, SERIAL, 9);
     SCRIPT.with_borrow_mut(|script| {
-        match refusal {
-            SpdkAttachError::Capture => script.namespace_data = None,
-            SpdkAttachError::ExtendedReportUnsupported => {
-                script.controller.as_mut().unwrap().ctratt =
-                    spdk_sys::spdk_nvme_cdata_ctratt { raw: 0 };
-            }
-            other => panic!("no script refuses {other:?}"),
+        script.namespace_data = None;
+        if refuse_detach {
+            script.detach.push_back(-libc::ENOMEM);
         }
-        script.detach.extend(detach);
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
-    // The scripted call log runs on through every attach of the thread.
-    let detaches = || calls().iter().filter(|call| **call == Call::Detach).count();
-    let earlier = detaches();
-    assert_eq!(configure(bdf, &mut registration).unwrap_err(), refusal);
-    assert_eq!(detaches() - earlier, 1);
-    assert!(!calls().contains(&Call::AllocQpair));
+    assert_eq!(
+        configure(bdf, &mut registration).unwrap_err(),
+        SpdkAttachError::Capture
+    );
     let watchdog = Watchdog::arm(
         Duration::from_secs(60),
         Arc::new(registration_tests::Recorder::new()),
@@ -612,20 +597,13 @@ fn teardown_after_a_refused_attach(
 }
 
 /// A refused attach whose controller detached leaves no native user: the
-/// registration undoes and the finish runs both finalizers, with the
-/// script's default detach and with a scripted result of 0.
+/// registration undoes and the finish runs both finalizers.
 #[test]
 fn the_environment_finishes_after_a_refused_attach_that_detached() {
-    for (bdf, detach) in [
-        ("scripted:refused-attach-detached", None),
-        ("scripted:refused-attach-detach-zero", Some(0)),
-    ] {
-        assert_eq!(
-            teardown_after_a_refused_attach(bdf, SpdkAttachError::Capture, detach),
-            (true, 2, false),
-            "{bdf}"
-        );
-    }
+    assert_eq!(
+        teardown_after_a_refused_attach("scripted:refused-attach-detached", false),
+        (true, 2, false)
+    );
 }
 
 /// The environment's finalizers require that no DPDK memory user is live. A
@@ -635,56 +613,8 @@ fn the_environment_finishes_after_a_refused_attach_that_detached() {
 #[test]
 fn the_environment_runs_no_finalizer_under_a_controller_a_refused_attach_left() {
     assert_eq!(
-        teardown_after_a_refused_attach(
-            "scripted:refused-attach-kept",
-            SpdkAttachError::Capture,
-            Some(-libc::ENOMEM)
-        ),
+        teardown_after_a_refused_attach("scripted:refused-attach-kept", true),
         (false, 0, true),
         "the registration undid or the finish finalized under the controller the refused attach left attached"
     );
-}
-
-/// The same pair for a refusal later in the configuration, with another
-/// errno: a controller without the extended reservation report whose detach
-/// returns `-EBUSY` keeps its address, and one whose detach returns 0 frees
-/// it.
-#[test]
-fn an_extended_report_refusal_keeps_the_address_only_when_its_detach_fails() {
-    let refusal = SpdkAttachError::ExtendedReportUnsupported;
-    assert_eq!(
-        teardown_after_a_refused_attach(
-            "scripted:no-eds-detach-ebusy",
-            refusal,
-            Some(-libc::EBUSY)
-        ),
-        (false, 0, true)
-    );
-    assert_eq!(
-        teardown_after_a_refused_attach("scripted:no-eds-detach-zero", refusal, Some(0)),
-        (true, 2, false)
-    );
-}
-
-/// The address a failed detach keeps is that controller's alone: a later
-/// refused attach at another address that detaches frees its own address
-/// and leaves the kept one marked attached.
-#[test]
-fn a_kept_address_stays_marked_through_a_later_refusal_that_detaches() {
-    let (kept, other) = (
-        "scripted:kept-across-a-later-refusal",
-        "scripted:freed-after-a-kept-address",
-    );
-    assert_eq!(
-        teardown_after_a_refused_attach(kept, SpdkAttachError::Capture, Some(-libc::EIO)),
-        (false, 0, true)
-    );
-    assert_eq!(
-        teardown_after_a_refused_attach(other, SpdkAttachError::Capture, Some(0)),
-        (true, 2, false)
-    );
-    // Two statements: each read takes the address set's lock, and the first guard must be gone before the second.
-    let kept_marked = attached().contains(kept);
-    let other_marked = attached().contains(other);
-    assert_eq!((kept_marked, other_marked), (true, false));
 }

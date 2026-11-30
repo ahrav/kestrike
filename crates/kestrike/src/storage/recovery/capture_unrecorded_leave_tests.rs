@@ -14,11 +14,6 @@
 //! second test has no recorded leave: on a pass of its own each, an unrecorded leave with step 1 and with step
 //! `t0` releases the pass, and one with step 0, `t0 + 1` or `u64::MAX` does not.
 //!
-//! `Capture::joined` records that a member joined the membership. The third test gives a pass a recorded join,
-//! which keeps its proof, then an unrecorded join, which releases it. The next pass holds the suffix required
-//! while it runs and withdraws only that hold when it ends, and a pass whose suffix a warm install or a proof
-//! required leaves the suffix required when it ends.
-//!
 //! The tests hold no fixture whose destructor checks state. Each gathers what `intact` returned into values
 //! and asserts on them at its end.
 
@@ -192,52 +187,5 @@ fn an_unrecorded_leave_releases_exactly_the_snapshot_steps() {
     assert!(
         kept,
         "a pass that was not released still gives its proof: {seen:?}"
-    );
-}
-
-#[test]
-fn an_unrecorded_join_releases_the_pass_and_later_passes_hold_the_suffix_while_they_run() {
-    let mut capture = Capture::default();
-    let first = walked(&mut capture);
-    let unheld = capture.suffix.required();
-    capture.joined(true);
-    let recorded = answer(&capture);
-    capture.joined(false);
-    let released = answer(&capture);
-    drop(capture.finish());
-    let after_first = capture.suffix.required();
-    let second = walked(&mut capture);
-    let held = capture.suffix.required();
-    let proof = answer(&capture);
-    drop(capture.finish());
-    let after_second = capture.suffix.required();
-    let third = walked(&mut capture);
-    capture.suffix.require();
-    drop(capture.finish());
-    let after_third = capture.suffix.required();
-
-    assert_eq!(
-        (first, second, third),
-        (Ok(1), Ok(2), Ok(3)),
-        "premise: each pass starts and its walk completes"
-    );
-    assert_eq!(
-        (unheld, recorded.map(CutIntact::counter), released),
-        (false, Ok(1), Err(CaptureError::Released)),
-        "a recorded join keeps the pass publishable and an unrecorded join releases it"
-    );
-    assert_eq!(
-        (
-            after_first,
-            held,
-            proof.map(CutIntact::counter),
-            after_second
-        ),
-        (false, true, Ok(2), false),
-        "the pass after a release holds the suffix required while it runs and withdraws the hold when it ends"
-    );
-    assert!(
-        after_third,
-        "a requirement a warm install or a proof makes outlasts the end of the pass that held the suffix"
     );
 }

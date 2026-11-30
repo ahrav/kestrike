@@ -13,7 +13,7 @@ use subtle::ConstantTimeEq;
 const DOMAIN: &[u8; 16] = b"ebs-assignment01";
 const TEXT: usize = 64;
 pub const ASSIGNMENT_BYTES: usize = 4 + 9 * TEXT + 16 + 8 * 3 + 4 + 2 + 32;
-pub(crate) const VERSION: u32 = 3;
+const VERSION: u32 = 3;
 
 /// Expected root content, or explicit permission to format empty media.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

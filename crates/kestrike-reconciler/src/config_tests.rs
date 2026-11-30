@@ -151,11 +151,6 @@ fn a_directory_reads_each_host_with_its_state_placement_and_report_key() {
             { "host": 11, "key": key(0x10) },
             { "host": 12, "key": key(0x20) },
         ]);
-        directory["request_keys"] = json!([
-            { "host": 12, "key": key(0x21) },
-            { "host": 13, "key": key(0x31) },
-            { "host": 11, "key": key(0x11) },
-        ]);
     });
     let directory = crate::directory::read(&path).unwrap();
     let expected = [
@@ -200,123 +195,6 @@ fn a_directory_reads_each_host_with_its_state_placement_and_report_key() {
         assert_eq!(entry.instance.as_str(), instance, "{host}");
         let bytes: [u8; 32] = std::array::from_fn(|at| at as u8 ^ byte);
         assert_eq!(directory.keys().report(id).unwrap().0, bytes, "{host}");
-        let value: [u8; 32] = std::array::from_fn(|at| at as u8 ^ (byte + 1));
-        let request = kestrike::failover::planned::PlannedRequest {
-            kind: kestrike::failover::planned::Kind::Restart,
-            operation: kestrike::failover::report::ExitOperation::new([7; 16]).unwrap(),
-            sequence: kestrike::failover::planned::Sequence::of(1, 1),
-            shard: kestrike::net::ownership::Shard::new(1).unwrap(),
-            generation: kestrike::net::ownership::ShardGeneration::new(1).unwrap(),
-            attempts: 1,
-            owner: id,
-            deadline_us: std::num::NonZeroU32::new(1).unwrap(),
-        };
-        let key = directory.keys().request(id).unwrap();
-        let sealed = kestrike::failover::planned::encode(&request, &key);
-        let own = kestrike::failover::planned::RequestKey::of(&value);
-        let opened = kestrike::failover::planned::decode(&sealed, id, &own);
-        assert_eq!(opened.map(|ok| *ok.request()), Ok(request), "{host}");
-    }
-}
-
-#[test]
-fn a_directory_file_of_format_1_or_without_request_keys_is_refused() {
-    let scratch = Scratch::new("request-keys");
-    let earlier = scratch.directory(|directory| directory["format"] = json!(1));
-    assert!(matches!(
-        crate::directory::read(&earlier),
-        Err(DirectoryError::Format(1))
-    ));
-    let bare = scratch.directory(|directory| {
-        directory.as_object_mut().unwrap().remove("request_keys");
-    });
-    assert!(matches!(
-        crate::directory::read(&bare),
-        Err(DirectoryError::Syntax(_))
-    ));
-    let short = scratch.directory(|directory| {
-        directory["request_keys"].as_array_mut().unwrap().pop();
-    });
-    assert!(matches!(
-        crate::directory::read(&short),
-        Err(DirectoryError::Refused(_))
-    ));
-}
-
-#[test]
-fn a_directory_record_written_as_an_array_is_refused() {
-    let scratch = Scratch::new("array-records");
-    let positional = |record: &serde_json::Value, fields: &[&str]| {
-        let named = record.as_object().unwrap();
-        assert_eq!(named.len(), fields.len(), "{fields:?}");
-        let values = fields.iter().map(|field| named[*field].clone());
-        serde_json::Value::Array(values.collect())
-    };
-    let host = ["host", "instance", "zone", "partition", "color", "state"];
-    let lists: [(&str, &[&str]); 4] = [
-        ("hosts", &host),
-        ("shards", &["shard", "layout"]),
-        ("report_keys", &["host", "key"]),
-        ("request_keys", &["host", "key"]),
-    ];
-    for (list, fields) in lists {
-        let path = scratch.directory(|directory| {
-            let records = directory[list].as_array_mut().unwrap();
-            records[0] = positional(&records[0], fields);
-        });
-        let read = crate::directory::read(&path);
-        assert!(
-            matches!(read, Err(DirectoryError::Syntax(_))),
-            "{list}: {read:?}"
-        );
-    }
-    let path = scratch.directory(|directory| {
-        let layout = &mut directory["shards"][0]["layout"];
-        *layout = positional(layout, &["units", "slots", "slot_units", "entries"]);
-    });
-    let read = crate::directory::read(&path);
-    assert!(
-        matches!(read, Err(DirectoryError::Syntax(_))),
-        "layout: {read:?}"
-    );
-}
-
-/// Each nested record of the configuration is refused when written as an array of its values in field order, as a
-/// directory record is, and loads when written as an object.
-#[test]
-fn a_configuration_record_written_as_an_array_is_refused() {
-    let scratch = Scratch::new("array-config-records");
-    let records: [(&str, &[&str]); 3] = [
-        (
-            "owner",
-            &[
-                "registrant_max",
-                "retry_max",
-                "window",
-                "report_deadline",
-                "report_period",
-                "clock_error",
-            ],
-        ),
-        ("replacement", &["units", "slots", "slot_units", "entries"]),
-        ("host_hold", &["numerator", "denominator"]),
-    ];
-    let named = |config: &mut serde_json::Value| {
-        config["host_hold"] = json!({"numerator": 1, "denominator": 3});
-    };
-    load(&scratch.config(named)).expect("the records load as objects");
-    for (record, fields) in records {
-        let error = refusal(&scratch, |config| {
-            named(config);
-            let object = config[record].as_object().unwrap();
-            assert_eq!(object.len(), fields.len(), "{record}");
-            let values = fields.iter().map(|field| object[*field].clone());
-            config[record] = serde_json::Value::Array(values.collect());
-        });
-        assert!(
-            matches!(&error, ConfigError::Syntax(message) if message.contains("expected a JSON object")),
-            "{record}: {error:?}"
-        );
     }
 }
 
@@ -411,12 +289,12 @@ fn a_file_of_another_format_is_refused_by_its_format() {
     assert!(matches!(format, ConfigError::Format(2)), "{format:?}");
     let path = scratch.config(|_| {});
     scratch.directory(|directory| {
-        directory["format"] = json!(3);
+        directory["format"] = json!(2);
         directory["hosts"][0]["role"] = json!("owner");
     });
     let error = load(&path).err().unwrap();
     assert!(
-        matches!(error, ConfigError::Directory(DirectoryError::Format(3))),
+        matches!(error, ConfigError::Directory(DirectoryError::Format(2))),
         "{error:?}"
     );
 }

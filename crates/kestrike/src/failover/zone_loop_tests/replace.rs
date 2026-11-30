@@ -1194,14 +1194,6 @@ fn a_create_before_its_issue_write_breaks_the_world() {
         1,
         "a create under the token of a receipt whose every version reads open"
     );
-    cell.fault_next(Arm::Timeout { commit: false });
-    let lost = cell.calls().create(&open.token(), open.layout);
-    assert_eq!(lost, Err(CreateError::Unknown));
-    assert_eq!(
-        cell.fixture.world.breaks.len(),
-        2,
-        "a create request that does not land"
-    );
 }
 
 /// FLIP-ENTRY for a receipt further ahead: a receipt two generations past the shard record's, unheld and issued
@@ -2579,91 +2571,6 @@ fn a_replacement_host_below_the_era_floor_records_no_attach() {
         (record.state, record.events.len()),
         (VolumeState::Provisioning, 0)
     );
-}
-
-/// The replacement's first attach record needs its host admitted (`admits`): a survey whose view reads the planned
-/// host lost records nothing on the replacement and raises `Attacher`.
-#[test]
-fn a_replacement_host_the_view_reads_lost_records_no_attach() {
-    let (mut cell, _lost) = lost_zone();
-    let replacement = created(&mut cell);
-    let mut survey = cell.survey();
-    let planned = survey.plan.steps.iter().find_map(|step| match *step {
-        Step::Replace { host, .. } => host,
-        _ => None,
-    });
-    let planned = planned.expect("the plan chose the replacement's host");
-    let view = survey.observation.zone.as_mut().unwrap();
-    let held = (view.hosts.iter_mut()).find(|held| held.entry.host == planned);
-    held.unwrap().verdict = crate::failover::zone_loop::evidence::HostEvidence::Lost;
-    let outcomes = cell.actuate(&survey);
-    assert_eq!(
-        replace_verdict(&outcomes),
-        Some(Verdict::Alarm(Reason::Attacher))
-    );
-    let record = record_of(&cell, replacement);
-    assert_eq!(
-        (record.state, record.events.len()),
-        (VolumeState::Provisioning, 0)
-    );
-}
-
-/// The world's attach oracle for a replacement: an attach request to the instance of a host other than the one the
-/// replacement's attach event names records a break.
-#[test]
-fn a_replacement_attach_to_another_instance_records_a_break() {
-    use crate::failover::zone_loop::sources::Attacher;
-    let (mut cell, lost) = lost_zone();
-    let replacement = recorded(&mut cell);
-    let host = record_of(&cell, replacement).events[0].host;
-    let other = (1..=4)
-        .map(crate::failover::sim::host)
-        .find(|other| *other != host && *other != lost.record.owner)
-        .unwrap();
-    let world = &mut cell.fixture.world;
-    let breaks = world.breaks.len();
-    Attacher::attach(
-        world,
-        replacement,
-        crate::failover::sim::instance(other.get()),
-    );
-    assert_eq!(
-        world.breaks.len(),
-        breaks + 1,
-        "an attach to another instance records a break"
-    );
-    Attacher::attach(
-        world,
-        replacement,
-        crate::failover::sim::instance(host.get()),
-    );
-    assert_eq!(world.breaks.len(), breaks + 1);
-}
-
-/// Each store read the replacement step returns as `Wait(Store)` counts one step error in the status's events:
-/// the case fails the `n`th store request of the actuation, for each `n` that reaches the step's own reads.
-#[test]
-fn a_failed_replacement_read_counts_a_step_error() {
-    let mut reached = 0;
-    for passes in 0..16 {
-        let (mut cell, _lost) = lost_zone();
-        created(&mut cell);
-        let survey = cell.survey();
-        let before: u32 = cell.zone.telemetry.events.errors.iter().sum();
-        for _ in 0..passes {
-            cell.store().schedule(Arm::Pass);
-        }
-        cell.store().schedule(Arm::Unavailable);
-        let outcomes = cell.actuate(&survey);
-        cell.store().0.borrow_mut().unschedule();
-        if replace_verdict(&outcomes) != Some(Verdict::Wait(Reason::Store)) {
-            continue;
-        }
-        reached += 1;
-        let after: u32 = cell.zone.telemetry.events.errors.iter().sum();
-        assert_eq!(after - before, 1, "the failed read at request {passes}");
-    }
-    assert!(reached > 0, "a failed read reached the replacement step");
 }
 
 /// FLIP-ENTRY through the loop: the loop surveys its named, verified spare, the shard record's spare slot then

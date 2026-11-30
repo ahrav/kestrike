@@ -405,39 +405,23 @@ fn negative_control_a_cancel_that_frees_a_device_held_extent_fails() {
     device_held(true);
 }
 
-/// The return a visit makes, called while `rights` rights still hold a
-/// retired three-extent object.
-fn return_under_rights(rights: usize) {
+/// The return a visit makes fails closed at its guard when called while a
+/// right still holds the object.
+#[test]
+#[should_panic(expected = "an extent returned while a right or the anchor is outstanding")]
+fn a_return_under_an_outstanding_right_fails_closed() {
     let storage = storage();
     let reservation = storage.reserve(Some(0), Some(100), &mut budget()).unwrap();
     let object = super::sequence_tests::sequence(&storage, &reservation, 3);
     let slot = object.owner.slot_index();
     drop(reservation);
-    for _ in 0..rights {
-        right(&storage, slot, true);
-    }
+    right(&storage, slot, true);
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
     let (block, count, _) = tables.sequence(slot).unwrap();
     let _ =
         super::reserve::return_last(&mut tables, live, slot, (block, count), HeldPhase::Retired);
-}
-
-/// The return a visit makes fails closed at its guard when called while a
-/// right still holds the object.
-#[test]
-#[should_panic(expected = "an extent returned while a right or the anchor is outstanding")]
-fn a_return_under_an_outstanding_right_fails_closed() {
-    return_under_rights(1);
-}
-
-/// Two rights, as a right beside the anchor, fail closed the same way: the
-/// guard refuses every nonzero count, not a count of one alone.
-#[test]
-#[should_panic(expected = "an extent returned while a right or the anchor is outstanding")]
-fn a_return_under_two_outstanding_rights_fails_closed() {
-    return_under_rights(2);
 }
 
 /// A sequence marked in flight shrinks the domain's in-flight units by

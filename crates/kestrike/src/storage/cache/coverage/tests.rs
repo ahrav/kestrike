@@ -833,13 +833,13 @@ fn stale_checkpoint_attempt_after_ack_loses_its_units_and_resurrects_nothing() {
         );
         let third = encode(crc, at(3), &entries(3), u32::MAX).unwrap();
         let layout = Layout {
-            units: crate::failover::records::FIRST_SLOT_UNIT + 3 * third.len() as u64,
+            units: 1 + 3 * third.len() as u64,
             slots: 3,
             slot_units: third.len() as u32,
             entries: 3 * UNIT_ENTRIES as u32,
         };
         let mut image = vec![0; layout.units as usize * IO_UNIT];
-        let start = crate::failover::records::FIRST_SLOT_UNIT as usize * IO_UNIT;
+        let start = IO_UNIT;
         for (unit, bytes) in third.iter().enumerate() {
             image[start + unit * UNIT_LEN..start + (unit + 1) * UNIT_LEN]
                 .copy_from_slice(&bytes[..]);

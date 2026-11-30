@@ -55,7 +55,7 @@ impl Medium {
         mut readable: impl FnMut(u64) -> bool,
     ) -> SuffixLoad {
         let layout = Layout {
-            units: crate::failover::records::FIRST_SLOT_UNIT + blocks,
+            units: 1 + blocks,
             slots: 0,
             slot_units: 0,
             entries: 0,
@@ -91,7 +91,7 @@ impl Medium {
     /// The suffix-only replay of `ancestry` from `cut`, as [`Medium::replay`] reads it.
     fn patch(&self, cut: u64, ancestry: &[Suffix]) -> (Vec<CaptureEntry>, SuffixReport, Patch) {
         let layout = Layout {
-            units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+            units: 1 + (1 << 20),
             slots: 0,
             slot_units: 0,
             entries: 0,
@@ -1233,7 +1233,7 @@ fn a_level_that_reuses_every_unit_of_an_earlier_level_supersedes_each_entry() {
     let head = medium.write(0, packed(0, &first));
     let end = medium.write(head, packed(head, &second));
     let layout = Layout {
-        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        units: 1 + (1 << 20),
         slots: 0,
         slot_units: 0,
         entries: 0,

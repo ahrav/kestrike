@@ -140,16 +140,6 @@ under `docs/policies/`. When it does, read every file there whenever you read a
 `docs/agents/` guide; `docs/agents/` wins where the two conflict. Specs and implementation plans belong in the issue tracker,
 not new local copies. Existing local references are not tracker state.
 
-When you change a row of `crates/kestrike/src/failover/report/alarms.json`,
-an operator entry point, or a report or status label an alarm reads, update the
-runbook the row's index entry names under `docs/runbooks/failover/` in the same
-change, as `docs/runbooks/failover/README.md` states. When you change the
-reconciler's unit file
-`crates/kestrike-reconciler/kestrike-reconciler.service`, update
-`docs/runbooks/failover/RB-control-plane.md` and
-`docs/runbooks/failover/RB-store-degraded.md` in the same change: both state
-its restart settings, and no check anchors a unit file.
-
 ## Simulation testing
 
 Before you write or change a simulation profile or scripted history, run,
@@ -164,6 +154,9 @@ watch host or the fuzz host, or change `crates/sim-host`, read
 
 Before you deploy, configure or run the zone reconciler service, or change
 `crates/kestrike-reconciler`, read `docs/agents/reconciler.md`.
+
+Before you start, add or change a tool under `crates/kestrike-tools`, change
+`scripts/tool.sh`, or port a script to a tool, read `docs/agents/tools.md`.
 
 Before you read, change or validate a file under `chaos/`, or report what a
 chaos campaign on the simulated Kestrike shows, read `docs/agents/chaos.md`.

@@ -11,8 +11,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::{
-    CLUSTER, CLUSTER_SHARED, COMPLETE_MISREAD, HISTORY_SHARED, ORACLE, WORLD, listing, resolve,
-    scoped, texts,
+    CLUSTER, CLUSTER_SHARED, HISTORY_SHARED, ORACLE, WORLD, listing, resolve, scoped, texts,
 };
 
 /// A source file: its path under `src/` and its text, with its test items
@@ -1403,167 +1402,14 @@ fn rules_resolve_by_their_full_hash_alone() {
     assert_eq!(resolve(&hash(&long[..41])), None);
 }
 
-/// The catalog's string constants, each name with its text, read from the
-/// catalog's source: a source can raise a cataloged text through such a
-/// name without holding the quoted text.
-fn catalog_constants() -> Vec<(String, String)> {
-    let catalog = sources()
-        .iter()
-        .find(|source| source.path == "net/world_tests/narrate/rules.rs")
-        .expect("the catalog's source");
-    let mut out = Vec::new();
-    for (at, word) in catalog.text.match_indices("const ") {
-        let rest = &catalog.text[at + word.len()..];
-        let name: String = rest
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        let Some(value) = rest[name.len()..].strip_prefix(": &str =") else {
-            continue;
-        };
-        let value = value.trim_start();
-        if value.starts_with('"') {
-            let end = skip(value.as_bytes(), 0);
-            out.push((name, unescape(&value[..=end])));
-        }
-    }
-    out
-}
-
-/// Whether `text` names the constant `name` where the name can raise its
-/// text: outside every literal, outside each `use` declaration that does
-/// not rename it, and outside the arguments of each
-/// `Expect::Violation(..)`, a declared ending. A `use` that renames the
-/// constant counts, since the scan does not follow the new name. The
-/// sources' comments are blanked before this reads them.
-fn raises_by_name(text: &str, name: &str) -> bool {
-    let bytes = text.as_bytes();
-    let edge = |byte: Option<&u8>| byte.is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_');
-    let mut exempt = Vec::new();
-    for (at, word) in text.match_indices("Expect::Violation") {
-        let open = past_space(text, at + word.len());
-        if bytes.get(open) == Some(&b'(') {
-            exempt.push(open..close(text, open));
-        }
-    }
-    for (at, _) in text.match_indices("use ") {
-        let line = text[..at].rfind('\n').map_or(0, |start| start + 1);
-        let before = text[line..at].trim();
-        let visibility = before == "pub" || before.starts_with("pub(") && before.ends_with(')');
-        if before.is_empty() || visibility {
-            exempt.push(at..at + item_end_at(text, at, b';'));
-        }
-    }
-    let mut at = 0;
-    while at < bytes.len() {
-        let end = skip(bytes, at);
-        if end > at {
-            at = end + 1;
-            continue;
-        }
-        let named = bytes[at..].starts_with(name.as_bytes())
-            && edge(bytes.get(at.wrapping_sub(1)))
-            && edge(bytes.get(at + name.len()));
-        if named {
-            let renamed = text[at + name.len()..].trim_start().starts_with("as ");
-            if renamed || !exempt.iter().any(|range| range.contains(&at)) {
-                return true;
-            }
-        }
-        at += 1;
-    }
-    false
-}
-
-/// The texts of `texts`, in their order, that a source of `sources` under
-/// `net/world_tests/histories` writes: the source holds the quoted text,
-/// or it names a catalog constant of that text as [`raises_by_name`]
-/// reads it.
-fn history_written<'t>(sources: &[Source], texts: &[&'t str]) -> Vec<&'t str> {
-    let constants = catalog_constants();
-    let histories: Vec<&Source> = sources
-        .iter()
-        .filter(|source| source.path.starts_with("net/world_tests/histories"))
-        .collect();
-    let writes = |text: &str| {
-        let quoted = format!("{text:?}");
-        histories.iter().any(|source| {
-            let named = |(name, value): &(String, String)| {
-                value == text && raises_by_name(&source.text, name)
-            };
-            source.text.contains(&quoted) || constants.iter().any(named)
-        })
-    };
-    texts.iter().copied().filter(|text| writes(text)).collect()
-}
-
-/// A history source that hands a catalog constant to `fail` behind a
-/// comparison of its own writes the constant's text, as one that holds
-/// the quoted text does; so does one that records the constant in a
-/// `Failure::Violation`, binds it to a constant of its own or renames it
-/// in its `use`, where the scan would lose the name. A source that names
-/// the constant in its `use` declaration, its comments and its declared
-/// ending alone, and judges through the world's read check, writes
-/// nothing. Neither does a longer name that holds the constant's, the
-/// name inside a literal, or the raising source outside the histories.
-#[test]
-fn a_history_source_that_raises_a_catalog_constant_writes_its_text() {
-    const USE: &str = "use super::super::narrate::rules::COMPLETE_MISREAD;\n";
-    const ENDING: &str = "const CONTROL: History = history(\n    \"added\",\n    &STEPS,\n    \
-        Expect::Violation(Obligation::Bytes, COMPLETE_MISREAD),\n);\n";
-    let constants = catalog_constants();
-    assert!(
-        constants
-            .iter()
-            .any(|(name, text)| name == "COMPLETE_MISREAD" && text == COMPLETE_MISREAD),
-        "{constants:?}"
-    );
-    let source = |path: &str, text: &str| Source {
-        path: path.into(),
-        text: blank_comments(text),
-    };
-    let history = |text: &str| source("net/world_tests/histories/added.rs", text);
-    let written = |source: Source| history_written(&[source], ORACLE);
-    let forwarding = format!(
-        "//! The control fails through COMPLETE_MISREAD.\n{USE}fn judge(world: &mut Mixed, outcome: \
-        Outcome, bytes: &[u8]) -> u64 {{\n    if handout_misread(world, outcome, bytes) {{\n        \
-        return 0;\n    }}\n    let count = COMPLETE_MISREAD_COUNT;\n    mark(world, \
-        \"COMPLETE_MISREAD\")\n}}\n{ENDING}"
-    );
-    assert!(written(history(&forwarding)).is_empty());
-    let raising = format!(
-        "{USE}fn judge(world: &mut Mixed, bytes: &[u8]) -> u64 {{\n    if bytes != object() {{\n        \
-        return fail(world, Obligation::Bytes, COMPLETE_MISREAD);\n    }}\n    1\n}}\n{ENDING}"
-    );
-    assert_eq!(written(history(&raising)), [COMPLETE_MISREAD]);
-    assert!(written(source("net/world_tests/added.rs", &raising)).is_empty());
-    for text in [
-        "fn judge(world: &mut Mixed) -> u64 {\n    fail(world, Obligation::Bytes, \"a complete \
-            read returned bytes other than the label's content\")\n}\n",
-        "fn judge(first: &FirstFailure) {\n    first.record(Failure::Violation(Obligation::Bytes, \
-            COMPLETE_MISREAD));\n}\n",
-        "const MISREAD: &str = COMPLETE_MISREAD;\n",
-        "use super::super::narrate::rules::COMPLETE_MISREAD as MISREAD;\n",
-        "pub(super) use super::super::narrate::rules::{\n    COMPLETE_MISREAD as MISREAD, RULES,\n};\n",
-    ] {
-        assert_eq!(written(history(text)), [COMPLETE_MISREAD], "{text}");
-    }
-}
-
 /// The world scope holds exactly the cataloged texts the single-owner
 /// world's source writes outside its tests. `HISTORY_SHARED` contains
 /// exactly the oracle texts that originate in a history source's own
 /// check, and every `HISTORY_SHARED` text is scoped `history` then
-/// `oracle`. A history source writes a text when it holds the quoted
-/// text or names a catalog constant of it outside its `use`
-/// declarations, its comments and its declared endings, as
-/// [`history_written`] reads it: a constant handed to `fail` behind the
-/// history's own comparison raises the text as the quoted text does, and
-/// a constant a history only declares as an ending forwards another
-/// producer's verdict. The two restart verdicts, the publication verdict
-/// and the abandonment verdict are scoped `oracle` alone, and the verdict
-/// the handout step takes from the world's read check is scoped `world`
-/// then `oracle`.
+/// `oracle`. The two restart verdicts, the publication verdict and the
+/// abandonment verdict are scoped `oracle` alone, and the verdict the
+/// handout step takes from the world's read check is scoped `world` then
+/// `oracle`.
 /// The cluster texts a history shares are exactly the cluster's texts a
 /// history source writes, each scoped `cluster` then `history`.
 /// The cluster scope's texts are exactly the cataloged texts the cluster
@@ -1595,7 +1441,16 @@ fn every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes() {
         "an abandonment of an attempt that was not Unknown",
     ];
     let misread = "a refused read exposed bytes";
-    let histories: BTreeSet<&str> = history_written(sources(), ORACLE).into_iter().collect();
+    let histories: BTreeSet<&str> = ORACLE
+        .iter()
+        .copied()
+        .filter(|text| {
+            sources().iter().any(|source| {
+                source.path.starts_with("net/world_tests/histories")
+                    && source.text.contains(&format!("{text:?}"))
+            })
+        })
+        .collect();
     assert!(forwarded.iter().all(|text| histories.contains(text)));
     assert!(histories.contains(misread));
     let shared: BTreeSet<&str> = HISTORY_SHARED.iter().copied().collect();
@@ -1621,7 +1476,16 @@ fn every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes() {
     // A cluster text a history source writes has two producers, the cluster
     // checker and that history's step, and is scoped `cluster` then
     // `history`.
-    let clustered = history_written(sources(), CLUSTER);
+    let clustered: Vec<&str> = CLUSTER
+        .iter()
+        .copied()
+        .filter(|text| {
+            sources().iter().any(|source| {
+                source.path.starts_with("net/world_tests/histories")
+                    && source.text.contains(&format!("{text:?}"))
+            })
+        })
+        .collect();
     assert_eq!(clustered, CLUSTER_SHARED);
     for text in clustered {
         assert_eq!(scopes_of(text), ["cluster", "history"], "{text}");

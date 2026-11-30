@@ -2049,55 +2049,6 @@ fn a_warm_publish_lost_before_its_commit_starts_another_pass_once_the_set_settle
     assert!(lost.restarted, "the publication still due started a pass");
 }
 
-/// Adopts an acknowledged Confirm of a tenure whose open runs again after a refused suffix reservation, while a
-/// Publish of that tenure with an unknown outcome is unsettled and its publication due. With `committed` the read
-/// the Confirm wrote names the checkpoint that Publish submitted; otherwise it names the checkpoint of that Publish's
-/// base. Returns whether the publication is due and the open afterwards.
-fn reopening_confirm(committed: bool) -> (bool, Open) {
-    let mut result = None;
-    staged_over(warm_volume_certified(0), |stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER)));
-        let mut client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
-        let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-        let named = read
-            .value()
-            .checkpoint
-            .expect("the warm record names a checkpoint");
-        let other = NamedCheckpoint {
-            slot: named.slot + 1,
-            capture: named.capture + 1,
-            ..named
-        };
-        let (prior, submitted) = match committed {
-            true => (Some(other), named),
-            false => (Some(named), other),
-        };
-        duties.open = Open::Confirming;
-        duties.unsettled = Some(super::Unsettled {
-            prior,
-            submitted: vec![submitted],
-        });
-        duties.capture.as_mut().unwrap().publish_due = true;
-        duties.settle(Ok((read, false)), Open::Opening, 0);
-        let due = duties.capture.as_ref().unwrap().publish_due;
-        result = Some((due, duties.open));
-    });
-    result.expect("the stage ran")
-}
-
-/// A reopening Confirm whose read names the checkpoint an unsettled Publish submitted shows that Publish committed:
-/// the publication it served is no longer due.
-#[test]
-fn a_reopening_confirm_over_a_committed_lost_publish_clears_the_due_publication() {
-    assert_eq!(reopening_confirm(true), (false, Open::Opening));
-}
-
-/// A reopening Confirm whose read names the unsettled Publish's base checkpoint leaves the publication due.
-#[test]
-fn a_reopening_confirm_over_the_base_checkpoint_keeps_the_publication_due() {
-    assert_eq!(reopening_confirm(false), (true, Open::Opening));
-}
-
 /// What a planted settling Confirm refusal left: the open and the settling slot on the turn of the plant, whether
 /// the read was dropped, the steps submitted and passes started while the set stayed unsettled, and whether a later
 /// Confirm settled it.

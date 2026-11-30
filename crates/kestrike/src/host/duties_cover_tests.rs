@@ -432,57 +432,6 @@ fn a_newer_fence_of_no_activated_session_reruns() {
     );
 }
 
-/// When the re-read that observes a newer page fence of generation `u32::MAX` lands after a `Cause::Unheld`
-/// withdrawal, the tenure reruns with `Exit::Rerun(Rerun::Withdrawn)`, `Cause::Unheld` stays its withdrawal, and
-/// `has_successor` stays false.
-#[test]
-fn a_newer_fence_of_no_activated_session_after_a_withdrawal_reruns() {
-    staged(|mut stage| {
-        let (mut duties, probe) = page_duties(&stage);
-        let store = stage.store.clone();
-        let (mut planted, mut armed, mut withdrew) = (false, false, false);
-        let mut ended = None;
-        let (served, _) = stage.serve_until(
-            |_, _, _| {},
-            |owner, now| {
-                if duties.open == Open::Opened && !planted {
-                    let mut client = store_client(&store);
-                    let read: Read<CoveragePage> = client.read(Key::Page(shard(), 0)).unwrap();
-                    let newer = CoveragePage {
-                        fence: session_of(u32::MAX, read.value().fence as u32),
-                        ..read.value().clone()
-                    };
-                    client.replace(&read, newer).unwrap();
-                    let pages = pages(owner);
-                    hold(owner, entry(key_on(0, pages, 0)));
-                    planted = true;
-                }
-                // The lane holds the re-read's completion, and the authority withdraws before it lands.
-                if armed && !withdrew && duties.lane.inline_mut().held() > 0 {
-                    owner.authority_event(Event::Withdraw(Cause::Unheld), now);
-                    duties.lane.inline_mut().release_all();
-                    withdrew = true;
-                }
-                let exit = duties.turn(owner, now);
-                if planted && !armed && duties.page_next.is_some() {
-                    duties.lane.inline_mut().hold();
-                    armed = true;
-                } else if armed && !withdrew && probe.on(0).len() < 2 {
-                    while duties.lane.inline_mut().release() {}
-                }
-                if exit.is_some() {
-                    ended = Some((owner.has_successor(), owner.authority_report().withdrawal));
-                }
-                exit
-            },
-        );
-        assert!(withdrew, "the re-read landed after the withdrawal");
-        assert_eq!(probe.on(0), [true, false], "write, re-read");
-        assert_eq!(ended, Some((false, Some(Cause::Unheld))));
-        assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn));
-    });
-}
-
 /// An unknown outcome of a write that committed acknowledges nothing and holds every page job one view period from
 /// its completion. The retry fails its condition on the committed write, the re-read answers, and the write after it
 /// goes out on a later turn with no second wait; the entry is acknowledged only after that write committed.

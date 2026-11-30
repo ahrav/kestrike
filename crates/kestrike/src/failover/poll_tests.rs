@@ -7,14 +7,12 @@ use crate::failover::poll::{Holder, Reads, Verdict, fresh, owner_listing, poll, 
 use crate::failover::records::{
     AttachmentEvent, CreationSource, ERA, EventKind, Host, Layout, LayoutRefusal, Lineage,
     Modification, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState,
-    attachment_seq,
 };
 use crate::failover::retire::{Admitted, Retirement, Role, Stale, Target, Trigger};
 use crate::storage::store::{Key, Refusal, StoreError};
 use crate::storage::store_tests::{client, record, seeded, shard};
 
-/// An instance no check admits.
-pub(crate) const FOREIGN: &str = "i-0fffffffffffffff0";
+const FOREIGN: &str = "i-0fffffffffffffff0";
 
 pub(crate) fn listed(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|id| (*id).to_owned()).collect()
@@ -28,8 +26,7 @@ pub(crate) fn owner() -> Holder {
     }
 }
 
-/// The holder of the baseline record's spare volume.
-pub(crate) fn standby() -> Holder {
+fn standby() -> Holder {
     let (volume, host) = record().spare.unwrap();
     Holder {
         volume,
@@ -65,8 +62,7 @@ pub(crate) fn volume(state: VolumeState, host: Host) -> VolumeRecord {
     }
 }
 
-/// The spare's fresh volume record, with the standby's one attach.
-pub(crate) fn idle() -> VolumeRecord {
+fn idle() -> VolumeRecord {
     VolumeRecord {
         volume: standby().volume,
         ..volume(VolumeState::Fresh, standby().host)
@@ -80,29 +76,15 @@ pub(crate) fn serving() -> ShardRecord {
     }
 }
 
-/// The retirement `trigger` requests for `holder`'s volume in `role` under `target`.
-pub(crate) fn retired(holder: &Holder, role: Role, target: Target, trigger: Trigger) -> Verdict {
+fn retired(holder: &Holder, role: Role, target: Target, trigger: Trigger) -> Verdict {
     Verdict::Retire(Retirement::new(holder.volume, role, target, trigger).unwrap())
 }
 
-/// The owner's poll over `reads` with the own pair holding alone, or with the refusal `report` names, admitted at
-/// entry 0.
-pub(crate) fn polled(
+fn polled(
     holder: &Holder,
     target: Target,
     report: Result<(), NotSole>,
     reads: &Reads<'_>,
-) -> Verdict {
-    polled_at(holder, target, report, reads, 0)
-}
-
-/// The owner's poll over `reads` with the own pair holding alone, admitted at entry `attach`.
-fn polled_at(
-    holder: &Holder,
-    target: Target,
-    report: Result<(), NotSole>,
-    reads: &Reads<'_>,
-    attach: u32,
 ) -> Verdict {
     let entries = [entry(1, own_pair(), true)];
     let held = crate::failover::evidence_tests::report(&entries);
@@ -110,7 +92,6 @@ fn polled_at(
         holder,
         target,
         own_pair(),
-        Some(attach),
         report.map(|()| &held),
         reads,
         &wide(),
@@ -133,7 +114,7 @@ pub(crate) fn with_events(record: &VolumeRecord, events: &[(EventKind, Host)]) -
 fn below_floor(record: &VolumeRecord) -> VolumeRecord {
     VolumeRecord {
         layout: Layout {
-            units: 17,
+            units: 9,
             ..record.layout
         },
         ..record.clone()
@@ -141,8 +122,8 @@ fn below_floor(record: &VolumeRecord) -> VolumeRecord {
 }
 
 const BELOW_FLOOR: Trigger = Trigger::Layout(LayoutRefusal::BelowFloor {
-    units: 17,
-    floor: 18,
+    units: 9,
+    floor: 10,
 });
 
 #[test]
@@ -311,13 +292,7 @@ fn partial_reads_retire_only_on_a_trigger_they_show() {
         ),
     ] {
         assert_eq!(
-            polled_at(
-                &holder,
-                target,
-                Err(NotSole::Unreadable),
-                &with_compacted,
-                1
-            ),
+            polled(&holder, target, Err(NotSole::Unreadable), &with_compacted),
             polled(&holder, target, Err(NotSole::Unreadable), &with_clean),
             "a compacted history is no trigger at E > 0: {with_compacted:?}"
         );
@@ -1213,8 +1188,7 @@ fn the_client_refuses_an_admitted_active_retirement_and_writes_nothing() {
 }
 
 const OWN: &str = "i-0123456789abcdef0";
-/// The instance of the owner's bound standby at `standby_host`.
-pub(crate) const STANDBY: &str = "i-0bbbbbbbbbbbbbbb0";
+const STANDBY: &str = "i-0bbbbbbbbbbbbbbb0";
 const SECOND: &str = "i-0ccccccccccccccc0";
 
 pub(crate) fn wide() -> Bounds {
@@ -1245,8 +1219,7 @@ fn unknown_pair() -> Pair {
     pair(9, 1, 9)
 }
 
-/// The host of the owner's first bound standby.
-pub(crate) fn standby_host() -> Host {
+fn standby_host() -> Host {
     Host::new(record().owner.get() + 100).unwrap()
 }
 
@@ -1300,14 +1273,6 @@ fn registered(pairs: &[(Pair, bool)]) -> Vec<Registrant> {
         .collect()
 }
 
-/// The admission entry of an owner admitted on `volume`: the entry `volume` enrolls the own pair for, or else the
-/// entry the own pair's key derives.
-fn admitted_on(volume: Option<&VolumeRecord>) -> Option<u32> {
-    volume
-        .and_then(|volume| volume.pinned_attach(owner().host, own_pair()))
-        .or(attachment_seq(own_pair().key))
-}
-
 /// The owner's verdict over `volume`, `listing` and a Report of `entries`, with every peer bound.
 fn owner_verdict(
     volume: Option<&VolumeRecord>,
@@ -1346,7 +1311,6 @@ fn owner_verdict_of(
         &owner(),
         Target::of(&serving()),
         own_pair(),
-        admitted_on(volume),
         Ok(report),
         &reads,
         bounds,
@@ -1626,7 +1590,6 @@ fn the_owner_poll_judges_its_reads_without_allocating() {
             &holder,
             Target::of(&shard),
             own_pair(),
-            attachment_seq(own_pair().key),
             judged,
             &reads,
             &wide(),
@@ -1870,7 +1833,6 @@ fn a_recorded_holder_holds_while_the_shard_record_holds_the_owners_target() {
             &owner(),
             Target::of(&serving()),
             own_pair(),
-            attachment_seq(own_pair().key),
             Ok(&report),
             &reads,
             &wide()
@@ -2051,7 +2013,6 @@ fn an_enrolled_standby_outside_the_bound_peers_retires_only_on_its_listing() {
                 &holder,
                 Target::of(&shard),
                 own_pair(),
-                attachment_seq(own_pair().key),
                 Ok(&report),
                 &reads,
                 &wide()
@@ -2095,7 +2056,6 @@ fn a_reattached_standby_with_only_its_earlier_pair_needs_its_binding() {
                 &holder,
                 Target::of(&shard),
                 own_pair(),
-                attachment_seq(own_pair().key),
                 Ok(&report),
                 &reads,
                 &wide()
@@ -2137,7 +2097,6 @@ fn standby_enrollment_and_loss_request_no_retirement() {
             &owner(),
             Target::of(&shard),
             own_pair(),
-            attachment_seq(own_pair().key),
             Ok(&report(&alone)),
             &Reads {
                 shard: Some(&shard),
@@ -2260,7 +2219,6 @@ fn a_report_beyond_n_reg_retires_unless_the_recorded_pairs_account_for_it() {
                 &holder,
                 Target::of(&shard),
                 own_pair(),
-                attachment_seq(own_pair().key),
                 Err(NotSole::Excess),
                 &reads,
                 &narrow
@@ -2274,7 +2232,6 @@ fn a_report_beyond_n_reg_retires_unless_the_recorded_pairs_account_for_it() {
                 &holder,
                 Target::of(&shard),
                 own_pair(),
-                attachment_seq(own_pair().key),
                 Err(NotSole::Excess),
                 &reads,
                 &wide()
@@ -2325,27 +2282,6 @@ fn with_ended_standby(paired: bool) -> VolumeRecord {
         Ok(record.clone())
     );
     record
-}
-
-/// The spent-key rule over a retained entry's kind: a non-holding unrecorded pair under the key of the standby's
-/// entry reads `Ended` while that entry is retained as `Ended` or no longer retained, and `Unknown` while it is
-/// retained as a detach, so the owner's poll does not admit it.
-#[test]
-fn an_unrecorded_pair_under_a_retained_detach_s_key_is_unknown() {
-    use crate::failover::records::Registration;
-    let ended = with_ended_standby(false);
-    assert_eq!(ended.registrant(&standby_pair()), Registration::Ended);
-    let mut detached = ended.clone();
-    detached.events[1].kind = EventKind::Detach;
-    detached.events[1].instance = None;
-    assert_eq!(
-        <VolumeRecord as Record>::decode(&Record::encode(&detached)),
-        Ok(detached.clone())
-    );
-    assert_eq!(detached.registrant(&standby_pair()), Registration::Unknown);
-    let mut shed = ended;
-    shed.events.truncate(1);
-    assert_eq!(shed.registrant(&standby_pair()), Registration::Ended);
 }
 
 /// ENDED-NEVER-RETIRES at the owner's poll: an ended entry's listed instance, its recorded pair registered and not
@@ -2486,7 +2422,6 @@ fn a_record_with_removed_entries_passes_the_owners_poll() {
             &owner(),
             Target::of(&unbumped),
             own_pair(),
-            attachment_seq(own_pair().key),
             Ok(&report(&alone)),
             &reads,
             &wide()
@@ -2521,7 +2456,6 @@ fn unbound_poll(
         &owner(),
         target,
         own_pair(),
-        admitted_on(volume),
         Ok(&report(entries)),
         &reads,
         &wide(),
@@ -2749,7 +2683,6 @@ fn an_over_bound_report_counts_a_late_register_under_an_ended_key() {
                 &owner(),
                 Target::of(&shard),
                 own_pair(),
-                attachment_seq(own_pair().key),
                 Ok(&report(&entries)),
                 &reads,
                 &narrow
@@ -2872,9 +2805,8 @@ fn a_second_host_id_under_a_recorded_key_is_unknown() {
 }
 
 /// The owner's own pair, dropped from the record after its entry ended or went, withdraws beside a later live attach
-/// of its host with or without the shard read, also when the record holds that live attach's own enrolled pair and
-/// once the gone entry left the record, whether or not format 2 expresses that record. The own pair recorded for the
-/// live attach keeps an owner admitted at that attach serving.
+/// of its host with or without the shard read, also when the record holds that live attach's own enrolled pair. The
+/// own pair recorded for the live attach keeps the owner serving.
 #[test]
 fn a_dropped_own_pair_withdraws_beside_a_later_live_attach() {
     let alone = registered(&[(own_pair(), true)]);
@@ -2901,11 +2833,14 @@ fn a_dropped_own_pair_withdraws_beside_a_later_live_attach() {
             shed.events.remove(0);
             assert_eq!(shed.succeeds(&record), Ok(()));
             assert_eq!((shed.live(owner().host), shed.next), (Some(at), at + 1));
-            for shard in [Some(&shard), None] {
+            for (shard, verdict) in [
+                (Some(&shard), Verdict::Continue),
+                (None, Verdict::Unobserved),
+            ] {
                 assert_eq!(
                     unbound_poll(shard, Some(&shed), target, &[OWN], &alone),
-                    Verdict::Withdraw,
-                    "the gone entry removed from a record format 2 expresses, shard read {}",
+                    verdict,
+                    "format 2 expresses the record, shard read {}",
                     shard.is_some()
                 );
             }
@@ -2998,7 +2933,6 @@ fn an_over_bound_report_with_an_ended_key_holder_retires_on_excess() {
                 &owner(),
                 Target::of(&shard),
                 own_pair(),
-                attachment_seq(own_pair().key),
                 Ok(&report(&entries)),
                 &reads,
                 &narrow
@@ -3652,181 +3586,5 @@ fn an_ended_preempt_resolves_only_a_registered_ended_key_beside_the_own_sole_hol
         resolve_in(&report(&crowded), &paired, standby_pair(), &wide()),
         Err(EndedRefusal::NotSoleHolder),
         "a count above the bound"
-    );
-}
-
-/// The owner's poll of `record` at the shard's target with no shard read, no listing and an unreadable Report, for
-/// the own pair admitted at entry `attach`: the record is the one source that decides.
-fn record_alone(record: &VolumeRecord, attach: Option<u32>) -> Verdict {
-    let shard = serving();
-    let reads = Reads {
-        shard: None,
-        volume: Some(record),
-        listed: None,
-        peers: &[],
-    };
-    poll(
-        &owner(),
-        Target::of(&shard),
-        own_pair(),
-        attach,
-        Err(NotSole::Unreadable),
-        &reads,
-        &wide(),
-    )
-}
-
-/// ENDED-GRANTS-NOTHING by the admission's entry: an unrecorded own pair admitted at entry 0 withdraws once that
-/// entry went gone and left the record beside another host's bound attach, in a record of either format, as the
-/// retained gone entry does. The own pair's key decides nothing: admitted at the host's live entry, the same
-/// unrecorded pair is unobserved, and with no admission entry nothing withdraws it. A format-2 detach of the host
-/// after the removed entry leaves the verdict to the events rule, which retires on `Trigger::Events`; a later attach
-/// of the host after a retained admission entry and its format-2 detach withdraws, and so does an ended admission
-/// entry before a later attach of the host that a format-2 detach follows.
-#[test]
-fn an_unrecorded_own_pair_is_judged_by_its_admission_entry() {
-    let mut gone = volume(VolumeState::Active, owner().host);
-    gone.events[0].kind = EventKind::Gone;
-    let at = gone.push(EventKind::Attach, standby_host(), ERA).unwrap();
-    gone.events[1].instance = Some(InstanceId::new(STANDBY).unwrap());
-    gone.pairs = vec![RecordedPair {
-        host: standby_host(),
-        pair: Pair {
-            key: crate::failover::records::attachment_key(at).unwrap(),
-            ..standby_pair()
-        },
-        attach: at,
-    }];
-    let mut shed = gone.clone();
-    shed.events.remove(0);
-    assert_eq!(shed.succeeds(&gone), Ok(()));
-    let mut unbound = shed.clone();
-    unbound.events[0].instance = None;
-    assert_eq!(record_alone(&gone, Some(0)), Verdict::Withdraw);
-    for record in [&shed, &unbound] {
-        assert_eq!(
-            record_alone(record, Some(0)),
-            Verdict::Withdraw,
-            "{record:?}"
-        );
-        assert_eq!(
-            record_alone(record, None),
-            owner_retired(Trigger::Events),
-            "no admission entry: {record:?}"
-        );
-    }
-    let mut reattached = shed.clone();
-    let live = reattached
-        .push(EventKind::Attach, owner().host, ERA)
-        .unwrap();
-    assert_eq!(record_alone(&reattached, Some(0)), Verdict::Withdraw);
-    assert_eq!(
-        record_alone(&reattached, Some(live)),
-        Verdict::Unobserved,
-        "admitted at the live entry"
-    );
-    let mut detached = volume(VolumeState::Active, owner().host);
-    detached.push(EventKind::Detach, owner().host, ERA);
-    detached.push(EventKind::Attach, standby_host(), ERA);
-    detached.events.remove(0);
-    assert_eq!(
-        record_alone(&detached, Some(0)),
-        owner_retired(Trigger::Events),
-        "a format-2 detach after the removed entry"
-    );
-    let mut earlier = volume(VolumeState::Active, owner().host);
-    earlier.push(EventKind::Detach, owner().host, ERA);
-    let admitted = earlier.push(EventKind::Attach, owner().host, ERA).unwrap();
-    let mut steps = vec![earlier.clone()];
-    for kind in [EventKind::Ended, EventKind::Gone] {
-        earlier.events[2].kind = kind;
-        steps.push(earlier.clone());
-    }
-    earlier.events.remove(2);
-    steps.push(earlier.clone());
-    for step in steps.windows(2) {
-        assert_eq!(step[1].succeeds(&step[0]), Ok(()), "{:?}", step[1]);
-    }
-    assert_eq!(
-        record_alone(&earlier, Some(admitted)),
-        Verdict::Withdraw,
-        "a format-2 detach before the removed entry"
-    );
-    let mut again = volume(VolumeState::Active, owner().host);
-    again.push(EventKind::Detach, owner().host, ERA);
-    let live = again.push(EventKind::Attach, owner().host, ERA).unwrap();
-    assert_eq!(
-        record_alone(&again, Some(0)),
-        Verdict::Withdraw,
-        "a format-2 detach and a later attach after the retained entry"
-    );
-    assert_eq!(record_alone(&again, Some(live)), Verdict::Unobserved);
-    let mut ended = volume(VolumeState::Active, owner().host);
-    ended.events[0].kind = EventKind::Ended;
-    let later = ended.push(EventKind::Attach, owner().host, ERA).unwrap();
-    ended.push(EventKind::Detach, owner().host, ERA);
-    assert_eq!(
-        record_alone(&ended, Some(0)),
-        Verdict::Withdraw,
-        "an ended admission entry before a later attach and its format-2 detach"
-    );
-    assert_eq!(
-        record_alone(&ended, Some(later)),
-        owner_retired(Trigger::Events),
-        "admitted at the detached attach"
-    );
-}
-
-/// ENDED-GRANTS-NOTHING applies to the admission's entry when the record enrolls the own pair for a later attach.
-#[test]
-fn a_recorded_own_pair_is_judged_by_its_admission_entry() {
-    let enrolled_at = |record: &mut VolumeRecord, attach: u32| {
-        record.pairs = vec![RecordedPair {
-            host: owner().host,
-            pair: own_pair(),
-            attach,
-        }];
-    };
-    for earlier in [EventKind::Ended, EventKind::Gone] {
-        let mut record = volume(VolumeState::Active, owner().host);
-        record.events[0].kind = earlier;
-        let live = record.push(EventKind::Attach, owner().host, ERA).unwrap();
-        enrolled_at(&mut record, live);
-        assert_eq!(
-            record_alone(&record, Some(0)),
-            Verdict::Withdraw,
-            "{earlier:?}"
-        );
-        for admitted in [Some(live), None] {
-            assert_eq!(
-                record_alone(&record, admitted),
-                Verdict::Unobserved,
-                "{earlier:?}, admitted at {admitted:?}"
-            );
-        }
-        if earlier == EventKind::Gone {
-            record.events.remove(0);
-            assert_eq!(
-                record_alone(&record, Some(0)),
-                Verdict::Withdraw,
-                "the gone entry removed"
-            );
-            record.push(EventKind::Detach, owner().host, ERA);
-            assert_eq!(
-                record_alone(&record, Some(0)),
-                owner_retired(Trigger::Events),
-                "a format-2 detach after the later attach"
-            );
-        }
-    }
-    let mut pinned = volume(VolumeState::Active, owner().host);
-    pinned.events[0].kind = EventKind::Ended;
-    enrolled_at(&mut pinned, 0);
-    pinned.push(EventKind::Attach, owner().host, ERA);
-    pinned.push(EventKind::Detach, owner().host, ERA);
-    assert_eq!(
-        record_alone(&pinned, Some(0)),
-        Verdict::Withdraw,
-        "the pair on its ended admission entry before a later attach and its format-2 detach"
     );
 }

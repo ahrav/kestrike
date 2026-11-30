@@ -46,14 +46,10 @@ pub(crate) fn listing(zone: Zone, shard: Shard, entry: Entry) -> Census {
 }
 
 /// `census` with `shard`'s slot naming `host` and its target, every other row and the entry count unchanged, as a
-/// writer that moved the slot over `census`'s version wrote it; `None` when `census` lists no slot for `shard` or
-/// `host` is the slot target's owner.
+/// writer that moved the slot over `census`'s version wrote it; `None` when `census` lists no slot for `shard`.
 pub(crate) fn rehosted(census: &Census, shard: Shard, host: Host) -> Option<Census> {
     let at = census.at(shard).ok()?;
     let entry = parsed(&census.rows()[at])?;
-    if host == entry.target.owner {
-        return None;
-    }
     Some(census.spliced(at, 1, Some(row(shard, Entry { host, ..entry }))))
 }
 
@@ -103,8 +99,7 @@ fn a_shard_with_no_live_standby_needs_a_designation() {
 
 /// ENDED-GRANTS-NOTHING in the need: over the volume record of the active volume, an owner or a named standby whose
 /// entry is ended or gone counts as lost, so an ended standby asks for a standby and an ended owner beside an ended
-/// standby for a fresh host; with both entries live and the standby's pair enrolled, `need_of` answers as `need`. A
-/// named standby whose live attach holds no enrolled pair counts as lost once the owner does.
+/// standby for a fresh host; with both entries live, `need_of` answers as `need`.
 #[test]
 fn an_ended_owner_or_standby_counts_as_lost() {
     use crate::failover::records::{EventKind, VolumeRecord};
@@ -118,17 +113,7 @@ fn an_ended_owner_or_standby_counts_as_lost() {
         )
     };
     volume.push(EventKind::Attach, host(11), crate::failover::records::ERA);
-    let pairless = volume.clone();
-    let seq = volume.push(EventKind::Attach, host(12), crate::failover::records::ERA);
-    let seq = seq.unwrap();
-    volume.pairs.push(crate::failover::records::RecordedPair {
-        host: host(12),
-        pair: crate::failover::evidence::Pair {
-            key: crate::failover::records::attachment_key(seq).unwrap(),
-            ..crate::failover::evidence_tests::pair(9, 9, 9)
-        },
-        attach: seq,
-    });
+    volume.push(EventKind::Attach, host(12), crate::failover::records::ERA);
     let none = |_: Host| false;
     assert_eq!(need_of(&record, &volume, none), need(&record, none));
     assert_eq!(need_of(&record, &volume, none), None);
@@ -153,25 +138,6 @@ fn an_ended_owner_or_standby_counts_as_lost() {
         need_of(&record, &owner_gone, none),
         None,
         "a live named standby covers an ended owner: its takeover runs"
-    );
-    let mut pairless = pairless;
-    pairless.push(EventKind::Attach, host(12), crate::failover::records::ERA);
-    assert_eq!(
-        need_of(&record, &pairless, none),
-        None,
-        "a live owner keeps a named standby whose pair is not enrolled"
-    );
-    let mut pairless_gone = pairless.clone();
-    pairless_gone.events[0].kind = EventKind::Gone;
-    assert_eq!(
-        need_of(&record, &pairless_gone, none),
-        Some(Need::Fresh),
-        "a named standby with no enrolled pair cannot take over from an ended owner"
-    );
-    assert_eq!(
-        need_of(&record, &pairless, |h: Host| h == host(11)),
-        Some(Need::Fresh),
-        "nor from an owner the caller's evidence shows lost"
     );
     let lost =
         |dead: &'static [u64]| move |candidate: Host| dead.iter().any(|&h| host(h) == candidate);
@@ -971,16 +937,4 @@ fn a_prefix_of_an_empty_census_under_another_magic_refuses_for_its_length() {
             "the first {len} bytes"
         );
     }
-}
-
-/// `rehosted` refuses a slot host that is the slot target's owner, the one host a standby slot never names.
-#[test]
-fn rehosted_refuses_the_slot_targets_owner() {
-    let zone = Zone(1);
-    let shard = Shard::new(1).unwrap();
-    let record = shard_record(1, 1, Some(2));
-    let census = listing(zone, shard, entry(&record, 2).expect("an entry"));
-    let target = census.slot(shard).expect("the listed slot").target;
-    assert!(rehosted(&census, shard, target.owner).is_none());
-    assert!(rehosted(&census, shard, host(3)).is_some());
 }

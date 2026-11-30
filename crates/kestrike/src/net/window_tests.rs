@@ -531,7 +531,7 @@ fn adjacent_put_data_keeps_its_pairing_between_gets() {
 
 /// The work one key read of a resident object takes on a fresh windowed
 /// storage: the lookup's whole charge under `Credit::Read`.
-pub(super) fn hit_charge() -> usize {
+fn hit_charge() -> usize {
     use crate::storage::WorkBudget;
     use crate::storage::owner_fixture::{Device, arena, publish};
     let storage = storage_windowed(8, 8);

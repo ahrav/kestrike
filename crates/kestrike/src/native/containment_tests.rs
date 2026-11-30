@@ -25,13 +25,6 @@ const CHILD: &str = "native::containment_tests::a_containment_child";
 const SCENARIO: &str = "KESTRIKE_CONTAINMENT_SCENARIO";
 const PREFIX: &str = "containment: ";
 const ENDPOINT: &str = "endpoint-0";
-/// The child's own lifetime in milliseconds. The child process exits at this deadline in every scenario,
-/// so a child whose parent was killed before its drop could end it does not stay parked for the life of
-/// the host. The default is far above the longest wait of this module's tests.
-const DEADLINE: &str = "KESTRIKE_CONTAINMENT_DEADLINE_MS";
-const DEFAULT_DEADLINE: Duration = Duration::from_secs(300);
-/// The exit status of a child that reached its deadline.
-const DEADLINE_EXIT: i32 = 75;
 
 fn say(line: &str) {
     let mut out = std::io::stdout().lock();
@@ -44,7 +37,6 @@ fn a_containment_child() {
     let Ok(scenario) = std::env::var(SCENARIO) else {
         return;
     };
-    end_at_deadline();
     if scenario == "panic" {
         panic!("the child fails before its witness");
     }
@@ -123,21 +115,6 @@ fn a_containment_child() {
     ));
 }
 
-/// Ends the child process at its deadline, whatever its scenario is doing then.
-fn end_at_deadline() {
-    let deadline = std::env::var(DEADLINE)
-        .ok()
-        .and_then(|millis| millis.parse().ok())
-        .map_or(DEFAULT_DEADLINE, Duration::from_millis);
-    thread::spawn(move || {
-        thread::sleep(deadline);
-        // A parent killed before its drop ran has closed its end of the pipe, and the write then fails with
-        // `BrokenPipe`. The exit follows the write whatever the write returns.
-        let _ = writeln!(std::io::stdout().lock(), "{PREFIX}deadline");
-        std::process::exit(DEADLINE_EXIT);
-    });
-}
-
 fn release(arena: BufferArena<TestPlatform>) -> String {
     match arena.release() {
         Ok(_) => "release freed".to_owned(),
@@ -195,22 +172,6 @@ fn port_child(mut registration: ArenaRegistration<'_>) {
     ));
 }
 
-/// Starts the child test in `scenario`, with its stdin and stdout piped to the caller and its own deadline.
-fn spawn(scenario: &str, deadline: Duration) -> Child {
-    let spawning = crate::bind::fixture::spawn_quiet();
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", CHILD, "--nocapture", "--test-threads=1"])
-        .env(SCENARIO, scenario)
-        .env(DEADLINE, deadline.as_millis().to_string())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    drop(spawning);
-    child
-}
-
 struct Controller {
     child: Child,
     lines: Receiver<String>,
@@ -219,7 +180,16 @@ struct Controller {
 
 impl Controller {
     fn start(scenario: &str) -> Self {
-        let mut child = spawn(scenario, DEFAULT_DEADLINE);
+        let spawning = crate::bind::fixture::spawn_quiet();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", CHILD, "--nocapture", "--test-threads=1"])
+            .env(SCENARIO, scenario)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        drop(spawning);
         let stdout = child.stdout.take().unwrap();
         let (send, lines) = mpsc::channel();
         std::thread::spawn(move || {
@@ -363,64 +333,6 @@ fn a_lost_acknowledgement_channel_leaves_the_child_parked_and_uncredited() {
         controller.exit(Duration::from_millis(300)).is_none(),
         "custody stays unproven, so the child stays parked"
     );
-}
-
-/// Kills and reaps a child that a test still holds when it ends, also when the test fails.
-struct Reaped(Child);
-
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-#[test]
-fn a_parked_child_whose_parent_closed_its_pipes_exits_at_its_own_deadline() {
-    // The child's setup, from its start to `retained`, took 0.08 s at a load average of 115; the deadline
-    // leaves it ten seconds, so a loaded host still parks the child before the deadline fires.
-    let deadline = Duration::from_secs(10);
-    let started = Instant::now();
-    let mut child = Reaped(spawn("lose", deadline));
-    let mut lines = Vec::new();
-    let mut stdout = BufReader::new(child.0.stdout.take().unwrap());
-    let mut line = String::new();
-    while stdout.read_line(&mut line).is_ok_and(|read| read > 0) {
-        if let Some((_, rest)) = line.trim_end().split_once(PREFIX) {
-            lines.push(rest.to_owned());
-        }
-        line.clear();
-        if lines
-            .last()
-            .is_some_and(|last| last.starts_with("retained") || last == "deadline")
-        {
-            break;
-        }
-    }
-    assert_eq!(
-        lines.last().map(String::as_str),
-        Some("retained Watchdog release blocked registrations 1"),
-        "the child parks before its deadline: {lines:?}"
-    );
-    // The parent's end of both pipes closes, as when the parent is killed before its drop runs.
-    drop(stdout);
-    drop(child.0.stdin.take());
-    let end = Instant::now() + deadline + Duration::from_secs(20);
-    let exit = loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            break Some(status);
-        }
-        if Instant::now() > end {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(
-        exit.and_then(|status| status.code()),
-        Some(DEADLINE_EXIT),
-        "the parked child ends by its own deadline, with no reader of its output: {lines:?}"
-    );
-    assert!(started.elapsed() >= deadline, "{:?}", started.elapsed());
 }
 
 #[test]

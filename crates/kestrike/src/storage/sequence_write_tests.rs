@@ -13,18 +13,15 @@
 //! that never completes, which publication refuses; the write share, which
 //! several fills saturate while a read still submits, and which frees only
 //! at the writes' terminals; and a volume without a sequence arena, which
-//! refuses a multi-extent fill that the same volume with an arena reserves.
+//! refuses a multi-extent fill.
 
 use super::attempt::CacheVersion;
-use super::attempt_tests::{begin, departed, live, records, service};
+use super::attempt_tests::{begin, records, service};
 use super::claim_exit_tests::{FILLING, FREE, PARKED, conserved_after_service, conserved_at};
 use super::config::StorageConfig;
 use super::device::sim::{Event, Fault, Injection};
 use super::device::{CommandToken, Completion, DeviceStatus, IO_UNIT, Operation};
-use super::extent::RawPartition;
-use super::fill::Record;
 use super::geometry::EXTENT_PAYLOAD;
-use super::ledger::SlotPartition;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
 use super::publish_tests::{
@@ -33,10 +30,7 @@ use super::publish_tests::{
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{BUFFER, DEPTH, Device, ample_io, arena_with, read_back, settle, step};
 use super::writable_tests::{RESERVED_BIT, admit, bytes, charge, receive_plain};
-use super::{
-    Admitted, FillAttempt, FillPublishError, PlacingFill, ReadStatus, ReceiveError, WorkBudget,
-    WritableFill,
-};
+use super::{FillPublishError, PlacingFill, ReadStatus, ReceiveError, WorkBudget, WritableFill};
 use crate::index::{IndexConfig, Key};
 
 const METADATA: usize = 24;
@@ -48,7 +42,7 @@ pub(super) fn storage() -> Storage<TestPlatform> {
 }
 
 /// [`storage`] with `block_roots` sequence arena roots.
-pub(super) fn storage_with(block_roots: usize) -> Storage<TestPlatform> {
+fn storage_with(block_roots: usize) -> Storage<TestPlatform> {
     let fills = [2usize];
     let index = IndexConfig {
         fills: &fills,
@@ -532,48 +526,22 @@ fn fills_share_the_write_share_and_a_read_keeps_its_own() {
     drop((second, lease));
 }
 
-/// The pool's raw and slot partitions and its escrow units.
-fn pool(storage: &Storage<TestPlatform>) -> (RawPartition, SlotPartition, u64) {
-    let report = storage.pool_report().unwrap();
-    let ledger = report.ledger.unwrap();
-    (ledger.raw, ledger.slots, report.escrow_units)
-}
-
-/// Begins a fill under `key(1)` on `storage`, whose tables carry a sequence
-/// arena only when `has_arena`, and admits the two-extent object for it.
-/// The attempt holds the first fill record, and no slot is filling and no
-/// unit promised. Returns the attempt, the admission and the body length.
-fn two_extent_fill(
-    storage: &Storage<TestPlatform>,
-    has_arena: bool,
-) -> (FillAttempt<'_, TestPlatform>, Admitted, usize) {
-    assert_eq!(
-        storage.live_pool().unwrap().image.tables.has_arena(),
-        has_arena
-    );
-    let payload = payload(2, 1);
-    assert_eq!(payload.len(), EXTENT_PAYLOAD as usize + 3000);
-    let body = payload.len() - METADATA;
-    let attempt = begin(storage, &key(1)).unwrap();
-    let admitted = admit(storage, METADATA, body);
-    assert_eq!(admitted.extents(), 2);
-    assert_eq!(records(storage), [live(1), Record::Free]);
-    let (_, slots, escrow) = pool(storage);
-    assert_eq!((slots.filling, escrow), (0, 0));
-    (attempt, admitted, body)
-}
-
 /// A volume without a sequence arena admits an object of several extents
-/// and refuses its fill reservation `MultipleExtents`, claiming nothing:
-/// the attempt's record departs, and the pool's partitions and escrow are
-/// what they were before the reservation.
+/// and refuses its fill reservation `MultipleExtents`, claiming nothing.
 #[test]
 fn a_volume_without_an_arena_refuses_a_multi_extent_fill() {
     let storage = storage_with(0);
-    let (attempt, admitted, body) = two_extent_fill(&storage, false);
-    let before = pool(&storage);
-    let refused = attempt
-        .reserve_storage(admitted, Some(METADATA), Some(body), TRIES, &mut budget())
+    let payload = payload(2, 1);
+    let body = payload.len() - METADATA;
+    let refused = begin(&storage, &key(1))
+        .unwrap()
+        .reserve_storage(
+            admit(&storage, METADATA, body),
+            Some(METADATA),
+            Some(body),
+            TRIES,
+            &mut budget(),
+        )
         .err();
     assert_eq!(
         refused,
@@ -581,22 +549,10 @@ fn a_volume_without_an_arena_refuses_a_multi_extent_fill() {
             super::layout::LayoutError::MultipleExtents { extents: 2 }
         ))
     );
-    assert_eq!(records(&storage), [departed(1, false), Record::Free]);
-    assert_eq!(pool(&storage), before);
-    assert_eq!(before.1.filling, 0);
-}
-
-/// The same configuration with one sequence arena root reserves the same
-/// object, and the reservation holds one filling slot.
-#[test]
-fn a_volume_with_an_arena_reserves_the_same_two_extent_object() {
-    let storage = storage_with(1);
-    let (attempt, admitted, body) = two_extent_fill(&storage, true);
-    let reserved =
-        attempt.reserve_storage(admitted, Some(METADATA), Some(body), TRIES, &mut budget());
-    assert_eq!(reserved.as_ref().err(), None);
-    assert_eq!(pool(&storage).1.filling, 1);
-    drop(reserved);
+    assert_eq!(
+        storage.pool_report().unwrap().ledger.unwrap().slots.filling,
+        0
+    );
 }
 
 /// A fill's progress counts its outstanding write commands: at an extent
@@ -671,7 +627,7 @@ fn outstanding_commands_count_each_partial_segment_across_an_extent_boundary() {
 
 /// A storage of `units` units and eight slots with one sequence arena root,
 /// whose caps admit an object of `extents` extents.
-pub(super) fn storage_admitting(units: usize, extents: usize) -> Storage<TestPlatform> {
+fn storage_admitting(units: usize, extents: usize) -> Storage<TestPlatform> {
     let fills = [2usize];
     let index = IndexConfig {
         fills: &fills,

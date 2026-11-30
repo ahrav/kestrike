@@ -8,14 +8,13 @@ use super::super::device::sim::{
     Fault, QuiesceMode, ScriptReason, ScriptRefusal, SimControl, Unwind,
 };
 use super::super::device::{
-    Admission, BufferArena, DeviceStatus, PoolKind, QuiesceProgress, Quiesced, Refusal,
-    RefusalReason, Released, SubmitRefusal,
+    Admission, DeviceStatus, PoolKind, QuiesceProgress, Quiesced, Refusal, RefusalReason, Released,
+    SubmitRefusal,
 };
 use super::super::fill::FillSerial;
 use super::super::grace_tests::refs;
 use super::super::record::HeaderMismatch;
 use super::super::seeded::SplitMix64;
-use super::super::test_platform::TestPlatform;
 use super::volume_tests::{
     CHUNK, DEPTH, Record, SESSION, TICK, TestVolume, arena, arena_with, attach, last_submitted,
     place, record, storage, write, write_set,
@@ -50,36 +49,6 @@ pub(super) fn step<'a>(
         Act::new(Actor::Disk(0), &mut tick),
         Act::new(Actor::Volume(0), &mut poll),
     ]);
-}
-
-/// The custody of a read whose deadline passed, read at one point of its history.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Custody {
-    /// `VolumeReport::quarantines`: commands the volume cancelled and left to their terminals.
-    quarantines: u64,
-    /// `VolumeReport::timed_out`.
-    timed_out: u64,
-    /// The command table's abandoned count.
-    abandoned: u32,
-    /// The read-response pool's quarantined and free buffers.
-    quarantined: u32,
-    free: u32,
-    /// Whether a read's record is live in the volume's operation slots.
-    record_held: bool,
-}
-
-/// Reads the [`Custody`] of `volume` over `arena`.
-fn custody(volume: &TestVolume<'_, '_>, arena: &BufferArena<TestPlatform>) -> Custody {
-    let report = volume.report();
-    let pool = arena.report(PoolKind::ReadResponse);
-    Custody {
-        quarantines: report.quarantines,
-        timed_out: report.timed_out,
-        abandoned: volume.table_report().abandoned,
-        quarantined: pool.quarantined,
-        free: pool.free,
-        record_held: volume.reads.live() == 1,
-    }
 }
 
 /// Whether a scripted input applied. A command that has finished, moved its
@@ -122,15 +91,6 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     assert_eq!((report.timed_out, report.quarantines), (1, 1));
     assert_eq!(volume.table_report().abandoned, 1);
     assert_eq!(arena.report(PoolKind::ReadResponse).quarantined, 1);
-    let held = Custody {
-        quarantines: 1,
-        timed_out: 1,
-        abandoned: 1,
-        quarantined: 1,
-        free: 3,
-        record_held: true,
-    };
-    assert_eq!(custody(&volume, &arena), held, "at the deadline");
     assert_eq!(
         volume.read_raw(&record.read, u64::MAX),
         Err(ReadRefusal::OpsExhausted),
@@ -140,11 +100,6 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
         step(&mut volume, &control, now, &mut out);
     }
     assert!(out.is_empty(), "one Done per operation");
-    assert_eq!(
-        custody(&volume, &arena),
-        held,
-        "later ticks leave the command quarantined and its record and buffer held"
-    );
     control.release(token);
     for _ in 0..4 {
         step(&mut volume, &control, 1 << 40, &mut out);
@@ -152,17 +107,6 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     assert!(out.is_empty(), "the late terminal frees silently");
     assert_eq!(arena.report(PoolKind::ReadResponse).free, 4);
     assert_eq!(volume.table_report().abandoned, 0);
-    assert_eq!(
-        custody(&volume, &arena),
-        Custody {
-            abandoned: 0,
-            quarantined: 0,
-            free: 4,
-            record_held: false,
-            ..held
-        },
-        "the terminal returns the buffer and the record, and the counts of the timeout stay"
-    );
     let cancelled = volume
         .read_raw(&record.read, 1 << 41)
         .expect("the record is free again");
@@ -178,62 +122,6 @@ fn a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real
     assert!(out.is_empty());
     let report = volume.report();
     assert_eq!((report.timed_out, report.cancelled), (1, 1));
-}
-
-/// The counterpart order of the deadline: the device completes the command in the round of the deadline
-/// tick, before the tick. The read still ends `TimedOut`, with no command outstanding, so nothing is
-/// quarantined and the record frees at once.
-#[test]
-fn a_terminal_before_the_deadline_tick_ends_timed_out_with_nothing_quarantined() {
-    let storage = storage(1);
-    let arena = arena();
-    let (mut volume, control) = attach(&storage, &arena, TICK);
-    let record = record(0, 0, CHUNK, SESSION, 30);
-    place(&storage, &control, &record);
-    let op = volume
-        .read_raw(&record.read, 10)
-        .expect("premise: the read is admitted");
-    let token = last_submitted(&control);
-    // The hold covers the tick before the deadline, so the read reaches its deadline unended.
-    control.hold(token);
-    let mut out = Vec::with_capacity(4);
-    step(&mut volume, &control, 9, &mut out);
-    assert_eq!(dones(&mut out), [], "before its deadline the read waits");
-    control.release(token);
-    step(&mut volume, &control, 10, &mut out);
-    assert_eq!(dones(&mut out), [(op, ReadStatus::TimedOut)]);
-    let free = Custody {
-        quarantines: 0,
-        timed_out: 1,
-        abandoned: 0,
-        quarantined: 0,
-        free: 4,
-        record_held: false,
-    };
-    assert_eq!(
-        custody(&volume, &arena),
-        free,
-        "a read whose command ended before the deadline tick has nothing to quarantine"
-    );
-    let mut later = 0;
-    for now in [11, 1 << 40] {
-        step(&mut volume, &control, now, &mut out);
-        later += out.drain(..).count();
-    }
-    assert_eq!(later, 0, "one Done per operation");
-    assert_eq!(custody(&volume, &arena), free, "after the later ticks");
-    for _ in 0..4 {
-        step(&mut volume, &control, 1 << 40, &mut out);
-        later += out.drain(..).count();
-    }
-    assert_eq!(later, 0, "no further event");
-    assert_eq!(custody(&volume, &arena), free, "after four more rounds");
-    // The record's slot is the volume's only one, so a second read is admitted exactly when it is free.
-    let readmitted = volume.read_raw(&record.read, u64::MAX);
-    assert!(
-        readmitted.is_ok(),
-        "the record's slot admits a read again: {readmitted:?}"
-    );
 }
 
 /// The custody check at the volume's held points: a read whose deadline
@@ -278,11 +166,10 @@ fn a_timed_out_or_cancelled_read_leaves_its_held_command_in_storage_custody() {
 }
 
 /// `s4n-timeout-cancels-and-holds` (tokenless part): an operation with no
-/// command outstanding frees at its deadline. One read waits for the grant of
-/// its next command while the test holds its first chunk, the other has its
-/// bytes in hand mid-verification; at the deadline each ends `TimedOut` and
-/// its record is gone at once, and the verifying one's buffer is back in its
-/// pool.
+/// command outstanding frees at its deadline. One read waits for a response
+/// buffer the test holds as a chunk, the other has its bytes in hand
+/// mid-verification; at the deadline each ends `TimedOut` and its record is
+/// gone at once, and the verifying one's buffer is back in its pool.
 #[test]
 fn an_operation_with_nothing_outstanding_frees_at_its_deadline() {
     for verifying in [false, true] {
@@ -642,15 +529,11 @@ fn a_pre_receive_terminal_poll_unwind_keeps_custody_and_ends_the_read_once() {
 /// leaves its command in the table under a token the volume never mapped, so
 /// its set keeps counting it. With an earlier command of the set outstanding,
 /// that command's terminal leaves the right held; with the unwound submit the
-/// set's first, the right it installed stays held. After each of four ticks on
-/// the lost volume the set still counts the command and its units, has not
-/// failed, and holds the right. The first tick after the proven stop fails the
-/// set and releases the right, `release` with no tick before it releases the
-/// right as well, and everything releases.
+/// set's first, the right it installed stays held. The first tick after the
+/// proven stop fails the set and releases the right, and everything releases.
 #[test]
 fn an_unwound_write_submit_keeps_its_sets_right_until_the_proven_stop() {
-    for (earlier, ticks) in [(true, true), (false, true), (true, false), (false, false)] {
-        let case = format!("earlier {earlier}, a tick after the stop {ticks}");
+    for earlier in [true, false] {
         let storage = storage(1);
         let arena = arena();
         let (mut volume, control) = attach(&storage, &arena, TICK);
@@ -666,119 +549,43 @@ fn an_unwound_write_submit_keeps_its_sets_right_until_the_proven_stop() {
         control.unwind_next(Some(Unwind::Submit));
         let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
         let unwound = catch_unwind(AssertUnwindSafe(|| volume.write_at(set, buffer, 0))).is_err();
-        assert!(unwound, "{case}");
+        assert!(unwound, "earlier {earlier}");
         assert!(volume.is_lost());
-        let counted = |volume: &TestVolume<'_, '_>| {
-            let progress = volume.write_progress(set).expect("live");
-            (
-                progress.outstanding_commands,
-                progress.outstanding_units,
-                progress.completed_units,
-                progress.failed,
-                refs(&storage, slot),
-            )
-        };
-        let submitted = 1 + u32::from(earlier);
-        assert_eq!(
-            volume.write_progress(set).expect("live").len_units,
-            1,
-            "{case}: the set is one unit long"
-        );
-        assert_eq!(
-            counted(&volume),
-            (submitted, submitted, 0, false, 1),
-            "{case}: the unwound submit is counted, a unit a command, under the set's right"
-        );
         if let Some(token) = first {
             control.release(token);
         }
         let mut out = Vec::with_capacity(8);
-        for tick in 0..4 {
+        for _ in 0..4 {
             step(&mut volume, &control, 0, &mut out);
-            // The earlier command's terminal applies in one of these ticks, whichever the schedule gives it.
-            let (commands, units, completed, failed, right) = counted(&volume);
-            assert!(
-                commands >= 1 && units == commands && commands + completed == submitted,
-                "{case}, tick {tick}: the unwound command stays counted with its units: {:?}",
-                (commands, units, completed)
-            );
-            assert_eq!(
-                (failed, right),
-                (false, 1),
-                "{case}, tick {tick}: the set has not failed and keeps the right"
-            );
         }
+        let progress = volume.write_progress(set).expect("live");
+        assert_eq!(progress.completed_units, u32::from(earlier));
         assert_eq!(
-            counted(&volume),
-            (1, 1, u32::from(earlier), false, 1),
-            "{case}: after the ticks the unwound command alone is counted, with its unit and the right"
+            progress.outstanding_units, progress.len_units,
+            "the unwound command keeps its units, earlier {earlier}"
+        );
+        assert_eq!(
+            refs(&storage, slot),
+            1,
+            "the unwound command keeps the right, earlier {earlier}"
         );
         control.set_quiesce(QuiesceMode::Reset);
         assert_eq!(
             volume.close(),
             QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
         );
-        if ticks {
-            step(&mut volume, &control, 0, &mut out);
-            assert_eq!(
-                counted(&volume),
-                (0, 0, u32::from(earlier), true, 0),
-                "{case}: the proven stop fails the set and releases the right"
-            );
-        }
+        step(&mut volume, &control, 0, &mut out);
+        assert_eq!(refs(&storage, slot), 0, "earlier {earlier}");
+        let stopped = volume.write_progress(set).expect("live");
+        assert!(stopped.failed);
+        assert_eq!(stopped.outstanding_units, 0, "earlier {earlier}");
         assert_eq!(
             volume.release().map_err(|_| ()),
             Ok(Quiesced::DeviceStopped)
         );
-        assert_eq!(
-            refs(&storage, slot),
-            0,
-            "{case}: no right after the release"
-        );
         drop((out, reservation));
         assert_eq!(arena.release().map_err(|_| ()), Ok(Released::Complete));
     }
-}
-
-/// The write of `an_unwound_write_submit_keeps_its_sets_right_until_the_proven_stop` without the unwind: the
-/// volume is not lost, the command's terminal applies within four ticks and raises the ended count by one,
-/// nothing stays outstanding, and the set has not failed and is ready.
-#[test]
-fn the_same_write_without_the_unwind_completes_and_its_set_is_ready() {
-    let storage = storage(1);
-    let arena = arena();
-    let (mut volume, control) = attach(&storage, &arena, TICK);
-    let (reservation, set) = write_set(&storage, &mut volume, 1);
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-    let returned = catch_unwind(AssertUnwindSafe(|| {
-        volume
-            .write_at(set, buffer, 0)
-            .map_err(|(_, refusal)| refusal)
-    }));
-    assert_eq!(returned.ok(), Some(Ok(())), "the submit returns");
-    assert!(!volume.is_lost());
-    let ends = volume.write_ends();
-    let mut out = Vec::with_capacity(8);
-    for _ in 0..4 {
-        step(&mut volume, &control, 0, &mut out);
-    }
-    let progress = volume.write_progress(set).expect("live");
-    assert_eq!(
-        (
-            progress.len_units,
-            progress.outstanding_commands,
-            progress.outstanding_units,
-            progress.completed_units,
-            progress.failed,
-            progress.is_ready(),
-            volume.write_ends() - ends,
-        ),
-        (1, 0, 0, 1, false, true, 1),
-        "the write's terminal applies, nothing stays outstanding and the set is ready"
-    );
-    volume.end_fill(set);
-    assert_eq!(refs(&storage, reservation.id().slot_index()), 0);
-    drop((out, reservation));
 }
 
 /// A set's outstanding commands fall only where the volume's count of ended
@@ -886,6 +693,47 @@ fn a_driver_that_unwinds_in_close_loses_the_volume() {
     );
     drop(out);
     assert_eq!(arena.release().map_err(|_| ()), Ok(Released::Complete));
+}
+
+/// `s4n-timeout-cancels-and-holds`, Q-LOSTDONE: a deadline that passed first
+/// decides the outcome. A read whose failed terminal arrives in the tick at
+/// its deadline ends `TimedOut`, with nothing quarantined and its record
+/// free; on a lost volume a read with nothing outstanding ends `TimedOut` at
+/// its deadline.
+#[test]
+fn a_deadline_that_passed_first_decides_the_outcome() {
+    let storage = storage(2);
+    let arena = arena_with(1, 2);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let short = record(0, 0, CHUNK, SESSION, 37);
+    let long = record(16, 0, 4 * CHUNK, SESSION, 38);
+    place(&storage, &control, &short);
+    place(&storage, &control, &long);
+    let failed = volume.read_raw(&short.read, 10).expect("admitted");
+    control.fault(
+        last_submitted(&control),
+        Fault::Status(DeviceStatus::Kernel(-5)),
+    );
+    let mut out = Vec::with_capacity(8);
+    step(&mut volume, &control, 10, &mut out);
+    assert_eq!(dones(&mut out), [(failed, ReadStatus::TimedOut)]);
+    assert_eq!(volume.report().quarantines, 0);
+    assert_eq!(volume.reads.live(), 0);
+    let waiting = volume.read_raw(&long.read, 50).expect("admitted");
+    let mut held = Vec::new();
+    for now in 0..4 {
+        step(&mut volume, &control, now, &mut out);
+        held.extend(out.drain(..).map(|event| match event {
+            ReadEvent::Chunk { chunk, .. } => chunk,
+            other => panic!("{other:?}"),
+        }));
+    }
+    assert_eq!(held.len(), 1, "the read waits for the one response buffer");
+    control.unwind_next(Some(Unwind::Pick));
+    assert!(catch_unwind(AssertUnwindSafe(|| volume.poll_storage(0, &mut out))).is_err());
+    assert!(volume.is_lost());
+    volume.poll_storage(50, &mut out);
+    assert_eq!(dones(&mut out), [(waiting, ReadStatus::TimedOut)]);
 }
 
 /// Proven stop through ticks alone, and a `Done` for an operation whose

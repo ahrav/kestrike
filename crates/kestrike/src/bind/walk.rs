@@ -134,15 +134,7 @@
 //! name a process opened a device through identifies the same device. A
 //! process or descriptor that vanishes during the walk reports `ENOENT` and
 //! is skipped; any other failure to read a table or a descriptor fails the
-//! walk. The stat that counts a process's threads can answer `ESRCH` for a
-//! process released during the lookup, and the walk takes such an error as
-//! a vanished process only when the process's directory then reports
-//! `ENOENT`. No other read under a process's directory makes that second
-//! stat, so a read that fails the walk on an error other than `ENOENT`
-//! fails it on such an error too. Among those reads are the stats, the
-//! open and the listing of its `task` directory when the walk lists its
-//! threads to queue their tables or to recheck the process, and the open
-//! of the table under its ID.
+//! walk.
 //!
 //! `statx` through a table reports `ENOENT` both for a number that holds no
 //! descriptor and for a descriptor whose file's filesystem refuses its
@@ -251,8 +243,6 @@ mod refused_attributes_tests;
 mod reused_id_tests;
 #[cfg(all(test, not(loom)))]
 mod task_change_tests;
-#[cfg(all(test, not(loom)))]
-mod task_stat_tests;
 #[cfg(all(test, loom))]
 mod walk_model;
 #[cfg(all(test, not(loom)))]
@@ -453,7 +443,7 @@ const ROUNDS: usize = 16;
 const RECORD_LENGTH: usize = std::mem::offset_of!(libc::dirent64, d_reclen);
 const RECORD_NAME: usize = std::mem::offset_of!(libc::dirent64, d_name);
 /// Links of a procfs `task` directory beyond one per thread.
-pub(super) const TASK_LINKS: libc::nlink_t = 2;
+const TASK_LINKS: libc::nlink_t = 2;
 /// Listings of one `task` directory a walk makes before it fails for want
 /// of one that agrees with the directory's link count.
 const LISTINGS: usize = 64;
@@ -1470,35 +1460,12 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
 
     /// Whether `pid` has threads other than its leader, by the link count of
     /// its `task` directory. A directory that cannot be stat-ed reports
-    /// `false`. Its process vanished when the process's own directory
-    /// then reports `ENOENT`, whatever error the stat reported: procfs
-    /// answers `ESRCH` for a path under the directory of a process
-    /// released during the lookup. While the process is present, a failure
-    /// other than `ENOENT` fails the walk here: the later listing stats the
-    /// directory itself, so a failure that has passed by then would
-    /// otherwise read as a process with one thread.
-    fn threaded(&mut self, pid: u32) -> bool {
-        let Ok(task) = CString::new(format!("{pid}/task")) else {
-            return false;
-        };
-        match self.os.status(&task) {
-            Ok(task) => task.links > TASK_LINKS + 1,
-            Err(error) => {
-                if !self.released(pid) {
-                    self.note(&error);
-                }
-                false
-            }
-        }
-    }
-
-    /// Whether the host has released `pid`: its directory reports `ENOENT`.
-    fn released(&self, pid: u32) -> bool {
-        CString::new(pid.to_string()).is_ok_and(|process| {
-            self.os
-                .status(&process)
-                .is_err_and(|error| error.raw_os_error() == Some(libc::ENOENT))
-        })
+    /// `false`; listing it later reports the failure.
+    fn threaded(&self, pid: u32) -> bool {
+        CString::new(format!("{pid}/task"))
+            .ok()
+            .and_then(|task| self.os.status(&task).ok())
+            .is_some_and(|task| task.links > TASK_LINKS + 1)
     }
 
     /// Whether the host may have started a task since `leader`'s threads

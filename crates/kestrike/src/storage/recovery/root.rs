@@ -168,7 +168,7 @@ pub(crate) enum Decision {
     Refused(MetadataOutcome),
 }
 
-/// Decides the bootstrap from the probes of slots A and B, refusing in this order: an unreadable slot, A first; a volume of another format ([`foreign`]); an unsupported version, A first; a recorded layout naming another block length or prefix; two format IDs; tied roots; a valid root at or above `session`.
+/// Decides the bootstrap from the probes of slots A and B, refusing in this order: an unreadable slot, A first; an unsupported version, A first; a recorded layout naming another block length or prefix; two format IDs; tied roots; a valid root at or above `session`.
 /// With one valid slot or two, the RESET adopts the highest valid root's format ID, writes under `session`, and writes first to the slot without the highest root, or to A when both hold the same root.
 pub(crate) fn decide(a: &Probed, b: &Probed, session: &Session) -> Decision {
     let (format, x, y) = match validate(a, b) {
@@ -188,43 +188,6 @@ pub(crate) fn decide(a: &Probed, b: &Probed, session: &Session) -> Decision {
     }
 }
 
-/// FOREIGN-FORMAT: the root pair shows a volume another encoding version formatted when both slots were read, a slot
-/// holds a whole root of another version ([`Undecodable::Foreign`]) and neither slot holds a valid root of this
-/// version; returns `ForeignFormat` with the first such slot, A first, and its version. An invalid slot and a root of
-/// another version whose role byte or crc does not check (a damaged version field) add nothing, so they neither show
-/// the other format nor hide it. An unreadable slot shows nothing about its contents, a valid root of this version
-/// included, so a pair with one returns `None`. A cold bootstrap checks this after both reads succeeded; a warm
-/// bootstrap checks it through [`warm_gate`] before its first slot read.
-pub(crate) fn foreign(a: &Probed, b: &Probed) -> Option<MetadataOutcome> {
-    if a.is_none() || b.is_none() || valid(a).is_some() || valid(b).is_some() {
-        return None;
-    }
-    [(Slot::A, a), (Slot::B, b)]
-        .into_iter()
-        .find_map(|(slot, probed)| match probed {
-            Some(Err(Undecodable::Foreign { version })) => Some(MetadataOutcome::ForeignFormat {
-                slot,
-                version: *version,
-            }),
-            _ => None,
-        })
-}
-
-/// The refusal of a warm bootstrap's root gate over the probes of slots A and B, `None` for a pair that goes on to
-/// the warm load: `ForeignFormat` as [`foreign`] states, and `SlotUnreadable` at the unreadable slot when the other
-/// slot holds a whole root of another version. That pair is undecided: the unread slot may hold a valid root of this
-/// version, which the format request must not override, or none, over which the warm load must not open the volume.
-/// The attach holds, and the next one probes both slots again. An unreadable slot beside any other peer goes on to
-/// the load, so a damaged root area alone holds no warm volume.
-pub(crate) fn warm_gate(a: &Probed, b: &Probed) -> Option<MetadataOutcome> {
-    let whole = |probed: &Probed| matches!(probed, Some(Err(Undecodable::Foreign { .. })));
-    match (a, b) {
-        (None, other) if whole(other) => Some(MetadataOutcome::SlotUnreadable { slot: Slot::A }),
-        (other, None) if whole(other) => Some(MetadataOutcome::SlotUnreadable { slot: Slot::B }),
-        _ => foreign(a, b),
-    }
-}
-
 /// A root's `(generation, sequence)`, the order that ranks the two slots.
 pub(crate) fn ordinal(root: Option<&Root>) -> Option<(u64, u64)> {
     root.map(|root| (root.generation, root.sequence))
@@ -237,7 +200,7 @@ pub(crate) type Validated<'p> = (FormatId, Option<&'p Root>, Option<&'p Root>);
 ///
 /// # Errors
 ///
-/// In this order: `SlotUnreadable` for an unreadable slot, A first; `ForeignFormat` as [`foreign`] states; `Unsupported` for another version, A first, a root of another version beside a valid root included; `FormatMismatch` for a recorded layout naming another block length or prefix, or for two format IDs; `TiedRoots` for two valid roots of equal `(generation, sequence)` that differ in a decoded field.
+/// In this order: `SlotUnreadable` for an unreadable slot, A first; `Unsupported` for another version, A first; `FormatMismatch` for a recorded layout naming another block length or prefix, or for two format IDs; `TiedRoots` for two valid roots of equal `(generation, sequence)` that differ in a decoded field.
 pub(crate) fn validate<'p>(
     a: &'p Probed,
     b: &'p Probed,
@@ -247,13 +210,8 @@ pub(crate) fn validate<'p>(
     if let Some(&(slot, _)) = slots.iter().find(|(_, probed)| probed.is_none()) {
         return Err(SlotUnreadable { slot });
     }
-    if let Some(outcome) = foreign(a, b) {
-        return Err(outcome);
-    }
     for (slot, probed) in slots {
-        if let Some(Err(Undecodable::Unsupported { version } | Undecodable::Foreign { version })) =
-            *probed
-        {
+        if let Some(Err(Undecodable::Unsupported { version })) = *probed {
             return Err(MetadataOutcome::Unsupported { slot, version });
         }
     }

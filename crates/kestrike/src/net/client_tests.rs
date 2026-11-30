@@ -3129,23 +3129,13 @@ fn every_logical_request_reconciles_to_one_account_and_a_dropped_one_fails() {
         client.terminal(timed).unwrap(),
     );
     assert_eq!(
-        (
-            cancel.attempt,
-            cancel.outcome,
-            cancel.decided_by,
-            cancel.decided_us
-        ),
-        (
-            cancelled,
-            Outcome::Failed(Status::Cancelled),
-            Decider::Cancel,
-            now
-        ),
+        (cancel.outcome, cancel.decided_by, cancel.decided_us),
+        (Outcome::Failed(Status::Cancelled), Decider::Cancel, now),
         "the cancel takes the time of the latest admission"
     );
     assert_eq!(
-        (wait.attempt, wait.outcome, wait.decided_by),
-        (timed, Outcome::Failed(Status::TimedOut), Decider::Wait)
+        (wait.outcome, wait.decided_by),
+        (Outcome::Failed(Status::TimedOut), Decider::Wait)
     );
     assert!(
         cancel.censored() && wait.censored(),

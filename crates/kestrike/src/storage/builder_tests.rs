@@ -64,7 +64,7 @@ fn small(units: usize) -> Storage<TestPlatform> {
     storage_with(units, 1, TWO)
 }
 
-pub(super) fn budget() -> WorkBudget {
+fn budget() -> WorkBudget {
     WorkBudget::new(1 << 20)
 }
 
@@ -175,7 +175,7 @@ fn assert_whole(storage: &Storage<TestPlatform>, units: usize) {
 
 /// The slot ledger's free and filling counts, the free set and the arena's
 /// free bytes, read under the gate.
-pub(super) fn snapshot(storage: &Storage<TestPlatform>) -> (usize, usize, Vec<(u64, u64)>, u64) {
+fn snapshot(storage: &Storage<TestPlatform>) -> (usize, usize, Vec<(u64, u64)>, u64) {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
@@ -212,7 +212,7 @@ fn two_short_runs(storage: &Storage<TestPlatform>) -> super::ExtentReservation<'
 }
 
 /// A direct object of `units` units.
-pub(super) fn direct(
+fn direct(
     storage: &Storage<TestPlatform>,
     units: usize,
 ) -> super::ExtentReservation<'_, TestPlatform> {
@@ -1141,7 +1141,7 @@ fn a_reserved_bit_poisons_the_owner_s_completion_even_during_unwinding() {
 
 /// The park's marks on `slot`: the pending-mark counter, the word's flags
 /// and the slot's bit in the parked set.
-pub(super) fn marks(storage: &Storage<TestPlatform>, slot: usize) -> (usize, u64, bool) {
+fn marks(storage: &Storage<TestPlatform>, slot: usize) -> (usize, u64, bool) {
     let live = storage.live_pool().unwrap();
     (
         live.telemetry().pending_marks.load(Ordering::Acquire),

@@ -1,8 +1,8 @@
 use std::cell::Cell;
 
 use super::{
-    INBOX, Inbound, Incarnation, Link, LinkError, Message, NOMINATE_LEN, PEER_LEN, REQUEST_MAX,
-    Request, Run, STATUS_LEN, Status, VERSION, decode, encode, encode_status,
+    INBOX, Inbound, Link, LinkError, Message, NOMINATE_LEN, PEER_LEN, REQUEST_MAX, Request,
+    STATUS_LEN, Status, VERSION, decode, encode, encode_status,
 };
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VolumeId};
@@ -20,17 +20,6 @@ pub(super) fn trailing() -> bool {
     TRAILING.with(Cell::get)
 }
 
-/// The incarnation `pid + 1`, which a test gives the run of process `pid`, so a test's runs of one volume order as
-/// their pids do.
-pub(crate) fn incarnation(pid: u32) -> Incarnation {
-    Incarnation::new(u64::from(pid) + 1).unwrap()
-}
-
-/// The run of process `pid` at [`incarnation`]`(pid)`.
-pub(crate) fn run(pid: u32) -> Run {
-    (pid, incarnation(pid))
-}
-
 const PHASES: [Phase; 8] = [
     Phase::Starting,
     Phase::Recovering,
@@ -45,11 +34,8 @@ const PHASES: [Phase; 8] = [
 /// The largest shard generation.
 const G_MAX: u64 = u32::MAX as u64;
 
-/// The offset of a status's incarnation, after the header, the labels, the presence byte, the shard and the pid.
-const INCARNATION_AT: usize = 14;
-
-/// The offset of a status's tenure generation, after the fixed header fields, the incarnation and the volume field.
-const TENURE_AT: usize = INCARNATION_AT + 8 + crate::failover::records::VOLUME;
+/// The offset of a status's tenure generation, after the fixed header fields and the volume field.
+const TENURE_AT: usize = 14 + crate::failover::records::VOLUME;
 
 fn volume() -> VolumeId {
     VolumeId::new("vol-0123456789abcdef0").unwrap()
@@ -77,12 +63,7 @@ fn full(phase: Phase, ended: Option<Ended>) -> Status {
         pending: u64::MAX,
         entry: Some(bare("vol-0b", RecordedRole::Owner)),
         ended,
-        ..Status::idle(
-            Shard::new(u32::MAX).unwrap(),
-            volume(),
-            run(u32::MAX),
-            phase,
-        )
+        ..Status::idle(Shard::new(u32::MAX).unwrap(), volume(), u32::MAX, phase)
     }
 }
 
@@ -122,7 +103,7 @@ fn every_message() -> Vec<Message> {
     let shard = Shard::new(1).unwrap();
     let mut all = Vec::new();
     for (i, phase) in PHASES.into_iter().enumerate() {
-        let idle = Status::idle(shard, VolumeId::new("vol-0").unwrap(), run(0), phase);
+        let idle = Status::idle(shard, VolumeId::new("vol-0").unwrap(), 0, phase);
         all.push(Message::Status(Box::new(idle)));
         let ended = [Ended::Stopped, Ended::Fault][i % 2];
         all.push(Message::Status(Box::new(full(phase, Some(ended)))));
@@ -191,7 +172,7 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     let idle = encoded(&Message::Status(Box::new(Status::idle(
         Shard::new(1).unwrap(),
         volume(),
-        run(1),
+        1,
         Phase::Parked,
     ))));
     let with = |bytes: &[u8], at: usize, value: u8| {
@@ -208,13 +189,6 @@ fn unknown_labels_and_bytes_outside_their_encoding_refuse() {
     let mut zero_shard = status.clone();
     zero_shard[6..10].fill(0);
     assert_eq!(decode(&zero_shard), Err(LinkError::Field), "zero shard");
-    let mut zero_incarnation = status.clone();
-    zero_incarnation[INCARNATION_AT..INCARNATION_AT + 8].fill(0);
-    assert_eq!(
-        decode(&zero_incarnation),
-        Err(LinkError::Field),
-        "zero incarnation"
-    );
     assert_eq!(
         with(&idle, TENURE_AT + 11, 2),
         Err(LinkError::Field),
@@ -269,7 +243,7 @@ fn each_phase_and_exit_label_takes_its_table_place() {
         let bytes = encoded(&Message::Status(Box::new(Status::idle(
             Shard::new(1).unwrap(),
             volume(),
-            run(1),
+            1,
             phase,
         ))));
         assert_eq!(usize::from(bytes[3]), i + 1, "{phase:?}");
@@ -294,7 +268,7 @@ fn each_phase_and_exit_label_takes_its_table_place() {
         (Exit::Retired, Ended::Retired),
         (Exit::Fault(String::new()), Ended::Fault),
     ];
-    let idle = Status::idle(Shard::new(1).unwrap(), volume(), run(1), Phase::Serving);
+    let idle = Status::idle(Shard::new(1).unwrap(), volume(), 1, Phase::Serving);
     for (i, (exit, label)) in exits.iter().enumerate() {
         assert_eq!(Ended::from(exit), *label);
         let parked = Message::Status(Box::new(idle.parked(exit)));
@@ -331,7 +305,7 @@ fn a_parked_status_keeps_the_last_entry_with_its_flip_flag_and_the_exit_label() 
 #[test]
 fn a_held_status_cell_refuses_the_publication_and_a_later_one_writes() {
     let link = Link::default();
-    let first = Status::idle(Shard::new(1).unwrap(), volume(), run(1), Phase::Serving);
+    let first = Status::idle(Shard::new(1).unwrap(), volume(), 1, Phase::Serving);
     let second = Status { io: 9, ..first };
     assert!(link.status.publish(first));
     {
@@ -438,7 +412,7 @@ fn a_concurrent_drain_takes_every_delivered_message_in_order() {
 fn a_take_or_drain_refused_by_a_held_lock_leaves_the_value_for_the_next_call() {
     use std::sync::atomic::Ordering::Relaxed;
     let link = Link::default();
-    let status = Status::idle(Shard::new(1).unwrap(), volume(), run(1), Phase::Serving);
+    let status = Status::idle(Shard::new(1).unwrap(), volume(), 1, Phase::Serving);
     assert!(link.status.publish(status));
     {
         let held = link.status.hold();
@@ -494,7 +468,7 @@ fn a_drain_that_unwinds_leaves_the_later_messages_queued() {
 fn a_concurrent_take_sees_rising_statuses_and_the_last_one() {
     const COUNT: u64 = 20_000;
     let link = Link::default();
-    let first = Status::idle(Shard::new(1).unwrap(), volume(), run(1), Phase::Serving);
+    let first = Status::idle(Shard::new(1).unwrap(), volume(), 1, Phase::Serving);
     let deadline = std::time::Instant::now() + PATIENCE;
     let mut taken = Vec::new();
     std::thread::scope(|scope| {
@@ -519,14 +493,14 @@ fn a_concurrent_take_sees_rising_statuses_and_the_last_one() {
 }
 
 #[test]
-fn each_message_kind_writes_its_kind_byte_after_version_2() {
+fn each_message_kind_writes_its_kind_byte_after_version_1() {
     let kinds: Vec<_> = (every_message().iter())
         .map(|message| {
             let bytes = encoded(message);
             (bytes[..2].to_vec(), bytes[2])
         })
         .collect();
-    assert!(kinds.iter().all(|(version, _)| version == &[0, 2]));
+    assert!(kinds.iter().all(|(version, _)| version == &[0, 1]));
     let mut seen: Vec<u8> = kinds.iter().map(|(_, kind)| *kind).collect();
     seen.sort_unstable();
     seen.dedup();
@@ -545,41 +519,6 @@ fn each_message_kind_writes_its_kind_byte_after_version_2() {
     assert_eq!(encoded(&peer)[2], 3);
     let request = Message::Inbound(messages()[5]);
     assert_eq!(encoded(&request)[2], 4);
-}
-
-/// A status carries its incarnation big-endian at its offset, and a version-1 encoding of the same bytes refuses
-/// before any field is read.
-#[test]
-fn a_status_carries_its_incarnation_at_its_offset_and_a_version_1_reader_s_bytes_refuse() {
-    let status = Status {
-        incarnation: Incarnation::new(0x0102_0304_0506_0708).unwrap(),
-        ..full(Phase::Serving, None)
-    };
-    let bytes = encoded(&Message::Status(Box::new(status)));
-    assert_eq!(
-        bytes[INCARNATION_AT..INCARNATION_AT + 8],
-        [1, 2, 3, 4, 5, 6, 7, 8]
-    );
-    assert_eq!(bytes[10..14], u32::MAX.to_be_bytes(), "the pid before it");
-    let mut older = bytes.clone();
-    older[..2].copy_from_slice(&1u16.to_be_bytes());
-    assert_eq!(decode(&older), Err(LinkError::Version));
-}
-
-/// `Incarnation::next` assigns the clock reading, or one above the last incarnation where that is greater, and
-/// refuses zero with no last incarnation and a last incarnation at the top of its range.
-#[test]
-fn the_next_incarnation_exceeds_the_last_and_follows_the_clock() {
-    let at = |value| Incarnation::new(value).unwrap();
-    let next = |last: Option<u64>, now| Incarnation::next(last.map(at), now).map(Incarnation::get);
-    assert_eq!(next(None, 5), Some(5));
-    assert_eq!(next(None, 0), None);
-    assert_eq!(next(Some(9), 5), Some(10), "one above the last");
-    assert_eq!(next(Some(9), 20), Some(20), "the clock past the last");
-    assert_eq!(next(Some(9), 10), Some(10));
-    assert_eq!(next(Some(u64::MAX - 1), 0), Some(u64::MAX));
-    assert_eq!(next(Some(u64::MAX), u64::MAX), None);
-    assert_eq!(Incarnation::new(0), None);
 }
 
 #[test]

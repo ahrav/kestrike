@@ -22,9 +22,9 @@
 //!   The restart's and the fresh path's `report` return the bytes of every Report that completed with success,
 //!   through [`CommandTable::refused_report`] when that check refused, so the sequence's own parse judges an
 //!   own-host-ID alias or a second own record as observed evidence and keeps its flip.
-//! - NoWriteBeforeFB: the fresh path's activation-unit write and read pass the sequence's `Fenced` value to
+//! - NoWriteBeforeFB: the fresh path's unit-0 write and read pass the sequence's `Fenced` value to
 //!   [`CommandTable::admit_medium`] before the table submits them, so the driver admits a medium command only after
-//!   the fencing boundary. A `Fenced` value for another pair, or a unit other than the activation unit, refuses before the
+//!   the fencing boundary. A `Fenced` value for another pair, or a unit other than unit 0, refuses before the
 //!   admission.
 //! - DEVICE-FAILURE-HOLD: a command that ends without success, or whose wait ends before a poll delivers its
 //!   terminal, returns `Failed`, which each sequence turns into its refusal. A step that ends with its command
@@ -35,7 +35,7 @@
 //!   `Fencer::release` returns the `CommandTable` with admission closed so the caller can stop the driver, and every
 //!   step refuses before its submit.
 //!
-//! The step deadlines come from the validated [`ReservationLimits`]: a Report and an activation-unit write or read wait up to
+//! The step deadlines come from the validated [`ReservationLimits`]: a Report and a unit-0 write or read wait up to
 //! `report_timeout`, and a Register, an Acquire or a Preempt-and-Abort up to `preempt_timeout`, measured on the
 //! fencer's [`ServingClock`] from a reading taken before the submit. A reading of `None` there, or one below the
 //! fencer's previous reading, refuses the step before its submit. A terminal delivered by a poll decides the step

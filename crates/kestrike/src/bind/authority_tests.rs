@@ -28,13 +28,11 @@ impl Setup {
     }
     fn seeded(seed: &LocalRecord) -> Self {
         let host = Fixture::new(512);
-        let owner = fs::metadata("/proc/self").unwrap().uid();
-        let states = std::env::var_os("HOME")
+        let state = std::env::var_os("HOME")
             .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
-            .join(".tmp/kestrike-authority-tests");
-        super::prepare_state_dir(&states, owner).unwrap();
-        let state = crate::scratch::own_dir(&states, "state", 0o700);
-        super::prepare_state_dir(&state, owner).unwrap();
+            .join(".tmp/kestrike-authority-tests")
+            .join(host.root.file_name().unwrap());
+        super::prepare_state_dir(&state, fs::metadata("/proc/self").unwrap().uid()).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let mut lock = OwnerLock::acquire(&state).unwrap();
         mappings_tests::sample(None)

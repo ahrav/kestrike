@@ -259,9 +259,7 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
             acknowledged.len()
         );
         let slot = |slot: u32| {
-            let start = (crate::failover::records::FIRST_SLOT_UNIT as usize
-                + slot as usize * layout.slot_units as usize)
-                * IO_UNIT;
+            let start = (1 + slot as usize * layout.slot_units as usize) * IO_UNIT;
             start..start + layout.slot_units as usize * IO_UNIT
         };
         assert!(

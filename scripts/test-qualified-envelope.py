@@ -148,8 +148,7 @@ class QualifiedEnvelope(unittest.TestCase):
         self.assertEqual(written["target"], found["target"])
         self.assertEqual(written["rustflags"], "-Ctarget-cpu=x86-64-v2")
         record = envelope.INSTALLS / PORTABLE
-        self.assertEqual((written["install"], written["generated"]),
-                         (str(record.relative_to(envelope.ROOT)), str(envelope.output_bindings(record).parent)))
+        self.assertEqual((written["install"], written["generated"]), (str(record), str(envelope.output_bindings(record).parent)))
         self.assertEqual((written["header_digest"], written["generator_digest"]), (found["header_digest"], found["generator_digest"]))
         self.assertEqual(written["generator"], found["generator"])
         self.assertEqual(written["native"], {"compilers": "GCC: (GNU) 11.5.0", "configure": "c" * 64, "archives": "a" * 64,
@@ -285,33 +284,6 @@ class QualifiedEnvelope(unittest.TestCase):
         with self.assertRaises(envelope.Refusal) as refused:
             envelope.envelope(self.qemu_args(), environ={}, measurement_file=self.dir / "absent.json")
         self.assertIn("unreadable measurement", str(refused.exception))
-
-    def test_a_measured_figure_at_or_past_its_bound_is_refused_and_the_largest_below_it_is_a_basis(self):
-        """A deadline is its factor times a measured figure, so a figure at or past `FIGURE_BOUND` is the
-        measurement's gap: the writer refuses the bound itself, an infinite float, a float whose product overflows
-        and an integer no float holds, and raises no arithmetic error. The largest figure below the bound is a
-        basis, and its deadline is computed. A figure that is no number is the positive-number gap alone, and a
-        peak at the bound is the bound's gap alone: the peaks are compared with the memory only when every figure
-        is one the rules admit."""
-        for name, figure, shown in (("the bound", 9007199254740992, "9007199254740992"),
-                                    ("an infinite float", float("inf"), "inf"),
-                                    ("a float whose product overflows", 1e308, "1e+308"),
-                                    ("an integer no float holds", 10 ** 400, "1" + "0" * 400)):
-            with self.subTest(figure=name):
-                self.measurement.write_text(json.dumps({**ASAN_MEASURED, "build_seconds": figure}))
-                with self.assertRaises(envelope.Refusal) as refused:
-                    envelope.envelope(self.asan_args(), environ={}, measurement_file=self.measurement)
-                self.assertEqual(str(refused.exception), f"{self.measurement}: the measurement records build_seconds "
-                                 f"as {shown}; a figure below 9007199254740992 is required")
-        below = {**ASAN_MEASURED, "build_seconds": 9007199254740991}
-        self.assertEqual(envelope.measurement_gaps(below, "asan"), [])
-        deadlines = {"build_minutes": 15, "build_factor": 4, "run_minutes": 20, "run_factor": 10}
-        self.assertEqual(envelope.deadline_gaps(below, deadlines, "asan"),
-                         ["the build deadline 15m is below 4 times the measured 9007199254740991 s (600479950316067m)"])
-        self.assertEqual(envelope.measurement_gaps({**ASAN_MEASURED, "build_seconds": "175"}, "asan"),
-                         ["the measurement records build_seconds as '175'; a positive number is required"])
-        self.assertEqual(envelope.measurement_gaps({**ASAN_MEASURED, "peak_rss_mib": 9007199254740992}, "asan"),
-                         ["the measurement records peak_rss_mib as 9007199254740992; a figure below 9007199254740992 is required"])
 
     def test_the_committed_asan_measurement_supports_the_lane_scripts_deadlines(self):
         lane = (ROOT / "scripts/rust-lane.sh").read_text()

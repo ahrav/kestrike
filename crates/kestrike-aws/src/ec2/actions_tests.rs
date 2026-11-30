@@ -358,7 +358,7 @@ fn an_unsendable_create_is_unknown_before_any_request() {
             "below the floor",
             TOKEN,
             Layout {
-                units: 28,
+                units: 20,
                 ..LAYOUT
             },
         ),
@@ -366,7 +366,7 @@ fn an_unsendable_create_is_unknown_before_any_request() {
             "at the floor",
             TOKEN,
             Layout {
-                units: 29,
+                units: 21,
                 ..LAYOUT
             },
         ),
@@ -377,7 +377,7 @@ fn an_unsendable_create_is_unknown_before_any_request() {
         assert_eq!(replay.count(), 0, "{name}");
     }
     let longest = "a".repeat(64);
-    for (fits, tag) in [(units - 1, "131071999"), (30, "30")] {
+    for (fits, tag) in [(units - 1, "131071999"), (22, "22")] {
         let replay = Replay::new([ok(&fixture("create-volume.xml"))]);
         let layout = Layout {
             units: fits,

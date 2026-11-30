@@ -143,15 +143,25 @@ fn a_loss_in_a_warm_load_sibling_stays_a_new_suspect() {
     }
 }
 
-/// Each row listed here pins the one history that runs its defect's
-/// trigger, and the sibling named beside it judges the same rule where the
-/// trigger is absent. A violation there has another cause and counts as a
-/// new suspect. The same key matches the row once it lists the sibling, so
-/// the key carries the row's obligation and rule. `KNOWN` holds no row, so
-/// the list is empty.
+/// Each of these rows pins the one history that runs its defect's trigger.
+/// The sibling named beside it judges the same rule where the trigger is
+/// absent: `k9-promise-after-close` keeps no placement across the close,
+/// `ss2-peer-read-beside-three-commands` submits the peer's read at once,
+/// `rs1-wide-unit-without-pass` publishes no checkpoint,
+/// `lw1-waiter-submit-accepted` has the device accept every submit, and
+/// `lw2-waiter-fragments-one-turn-later` refuses no receive for a buffer.
+/// A violation there has another cause and counts as a new suspect. The
+/// same key matches the row once it lists the sibling, so the key carries
+/// the row's obligation and rule.
 #[test]
 fn a_violation_in_a_sibling_without_the_trigger_stays_a_new_suspect() {
-    const SIBLINGS: [(u32, &[&str]); 0] = [];
+    const SIBLINGS: [(u32, &[&str]); 5] = [
+        (298, &["k9-promise-after-close"]),
+        (299, &["ss2-peer-read-beside-three-commands"]),
+        (329, &["rs1-wide-unit-without-pass"]),
+        (334, &["lw1-waiter-submit-accepted"]),
+        (335, &["lw2-waiter-fragments-one-turn-later"]),
+    ];
     for (issue, sibling) in SIBLINGS {
         let row = KNOWN.iter().find(|row| row.issue == issue);
         let row = *row.unwrap_or_else(|| panic!("the row of #{issue}"));

@@ -93,8 +93,7 @@ class Trees:
     """The temporary repository trees the judges run in: the repository's own, and one whose ledger is the test's."""
 
     def __init__(self) -> None:
-        # A judge refuses a receipt path that passes through a link, so the trees stand under a resolved path.
-        self.scratch = Path(tempfile.mkdtemp(prefix="chaos-judges-")).resolve()
+        self.scratch = Path(tempfile.mkdtemp(prefix="chaos-judges-"))
         self.trees = {"ledger": ROOT, "tests": self.tree("tests", TESTS / "ledger.json"),
                       "judged": self.tree("judged", CHAOS / "ledger.json")}
         self.cases = 0
@@ -3032,27 +3031,6 @@ class ReachFamily(unittest.TestCase):
             (beside / "test_reach.py").write_text("import colorsys\nraise SystemExit(7)\n")
             done = reach_suite(beside / "test_reach.py", {**os.environ, "PYTHONPATH": str(path)})
             self.assertEqual(done.returncode, 7, done.stdout + done.stderr)
-
-
-class LinkedTemporaryDirectory(unittest.TestCase):
-    """Each suite's receipt trees stand where a symbolic link leads to the temporary directory."""
-
-    def test_a_case_of_each_suite_whose_judge_writes_a_receipt_passes_under_a_linked_temporary_directory(self) -> None:
-        # A judge refuses a receipt path that passes through a link. A child interpreter runs one case of each suite
-        # in which a judge writes a receipt under the suite's scratch tree, with TMPDIR set to a link made here, so
-        # a path under the temporary directory differs from its resolved path on every host.
-        cases = (("test_judges.py", "Judge.test_a_held_detail_is_the_judges_own_phrase_and_not_the_rows_witness_text"),
-                 ("test_ordering.py", "Recorded.test_the_broken_receipt_names_the_control_its_rule_and_its_counts"),
-                 ("test_reach.py", "Cases.test_held"))
-        with tempfile.TemporaryDirectory(prefix="chaos-linked-") as top:
-            Path(top, "real").mkdir()
-            Path(top, "link").symlink_to("real")
-            for script, case in cases:
-                with self.subTest(script=script):
-                    done = subprocess.run([sys.executable, "-I", str(TESTS / script), case], capture_output=True,
-                                          text=True, check=False, timeout=120,
-                                          env={**os.environ, "TMPDIR": str(Path(top, "link"))})
-                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
 class Collected(unittest.TestCase):

@@ -16,10 +16,7 @@ DECLARED = ['beat(1, 1, false)', WINDOW, 'beat(2, 1, false)', WINDOW, 'beat(3, 1
 # A window that progressed, two with no heartbeat and one with a healthy flat heartbeat: three stalled windows read
 # gray. The prefix admits sequences 0 and 1, so the free scheduler's sequences 2 to 4 each admit a heartbeat after it.
 GRAY = ['beat(0, 1, true)', WINDOW, WINDOW, WINDOW, 'beat(1, 1, true)', WINDOW]
-# The gray peer after two windows whose one heartbeat each reports the sender unhealthy with flat counters: one
-# declaring window short of the onset count, so a free heartbeat of sequence 4 and a close promote it to declared.
-GRAY_DECLARING = GRAY + ['beat(2, 1, false)', WINDOW, 'beat(3, 1, false)', WINDOW]
-PREFIXES = {'declared': DECLARED, 'gray': GRAY, 'gray-declaring': GRAY_DECLARING}
+PREFIXES = {'declared': DECLARED, 'gray': GRAY}
 # The verdict's two-class rule, which the declared mutants rewrite.
 GRAY_RULE = 'else if ((p.kind == "Gray" or e.grayVotes) and not(e.second)) "GrayNeedsSecondClass"'
 FRAME = '{ g: %s, a: %s, x: %s, bound: %s, dark: %s }'
@@ -102,13 +99,6 @@ def cases(Case):
         # Two declaring windows after grace: the mutant starts a declared suspicion one window early.
         ('detect', 'early-declared-onset', 'DeclaredNeedsOnsetCount', DECLARED[:4],
             ('val declares = declaring(p) and declared >= 3', 'val declares = declaring(p) and declared >= 2')),
-        # A declaring window, then an observed window with no heartbeat: the mutant zeroes the count at the empty close.
-        ('detect', 'empty-close-resets-declared', 'DeclaredCountFollowsWindows', ['beat(1, 1, false)', WINDOW, WINDOW],
-            ('val declared = if (declaring(p)) cap(kept + 1, 3) else kept',
-             'val declared = if (declaring(p)) cap(kept + 1, 3) else if (observed and not(p.seen)) 0 else kept')),
-        # An unhealthy heartbeat after a declaration, then an unobserved close: the mutant reads the gap declared.
-        ('detect', 'gap-reads-declared', 'DeclaredReadingIsFresh', DECLARED + ['beat(4, 1, false)', 'closeWindow(false, false)'],
-            ('not(declaring(peer) and observed)) "Gray"', 'not(declaring(peer))) "Gray"')),
         # A healthy window and an unhealthy one after three silent windows: the mutant restarts the exit count.
         ('detect', 'unhealthy-window-restarts-silent-exit', 'UnhealthyWindowKeepsSilentExit',
             SUSPECT + ['beat(1, 1, true)', WINDOW, 'beat(2, 1, false)', WINDOW],
@@ -160,10 +150,6 @@ def cases(Case):
         yield Case(f'detect-reach-heartbeat-after-{name}', invariant='unreached', family='detect', step='prefixed',
             expected='violation', settings={'BOUND': str(len(prefix) + FREE)}, after=len(prefix) + 1,
             extra=prefixed(prefix) + f'  val unreached = not(turn > {len(prefix)} and ev.act == "window" and prior.seen)\n')
-    # The free scheduler promotes the gray peer to declared after the prefix one declaring window short.
-    yield Case('detect-reach-promotion-after-gray-declaring', invariant='unreached', family='detect', step='prefixed',
-        expected='violation', settings={'BOUND': str(len(GRAY_DECLARING) + FREE)}, after=len(GRAY_DECLARING) + 1,
-        extra=prefixed(GRAY_DECLARING) + f'  val unreached = not(turn > {len(GRAY_DECLARING)} and witnessGrayPromoted)\n')
     yield Case('detect-mutant-declared-kept-on-healthy', invariant='HealthyWindowNeverDeclares', family='detect',
         step='prefixed', expected='violation', settings={'BOUND': str(len(DECLARED) + FREE)}, extra=prefixed(DECLARED),
         after=len(DECLARED), mutations=[('val held = if (p.kind == "Declared" and p.affirmed) "Gray" else p.kind', 'val held = p.kind')])

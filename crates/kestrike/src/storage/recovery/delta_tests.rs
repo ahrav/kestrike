@@ -411,14 +411,14 @@ fn a_block_whose_parts_do_not_chain_or_hold_a_malformed_body_is_a_hole() {
 #[test]
 fn the_delta_region_is_the_prefix_units_after_the_slots() {
     let layout = Layout {
-        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 4 + 5,
+        units: 1 + 3 * 4 + 5,
         slots: 3,
         slot_units: 4,
         entries: 1,
     };
     assert_eq!(blocks(&layout), 5);
     let tight = Layout {
-        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 4,
+        units: 13,
         ..layout
     };
     assert_eq!(

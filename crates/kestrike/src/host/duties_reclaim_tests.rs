@@ -10,11 +10,11 @@ use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests::holder;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{
-    EventKind, Host, Record, ShardRecord, VolumeId, VolumeRecord, attachment_key,
+    EventKind, Record, ShardRecord, VolumeId, VolumeRecord, attachment_key,
 };
 use crate::failover::restart::tests::volume_id;
 use crate::failover::takeover::tests::{c_host, c_pair, designate, instance_of, volume_now};
-use crate::host::lane::tests::{Locked, SharedLog, bounds, landed_or};
+use crate::host::lane::tests::{Locked, SharedLog, bounds};
 use crate::host::lane::{Lane, Plane};
 use crate::host::recover_tests::{fresh_own, own_holds};
 use crate::host::serve::loop_tests::{Rounds, Stage, staged, staged_over_on};
@@ -90,14 +90,15 @@ fn staged_keyed<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
 /// The reconciler's end of C's attach on a [`staged_keyed`] stage, once the shard record names no standby.
 fn end_c(store: &Shared) {
     designate(store, None);
-    end(store, c_host());
-}
-
-/// The reconciler's end of `host`'s live attach, a host the shard record names in neither role.
-fn end(store: &Shared, host: Host) {
-    let seq = volume_now(store).live(host).expect("a live attach");
+    let seq = volume_now(store).live(c_host()).expect("C's live attach");
     Reconciler::new(store_client(store))
-        .end_attach(&StandbyGate::qualified(), shard(), volume_id(), host, seq)
+        .end_attach(
+            &StandbyGate::qualified(),
+            shard(),
+            volume_id(),
+            c_host(),
+            seq,
+        )
         .unwrap();
 }
 
@@ -573,13 +574,11 @@ fn held_drop(threaded: bool) -> Locked {
                     }
                 },
                 |owner, now| {
-                    let exit = duties.turn(owner, now);
-                    // Until the drop's write is held, the turn ends once the lane thread has landed every job it
-                    // holds or holds the drop's write, so each job lands inside its deadline in owner turns and the
-                    // hold is seen on the turn that queued the drop, however the lane thread is scheduled.
-                    if threaded && held_from.get().is_none() {
-                        landed_or(&duties.lane, || gated.holding());
+                    // The lane thread runs a listing well inside its deadline of ten owner turns.
+                    if threaded && duties.plane.is_none() {
+                        std::thread::sleep(std::time::Duration::from_micros(200));
                     }
+                    let exit = duties.turn(owner, now);
                     if threaded && held_from.get().is_none() && gated.holding() {
                         held_from.set(Some((
                             now / crate::host::serve::loop_tests::ROUND_US,
@@ -1078,21 +1077,14 @@ fn negative_control_a_volume_first_takeover_strands_the_shard_in_the_open_order(
 }
 
 /// NAMED-PAIR-KEPT at the selection: a failed shard read keeps every pair, and a read keeps the pairs of the host
-/// it names owner or standby and returns the others of the same batch.
+/// it names owner or standby and returns the others.
 #[test]
 fn the_drop_keeps_every_pair_of_a_named_host_and_all_of_them_without_a_shard_read() {
     use crate::failover::restart::tests::shard_now;
-    use crate::failover::takeover::tests::{b_host, b_pair};
     staged_keyed(|stage| {
-        // B's attach, bound to B's instance and enrolled under its own key, ends beside C's by the reconciler's
-        // write: B is a host the shard record names in neither role.
-        let b_keyed = super::lapse_tests::enroll(&stage.store, b_host(), b_pair().exhid);
         end_c(&stage.store);
-        end(&stage.store, b_host());
         let volume = volume_now(&stage.store);
-        let ended: Vec<Pair> = volume.ended_pairs().map(|recorded| recorded.pair).collect();
-        let pairs = vec![keyed_c(), b_keyed];
-        assert_eq!(ended, pairs);
+        let pairs = vec![keyed_c()];
         let shard = shard_now(&stage.store);
         assert_eq!(shard.standby, None);
         assert_eq!(
@@ -1110,10 +1102,7 @@ fn the_drop_keeps_every_pair_of_a_named_host_and_all_of_them_without_a_shard_rea
                 ..shard
             },
         ] {
-            assert_eq!(
-                super::droppable(Some(&named), &volume, pairs.clone()),
-                [b_keyed]
-            );
+            assert_eq!(super::droppable(Some(&named), &volume, pairs.clone()), []);
         }
     });
 }

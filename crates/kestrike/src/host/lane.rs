@@ -451,10 +451,6 @@ struct Waiting {
     /// The count of completions the lane thread sent, which it raises after each send, with [`GONE`] set once its
     /// body ended. A poll that reads the count it already adopted returns without reading the channel.
     landed: AtomicU64,
-    /// The count of times the lane thread began a wait on an empty open queue, raised under the queue lock before
-    /// the wait releases it: a test that holds the lock and reads a count finds the thread inside that wait.
-    #[cfg(test)]
-    waits: AtomicU64,
 }
 
 impl Waiting {
@@ -467,8 +463,6 @@ impl Waiting {
             queue: Mutex::new(queue),
             ready: Condvar::new(),
             landed: AtomicU64::new(0),
-            #[cfg(test)]
-            waits: AtomicU64::new(0),
         }
     }
 
@@ -480,8 +474,6 @@ impl Waiting {
     fn next(&self) -> Option<Job> {
         let mut queue = self.queue();
         while queue.jobs.is_empty() && !queue.ended {
-            #[cfg(test)]
-            self.waits.fetch_add(1, Ordering::Relaxed);
             queue = (self.ready.wait(queue)).unwrap_or_else(PoisonError::into_inner);
         }
         queue.take()
@@ -593,10 +585,6 @@ where
             let applied = cpus.apply_current();
             let placed_on_cpus = applied.is_ok();
             let _ = placed.send(applied);
-            #[cfg(test)]
-            if !placed_on_cpus {
-                tests::refused_placement_sent();
-            }
             if placed_on_cpus {
                 while let Some(job) = queue.next() {
                     let kind = std::mem::discriminant(&job);

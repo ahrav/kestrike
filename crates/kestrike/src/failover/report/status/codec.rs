@@ -18,7 +18,6 @@ use crate::failover::report::{
     Envelope, KeptBoot, Members, ReportError, SealError, WriterId, admit, authenticated, field,
     flag, flagged, take_writer,
 };
-use crate::failover::rollout::{Reason, State};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 use crate::net::ownership::Shard;
@@ -28,8 +27,7 @@ const DOMAIN: &[u8; 16] = b"ebs-recon-status";
 const KEY_DOMAIN: &[u8] = b"ebs-recon-status-key";
 /// The 4-byte counts of a part: seven classes, the stale count, five standby states, two needs, nineteen
 /// blockers, four attach counts, five closed causes, four receipt and four volume counts, four verdicts, the
-/// self-suspect count, four store outcomes, the event counts, the omitted count and the count of owners whose
-/// attach ended.
+/// self-suspect count, four store outcomes, the event counts and the omitted count.
 const COUNTS: usize = CLASSES.len()
     + 1
     + (STANDBYS.len() - 1)
@@ -50,13 +48,13 @@ const COUNTS: usize = CLASSES.len()
     + CREATES.len()
     + ATTACHES.len()
     + RECLAIMS.len()
-    + 2;
+    + 1;
 /// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
 /// volumes (9 each), five pairs of 17 bytes (the census, the pairs, the silent hosts and the two budgets), the store
-/// alarm (1), the deploy gate's state and reason (1 each) and the row count (1).
-pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 5 * 17 + 1 + 2 + 1;
+/// alarm (1) and the row count (1).
+pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 5 * 17 + 1 + 1;
 
-const _: () = assert!(PART_LEN == 562 && ROW_LEN == 14 && super::MAX_LEN == 16_240);
+const _: () = assert!(PART_LEN == 556 && ROW_LEN == 14 && super::MAX_LEN == 16_144);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -149,35 +147,10 @@ trait Fields {
         *value = table[at];
         Ok(())
     }
-
-    /// The code byte of an optional label in `table`, code 0 naming `None`; a code past the table refuses as a flag.
-    fn coded<T: Copy + PartialEq>(
-        &mut self,
-        table: &[T],
-        value: &mut Option<T>,
-    ) -> Result<(), ReportError> {
-        let mut code = [code_of(table, *value)];
-        self.bytes(&mut code)?;
-        *value = match usize::from(code[0]) {
-            0 => None,
-            at => Some(*table.get(at - 1).ok_or(ReportError::Flag)?),
-        };
-        Ok(())
-    }
 }
 
 /// Appends each field's bytes.
 struct Put<'a>(&'a mut Vec<u8>);
-
-/// The wire code of `value` in `table`: 0 for `None` and `k + 1` for the value at position `k`.
-fn code_of<T: Copy + PartialEq>(table: &[T], value: Option<T>) -> u8 {
-    match value {
-        None => 0,
-        Some(value) => {
-            (table.iter().position(|listed| *listed == value)).map_or(u8::MAX, |at| at as u8 + 1)
-        }
-    }
-}
 
 impl Fields for Put<'_> {
     fn bytes<const N: usize>(&mut self, value: &mut [u8; N]) -> Result<(), ReportError> {
@@ -268,26 +241,7 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     ] {
         f.counts(counts)?;
     }
-    f.count(&mut part.omitted)?;
-    f.coded(&State::ALL, &mut part.gate_state)?;
-    f.coded(&Reason::ALL, &mut part.gate_reason)?;
-    field(paired(part.gate_state, part.gate_reason))?;
-    f.count(&mut part.owners_ended)?;
-    field(u64::from(part.owners_ended) <= MAX_SLOTS as u64)
-}
-
-/// Whether the gate's state and reason form a pair the gate emits: no reason without a state, `NoWave` with `Idle`
-/// alone and `Idle` with it alone, a reason beside `Held` and `Halted`, and none beside `Admitting` and `Done`.
-/// `Verifying` reads with or without a reason.
-fn paired(state: Option<State>, reason: Option<Reason>) -> bool {
-    match (state, reason) {
-        (None, reason) => reason.is_none(),
-        (Some(State::Idle), reason) => reason == Some(Reason::NoWave),
-        (Some(_), Some(Reason::NoWave)) => false,
-        (Some(State::Held | State::Halted), reason) => reason.is_some(),
-        (Some(State::Admitting | State::Done), reason) => reason.is_none(),
-        (Some(State::Verifying), _) => true,
-    }
+    f.count(&mut part.omitted)
 }
 
 /// Whether a known `members` reads `used` and `limit` each at most `max`; an unavailable one holds.

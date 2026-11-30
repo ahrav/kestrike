@@ -102,9 +102,7 @@ pub enum Cause {
     /// enrolled before it registers, so a store that fails or answers late past the window leaves that read without
     /// the standby's enrollment. The owner stops serving with no flip request, the authority keeps its periodic
     /// Report, and the owner's poll decides from a Report inside its window and a later volume-record read
-    /// (`Volume::owner_poll`). A lapse during a bring-up short of `Live` ends that bring-up `Held` at the tenure with
-    /// no owner poll, and the next incarnation's sequence judges the pair. Beside the own holder the reservation keeps
-    /// the registrant from medium I/O; beside
+    /// (`Volume::owner_poll`). Beside the own holder the reservation keeps the registrant from medium I/O; beside
     /// nobody holding, or a reservation of type 0, it does not, and a pair that unregisters before the owner's reads
     /// return leaves no flip request.
     Unverified,
@@ -150,7 +148,7 @@ impl Cause {
     /// the boundary, so the withdrawal keeps `Cause::Status` and the owner's poll remains the judge.
     pub fn requests_flip(self) -> bool {
         match self {
-            // ACTIVATION-INERT: the activation unit carries no authority, so no activation record proves volume loss.
+            // UNIT-ZERO-INERT: unit 0 carries no authority, so no activation record proves volume loss.
             Self::RecordedHolder
             | Self::Unheld
             | Self::Unverified

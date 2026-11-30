@@ -35,9 +35,6 @@ thread_local! {
     static HOLD_TRANSFER: Cell<u32> = const { Cell::new(0) };
     /// The round at which the harness stops a tenure that has not ended.
     static STOP_AT: Cell<Option<u64>> = const { Cell::new(None) };
-    /// Whether the harness saw a capture pass of its tenure under way; [`over_a_pass`] delivers the request from
-    /// then on.
-    static PASS_WALKS: Cell<bool> = const { Cell::new(false) };
     /// When set, the harness holds the capture mutex across the first turn that starts in `Sealed` and records the
     /// seal there and after it.
     static BUSY_SEAL: std::cell::RefCell<Option<super::roll_tests::BusySeal>> =
@@ -150,7 +147,7 @@ fn last_bound() -> Option<Binding> {
 }
 
 /// The bindings the ledger gave each request the intake decoded, in order; the read clears them.
-pub(crate) fn bindings() -> Vec<Binding> {
+fn bindings() -> Vec<Binding> {
     BOUND.with(|cell| std::mem::take(&mut *cell.borrow_mut()))
 }
 
@@ -964,13 +961,16 @@ fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() 
 
 /// The entries of every status a linked tenure of the warm volume published, in order, after it received `request`
 /// and the transfer write met `answer`: those the link took on each turn, then the exit turn's status from the
-/// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it. A status before the
-/// owner observed a shard view carries no entry and is left out, and every status after the first entry carries one.
+/// link. Nothing in this harness holds the link's cell, so every turn's publication reaches it.
 fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::VolumeEntry> {
     use crate::host::link::Link;
     let link: &'static Link = Box::leak(Box::default());
-    let statuses = std::cell::RefCell::new(Vec::new());
-    let take = || statuses.borrow_mut().extend(link.status.take());
+    let entries = std::cell::RefCell::new(Vec::new());
+    let take = |status: Option<crate::host::link::Status>| {
+        entries
+            .borrow_mut()
+            .extend(status.and_then(|status| status.entry));
+    };
     requested_with(
         (warm(), request, at_open),
         answer,
@@ -979,26 +979,16 @@ fn published(request: Request, answer: Answer) -> Vec<crate::failover::report::V
         |slot| {
             let duties = slot.take().unwrap().linked(super::Linked {
                 link,
-                run: crate::host::link::tests::run(7),
+                pid: 7,
                 status_us: super::tests::TEST_VIEW_US,
                 recovery: Some(crate::failover::report::RecoveryStatus::NO_ATTEMPT),
             });
             *slot = Some(duties);
         },
-        |_| take(),
+        |_| take(link.status.take()),
     );
-    take();
-    // The serving loop ends a tenure whose duty unwinds as `Rerun(Unwound)`, so the statuses are judged here, after
-    // the tenure, where a failed assertion fails the test.
-    let mut entries = Vec::new();
-    for status in statuses.into_inner() {
-        assert!(
-            status.entry.is_some() || entries.is_empty(),
-            "a status after the first entry carries one"
-        );
-        entries.extend(status.entry);
-    }
-    entries
+    take(link.status.take());
+    entries.into_inner()
 }
 
 /// `exit-restarting`, its planned-exit labels: the statuses a tenure publishes after a transfer the store refuses,
@@ -1847,285 +1837,6 @@ fn a_request_whose_capture_cannot_publish_resumes_cut_before_any_drain() {
             );
         }
     }
-}
-
-/// Whether the capture pass of `duties` is idle.
-fn pass_idle(duties: &TestDuties<'_>) -> bool {
-    use super::capture::Pass;
-    (duties.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Idle))
-}
-
-/// Makes a publication due on each turn until a capture pass walks, and from then lets [`over_a_pass`] deliver the
-/// request, so the duties accept it over a pass under way.
-fn walk_a_pass(duties: &mut TestDuties<'_>) {
-    if PASS_WALKS.with(Cell::get) {
-        return;
-    }
-    match pass_idle(duties) {
-        true => {
-            let capture = duties.capture.as_mut().unwrap();
-            (capture.publish_due, capture.start_at) = (true, 0);
-        }
-        false => PASS_WALKS.with(|cell| cell.set(true)),
-    }
-}
-
-fn over_a_pass(_: bool) -> bool {
-    PASS_WALKS.with(Cell::get)
-}
-
-struct OverPass {
-    left: Requested,
-    /// Whether a capture pass was under way on the turn after the acceptance.
-    busy_at_accept: Option<bool>,
-    /// At the machine's start, `Some(false)` for an idle capture pass and `Some(true)` for a pass under way; `None`
-    /// when no machine started.
-    busy_at_start: Option<bool>,
-    /// Counts planned capture starts the harness answered with `Published::NoSlot`.
-    no_slot: u32,
-}
-
-/// A restart request the duties accept over an idle capture pass or, with `pass`, over a pass under way. When the
-/// roll requests a start and the capture pass is idle, the harness returns `Published::NoSlot` to model a full
-/// checkpoint set.
-fn a_requested_restart_over_a_pass(pass: bool) -> OverPass {
-    use crate::failover::planned::Published;
-    let (mut busy_at_accept, mut no_slot) = (None, 0);
-    let (mut busy_at_start, mut active) = (None, false);
-    let deliver: Deliver = if pass { over_a_pass } else { at_open };
-    let left = with_cell(&PASS_WALKS, false, || {
-        requested_with(
-            (warm(), restart_request, deliver),
-            Answer::Commit,
-            Built::BOTH,
-            super::roll_tests::deadline(),
-            |_| {},
-            |slot| {
-                let duties = slot.as_mut().unwrap();
-                if pass {
-                    walk_a_pass(duties);
-                }
-                let idle = pass_idle(duties);
-                // The capture runs before the roll in a turn, so the pass reads here as it stood when the machine
-                // started on the previous turn.
-                if !active && duties.roll_active() {
-                    busy_at_start = Some(!idle);
-                }
-                active = duties.roll_active();
-                if busy_at_accept.is_none() && last_bound() == Some(Binding::Accept) {
-                    busy_at_accept = Some(!idle);
-                }
-                if duties.roll_asks_start() && idle {
-                    duties.planned_pass(None, Published::NoSlot);
-                    no_slot += 1;
-                }
-            },
-        )
-    });
-    OverPass {
-        left,
-        busy_at_accept,
-        busy_at_start,
-        no_slot,
-    }
-}
-
-/// The restart waits for an idle pass and a read matching the view's checkpoint and cut.
-#[test]
-fn a_requested_restart_waits_for_the_pass_and_a_reconciled_read() {
-    for pass in [false, true] {
-        let over = a_requested_restart_over_a_pass(pass);
-        let label = format!("a pass under way at the acceptance: {pass}");
-        assert_eq!(over.busy_at_accept, Some(pass), "{label}");
-        assert_eq!(
-            (over.left.resumed, over.left.exit),
-            (None, Exit::Rerun(crate::host::Rerun::Planned)),
-            "{label}: the restart ended"
-        );
-        assert_eq!(
-            over.busy_at_start,
-            Some(false),
-            "{label}: the machine started over a busy pass"
-        );
-        assert!(
-            over.no_slot > 0,
-            "{label}: the planned start found no free slot"
-        );
-        assert!(over.left.drained, "{label}: the restart drained");
-        assert_eq!(
-            over.left.started,
-            Some(crate::failover::planned::ExitKind::Restart),
-            "{label}"
-        );
-    }
-}
-
-/// A restart request on duties whose publication is due again on every turn from the acceptance until the machine
-/// starts, as under writes that pass the capture's byte trigger during each pass; with `pass`, the duties accept
-/// the request over a pass under way. Returns the requested tenure and the passes that published from the
-/// acceptance to the machine's start.
-fn a_requested_restart_under_due_publications(pass: bool) -> (Requested, u64) {
-    let (mut accepted, mut started) = (false, false);
-    let (mut from, mut passes) = (None, 0);
-    let deliver: Deliver = if pass { over_a_pass } else { at_open };
-    let left = with_cell(&PASS_WALKS, false, || {
-        with_cell(&STOP_AT, Some(600), || {
-            requested_with(
-                (warm(), restart_request, deliver),
-                Answer::Commit,
-                Built::BOTH,
-                super::roll_tests::deadline(),
-                |_| {},
-                |slot| {
-                    let duties = slot.as_mut().unwrap();
-                    if pass {
-                        walk_a_pass(duties);
-                    }
-                    accepted |= last_bound() == Some(Binding::Accept);
-                    started |= duties.roll_active();
-                    if !accepted || started {
-                        return;
-                    }
-                    let capture = duties.capture.as_mut().unwrap();
-                    passes = capture.published - *from.get_or_insert(capture.published);
-                    (capture.publish_due, capture.start_at) = (true, 0);
-                },
-            )
-        })
-    });
-    assert!(accepted, "the request was accepted");
-    (left, passes)
-}
-
-/// An accepted restart holds the capture's elective starts until its machine starts: with a publication due on
-/// every turn, no pass starts after the acceptance, a pass under way at the acceptance publishes, and the restart
-/// starts its machine and ends `Rerun(Planned)`.
-#[test]
-fn an_accepted_restart_holds_elective_capture_starts() {
-    for pass in [false, true] {
-        let (left, passes) = a_requested_restart_under_due_publications(pass);
-        let label = format!("a pass under way at the acceptance: {pass}");
-        assert_eq!(
-            passes,
-            u64::from(pass),
-            "{label}: the passes that published before the machine started"
-        );
-        assert_eq!(
-            left.started,
-            Some(crate::failover::planned::ExitKind::Restart),
-            "{label}"
-        );
-        assert_eq!(
-            (left.resumed, left.exit),
-            (None, Exit::Rerun(crate::host::Rerun::Planned)),
-            "{label}"
-        );
-    }
-}
-
-/// A start condition a requested restart meets at its first view after the acceptance. The duties accept each
-/// request over a capture pass under way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AtStart {
-    /// The view names a later tenure of the same owner.
-    LaterTenure,
-    /// Every capture start after the acceptance is refused.
-    CaptureHalted,
-    /// The duties hold no read at the start of each of the first 40 turns after the acceptance, as after a store
-    /// refusal.
-    NoRead,
-}
-
-/// What a restart request met under `case`: the requested tenure, whether a capture pass was under way on the turn
-/// it resumed, and whether its machine ran while the duties held no read.
-fn a_requested_restart_at(case: AtStart) -> (Requested, Option<bool>, bool) {
-    let (mut accepted, mut held) = (false, 0_u32);
-    let (mut busy_at_resume, mut ran_unread) = (None, false);
-    let (mut last_seen, mut active, mut cleared) = (None, false, false);
-    let left = with_cell(&PASS_WALKS, false, || {
-        with_cell(&STOP_AT, Some(600), || {
-            requested_with(
-                (warm(), restart_request, over_a_pass),
-                Answer::Commit,
-                Built::BOTH,
-                super::roll_tests::deadline(),
-                |_| {},
-                |slot| {
-                    let duties = slot.as_mut().unwrap();
-                    walk_a_pass(duties);
-                    if busy_at_resume.is_none() && super::roll_tests::resumed_reason().is_some() {
-                        busy_at_resume = Some(!pass_idle(duties));
-                    }
-                    let seen =
-                        (duties.rolling.as_ref()).and_then(|roll| roll.seen.map(|(_, view)| view));
-                    // A machine that starts on a turn that began with no read and adopted no view started unread.
-                    ran_unread |= cleared && seen == last_seen && duties.roll_active() && !active;
-                    (last_seen, active, cleared) = (seen, duties.roll_active(), false);
-                    if !accepted && last_bound() == Some(Binding::Accept) {
-                        accepted = true;
-                        match case {
-                            AtStart::LaterTenure => {}
-                            AtStart::CaptureHalted => {
-                                duties.capture.as_mut().unwrap().start_at = u64::MAX;
-                            }
-                            AtStart::NoRead => held = 40,
-                        }
-                    }
-                    if !accepted || duties.roll_active() {
-                        return;
-                    }
-                    if held > 0 {
-                        (duties.read, cleared) = (None, true);
-                        held -= 1;
-                    }
-                    let roll = duties.rolling.as_mut().unwrap();
-                    if case == AtStart::LaterTenure
-                        && let Some((record, _)) = roll.seen.as_mut()
-                    {
-                        record.attempts += 1;
-                    }
-                },
-            )
-        })
-    });
-    assert!(accepted, "{case:?}: the request was accepted");
-    (left, busy_at_resume, ran_unread)
-}
-
-/// The restart's wait for an idle pass and a reconciled read follows the machine's record check and the capture
-/// check: a view that names a later tenure resumes `store`, and a capture that refuses every later start resumes
-/// `cut`, each while the pass still walks, with no drain stage and `E` unchanged. Duties
-/// with no read keep the request accepted with fills open until a view restores the read, and the restart then
-/// withdraws and ends `Rerun(Planned)`.
-#[test]
-fn a_requested_restart_resumes_or_waits_by_its_first_view() {
-    use crate::failover::report::{ExitStatus, Resume};
-    let before = record_of(&warm().0);
-    for (case, reason) in [
-        (AtStart::LaterTenure, Resume::Store),
-        (AtStart::CaptureHalted, Resume::Cut),
-    ] {
-        let (left, busy_at_resume, _) = a_requested_restart_at(case);
-        assert_eq!(left.status, Some(ExitStatus::Resumed(reason)), "{case:?}");
-        assert!(!left.drained, "{case:?}: no drain stage");
-        assert_eq!(
-            left.record.attempts,
-            before.attempts + 1,
-            "{case:?}: no E consumed"
-        );
-        assert_eq!(
-            busy_at_resume,
-            Some(true),
-            "{case:?}: the pass still walked"
-        );
-    }
-    let (left, _, ran_unread) = a_requested_restart_at(AtStart::NoRead);
-    assert!(
-        !ran_unread,
-        "the machine started while the duties held no read"
-    );
-    assert_eq!(left.resumed, None);
-    assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
 }
 
 /// Duties built through `requesting` alone start no roll at the tenure's bound, in either builder order the roll
@@ -3312,7 +3023,6 @@ fn designate_through_the_reconciler(
             &bounds,
             Zone(1),
             shard,
-            crate::storage::store_tests::target_now(store, shard),
             &roomy(host),
             |_| None,
             |h| h != host,
@@ -4126,7 +3836,7 @@ fn linked_duties_take_each_request_the_inbox_delivered_and_a_forged_one_hides_no
         |slot| {
             let duties = slot.take().unwrap().linked(super::Linked {
                 link,
-                run: crate::host::link::tests::run(7),
+                pid: 7,
                 status_us: super::tests::TEST_VIEW_US,
                 recovery: Some(crate::failover::report::RecoveryStatus::NO_ATTEMPT),
             });

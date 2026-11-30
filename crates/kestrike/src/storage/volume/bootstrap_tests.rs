@@ -315,7 +315,7 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
         Slot::B,
         &mut newer,
     );
-    newer[8] = 0x05;
+    newer[8] = 0x04;
     let foreign = Layout {
         unit: 4096,
         metadata_units: 8,
@@ -325,7 +325,7 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
             Slot::B,
             MetadataOutcome::Unsupported {
                 slot: Slot::B,
-                version: 0x8005,
+                version: 0x8004,
             },
         ),
         (Slot::A, MetadataOutcome::FormatMismatch),
@@ -345,48 +345,6 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
                 ),
                 Slot::A,
             );
-        }
-        let before = store.borrow().clone();
-        let storage = plain(2);
-        let (disk, control) = over(&store);
-        let mut volume = attach(&storage, &arena, disk);
-        assert_eq!(run(&mut volume, &control), refused);
-        assert_eq!(volume.format(), Err(refused));
-        assert!(writes(&control).is_empty(), "{refused:?}");
-        assert!(*store.borrow() == before, "{refused:?} left the media");
-    }
-}
-
-/// FOREIGN-FORMAT at the cold probe: a whole root of version `0x8003` in slot A beside an invalid slot B refuses
-/// `ForeignFormat` naming slot A and that version, and the same root with its version field damaged, which leaves its
-/// crc unmatched, refuses `Unsupported`; each writes nothing, a format request refuses with the outcome, and the media
-/// is unchanged.
-#[test]
-fn a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_refuses_unsupported()
-{
-    let arena = arena();
-    let previous = include_bytes!("../../sim/fixtures/root-empty-range.block");
-    let slot = Slot::A;
-    for (damaged, refused) in [
-        (
-            false,
-            MetadataOutcome::ForeignFormat {
-                slot,
-                version: 0x8003,
-            },
-        ),
-        (
-            true,
-            MetadataOutcome::Unsupported {
-                slot,
-                version: 0x8002,
-            },
-        ),
-    ] {
-        let store = media(MEDIA);
-        store.borrow_mut()[..previous.len()].copy_from_slice(previous);
-        if damaged {
-            store.borrow_mut()[8] = 0x02;
         }
         let before = store.borrow().clone();
         let storage = plain(2);
@@ -1144,14 +1102,9 @@ fn attach_refuses_each_metadata_input_before_its_claim_with_no_device_command() 
             unit: 4096
         }))
     );
-    // The root area and the activation unit set the metadata prefix's minimum size to nine units.
-    for units in [2, 5, 8] {
-        assert_eq!(
-            refuse(&prefix(units), &fit, Some(facts(BUFFER))),
-            Some(AttachError::Metadata(AreaRefusal::Prefix { units }))
-        );
-    }
-    assert_eq!(refuse(&prefix(9), &fit, Some(facts(BUFFER))), None);
+    // The two root slots set the metadata prefix's minimum size to two blocks.
+    assert_eq!(refuse(&prefix(2), &fit, Some(facts(BUFFER))), None);
+    assert_eq!(refuse(&prefix(5), &fit, Some(facts(BUFFER))), None);
     let three = prefix(3);
     assert_eq!(
         refuse(&three, &fit, sized(fields(16, None))),

@@ -13,15 +13,7 @@
     "pointer": "tick-cursor-moves-only-on-a-call-that-serves"
   },
   "fix": {
-    "state": "merged",
-    "pull_request": 2496,
-    "regression": {
-      "path": "crates/kestrike/src/storage/volume/closed_cursor_tests.rs",
-      "tests": [
-        "storage::volume::closed_cursor_tests::calls_with_room_on_a_closed_volume_leave_the_cursor_when_a_command_ahead_met_a_full_queue",
-        "storage::volume::closed_cursor_tests::calls_with_room_on_a_closed_volume_leave_the_cursor_when_a_command_ahead_met_an_empty_pool"
-      ]
-    }
+    "state": "not-delivered"
   },
   "cause": "property",
   "evidence": {

@@ -20,7 +20,6 @@ use crate::failover::report::{
     RecoveryOutcome, Registrants, ReportKey, Restart, Retention, StoreClass, VolumeEntry,
     Watermark, Withdrawal, Writer, WriterId,
 };
-use crate::failover::rollout::{Reason as GateReason, State as GateState};
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::standbys::Need;
@@ -106,7 +105,7 @@ pub(crate) fn retirement_requested() -> Twin<(bool, Option<Withdrawal>)> {
 
 pub(crate) fn hold_recorded_holder() -> Twin<Recovery> {
     let fault = refused(
-        RecoveryKind::Lineage,
+        RecoveryKind::Restart,
         RecoveryCheck::RecordedHolder,
         RecoveryNext::Hold,
         None,
@@ -510,60 +509,6 @@ pub(crate) fn store_instance_change_reconciler() -> Twin<StoreAlarm> {
     }
 }
 
-/// An owner withdrawn by a lapsed deferral, which requests no flip, and a serving owner.
-pub(crate) fn withdrawn_unverified() -> Twin<Option<Withdrawal>> {
-    Twin {
-        fault: Some(Withdrawal::Unverified),
-        clean: None,
-    }
-}
-
-/// A gate halted on an action past its progress bound, and one verifying.
-pub(crate) fn wave_halted() -> Twin<(GateState, Option<GateReason>)> {
-    Twin {
-        fault: (GateState::Halted, Some(GateReason::ProgressUnverified)),
-        clean: (GateState::Verifying, None),
-    }
-}
-
-/// A fresh-host need under the zone host hold, and the same need with the hold clear.
-pub(crate) fn fresh_held_zone_host() -> Twin<bool> {
-    Twin {
-        fault: true,
-        clean: false,
-    }
-}
-
-/// A fresh-host need under the operator hold, and the same need with the hold clear.
-pub(crate) fn fresh_held_operator() -> Twin<bool> {
-    Twin {
-        fault: true,
-        clean: false,
-    }
-}
-
-/// One shard whose record names an owner with an ended attach of the active volume, and none.
-pub(crate) fn owner_attach_ended() -> Twin<u32> {
-    Twin { fault: 1, clean: 0 }
-}
-
-/// A tick whose instance listing failed while its other sources read, and one that read all four.
-pub(crate) fn instances_unread() -> Twin<bool> {
-    Twin {
-        fault: false,
-        clean: true,
-    }
-}
-
-/// The warm-up flag after a zone part's first status: a loop that stays in warm-up, and one whose warm-up ends at its
-/// second status.
-pub(crate) fn warm_up_unended() -> Twin<bool> {
-    Twin {
-        fault: true,
-        clean: false,
-    }
-}
-
 /// One record of a history.
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
@@ -668,7 +613,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 63] = [
+    let rows: [(&'static str, Build); 56] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -976,50 +921,6 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |at, z| {
                 z.store.outcomes[0] = if at == 0 { 0 } else { rise }
             })
-        }),
-        ("withdrawn_unverified", |row, f| {
-            entries(span(row), |_, e| {
-                let withdrawal = withdrawn_unverified().pick(f);
-                if withdrawal.is_some() {
-                    e.serving = Some(State::Withdrawn);
-                }
-                e.withdrawal = withdrawal;
-            })
-        }),
-        ("wave_halted", |row, f| {
-            let (state, reason) = wave_halted().pick(f);
-            zones(span(row), |_, z| {
-                (z.gate_state, z.gate_reason) = (Some(state), reason)
-            })
-        }),
-        ("fresh_held_zone_host", |row, f| {
-            let held = fresh_held_zone_host().pick(f);
-            zones(span(row), |_, z| {
-                z.needs[status::need_at(Need::Fresh)] = 1;
-                z.flags.zone_host = held;
-            })
-        }),
-        ("fresh_held_operator", |row, f| {
-            let held = fresh_held_operator().pick(f);
-            zones(span(row), |_, z| {
-                z.needs[status::need_at(Need::Fresh)] = 1;
-                z.flags.operator = held;
-            })
-        }),
-        ("owner_attach_ended", |row, f| {
-            let ended = owner_attach_ended().pick(f);
-            zones(span(row), |_, z| z.owners_ended = ended)
-        }),
-        ("instances_unread", |row, f| {
-            let read = instances_unread().pick(f);
-            zones(span(row), |_, z| {
-                (z.flags.reports, z.flags.volumes) = (true, true);
-                z.flags.instances = read;
-            })
-        }),
-        ("warm_up_unended", |row, f| {
-            let warm = warm_up_unended().pick(f);
-            zones(span(row), |at, z| z.flags.warm_up = at == 0 || warm)
         }),
         ("registrant_ended", |row, f| {
             // The clean twin clears one report short of the row's window, whatever the padded length.

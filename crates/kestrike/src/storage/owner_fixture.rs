@@ -165,10 +165,6 @@ pub(crate) struct Shape {
     pub(crate) slots: usize,
 }
 
-/// The metadata prefix of [`storage_prefixed_as`] and [`storage_warm_as`], in units: the root area, the activation
-/// record, three slots of two units and a delta region of nine blocks.
-pub(crate) const PREFIX_UNITS: u64 = 24;
-
 /// The shape of [`storage`]: 128 units and eight slots.
 pub(crate) const FIXTURE: Shape = Shape {
     units: 128,
@@ -186,26 +182,11 @@ pub(crate) fn storage_shaped_as(shape: Shape, chunk_len: u32) -> Storage<TestPla
     )
 }
 
-/// [`storage_shaped_as`] over a metadata prefix of [`PREFIX_UNITS`] units, which holds a records layout of three
-/// two-unit slots and a delta region past them.
-pub(crate) fn storage_prefixed_as(shape: Shape, chunk_len: u32) -> Storage<TestPlatform> {
-    let config = prefixed(sized_config((8, chunk_len, 0, 64), 4, shape));
-    indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
-}
-
-/// `config` with its volume's metadata prefix grown to [`PREFIX_UNITS`] units ahead of the same payload.
-fn prefixed(mut config: StorageConfig) -> StorageConfig {
-    let volume = &mut config.volume;
-    let grown = (PREFIX_UNITS - volume.metadata_units) as usize * super::IO_UNIT;
-    (volume.raw_bytes, volume.metadata_units) = (volume.raw_bytes + grown, PREFIX_UNITS);
-    config
-}
-
-/// [`storage_prefixed_as`] whose recovery limits admit a warm attach: a warm read holds `checkpoint::WINDOWS` live jobs
+/// [`storage_shaped_as`] whose recovery limits admit a warm attach: a warm read holds `checkpoint::WINDOWS` live jobs
 /// plus one job per destination, so `volume.recovery.jobs` is `WINDOWS + 2`, which covers the fixture's one destination
 /// and one more job, and `volume.recovery.adopt` lets one tick receive the terminals of that many jobs.
 pub(crate) fn storage_warm_as(shape: Shape, chunk_len: u32) -> Storage<TestPlatform> {
-    let mut config = prefixed(sized_config((8, chunk_len, 0, 64), 4, shape));
+    let mut config = sized_config((8, chunk_len, 0, 64), 4, shape);
     let jobs = (super::checkpoint::WINDOWS + 2) as u32;
     (config.volume.recovery.jobs, config.volume.recovery.adopt) = (jobs, jobs);
     indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
@@ -214,20 +195,8 @@ pub(crate) fn storage_warm_as(shape: Shape, chunk_len: u32) -> Storage<TestPlatf
 /// [`storage_shaped_as`] whose volume keeps one read command, so a read
 /// that holds it leaves every other read of the volume waiting.
 pub(crate) fn storage_reading_one_command(shape: Shape, chunk_len: u32) -> Storage<TestPlatform> {
-    storage_with_read_share(shape, chunk_len, 4, 1)
-}
-
-/// [`storage_shaped_as`] with `read_ops` read operation records, of which
-/// at most `read_commands` hold a device command at once; the others wait
-/// for a command to free.
-pub(crate) fn storage_with_read_share(
-    shape: Shape,
-    chunk_len: u32,
-    read_ops: u32,
-    read_commands: u32,
-) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, chunk_len, 0, 64), read_ops, shape);
-    config.volume.read_commands = read_commands;
+    let mut config = sized_config((8, chunk_len, 0, 64), 4, shape);
+    config.volume.read_commands = 1;
     indexed(&config, super::publish_tests::BATCH_MAX, shape.slots)
 }
 

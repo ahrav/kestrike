@@ -50,23 +50,16 @@ pub(crate) const RECONCILER: Site = Site {
 /// each running reconciler, or one idle candidate when the round has none. The decision is forced to its first
 /// candidate, so it changes no step; a replay whose round holds another set of runnable actors refuses it before any
 /// actor of that round steps. The owner processes a host runs beside its serving tenures are not candidates: a
-/// standby's, an unnamed host's or a park's wait, and every owner process the host loop runs between rounds (a queued
-/// takeover, restart or rerun, a fresh activation).
+/// standby's or an unnamed host's wait, and every owner process the host loop runs between rounds (a queued takeover,
+/// restart or rerun, a fresh activation).
 pub(crate) const ACTORS: Site = Site {
     domain: Domain::Workload,
     actor: SCHEDULE,
     site: 8,
 };
 
-/// The kind and the target of each fault round of a drawn script (`cycles::draw`).
-pub(crate) const EPISODE: Site = Site {
-    domain: Domain::Workload,
-    actor: SCHEDULE,
-    site: 9,
-};
-
-const SITES: [Site; 9] = [
-    OWNER, STANDBY, NEXT, NEIGHBOUR, ROUND, OBJECT, RECONCILER, ACTORS, EPISODE,
+const SITES: [Site; 8] = [
+    OWNER, STANDBY, NEXT, NEIGHBOUR, ROUND, OBJECT, RECONCILER, ACTORS,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +70,6 @@ pub(crate) enum Tag {
     Round = 3,
     Object = 4,
     Actor = 5,
-    Kind = 6,
 }
 
 pub(crate) fn candidate(tag: Tag, value: u64) -> Candidate {

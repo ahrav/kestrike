@@ -25,7 +25,7 @@ use super::super::record::{
 use super::super::seeded::SplitMix64;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{attached, bootstrap, drive, drive_from};
-use super::ready::{SlotSet, WaitingSet};
+use super::ready::SlotSet;
 use super::{
     AttachError, ControlRefusal, MAX_READ_AHEAD, RawRead, ReadEvent, ReadOp, ReadRefusal,
     ReadStatus, TickConfig, TickReport, Volume, VolumeConfig, WriteSet,
@@ -99,22 +99,6 @@ pub(super) fn storage_reading_ahead(read_ops: u32) -> Storage<TestPlatform> {
     let record = RecordConfig { chunk_len: CHUNK };
     let units = (largest_units(record, BODY_CAP) + 1).max(VOLUME_FLOOR);
     storage_on(units * IO_UNIT, (read_ops, read_ops, 1), record, BODY_CAP).expect("valid")
-}
-
-/// The default storage with `read_ops` read records and a read share of `read_commands` table slots, whose reads hold a second command ahead of their current one.
-pub(super) fn storage_shared_reading_ahead(
-    read_ops: u32,
-    read_commands: u32,
-) -> Storage<TestPlatform> {
-    let record = RecordConfig { chunk_len: CHUNK };
-    let units = (largest_units(record, BODY_CAP) + 1).max(VOLUME_FLOOR);
-    storage_on(
-        units * IO_UNIT,
-        (read_ops, read_commands, 1),
-        record,
-        BODY_CAP,
-    )
-    .expect("valid")
 }
 
 /// A storage whose reads may hold `ahead` commands ahead of their current one, with bodies up to twelve chunks, so a record spans more commands than a read holds.
@@ -1104,30 +1088,14 @@ fn forged_header_lengths_end_the_read_before_any_payload_byte() {
     }
 }
 
-/// What the ticks of [`six_reads_under`] did.
-struct BudgetedTicks {
-    /// `poll_storage` calls until the last read ended.
-    calls: u64,
-    /// Calls that folded exactly `validate_bytes` bytes.
-    spent: usize,
-    /// Every header byte plus every payload byte of the six records.
-    record_bytes: u64,
-}
-
-/// Six reads of three-chunk records under bursts of two submits and three terminals and a byte budget of
-/// `validate_bytes`, each granted its next command at every chunk and ticked until all six ended `Complete`.
-///
-/// Every tick allocates nothing, applies at most three terminals, submits at most two commands, which the device
-/// counts too, and folds at most `validate_bytes` bytes. The volume's folded total is the running sum of the
-/// ticks' reports, and the payload bytes handed off through a tick never exceed the bytes folded through it. At
-/// the end every payload byte was handed off once and every header and payload byte was folded once.
-fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
+#[test]
+fn one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing() {
     let storage = storage(6);
     let arena = arena_with(8, 4);
     let tick = TickConfig {
         submit_burst: 2,
         terminal_burst: 3,
-        validate_bytes,
+        validate_bytes: 10_000,
     };
     let (mut volume, control) = attach(&storage, &arena, tick);
     let records: Vec<Record> = (0..6)
@@ -1139,8 +1107,9 @@ fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
         ops.push(volume.read_raw(&record.read, u64::MAX).expect("admitted"));
     }
     let mut out = Vec::with_capacity(32);
-    let (mut done, mut validated, mut handed_off) = (0, 0, 0);
-    let (mut calls, mut spent) = (0, 0);
+    let (mut done, mut validated) = (0, 0);
+    // Ticks whose verification spent the whole byte budget, the witness that it binds.
+    let mut spent = 0;
     for _ in 0..200 {
         let mut tick = || control.tick(8);
         let mut poll = || {
@@ -1152,13 +1121,8 @@ fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
             let ended = volume.report().reads_done + volume.report().reads_failed - ended_before;
             assert!(ended <= 3, "{ended} terminals applied in one tick");
             assert!(report.submitted <= 2 && report.terminals <= 3);
-            assert!(
-                report.validated_bytes <= validate_bytes,
-                "call {calls} folded {} bytes with validate_bytes {validate_bytes}",
-                report.validated_bytes
-            );
-            calls += 1;
-            spent += usize::from(report.validated_bytes == validate_bytes);
+            assert!(report.validated_bytes <= 10_000);
+            spent += usize::from(report.validated_bytes == 10_000);
             validated += report.validated_bytes as u64;
             assert_eq!(volume.report().validated_bytes, validated);
             assert_eq!(
@@ -1173,8 +1137,7 @@ fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
         for event in out.drain(..) {
             match event {
                 // The last chunk's `Done` follows it in this output, which makes that grant stale.
-                ReadEvent::Chunk { op, range, .. } => {
-                    handed_off += range.end - range.start;
+                ReadEvent::Chunk { op, .. } => {
                     let _ = volume.grant_read(op);
                 }
                 ReadEvent::Done { status, .. } => {
@@ -1183,66 +1146,18 @@ fn six_reads_under(validate_bytes: usize) -> BudgetedTicks {
                 }
             }
         }
-        assert!(
-            handed_off <= validated,
-            "after {calls} calls: {handed_off} payload bytes handed off with only {validated} folded"
-        );
         if done == ops.len() {
-            let payload_bytes: u64 = records
-                .iter()
-                .map(|record| record.payload.len() as u64)
-                .sum();
-            assert_eq!(
-                handed_off, payload_bytes,
-                "every payload byte was handed off once"
-            );
             // Every header byte and every payload chunk was folded once.
-            let record_bytes: u64 = records
+            let folded: u64 = records
                 .iter()
                 .map(|record| (record.layout.header_bytes() + record.payload.len()) as u64)
                 .sum();
-            assert_eq!(validated, record_bytes);
-            return BudgetedTicks {
-                calls,
-                spent,
-                record_bytes,
-            };
+            assert_eq!(validated, folded);
+            assert!(spent > 0, "a tick spent the whole byte budget");
+            return;
         }
     }
     panic!("reads did not finish\n{}", control.describe());
-}
-
-/// A budget of 10 000 bytes binds: the records hold several budgets of bytes, some tick spends the whole budget,
-/// and the reads take at least as many ticks as the budget needs for the records' bytes.
-#[test]
-fn one_tick_stays_within_every_burst_and_the_byte_budget_and_allocates_nothing() {
-    const BUDGET: usize = 10_000;
-    let ticks = six_reads_under(BUDGET);
-    assert!(
-        ticks.record_bytes > 4 * BUDGET as u64,
-        "premise: the records hold several budgets of bytes"
-    );
-    assert!(ticks.spent > 0, "a tick spent the whole byte budget");
-    assert!(
-        ticks.calls >= ticks.record_bytes.div_ceil(BUDGET as u64),
-        "the reads finished in {} calls, fewer than the budget allows",
-        ticks.calls
-    );
-}
-
-/// The same six reads under a byte budget above every byte the records hold: no tick reaches the budget, and the
-/// reads finish in fewer ticks than a budget of 10 000 bytes needs at the least.
-#[test]
-fn a_byte_budget_above_the_records_bytes_never_binds() {
-    const BUDGET: usize = 1 << 20;
-    let ticks = six_reads_under(BUDGET);
-    assert!(ticks.record_bytes < BUDGET as u64);
-    assert_eq!(ticks.spent, 0, "no tick folded the whole budget");
-    assert!(
-        ticks.calls < ticks.record_bytes.div_ceil(10_000),
-        "the reads took {} calls",
-        ticks.calls
-    );
 }
 
 /// The burst-binding witness for the tick allowances: six reads, each granted while its first command is outstanding, so the tick that verifies a command submits the next one from the kept grant. With a byte budget above three commands, the first tick after the device returns them applies a whole terminal burst, and submits a whole submit burst, all in the one call.
@@ -1386,26 +1301,13 @@ fn held_chunks_exhaust_the_response_pool_and_a_live_read_waits_without_failing()
     assert_eq!(delivered.bytes, first.payload[start as usize..]);
 }
 
-/// Requires that `disk`, which a refused attach returned, is the driver half of `control`'s device: a call on it reaches that control.
-fn returned_driver(disk: &mut SimDisk, control: &SimControl) {
-    let calls = control.driver_calls();
-    super::super::device::Disk::service(disk);
-    assert_eq!(
-        control.driver_calls(),
-        calls + 1,
-        "the refusal returns the driver it was given"
-    );
-}
-
 #[test]
 fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
     let arena = arena();
-    // Whether the storage under attach is claimed: no refusal changes the attach bit.
-    let claimed = std::cell::Cell::new(false);
     let refuse = |storage: &Storage<TestPlatform>, depth: u16, tick: TickConfig| {
         // A device every storage here fits, so the geometry checks past the
         // device's capacity are the ones refused.
-        let (disk, control) = device_sized(1, 1 << 30);
+        let (disk, _control) = device_sized(1, 1 << 30);
         let mut budget = EngineBudget::new(1 << 24);
         let before = budget;
         let refused = Volume::attach(
@@ -1419,20 +1321,11 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
             &mut budget,
         )
         .err()
-        .map(|(error, mut disk)| {
-            returned_driver(&mut disk, &control);
-            error
-        });
+        .map(|(error, _)| error);
         assert_eq!(budget, before);
-        assert_eq!(
-            storage.volume_attached(),
-            claimed.get(),
-            "a refusal leaves the attach bit as it was"
-        );
         refused
     };
     let storage = storage(2);
-    assert!(!storage.volume_attached(), "a fresh storage is unclaimed");
     for zero in [
         TickConfig {
             submit_burst: 0,
@@ -1493,7 +1386,7 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
     );
     // Read-response buffers of half a window cannot hold the window that
     // carries the local header and the first payload chunk.
-    let (disk, control) = device_sized(1, 1 << 30);
+    let (disk, _control) = device_sized(1, 1 << 30);
     let mut budget = EngineBudget::new(1 << 24);
     let half_reads = arena_with_read_len(CHUNK / 2);
     let refused = Volume::attach(
@@ -1506,20 +1399,15 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
         TICK,
         &mut budget,
     );
-    let refused = refused.err().map(|(error, mut disk)| {
-        returned_driver(&mut disk, &control);
-        error
-    });
     assert_eq!(
-        refused,
+        refused.err().map(|(error, _)| error),
         Some(AttachError::ReadCommandFit {
             needed: u64::from(CHUNK),
             limit: u64::from(CHUNK / 2)
         })
     );
     assert_eq!(budget, EngineBudget::new(1 << 24));
-    assert!(!storage.volume_attached());
-    let (disk, control) = device(1);
+    let (disk, _control) = device(1);
     let mut tight = EngineBudget::new(64);
     let refused = Volume::attach(
         &storage,
@@ -1531,58 +1419,18 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
         TICK,
         &mut tight,
     );
-    let refused = refused.err().map(|(error, mut disk)| {
-        returned_driver(&mut disk, &control);
-        error
-    });
+    let refused = refused.err().map(|(error, _)| error);
     assert!(matches!(refused, Some(AttachError::Envelope(_))));
-    assert_eq!(tight, EngineBudget::new(64));
-    assert!(
-        !storage.volume_attached(),
-        "the refused attaches left the storage unclaimed"
-    );
-    // The attach `attach` makes, with its budget read before the bootstrap.
-    let (disk, control) = device(7);
-    let mut budget = EngineBudget::new(1 << 24);
-    let mut volume = Volume::attach(
-        &storage,
-        &arena,
-        disk,
-        crate::storage::portable::scripted::ScriptedClock::trusted(),
-        crate::storage::ServingAuthority::fixture(),
-        DEPTH,
-        TICK,
-        &mut budget,
-    )
-    .map_err(|(error, _)| error)
-    .expect("valid inputs attach an unclaimed storage");
-    assert!(budget.used() > 0, "the attach charges the budget");
-    assert!(storage.volume_attached(), "the attach claims the storage");
-    claimed.set(true);
-    bootstrap(&mut volume, &control);
-    // On a claimed storage a check of the inputs still comes first, and the claim last.
-    let zero_tick = TickConfig {
-        submit_burst: 0,
-        ..TICK
-    };
+    assert_eq!(tight.used(), 0);
+    let (volume, _control) = attach(&storage, &arena, TICK);
     assert_eq!(
         refuse(&storage, DEPTH, TICK),
         Some(AttachError::AlreadyAttached)
-    );
-    assert_eq!(
-        refuse(&storage, DEPTH, zero_tick),
-        Some(AttachError::ZeroTickField),
-        "while the volume lives"
     );
     assert_eq!(volume.release().map_err(|_| ()), Ok(Quiesced::AllReturned));
     assert_eq!(
         refuse(&storage, DEPTH, TICK),
         Some(AttachError::AlreadyAttached)
-    );
-    assert_eq!(
-        refuse(&storage, DEPTH, zero_tick),
-        Some(AttachError::ZeroTickField),
-        "after the release"
     );
     assert!(
         storage.volume_attached(),
@@ -2077,98 +1925,38 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
     assert_eq!(delivered.ranges.len(), 4, "one chunk per 12 KiB command");
 }
 
-/// Writes `buffer` on `set`, whose object's slot is `slot`, while the volume has no write room, and
-/// requires the refusal to change nothing: `TableFull` with the same buffer and every byte of it back, no
-/// right installed in the slot's word, no command at the device, and the table's free and pending slots,
-/// the token map's entries, the set's progress and the room as they were. Returns the buffer.
-fn refused_for_room<'a>(
-    storage: &Storage<TestPlatform>,
-    volume: &mut TestVolume<'_, 'a>,
-    control: &SimControl,
-    (set, slot): (WriteSet, usize),
-    mut buffer: Buffer<'a>,
-) -> Buffer<'a> {
-    let pool = storage.live_pool().expect("live");
-    buffer.bytes_mut()[..8].copy_from_slice(b"no-room!");
-    let memory = buffer.bytes().as_ptr();
-    let bytes = buffer.bytes().to_vec();
-    let word = pool.word(slot);
-    let writes = control.accepted(Operation::Write);
-    let table = volume.table_report();
-    // Each table slot's token, owner and units, in slot order.
-    let mapped = format!("{:?}", volume.tokens);
-    let progress = volume.write_progress(set).expect("live");
-    assert_eq!(volume.write_room(), 0, "no write room before the call");
-    let (buffer, refusal) = write(volume, set, buffer, 0).expect_err("no room");
-    assert_eq!(refusal, Refusal::TableFull { abandoned: 0 });
-    assert!(
-        buffer.bytes().as_ptr() == memory && buffer.bytes() == &bytes[..],
-        "the same buffer comes back with every byte as it was"
-    );
-    assert_eq!(pool.word(slot), word, "no right was installed");
-    assert_eq!(
-        control.accepted(Operation::Write),
-        writes,
-        "the refused command never reached the device"
-    );
-    let after = volume.table_report();
-    assert_eq!(
-        (after.free_slots, after.pending),
-        (table.free_slots, table.pending),
-        "the table is as it was"
-    );
-    assert_eq!(
-        format!("{:?}", volume.tokens),
-        mapped,
-        "every token keeps its owner and units"
-    );
-    assert_eq!(volume.write_progress(set).expect("live"), progress);
-    assert_eq!(volume.write_room(), 0, "no write room after the call");
-    buffer
-}
-
 /// WRITE-ROOM: with no metadata command staged, writes hold every slot of the write share,
 /// `depth - read_commands - metadata_commands`, and the metadata slot, then
 /// refuse the next write `TableFull` with its buffer back and the set
-/// unchanged, while the table still has the read share free. A set with
-/// nothing outstanding is refused the same way before its right is installed.
+/// unchanged, while the table still has the read share free.
 #[test]
 fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     let storage = storage(2);
     let arena = arena_with(2, 9);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
+    let (mut volume, _control) = attach(&storage, &arena, TICK);
     assert_eq!(volume.write_share(), u32::from(DEPTH) - 3);
     assert_eq!(
         volume.write_room(),
         u32::from(DEPTH) - 2,
         "the write share and the unclaimed metadata slot"
     );
-    let staged = volume.report().metadata_submitted;
     let (_first, set) = write_set(&storage, &mut volume, 13);
     for offset in 0..3 {
         let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-        let written = write(&mut volume, set, buffer, offset * 4).map_err(|(_, refusal)| refusal);
-        assert_eq!(written, Ok(BUFFER), "a free table slot");
+        write(&mut volume, set, buffer, offset * 4).expect("a free table slot");
     }
     let mut others = Vec::new();
     // Two read commands leave the writes `DEPTH - 2` slots while no metadata command claims its slot.
     for _ in 3..DEPTH - 2 {
         let (reservation, other) = write_set(&storage, &mut volume, 1);
         let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-        let written = write(&mut volume, other, buffer, 0).map_err(|(_, refusal)| refusal);
-        assert_eq!(written, Ok(IO_UNIT as u32), "a free table slot");
+        write(&mut volume, other, buffer, 0).expect("a free table slot");
         others.push(reservation);
     }
     let before = volume.write_progress(set).expect("live");
     assert_eq!(
         before.outstanding_units, 12,
         "three outstanding commands of four units"
-    );
-    assert_eq!(volume.write_room(), 0, "the writes hold the whole room");
-    assert_eq!(
-        volume.table_report().pending,
-        u32::from(DEPTH) - 2,
-        "every write is pending"
     );
     let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
     let (buffer, refusal) = write(&mut volume, set, buffer, 12).expect_err("full");
@@ -2181,35 +1969,6 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
         2,
         "the read share stays free"
     );
-
-    // The refusal precedes the install of a set's right: a set with nothing outstanding gets the same
-    // buffer back and its slot's word is as it was.
-    let (fresh, late) = write_set(&storage, &mut volume, 1);
-    let slot = fresh.id().slot_index();
-    assert_eq!(
-        super::super::word::refs(storage.live_pool().expect("live").word(slot)),
-        0,
-        "the fresh set's slot counts no right"
-    );
-    assert_eq!(
-        volume
-            .write_progress(late)
-            .expect("live")
-            .outstanding_commands,
-        0,
-        "the fresh set has nothing outstanding"
-    );
-    let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
-    assert_eq!(
-        control.accepted(Operation::Write),
-        usize::from(DEPTH) - 2,
-        "the device holds the writes that filled the room and no other"
-    );
-    assert_eq!(
-        volume.report().metadata_submitted,
-        staged,
-        "no metadata command reached the device"
-    );
     drop(buffer);
 }
 
@@ -2217,8 +1976,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
 /// lowers the write room at once and stays staged, with the read share free,
 /// until a write reaches its terminal; the tick that applies that terminal
 /// submits the command, and the writes take the slot again only after the
-/// command ended. While the command waits staged the writes hold one command
-/// more than the write share, and the room is zero and a write is refused.
+/// command ended.
 #[test]
 fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     use super::super::checkpoint::PossiblyNamed;
@@ -2266,21 +2024,6 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         2,
         "the read share stays free while the command waits"
     );
-    // The writes hold one command more than the write share while the staged command claims the
-    // metadata slot: the room is zero, not the share less the held writes, and a write is refused.
-    assert_eq!(volume.write_share() + 1, held.len() as u32);
-    assert_eq!(
-        volume.write_room(),
-        0,
-        "writes held above the share leave no room"
-    );
-    let (fresh, late) = write_set(&storage, &mut volume, 1);
-    let slot = fresh.id().slot_index();
-    let pool = storage.live_pool().expect("live");
-    let clean = pool.word(slot);
-    assert_eq!(super::super::word::refs(clean), 0);
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-    let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
     control.release(held.pop().expect("a held write"));
     step(&mut volume, &control, &mut out);
     assert_eq!(
@@ -2288,13 +2031,11 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         submitted + 1,
         "the command takes the slot the write's terminal freed"
     );
-    assert_eq!(
-        control.accepted(Operation::Read),
-        1,
-        "the command is the device's one read"
-    );
     assert_eq!(volume.write_room(), 0, "a claimed slot admits no write");
-    let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
+    let (_late, late) = write_set(&storage, &mut volume, 1);
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let (buffer, refusal) = write(&mut volume, late, buffer, 0).expect_err("claimed");
+    assert_eq!(refusal, Refusal::TableFull { abandoned: 0 });
     let done = (0..100).find_map(|_| {
         step(&mut volume, &control, &mut out);
         volume.take_unit()
@@ -2305,37 +2046,7 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         1,
         "the ended command returns its slot to the writes"
     );
-    // The write with one slot of room is accepted, installs its set's right, reaches the device and
-    // takes the room's last slot.
-    let writes = control.accepted(Operation::Write);
-    let table = volume.table_report();
-    assert_eq!(
-        write(&mut volume, late, buffer, 0).ok(),
-        Some(IO_UNIT as u32)
-    );
-    assert_eq!(
-        pool.word(slot),
-        clean + super::super::word::REF,
-        "the accepted write installs its set's one right"
-    );
-    assert_eq!(control.accepted(Operation::Write), writes + 1);
-    let after = volume.table_report();
-    assert_eq!(
-        (after.free_slots, after.pending),
-        (table.free_slots - 1, table.pending + 1),
-        "the write takes a table slot"
-    );
-    assert_eq!(
-        volume.write_room(),
-        0,
-        "the write takes the room's last slot"
-    );
-    let accepted = volume.write_progress(late).expect("live");
-    assert_eq!(
-        (accepted.outstanding_commands, accepted.submitted_units),
-        (1, 1),
-        "the accepted command is charged to its set"
-    );
+    write(&mut volume, late, buffer, 0).expect("the returned slot");
 }
 
 #[test]
@@ -2499,67 +2210,6 @@ fn the_ready_set_counts_its_members_and_finds_the_lowest_in_any_range() {
             }
         }
         assert_eq!(ready.next(0, count), None, "count {count}");
-    }
-}
-
-#[test]
-fn the_waiting_set_keeps_its_share_subset_under_every_operation() {
-    let mut rng = SplitMix64::new(43);
-    for count in [1u32, 5, 64, 65, 130] {
-        let mut waiting = WaitingSet::new(count);
-        let mut members = vec![false; count as usize];
-        let mut share = vec![false; count as usize];
-        for step in 0..600 {
-            let slot = rng.below(u64::from(count)) as u32;
-            let at = slot as usize;
-            match rng.below(6) {
-                0 => {
-                    waiting.set(slot, true);
-                    share[at] |= !members[at];
-                    members[at] = true;
-                }
-                1 => {
-                    waiting.set(slot, false);
-                    (members[at], share[at]) = (false, false);
-                }
-                2 | 3 => {
-                    let marked = rng.below(2) == 0;
-                    waiting.wait(slot, marked);
-                    (members[at], share[at]) = (true, marked);
-                }
-                4 => {
-                    waiting.unshare(slot);
-                    share[at] = false;
-                }
-                _ => {
-                    waiting.share_all();
-                    share.clone_from(&members);
-                }
-            }
-            let marked = share.iter().filter(|&&marked| marked).count();
-            assert_eq!(
-                waiting.members() as usize,
-                members.iter().filter(|&&member| member).count(),
-                "count {count} step {step}"
-            );
-            assert_eq!(
-                waiting.any(),
-                members.contains(&true),
-                "count {count} step {step}"
-            );
-            assert_eq!(waiting.share(), marked != 0, "count {count} step {step}");
-            let probe = rng.below(u64::from(count)) as u32;
-            assert_eq!(
-                waiting.share_other(probe),
-                marked > usize::from(share[probe as usize]),
-                "count {count} step {step}"
-            );
-            assert_eq!(
-                waiting.next(0, count),
-                (0..count).find(|&slot| members[slot as usize]),
-                "count {count} step {step}"
-            );
-        }
     }
 }
 

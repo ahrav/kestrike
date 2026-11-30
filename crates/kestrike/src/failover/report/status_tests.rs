@@ -124,9 +124,6 @@ pub(crate) fn sample(zone: u16, rows: usize) -> ZonePart {
         },
         events,
         omitted: if rows == MAX_ROWS { 3 } else { 0 },
-        gate_state: Some(crate::failover::rollout::State::Halted),
-        gate_reason: Some(crate::failover::rollout::Reason::ProgressUnverified),
-        owners_ended: 29,
         rows: (0..rows)
             .map(|at| ExceptionRow {
                 shard: shard(1_000 + at as u32),
@@ -213,8 +210,6 @@ pub(crate) fn tables() -> Value {
         "flags": [
             "reports", "instances", "volumes", "store", "warm-up", "zone-host", "operator", "cap-below",
         ],
-        "gate.state": ([&["absent".to_owned()][..], &of(&crate::failover::rollout::State::ALL)].concat()),
-        "gate.reason": ([&["none".to_owned()][..], &of(&crate::failover::rollout::Reason::ALL)].concat()),
     })
 }
 
@@ -289,11 +284,6 @@ pub(crate) fn part_view(p: &ZonePart) -> Value {
             "reclaims": named(t, "events.reclaims", &e.reclaims),
         },
         "omitted": p.omitted,
-        "gate": {
-            "state": p.gate_state.map_or("absent".to_owned(), kebab),
-            "reason": p.gate_reason.map_or("none".to_owned(), kebab),
-        },
-        "owners_ended": p.owners_ended,
         "rows": p.rows.iter().map(|row| json!({
             "shard": row.shard.get(),
             "class": kebab(row.class),
@@ -594,7 +584,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_16_kib() {
 #[test]
 fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     let bytes = sealed(&[sample(1, 3)]);
-    let alarm_at = 48 + PART_LEN - 1 - 4 - 2 - 4 - 4 * 49 - 16 - 1;
+    let alarm_at = 48 + PART_LEN - 1 - 4 - 4 * 49 - 16 - 1;
     assert_eq!(
         usize::from(bytes[alarm_at]),
         at_code(STORE_ALARMS, StoreAlarm::Namespace)
@@ -704,12 +694,6 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         field,
         "a host population past MAX_HOSTS"
     );
-    assert_eq!(
-        refused(|z| z[0].owners_ended = 4097),
-        field,
-        "an ended-owner count past MAX_SLOTS"
-    );
-    assert!(refused(|z| z[0].owners_ended = 4096).is_ok());
     let pairs = refused(|z| z[0].attaches.pairs = known(3, 1)).expect("pairs past the cap seal");
     let accepted = StatusReader::default().accept(&pairs, key_of).unwrap();
     assert_eq!(accepted.zones[0].attaches.pairs, known(3, 1));
@@ -739,8 +723,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let attempts = silent + 17 + 4;
     let generation = attempts + 17;
     let row = part + PART_LEN;
-    let omitted = row - 11;
-    let gate = row - 7;
+    let omitted = row - 5;
     let edited = |edits: &[(usize, u8)], cut: usize| {
         let mut edited = bytes.clone();
         for &(at, byte) in edits {
@@ -751,35 +734,8 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         StatusReader::default().accept(&retagged(edited), key_of)
     };
     type Edit<'a> = (&'a str, &'a [(usize, u8)], usize, ReportError);
-    let states = crate::failover::rollout::State::COUNT as u8;
-    let reasons = crate::failover::rollout::Reason::COUNT as u8;
-    let ended = row - 5;
-    let cases: [Edit<'_>; 21] = [
+    let cases: [Edit<'_>; 17] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
-        (
-            "an ended-owner count past the census bound",
-            &[(ended + 2, 0x10), (ended + 3, 0x01)],
-            0,
-            ReportError::Field,
-        ),
-        (
-            "a gate state past its table",
-            &[(gate, states + 1)],
-            0,
-            ReportError::Flag,
-        ),
-        (
-            "a gate reason past its table",
-            &[(gate + 1, reasons + 1)],
-            0,
-            ReportError::Flag,
-        ),
-        (
-            "a gate reason without a gate state",
-            &[(gate, 0)],
-            0,
-            ReportError::Field,
-        ),
         (
             "an unnamed-volumes flag byte of 2",
             &[(unnamed, 2)],
@@ -887,14 +843,6 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     assert!(edited(&[], 0).is_ok());
     let over = edited(&[(pairs + 8, 0xFF)], 0).expect("pairs above the summed pair cap accept");
     assert_eq!(over.zones[0].attaches.pairs, known(0xFF, 64));
-    assert_eq!(
-        bytes[ended..ended + 4],
-        29u32.to_be_bytes(),
-        "the ended-owner count"
-    );
-    let most = edited(&[(ended + 2, 0x10), (ended + 3, 0x00)], 0)
-        .expect("an ended-owner count at the census bound accepts");
-    assert_eq!(most.zones[0].owners_ended, 4096);
 }
 
 /// WRITER-SEQUENCE: a seal the decoder refuses advances nothing. The writer's next status carries sequence 1, the
@@ -1046,46 +994,4 @@ fn a_status_outside_its_length_bounds_refuses_before_the_key() {
         "one byte past MAX_LEN"
     );
     assert!(StatusReader::default().accept(&bytes, key_of).is_ok());
-}
-
-/// The gate's state and reason seal only as a pair the gate emits: every pair of advance, retry and an unobserved tick
-/// seals, and no-wave outside idle, idle without no-wave, held or halted without a reason, and admitting or done with
-/// one refuse.
-#[test]
-fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
-    use crate::failover::rollout::{Reason, State};
-    let seal = |state, reason| {
-        let mut part = sample(1, 0);
-        part.gate_state = state;
-        part.gate_reason = reason;
-        writer()
-            .seal(std::slice::from_ref(&part), SEALED, 0)
-            .is_ok()
-    };
-    let legal = [
-        (None, None),
-        (Some(State::Idle), Some(Reason::NoWave)),
-        (Some(State::Admitting), None),
-        (Some(State::Verifying), None),
-        (Some(State::Verifying), Some(Reason::HostCap)),
-        (Some(State::Held), Some(Reason::Store)),
-        (Some(State::Held), Some(Reason::Rebuilding)),
-        (Some(State::Halted), Some(Reason::ProgressUnverified)),
-        (Some(State::Done), None),
-    ];
-    for (state, reason) in legal {
-        assert!(seal(state, reason), "{state:?} {reason:?}");
-    }
-    let refused = [
-        (None, Some(Reason::Store)),
-        (Some(State::Halted), Some(Reason::NoWave)),
-        (Some(State::Idle), None),
-        (Some(State::Held), None),
-        (Some(State::Halted), None),
-        (Some(State::Admitting), Some(Reason::Busy)),
-        (Some(State::Done), Some(Reason::Canary)),
-    ];
-    for (state, reason) in refused {
-        assert!(!seal(state, reason), "{state:?} {reason:?}");
-    }
 }

@@ -67,36 +67,17 @@ pub(crate) fn census(
     descriptor: &Descriptor,
     reports: &[&Report],
 ) -> Result<Vec<(Class, Site, Status)>, Refused> {
-    let runs: Vec<Run<'_>> = (reports.iter())
-        .map(|report| (report.identity.as_str(), &report.reached))
-        .collect();
-    census_of(descriptor, &runs)
-}
-
-/// One run as the census reads it: its identity and the sites it reached, each under its class.
-pub(crate) type Run<'a> = (&'a str, &'a BTreeSet<(Class, Site)>);
-
-/// [`census`] over `runs`, the identity and the reached sites of each run, for a family of runs whose reports are
-/// of another type.
-///
-/// # Errors
-///
-/// As [`census`].
-pub(crate) fn census_of(
-    descriptor: &Descriptor,
-    runs: &[Run<'_>],
-) -> Result<Vec<(Class, Site, Status)>, Refused> {
     let undecided = |site: &Site| UNDECIDED.contains(site);
     let required = descriptor.iter().flat_map(|(_, sites)| sites.iter());
     if let Some(site) = required.copied().find(|site| undecided(site)) {
         return Err(Refused::UndecidedRequired(site));
     }
     let mut identities = BTreeSet::new();
-    if let Some((identity, _)) = (runs.iter()).find(|(identity, _)| !identities.insert(*identity)) {
-        return Err(Refused::Repeated((*identity).to_owned()));
+    if let Some(report) = (reports.iter()).find(|report| !identities.insert(&report.identity)) {
+        return Err(Refused::Repeated(report.identity.clone()));
     }
     let reached = |class: Class, site: Site| {
-        (runs.iter()).any(|(_, reached)| reached.contains(&(class, site)))
+        (reports.iter()).any(|report| report.reached.contains(&(class, site)))
     };
     let mut rows = Vec::new();
     for (class, sites) in descriptor {

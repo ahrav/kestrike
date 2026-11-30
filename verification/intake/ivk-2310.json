@@ -13,61 +13,34 @@
     "pointer": "array ORACLE of crates/kestrike/src/net/world_tests/narrate/rules.rs"
   },
   "fix": {
-    "state": "merged",
-    "pull_request": 2327,
-    "regression": {
-      "path": "crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs",
-      "tests": [
-        "storage::volume::warm::suffix_sim_tests::entry_cap::every_fill_acknowledged_during_the_first_capture_pass_is_served_after_host_loss"
-      ]
-    }
+    "state": "not-delivered"
   },
-  "note": "Cause, evidence and catch set by M1-2 (#318); bug issue #316. The fill publication's commit reads `capture.suffix.required()` in `install`; the capture pass walks the membership in `Storage::capture_visit` (crates/kestrike/src/storage/capture.rs). The comment in `Storage::cut_intact` (storage/capture.rs) states the guarantee for a fill the membership at the proof holds. quint/suffix.qnt, invariant Retained, guarantees the entries of the last durable live set; after a pass publishes, that set is the pass's snapshot at the cut until a later block completes, and the model always stages a suffix record for a fill, so it does not model the first pass's unrequired suffix. A fill acknowledged between the first pass's cut and its proof is owed, as disagreement-first-pass-fills records: the fix of pull request 2327 marks the pass released when a fill publication commits with no suffix record (`Capture::joined`), so `Storage::cut_intact` refuses its proof, and each later pass holds the suffix required while it runs. The fix has one limit: a first pass raced past the layout's entry cap leaves the tenure with no publishable pass, and so with no checkpoint, until an entry leaves; it loses nothing, and it needs a pool with more slots than the cap, which ONE-SLOT-COUNT of storage::recovery::suffix forbids. The history passes at the head with the released pass and its replacement as the fix's effect; the control plants the loss from the test tree, by clearing the mark the fill left on the pass through `forget_join` of crates/kestrike/src/storage/volume/warm_sim_tests.rs, so the storage proves the pass the fill raced. A defect of its own, not a pair of ivk-2317.",
+  "note": "Cause, evidence and catch set by M1-2 (#318); bug issue #316. The fill publication's commit reads `capture.suffix.required()` in `install`; the capture pass walks the membership in `Storage::capture_visit` (crates/kestrike/src/storage/capture.rs). The comment in `Storage::cut_intact` (storage/capture.rs) states the guarantee for a fill the membership at the proof holds. quint/suffix.qnt, invariant Retained, guarantees the entries of the last durable live set; after a pass publishes, that set is the pass's snapshot at the cut until a later block completes, and the model always stages a suffix record for a fill, so it does not model the first pass's unrequired suffix. Whether a fill acknowledged between the first pass's cut and its proof is owed is the question disagreement-first-pass-fills records, and that row stays open until the owner answers. A defect of its own, not a pair of ivk-2317.",
   "cause": "workload",
   "evidence": {
-    "steps": "The trigger needs a cold first tenure whose record names no checkpoint, a fill acknowledged while its first capture pass is in flight, the pass published and the suffix opened, and a successor that attaches the same media warm. Before this unit no listed history or swept profile issued a capture pass with a warm load: `rg -ln 'start_capture|cut_intact|WarmSource|warm_device' crates/kestrike/src/net/world_tests crates/kestrike/src/sim` lists only `net/world_tests/relaunch.rs` and `histories/warm_loads.rs`, the warm relaunch of the history world this unit adds, so no other listed history or swept profile starts a capture pass and attaches a successor warm. The takeover history cycles (`net/takeover_history_tests/cycles.rs`) and the worker case of publishing restart cycles (`host/duties_step_tests.rs`) combine a capture pass with a warm attach outside the sweep; they are no swept profile, and whether they run this trigger's sequence was not checked. On the unfixed build the history wl2-fill-in-pass-lost ran those steps and ended in the violation, where its sibling wl2-fill-before-pass, with key 2 filled before the pass starts, passed; on the fixed code the fill releases the pass and both pass, and the control wl2-join-unmarked-fill-lost runs the steps with the fill's mark on the pass cleared.",
+    "steps": "The trigger needs a cold first tenure whose record names no checkpoint, a fill acknowledged while its first capture pass is in flight, the pass published and the suffix opened, and a successor that attaches the same media warm. Before this unit no listed history or swept profile issued a capture pass with a warm load: `rg -ln 'start_capture|cut_intact|WarmSource|warm_device' crates/kestrike/src/net/world_tests crates/kestrike/src/sim` lists only `net/world_tests/relaunch.rs` and `histories/warm_loads.rs`, the warm relaunch of the history world this unit adds, so no other listed history or swept profile starts a capture pass and attaches a successor warm. The takeover history cycles (`net/takeover_history_tests/cycles.rs`) and the worker case of publishing restart cycles (`host/duties_step_tests.rs`) combine a capture pass with a warm attach outside the sweep; they are no swept profile, and whether they run this trigger's sequence was not checked. The history wl2-fill-in-pass-lost runs those steps; its sibling wl2-fill-before-pass, with key 2 filled before the pass starts, passes.",
     "sweep": "One sweep at 8b58f1355 of cluster-swarm, cluster-pressure and upload, archive build f86c52457e1cf9a27b5576cc1d5f79004cef8b7b3d48413c21d64c13344047bd, campaign bsw-ct1-2100-profiles, 28 workers, 121 s, counts {}: cluster-swarm 13835 runs (0..13834), 10660 pass, 3175 uncredited, 0 suspects; cluster-pressure 34895 runs (0..34894), 34437 pass, 458 uncredited, 0 suspects; upload 399266 runs (0..399265), 399266 pass, 0 uncredited, 0 suspects; controls 4466 runs, 3299 caught, 0 missed; 79 replays, 0 suspects, none of class replay differs. Every run of the three profiles reaches the steps above at most in part: no profile of the set starts a capture pass and attaches a successor warm."
   },
   "catch": {
     "history": "wl2-fill-in-pass-lost",
-    "control": "wl2-join-unmarked-fill-lost",
     "rule": "a retained entry outside every damage set was lost on host loss",
     "tally": {
-      "build": "d74fe650543d60ade721f201281ae34e59d4cb18231fdd061aa1a4c405921569",
-      "campaign": "fsw-ic1-2327-warm-loads",
-      "commit": "2dc142261",
+      "build": "f86c52457e1cf9a27b5576cc1d5f79004cef8b7b3d48413c21d64c13344047bd",
+      "campaign": "bsw-ct1-2100-warm-loads",
       "counts": {},
-      "workers": 14,
-      "seconds": 121,
-      "history": {
-        "name": "wl2-fill-in-pass-lost",
-        "runs": 215774,
-        "run_range": "0..215773",
-        "ended": {
-          "pass": 215774,
-          "violation": 0,
-          "uncredited": 0
-        },
-        "missed": 0,
-        "suspects": 0,
-        "replays": 20
+      "commit": "8b58f1355",
+      "runs": 118339,
+      "run_range": "0..118338",
+      "ended": {
+        "violation": 118339,
+        "pass": 0,
+        "uncredited": 0
       },
-      "controls": [
-        {
-          "name": "wl2-join-unmarked-fill-lost",
-          "runs": 214708,
-          "run_range": "0..214707",
-          "ended": {
-            "pass": 0,
-            "violation": 214708,
-            "uncredited": 0
-          },
-          "missed": 0,
-          "suspects": 0,
-          "replays": 20,
-          "rule": "a retained entry outside every damage set was lost on host loss"
-        }
-      ]
+      "missed": 0,
+      "suspects": 0,
+      "replays": 13,
+      "workers": 28,
+      "seconds": 121
     }
   }
 }

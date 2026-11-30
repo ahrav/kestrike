@@ -7,10 +7,10 @@
 use super::layout::{CHUNK_TABLE, CRC_BYTES, RecordConfig, header_bytes};
 
 /// The largest payload: full `u32` metadata and body lengths.
-pub(super) const MAX_PAYLOAD: u64 = 2 * u32::MAX as u64;
+const MAX_PAYLOAD: u64 = 2 * u32::MAX as u64;
 
 /// `boundary_payloads` probes empty and one-byte payloads, window and table-entry boundaries for windows 1 to 3 under chunk length `c`, the boundary where the header first ends at `c`, and payloads near [`MAX_PAYLOAD`].
-pub(super) fn boundary_payloads(c: u64) -> Vec<u64> {
+fn boundary_payloads(c: u64) -> Vec<u64> {
     let mut payloads = vec![0, 1, 2, MAX_PAYLOAD - 1, MAX_PAYLOAD];
     for k in 1..=3u64 {
         let header = CHUNK_TABLE as u64 + CRC_BYTES as u64 * (k + 1);
@@ -23,7 +23,7 @@ pub(super) fn boundary_payloads(c: u64) -> Vec<u64> {
     let edge = (filled - 1) * c;
     payloads.extend([edge.saturating_sub(1), edge, edge + 1]);
     let top = MAX_PAYLOAD / c * c;
-    payloads.extend([top - 1, top, top + 1, top.saturating_sub(c)]);
+    payloads.extend([top - 1, top, top.saturating_sub(c)]);
     payloads.retain(|&p| p <= MAX_PAYLOAD);
     payloads.sort_unstable();
     payloads.dedup();

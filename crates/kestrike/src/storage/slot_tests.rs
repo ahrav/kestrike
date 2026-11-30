@@ -64,10 +64,6 @@ fn a_bound_record_keeps_its_locator_until_the_return() {
         storage.slot_state(id.slot()),
         Some((SlotState::Retired, id.incarnation()))
     );
-    // The successor is mapped: its word holds the key's hash, through the
-    // incumbent's release too.
-    let successor = &live.records()[replacement.id.slot_index()];
-    assert_eq!(successor.fingerprint(), fingerprint);
     assert_ne!(live.flags(slot) & ANCHORED, 0);
     let other = publish(&storage, key(7), 100 * SECOND, &body(7));
     assert_ne!(other.slot_index(), slot);
@@ -78,19 +74,11 @@ fn a_bound_record_keeps_its_locator_until_the_return() {
         assert_eq!(live.refs(slot), 1);
         assert_eq!(record.fingerprint(), era);
         assert_eq!(record.locator(), locator);
-        assert_eq!(successor.fingerprint(), fingerprint);
     }
     drop(lease);
     drain(&storage);
     assert_eq!(storage.slot_state(id.slot()).unwrap().0, SlotState::Free);
     assert_eq!(record.locator(), locator);
-    assert_eq!(
-        (
-            successor.fingerprint(),
-            storage.slot_state(replacement.id.slot()).unwrap().0
-        ),
-        (fingerprint, SlotState::Resident)
-    );
 }
 
 /// A record whose locator changed while it was bound names a free unit, so

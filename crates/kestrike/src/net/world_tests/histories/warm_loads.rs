@@ -5,35 +5,21 @@
 //! - `wl1-closed-pass-lost`: key 2 is filled and published, a capture pass
 //!   is published, the tenure's suffix opens, key 3 is filled and published,
 //!   the storage closes and drains, and a second pass is attempted after the
-//!   drain and published when its start succeeds. The storage refuses that
-//!   start `Drained`, so the successor loads the first pass's checkpoint and
-//!   the suffix after it. `wl1-closed-without-pass` runs the same steps with
-//!   no pass after the drain. The control `wl1-drain-unmarked-pass-lost`
-//!   clears the drain's mark before the attempt through `forget_drain`, a
-//!   test function of `storage/volume/warm_sim_tests.rs`. The storage then
-//!   admits the start, the pass cuts a membership without the drained keys
-//!   and publishes, and the successor's load omits keys 1 to 3.
+//!   drain and published when its start succeeds. `wl1-closed-without-pass`
+//!   runs the same steps with no pass after the drain.
 //! - `wl2-fill-in-pass-lost`: the first pass starts, then key 2 is filled
-//!   and published while that pass is in flight. The unrecorded insertion
-//!   releases the pass, `publish_raced` ends it and publishes one
-//!   replacement pass, and the successor serves key 2. `wl2-fill-before-pass`
-//!   publishes key 2 before the pass starts. The control
-//!   `wl2-join-unmarked-fill-lost` clears the mark the fill left on the pass
-//!   through `forget_join`, a test function of
-//!   `storage/volume/warm_sim_tests.rs`. The storage then proves that pass,
-//!   whose cut omits key 2, and the successor's load omits key 2.
+//!   and published while that pass is in flight. `wl2-fill-before-pass`
+//!   publishes key 2 before the pass starts.
 //! - Each `wl1` and `wl2` control is its passing sibling with one key's
 //!   restore row withheld from the judgment: key 3 for
 //!   `wl1-without-pass-judged-unrestored` and key 1 for
 //!   `wl2-before-pass-judged-unrestored`. The key's data and its GET stay as
 //!   in the sibling, and the control still needs an `Open` load and every
 //!   published key served.
-//! - The violation of `wl1-drain-unmarked-pass-lost` counts only when the
-//!   run records that the pass started with the drain's mark cleared, that it
-//!   published, and the loss mark of each published key. The violation of
-//!   `wl2-join-unmarked-fill-lost` counts only when the run records that the
-//!   fill's mark was cleared, that the pass it raced published, and the loss
-//!   mark of key 2.
+//! - Each loss history's violation counts only when the run records the
+//!   required loss marks: every published key for `wl1-closed-pass-lost`,
+//!   and key 2 for `wl2-fill-in-pass-lost`. A violating run ends
+//!   `Unsuccessful` under its first missing mark.
 //!
 //! The `wl1` and `wl2` histories then close the first owner, relaunch it
 //! warm, GET each published key from the successor and judge the restore
@@ -125,7 +111,7 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
 use crate::storage::store_tests::{client, record_under, shard};
 use crate::storage::warm_sim::{
-    FillRefused, LoadClock, fill_beside, forget_drain, forget_join, refused_unrecorded, suffix_idle,
+    FillRefused, LoadClock, fill_beside, refused_unrecorded, suffix_idle,
 };
 use crate::storage::{
     CacheVersion, CaptureEntry, CaptureError, Crc32c, EngineBudget, FillPublishError, IO_UNIT,
@@ -142,7 +128,7 @@ use super::*;
 /// exactly; `slots` is `MIN_SLOTS`; each slot spans `slot_units(UNIT_ENTRIES)`
 /// units and holds `UNIT_ENTRIES` entries, one checkpoint data unit's worth.
 const LAYOUT: Layout = Layout {
-    units: crate::storage::owner_fixture::PREFIX_UNITS,
+    units: 16,
     slots: 3,
     slot_units: 2,
     entries: UNIT_ENTRIES as u32,
@@ -188,10 +174,6 @@ pub(super) const SUFFIX_OPENED: &str = "the tenure's suffix opened";
 const SUFFIX_LANDED: &str = "every suffix block landed";
 const AFTER_DRAIN: &str = "a pass after the drain was attempted";
 const ATTEMPT_ENDED: &str = "the attempted pass ended";
-const UNMARKED_STARTED: &str = "a pass started with the drain unmarked";
-const UNMARKED_PUBLISHED: &str = "the pass after the drain published";
-const JOIN_UNMARKED: &str = "the fill's mark on the pass was cleared";
-const RACED_PUBLISHED: &str = "the pass the fill raced published";
 pub(super) const OWNER_CLOSED: &str = "the first tenure's owner closed";
 const RELAUNCHED: &str = "owner relaunched warm";
 const LOADED_OPEN: &str = "the warm load ended Open";
@@ -461,16 +443,6 @@ fn publish_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     publish_key(world, now, 2, KEY_2)
 }
 
-/// A control: publishes key 2 while the pass is in flight and clears the
-/// mark its unrecorded insertion left on that pass, the planted defect.
-fn publish_2_unmarked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    if publish_key(world, now, 2, KEY_2) == 0 {
-        return 0;
-    }
-    let unmarked = forget_join(world.storage());
-    premised(world, unmarked, JOIN_UNMARKED)
-}
-
 fn publish_3(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     publish_key(world, now, 3, KEY_3)
 }
@@ -497,13 +469,6 @@ pub(super) fn start_pass(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 fn attempt_pass(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     started(world);
     mark(world, AFTER_DRAIN)
-}
-
-/// A control: clears the mark the close's drain set, the planted defect, and
-/// starts the pass the storage then admits.
-fn start_unmarked(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    let unmarked = forget_drain(world.storage()) && started(world);
-    premised(world, unmarked, UNMARKED_STARTED)
 }
 
 /// The pass's walk: every member the cursor visits, then its side list.
@@ -665,30 +630,14 @@ fn pass_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     })
 }
 
-/// Advances the pass and marks `witness` once it publishes; a pass that
-/// ends any other way ends the run Unsuccessful under `witness`.
-fn published(world: &mut Mixed<'_, '_, '_>, now: u64, witness: &'static str) -> u64 {
+pub(super) fn publish_pass(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     match advance(world, now) {
         Advanced::Waiting => STAY,
-        Advanced::Published => mark(world, witness),
+        Advanced::Published => mark(world, PASS_PUBLISHED),
         Advanced::Refused | Advanced::Released | Advanced::Failed => {
-            premised(world, false, witness)
+            premised(world, false, PASS_PUBLISHED)
         }
     }
-}
-
-pub(super) fn publish_pass(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    published(world, now, PASS_PUBLISHED)
-}
-
-/// A control: the pass started after the drain must publish.
-fn publish_unmarked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    published(world, now, UNMARKED_PUBLISHED)
-}
-
-/// A control: the pass the fill raced must publish.
-fn publish_unjoined(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    published(world, now, RACED_PUBLISHED)
 }
 
 /// When `advance` returns `Advanced::Released` for the original pass,
@@ -1368,7 +1317,7 @@ const RELAUNCHED_STEPS: [Step; 5] = [
     JUDGE,
 ];
 
-const WL1_ATTEMPTED: [Step; 18] = joined(
+const WL1_LOST: [Step; 18] = joined(
     [
         step("arm", always, arm_warm),
         step("fill-2", always, fill_2),
@@ -1389,22 +1338,12 @@ const WL1_ATTEMPTED: [Step; 18] = joined(
 
 const WL1_KEPT: [Step; 18] = replaced(
     replaced(
-        WL1_ATTEMPTED,
+        WL1_LOST,
         "attempt-pass",
         step("no-pass", always, removed_step),
     ),
     "publish-attempt",
     step("no-publish", always, removed_step),
-);
-
-const WL1_UNMARKED: [Step; 18] = replaced(
-    replaced(
-        WL1_ATTEMPTED,
-        "attempt-pass",
-        step("start-unmarked", always, start_unmarked),
-    ),
-    "publish-attempt",
-    step("publish-unmarked", pass_ready, publish_unmarked),
 );
 
 const WL1_KEPT_UNRESTORED: [Step; 18] = replaced(
@@ -1424,16 +1363,6 @@ const WL2_LOST: [Step; 12] = joined(
         step("suffix-landed", suffix_landed, mark_landed),
     ],
     RELAUNCHED_STEPS,
-);
-
-const WL2_UNMARKED: [Step; 12] = replaced(
-    replaced(
-        WL2_LOST,
-        "publish-2",
-        step("publish-2-unmarked", fill_written, publish_2_unmarked),
-    ),
-    "publish-pass",
-    step("publish-unjoined", pass_ready, publish_unjoined),
 );
 
 const WL2_KEPT: [Step; 12] = joined(
@@ -1527,7 +1456,7 @@ const WL5_REVERSED: [Step; 15] = replaced(
     step("judge-reversed", always, judge_reversed),
 );
 
-const WL1_ATTEMPTED_WITNESSES: &[&str] = &[
+const WL1_LOST_WITNESSES: &[&str] = &[
     ADMITTED,
     KEY_2,
     PASS_STARTED,
@@ -1536,24 +1465,6 @@ const WL1_ATTEMPTED_WITNESSES: &[&str] = &[
     KEY_3,
     SUFFIX_LANDED,
     AFTER_DRAIN,
-    OWNER_CLOSED,
-    RELAUNCHED,
-    LOADED_OPEN,
-    LOOKED_UP,
-    ALL_SERVED,
-    KEPT,
-];
-
-const WL1_UNMARKED_WITNESSES: &[&str] = &[
-    ADMITTED,
-    KEY_2,
-    PASS_STARTED,
-    PASS_PUBLISHED,
-    SUFFIX_OPENED,
-    KEY_3,
-    SUFFIX_LANDED,
-    UNMARKED_STARTED,
-    UNMARKED_PUBLISHED,
     OWNER_CLOSED,
     RELAUNCHED,
     LOADED_OPEN,
@@ -1581,22 +1492,6 @@ const WL2_LOST_WITNESSES: &[&str] = &[
     PASS_STARTED,
     KEY_2,
     PASS_PUBLISHED,
-    SUFFIX_OPENED,
-    SUFFIX_LANDED,
-    OWNER_CLOSED,
-    RELAUNCHED,
-    LOADED_OPEN,
-    LOOKED_UP,
-    ALL_SERVED,
-    KEPT,
-];
-
-const WL2_UNMARKED_WITNESSES: &[&str] = &[
-    ADMITTED,
-    PASS_STARTED,
-    KEY_2,
-    JOIN_UNMARKED,
-    RACED_PUBLISHED,
     SUFFIX_OPENED,
     SUFFIX_LANDED,
     OWNER_CLOSED,
@@ -1757,19 +1652,12 @@ const PAST_CAP_PREMISE: &[&str] = &[PAST_CAP_ACKED, ENTRIES_REFUSED];
 /// The marks each control's run holds before its withheld judgment.
 const UNRESTORED_PREMISE: &[&str] = &[LOADED_OPEN, ALL_SERVED];
 
-/// The premise of `wl1-drain-unmarked-pass-lost`: the pass started with the drain's mark cleared and published,
-/// and the loss mark of each published key.
-const UNMARKED_PREMISE: &[&str] = &[
-    UNMARKED_STARTED,
-    UNMARKED_PUBLISHED,
-    UNRESTORED[0],
-    UNRESTORED[1],
-    UNRESTORED[2],
-];
+/// The premise of `wl1-closed-pass-lost`: the loss mark of each published key.
+const WL1_LOSES: &[&str] = &[UNRESTORED[0], UNRESTORED[1], UNRESTORED[2]];
 
-/// The premise of `wl2-join-unmarked-fill-lost`: the fill's mark on the pass was cleared, that pass published, and
-/// the loss mark of key 2, which its script fills while the pass is in flight.
-const UNJOINED_PREMISE: &[&str] = &[JOIN_UNMARKED, RACED_PUBLISHED, UNRESTORED[1]];
+/// The premise of `wl2-fill-in-pass-lost`: the loss mark of key 2, which its script fills while the pass is in
+/// flight.
+const WL2_LOSES: &[&str] = &[UNRESTORED[1]];
 
 const JUDGED: &[Obligation] = &[Obligation::Restart];
 
@@ -1787,21 +1675,15 @@ const fn warm_load(
     ))
 }
 
-pub(super) const WARM_LOADS: [History; 14] = [
-    warm_load(
-        "wl1-closed-pass-lost",
-        &WL1_ATTEMPTED,
-        WL1_ATTEMPTED_WITNESSES,
-        Expect::Pass,
-    ),
+pub(super) const WARM_LOADS: [History; 12] = [
     control(
         warm_load(
-            "wl1-drain-unmarked-pass-lost",
-            &WL1_UNMARKED,
-            WL1_UNMARKED_WITNESSES,
+            "wl1-closed-pass-lost",
+            &WL1_LOST,
+            WL1_LOST_WITNESSES,
             LOST_ON_HOST_LOSS,
         ),
-        UNMARKED_PREMISE,
+        WL1_LOSES,
     ),
     warm_load(
         "wl1-closed-without-pass",
@@ -1818,20 +1700,14 @@ pub(super) const WARM_LOADS: [History; 14] = [
         ),
         UNRESTORED_PREMISE,
     ),
-    warm_load(
-        "wl2-fill-in-pass-lost",
-        &WL2_LOST,
-        WL2_LOST_WITNESSES,
-        Expect::Pass,
-    ),
     control(
         warm_load(
-            "wl2-join-unmarked-fill-lost",
-            &WL2_UNMARKED,
-            WL2_UNMARKED_WITNESSES,
+            "wl2-fill-in-pass-lost",
+            &WL2_LOST,
+            WL2_LOST_WITNESSES,
             LOST_ON_HOST_LOSS,
         ),
-        UNJOINED_PREMISE,
+        WL2_LOSES,
     ),
     warm_load(
         "wl2-fill-before-pass",
@@ -1907,17 +1783,16 @@ mod tests {
     /// The roots the seeded tests pin.
     const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
 
-    /// The family lists each named control once, and each declares its rule
-    /// and a premise its run marks before the failure. Each control records
-    /// exactly its declared failure under each pinned root. Every other
-    /// history of the family declares a pass.
+    /// Each control declares its rule and a premise its run marks before the
+    /// failure, and the family's other histories that expect a failure are
+    /// the two losses, which declare the lost-entry rule. The family lists
+    /// each named control and loss once. Each control and loss records
+    /// exactly its declared failure under each pinned root.
     #[test]
     fn every_warm_load_control_fails_through_its_named_check() {
         let lost = Expect::Violation(Obligation::Restart, LOST);
         let controls = [
-            ("wl1-drain-unmarked-pass-lost", lost),
             ("wl1-without-pass-judged-unrestored", lost),
-            ("wl2-join-unmarked-fill-lost", lost),
             ("wl2-before-pass-judged-unrestored", lost),
             ("wl3-wide-tenure-loaded-capped", lost),
             ("wl5-burst-reversed-lost", lost),
@@ -1926,18 +1801,35 @@ mod tests {
                 Expect::Violation(Obligation::Restart, NEVER_SERVED),
             ),
         ];
-        for (name, _) in controls {
+        let losses: [(&str, &[&str]); 2] = [
+            (
+                "wl1-closed-pass-lost",
+                &[
+                    "key 1 was not restored",
+                    "key 2 was not restored",
+                    "key 3 was not restored",
+                ],
+            ),
+            ("wl2-fill-in-pass-lost", &["key 2 was not restored"]),
+        ];
+        let names = controls.iter().map(|control| control.0);
+        for name in names.chain(losses.iter().map(|loss| loss.0)) {
             let listed = WARM_LOADS.iter().filter(|history| history.name == name);
             assert_eq!(listed.count(), 1, "{name} is listed once");
         }
         for history in &WARM_LOADS {
             let name = history.name;
-            let Some((_, declared)) = controls.iter().find(|control| control.0 == name) else {
+            let loss = losses.iter().find(|(pin, _)| *pin == name);
+            if let Some((_, declared)) = controls.iter().find(|control| control.0 == name) {
+                assert_eq!(history.expect, *declared, "{name}");
+                assert!(!history.premise.is_empty(), "{name} declares its premise");
+            } else if let Some((_, loses)) = loss {
+                assert_eq!(history.expect, lost, "{name}");
+                assert_eq!(history.premise, *loses, "{name}");
+            } else {
                 assert_eq!(history.expect, Expect::Pass, "{name}");
                 continue;
-            };
-            assert_eq!(history.expect, *declared, "{name}");
-            assert!(!history.premise.is_empty(), "{name} declares its premise");
+            }
             for root in ROOTS {
                 assert_eq!(
                     first_failure(name, root),

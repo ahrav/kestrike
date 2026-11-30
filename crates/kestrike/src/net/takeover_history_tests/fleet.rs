@@ -21,12 +21,12 @@
 //! `keeps_volume` that no record, receipt or flip request moves the volume, `retained` RETAINED-OR-REFUSED over
 //! each sweep and `World::judged`, `settles` the [`SETTLE_ROUNDS`] bound of a restart run and fleet oracle F5 over
 //! `reconcile::REPAIR_SETTLE_ROUNDS` in a reconciler scenario, `within_share` HOST-SHARE over each host's seeded
-//! roles, or in a reconciler scenario over the shape's static roles bound and each host's round-sampled peak of roles,
+//! roles, or in a reconciler scenario over the shape's static roles bound and the most roles each host held,
 //! `untouched` the shards that serve through another shard's recovery, whose only store requests are their own
 //! duties' record views and, in a host scenario, their standby's wait, at most two record reads and no write a view
 //! period, and `census` fleet oracle F4 in a reconciler scenario.
-//! A run on the `az` or the `large` layout also fills `fenced` from `oracles::fenced_before_admission`: each tenure's
-//! fence commits precede its first admitted operation.
+//! A run on the `az` layout also fills `fenced` from `oracles::fenced_before_admission`: each tenure's fence commits
+//! precede its first admitted operation.
 //!
 //! Every placement, recovery order and neighbour GET is a recorded decision, and so is the order of two reconcilers in
 //! a round; the zone loop ranks its own candidate hosts. A replay refuses a decision whose candidates differ. Each
@@ -37,24 +37,15 @@
 //! decision: the configuration, the recorded placements and the recorded boot order fix which tenures step in them. The
 //! owner processes a host runs beside its serving tenures are outside that decision: the waits a round steps and every
 //! owner process the host loop (`Fleet::run_hosts`) runs between rounds. Each follows its own source: a named standby's
-//! wait the shard record, an unnamed host's wait the volume record's unenrolled attach, a park's wait the parking exit
-//! that ended its restart or its tenure, a queued takeover an agent's nomination, a restart its host's return, its
-//! volume's cleared stall or its volume's failure (`Fleet::fail_volume`), a rerun the exit that named it or, for a
-//! process that holds, the script's rerun of the hold (`Fleet::rerun_held`), and a fresh activation the flip that made
-//! its replacement volume active and, while it stays due, each retry (`Fleet::fresh_dues`). None of them is a
-//! candidate, so the decision by itself refuses no difference in them. A replay that differs in one is refused where
-//! the difference reaches a recorded decision: a returning host's restart is a choice among the queued ones at
-//! `draws::NEXT` (`Fleet::next_return`), the loss a failed volume opens draws its GETs (`Fleet::open_loss`), and a
-//! tenure a takeover, a restart, a rerun or a fresh activation raises is one of the decision's tenures from the next
-//! round on. A difference that reaches no recorded decision shows in the report alone, in the parts that hold these
-//! processes: each shard's record history, activations and blockers, each volume's record history, the wait periods'
-//! read and write counts and the wait exits, the host log, and the volume, zone, degraded and reconciler logs.
+//! wait the shard record, an unnamed host's wait the volume record's unenrolled attach, a queued takeover an agent's
+//! nomination, a restart its host's return or its volume's cleared stall, a rerun the exit that named it, and a fresh
+//! activation the flip that made its replacement volume active. A replay that differs only in those processes meets no
+//! refused choice; its report differs where the report holds them: each shard's record history, its wait periods' read
+//! and write counts, its wait exits, and the host log.
 //!
 //! Once `Live`, every tenure runs the production serving duties, `host::Duties::turn` after each owner poll of a
 //! fleet round over an inline store lane (`host::Lane::inline`) whose client reaches the store through the cell's own
-//! fault actor (`duty_actor`) inside its holder host's outages (`HostOut`), and whose control plane lists the attachments
-//! the fleet publishes each round (`plane`): a record view every `DUTY_VIEW_US`, an attachment listing every five views,
-//! the owner's drop of the ended pairs its reclaim returns, the
+//! fault actor (`duty_actor`) inside its holder host's outages (`HostOut`): a record view every `DUTY_VIEW_US`, the
 //! tenure open's Confirm and suffix reservation, suffix steps and the coverage write of each held INVALIDATE. The
 //! workload helpers that wait for a FILL, an INVALIDATE's acknowledgement or the duties' open step the tenure's owner
 //! and duties inside one fleet round while the other actors wait. Each turn also reads the tenure's recovery line once
@@ -63,14 +54,11 @@
 //! table and is polled each round until the fleet ends the tenure, and an exit its scenario does not script fails the
 //! run's credit. In a host scenario an exit that names a rerun or reads `Deposed` ends the shard's tenure as `serve`
 //! does, through `serve::teardown`, whose drain runs the tenure's device rounds and ends with one more sample of the
-//! device for the ownership monitor, once the tenure's host runs. A deposed tenure that withdrew in a slot past the
-//! cells ends the same way. After a rerun exit the process's next incarnation, its role read and `host::recover`, runs
-//! once every open loss has sent its drawn GETs and its host is not paused, and the host loop ends once every such
-//! tenure on a running host is torn down and every queued rerun whose host is not paused has had its turn. A crash of
-//! the host drops its queued reruns, counted as dropped; its return restarts the shards it held. A paused host's
-//! teardown and rerun wait for the host's resume; a run that ends with the host still paused closes its ended tenure
-//! uncounted and counts each rerun still queued (`HostLog::rerun_pending`). A queued rerun that a later ended tenure of
-//! the same cell replaces fails the run (`HostLog::rerun_displaced`). A restart run, which has
+//! device for the ownership monitor. A deposed tenure that withdrew in a slot past the cells ends the same way. After
+//! a rerun exit the process's next incarnation, its role read and `host::recover`, runs once every open loss has sent
+//! its drawn GETs and its host is not paused, and the host loop ends once every such tenure is torn down and every
+//! queued rerun whose host is not paused has had its turn. A paused host's rerun waits for the host's resume, and a
+//! run that ends with the host still paused leaves it queued, in no counter of the report. A restart run, which has
 //! no hosts, runs no teardown and no next incarnation. A hold is the exit of a bring-up or a recovery, which ends
 //! before its tenure serves.
 //!
@@ -86,7 +74,7 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use crate::failover::evidence::Pair;
-use crate::failover::records::{Host, Record, RecordedPair, ShardRecord, VolumeRecord};
+use crate::failover::records::{Host, Record, ShardRecord, VolumeRecord};
 use crate::failover::restart::tests::{self as restart_tests, Stored};
 use crate::failover::route::HighWater;
 use crate::failover::serving::State;
@@ -112,37 +100,19 @@ use super::{
 pub(crate) mod actors;
 pub(crate) mod alarms;
 pub(crate) mod bounds;
-#[allow(
-    dead_code,
-    reason = "the simulation worker's scheduled cases call the catalog"
-)]
-pub(crate) mod catalog;
-#[allow(
-    dead_code,
-    reason = "the simulation worker's scheduled case runs the fault rounds"
-)]
-pub(crate) mod cycles;
-pub(crate) mod degraded;
 pub(crate) mod draws;
 pub(crate) mod faults;
 pub(crate) mod handoff;
-pub(crate) mod handoff_faults;
 pub(crate) mod hosts;
 pub(crate) mod oracles;
 pub(crate) mod owners;
-pub(crate) mod plane;
 pub(crate) mod reconcile;
-pub(crate) mod restarting;
-pub(crate) mod successive;
 pub(crate) mod topology;
 pub(crate) mod volumes;
-pub(crate) mod waves;
 pub(crate) mod zones;
 
 #[cfg(test)]
 mod alarm_tests;
-#[cfg(test)]
-mod degraded_tests;
 #[cfg(test)]
 mod driven;
 #[cfg(test)]
@@ -150,28 +120,16 @@ mod handoff_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
-mod planned_handoff_tests;
-#[cfg(test)]
 mod repair_tests;
-#[cfg(test)]
-mod rerun_tests;
-#[cfg(test)]
-mod restarting_tests;
-#[cfg(test)]
-mod serving_tests;
-#[cfg(test)]
-mod successive_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]
-mod wave_tests;
-#[cfg(test)]
 mod zone_tests;
 
 use self::draws::{Draws, Refusal, Tag};
-use self::faults::{Faults, Hostile, Reach};
+use self::faults::{Faults, Hostile};
 use self::hosts::{HostActor, HostLog, Loss, Scenario};
 use self::oracles::{HostUse, Judged, Retention, Settle, Volumes, Watched};
 use self::reconcile::{ReconLog, ReconcilerActor};
@@ -230,8 +188,8 @@ pub(crate) enum Plant {
     /// successor and the seeded owner, under an authority `ServingAuthority::fixture_under` builds at the
     /// successor's session.
     TwinStart,
-    /// The host at the index, by member index in a restart run as in a host scenario, is charged twice its share
-    /// and one byte more of device reads on each load, reads its storage never charged.
+    /// In a host scenario, the host at the index is charged twice its share and one byte more of device reads on
+    /// each load, reads its storage never charged.
     UnchargedRead,
     /// Every recovery charge of the run fits its share window: storage's limiter bypass (`recovery::io_share`'s
     /// `IGNORE`, every charge fits) is armed on the run's thread. The plant applies to the whole run and ignores the
@@ -259,24 +217,6 @@ pub(crate) enum Plant {
     /// census with the value it holds through loop 0's store, one store write of a settled zone. The plant ignores
     /// the profile's index.
     SettledWrite,
-    /// Once the fixpoint count of a reconciler scenario has started, every reconciler actor drops its loop and stays
-    /// down for the rest of the run. The plant ignores the profile's index.
-    LoopsDown,
-    /// Once the fixpoint count of a reconciler scenario has started, `Fleet::plant_settled_call` sends one create
-    /// request through loop 0's effects while zone 1's control plane reads down, one mutating call of a settled zone.
-    /// The plant ignores the profile's index.
-    SettledCall,
-    /// While a crash cell's designation aim stands, `Fleet::plant_aimed_rewrite` rewrites the aimed shard's record at
-    /// its version with the value it holds, through loop 0's store. The plant ignores the profile's index.
-    AimedRewrite,
-    /// Before the actuation that holds the exhausted-attach case's planned `Detach` of H1 from s2,
-    /// `Fleet::plant_detach_unlisted` sends the zone double a detach request of H1's instance from s2's volume, which
-    /// the double logs and which drops the instance from the volume's listing. The plant ignores the profile's index.
-    DetachUnlisted,
-    /// Once a survey of the exhausted-attach case plans the `End` of H1 from s2, `Fleet::plant_ended_elsewhere` ends
-    /// H1's live entry on s2's volume in place before that survey's actuation, a write of no loop. The plant ignores
-    /// the profile's index.
-    EndedElsewhere,
     /// Once a loss or a crash episode is open, the serving duties' store of the untouched shard at the index reads its
     /// shard record once more, beside its record views.
     ExtraRead,
@@ -288,8 +228,8 @@ pub(crate) enum Plant {
     /// coverage write of a tenure's duties reached the store and got an unknown reply; a write a holder host's
     /// outage answers unknown ([`HostOut`]) reaches no store and is not counted.
     AckOnUnknown,
-    /// Each view period while waiting, the standby of the shard the index names supplements its role read with one
-    /// read of a shard record ([`standby_extra_index`]): its own, or another shard's that the index also names.
+    /// Each view period while waiting, the indexed shard's standby supplements its role read with one read of
+    /// either its own shard record or the record named by `Fleet::standby_extra`.
     StandbyExtraRead,
     /// The standby process of the shard at the index publishes no `Standby` status from its wait, so its host's agent
     /// addresses it no witness.
@@ -327,8 +267,8 @@ pub(crate) enum Plant {
     /// The restart of the shard at the index whose incarnation ended with a parking exit issues one extended Report
     /// through its host's device double before it parks, and its park issues one more in its first view period.
     ParkedCommand,
-    /// The parked process of the shard at the index publishes a `Withdrawn` status with no volume entry while it
-    /// parks, at each turn of its host's agent, one a round.
+    /// The parked process of the shard at the index publishes a `Withdrawn` status with no volume entry in each
+    /// report period while it parks.
     ParkedWithdraws,
     /// The first read through `Fleet::volume_now` of the volume record of the shard at the index that holds a pair
     /// returns to its caller, and logs, the record without its last pair, as a read of a write that never committed
@@ -343,148 +283,10 @@ pub(crate) enum Plant {
     /// (`zone_loop::plan::LOST_PROBERS_COUNTED`) for the whole run, so its status names no `quorum-unreachable`
     /// blocker for a lost owner whose standby cannot gather a quorum. The plant counts as planted for the whole run.
     LostProbersCounted,
-    /// The held process of the shard at the index publishes its `Held` entry with no recovery attempt, so no row that
-    /// reads the entry's recovery fires for it.
-    HeldNoRecovery,
-    /// The injector's loss of the volume of the shard at the index leaves the zone double listing that volume in use
-    /// and healthy, so the zone loop judges it healthy.
-    LostListedHealthy,
-    /// The altered report of the host at the index ([`faults::Action::ForgeReport`]) never reaches its zone loop,
-    /// which keeps the host's earlier report.
-    ForgeUndelivered,
-    /// The zone double lists no foreign attachment of the volume of the shard at the index
-    /// ([`faults::Action::AttachForeign`]).
-    ForeignUnlisted,
-    /// The record view of the shard at the index reads its shard record under the store's own namespace where
-    /// [`Scenario::RecordNamespace`](hosts::Scenario::RecordNamespace) aims another.
-    NamespaceUnserved,
-    /// The scenario's script carries no aimed read ([`faults::Action::ReconcilerRead`]) of the cell at the index, so
-    /// the loop reads the shard record as the store holds it. A run with no reconciler plants nothing.
-    ReconcilerReadUnaimed,
-    /// The serving duties of every tenure of the shard at the index run with no control plane, so their polls carry
-    /// no listing, read `Unobserved`, and the owner's reclaim selects no ended pair to drop.
-    Unlisted,
-    /// While a zone's control plane is down, its double takes `degraded::STORM` more instance listings each tick of
-    /// its loop. The plant ignores the profile's index.
-    ListingStorm,
-    /// Inside reconciler 0's store window, loop 0's store reads its census `degraded::STORM` more times each tick.
-    /// In a restart, takeover or successive cell, each owner-process incarnation inside its host's store window reads
-    /// its shard record `degraded::STORM` more times through its own reach. The plant ignores the profile's index.
-    RequestStorm,
-    /// In the first recovery window after reconciler 0's store window heals, loop 0's store reads its census
-    /// `degraded::STORM` more times each tick. In a restart, takeover or successive cell, each owner-process
-    /// incarnation in the first recovery window of its host's store window reads its shard record `degraded::STORM`
-    /// more times through its own reach. The plant ignores the profile's index.
-    HealBurst,
-    /// Every store outage, store latency, unknown-reply and control-plane outage episode loses its heal, so the fault
-    /// lasts to the end of the run. The plant ignores the profile's index.
-    Unhealed,
-    /// Each GET of the serving phase that the shard at the index serves inside its store window makes its serving
-    /// duties' store read the shard record once.
-    HitRead,
-    /// In the first recovery window after the store window of the serving duties of the shard at the index heals,
-    /// their store reads the shard record `degraded::STORM` more times.
-    OwnerBurst,
-    /// Each GET of the serving phase that the shard at the index serves inside its store window reads the shard
-    /// record once through the shared store, past every actor's reach.
-    HitDirect,
-    /// At the firing of the serving duties' store window, the duties of the shard at the index take
-    /// `degraded::STORM` write arms that pass, ahead of the window's own arm.
-    AckUnknown,
-    /// While a zone's control plane is down, its loop's effect boundary takes one attach call on each tick the loop
-    /// actuates. The plant ignores the profile's index.
-    OutageCall,
-    /// After each owner-process incarnation, a restart or a takeover, of a restart, takeover or successive cell that
-    /// ended refused or unread, the volume's reservation table logs one more Report; under store latency, the
-    /// bring-up of the tenure an incarnation returned starts at once. The plant ignores the profile's index.
-    DeviceAhead,
-    /// In a successive cell, once a write above s2's boot attempt committed, the store commits the competing write
-    /// of the other host through its `DoubleWin` arm (`Fleet::successive_round`). The plant ignores the profile's
-    /// index.
-    DoubleWinner,
-    /// In the isolated-owner cell, each deposed tenure's device completes the commands of its FILL and INVALIDATE
-    /// after its successor's preempt with no Reservation Conflict. The plant ignores the profile's index.
-    StaleDeviceEffect,
-    /// In the isolated-owner cell, the volume's reservation table takes each deposed tenure's registration back as
-    /// holder before the tenure's FILL and INVALIDATE, as a preempt that kept it would. The plant ignores the profile's
-    /// index.
-    SkippedPreempt,
-    /// In a stopped-successor cell, the fleet records an activation of the tenure the stopped takeover would have
-    /// returned, on the successor's host. The plant ignores the profile's index.
-    InterruptedActivation,
-    /// The zone loops' deploy gates skip the APART rule of `failover::rollout::room` (the gate's own both-in-flight
-    /// plant). The plant ignores the profile's index.
-    BothInFlight,
-    /// The wave's request sink answers `Delivered` and hands no request to a tenure. The plant ignores the profile's
-    /// index.
-    RequestDropped,
-    /// The sink drops every request as under `RequestDropped`, and the gates grade every admitted action healthy with
-    /// full evidence (the gate's own unrestarted-healthy plant). The plant ignores the profile's index.
-    UnrestartedHealthy,
-    /// The zone loops' deploy gates skip the standby check of every shard a candidate owns (the gate's own
-    /// standby-unchecked plant). The plant ignores the profile's index.
-    StandbyUnchecked,
-    /// The zone loops' deploy gates latch no halt for a refused or held restart (the gate's own refusal-unread
-    /// plant). The plant ignores the profile's index.
-    RefusalUnread,
-    /// The handoff fault cells arm no fault: the request is handed and the handoff runs unfaulted. The plant ignores
-    /// the profile's index.
-    FaultUnarmed,
-    /// The zone loops' deploy gates read a color done once each shard of its hosts holds basic evidence (the gate's
-    /// own color-on-basic plant). The plant ignores the profile's index.
-    ColorOnBasic,
-    /// The zone loops' deploy gates let a release's canary free its next action on basic evidence (the gate's own
-    /// canary-on-basic plant). The plant ignores the profile's index.
-    CanaryOnBasic,
-    /// In a restart cell, the fleet drops each rerun that an incarnation of the restarting host's process queued
-    /// (`Fleet::rerun_refused`), as a supervisor that starts no next incarnation would. The plant ignores the
-    /// profile's index.
-    DroppedRerun,
-    /// In the takeover cell whose compare-and-swap did not commit, the successor's host drops each witness for the
-    /// taken shard once its takeover refused `TakeOver`, as an agent that keeps no nomination would, and the
-    /// waiting standby takes nothing over. The plant ignores the profile's index.
-    DroppedNomination,
-    /// In the deposed-stale-view cell, before each deposed tenure's INVALIDATE, the harness writes each of the
-    /// shard's coverage pages back with the fence the page held before the successor's fence, as a takeover whose
-    /// fence writes never reached the store would leave them (`Fleet::drop_fence`). The plant ignores the profile's
-    /// index.
-    DroppedFence,
-    /// When a zone's outage opens, the first down cell's volume record ends its owner's live entry. The plant ignores
-    /// the profile's index.
-    RoleEnd,
-    /// When a zone's outage opens, the first down cell's volume record drops its first recorded pair. The plant
-    /// ignores the profile's index.
-    DownPairDrop,
-    /// While a zone's outage is open, its loop's effect boundary takes one detach request for the first down cell's
-    /// owner. The plant ignores the profile's index.
-    DownDetach,
-    /// In [`Scenario::ZonePaused`], the serving duties are built with no control plane. The plant ignores the
-    /// profile's index.
-    ListingWithheld,
-    /// In [`Scenario::ZonePaused`], after the zone's return its loop actuates every survey without its `Detach`
-    /// steps. The plant ignores the profile's index.
-    DetachWithheld,
-    /// When a zone's outage opens, the plant ends one leftover live entry of a down cell's volume record with one
-    /// exact-version write, ahead of every tick of the zone's loop. The plant ignores the profile's index.
-    LeftoverEnd,
-    /// When a zone's outage closes, the plant drops one leftover entry's pair with one exact-version write, ahead of
-    /// every poll of a returning owner. The plant ignores the profile's index.
-    ReturnPairDrop,
-    /// A window of device errors is in force and the device double fails no command. The plant ignores the profile's
-    /// index.
-    ErrorsWithheld,
-    /// A restart that ends with no tenure after its bump moved the shard record, a bump whose reply is unknown and
-    /// that committed, leaves the zone's hosts on the record they read before it: no host reads the moved record
-    /// until another write the host loop makes. The plant ignores the profile's index.
-    UnreadBump,
-    /// In [`Scenario::EarlierFormat`], the cell's volume holds this build's format with both roots' version fields
-    /// damaged, in place of an earlier build's whole root: the root pair shows no other format, so no retirement is
-    /// requested.
-    DamagedRoot,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 85] = [
+    pub(crate) const ALL: [Self; 38] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -504,11 +306,6 @@ impl Plant {
         Self::EnrollBack,
         Self::EarlyAdmission,
         Self::SettledWrite,
-        Self::LoopsDown,
-        Self::SettledCall,
-        Self::AimedRewrite,
-        Self::DetachUnlisted,
-        Self::EndedElsewhere,
         Self::ExtraRead,
         Self::DutyRewrite,
         Self::AckOnUnknown,
@@ -528,48 +325,6 @@ impl Plant {
         Self::UncommittedPairs,
         Self::UnrefusedHold,
         Self::LostProbersCounted,
-        Self::HeldNoRecovery,
-        Self::LostListedHealthy,
-        Self::ForgeUndelivered,
-        Self::ForeignUnlisted,
-        Self::NamespaceUnserved,
-        Self::ReconcilerReadUnaimed,
-        Self::Unlisted,
-        Self::ListingStorm,
-        Self::RequestStorm,
-        Self::HealBurst,
-        Self::Unhealed,
-        Self::HitRead,
-        Self::OwnerBurst,
-        Self::HitDirect,
-        Self::AckUnknown,
-        Self::OutageCall,
-        Self::DeviceAhead,
-        Self::DoubleWinner,
-        Self::StaleDeviceEffect,
-        Self::SkippedPreempt,
-        Self::InterruptedActivation,
-        Self::BothInFlight,
-        Self::RequestDropped,
-        Self::UnrestartedHealthy,
-        Self::StandbyUnchecked,
-        Self::RefusalUnread,
-        Self::FaultUnarmed,
-        Self::ColorOnBasic,
-        Self::CanaryOnBasic,
-        Self::DroppedRerun,
-        Self::DroppedNomination,
-        Self::DroppedFence,
-        Self::RoleEnd,
-        Self::DownPairDrop,
-        Self::DownDetach,
-        Self::ListingWithheld,
-        Self::DetachWithheld,
-        Self::LeftoverEnd,
-        Self::ReturnPairDrop,
-        Self::ErrorsWithheld,
-        Self::UnreadBump,
-        Self::DamagedRoot,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -594,11 +349,6 @@ impl Plant {
             Self::EnrollBack => 40,
             Self::EarlyAdmission => 45,
             Self::SettledWrite => 50,
-            Self::LoopsDown => 68,
-            Self::SettledCall => 69,
-            Self::AimedRewrite => 70,
-            Self::DetachUnlisted => 71,
-            Self::EndedElsewhere => 72,
             Self::ExtraRead => 51,
             Self::DutyRewrite => 52,
             Self::AckOnUnknown => 53,
@@ -618,48 +368,6 @@ impl Plant {
             Self::UncommittedPairs => 97,
             Self::UnrefusedHold => 98,
             Self::LostProbersCounted => 99,
-            Self::HeldNoRecovery => 100,
-            Self::LostListedHealthy => 101,
-            Self::ForgeUndelivered => 102,
-            Self::ForeignUnlisted => 103,
-            Self::NamespaceUnserved => 104,
-            Self::ReconcilerReadUnaimed => 110,
-            Self::Unlisted => 105,
-            Self::ListingStorm => 30,
-            Self::RequestStorm => 31,
-            Self::HealBurst => 32,
-            Self::Unhealed => 33,
-            Self::HitRead => 34,
-            Self::OwnerBurst => 35,
-            Self::HitDirect => 36,
-            Self::AckUnknown => 37,
-            Self::OutageCall => 38,
-            Self::DeviceAhead => 39,
-            Self::DoubleWinner => 46,
-            Self::StaleDeviceEffect => 47,
-            Self::SkippedPreempt => 48,
-            Self::InterruptedActivation => 49,
-            Self::BothInFlight => 60,
-            Self::RequestDropped => 61,
-            Self::UnrestartedHealthy => 62,
-            Self::StandbyUnchecked => 63,
-            Self::RefusalUnread => 64,
-            Self::FaultUnarmed => 65,
-            Self::ColorOnBasic => 66,
-            Self::CanaryOnBasic => 67,
-            Self::DroppedRerun => 27,
-            Self::DroppedNomination => 28,
-            Self::DroppedFence => 29,
-            Self::RoleEnd => 80,
-            Self::DownPairDrop => 81,
-            Self::DownDetach => 82,
-            Self::ListingWithheld => 83,
-            Self::DetachWithheld => 84,
-            Self::LeftoverEnd => 85,
-            Self::ReturnPairDrop => 86,
-            Self::ErrorsWithheld => 87,
-            Self::UnreadBump => 88,
-            Self::DamagedRoot => 89,
         }
     }
 }
@@ -670,13 +378,11 @@ pub(crate) enum Profile {
     Legal,
     /// The plant and the zero-based index of the cell it applies to; shard numbers start at one. For
     /// `NeighborRefusal` the index names the crashed shard whose episode sends the refused GET, and in a host
-    /// scenario the lost host by member index. For `WholeShare` in a host scenario, and for `UnchargedRead`,
-    /// `FlatProgress` and `ForgeUndelivered` in every scenario, the index names a host by member index. An index
-    /// that names a host may lie past the last cell, on a layout with that many hosts: the `tiny`, `az` and `trio`
-    /// layouts place more hosts than shards. For `StandbyExtraRead` the index packs the reading and the read cell
-    /// ([`standby_extra_index`]). A plant whose variant doc says it ignores the index plants whatever the index is,
-    /// and any other plant with an index past the last cell plants nothing. `Config::identity` encodes the index of
-    /// every plant.
+    /// scenario the lost host by member index, as it does for `WholeShare` and `UnchargedRead`. For `FlatProgress`
+    /// the index names a host by member index, so an index past the last cell plants on a layout with that many
+    /// hosts. `NoCrashEpisode`, `WideCap`, `SettledWrite`, `AckOnUnknown`, `EmitOnce` and `UnhealthyOnAnyHold` ignore
+    /// the index, and any other plant with an index past the last cell plants nothing. `Config::identity` encodes
+    /// the index of every plant.
     Hostile(Plant, u32),
     /// A hostile profile whose episodes may break a premise of the fleet's rules; it plants nothing.
     Arm(Hostile),
@@ -691,8 +397,6 @@ pub(crate) struct Config {
     pub(crate) requests: u32,
     pub(crate) profile: Profile,
     pub(crate) scenario: Scenario,
-    /// The kinds `Scenario::Cycles` draws; every other scenario draws none.
-    pub(crate) drawn: cycles::Kinds,
 }
 
 impl Config {
@@ -716,7 +420,6 @@ impl Config {
             requests: 2,
             profile: Profile::Legal,
             scenario: Scenario::Restarts,
-            drawn: cycles::Kinds::DRAWN,
         }
     }
 
@@ -815,46 +518,9 @@ impl Config {
         }
     }
 
-    /// The `large` layout of [`Placing::Large`] with 16 objects per shard, one reconciler per zone and a census cap of
-    /// eight per zone, under the drawn fault rounds of [`Scenario::Cycles`].
-    pub(crate) fn large(root: u64) -> Self {
-        let shape = Shape {
-            zones: 2,
-            partitions: 4,
-            hosts: 6,
-            shards: 16,
-            objects: 16,
-            reconcilers: 1,
-            placing: Placing::Large,
-            cap: 8,
-            roles_max: ROLES_MAX,
-            share_bytes: SHARE_BYTES,
-        };
-        Self {
-            shape,
-            scenario: Scenario::Cycles,
-            ..Self::six(root)
-        }
-    }
-
     /// `az` with no fault.
     pub(crate) fn az_settle(root: u64) -> Self {
         Self::az(root, Scenario::Settle)
-    }
-
-    /// `az` under a deploy wave with one host in flight per zone.
-    pub(crate) fn wave(root: u64) -> Self {
-        Self::az(root, Scenario::Wave { hosts: 1 })
-    }
-
-    /// `az` under a deploy wave with two hosts in flight per zone.
-    pub(crate) fn wave_wide(root: u64) -> Self {
-        Self::az(root, Scenario::Wave { hosts: 2 })
-    }
-
-    /// `az` under a deploy wave with one more event, which `case` names.
-    pub(crate) fn wave_case(root: u64, case: hosts::WaveCase) -> Self {
-        Self::az(root, Scenario::WaveCase(case))
     }
 
     /// `az` where every host of zone 1 stops and returns.
@@ -867,42 +533,23 @@ impl Config {
         Self::az(root, Scenario::ZoneImpaired)
     }
 
-    /// `az` where H0 pauses and its standbys take its shards over, and every host of zone 1 then stops and returns.
-    pub(crate) fn zone_paused(root: u64) -> Self {
-        Self::az(root, Scenario::ZonePaused)
-    }
-
     /// `az` where H3 crashes, H0 takes s3 over, and every host of zone 1 then stops and returns.
     pub(crate) fn zone_deposed(root: u64) -> Self {
         Self::az(root, Scenario::ZoneDeposed)
     }
 
-    /// The tenure slots the run allocates: [`cycles::SLOTS_PER_HOST`] per member under `Scenario::Cycles`, four per
-    /// shard and two per member under `Scenario::ZonePaused`, and otherwise one per owner and standby role, and in a
-    /// host scenario two more per owned shard on a two-zone layout or [`REPAIR_SLOTS`] per host when reconcilers run.
+    /// The tenure slots the run allocates: one per owner and standby role, and in a host scenario two more per owned
+    /// shard on `az` or [`REPAIR_SLOTS`] per host when reconcilers run.
     pub(crate) fn slots(&self) -> u32 {
-        if self.scenario == Scenario::Cycles {
-            let members = self.shape.members() as usize;
-            return (members * cycles::SLOTS_PER_HOST) as u32;
-        }
-        if self.scenario == Scenario::ZonePaused {
-            let members = self.shape.members();
-            return self
-                .shape
-                .shards
-                .saturating_mul(4)
-                .saturating_add(members * 2);
-        }
         match self.scenario.hosted() && self.zoned() {
             true => self.shape.shards.saturating_mul(4),
             false => self.scenario.tenures(&self.shape),
         }
     }
 
-    /// Whether the run holds two zones, in the `az` or the `large` layout, where the fleet judges the
-    /// fence-before-admission check.
+    /// Whether the run holds two zones in the `az` layout, where the fleet judges the fence-before-admission check.
     pub(crate) fn zoned(&self) -> bool {
-        self.shape.placing.zoned()
+        self.shape.placing == Placing::Az
     }
 
     /// `small` with one reconciler actor under `scenario`.
@@ -917,11 +564,6 @@ impl Config {
 
     pub(crate) fn settle(root: u64) -> Self {
         Self::repair(root, Scenario::Settle)
-    }
-
-    /// The settle with H2's first report after the boot altered on its way to the zone loop ([`Scenario::Forged`]).
-    pub(crate) fn forged(root: u64) -> Self {
-        Self::repair(root, Scenario::Forged)
     }
 
     pub(crate) fn reenroll(root: u64) -> Self {
@@ -991,27 +633,6 @@ impl Config {
         Self::repair(root, Scenario::Foreign).arm(Hostile::ForeignRegistrant)
     }
 
-    /// The reconciler's read of s0's record under another namespace ([`Scenario::ReconcilerNamespace`]), or at its
-    /// version before the last ([`Scenario::ReconcilerRegressed`]), under the store-kill profile.
-    pub(crate) fn reconciler_read(root: u64, namespace: bool) -> Self {
-        let scenario = match namespace {
-            true => Scenario::ReconcilerNamespace,
-            false => Scenario::ReconcilerRegressed,
-        };
-        Self::repair(root, scenario).arm(Hostile::StoreKill)
-    }
-
-    /// The foreign attachment of s0's volume ([`Scenario::ForeignAttach`]).
-    pub(crate) fn foreign_attach(root: u64) -> Self {
-        Self::repair(root, Scenario::ForeignAttach)
-    }
-
-    /// s3's volume of an earlier build's format, attached warm when `warm` and cold otherwise
-    /// ([`Scenario::EarlierFormat`]).
-    pub(crate) fn earlier_format(root: u64, warm: bool) -> Self {
-        Self::repair(root, Scenario::EarlierFormat { warm })
-    }
-
     /// The host loss of `small` under two reconciler actors.
     pub(crate) fn racing(root: u64) -> Self {
         let mut config = Self::repair(root, Scenario::Racing);
@@ -1038,105 +659,8 @@ impl Config {
         Self::repair(root, Scenario::HandoffEnded)
     }
 
-    /// `small` under the planned handoff ([`Scenario::PlannedHandoff`]).
-    pub(crate) fn planned_handoff(root: u64) -> Self {
-        Self::repair(root, Scenario::PlannedHandoff)
-    }
-
-    /// `small` under the planned handoff with its target's attach ended inside the transfer
-    /// ([`Scenario::PlannedHandoffEnded`]).
-    pub(crate) fn planned_handoff_ended(root: u64) -> Self {
-        Self::repair(root, Scenario::PlannedHandoffEnded)
-    }
-
-    /// `small` under the planned handoff with the fault cell `fault` ([`Scenario::HandoffFault`]).
-    pub(crate) fn handoff_fault(root: u64, fault: handoff_faults::HandoffFault) -> Self {
-        Self::repair(root, Scenario::HandoffFault(fault))
-    }
-
     pub(crate) fn impaired(root: u64) -> Self {
         Self::repair(root, Scenario::Impaired)
-    }
-
-    /// `small` where H5 crashes, zone 1's control plane then goes down, and H0 crashes inside the outage.
-    pub(crate) fn plane_outage(root: u64) -> Self {
-        Self::repair(root, Scenario::PlaneOutage)
-    }
-
-    /// `small` where the reconciler's store requests fail while H5, standby of s2 and s4, crashes.
-    pub(crate) fn store_outage(root: u64) -> Self {
-        Self::repair(root, Scenario::StoreOutage)
-    }
-
-    /// `small` where each store request of the reconciler is charged `degraded::LATENCY_ROUNDS` rounds while H5
-    /// crashes.
-    pub(crate) fn store_latency(root: u64) -> Self {
-        Self::repair(root, Scenario::StoreLatency)
-    }
-
-    /// `small` where H5 crashes and the store requests of H4, the replacement standby the loop attaches for s4, fail
-    /// from its attach record for `degraded::STUCK_ROUNDS` rounds.
-    pub(crate) fn enroll_outage(root: u64) -> Self {
-        Self::repair(root, Scenario::EnrollOutage)
-    }
-
-    /// `small` where the store requests of every tenure's serving duties fail while each shard serves its serving
-    /// phase.
-    pub(crate) fn serving_outage(root: u64) -> Self {
-        Self {
-            scenario: Scenario::ServingOutage,
-            ..Self::small(root)
-        }
-    }
-
-    /// `small` where each store request of every tenure's serving duties is charged `degraded::LATENCY_ROUNDS` rounds
-    /// while each shard serves its serving phase.
-    pub(crate) fn serving_latency(root: u64) -> Self {
-        Self {
-            scenario: Scenario::ServingLatency,
-            ..Self::small(root)
-        }
-    }
-
-    /// `small` where each write of every tenure's serving duties times out with its commit while each shard serves its
-    /// serving phase.
-    pub(crate) fn serving_unknown(root: u64) -> Self {
-        Self {
-            scenario: Scenario::ServingUnknown,
-            ..Self::small(root)
-        }
-    }
-
-    /// Successive owners of s2's retained volume, as `cell` scripts them, on `small`; the third-host cell runs one
-    /// reconciler.
-    pub(crate) fn successive(root: u64, cell: successive::Cell) -> Self {
-        let scenario = Scenario::Successive(cell);
-        match cell.repairs() {
-            true => Self::repair(root, scenario),
-            false => Self {
-                scenario,
-                ..Self::small(root)
-            },
-        }
-    }
-
-    pub(crate) fn takeover(root: u64, cell: restarting::Takeover) -> Self {
-        Self {
-            scenario: Scenario::Takeover(cell),
-            ..Self::small(root)
-        }
-    }
-
-    /// H3 restarts its shard under the store fault `cell` selects. Kill cells use the `StoreKill` profile.
-    pub(crate) fn restart(root: u64, cell: restarting::Cell) -> Self {
-        let config = Self {
-            scenario: Scenario::Restart(cell),
-            ..Self::small(root)
-        };
-        match cell.arm() {
-            Some(_) => config.arm(faults::Hostile::StoreKill),
-            None => config,
-        }
     }
 
     pub(crate) fn impaired_brief(root: u64) -> Self {
@@ -1145,10 +669,6 @@ impl Config {
 
     pub(crate) fn stall(root: u64) -> Self {
         Self::repair(root, Scenario::Stall)
-    }
-
-    pub(crate) fn shared_stall(root: u64) -> Self {
-        Self::repair(root, Scenario::SharedStall)
     }
 
     pub(crate) fn lost_alone(root: u64) -> Self {
@@ -1198,16 +718,6 @@ impl Config {
         .arm(faults::Hostile::StoreKill)
     }
 
-    /// H0's loss on `small`, with the record view of s4's acknowledged boot tenure reading its shard record under
-    /// another namespace ([`Scenario::RecordNamespace`]), under the store-kill profile.
-    pub(crate) fn record_namespace(root: u64) -> Self {
-        Self {
-            scenario: Scenario::RecordNamespace,
-            ..Self::small(root)
-        }
-        .arm(faults::Hostile::StoreKill)
-    }
-
     /// H0's loss on `small`, with the record view of s4's acknowledged boot tenure reading its shard record's version
     /// before the last, under the store-kill profile.
     pub(crate) fn record_regressed(root: u64) -> Self {
@@ -1216,15 +726,6 @@ impl Config {
             ..Self::small(root)
         }
         .arm(faults::Hostile::StoreKill)
-    }
-
-    /// H3's crash and return on `small`, with its restart's bump of s3 timed out and not committed
-    /// ([`Scenario::UnknownBump`]).
-    pub(crate) fn unknown_bump(root: u64) -> Self {
-        Self {
-            scenario: Scenario::UnknownBump,
-            ..Self::small(root)
-        }
     }
 
     pub(crate) fn host_loss(root: u64) -> Self {
@@ -1336,7 +837,6 @@ impl Config {
             requests,
             profile,
             scenario,
-            drawn,
         } = *self;
         let mut bytes = tag.to_vec();
         bytes.extend(root.to_le_bytes());
@@ -1350,7 +850,6 @@ impl Config {
         bytes.extend(share_bytes.to_le_bytes());
         bytes.extend(requests.to_le_bytes());
         bytes.extend(scenario.code());
-        bytes.extend(drawn.bits().to_le_bytes());
         match profile {
             Profile::Legal => bytes.push(0),
             Profile::Hostile(plant, at) => {
@@ -1369,53 +868,10 @@ impl Config {
     fn planted_at(&self, plant: Plant, at: usize) -> bool {
         self.profile == Profile::Hostile(plant, at as u32)
     }
-
-    /// The scenario's episodes the run plays, and whether the profile removed one: no crash episode under
-    /// [`Plant::NoCrashEpisode`] or [`Plant::FaultUnarmed`], and under [`Plant::ReconcilerReadUnaimed`] no aimed
-    /// reconciler read of the cell the index names.
-    fn script(&self) -> (Vec<faults::Episode>, bool) {
-        let planted = self.planted(Plant::NoCrashEpisode) || self.planted(Plant::FaultUnarmed);
-        let mut episodes = self.scenario.episodes(planted);
-        let before = episodes.len();
-        episodes.retain(|episode| {
-            !matches!(episode.action, faults::Action::ReconcilerRead { at, .. }
-                if self.planted_at(Plant::ReconcilerReadUnaimed, at))
-        });
-        let unaimed = episodes.len() < before;
-        (episodes, unaimed)
-    }
-
-    /// Under [`Plant::StandbyExtraRead`], the cell whose shard record the standby of cell `at` reads once more in each
-    /// view period of its wait, as the profile's index names it ([`standby_extra_index`]); `None` for any other cell
-    /// or profile.
-    fn standby_extra_read(&self, at: usize) -> Option<usize> {
-        let Profile::Hostile(Plant::StandbyExtraRead, index) = self.profile else {
-            return None;
-        };
-        let reader = (index & 0xFFFF) as usize;
-        (reader == at).then(|| match index >> 16 {
-            0 => at,
-            read => read as usize - 1,
-        })
-    }
 }
-
-/// The profile index of [`Plant::StandbyExtraRead`] under which the standby of cell `reader` reads the shard record of
-/// cell `read` once more in each view period: `reader` in the low 16 bits and one more than `read` above them, so the
-/// identity, which encodes the index, names both cells. An index below 65,536 names the reader's own record.
-pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
-    let low = u32::try_from(reader).expect("a cell index below 65,536");
-    let high = u32::try_from(read + 1).expect("a cell index below 65,535");
-    assert!(low <= 0xFFFF && high <= 0xFFFF, "cell indices below 65,535");
-    low | (high << 16)
-}
-
-/// The object whose INVALIDATE each boot tenure acknowledges in the workload (`Fleet::workload`): its first
-/// checkpoint object.
-pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v68-wait-exit-places";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v40-attach-host";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1475,11 +931,8 @@ pub(crate) struct ShardReport {
     pub(crate) reports: usize,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     pub(crate) waits: Vec<(u64, u64)>,
-    /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
-    pub(crate) wait_exits: Vec<owners::WaitExit>,
-    /// Each standby period of the shard that ended at an exit the fleet does not model ([`owners::Wait::models`]),
-    /// with the kind of its period, in period order.
-    pub(crate) unmodeled_waits: Vec<String>,
+    /// The exit of each view period of the shard's standby wait that ended other than `Exit::Stopped`.
+    pub(crate) wait_exits: Vec<String>,
 }
 
 impl ShardReport {
@@ -1506,7 +959,7 @@ pub(crate) struct Verdicts {
     pub(crate) untouched: Verdict,
     /// Fleet oracle F4, in a run whose reconciler actors write the census.
     pub(crate) census: Option<Verdict>,
-    /// The fence-before-admission check, in a run on the `az` or the `large` layout.
+    /// The fence-before-admission check, in a run on the `az` layout.
     pub(crate) fenced: Option<Verdict>,
 }
 
@@ -1556,25 +1009,9 @@ pub(crate) struct Report {
     pub(crate) recon: ReconLog,
     pub(crate) volumes: volumes::VolumeLog,
     pub(crate) zones: zones::ZoneLog,
-    pub(crate) degraded: degraded::DegradedLog,
     pub(crate) duties: DutyLog,
-    pub(crate) cycles: cycles::CycleLog,
-    /// What the deploy waves did, empty outside a wave scenario.
-    pub(crate) waves: waves::WaveLog,
     /// Every sealed report and status the run received, which the alarm oracle reads.
     pub(crate) alarm_log: alarms::AlarmLog,
-}
-
-/// The shard's records at a tenure's duty exit, each read with no store request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ExitRecords {
-    /// The `(g, 2 * attempts)` the shard record named in the turn whose duties named the exit; `None` for an exit no
-    /// duties turn named.
-    pub(crate) named: Option<(u64, u64)>,
-    /// Whether a pair other than the tenure's own held the shard's reservation in that turn.
-    pub(crate) held_by_other: bool,
-    /// The `(g, 2 * attempts)` the shard record named when the tenure closed.
-    pub(crate) closed: (u64, u64),
 }
 
 /// What the tenures' serving duties did: the closed tenures whose duties' open ended `Opened` (a tenure whose record
@@ -1587,9 +1024,9 @@ pub(crate) struct DutyLog {
     pub(crate) acknowledged: u32,
     pub(crate) reads: u64,
     pub(crate) writes: u64,
-    /// Each tenure whose serving duties ended at an exit, by shard, with that exit and the shard's records it is
-    /// judged by.
-    pub(crate) exits: Vec<(u32, Tenure, crate::host::Exit, ExitRecords)>,
+    /// Each tenure whose serving duties ended at an exit, by shard, with that exit and the `(g, 2 * attempts)` the
+    /// shard record named when the tenure closed, read with no request.
+    pub(crate) exits: Vec<(u32, Tenure, crate::host::Exit, (u64, u64))>,
     /// The faulted boot tenure of a store-result scenario, as the run ended.
     pub(crate) faulted: Option<FaultedDuty>,
     /// Each tenure that `serve::teardown` closed, with its shard and whether the owner shut down with its parts
@@ -1599,9 +1036,6 @@ pub(crate) struct DutyLog {
     pub(crate) torn: Vec<(u32, Tenure, bool)>,
     /// The tenures whose recovery line the serving turn read, by shard.
     pub(crate) lines: Vec<(u32, Tenure)>,
-    /// The duties' listing calls through their control plane, by volume: those answered with a listing, then those
-    /// that failed.
-    pub(crate) listings: Vec<(crate::failover::records::VolumeId, (u64, u64))>,
 }
 
 /// What the faulted boot tenure of a store-result scenario did: its tenure, whether a write took the armed fault
@@ -1630,9 +1064,6 @@ pub(crate) struct FaultedDuty {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Evidence {
     pub(crate) histories: Vec<(crate::net::ownership::Shard, Vec<ShardRecord>)>,
-    /// The store version of each committed version of each shard record, by shard, in the order of `histories`:
-    /// the store double keeps each version a shard-record write commits with its store version.
-    pub(crate) shard_versions: Vec<(crate::net::ownership::Shard, Vec<u64>)>,
     /// Every committed version of each volume record the store holds, by volume, oldest first with its store
     /// version: the store double keeps each version a volume-record write commits, and the report reads them without
     /// a store request.
@@ -1647,9 +1078,8 @@ pub(crate) struct Evidence {
     /// run ends.
     pub(crate) censuses: Vec<usize>,
     pub(crate) census_entries: usize,
-    /// The fence of every committed version of each coverage page, in a run on the `az` or the `large` layout and in
-    /// the two successive cells that offer a deposed tenure, and each tenure's first admitted operation, in a run on
-    /// the `az` or the `large` layout.
+    /// The fence of every committed version of each coverage page, and each tenure's first admitted operation, in a
+    /// run on the `az` layout.
     pub(crate) fences: Vec<oracles::PageFences>,
     pub(crate) admissions: Vec<oracles::Admission>,
     /// Each shard's settle state when the run ended.
@@ -1664,12 +1094,12 @@ pub(crate) struct Evidence {
     pub(crate) replaced: Vec<(u64, usize)>,
     /// Each shard's replacement receipt when the run ended.
     pub(crate) receipts: Vec<Option<crate::failover::loss::Receipt>>,
-    /// Each shard's volume's attachment listing in the zone double, every row's instances in listing order, empty
+    /// Each shard's largest number of listings of one instance in its volume's attachment listing in the zone
+    /// double, zero with no zone double.
+    pub(crate) listed: Vec<(crate::net::ownership::Shard, usize)>,
+    /// Each shard's largest number of attach requests the zone double logged for one instance on its volume, zero
     /// with no zone double.
-    pub(crate) listed: Vec<(crate::net::ownership::Shard, Vec<String>)>,
-    /// Each shard's attach requests the zone double logged on its volume: each instance with its request count, in
-    /// the order of each instance's first request, empty with no zone double.
-    pub(crate) requests: Vec<(crate::net::ownership::Shard, Vec<(String, usize)>)>,
+    pub(crate) requests: Vec<(crate::net::ownership::Shard, usize)>,
     /// Each shard whose final record names a standby, and whether the cell holds a local record for that standby
     /// whose pair is the pair its volume record enrolls for it.
     pub(crate) standby_local: Vec<(crate::net::ownership::Shard, bool)>,
@@ -1809,20 +1239,19 @@ impl Report {
         ];
         let duties = &self.duties;
         lines.push(format!(
-            "fleet: {id} duties opened {} acknowledged {} reads {} writes {} exits {:?} torn {:?} lines {:?} listings {:?}",
+            "fleet: {id} duties opened {} acknowledged {} reads {} writes {} exits {:?} torn {:?} lines {:?}",
             duties.opened,
             duties.acknowledged,
             duties.reads,
             duties.writes,
             duties.exits,
             duties.torn,
-            duties.lines,
-            duties.listings
+            duties.lines
         ));
         if self.config.scenario.hosted() {
             let log = &self.hosts;
             lines.push(format!(
-                "fleet: {id} hosts nominations {} addressed {} vetoes {} contested {} stale-replies {} unmatched-probes {} repair-demands {} host-losses {} lapsed {} lapsed-acted {} overlapped {} unslotted {} rerun-dropped {} rerun-pending {} rerun-displaced {} refused-reruns {} gray-readings {} reports {} refused {} exempt {:?} loads-beside-service {} served-beside-load {} twins {} withdrawals {:?} unwithdrawn {} stale-hits {} headrooms {:?} stores {:?} takeovers {:?} handoffs {:?} parks {:?} role-changes {:?} boot {:?} fired {:?} arrivals {:?}",
+                "fleet: {id} hosts nominations {} addressed {} vetoes {} contested {} stale-replies {} unmatched-probes {} repair-demands {} host-losses {} lapsed {} lapsed-acted {} overlapped {} unslotted {} rerun-dropped {} refused-reruns {} gray-readings {} reports {} refused {} exempt {:?} loads-beside-service {} served-beside-load {} twins {} withdrawals {:?} unwithdrawn {} stale-hits {} headrooms {:?} stores {:?} takeovers {:?} handoffs {:?} parks {:?} role-changes {:?} boot {:?} fired {:?} arrivals {:?}",
                 log.nominations,
                 log.addressed,
                 log.vetoes,
@@ -1836,8 +1265,6 @@ impl Report {
                 log.overlapped,
                 log.unslotted,
                 log.rerun_dropped,
-                log.rerun_pending,
-                log.rerun_displaced,
                 log.refused_reruns,
                 log.gray_readings,
                 log.reports,
@@ -1918,19 +1345,13 @@ impl Report {
         if self.config.zoned() {
             let zones = &self.zones;
             lines.push(format!(
-                "fleet: {id} zones down {:?} returned {} unplaced {:?} impaired {:?} down-writes {} down-releases {} down-calls {} down-requests {:?} leftover {:?} down-ends {:?} end-ticks {:?} reclaimed {} other-moved {:?} other-censuses {:?} restarts {:?} deposed {:?} acknowledged {} fence-writes {} settled-in {:?} admissions {}",
+                "fleet: {id} zones down {:?} returned {} unplaced {:?} impaired {:?} down-writes {} down-calls {} other-moved {:?} other-censuses {:?} restarts {:?} deposed {:?} acknowledged {} fence-writes {} settled-in {:?} admissions {}",
                 zones.down,
                 zones.returned,
                 zones.unplaced,
                 zones.impaired,
                 zones.down_writes,
-                zones.down_releases,
                 zones.down_calls,
-                zones.down_requests,
-                zones.leftover,
-                zones.down_ends,
-                zones.end_ticks,
-                zones.reclaimed,
                 zones.other_moved,
                 zones.other_censuses,
                 zones.restarts,
@@ -1940,85 +1361,10 @@ impl Report {
                 zones.settled_in,
                 self.evidence.admissions.len(),
             ));
-            if self.config.scenario == Scenario::ZonePaused {
-                let last = lines.last_mut().expect("the zones line");
-                last.push_str(&format!(
-                    " dropped {} detached {}",
-                    zones.dropped, zones.detached
-                ));
-            }
-        }
-        let degraded = &self.degraded;
-        let restarts = &degraded.restarts;
-        if !degraded.planes.is_empty()
-            || !degraded.windows.is_empty()
-            || !restarts.incarnations.is_empty()
-        {
-            let windows: Vec<String> = (degraded.windows.iter())
-                .map(|window| {
-                    let during = window.during().map(|(_, sent)| sent.len());
-                    let first = window.first().map(|(_, sent)| sent.len());
-                    format!(
-                        "{:?} fired {} healed {:?} during {during:?} first {first:?}",
-                        window.action,
-                        window.fired,
-                        window.healed()
-                    )
-                })
-                .collect();
-            let planes: Vec<String> = (degraded.planes.iter())
-                .map(|plane| {
-                    format!(
-                        "zone {} fired {} healed {:?} requests {} first {:?} ticks {} refused {} taken {:?}",
-                        plane.zone,
-                        plane.fired,
-                        plane.healed,
-                        plane.during.len(),
-                        plane.first.as_ref().map(Vec::len),
-                        plane.ticks,
-                        plane.refused,
-                        (plane.at_fire.taken, plane.at_close.as_ref().map(|at| at.taken)),
-                    )
-                })
-                .collect();
-            let serving = &degraded.serving;
-            let holds: Vec<String> = (serving.holds.iter())
-                .map(|held| {
-                    let round = |mark: Option<degraded::Mark>| mark.map(|mark| mark.round);
-                    format!(
-                        "s{} n{} held {} healed {:?} acknowledged {:?}",
-                        held.shard,
-                        held.n,
-                        held.held.round,
-                        round(held.at_heal),
-                        round(held.acknowledged)
-                    )
-                })
-                .collect();
-            let served = (serving.gets.iter()).filter(|get| get.served == Some(true));
-            lines.push(format!(
-                "fleet: {id} degraded planes {planes:?} windows {windows:?} ticks {} delayed {} charged {} holds {holds:?} gets {} served {} fills {:?} store {:?} deferred {} duty-charged {} restarts {:?} boots {:?}",
-                degraded.ticks.len(),
-                degraded.delayed,
-                degraded.charged,
-                serving.gets.len(),
-                served.count(),
-                serving.fills,
-                serving.store,
-                serving.deferred,
-                serving.charged,
-                (restarts.incarnations.iter())
-                    .map(|of| (of.round, of.from, &of.ending, &of.commands))
-                    .collect::<Vec<_>>(),
-                restarts.boots,
-            ));
-        }
-        if self.config.scenario == Scenario::Cycles {
-            lines.push(format!("fleet: {id} {}", self.cycles.line()));
         }
         for shard in &self.shards {
             lines.push(format!(
-                "fleet: {id} shard {} zone {} owner {} standby {} attempts {} neighbour {}/{} objects {:?} reports {} blockers {:?} activated {:?} recoveries {:?} waits {:?} wait-exits {:?} unmodeled-waits {:?}",
+                "fleet: {id} shard {} zone {} owner {} standby {} attempts {} neighbour {}/{} objects {:?} reports {} blockers {:?} activated {:?} recoveries {:?} waits {:?} wait-exits {:?}",
                 shard.placement.shard.get(),
                 shard.placement.zone.0,
                 shard.owner.get(),
@@ -2033,7 +1379,6 @@ impl Report {
                 shard.recoveries,
                 shard.waits,
                 shard.wait_exits,
-                shard.unmodeled_waits,
             ));
         }
         let whole = Sha256::digest(format!("{self:?}").as_bytes());
@@ -2200,9 +1545,9 @@ fn play(config: &Config, draws: impl FnOnce() -> Draws) -> Result<Report, Stoppe
 ///
 /// # Panics
 ///
-/// When a thread-local test control that `refuse_armed_controls` names is armed on the thread, before `draws`
-/// runs: each changes what a recovery, a load, a tenure, an agent or the zone loop does, and the run's identity
-/// encodes none of them. On a GET the driver's own client refuses for local pressure.
+/// When the thread's `checkpoint::PLANT`, recovery `PARK` or write guard is armed, before `draws` runs: the
+/// first two change what a recovery does and the run's identity encodes neither, and a fleet tenure serves with
+/// the guard unarmed. On a GET the driver's own client refuses for local pressure.
 fn play_within(
     config: &Config,
     draws: impl FnOnce() -> Draws,
@@ -2215,43 +1560,22 @@ fn play_within(
         .scenario
         .admits(&config.shape)
         .map_err(Stopped::Shape)?;
-    // Each owner of a host scenario acknowledges an INVALIDATE of object 1, and a GET draws among the others. In the
-    // drawn cycles each return of a shard also acknowledges an INVALIDATE of an object of its own, and the next
-    // recovery's sweep or a GET needs an object outside them: `cycles::objects` covers every return the slot ledger
-    // admits one shard, with or without a GET.
-    let short = match config.scenario {
-        Scenario::Cycles => config.shape.objects < cycles::objects(),
-        _ => config.requests > 0 && config.shape.objects < 2,
-    };
-    if config.scenario.hosted() && short {
+    // Each owner of a host scenario acknowledges an INVALIDATE of object 1, and a GET draws among the others.
+    if config.scenario.hosted() && config.requests > 0 && config.shape.objects < 2 {
         return Err(Stopped::Shape(bounds::Refused::Objects(
             config.shape.objects,
         )));
     }
-    // An unarmed handoff fault cell runs no crash episode of its own either.
+    let planted = config.planted(Plant::NoCrashEpisode);
     let members = config.shape.hosts as usize * usize::from(config.shape.zones);
-    let (episodes, _) = config.script();
+    let episodes = config.scenario.episodes(planted);
     let script = episodes.len();
-    let faults = Faults::new(episodes, members);
-    faults
-        .admit(config.profile)
-        .map_err(Stopped::Inadmissible)?;
-    let doubles = match config.scenario.repairs() {
-        true => config.shape.zones,
-        false => 0,
-    };
-    faults
-        .admit_planes(doubles)
-        .map_err(Stopped::Inadmissible)?;
-    // A regressed read of the serving duties serves a version below one a client already read, and a read under
-    // another namespace a record of another store instance, each a kill fault of the store that no episode carries;
-    // under `NamespaceUnserved` at the duty cell, whose tenure the read addresses, the read serves neither. The
-    // reconciler's aimed read is an episode of its own.
-    let regressed = match config.scenario {
-        Scenario::PageRegressed | Scenario::RecordRegressed => true,
-        Scenario::RecordNamespace => !config.planted_at(Plant::NamespaceUnserved, hosts::DUTY_CELL),
-        _ => false,
-    };
+    (Faults::new(episodes, members).admit(config.profile)).map_err(Stopped::Inadmissible)?;
+    // A regressed read serves a version below one a client already read, a kill fault of the store.
+    let regressed = matches!(
+        config.scenario,
+        Scenario::PageRegressed | Scenario::RecordRegressed
+    );
     let kill = faults::Kind::Hostile(faults::Hostile::StoreKill);
     if regressed && !kill.admitted(config.profile) {
         let refused = faults::Inadmissible {
@@ -2364,43 +1688,10 @@ impl Drop for IgnoredShare {
     }
 }
 
-/// Panics by name when one of these thread-local test controls is armed on the calling thread, each read by a
-/// fleet run's recoveries, warm loads, serving tenures, host agents or zone loop: `checkpoint::PLANT`, the recovery
-/// helpers' `PARK`, the zone loop's `LOST_PROBERS_COUNTED`, the fencer's `KEEPS_COMMAND`, the write guard, the host
-/// agent and serving duties plants, the coverage plants `ACK_ON_UNKNOWN`, `UNBOUND_REPLIES` and `SHRINKS`, the
-/// recovery share's `IGNORE` and `NO_RESERVE`, the warm load's `HOLD_SKIPS_RESTORE`, `REFUSE_ABSENT`,
-/// `RETAIN_ABSENT` and `OVER_RESERVE`, the suffix's `NO_QUEUE` and `FLOORLESS`, the delta replay's `PLANT`, and the
-/// checkpoint jobs' `PER_WINDOW`, `KEEP_SUPERSEDED`, `SKIP_UNCLASSIFIED`, `PANIC`, `WINDOW_PANIC`, `REPLAY_PANIC`,
-/// `ROOM_REFUSED`, `CHUNKS_REFUSED` and `SEAL_REFUSED`.
+/// Panics by name when a thread-local test control that a fleet run would reach is armed on the calling thread.
 fn refuse_armed_controls() {
     let plant = crate::storage::checkpoint::PLANT.with(std::cell::Cell::get);
     assert!(plant.is_none(), "checkpoint::PLANT is armed: {plant:?}");
-    let replay = crate::storage::DELTA_REPLAY_PLANT.with(std::cell::Cell::get);
-    assert!(replay.is_none(), "delta_replay::PLANT is armed: {replay:?}");
-    use crate::storage::{
-        RECOVERY_CHUNKS_REFUSED, RECOVERY_KEEP_SUPERSEDED, RECOVERY_PANIC, RECOVERY_PER_WINDOW,
-        RECOVERY_REPLAY_PANIC, RECOVERY_ROOM_REFUSED, RECOVERY_SEAL_REFUSED,
-        RECOVERY_SKIP_UNCLASSIFIED, RECOVERY_WINDOW_PANIC,
-    };
-    let jobs = [
-        ("PER_WINDOW", &RECOVERY_PER_WINDOW),
-        ("KEEP_SUPERSEDED", &RECOVERY_KEEP_SUPERSEDED),
-        ("SKIP_UNCLASSIFIED", &RECOVERY_SKIP_UNCLASSIFIED),
-        ("PANIC", &RECOVERY_PANIC),
-        ("WINDOW_PANIC", &RECOVERY_WINDOW_PANIC),
-        ("REPLAY_PANIC", &RECOVERY_REPLAY_PANIC),
-        ("ROOM_REFUSED", &RECOVERY_ROOM_REFUSED),
-        ("CHUNKS_REFUSED", &RECOVERY_CHUNKS_REFUSED),
-    ];
-    for (name, control) in jobs {
-        let armed = control.with(std::cell::Cell::get);
-        assert!(!armed, "the checkpoint jobs' {name} is armed: {armed}");
-    }
-    let seal = RECOVERY_SEAL_REFUSED.with(std::cell::Cell::get);
-    assert!(
-        seal.is_none(),
-        "the checkpoint jobs' SEAL_REFUSED is armed: {seal:?}"
-    );
     let parked = crate::storage::PARK_RECOVERY.with(std::cell::Cell::get);
     assert!(!parked, "the recovery helpers' PARK is armed: {parked}");
     let counted = crate::failover::zone_loop::plan::LOST_PROBERS_COUNTED.with(std::cell::Cell::get);
@@ -2416,29 +1707,10 @@ fn refuse_armed_controls() {
     assert!(!planted, "a host agent plant is armed: {planted}");
     let planted = crate::host::duties::tests::armed();
     assert!(!planted, "a serving duties plant is armed: {planted}");
-    use crate::storage::page_coverage::{ACK_ON_UNKNOWN, SHRINKS, UNBOUND_REPLIES};
+    use crate::storage::page_coverage::{ACK_ON_UNKNOWN, UNBOUND_REPLIES};
     let planted =
         ACK_ON_UNKNOWN.with(std::cell::Cell::get) || UNBOUND_REPLIES.with(std::cell::Cell::get);
     assert!(!planted, "a coverage plant is armed: {planted}");
-    let shrinks = SHRINKS.with(std::cell::Cell::get);
-    assert!(!shrinks, "the coverage merge's SHRINKS is armed: {shrinks}");
-    use crate::storage::warm_sim::{
-        FLOORLESS, HOLD_SKIPS_RESTORE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT, RETAIN_ABSENT,
-    };
-    let warm = [
-        ("HOLD_SKIPS_RESTORE", &HOLD_SKIPS_RESTORE),
-        ("REFUSE_ABSENT", &REFUSE_ABSENT),
-        ("RETAIN_ABSENT", &RETAIN_ABSENT),
-        ("OVER_RESERVE", &OVER_RESERVE),
-    ];
-    for (name, control) in warm {
-        let armed = control.with(std::cell::Cell::get);
-        assert!(!armed, "the warm load's {name} is armed: {armed}");
-    }
-    for (name, control) in [("NO_QUEUE", &NO_QUEUE), ("FLOORLESS", &FLOORLESS)] {
-        let armed = control.with(std::cell::Cell::get);
-        assert!(!armed, "the suffix's {name} is armed: {armed}");
-    }
     let ignored = crate::storage::IGNORE_SHARE.with(std::cell::Cell::get);
     assert!(!ignored, "the recovery share's IGNORE is armed: {ignored}");
     let unreserved = crate::storage::NO_RESERVE_SHARE.with(std::cell::Cell::get);
@@ -2501,9 +1773,9 @@ struct Cell {
     reports: usize,
     /// The tenures that closed with their serving duties' open at `Opened`.
     duty_opened: u32,
-    /// Each closed tenure whose serving duties ended at an exit, with that exit and the shard's records of the exit's
-    /// turn and of the close ([`ExitRecords`]), read with no request, in close order.
-    duty_exits: Vec<(Tenure, crate::host::Exit, ExitRecords)>,
+    /// Each closed tenure whose serving duties ended at an exit, with that exit and the `(g, 2 * attempts)` the shard
+    /// record named at the close, read with no request, in close order.
+    duty_exits: Vec<(Tenure, crate::host::Exit, (u64, u64))>,
     /// Each closed tenure whose serving turn read its recovery line.
     lines: Vec<Tenure>,
     /// The store requests the shard's standby sent to each of the shard's records over the view periods of its
@@ -2511,13 +1783,10 @@ struct Cell {
     waited: std::collections::BTreeMap<Key, u64>,
     /// The reads and the writes of each view period of the shard's standby wait, in period order.
     waits: Vec<(u64, u64)>,
-    /// Each view period of the shard's standby wait that ended other than `Exit::Stopped`, in period order.
-    wait_exits: Vec<owners::WaitExit>,
-    /// Each standby period of the shard that ended at an exit the fleet does not model, with its period's kind.
-    unmodeled_waits: Vec<String>,
-    /// Which process waits as the shard's standby, and at what target: the member, and the target and active volume of
-    /// the shard record version its last role read returned while that read named it standby. `Fleet::statuses`
-    /// states the status that process sends. Three role reads set it: the one of
+    /// The exit of each view period of the shard's standby wait that ended other than `Exit::Stopped`.
+    wait_exits: Vec<String>,
+    /// The status the shard's standby process published: the member, and the target and active volume of the shard
+    /// record version its last role read returned while that read named it standby. Three role reads set it: the one of
     /// a view period of its wait (`Fleet::standby_waits`), the one of a takeover's period with its witness that ends
     /// `Exit::Stopped` (`Fleet::take_over`, through `Fleet::publish_read`), and the one of an incarnation that waits
     /// (`Fleet::publish_role`). The host's agent reads it as a `Standby` status until the process holds the shard, its
@@ -2535,9 +1804,6 @@ struct Cell {
     )>,
     /// While a rerun's restart runs, the round its tenure ended, which the recovery's rounds count from.
     rerun_from: Option<u64>,
-    /// The tenure whose `Fenced` step a takeover emitted where its compare-and-swap committed, until its bring-up
-    /// starts (`Fleet::fence_committed`, `Fleet::rise`).
-    fenced: Option<Tenure>,
     /// The object of each GET offered to the shard during another shard's recovery.
     requested: Vec<u8>,
     /// The member whose attach and enrolled pair the seeded volume record holds beside the owner's and the standby's.
@@ -2552,8 +1818,6 @@ struct Cell {
     device: volumes::Device,
     /// The members whose restart or takeover held at a device step of the cell's volume.
     device_holds: BTreeSet<usize>,
-    /// The windows of device errors in force on the cell's volume ([`Fleet::device_errors`]).
-    erroring: u32,
     /// Whether the cell's volume keeps one command of the next recovery fencer whose table is built there
     /// (`faults::Action::KeepCommand`); that recovery takes the flag.
     keeps: std::cell::Cell<bool>,
@@ -2562,8 +1826,6 @@ struct Cell {
     /// `host::recover::standing` built from that period's role read. A named standby's wait and an unnamed host's
     /// wait of one cell each keep their own.
     published: std::cell::RefCell<Vec<(Host, crate::host::link::Status)>>,
-    /// Whether the last `owners::stand_by` period of the cell published a status to its period's status cell.
-    period_published: std::cell::Cell<bool>,
     /// Whether the cell runs a replacement volume, which retains nothing.
     cold: bool,
     fresh_refused: bool,
@@ -2571,10 +1833,6 @@ struct Cell {
     /// incarnation ended with an exit that names a rerun; the activation retries from a later round while the record
     /// still names that volume active and that member's host owner.
     fresh_unread: Option<(u64, crate::failover::records::VolumeId, usize)>,
-    /// The count of the shard record's committed versions when the activation `fresh_unread` names last ended: at
-    /// its hold, or at the mark of an activation that holds nothing. The retry stands while every later version
-    /// names that member's host owner.
-    fresh_from: usize,
     /// Each host the loop's status first named in an enrollment of the shard, and whether the active volume held its
     /// live attach then.
     planned: Vec<(Host, bool)>,
@@ -2591,33 +1849,6 @@ pub(crate) struct Seed {
     pub(crate) third: Option<usize>,
     /// Each seeded host's pair stands under its attach entry's key, as the zone loop's `end_attach` requires.
     pub(crate) keyed: bool,
-    /// The volume holds an earlier build's format ([`earlier_format`]), and the record names the boot checkpoint when
-    /// the first value is true and no checkpoint otherwise; when the second is true the volume keeps this build's
-    /// format with root A's version field damaged in place of the earlier format.
-    pub(crate) earlier: Option<(bool, bool)>,
-}
-
-/// Root slot A's whole root of encoding version `0x8003`, which a volume an earlier build formatted carries.
-const EARLIER_ROOT: &[u8] = include_bytes!("../../sim/fixtures/root-empty-range.block");
-
-/// Rewrites `media`, which a tenure wrote under the fixtures' records layout, as a volume an earlier build formatted
-/// holds the same units: every unit from the activation unit to the prefix's end moves down to unit 0, so slot `k`
-/// starts at unit `1 + k·S`, the prefix's last units read zero, and root A's `0x8003` root takes unit 0. With
-/// `damaged`, the media keeps this build's format and both roots' version fields read `0x8003`, so neither root's crc
-/// checks and neither slot holds a valid root of this build's version.
-pub(crate) fn earlier_format(media: &crate::storage::device::sim::Media, damaged: bool) {
-    let mut bytes = media.borrow_mut();
-    if damaged {
-        for slot in [0, crate::storage::IO_UNIT] {
-            bytes[slot + 8] ^= 0x07;
-        }
-        return;
-    }
-    let from = crate::failover::records::ACTIVATION_UNIT as usize * crate::storage::IO_UNIT;
-    let end = layout().units as usize * crate::storage::IO_UNIT;
-    bytes.copy_within(from..end, 0);
-    bytes[end - from..end].fill(0);
-    bytes[..EARLIER_ROOT.len()].copy_from_slice(EARLIER_ROOT);
 }
 
 impl Cell {
@@ -2645,16 +1876,12 @@ impl Cell {
         let (mut own, mut other) = (local(placement.owner), local(placement.standby));
         let mut third = (seed.third).map(|member| (member, local(member)));
         let a = tenure_a_on(placement.shard, objects, |n| content(n, first(n)));
-        if let Some((_, damaged)) = seed.earlier {
-            earlier_format(&a.media, damaged);
-        }
-        let cold = seed.earlier.is_some_and(|(warm, _)| !warm);
         let record = ShardRecord {
             shard: placement.shard,
             active: placement.volume,
             owner,
             spare: None,
-            checkpoint: (!cold).then_some(a.named),
+            checkpoint: Some(a.named),
             standby: seed.standby.then_some(standby),
             ..restart_tests::shard_record(4)
         };
@@ -2739,11 +1966,8 @@ impl Cell {
             waited: std::collections::BTreeMap::new(),
             waits: Vec::new(),
             wait_exits: Vec::new(),
-            unmodeled_waits: Vec::new(),
             waiting: None,
-            fresh_from: 0,
             rerun_from: None,
-            fenced: None,
             requested: Vec::new(),
             third: third.map(|(member, record)| (member, record.pair(), Stored(Ok(record)))),
             seeded_standby: seed.standby,
@@ -2751,10 +1975,8 @@ impl Cell {
             blocker: None,
             device: volumes::Device::Up,
             device_holds: BTreeSet::new(),
-            erroring: 0,
             keeps: std::cell::Cell::new(false),
             published: std::cell::RefCell::default(),
-            period_published: std::cell::Cell::new(false),
             cold: false,
             fresh_refused: false,
             fresh_unread: None,
@@ -2795,10 +2017,7 @@ impl Cell {
 
     /// Keeps `member`'s enrolled pair and local record for its takeover.
     fn enrolled(&mut self, member: usize, pair: Pair, local: Stored) {
-        let kept = |(held, local): (Pair, Stored)| {
-            held == pair && (local.0).is_ok_and(|record| record.pair() == held)
-        };
-        if !self.local_of(member).is_some_and(kept) {
+        if self.local_of(member).is_none_or(|(held, _)| held != pair) {
             self.enrolled.push((member, pair, local));
         }
     }
@@ -2872,25 +2091,11 @@ impl Cell {
         record
     }
 
-    /// Whether a tenure of the cell ended its duties at the planned exit.
-    fn planned_exit(&self) -> bool {
-        let planned = crate::host::Exit::Rerun(crate::host::Rerun::Planned);
-        self.duty_exits.iter().any(|(_, exit, _)| *exit == planned)
-    }
-
     /// Every committed version of the shard's record, oldest first, read without a store request.
     fn history(&self, store: &Shared) -> Vec<ShardRecord> {
         let store = store.0.borrow();
         let versions = store.versions(&Key::Shard(self.placement.shard));
         versions.iter().map(|item| self.decoded(item)).collect()
-    }
-
-    /// The store version of each committed version of the shard record, oldest first, in the order of
-    /// [`Cell::history`].
-    fn history_versions(&self, store: &Shared) -> Vec<u64> {
-        let store = store.0.borrow();
-        let versions = store.versions(&Key::Shard(self.placement.shard));
-        versions.iter().map(|item| item.version.get()).collect()
     }
 
     /// Samples the record's latest version and the client's route without a store request.
@@ -2926,13 +2131,8 @@ impl Cell {
         self.duty_opened += u32::from(opened);
         if let Some(exit) = &serving.duty_exit {
             let record = self.record_read();
-            let records = ExitRecords {
-                named: serving.exit_seen.map(|(named, _)| named),
-                held_by_other: serving.exit_seen.is_some_and(|(_, other)| other),
-                closed: (record.generation.get(), u64::from(record.attempts) * 2),
-            };
-            self.duty_exits
-                .push((serving.tenure, exit.clone(), records));
+            let named = (record.generation.get(), u64::from(record.attempts) * 2);
+            self.duty_exits.push((serving.tenure, exit.clone(), named));
         }
         if serving.recovery_line.is_some() {
             self.lines.push(serving.tenure);
@@ -2984,11 +2184,8 @@ impl Cell {
                     covered |= (entries.iter().flatten()).any(|(of, _)| *of == key);
                 }
             }
-            // The history holds the INVALIDATE of an object the world knows; the drawn cycles' fresh keys, which no
-            // FILL published, leave no object to judge.
-            let known = self.world.objects.iter().any(|object| object.n == n);
             let mut excluded = Vec::new();
-            if (covered || saturated) && known {
+            if covered || saturated {
                 excluded.push(n);
             }
             if saturated {
@@ -3034,20 +2231,6 @@ impl Cell {
     }
 }
 
-/// Whether a recovery after the first loaded the seeded checkpoint: the record version that first names the
-/// recovery's tenure, its bump, names the checkpoint the recovery loads.
-fn restored_a_suffix(history: &[ShardRecord], recoveries: &[Recovered]) -> bool {
-    let Some(seed) = history.first() else {
-        return false;
-    };
-    recoveries.iter().skip(1).any(|recovered| {
-        let Tenure { g, a } = recovered.tenure;
-        (history.iter())
-            .find(|record| (record.generation.get(), u64::from(record.attempts) * 2) == (g, a))
-            .is_some_and(|bump| bump.checkpoint == seed.checkpoint)
-    })
-}
-
 fn accounted(accounts: &[Preserved], recoveries: &[Recovered]) -> bool {
     let whole = |account: &Preserved, eligible: u32| {
         account.members == eligible
@@ -3071,13 +2254,9 @@ enum Purpose {
     /// no watch covers such a shard.
     Beside,
     Sweep,
-    /// A GET of the serving phase of an owner-fault scenario (`degraded::ServingLog`).
-    Degraded,
-    /// A GET of the drawn cycles' background workload (`cycles::Work`).
-    Background,
 }
 
-pub(super) struct Flight {
+struct Flight {
     at: usize,
     id: RequestId,
     n: u8,
@@ -3087,21 +2266,6 @@ pub(super) struct Flight {
     /// The tenure the GET was sent to, and [`Fleet::page_counts`] of its shard at the send.
     tenure: Tenure,
     pages: Vec<usize>,
-    /// The route's high-water and whether the client admitted the response, read at the turn the client first
-    /// surfaced a byte: a read cut short is judged as of then.
-    surfaced: Option<(Option<Tenure>, bool)>,
-    /// The open loss whose watch drew the GET, for a neighbour GET of the host loop (`Fleet::watching`).
-    loss: Option<usize>,
-}
-
-impl Flight {
-    /// Keeps the route's high-water and the client's admission at the first turn that surfaced a byte; the client
-    /// admitted the response while its route refused no frame since the send.
-    fn surface(&mut self, unrouted: u32, high_water: Option<Tenure>) {
-        if self.surfaced.is_none() && !self.bytes.is_empty() {
-            self.surfaced = Some((high_water, unrouted == self.unrouted));
-        }
-    }
 }
 
 /// One shard that served when an episode's owner crashed, as sampled at the crash.
@@ -3137,8 +2301,6 @@ struct Settled {
     served: bool,
     inside: bool,
     beside: bool,
-    /// The open loss whose watch drew the GET, as its flight carried it.
-    loss: Option<usize>,
 }
 
 struct Fleet<'c> {
@@ -3200,8 +2362,6 @@ struct Fleet<'c> {
     /// One zone double per zone of a fleet whose reconcilers run, in zone order: instance and attachment listings,
     /// attach requests and the hosts' sealed reports.
     zones: Vec<crate::failover::zone_loop::tests::world::World>,
-    /// The attachment listings the serving duties' control plane reads, which [`Fleet::publish_listings`] refreshes.
-    listings: plane::Listings,
     /// The run's decisions while the hosts run, which the reconcilers' rounds draw from.
     draws: Option<Draws>,
     draw_refusal: Option<Refusal>,
@@ -3213,32 +2373,13 @@ struct Fleet<'c> {
     viewed: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, u64>>>,
     /// The bring-ups in progress in a host scenario, in the order they started ([`owners::Rise`]).
     rises: Vec<owners::Rise>,
-    /// The incarnations of a restart or takeover cell whose tenure's bring-up is in progress: the cell, the
-    /// incarnation's place in the log, the rounds a latency window charged its requests and the rounds its bring-up
-    /// waited (`Fleet::restart_rising`).
-    restart_rises: Vec<(usize, usize, u64, u64)>,
-    /// The first value each read through an owner process's store returned since the last incarnation began
-    /// ([`Fleet::restart_start`]): `owners::Returning` over every owner-process client keeps it, and
-    /// [`Fleet::restart_close`] logs the shard record the incarnation's own reads received.
-    owner_replies: std::rc::Rc<std::cell::RefCell<owners::Returned>>,
-    /// The store version each key's last write through an owner process's store committed at, as the store's reply
-    /// carried it, since the last incarnation began: `owners::Returning` keeps it beside `owner_replies`, and
-    /// [`Fleet::restart_close`] logs the version the incarnation's own write of its shard record committed at.
-    owner_writes: std::rc::Rc<std::cell::RefCell<owners::Written>>,
-    /// Each open loss, by its id, and a cell it stopped watching: a later loss took the cell, or the cell's tenure
-    /// ended while the loss watched it.
-    released: BTreeSet<(usize, usize)>,
-    /// The id the next open loss of the host loop takes.
-    loss_seq: usize,
-    /// The open loss whose drawn GET is being sent, which the GET's flight carries.
-    watching: Option<usize>,
+    /// The cells a later loss took while an earlier loss watched them; that loss's watch of them is dropped.
+    released: BTreeSet<usize>,
     raced: reconcile::Raced,
     /// The slot-moved case's witness, which the census read hook of loop 0 writes once its move committed.
     moved: std::rc::Rc<std::cell::RefCell<Option<(u32, u64, u64)>>>,
-    /// Reconciler 1's survey of the round, queued for the race inside reconciler 0's census read, and the steps of
-    /// the survey the race took.
-    race_queue: Option<crate::failover::zone_loop::plan::Survey>,
-    race_steps: Option<Vec<crate::failover::zone_loop::plan::Step>>,
+    /// The reconciler whose survey of this round the race superseded.
+    superseded: Option<usize>,
     volumes: volumes::VolumeLog,
     /// The cells whose stall cleared and whose named owner is due its restart.
     restarts: VecDeque<usize>,
@@ -3248,22 +2389,14 @@ struct Fleet<'c> {
     outage: Option<zones::Outage>,
     /// The round the stopped zone's hosts returned in.
     returned_at: Option<u64>,
-    /// Whether each leftover entry's host held a pair in its volume record when the outage closed, in
-    /// [`zones::ZoneLog::leftover`]'s order.
-    paired_at_return: Vec<bool>,
     /// Each cell a stopped host held when it stopped, with that host, until the host returns.
     held_at_stop: Vec<(usize, usize)>,
     /// The restarts due to returned hosts, as cell and host, in ascending order.
     returns: Vec<(usize, usize)>,
-    /// Whether the host loop runs a returning shard's restart, whose turns run the settle phase's checks.
-    restarting_return: bool,
-    /// Each tenure's first admitted operation, in a run on the `az` or the `large` layout.
+    /// Each tenure's first admitted operation, in a run on the `az` layout.
     admissions: Vec<oracles::Admission>,
-    degraded: degraded::DegradedLog,
     /// The reads and the writes of every tenure's serving duties, by key.
     duty_counts: DutyCounts,
-    /// The volume-record writes of every tenure's serving duties that are drops of ended pairs, by key.
-    duty_drops: DutyDrops,
     /// The stale read the serving duties' store serves next, and whether it served one.
     stale_read: StaleRead,
     /// Each serving-duty write whose reply was unknown, by key, with whether it changed the value it conditioned on.
@@ -3276,12 +2409,12 @@ struct Fleet<'c> {
     faulted_withdrawal: Option<crate::failover::serving::Cause>,
     /// [`DutyLog::torn`].
     torn: Vec<(u32, Tenure, bool)>,
+    /// When a control targets another shard, [`Plant::StandbyExtraRead`] reads the record identified by this key.
+    standby_extra: Option<Key>,
     /// The cells whose next incarnation a tenure's exit queued, each with its member, its ended tenure and the round
     /// it ended, until that restart runs. The host loop runs each once every open loss has sent its drawn GETs, so a
     /// rerun's load and sweep take no round from them, and while its host is not paused (`Fleet::rerun_due`).
     reruns: std::collections::BTreeMap<usize, (usize, Tenure, u64)>,
-    /// The members whose next sealed report reaches its zone loop altered ([`faults::Action::ForgeReport`]).
-    forging: Vec<usize>,
     /// The entries of `refused` whose restart was a returned host's (`Fleet::restart_returned`), by cell and member.
     /// The next incarnation runs as that restart again, so a tenure it serves, or a record that deposes it,
     /// completes the return in the zone log.
@@ -3301,11 +2434,8 @@ struct Fleet<'c> {
     recurred: std::collections::BTreeSet<(usize, usize)>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
-    /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
-    /// (`Exit::Held`) whose next incarnation is a restart joins them once the device of the cell's volume completes
-    /// commands again, with the round before that one ([`Fleet::rerun_held`]), and stays while its rerun finds no
-    /// free tenure slot ([`Fleet::rerun_refused`]). The host loop runs the next incarnation from the round after
-    /// that, as the process's supervisor starts it.
+    /// followed a loss. A standby wait's period that read its host named owner is such a view period. The host loop
+    /// runs the next incarnation from the round after that, as the process's supervisor starts it.
     refused: std::collections::BTreeMap<(usize, usize), (u64, bool)>,
     /// The cells whose named standby waits again as a standby, by that standby's member: `Fleet::retake` records the
     /// wait after the next incarnation of a takeover that ended `Rerun::Takeover`, and after each rerun of a refused
@@ -3324,11 +2454,6 @@ struct Fleet<'c> {
     /// Whether the host loop runs a due rerun of [`Fleet::refused`] ahead of a queued takeover in the same pass: the
     /// order of a held process's rerun and a standby's takeover that both became due in one round.
     rerun_first: bool,
-    cycles: cycles::CycleLog,
-    /// Each zone double's create, attach and detach requests the zone loop sent, in double order.
-    zone_requests: Vec<[u32; 3]>,
-    /// Whether the planted detach of [`Plant::DownDetach`] was sent.
-    down_detached: bool,
     /// The cells whose tenures' serving duties run under [`capture_policy`]: each such tenure publishes a checkpoint
     /// of its own at its open, and its World records that capture as a cut of its own ([`World::note_capture`]).
     capturing: Vec<usize>,
@@ -3359,7 +2484,7 @@ struct Fleet<'c> {
         ),
         u64,
     )>,
-    /// The runnable-actor decisions [`Fleet::runnable`] recorded. A decision the replay refused is not among them.
+    /// The runnable-actor decisions [`Fleet::runnable`] recorded.
     actor_turns: u64,
     /// Whether [`Fleet::runnable`] records the round's runnable actors: true in every run but the replay control's
     /// sibling, which shows the decision is what refuses another set of actors.
@@ -3374,8 +2499,6 @@ struct Fleet<'c> {
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
-    /// The deploy wave's links, controller and log, in a scenario whose duties take planned requests.
-    waves: waves::Waves,
     alarms: alarms::AlarmLog,
     sealers: alarms::Sealers,
 }
@@ -3392,7 +2515,7 @@ impl<'w> Slots<'w> {
     fn take(&mut self, member: usize) -> (&'w Grounds, &'w Pools<'w>) {
         let at = (0..self.members.len())
             .find(|&at| !self.used[at] && self.members[at] == member)
-            .unwrap_or_else(|| panic!("a free tenure slot of the host {member}"));
+            .expect("a free tenure slot of the host");
         self.used[at] = true;
         (&self.grounds[at], &self.pools[at])
     }
@@ -3458,16 +2581,13 @@ impl<'c> Fleet<'c> {
         let routes = Arc::new(routes.expect("the shard routes"));
         let cells: Vec<Cell> = (topology.placements.iter().enumerate())
             .map(|(at, placement)| {
-                let mut seed = config.scenario.seed(at);
-                if config.planted_at(Plant::DamagedRoot, at) {
-                    seed.earlier = seed.earlier.map(|(warm, _)| (warm, true));
-                }
-                let seed = (shape.objects, seed);
+                let seed = (shape.objects, config.scenario.seed(at));
                 Cell::new(&store, &routes, &topology, *placement, seed)
             })
             .collect();
+        let planted = config.planted(Plant::NoCrashEpisode);
         let members = topology.members.len();
-        let faults = Faults::new(config.script().0, members);
+        let faults = Faults::new(config.scenario.episodes(planted), members);
         let mut fleet = Self {
             config,
             store,
@@ -3505,43 +2625,31 @@ impl<'c> Fleet<'c> {
             peak_roles: Vec::new(),
             recon: ReconLog::default(),
             zones: Vec::new(),
-            listings: plane::Listings::default(),
             draws: None,
             draw_refusal: None,
             tallied: Default::default(),
             viewed: Default::default(),
             rises: Vec::new(),
-            restart_rises: Vec::new(),
-            owner_replies: Default::default(),
-            owner_writes: Default::default(),
             released: BTreeSet::new(),
-            loss_seq: 0,
-            watching: None,
             raced: Default::default(),
             moved: Default::default(),
-            race_queue: None,
-            race_steps: None,
+            superseded: None,
             volumes: Default::default(),
             restarts: VecDeque::new(),
             host_lost: BTreeSet::new(),
             zone_log: Default::default(),
             outage: None,
             returned_at: None,
-            paired_at_return: Vec::new(),
             held_at_stop: Vec::new(),
             returns: Vec::new(),
-            restarting_return: false,
             admissions: Vec::new(),
-            degraded: Default::default(),
             duty_counts: DutyCounts::default(),
-            duty_drops: DutyDrops::default(),
             stale_read: StaleRead::default(),
             duty_unknowns: DutyUnknowns::default(),
             faulted: None,
             faulted_withdrawal: None,
             torn: Vec::new(),
             reruns: std::collections::BTreeMap::new(),
-            forging: Vec::new(),
             returning: std::collections::BTreeSet::new(),
             held_returns: std::collections::BTreeSet::new(),
             rerun_starts: std::collections::BTreeMap::new(),
@@ -3561,30 +2669,11 @@ impl<'c> Fleet<'c> {
             record_actors: true,
             parks: Vec::new(),
             unparked: Vec::new(),
-            waves: waves::Waves::start(),
             grace_us: None,
-            cycles: cycles::CycleLog::default(),
-            zone_requests: Vec::new(),
-            down_detached: false,
+            standby_extra: None,
             alarms: Default::default(),
             sealers: Default::default(),
         };
-        if config.scenario == Scenario::Cycles {
-            let of = (&fleet.topology, config.shape.reconcilers);
-            let (episodes, kinds) = cycles::draw(of, draws, config.drawn)?;
-            fleet.cycles.script = (episodes.iter())
-                .map(|episode| (episode.action.clone(), Reach::of(episode), episode.heal))
-                .collect();
-            fleet.faults = Faults::new(episodes, members);
-            let admitted = fleet.faults.admit(config.profile).is_ok()
-                && fleet.faults.admit_planes(config.shape.zones).is_ok();
-            assert!(
-                admitted,
-                "the drawn rounds hold legal kinds and one outage a plane"
-            );
-            fleet.cycles.kinds = kinds;
-        }
-        fleet.plant_unhealed();
         fleet.seeded_volumes = fleet.commits(|key| matches!(key, Key::Volume(_)));
         Ok(fleet)
     }
@@ -3611,11 +2700,9 @@ impl<'c> Fleet<'c> {
             fleet.reconcile();
         }
         fleet.plant_records();
-        // A restart run tears no tenure down, so a tenure whose duties named an exit closes uncounted: its exit
-        // judges it.
         for (cell, serving) in fleet.cells.iter_mut().zip(&live) {
             if let Some(serving) = serving {
-                cell.close(serving, !awaits_teardown(serving));
+                cell.close(serving, true);
             }
         }
         let decisions = draws.decisions();
@@ -3645,30 +2732,16 @@ impl<'c> Fleet<'c> {
         let mut members: Vec<usize> = (fleet.cells.iter())
             .flat_map(|cell| [cell.placement.owner, cell.placement.standby])
             .collect();
-        if fleet.config.scenario == Scenario::Cycles {
-            let hosts = fleet.topology.members.len();
-            members = (0..hosts)
-                .flat_map(|member| [member; cycles::SLOTS_PER_HOST])
-                .collect();
-        } else if fleet.config.zoned() {
+        if fleet.config.zoned() {
             // Two more slots per owned shard bring `az` to 32 tenure slots.
             let owners = fleet.cells.iter().map(|cell| cell.placement.owner);
             members.extend(owners.flat_map(|owner| [owner; 2]));
-            if fleet.config.scenario == Scenario::ZonePaused {
-                // The paused host's standbys take its shards over, and every host restarts the shards it holds on its
-                // zone's return: two more slots per host.
-                let hosts = fleet.topology.members.len();
-                members.extend((0..hosts).flat_map(|member| [member; 2]));
-            }
         } else if fleet.config.scenario.repairs() {
             let hosts = fleet.topology.members.len();
             members.extend((0..hosts).flat_map(|member| [member; REPAIR_SLOTS]));
         }
         if fleet.config.scenario.duty_faulted() {
             members.push(fleet.cells[hosts::DUTY_CELL].placement.owner);
-        }
-        if fleet.config.scenario.returns() {
-            members.extend(fleet.cells.iter().map(|cell| cell.placement.owner));
         }
         assert_eq!(
             members.len(),
@@ -3709,19 +2782,16 @@ impl<'c> Fleet<'c> {
             .collect();
         fleet.plant_records();
         fleet.plant_admission();
-        // A tenure whose exit still awaits its teardown, on a host that stayed paused, closes uncounted: its exit
-        // judges it.
         for (cell, serving) in fleet.cells.iter_mut().zip(&live) {
             if let Some(serving) = serving {
-                cell.close(serving, !awaits_teardown(serving));
+                cell.close(serving, true);
             }
         }
         let slots = live.iter().skip(fleet.cells.len());
         for (&(at, _), serving) in fleet.deposed.iter().zip(slots) {
             if let Some(serving) = serving {
                 fleet.cells[at].close(serving, false);
-                // A tenure that withdrew on a host that stayed paused awaits its teardown and serves nothing.
-                fleet.log.unwithdrawn += u32::from(!serving.withdrawn);
+                fleet.log.unwithdrawn += 1;
             }
         }
         let decisions = draws.decisions();
@@ -3760,7 +2830,7 @@ impl<'c> Fleet<'c> {
         let fill = self.config.shape.objects + 1;
         for at in 0..self.cells.len() {
             if live[at].is_some() {
-                self.cells[at].acknowledged = self.acknowledge(live, at, (fill, BOOT_INVALIDATE));
+                self.cells[at].acknowledged = self.acknowledge(live, at, (fill, 1));
             }
         }
     }
@@ -3789,23 +2859,14 @@ impl<'c> Fleet<'c> {
         let faulted = at == hosts::DUTY_CELL && self.faulted.is_some_and(|(of, ..)| of == tenure);
         let held_at = faulted.then(|| self.page_commits(at));
         let world = &mut self.cells[at].world;
-        let acknowledged = held && duties_acknowledged(world, serving, invalidate, actors::duties);
+        let acknowledged = held && duties_acknowledged(world, serving, invalidate);
         if let Some(held_at) = held_at {
             let acknowledged_at = acknowledged.then(|| self.page_commits(at));
             self.faulted = Some((tenure, held_at, acknowledged_at));
-            let stale = match self.config.scenario {
-                Scenario::RecordRegressed => Some(Stale::Record),
-                Scenario::RecordNamespace => Some(Stale::Namespace),
-                _ => None,
-            };
-            let unserved = self.config.planted_at(Plant::NamespaceUnserved, at);
-            self.planted |= unserved && stale == Some(Stale::Namespace) && acknowledged;
-            let stale = stale.filter(|&stale| !(unserved && stale == Stale::Namespace));
-            if let Some(stale) = stale.filter(|_| acknowledged) {
-                // The next record view of the acknowledged tenure reads the shard record's version before its last,
-                // or its current version under another namespace.
+            if self.config.scenario == Scenario::RecordRegressed && acknowledged {
+                // The next record view of the acknowledged tenure reads the shard record's version before its last.
                 let shard = self.cells[at].placement.shard;
-                self.stale_read.aim(shard, stale);
+                self.stale_read.aim(shard, Stale::Record);
                 duties_ended(serving);
             }
         }
@@ -3945,30 +3006,13 @@ impl<'c> Fleet<'c> {
     }
 
     /// Records the round's runnable actors as a forced decision at `draws::ACTORS` ([`Fleet::draws`]): each running
-    /// host by member, each live tenure that steps by `TENURES` (1,000) plus its slot, and each running reconciler by
-    /// `RECONCILERS` (2,000) plus its index; a round with none of them records the one value `IDLE` (3,000). Returns
-    /// whether the round runs: a replay whose tape names another set refuses the decision, which
-    /// [`Fleet::draw_refusal`] keeps, and no actor of the round steps. [`Fleet::turn`] calls it once the hosts
-    /// started; a boot round records no decision.
+    /// host by member, each live tenure that steps by `1_000` plus its slot, and each running reconciler by `2_000`
+    /// plus its index; a round with none of them records the one value `3_000`. Returns whether the round runs: a
+    /// replay whose tape names another set refuses the decision, which [`Fleet::draw_refusal`] keeps, and no actor
+    /// of the round steps. [`Fleet::turn`] calls it once the hosts started; a boot round records no decision.
     fn runnable(&mut self, live: &Live<'_>) -> bool {
-        /// The value of tenure slot 0, above every host's member.
-        const TENURES: u64 = 1_000;
-        /// The value of reconciler 0, above every tenure slot's value.
-        const RECONCILERS: u64 = 2_000;
         /// The candidate of a round with no runnable actor, above every host, tenure and reconciler value.
         const IDLE: u64 = 3_000;
-        // One value names one actor in every fleet inside `bounds::LIMITS`, so two rounds with different actors
-        // never record the same values. A fleet has one host per member of its zones. The live table has one slot
-        // per shard and one more per deposed tenure, and each tenure of a host run took one of the run's tenure
-        // slots for itself, whose count `bounds::tenures` keeps within `LIMITS.tenures`. Each zone has its shape's
-        // reconcilers, and `Plant::WideCap` adds one, so the reconcilers' bound is strict.
-        const _: () = assert!(bounds::LIMITS.zones as u64 * bounds::LIMITS.hosts as u64 <= TENURES);
-        const _: () = assert!(
-            (bounds::LIMITS.shards + bounds::LIMITS.tenures) as u64 <= RECONCILERS - TENURES
-        );
-        const _: () = assert!(
-            (bounds::LIMITS.zones as u64 * bounds::LIMITS.reconcilers as u64) < IDLE - RECONCILERS
-        );
         if self.draw_refusal.is_some() {
             return false;
         }
@@ -3982,10 +3026,8 @@ impl<'c> Fleet<'c> {
             (0..self.hosts.len()).filter(|&member| self.hosts[member].up == hosts::Up::Running);
         let tenures = (0..live.len())
             .filter(|&slot| live[slot].is_some() && self.stepping(slot))
-            .map(|slot| TENURES + slot as u64);
-        // A reconciler whose status is `Running` is a candidate of every round, and it steps on tick rounds alone. One
-        // that is down is a candidate of the first tick round at or after the round its restart is due in, where
-        // `Fleet::reconcile_round` restarts it before it steps, and of no round before that one.
+            .map(|slot| 1_000 + slot);
+        // A reconciler steps when it runs, and one whose restart falls due this tick restarts before it steps.
         let round = self.round;
         let tick = round.is_multiple_of(reconcile::TICK_ROUNDS);
         let running = |r: &usize| match self.reconcilers[*r].status {
@@ -3994,20 +3036,19 @@ impl<'c> Fleet<'c> {
         };
         let reconcilers = (0..self.reconcilers.len())
             .filter(running)
-            .map(|r| RECONCILERS + r as u64);
-        let hosts = hosts.map(|member| member as u64);
-        let mut values: Vec<u64> = hosts.chain(tenures).chain(reconcilers).collect();
+            .map(|r| 2_000 + r);
+        let mut values: Vec<u64> = (hosts.chain(tenures).chain(reconcilers))
+            .map(|actor| actor as u64)
+            .collect();
         // A round with no runnable actor records `IDLE`, so a replay compares that round's set too.
         if values.is_empty() {
             values.push(IDLE);
         }
         let forced = draws.forced(draws::ACTORS, draws::Tag::Actor, &values, 0);
+        self.actor_turns += 1;
         self.draws = Some(draws);
         match forced {
-            Ok(_) => {
-                self.actor_turns += 1;
-                true
-            }
+            Ok(_) => true,
             Err(refusal) => {
                 self.draw_refusal = Some(refusal);
                 false
@@ -4025,13 +3066,9 @@ impl<'c> Fleet<'c> {
     }
 
     /// Ends each deposed tenure that withdrew as `serve` ends a `Deposed` exit ([`Fleet::tear_down`]), and records
-    /// the rounds since its host resumed. The tenure's process is over: no rerun follows. A tenure whose host is
-    /// paused waits for the resume, as its process runs nothing until then.
+    /// the rounds since its host resumed. The tenure's process is over: no rerun follows.
     fn withdraw(&mut self, live: &mut Live<'_>) {
         for index in 0..self.deposed.len() {
-            if !self.stepping(self.cells.len() + index) {
-                continue;
-            }
             let (at, member) = self.deposed[index];
             let slot = &mut live[self.cells.len() + index];
             let Some(serving) = slot.take_if(|serving| serving.withdrawn) else {
@@ -4056,7 +3093,6 @@ impl<'c> Fleet<'c> {
             self.sample_roles();
         }
         if !self.hosts.is_empty() {
-            self.degraded_round();
             self.host_round(live);
             if self.round.is_multiple_of(DUTY_VIEW_US / ROUND_US) {
                 self.standby_waits();
@@ -4066,38 +3102,19 @@ impl<'c> Fleet<'c> {
         if self.repairs() {
             self.reconcile_round();
         }
-        self.publish_listings();
-        self.advance_clocks(live);
-        if self.config.scenario.serving() {
-            self.serving_round(live);
-        }
-        self.device_errors(live);
         for (slot, serving) in live.iter_mut().enumerate() {
             if let Some(serving) = serving
                 && self.stepping(slot)
             {
-                if self.duty_waits(slot) {
-                    // A latency charge holds the duties' next turn; the owner still polls and serves.
-                    serving.step();
-                    continue;
-                }
                 // An exit ends the duties' store work, which `Cell::close` records; the owner keeps its state for the
                 // fleet's own close of the tenure.
                 let _ = actors::duties(serving);
-                self.charge_duties(slot);
                 let cell =
                     (self.cells.iter_mut()).find(|cell| cell.placement.shard == serving.shard);
                 note_capture(&mut cell.expect("the tenure's cell").world, serving);
             }
         }
-        if self.config.scenario.serving() {
-            self.serving_acks(live);
-        }
-        self.background_acks(live);
-        self.background(live);
         if !self.hosts.is_empty() {
-            self.crash_handed(live);
-            self.end_transferred(live);
             self.tear_down_ended(live);
         }
         if self.repairs() {
@@ -4118,27 +3135,14 @@ impl<'c> Fleet<'c> {
             self.window = false;
         }
         for mut flight in std::mem::take(&mut self.flights) {
-            // A background GET whose tenure dropped settles interrupted, with no outcome.
-            let dropped = (live[flight.at].as_ref()).is_none_or(|s| s.tenure != flight.tenure);
-            if flight.purpose == Purpose::Background && dropped {
-                self.interrupt(flight);
-                continue;
-            }
             let serving = live[flight.at].as_mut().expect("a flight's shard serves");
             collect(&mut serving.client, flight.id, &mut flight.bytes);
-            flight.surface(serving.unrouted, self.cells[flight.at].world.high_water());
             let Some(outcome) = serving.client.outcome(flight.id) else {
                 self.flights.push(flight);
                 continue;
             };
             let _ = serving.client.retire(flight.id);
-            let Flight {
-                at,
-                n,
-                purpose,
-                loss,
-                ..
-            } = flight;
+            let Flight { at, n, purpose, .. } = flight;
             let accepted = serving.unrouted == flight.unrouted;
             let exact = outcome == Fetched::Complete && flight.bytes == content(n, first(n));
             let world = &mut self.cells[at].world;
@@ -4150,33 +3154,7 @@ impl<'c> Fleet<'c> {
                 );
                 self.admit(at, flight.tenure, oracles::Admitted::Hit, flight.pages);
             }
-            let missing = accepted && outcome == Fetched::Missing;
-            self.settle(at, (purpose, loss), (exact && accepted, missing));
-        }
-    }
-
-    /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
-    /// executed, before the cell's tenure steps, and counts each. Under [`Plant::ErrorsWithheld`] the window is in
-    /// force and no command fails.
-    fn device_errors(&mut self, live: &Live<'_>) {
-        use crate::storage::device::DeviceStatus;
-        use crate::storage::device::sim::{Fault, Stage};
-        const EIO: i32 = 5;
-        for (cell, serving) in self.cells.iter().zip(live.iter()) {
-            let Some(serving) = serving.as_ref().filter(|_| cell.erroring > 0) else {
-                continue;
-            };
-            let ready = serving.control.ready(Stage::Execute);
-            if self.config.planted(Plant::ErrorsWithheld) {
-                self.planted |= !ready.is_empty();
-                continue;
-            }
-            for token in ready {
-                let failed = Fault::Status(DeviceStatus::Kernel(-EIO));
-                if serving.control.try_fault(token, failed).is_ok() {
-                    self.volumes.errored += 1;
-                }
-            }
+            self.settle(at, purpose, exact && accepted);
         }
     }
 
@@ -4203,7 +3181,7 @@ impl<'c> Fleet<'c> {
     fn release_watches(&mut self, at: usize) {
         for open in &mut self.losses {
             if open.episode.before.iter().any(|sampled| sampled.at == at) {
-                self.released.insert((open.id, at));
+                self.released.insert(at);
                 open.episode.before.retain(|sampled| sampled.at != at);
             }
         }
@@ -4217,15 +3195,13 @@ impl<'c> Fleet<'c> {
     /// (`Fleet::reruns`): its role read and `host::recover`, which the host loop runs once every open loss has sent
     /// its drawn GETs and its host is not paused (`Fleet::rerun`, `Fleet::rerun_due`). A `Deposed` exit queues none:
     /// a later tenure owns the shard. Each open loss drops its watch of the shard, which serves through no loss once
-    /// its tenure ended. A tenure whose host is paused waits for the resume, as its process runs nothing until then;
-    /// the run's end closes one still waiting uncounted. The cell's close counts no withdrawal for the tenure
-    /// (`Settle::withdrawals`): its exit is in
+    /// its tenure ended. The cell's close counts no withdrawal for the tenure (`Settle::withdrawals`): its exit is in
     /// `DutyLog::exits`, and `Report::credit` fails first on an exit the scenario does not script
     /// (`hosts::unscripted_exit`), so the withdrawn rule judges the tenures whose duties named no such exit. A
     /// deposed tenure in a slot past the cells ends through [`Fleet::withdraw`].
     fn tear_down_ended(&mut self, live: &mut Live<'_>) {
         let ended: Vec<usize> = (0..self.cells.len())
-            .filter(|&at| live[at].as_ref().is_some_and(awaits_teardown) && self.stepping(at))
+            .filter(|&at| live[at].as_ref().is_some_and(awaits_teardown))
             .collect();
         for at in ended {
             if self.flights.iter().any(|flight| flight.at == at)
@@ -4254,36 +3230,26 @@ impl<'c> Fleet<'c> {
                 self.park_retired((at, member), &exit, last);
             }
             if reruns && shut && self.record_now(at).owner == self.topology.members[member].host {
-                let displaced = self.reruns.insert(at, (member, tenure, self.round));
-                self.log.rerun_displaced += u32::from(displaced.is_some());
+                self.reruns.insert(at, (member, tenure, self.round));
             }
         }
     }
 
-    /// Whether a shard's current tenure on a running host named an exit that waits for `Fleet::tear_down_ended`.
+    /// Whether a shard's current tenure named an exit that waits for `Fleet::tear_down_ended`.
     fn ending(&self, live: &Live<'_>) -> bool {
-        let mut current = live.iter().take(self.cells.len()).enumerate();
-        current
-            .any(|(at, serving)| serving.as_ref().is_some_and(awaits_teardown) && self.stepping(at))
+        let mut current = live.iter().take(self.cells.len()).flatten();
+        current.any(awaits_teardown)
     }
 
-    fn settle(
-        &mut self,
-        at: usize,
-        (purpose, loss): (Purpose, Option<usize>),
-        (served, missing): (bool, bool),
-    ) {
+    fn settle(&mut self, at: usize, purpose: Purpose, served: bool) {
         match purpose {
             Purpose::Sweep => self.swept += u32::from(served),
-            Purpose::Degraded => self.served(at, (served, missing)),
-            Purpose::Background => self.cycles.work.served += u32::from(served),
             Purpose::Neighbour | Purpose::Beside => {
                 self.neighbours.push(Settled {
                     at,
                     served,
                     inside: self.window,
                     beside: purpose == Purpose::Beside,
-                    loss,
                 });
                 let beside = (self.takeover_loads())
                     .any(|load| load != at && self.cells[load].holder == self.cells[at].holder);
@@ -4313,12 +3279,8 @@ impl<'c> Fleet<'c> {
                 bytes: Vec::new(),
                 tenure: serving.tenure,
                 pages,
-                surfaced: None,
-                loss: self.watching,
             }),
-            Err(GetRefused::NoSession | GetRefused::Unrouted) => {
-                self.settle(at, (purpose, self.watching), (false, false))
-            }
+            Err(GetRefused::NoSession | GetRefused::Unrouted) => self.settle(at, purpose, false),
             Err(pressure) => panic!(
                 "shard {}: the client refused the driver's GET locally: {pressure:?}",
                 self.shard_of(at)
@@ -4341,9 +3303,6 @@ impl<'c> Fleet<'c> {
     /// # Errors
     ///
     /// `Stopped::Stalled`, naming `shard` and `waited`, when `pending` still holds after the last turn.
-    ///
-    /// `Stopped::Choice`, with the refusal, when a turn's runnable-actor decision or its reconciler-order decision
-    /// was refused; the wait takes no turn after that one.
     fn turns_while(
         &mut self,
         live: &mut Live<'_>,
@@ -4369,13 +3328,6 @@ impl<'c> Fleet<'c> {
     fn drain(&mut self, live: &mut Live<'_>) -> Result<(), Stopped> {
         self.turns_while(live, (None, "a GET's outcome"), |fleet, _| {
             !fleet.flights.is_empty()
-        })
-    }
-
-    /// [`Fleet::drain`] of every GET but the drawn cycles' background ones.
-    fn drain_foreground(&mut self, live: &mut Live<'_>) -> Result<(), Stopped> {
-        self.turns_while(live, (None, "a GET's outcome"), |fleet, _| {
-            (fleet.flights.iter()).any(|flight| flight.purpose != Purpose::Background)
         })
     }
 
@@ -4588,16 +3540,11 @@ impl<'c> Fleet<'c> {
                 share: share_of(serving.storage),
                 load: (serving.owner.recovery_report().io_peak_bytes).max(device_reads(serving)),
             };
-            // The close counts the flip request the authority carries. A bring-up that parks `Retire` with no such
-            // request, over a volume of another build's format, is the shard's request as well.
-            let withdrawn = serving.owner.authority_report().flip.is_some();
             cell.close(serving, false);
-            let blocker = match (outcome, &short) {
+            let blocker = match (outcome, short) {
                 (MetadataOutcome::Open, Some(exit)) => format!("{exit:?}"),
                 _ => format!("{outcome:?}"),
             };
-            let requested = !withdrawn && matches!(short, Some(crate::host::Exit::Retire(_)));
-            cell.flip_requests += usize::from(requested);
             cell.blockers.push(blocker);
             cell.blocked = true;
             live[at] = None;
@@ -4610,8 +3557,6 @@ impl<'c> Fleet<'c> {
         let holder = self.topology.members[cell.holder];
         let holder = holder_on(cell.placement.volume, holder.host, holder.instance);
         serving.duties = Some(Box::new(self.duties_of(at, serving, holder)));
-        self.planted |= self.config.planted_at(Plant::Unlisted, at)
-            || self.config.planted(Plant::ListingWithheld);
         self.arm_duties(at, tenure);
         let serving = live[at].as_mut().expect("the recovered tenure");
         serving.client.session(serving.turn * ROUND_US);
@@ -4672,7 +3617,7 @@ impl<'c> Fleet<'c> {
         let timeout = match self.config.scenario {
             Scenario::StoreUnknown(cell) => Some((cell.write, cell.commit)),
             Scenario::PageRegressed => Some((hosts::DutyWrite::Page, true)),
-            Scenario::RecordRegressed | Scenario::RecordNamespace => None,
+            Scenario::RecordRegressed => None,
             _ => return,
         };
         if at != hosts::DUTY_CELL || self.faulted.is_some() {
@@ -4779,14 +3724,11 @@ impl<'c> Fleet<'c> {
 
     /// The serving duties of cell `at`'s `Live` tenure `serving`, held by `holder`: an inline lane over a store client
     /// of the cell's own duty actor ([`duty_actor`]) inside the outage windows of the cell's holder host
-    /// ([`HostOut`]), a watermark log of its own, which starts empty, and the tenure's storage; a control plane over
-    /// the fleet's [`plane::Listings`], which [`Fleet::publish_listings`] refreshes; the suffix bounds of the World's
-    /// own suffix open ([`super::suffix_bounds`]) and [`duty_periods`] over the
+    /// ([`HostOut`]), a watermark log of its own, which starts empty, and the tenure's storage; no attachment listing,
+    /// the suffix bounds of the World's own suffix open ([`super::suffix_bounds`]) and [`duty_periods`] over the
     /// cell's bounds. The duties' storage samples one fixed clock reading, so a suffix step certifies no block. The
     /// duties of a cell in [`Fleet::capturing`] run under [`capture_policy`] and publish checkpoints; every other
-    /// cell's duties run with no capture policy and publish none. In a scenario whose duties take planned requests,
-    /// [`Fleet::planned_duties`] adds the capture policy, the link and the request intake, and the storage clock
-    /// follows the round ([`Fleet::advance_clocks`]).
+    /// cell's duties run with no capture policy and publish none.
     fn duties_of<'w>(
         &self,
         at: usize,
@@ -4800,9 +3742,6 @@ impl<'c> Fleet<'c> {
             inner: Faulted {
                 inner: DutyCounted {
                     stale: self.stale_read.clone(),
-                    host: (self.topology.members.get(self.cells[at].holder))
-                        .map(|member| member.host),
-                    cell: Some(at),
                     ..self.duty_store()
                 },
                 actor: duty_actor(at),
@@ -4818,12 +3757,6 @@ impl<'c> Fleet<'c> {
         };
         let periods = duty_periods(&self.cells[at].world.bounds);
         let bounds = super::suffix_bounds();
-        self.publish_listings();
-        let holder = (self.config.scenario.hosted()).then(|| self.cells[at].holder as u32);
-        let unlisted = self.config.planted_at(Plant::Unlisted, at)
-            || self.config.planted(Plant::ListingWithheld);
-        let plane =
-            (!unlisted).then(|| crate::host::lane::Plane(Box::new(self.listings.plane(holder))));
         let duties = crate::host::Duties::new(
             (
                 &crate::host::HostGate::qualified(),
@@ -4831,12 +3764,12 @@ impl<'c> Fleet<'c> {
             ),
             lane,
             records,
-            plane,
+            None,
             bounds,
             periods,
         );
         if !self.capturing.contains(&at) {
-            return self.planned_duties(at, serving, duties);
+            return duties;
         }
         let policy = capture_policy(serving.turn * ROUND_US);
         match duties.capturing(policy, crate::storage::EngineBudget::unlimited()) {
@@ -4845,44 +3778,9 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Publishes what the serving duties' control plane lists from now on: each zone double's volumes with their
-    /// attachment records, or in a fleet with no zone double each cell's volume with its seeded attachments, and the
-    /// members inside an outage window of the fault script's current round.
-    fn publish_listings(&self) {
-        use crate::failover::attachments::Unlisted;
-        let out: BTreeSet<u32> = match self.config.scenario.hosted() {
-            true => {
-                let faults = self.faults.store.borrow();
-                (0..self.hosts.len() as u32)
-                    .filter(|&member| faults.out(member))
-                    .collect()
-            }
-            false => BTreeSet::new(),
-        };
-        if !self.zones.is_empty() {
-            let listed = (self.zones.iter()).flat_map(|double| {
-                let failed = double.faults.attachments;
-                (double.volumes.iter()).map(move |listed| {
-                    let attachments = (!failed).then(|| listed.attachments.clone());
-                    (listed.volume, attachments.ok_or(Unlisted))
-                })
-            });
-            self.listings.publish(listed, out);
-            return;
-        }
-        let members = &self.topology.members;
-        let seeded = (self.cells.iter()).map(|cell| {
-            let attached = cell.attached().into_iter();
-            let listed = attached.map(|member| members[member].instance.as_str().to_owned());
-            (cell.placement.volume, Ok(listed.collect()))
-        });
-        self.listings.publish(seeded, out);
-    }
-
     /// `hosts_requests` subtracts reconciler, enrollment, host agent record-view, serving-duty, and local standby-wait
-    /// requests from the store's record-request count for cell `at`. A record view is a host agent's read of a shard
-    /// record of its zone: at its boot, at its resume, and after a load or a reconciler's step.
-    /// `oracles::STANDBY_READS` checks the standby-wait budget.
+    /// requests from the store's record-request count for cell `at`. `oracles::STANDBY_READS` checks the standby-wait
+    /// budget.
     fn hosts_requests(&self, at: usize) -> u64 {
         let cell = &self.cells[at];
         let tallied = self.tallied.borrow();
@@ -4909,7 +3807,6 @@ impl<'c> Fleet<'c> {
             - duty.shard
             - duty.other
             - duty.writes
-            - duty.drops
     }
 
     fn standby_client(
@@ -4921,14 +3818,11 @@ impl<'c> Fleet<'c> {
         crate::storage::store::sim::MemLog,
     > {
         let store = crate::storage::store::sim::Faulted {
-            // A standby's wait takes no part in a handoff's scripted end or fault: its store holds neither hook.
             inner: DutyCounted {
+                inner: self.store.clone(),
                 counts: counts.keys.clone(),
-                drops: DutyDrops::default(),
                 unknowns: DutyUnknowns::default(),
-                ends: waves::EndAt::default(),
-                fault: handoff_faults::FaultHook::default(),
-                ..self.duty_store()
+                stale: StaleRead::default(),
             },
             actor: member as u32,
             faults: self.faults.store.clone(),
@@ -4936,47 +3830,36 @@ impl<'c> Fleet<'c> {
         let store = owners::Returning {
             inner: store,
             returned: counts.returned.clone(),
-            written: Default::default(),
         };
         let client = crate::storage::store::Client::open(store, self.hosts[member].log.clone());
         client.expect("a host's store client")
     }
 
     /// A store of the serving duties' counts over the shared store, with no stale read aimed.
-    pub(super) fn duty_store(&self) -> DutyCounted {
+    fn duty_store(&self) -> DutyCounted {
         DutyCounted {
             inner: self.store.clone(),
             counts: self.duty_counts.clone(),
-            drops: self.duty_drops.clone(),
             unknowns: self.duty_unknowns.clone(),
             stale: StaleRead::default(),
-            ends: self.waves.ends.clone(),
-            fault: self.waves.fault.clone(),
-            host: None,
-            cell: None,
         }
     }
 
     /// The serving duties' requests on cell `at`'s records as the untouched-shard check reads them, with zero rounds.
     fn duty_views(&self, at: usize) -> oracles::Views {
         let counts = self.duty_counts.borrow();
-        let drops = self.duty_drops.borrow();
         let cell = &self.cells[at];
         let mut views = oracles::Views::default();
         for key in cell.keys() {
             let Some(&(reads, writes)) = counts.get(&key) else {
                 continue;
             };
-            // A volume-record write that is no drop of ended pairs counts with the shard-record and page writes.
-            let dropped = drops.get(&key).map_or(0, |drops| drops.0);
-            let read = match key {
-                Key::Volume(_) => &mut views.volume,
-                Key::Shard(_) => &mut views.shard,
-                _ => &mut views.other,
-            };
-            *read += reads;
-            views.drops += dropped;
-            views.writes += writes - dropped;
+            views.writes += writes;
+            match key {
+                Key::Volume(_) => views.volume += reads,
+                Key::Shard(_) => views.shard += reads,
+                _ => views.other += reads,
+            }
         }
         views
     }
@@ -4995,16 +3878,10 @@ impl<'c> Fleet<'c> {
 
     /// Records, for each shard that served when the episode's owner crashed, whether its records took a store
     /// request other than its own serving duties' and its standby wait's since the crash, the periods of that wait, what those duties requested, and whether its record's tenure and owner or its route differ from the crash's
-    /// sample or its authority no longer reads `Serving`. The samples are taken when the episode's loss closes
-    /// (`Fleet::close_losses`): once its GETs drained, and for a crash of standbys alone once the repair has settled.
-    ///
-    /// The views of a shard whose serving duties a store outage or latency reached during the watch, or that window's
-    /// first recovery window, count the rounds and the windows that reached them ([`Fleet::duty_faulted`]), which
-    /// lower the floor of their count by those rounds' view periods and one view a window ([`oracles::Views::due`]);
-    /// every other rule judges that shard's watch as it judges any other.
+    /// sample or its authority no longer reads `Serving`. The samples are taken once the episode's GETs
+    /// drained, so a change confined to the interval between is not seen.
     fn watch(&mut self, live: &Live<'_>, episode: &Episode) {
         for neighbor in &episode.before {
-            let (faulted, splits) = self.duty_faulted(neighbor.at, neighbor.round);
             let cell = &self.cells[neighbor.at];
             let serves = live[neighbor.at]
                 .as_ref()
@@ -5019,72 +3896,12 @@ impl<'c> Fleet<'c> {
                     shard: now.shard - then.shard,
                     other: now.other - then.other,
                     writes: now.writes - then.writes,
-                    drops: now.drops - then.drops,
                     rounds: self.round - neighbor.round,
-                    faulted,
-                    splits,
                 },
                 waits: (!self.hosts.is_empty())
                     .then(|| oracles::Waits::of(&cell.waits[neighbor.waits..])),
             });
         }
-    }
-
-    /// The rounds of the watch from round `from` to now in which a store outage or latency window that reaches cell
-    /// `at`'s serving duties' actor, or in a run with hosts a store outage of the duties' holder host
-    /// ([`HostOut`]), was in force or in its first recovery window, summed over the windows and at most
-    /// the watch's rounds, and the count of such windows. The watch's rounds `from..now` and each window's rounds from
-    /// its firing to the end of its first recovery window, or to now while it is open, are half-open spans, and a
-    /// window counts when the two share a round. Rounds are the fleet's own.
-    pub(super) fn duty_faulted(&self, at: usize, from: u64) -> (u64, u64) {
-        let (from, now) = (
-            from.saturating_sub(self.host_start),
-            self.round - self.host_start,
-        );
-        let actor = duty_actor(at);
-        let holder = (self.config.scenario.hosted()).then(|| self.cells[at].holder as u32);
-        let (mut rounds, mut windows) = (0u64, 0u64);
-        for window in &self.faults.windows {
-            let outage = window.action == faults::Action::Outage;
-            let store = outage || matches!(window.action, faults::Action::Latency(_));
-            let reached = window.reach.holds(actor)
-                || outage && holder.is_some_and(|holder| window.reach.holds(holder));
-            let end =
-                (window.healed()).map_or(now, |healed| healed.saturating_add(window.recovery()));
-            let shared = now.min(end).saturating_sub(from.max(window.fired));
-            if reached && store && shared > 0 {
-                rounds = rounds.saturating_add(shared);
-                windows += 1;
-            }
-        }
-        (rounds.min(now.saturating_sub(from)), windows)
-    }
-
-    /// The neighbour GETs the untouched check judges, outside an exempt shard: each unserved GET, and each served GET
-    /// other than a `Beside` one whose watch still covers its shard. A served `Beside` GET goes to a shard a takeover
-    /// restored, and a served GET of a loss that released its shard went out while that shard was untouched; no watch
-    /// covers either. A GET of an open loss of the host loop is covered unless that loss released its shard, whatever
-    /// another loss's watch of the shard holds; a GET with no loss is covered unless some loss released its shard and
-    /// no watch of the shard was kept.
-    fn judged_neighbours(&self, watched: &[Watched]) -> Vec<&Settled> {
-        let covered = |settled: &Settled| {
-            let at = settled.at;
-            let shard = self.cells[at].placement.shard;
-            match settled.loss {
-                Some(loss) => !self.released.contains(&(loss, at)),
-                None => {
-                    !self.released.iter().any(|&(_, of)| of == at)
-                        || watched.iter().any(|watch| watch.shard == shard)
-                }
-            }
-        };
-        (self.neighbours.iter())
-            .filter(|settled| (!settled.beside && covered(settled)) || !settled.served)
-            .filter(|settled| {
-                let shard = self.cells[settled.at].placement.shard.get();
-                !self.log.exempt.contains(&shard)
-            })
-            .collect()
     }
 
     fn reconcile(&mut self) {
@@ -5144,9 +3961,6 @@ impl<'c> Fleet<'c> {
         let histories: Vec<_> = (self.cells.iter())
             .map(|cell| (cell.placement.shard, cell.history(&self.store)))
             .collect();
-        let shard_versions: Vec<_> = (self.cells.iter())
-            .map(|cell| (cell.placement.shard, cell.history_versions(&self.store)))
-            .collect();
         let volume_histories = self.volume_histories();
         let attached = self.attached(&volume_histories);
         let standby_local = self.standby_local();
@@ -5160,16 +3974,7 @@ impl<'c> Fleet<'c> {
                     .filter(|(of, ..)| *of == at)
                     .count(),
                 sweeps: cell.recoveries.iter().map(|r| r.sweep).collect(),
-                // The World's history records each capture, the seeded one and each the serving duties published, and
-                // no certified suffix. A planned scenario's later recovery that loads the seeded checkpoint restores
-                // from the suffix its predecessor's duties certified, so it stays undecided there; its sweep is still
-                // judged.
-                judged: match self.config.scenario.plans()
-                    && restored_a_suffix(&histories[at].1, &cell.recoveries)
-                {
-                    true => Judged::Undecided,
-                    false => cell.judged(),
-                },
+                judged: cell.judged(),
             })
             .collect();
         let settle: Vec<Settle> = (self.cells.iter().zip(live).zip(&histories))
@@ -5190,22 +3995,11 @@ impl<'c> Fleet<'c> {
             })
             .collect();
         let host_use = self.host_use();
-        let deposes = matches!(
-            self.successive(),
-            Some(successive::Cell::Isolated | successive::Cell::StaleView)
-        );
-        let fences = match self.config.zoned() || deposes {
+        let fences = match self.config.zoned() {
             true => self.page_fences(),
             false => Vec::new(),
         };
         let mut zones = self.zone_log.clone();
-        let reclaims = self.reclaims();
-        let count = |kind: usize| reclaims.iter().filter(|reclaim| reclaim[kind]).count();
-        zones.dropped = count(0);
-        zones.detached = count(1);
-        zones.reclaimed = (reclaims.iter())
-            .filter(|reclaim| reclaim.iter().all(|&done| done))
-            .count();
         zones.fence_writes = (zones.restarts.iter())
             .filter_map(|(shard, _, tenure, _)| {
                 let (_, pages) = fences.iter().find(|(of, _)| of.get() == *shard)?;
@@ -5224,7 +4018,21 @@ impl<'c> Fleet<'c> {
             .filter(|watch| !self.log.exempt.contains(&watch.shard.get()))
             .copied()
             .collect();
-        let judged = self.judged_neighbours(&watched);
+        // The untouched check judges the GETs to shards a watch can cover, outside an exempt shard. A served
+        // `Beside` GET goes to a shard a takeover restored, and a served GET to a released shard went out while
+        // that shard was untouched; no watch covers either, and an unserved one still fails the check's refusal
+        // rule.
+        let covered = |at: usize| {
+            let shard = self.cells[at].placement.shard;
+            !self.released.contains(&at) || watched.iter().any(|watch| watch.shard == shard)
+        };
+        let judged: Vec<&Settled> = (self.neighbours.iter())
+            .filter(|settled| (!settled.beside && covered(settled.at)) || !settled.served)
+            .filter(|settled| {
+                let shard = self.cells[settled.at].placement.shard.get();
+                !self.log.exempt.contains(&shard)
+            })
+            .collect();
         let neighbour_gets: Vec<_> = (judged.iter())
             .map(|settled| (self.cells[settled.at].placement.shard, settled.served))
             .collect();
@@ -5238,7 +4046,6 @@ impl<'c> Fleet<'c> {
         };
         let mut evidence = Evidence {
             histories,
-            shard_versions,
             volume_histories,
             pair_reads: Vec::new(),
             activations,
@@ -5318,7 +4125,6 @@ impl<'c> Fleet<'c> {
                     reports: cell.reports,
                     waits: cell.waits.clone(),
                     wait_exits: cell.wait_exits.clone(),
-                    unmodeled_waits: cell.unmodeled_waits.clone(),
                 })
                 .collect(),
             crashes: self.crashes,
@@ -5336,10 +4142,7 @@ impl<'c> Fleet<'c> {
             decisions,
             actor_turns: self.actor_turns,
             tape,
-            hosts: hosts::HostLog {
-                rerun_pending: u32::try_from(self.reruns.len()).unwrap_or(u32::MAX),
-                ..self.log.clone()
-            },
+            hosts: self.log.clone(),
             evidence,
             recon,
             volumes: volumes::VolumeLog {
@@ -5347,19 +4150,6 @@ impl<'c> Fleet<'c> {
                 ..self.volumes.clone()
             },
             zones,
-            degraded: degraded::DegradedLog {
-                planes: self.planes(),
-                windows: self.store_windows(),
-                firings: self.faults.firings.clone(),
-                census_requests: self.census_requests(),
-                end: self.round - self.host_start,
-                serving: self.serving_log(),
-                restarts: restarting::RestartLog {
-                    totals: self.restart_totals(),
-                    ..self.degraded.restarts.clone()
-                },
-                ..self.degraded.clone()
-            },
             duties: {
                 let counts = self.duty_counts.borrow();
                 let (reads, writes) = (counts.values())
@@ -5388,34 +4178,30 @@ impl<'c> Fleet<'c> {
                         });
                         lines.collect()
                     },
-                    listings: self.listings.calls(),
                 }
             },
-            cycles: self.cycles.clone(),
-            waves: self.waves.log(),
             alarm_log: self.alarms.clone(),
         }
     }
 
-    fn requests(&self) -> Vec<(crate::net::ownership::Shard, Vec<(String, usize)>)> {
+    fn requests(&self) -> Vec<(crate::net::ownership::Shard, usize)> {
         use crate::failover::zone_loop::tests::world::Event;
         (self.cells.iter())
             .map(|cell| {
-                let mut counts: Vec<(String, usize)> = Vec::new();
+                let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
                 for zone in &self.zones {
                     for event in zone.log.borrow().iter() {
                         if let Event::Attach(volume, instance) = event
                             && *volume == cell.placement.volume
                         {
-                            let instance = instance.as_str();
-                            match counts.iter_mut().find(|(of, _)| of == instance) {
-                                Some((_, count)) => *count += 1,
-                                None => counts.push((instance.to_owned(), 1)),
-                            }
+                            *counts.entry(instance.as_str().to_owned()).or_default() += 1;
                         }
                     }
                 }
-                (cell.placement.shard, counts)
+                (
+                    cell.placement.shard,
+                    counts.into_values().max().unwrap_or(0),
+                )
             })
             .collect()
     }
@@ -5425,12 +4211,7 @@ impl<'c> Fleet<'c> {
             let standby = self.record_now(at).standby?;
             let member = self.member_of(standby)?;
             let enrolled = self.volume_now(at).enrolled(standby);
-            let readable = |(pair, local): (Pair, Stored)| {
-                (local.0)
-                    .is_ok_and(|record| record.pair() == pair)
-                    .then_some(pair)
-            };
-            let local = self.cells[at].local_of(member).and_then(readable);
+            let local = self.cells[at].local_of(member).map(|(pair, _)| pair);
             Some((
                 self.cells[at].placement.shard,
                 enrolled.is_some() && local == enrolled,
@@ -5439,13 +4220,16 @@ impl<'c> Fleet<'c> {
         at.collect()
     }
 
-    fn listed(&self) -> Vec<(crate::net::ownership::Shard, Vec<String>)> {
+    fn listed(&self) -> Vec<(crate::net::ownership::Shard, usize)> {
         (self.cells.iter())
             .map(|cell| {
                 let volumes = self.zones.iter().flat_map(|zone| zone.volumes.iter());
                 let listing = volumes.filter(|listed| listed.volume == cell.placement.volume);
-                let attachments = listing.flat_map(|listed| listed.attachments.iter().cloned());
-                (cell.placement.shard, attachments.collect())
+                let attachments = listing.flat_map(|listed| listed.attachments.iter());
+                let most = (attachments.clone())
+                    .map(|instance| attachments.clone().filter(|of| *of == instance).count())
+                    .max();
+                (cell.placement.shard, most.unwrap_or(0))
             })
             .collect()
     }
@@ -5486,10 +4270,7 @@ impl<'c> Fleet<'c> {
     }
 
     /// Each member's roles in the shard records and censuses the store holds now: the shards whose record names the
-    /// member owner or standby, and the census slots of the member for shards whose record names it in no role. A
-    /// shard counts once for a member its record names and its census slot also names, and an attach a pending
-    /// replacement plans for the member counts nothing, so this count reads shard roles and can stay below the
-    /// zone planner's charge of the member.
+    /// member owner or standby, and the census slots of the member for shards whose record names it in no role.
     fn roles_now(&self) -> Vec<u32> {
         let store = self.store.0.borrow();
         let records: Vec<ShardRecord> = (self.cells.iter())
@@ -5502,22 +4283,19 @@ impl<'c> Fleet<'c> {
                 crate::failover::standbys::Census::decode(&item.value).expect("a stored census")
             })
             .collect();
-        let slots: Vec<(&ShardRecord, Host)> = (censuses.iter())
-            .flat_map(|census| {
-                let slot = |record: &ShardRecord| census.slot(record.shard).map(|slot| slot.host);
-                records
-                    .iter()
-                    .filter_map(move |record| Some((record, slot(record)?)))
-            })
-            .collect();
         (self.topology.members.iter())
             .map(|of| {
                 let host = of.host;
                 let named =
                     |record: &ShardRecord| record.owner == host || record.standby == Some(host);
                 let roles = records.iter().filter(|record| named(record)).count();
-                let slots = (slots.iter())
-                    .filter(|(record, slot)| !named(record) && *slot == host)
+                let slots = (censuses.iter())
+                    .flat_map(|census| {
+                        records
+                            .iter()
+                            .filter_map(|r| census.slot(r.shard).map(|s| (r, s)))
+                    })
+                    .filter(|(record, slot)| !named(record) && slot.host == host)
                     .count();
                 (roles + slots) as u32
             })
@@ -5535,14 +4313,12 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Each host's roles (in a reconciler scenario the round-sampled peak, the largest count the role samples read),
-    /// the shares of the loads
+    /// Each host's roles (in a reconciler scenario the largest count the role samples read), the shares of the loads
     /// it ran, and the sum over its shards of each shard's largest load on it, a load counting the larger of its
     /// storage's peak window and its device double's read bytes and a load that did not open included. Loads of one
     /// shard never run together, so one shard adds one load. The loads of different shards may lie in different
     /// windows, so the sum is an upper bound of the host's window.
     fn host_use(&self) -> Vec<HostUse> {
-        let now = self.roles_now();
         (self.topology.members.iter().enumerate())
             .map(|(member, of)| {
                 let loads = |cell: &Cell| {
@@ -5554,7 +4330,7 @@ impl<'c> Fleet<'c> {
                     roles: match self.config.scenario.repairs() {
                         true => (self.peak_roles.get(member).copied())
                             .unwrap_or(0)
-                            .max(now[member]),
+                            .max(self.roles_now()[member]),
                         false => self.topology.roles(member),
                     },
                     shares: (self.cells.iter())
@@ -5704,17 +4480,11 @@ fn duties_ended(serving: &mut Serving<'_>) {
 /// Steps `serving` with its serving duties, at most [`OPEN_ROUNDS`] rounds, until a turn's duties acknowledge the
 /// held INVALIDATE of object `n`: its coverage write's acknowledged commit, which the duties adopted (ACK-ON-COMMIT).
 /// Records the INVALIDATE event in `world` and returns true then. A tenure whose duties named an exit acknowledges
-/// nothing. `turn` runs each round: `actors::duties`, or `actors::duties_between_reports` for turns at the owner's
-/// last round's time.
-fn duties_acknowledged(
-    world: &mut World,
-    serving: &mut Serving<'_>,
-    n: u8,
-    turn: fn(&mut Serving<'_>) -> Option<crate::host::Exit>,
-) -> bool {
+/// nothing.
+fn duties_acknowledged(world: &mut World, serving: &mut Serving<'_>, n: u8) -> bool {
     let key = crate::storage::warm_sim::object_key(n);
     for _ in 0..OPEN_ROUNDS {
-        if serving.duty_exit.is_some() || turn(serving).is_some() {
+        if serving.duty_exit.is_some() || actors::duties(serving).is_some() {
             return false;
         }
         note_capture(world, serving);
@@ -5734,48 +4504,12 @@ fn duties_acknowledged(
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
-/// The serving duties' volume-record writes that are drops of ended pairs ([`drops_ended_pairs`]), by key: their
-/// count, and each recorded pair the committed ones removed, in commit order.
-pub(crate) type DutyDrops =
-    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, Vec<RecordedPair>)>>>;
-
-/// Whether `written` is an owner's drop of ended pairs from the volume record `read`: both decode, and `written` is
-/// `read` with one recorded pair or more removed, each pinning an `Ended` entry of `read`, and nothing else changed,
-/// as `VolumeRecord::dropped` builds it.
-fn drops_ended_pairs(read: &[u8], written: &[u8]) -> bool {
-    let (Ok(read), Ok(written)) = (VolumeRecord::decode(read), VolumeRecord::decode(written))
-    else {
-        return false;
-    };
-    let kept =
-        |recorded: &&crate::failover::records::RecordedPair| written.pairs.contains(recorded);
-    let removed = read.pairs.len() - read.pairs.iter().filter(kept).count();
-    let ended = (read.ended_pairs()).filter(|recorded| !written.pairs.contains(recorded));
-    let rest = VolumeRecord {
-        pairs: read.pairs.iter().filter(kept).copied().collect(),
-        ..read.clone()
-    };
-    removed > 0 && ended.count() == removed && rest == written
-}
-
-/// Each recorded pair of the volume record `read` that the volume record `written` lacks, in `read`'s order; none
-/// when either fails to decode.
-fn removed_pairs(read: &[u8], written: &[u8]) -> Vec<RecordedPair> {
-    let (Ok(read), Ok(written)) = (VolumeRecord::decode(read), VolumeRecord::decode(written))
-    else {
-        return Vec::new();
-    };
-    let removed = (read.pairs.iter()).filter(|recorded| !written.pairs.contains(recorded));
-    removed.copied().collect()
-}
-
 /// Each serving-duty write whose reply was unknown, by key, with whether its value differs from the value at the
 /// version it conditioned on: a Confirm writes the viewed value back, and a suffix reservation changes it.
 pub(crate) type DutyUnknowns = std::rc::Rc<std::cell::RefCell<Vec<(Key, bool)>>>;
 
-/// The stale read a [`DutyCounted`] store serves: the shard and the record kind of the next read it answers as
-/// [`Stale`] names, an earlier version or the current one under another namespace, and whether it served one since
-/// the fleet started.
+/// The stale read a [`DutyCounted`] store serves: the shard and the record kind of the next read it answers with an
+/// earlier version ([`Stale`]), and whether it served one since the fleet started.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StaleRead {
     aimed: std::rc::Rc<std::cell::Cell<Option<(crate::net::ownership::Shard, Stale)>>>,
@@ -5783,72 +4517,46 @@ pub(crate) struct StaleRead {
 }
 
 impl StaleRead {
-    /// Aims the next read of `stale`'s record kind of `shard` that returns a value: for an earlier version, one that
-    /// finds two committed versions or more; for [`Stale::Namespace`], one that finds the record.
+    /// Aims the next read of `stale`'s record kind of `shard` that finds two committed versions or more.
     pub(crate) fn aim(&self, shard: crate::net::ownership::Shard, stale: Stale) {
         self.aimed.set(Some((shard, stale)));
     }
 
-    /// Whether a read returned the record an aim named.
+    /// Whether a read returned the earlier version an aim named.
     pub(crate) fn served(&self) -> bool {
         self.served.get()
     }
 }
 
-/// The record, and the form of it, that an aimed stale read returns: in a [`DutyCounted`] store's read and in the
-/// reconciler loop's crash boundary (`reconcile::Crashing`).
+/// The record a stale read of [`DutyCounted`] returns an earlier version of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stale {
     /// A coverage page of the shard: its first version, whose fence lies below every tenure that fenced it.
     Page,
     /// The shard record: the version before its last, below the mark a client that read the last one holds.
     Record,
-    /// The shard record's current version re-encoded under [`OTHER_NAMESPACE`], as another store instance holds it.
-    Namespace,
 }
 
-/// The store instance [`Stale::Namespace`] reads a shard record from.
-pub(crate) const OTHER_NAMESPACE: crate::failover::records::Namespace =
-    crate::failover::records::Namespace::new([0x0E; 16]).expect("a nonzero namespace");
-
 /// Counts each read and each write it forwards in `counts`, by key: the store of a tenure's serving duties and of a
-/// standby wait's view period, which aims no stale read. Each exact write of a volume record that drops ended pairs
-/// from the committed version its condition names ([`drops_ended_pairs`]) also counts in `drops`, whether it commits
-/// or loses that version to a later write, and one that commits adds each pair it removed. Each
+/// standby wait's view period, which aims no stale read. Each
 /// write whose reply is unknown joins `unknowns`. While `stale` aims at a shard and a record kind, the next read of
-/// such a record of the shard that returns a value returns the record as [`Stale`] names it, clears the aim and marks
-/// the stale read served: an earlier version once two committed versions or more stand, or the current version under
-/// [`OTHER_NAMESPACE`]. An unavailable reply returns as the store gave it and keeps the aim.
+/// such a record of the shard that holds two committed versions or more returns the earlier version [`Stale`] names,
+/// clears the aim and marks the stale read served.
 pub(crate) struct DutyCounted {
     pub(crate) inner: Shared,
     pub(crate) counts: DutyCounts,
-    pub(crate) drops: DutyDrops,
     pub(crate) unknowns: DutyUnknowns,
     pub(crate) stale: StaleRead,
-    /// The transfer whose target's attach this store ends just before the transfer write, in the planned handoff's
-    /// ended form.
-    pub(crate) ends: waves::EndAt,
-    /// The handoff fault cell's hook, and the host and the cell of the tenure whose duties this store serves.
-    pub(crate) fault: handoff_faults::FaultHook,
-    pub(crate) host: Option<Host>,
-    pub(crate) cell: Option<usize>,
 }
 
 impl Store for DutyCounted {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, crate::storage::store::Unavailable> {
-        if handoff_faults::dead(&self.fault, self.cell) {
-            return Err(crate::storage::store::Unavailable);
-        }
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
-        // An unavailable reply stands, and the aim waits for a read that returns a value.
-        let read = Ok(self.inner.read(key)?);
+        let read = self.inner.read(key);
         let aimed = match (key, self.stale.aimed.get()) {
             (Key::Page(shard, _), Some((of, Stale::Page))) => (*shard == of).then_some(Stale::Page),
             (Key::Shard(shard), Some((of, Stale::Record))) => {
                 (*shard == of).then_some(Stale::Record)
-            }
-            (Key::Shard(shard), Some((of, Stale::Namespace))) => {
-                (*shard == of).then_some(Stale::Namespace)
             }
             _ => None,
         };
@@ -5857,24 +4565,9 @@ impl Store for DutyCounted {
         };
         let store = self.inner.0.borrow();
         let versions = store.versions(key);
-        if aimed == Stale::Namespace {
-            let Some(mut current) = versions.last().cloned() else {
-                return read;
-            };
-            let record = ShardRecord::decode(&current.value).expect("a stored shard record");
-            let other = ShardRecord {
-                namespace: OTHER_NAMESPACE,
-                ..record
-            };
-            current.value = other.encode();
-            self.stale.aimed.set(None);
-            self.stale.served.set(true);
-            return Ok(Some(current));
-        }
         let at = match aimed {
             Stale::Page => 0,
             Stale::Record => versions.len().saturating_sub(2),
-            Stale::Namespace => unreachable!("served above"),
         };
         let Some(earlier) = versions.get(at).filter(|_| versions.len() >= 2).cloned() else {
             return read;
@@ -5895,37 +4588,9 @@ impl Store for DutyCounted {
                     .map(|item| item.value.clone())
             }
         };
-        let (Write::Create(value) | Write::Exact { value, .. }) = write;
-        let read = (conditioned.as_deref()).filter(|_| matches!(key, Key::Volume(_)));
-        let drop = read.filter(|read| drops_ended_pairs(read, value));
-        if drop.is_some() {
-            self.drops.borrow_mut().entry(*key).or_default().0 += 1;
-        }
-        waves::end_before_transfer(&self.ends, &self.inner, key, write);
-        if handoff_faults::dead(&self.fault, self.cell) {
-            return Outcome::Unknown;
-        }
-        let before = (
-            self.fault.borrow().met.len(),
-            self.inner.0.borrow().versions(key).len(),
-        );
-        let outcome = match handoff_faults::meet(&self.fault, self.host, &self.inner, key, write) {
-            handoff_faults::Act::Pass => self.inner.write(key, write),
-            handoff_faults::Act::CommitUnknown => {
-                let _ = self.inner.write(key, write);
-                Outcome::Unknown
-            }
-            handoff_faults::Act::Answer(outcome) => outcome,
-        };
-        handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
-        // The handoff hook acts on shard records alone, so a volume record's outcome is the shared store's own.
-        if let Some(read) = drop
-            && matches!(outcome, Outcome::Committed(_))
-        {
-            let removed = removed_pairs(read, value);
-            (self.drops.borrow_mut().entry(*key).or_default().1).extend(removed);
-        }
+        let outcome = self.inner.write(key, write);
         if outcome == Outcome::Unknown {
+            let (Write::Create(value) | Write::Exact { value, .. }) = write;
             let changed = conditioned.as_ref() != Some(value);
             self.unknowns.borrow_mut().push((*key, changed));
         }
@@ -5989,35 +4654,16 @@ pub(crate) fn duty_actor(at: usize) -> u32 {
     DUTY_ACTORS + at as u32
 }
 
-pub(crate) const DUTY_ACTORS: u32 = 1 << 16;
+const DUTY_ACTORS: u32 = 1 << 16;
 
 /// The record view period of a fleet tenure's duties, in microseconds on the owner's poll timeline: three rounds.
 pub(crate) const DUTY_VIEW_US: u64 = 3 * ROUND_US;
 
-/// The duties' listing deadline: an inline lane runs a listing at its submission, and the duties adopt its
-/// completion at a later turn, one round later when no other completion is ahead of it and two rounds later when one
-/// is. A paused host's tenure takes no turn and its clock stands still, so a pause neither makes a listing late nor
-/// counts toward the duties' hold of it.
-const DUTY_LISTING_DEADLINE_US: u64 = 2 * ROUND_US;
-
-/// The duties' listing period, five view periods.
-const DUTY_LISTING_US: u64 = 5 * DUTY_VIEW_US;
-
-/// The longest span a tenure's duties hold a listing under [`duty_periods`], as `host::duties::Periods::new` bounds
-/// it: the listing period, the listing deadline, the longer of the listing and store deadlines, and one store call.
-fn duty_listing_hold_us() -> u64 {
-    let periods = duty_periods(&reconcile::bounds());
-    let (listing, store) = (periods.listing_deadline_us(), periods.store_deadline_us());
-    DUTY_LISTING_US + listing + listing.max(store) + store
-}
-
-/// The duties' periods over `bounds`: a view every [`DUTY_VIEW_US`], a listing every [`DUTY_LISTING_US`], a store deadline of
-/// one microsecond and a listing deadline of [`DUTY_LISTING_DEADLINE_US`], which `Periods::new` admits under the
-/// fleet's bounds.
+/// The duties' periods over `bounds`: a view every [`DUTY_VIEW_US`], a listing period of ten views that no listing
+/// uses, and store and listing deadlines of one microsecond, which `Periods::new` admits under the fleet's bounds.
 fn duty_periods(bounds: &crate::failover::bounds::Bounds) -> crate::host::duties::Periods {
-    let deadlines = (1, DUTY_LISTING_DEADLINE_US);
     let periods =
-        crate::host::duties::Periods::new(bounds, DUTY_VIEW_US, DUTY_LISTING_US, deadlines);
+        crate::host::duties::Periods::new(bounds, DUTY_VIEW_US, 10 * DUTY_VIEW_US, (1, 1));
     periods.expect("the fleet's duty periods")
 }
 
@@ -6030,91 +4676,13 @@ type Pinned = (&'static str, fn(u64) -> Config, u64);
 
 pub(crate) const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
 
-/// The runs the worker's fleet report case runs, replays and prints a digest of, in its own process and in two fresh
-/// ones, on every pull request and push: each pin costs that path four runs with their replays. One restart cell and
-/// one takeover cell stand here for the owner-path cells; [`REPLAYED`] holds the other six and the five
-/// successive-owner cells.
-/// The deploy wave and the planned handoff stand here on root 2: the gate, the deploy phase, the request sink and the
-/// duties' planned exit run in no other pinned run.
-pub(crate) const PINNED: [Pinned; 10] = [
+pub(crate) const PINNED: [Pinned; 6] = [
     ("six", Config::six, 1),
     ("six", Config::six, 2),
     ("dense", Config::dense, 1),
     ("dense", Config::dense, 2),
     ("host-loss", Config::host_loss, 1),
     ("host-loss", Config::host_loss, 2),
-    (
-        "restart-unknown-lost",
-        |root| Config::restart(root, restarting::Cell::Unknown { commit: false }),
-        2,
-    ),
-    (
-        "takeover-cas-unknown-lost",
-        |root| Config::takeover(root, restarting::Takeover::Unknown { commit: false }),
-        2,
-    ),
-    ("wave", Config::wave, 2),
-    ("planned-handoff", Config::planned_handoff, 2),
-];
-
-/// The owner-path cells that the scheduled tier's pinned check runs, replays and runs again to one digest in one
-/// process, beside the pins of its root ([`pinned_runs`] with a root).
-pub(crate) const REPLAYED: [Pinned; 11] = [
-    (
-        "restart-outage",
-        |root| Config::restart(root, restarting::Cell::Outage),
-        2,
-    ),
-    (
-        "restart-latency",
-        |root| Config::restart(root, restarting::Cell::Latency),
-        2,
-    ),
-    (
-        "restart-unknown-committed",
-        |root| Config::restart(root, restarting::Cell::Unknown { commit: true }),
-        2,
-    ),
-    (
-        "takeover-outage",
-        |root| Config::takeover(root, restarting::Takeover::Outage),
-        2,
-    ),
-    (
-        "takeover-latency",
-        |root| Config::takeover(root, restarting::Takeover::Latency),
-        2,
-    ),
-    (
-        "takeover-cas-unknown-committed",
-        |root| Config::takeover(root, restarting::Takeover::Unknown { commit: true }),
-        2,
-    ),
-    (
-        "isolated-old-owner",
-        |root| Config::successive(root, successive::Cell::Isolated),
-        2,
-    ),
-    (
-        "old-host-returns",
-        |root| Config::successive(root, successive::Cell::Returning),
-        2,
-    ),
-    (
-        "successor-stopped-before-preempt",
-        |root| Config::successive(root, successive::Cell::Interrupted { preempted: false }),
-        2,
-    ),
-    (
-        "successor-stopped-after-preempt",
-        |root| Config::successive(root, successive::Cell::Interrupted { preempted: true }),
-        2,
-    ),
-    (
-        "third-host-recovery",
-        |root| Config::successive(root, successive::Cell::ThirdHost),
-        2,
-    ),
 ];
 
 /// What a run of a configuration returns: [`run`] itself, or [`run_shared`], which returns a copy of the test
@@ -6138,16 +4706,8 @@ fn credited_replay(name: &str, config: &Config, first: Runner) -> Result<Report,
     Ok(report)
 }
 
-/// The runs of [`pinned_runs`]: with `only` unset every row of [`PINNED`], and with a root the rows of [`PINNED`] and
-/// of [`REPLAYED`] on that root, in that order.
-pub(crate) fn pins(only: Option<u64>) -> impl Iterator<Item = Pinned> {
-    let replayed = REPLAYED.into_iter().filter(move |_| only.is_some());
-    let rows = PINNED.into_iter().chain(replayed);
-    rows.filter(move |pin| only.is_none_or(|at| at == pin.2))
-}
-
-/// Runs each run of [`pins`] through `first` and replays it, and returns one digest line per run. The fast tier runs
-/// root 1, the scheduled tier root 2 with the eleven cells of [`REPLAYED`], and the worker every row of [`PINNED`].
+/// Runs each pinned configuration through `first` and replays it, on root `only`, or every pinned configuration when
+/// `only` is `None`, and returns one digest line per run. The fast tier runs root 1, the scheduled tier root 2, and the worker every one.
 ///
 /// # Errors
 ///
@@ -6155,7 +4715,10 @@ pub(crate) fn pins(only: Option<u64>) -> impl Iterator<Item = Pinned> {
 /// it earns no credit, and the replay's result when it differs from the run.
 pub(crate) fn pinned_runs(only: Option<u64>, first: Runner) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
-    for (name, config, root) in pins(only) {
+    for (name, config, root) in PINNED
+        .into_iter()
+        .filter(|pin| only.is_none_or(|at| at == pin.2))
+    {
         let report = credited_replay(name, &config(root), first)?;
         lines.push(format!(
             "fleet: pinned {name} root {root}: credit pass; digest {}",

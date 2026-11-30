@@ -1302,7 +1302,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
     fired
 }
 
-pub(crate) fn row(catalog: &Value, id: &str) -> Value {
+fn row(catalog: &Value, id: &str) -> Value {
     let rows = catalog["rows"].as_array().unwrap();
     rows.iter().find(|row| row["id"] == id).unwrap().clone()
 }
@@ -1321,7 +1321,7 @@ fn fired(row: &Value, steps: &[controls::Step]) -> Vec<Fired> {
 #[test]
 fn a_held_restart_entry_pages_unknown_recovery_write_alone_and_starts_no_counter_series() {
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
-    let entry = crate::host::agent::tests::held_final(&read, crate::host::link::tests::run(7))
+    let entry = crate::host::agent::tests::held_final(&read, 7)
         .entry
         .expect("the held restart's entry");
     let catalog = catalog();
@@ -1383,37 +1383,20 @@ fn record_row(id: &str, source: &str) -> Value {
     row
 }
 
-/// Asserts that `row` reads a signal of `scope`, `entries` or `zones`. The helpers below judge the entries or zone
-/// parts a producer published; a row on a signal of the record itself reads the host state or the status fields the
-/// fixture writer seals around them.
-fn in_scope(row: &Value, scope: &str) {
-    let (id, signal) = (row["id"].as_str().unwrap(), row["signal"].as_str().unwrap());
-    assert_eq!(scope_of(signal), Some(scope), "{id}: a signal of {scope}");
-}
-
-/// How many times `row` fires over `steps`. `row` reads a signal of `scope` and `steps` holds at least one record: a
-/// count over none reads zero for every row.
-fn fired_in(row: &Value, scope: &str, steps: &[controls::Step]) -> usize {
-    in_scope(row, scope);
-    let id = row["id"].as_str().unwrap();
-    assert!(!steps.is_empty(), "{id}: no record to judge");
-    fired(row, steps).len()
-}
-
 /// How many times the shipped report row `id` fires over `entries`, each sealed in order as one report of host 1
-/// by one fixture writer, one fixture step apart, and accepted. The row reads an entry signal and `entries` holds at
-/// least one entry. The emitter tests beside the deciding code judge with it the entries that code published.
+/// by one fixture writer, one fixture step apart, and accepted. The emitter tests beside the deciding code judge
+/// with it the entries that code published.
 pub(crate) fn fired_on_entries(
     id: &str,
     entries: &[crate::failover::report::VolumeEntry],
 ) -> usize {
     let steps: Vec<controls::Step> = entries.iter().map(|entry| report(*entry)).collect();
-    fired_in(&record_row(id, "report"), "entries", &steps)
+    fired(&record_row(id, "report"), &steps).len()
 }
 
 /// How many times the shipped status row `id` fires over `parts`, each sealed in order as one status of its own by
-/// one fixture writer, one fixture step apart, and accepted. The row reads a zone signal and `parts` holds at least
-/// one part. The emitter tests beside the deciding code judge with it the zone parts that code built.
+/// one fixture writer, one fixture step apart, and accepted. The emitter tests beside the deciding code judge with it
+/// the zone parts that code built.
 pub(crate) fn fired_on_parts(
     id: &str,
     parts: &[crate::failover::report::status::ZonePart],
@@ -1421,21 +1404,22 @@ pub(crate) fn fired_on_parts(
     let steps: Vec<controls::Step> = (parts.iter())
         .map(|part| controls::Step::Status(vec![part.clone()]))
         .collect();
-    fired_in(&record_row(id, "status"), "zones", &steps)
+    fired(&record_row(id, "status"), &steps).len()
 }
 
 /// The value the shipped report row `id` reads from `entry`, sealed as one report of host 1 and accepted: the
-/// contract view's field at the row's signal, an entry signal, which the entry must hold.
+/// contract view's field at the row's signal, which the entry must hold.
 pub(crate) fn signal_on_entry(id: &str, entry: crate::failover::report::VolumeEntry) -> Value {
     let row = record_row(id, "report");
-    in_scope(&row, "entries");
     let (inputs, refused) = controls::sealed(&[report(entry)]);
     assert_eq!(refused, [], "{id}: the report is accepted");
     let Input::Record { view, .. } = &inputs[0] else {
         panic!("{id}: a report")
     };
+    let signal = row["signal"].as_str().unwrap();
+    assert_eq!(scope_of(signal), Some("entries"), "{id}: an entry signal");
     let entry = view["entries"].get(0).expect("the sealed entry");
-    field(view, entry, row["signal"].as_str().unwrap())
+    field(view, entry, signal)
         .expect("the entry holds the signal")
         .clone()
 }
@@ -1446,57 +1430,13 @@ pub(crate) fn window_of(id: &str) -> usize {
     usize::try_from(window.as_u64().expect("a window in records")).unwrap()
 }
 
-/// The entry count judges the entries it is given: `self-suspect-host` reads the host's detector, which the fixture's
-/// host state decides whatever the entries hold, so the count refuses the row.
-#[test]
-#[should_panic(expected = "self-suspect-host: a signal of entries")]
-fn the_entry_count_refuses_a_row_that_reads_the_host() {
-    fired_on_entries("self-suspect-host", &[controls::owner()]);
-}
-
-/// The entry signal is a field of the entry it is given: `producer-missing` reads the host's missing-producer gauge,
-/// which the report holds outside its entries, so the helper refuses the row.
-#[test]
-#[should_panic(expected = "producer-missing: a signal of entries")]
-fn the_entry_signal_refuses_a_row_that_reads_the_host() {
-    signal_on_entry("producer-missing", controls::owner());
-}
-
-/// The part count judges the zone parts it is given. The control plants a status row that reads the status itself,
-/// `self-suspect-zone` on the status's `sequence`, which the validator admits and the count refuses.
-#[test]
-#[should_panic(expected = "self-suspect-zone: a signal of zones")]
-fn the_part_count_refuses_a_row_that_reads_the_status_itself() {
-    let mut catalog = catalog();
-    let at = row_at(&catalog, "self-suspect-zone");
-    catalog["rows"][at]["signal"] = "sequence".into();
-    assert_eq!(validate(&catalog, &controls::names()), []);
-    let steps = [controls::Step::Status(vec![part(1, 1)])];
-    fired_in(&catalog["rows"][at], "zones", &steps);
-}
-
-/// A count over no entry reads zero for every row, a silent row's value, so the entry count refuses an empty slice.
-#[test]
-#[should_panic(expected = "exit-restarting: no record to judge")]
-fn the_entry_count_refuses_an_empty_slice() {
-    fired_on_entries("exit-restarting", &[]);
-}
-
-/// A count over no zone part reads zero for every row, a silent row's value, so the part count refuses an empty
-/// slice.
-#[test]
-#[should_panic(expected = "attach-failed: no record to judge")]
-fn the_part_count_refuses_an_empty_slice() {
-    fired_on_parts("attach-failed", &[]);
-}
-
 /// The shipped catalog validates against the pinned contracts: every route is in `routes`, each row has one control
 /// and one clean twin, every registered history is used once, and the catalog pins both contracts' digests.
 #[test]
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 63);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 56);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -1524,7 +1464,6 @@ const PAGING: &[&str] = &[
     "stale-serving",
     "store-regression-reconciler",
     "store-instance-change-reconciler",
-    "wave-halted",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -1668,16 +1607,6 @@ const QUIET_LABELS: &[(&str, &str, &[&str])] = &[
     ),
     ("report", "entries.withdrawal", &[]),
     ("status", "zones.store.alarm", &["clear"]),
-    (
-        "report",
-        "entries.recovery.kind",
-        &["restart", "takeover", "fresh"],
-    ),
-    (
-        "status",
-        "zones.gate.state",
-        &["absent", "idle", "admitting", "verifying", "held", "done"],
-    ),
 ];
 
 /// Every label of a table that a row's `in` condition or `where` filter names is named by some row or listed in
@@ -1759,25 +1688,11 @@ fn filter_twins() -> Vec<(&'static str, &'static str, Value)> {
         ("sources-unread", "zones.flags.reports", true.into()),
         ("sources-unread", "zones.flags.instances", true.into()),
         ("sources-unread", "zones.flags.volumes", true.into()),
-        (
-            "hold-recorded-holder",
-            "entries.recovery.kind",
-            "restart".into(),
-        ),
-        ("withdrawn-unverified", "entries.role", "standby".into()),
-        (
-            "fresh-held-zone-host",
-            "zones.flags.zone-host",
-            false.into(),
-        ),
-        ("fresh-held-operator", "zones.flags.operator", false.into()),
         hold("no-standby-past-target"),
         hold("census-refused-full"),
         hold("attach-closed"),
         hold("shard-silent"),
         hold("host-silent"),
-        hold("fresh-held-zone-host"),
-        hold("fresh-held-operator"),
     ]
 }
 
@@ -3764,7 +3679,7 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
         assert_eq!(fired(&unguarded, &steps).len(), 2, "{signal} unguarded");
         covered.push(row["id"].as_str().unwrap());
     }
-    assert_eq!(covered.len(), 16, "{covered:?}");
+    assert_eq!(covered.len(), 13, "{covered:?}");
     for signal in unread {
         let rows = catalog["rows"].as_array().unwrap();
         let row = rows.iter().find(|row| row["signal"] == signal).unwrap();
@@ -3891,24 +3806,19 @@ fn a_full_census_under_the_default_cap_is_not_near_its_cap() {
     assert_eq!(fired(&near, &[status(true), status(true)]).len(), 1);
 }
 
-/// `registrant-ended` under a window of one, two and six reports: the control fires once, within its first
-/// `window` reports, and the clean twin, which clears one report short of the window, raises nothing, so the firing
-/// lies on the report that fills the window; five serving reports of an ended registrant followed by a withdrawn one
-/// raise nothing, and since a record outside the serving filter ends the run, five more serving reports after it
-/// stay silent and the sixth fires.
+/// `registrant-ended` under a window of one, two and six reports: the control fires once and the clean twin, which
+/// clears one report short of the window, raises nothing; six serving reports of an ended registrant whose sixth
+/// entry reads withdrawn raise nothing, and since a record outside the serving filter ends the run, five more
+/// serving reports after it stay silent and the sixth fires.
 #[test]
 fn an_ended_registrant_fires_at_its_window_and_a_withdrawn_entry_ends_the_run() {
     let shipped = row(&catalog(), "registrant-ended");
     assert_eq!(shipped["window"]["reports"], 6);
-    for window in [1usize, 2, 6] {
+    for window in [1, 2, 6] {
         let mut row = shipped.clone();
         row["window"]["reports"] = window.into();
         let control = controls::history(&row, "registrant_ended");
         assert_eq!(fired(&row, &control).len(), 1, "window {window}");
-        // A control holds at least three reports, so under a window of one or two its whole length does not bound
-        // the report that fires: its first `window` reports do.
-        let filled = &control[..window];
-        assert_eq!(fired(&row, filled).len(), 1, "its first {window} reports");
         let clean = controls::history(&row, "registrant_ended.clean");
         assert_eq!(fired(&row, &clean), [], "window {window}");
     }
@@ -3940,15 +3850,8 @@ fn a_healthy_waiting_standby_fires_no_report_row() {
     use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
     let catalog = catalog();
     let record = shard_record();
-    let status = crate::host::recover::standing(
-        (
-            &holder_of(c_host()),
-            record.shard,
-            crate::host::link::tests::run(7),
-        ),
-        &with_c(),
-        &record,
-    );
+    let status =
+        crate::host::recover::standing((&holder_of(c_host()), record.shard, 7), &with_c(), &record);
     let entry = VolumeEntry {
         phase: Some(status.phase),
         ended: status.ended,

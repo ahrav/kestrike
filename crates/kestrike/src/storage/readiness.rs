@@ -3,7 +3,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - ALLOCATION-READY: fills and builders require `Live` or an unattached volume. Under the pool gate, the check precedes every slot, free-set, extent or ledger write: `Detached` after an attach set the authority field, `Loading`, `Loaded` and `Replaying` return `Bootstrapping`; `Withheld` and `Closed` permanently close admission and return `Closed`. Fills and builders admitted earlier keep the reservations, escrowed charge and placed extents they hold until they end, and claim nothing more: each placement of a builder reads the word under the pool gate, and the shard hold of a placement completed in an earlier call reads it under the shard gate, so a closed or withheld attempt refuses both.
+//! - ALLOCATION-READY: fills and builders require `Live` or an unattached volume. Under the pool gate, the check precedes every slot, free-set, extent or ledger write: `Detached` after an attach set the authority field, `Loading`, `Loaded` and `Replaying` return `Bootstrapping`; `Withheld` and `Closed` permanently close admission and return `Closed`. Fills and builders admitted earlier keep their reservations or escrowed extents in every state.
 //! - Every write of the word is one compare-and-swap from the value the writer read, made by the attached volume's owner turn or by [`Storage::withdraw`](super::Storage::withdraw); [`next`] decides each transition from a closed table with no default branch, so a writer that lost a race to `Withheld` changes nothing.
 //! - A storage attaches once, so the word describes that one attach for the storage's life.
 
@@ -241,21 +241,12 @@ impl Word {
     /// 4. `Bootstrapping` under `RECOVERING`, or while an attached volume's gate runs.
     /// 5. Under `INACTIVE`, which `set_authority` writes for `PreBoundary` and `Closed`: `Bootstrapping` while the load or replay is unfinished, else `Closed`.
     /// 6. Under `UNPUBLISHED` or `SERVING`: `Bootstrapping` while the load or replay is unfinished, else `None`.
-    // Forced inline so the serving reader's one compare stays in the caller's registers; the other rules run out of line.
-    #[inline(always)]
     pub(crate) fn fill_refusal(&self) -> Option<ReserveError> {
         let word = self.0.load(Ordering::Acquire);
-        // This compare and the rules of `refusal_of` both return `None` for `Live` under `Serving`.
+        // This compare and the rules below both return `None` for `Live` under `Serving`.
         if word & FIELDS == (SERVING << 8) | State::Live as u64 {
             return None;
         }
-        Self::refusal_of(word)
-    }
-
-    /// Rules 2 to 6 of [`fill_refusal`](Self::fill_refusal) for `word`.
-    #[cold]
-    #[inline(never)]
-    fn refusal_of(word: u64) -> Option<ReserveError> {
         let authority = (word >> 8) & 15;
         if decode(word).fill_refusal() == Some(ReserveError::Closed) {
             return Some(ReserveError::Closed);

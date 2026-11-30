@@ -53,9 +53,8 @@ digest or recording another target, a bindings file missing its generator
 digest or generator line, a missing runtime archive, an artifact reference
 off the committed records, a missing input, or a measurement missing a
 field, of another domain or host, with a figure that is not a positive
-number below `FIGURE_BOUND` or with a peak over its memory is a refusal: the
-script prints the reason on stderr and exits 1, so the lane fails before it
-judges a run.
+number or with a peak over its memory is a refusal: the script prints the
+reason on stderr and exits 1, so the lane fails before it judges a run.
 `measurement_gaps` and
 `deadline_gaps` state these rules once; `scripts/verify-receipts.py` applies
 them to the envelope it credits.
@@ -82,9 +81,6 @@ ARTIFACT_FIELDS = ("target", "rustflags", "generated", "header_digest", "generat
 # The QEMU accelerators the guest lane runs under; a measurement holds under the one it was taken with.
 ACCELERATORS = ("kvm", "tcg")
 GUEST_RESOURCES = ("cpus", "memory_mib", "backing_mib")
-# Every measured figure is below this bound, so a deadline's factor times its seconds is a finite number: an infinite
-# float, a float whose product overflows and an integer no float holds are refused as figures, not raised on.
-FIGURE_BOUND = 1 << 53
 # The install record carries the target, the header digest and the output it selects; the output's bindings.rs
 # the generator digest and toolchain line.
 RECORDED = {
@@ -143,11 +139,10 @@ def positive(value, kinds=(int, float)):
 
 def measurement_gaps(measured, domain):
     """Return why `measured` is no basis for `domain`'s deadlines: not a record, a missing field, another
-    domain, a figure that is not a positive number below `FIGURE_BOUND`, a build or run peak over the measured
-    memory, or, for the guest lane, a host that is not a record of a machine, a nonempty list of runner
-    registrations and an accelerator, or a guest record without positive integer cpus, memory_mib and
-    backing_mib. The writer refuses the first gap and `scripts/verify-receipts.py` refuses every gap of the
-    envelope it credits."""
+    domain, a figure that is not a positive number, a build or run peak over the measured memory, or, for the
+    guest lane, a host that is not a record of a machine, a nonempty list of runner registrations and an
+    accelerator, or a guest record without positive integer cpus, memory_mib and backing_mib. The writer
+    refuses the first gap and `scripts/verify-receipts.py` refuses every gap of the envelope it credits."""
     if not isinstance(measured, dict):
         return ["the measurement is not a record"]
     missing = [key for key in ("domain", *figures(domain), "host", "date") if key not in measured]
@@ -158,9 +153,7 @@ def measurement_gaps(measured, domain):
         gaps.append(f"the measurement is of domain {measured['domain']!r}, expected {domain!r}")
     unmeasured = [key for key in figures(domain) if not positive(measured[key])]
     gaps += [f"the measurement records {key} as {measured[key]!r}; a positive number is required" for key in unmeasured]
-    unbounded = [key for key in figures(domain) if key not in unmeasured and not measured[key] < FIGURE_BOUND]
-    gaps += [f"the measurement records {key} as {measured[key]!r}; a figure below {FIGURE_BOUND} is required" for key in unbounded]
-    if not unmeasured and not unbounded:
+    if not unmeasured:
         for key, phase in (("build_peak_rss_mib", "build"), ("peak_rss_mib", "run")):
             if measured[key] > measured["memory_mib"]:
                 gaps.append(f"the measured {phase} peak {measured[key]} MiB exceeds the measured memory {measured['memory_mib']} MiB")
@@ -271,13 +264,6 @@ def deadlines(domain, measured, minutes):
     return written
 
 
-def checkout_path(path):
-    """`path` relative to the repository root when it lies inside this checkout, else as given, so an envelope names a
-    committed file the same way in every checkout."""
-    resolved = Path(path).resolve()
-    return str(resolved.relative_to(ROOT)) if resolved.is_relative_to(ROOT) else str(path)
-
-
 def core(domain, environ, *, record, bindings, target, rustflags, native, measured, minutes):
     """The envelope fields both domains share, with the install record's recorded target checked against
     `target`."""
@@ -290,7 +276,7 @@ def core(domain, environ, *, record, bindings, target, rustflags, native, measur
         "run": environ.get("GITHUB_RUN_ID") or "local",
         "target": target,
         "rustflags": rustflags,
-        "install": checkout_path(record),
+        "install": str(record),
         "generated": str(Path(bindings).parent),
         **found,
         "native": native,

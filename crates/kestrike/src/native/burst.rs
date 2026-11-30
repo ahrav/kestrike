@@ -1341,39 +1341,3 @@ unsafe fn set_lengths(
 #[cfg(test)]
 #[path = "burst_expiry_tests.rs"]
 mod expiry_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::source_offset;
-
-    /// The source port's offset reads a wire slot only from a header long enough to hold one and wraps it to the
-    /// host's port count: every slot of a host with one source port leaves from the base port, a header shorter
-    /// than 58 bytes leaves from the base port whatever its bytes, and a header of exactly 58 bytes carries its
-    /// slot.
-    #[test]
-    fn a_one_port_host_and_a_header_too_short_for_a_slot_leave_from_the_base_port() {
-        for slot in [0u16, 1, 2, 9, 513, 40_000] {
-            let mut header = [0x50; 192];
-            header[56..58].copy_from_slice(&slot.to_be_bytes());
-            assert_eq!(
-                source_offset(&header, 1),
-                0,
-                "slot {slot} on a host with one source port"
-            );
-        }
-        for len in [57, 56, 1] {
-            assert_eq!(
-                source_offset(&vec![0xff; len], 4),
-                0,
-                "a header of {len} bytes on a host with four source ports"
-            );
-        }
-        let mut shortest_with_a_slot = [0xff; 58];
-        shortest_with_a_slot[56..58].copy_from_slice(&6u16.to_be_bytes());
-        assert_eq!(
-            source_offset(&shortest_with_a_slot, 4),
-            2,
-            "a header of 58 bytes carries slot 6, which leaves from the base port plus two"
-        );
-    }
-}

@@ -64,7 +64,6 @@ in its record, and a run whose console passes the log's bound sets
 import argparse
 import contextlib
 import hashlib
-import io
 import json
 import os
 import queue
@@ -220,64 +219,19 @@ def kind(report, ready):
     return "exit" if word == ["exit"] else "report"
 
 
-def console_lines(text):
-    """The console lines `Run.follow` reads from logged console `text`: the pieces `readline(LINE_CHARS)` returns,
-    each ending at a newline or after `LINE_CHARS` characters, without its newline."""
-    stream = io.StringIO(text, newline="\n")
-    return [piece.removesuffix("\n") for piece in iter(lambda: stream.readline(LINE_CHARS), "")]
-
-
-def console_entries(lines):
-    """Each report console `lines` hold with its `kind`, in order, as `Run.follow` classifies them."""
-    ready = False
+def console_reports(lines):
+    """The reports console `lines` hold that count toward `REPORT_BOUND`, in order: every report but the
+    handshake and the exit reports. A record keeps the first `REPORT_BOUND` of them, and
+    `verify-receipts.py credit` compares the two on the lane's copy of the logged console."""
+    ready, reports = False, []
     for line in lines:
         if PREFIX in line:
             report = line.split(PREFIX, 1)[1]
             found = kind(report, ready)
             ready = ready or found == "ready"
-            yield found, report
-
-
-def exit_code(report):
-    """The code an `exit` report states, or "" when it holds other than one word after `exit`."""
-    words = report.split()
-    return words[1] if len(words) == 2 else ""
-
-
-def summary_line(line):
-    """Whether `Run.follow` keeps console `line` in the run's summary."""
-    return line.startswith("test result: ") or line == "running 1 test"
-
-
-def passing_summary(summary):
-    """Whether `summary`, the kept summary lines, is one passing test."""
-    return len(summary) == 2 and summary[0] == "running 1 test" and summary[1].startswith(PASSING)
-
-
-def console_reports(lines):
-    """The reports console `lines` hold that count toward `REPORT_BOUND`, in order: every report but the
-    handshake and the exit reports. A record keeps the first `REPORT_BOUND` of them, and
-    `verify-receipts.py credit` compares the two on the lane's copy of the logged console."""
-    return [report for found, report in console_entries(lines) if found == "report"]
-
-
-def console_ready(lines):
-    """The facts of the console's handshake, the first `ready` report, as `Run.follow` records them, or None."""
-    return next((report[len("ready"):].strip() for found, report in console_entries(lines) if found == "ready"), None)
-
-
-def console_exit(lines):
-    """The guest's exit code as console `lines` report it, by the rule `Run.follow` records it: the code of the one
-    `exit` report when it is well formed, or None when the console holds none, several or a malformed one.
-    `verify-receipts.py credit` reads the guest's exit from the lane's copy of the logged console with it."""
-    codes = [exit_code(report) for found, report in console_entries(lines) if found == "exit"]
-    return int(codes[0]) if len(codes) == 1 and EXIT_CODE.fullmatch(codes[0]) else None
-
-
-def console_summary(lines):
-    """The libtest lines console `lines` hold that `Run.follow` keeps as the run's summary: the first four that
-    `summary_line` admits."""
-    return [line for line in lines if summary_line(line)][:4]
+            if found == "report":
+                reports.append(report)
+    return reports
 
 
 def overflowed(lines):
@@ -442,7 +396,7 @@ class Run:
                 continue
             if line is None:
                 return None
-            if summary_line(line) and len(self.record["summary"]) < 4:
+            if (line.startswith("test result: ") or line == "running 1 test") and len(self.record["summary"]) < 4:
                 self.record["summary"].append(line)
             if PREFIX not in line:
                 continue
@@ -451,7 +405,8 @@ class Run:
             if found == "ready":
                 self.record["ready"] = report[len("ready"):].strip()
             elif found == "exit":
-                code = exit_code(report)
+                words = report.split()
+                code = words[1] if len(words) == 2 else ""
                 self.record["exit_reports"] += 1
                 well_formed = self.record["exit_reports"] == 1 and EXIT_CODE.fullmatch(code)
                 self.record["guest_exit"] = int(code) if well_formed else None
@@ -469,7 +424,9 @@ class Run:
             return CRASHED
         summary = record["summary"]
         passed = (
-            passing_summary(summary)
+            len(summary) == 2
+            and summary[0] == "running 1 test"
+            and summary[1].startswith(PASSING)
             and ordered(record["reports"])
             and not namespace_gaps(record["reports"])
             and not record["reports_overflow"]

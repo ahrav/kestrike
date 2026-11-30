@@ -588,11 +588,8 @@ impl Host {
 
 /// The `ip -batch` input that runs each of `commands` on its own line, or
 /// `None` when `commands` contains an empty word, a word holding
-/// whitespace, `#` (starts a comment), a NUL (ends the line `ip` reads,
-/// which drops the rest of the command) or `\`, or a word opening with a
-/// quote. `ip` joins a line that ends in a backslash to the next; every word
-/// here ends with a space, so no word's backslash ends a line, and the
-/// refusal of `\` is wider than the join.
+/// whitespace, `#` (starts a comment) or `\` (can join lines), or a word
+/// opening with a quote.
 pub(crate) fn batch<'w, C>(commands: impl IntoIterator<Item = C>) -> Option<String>
 where
     C: IntoIterator<Item = &'w str>,
@@ -600,7 +597,7 @@ where
     let mut input = String::new();
     for command in commands {
         for word in command {
-            let special = |c: char| c == '#' || c == '\\' || c == '\0' || c.is_whitespace();
+            let special = |c: char| c == '#' || c == '\\' || c.is_whitespace();
             if word.is_empty() || word.contains(special) || word.starts_with(['"', '\'']) {
                 return None;
             }
@@ -691,7 +688,3 @@ pub fn is_volume_id(text: &str) -> bool {
 pub(crate) fn volume_id_of(volume: &str) -> Option<String> {
     serial_of(volume).map(|serial| format!("vol-{}", &serial["vol".len()..]))
 }
-
-#[cfg(test)]
-#[path = "host_batch_tests.rs"]
-mod batch_tests;

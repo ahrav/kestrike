@@ -235,7 +235,7 @@ def install_digest(root):
     paths = sorted(path for path in root.rglob("*") if path.is_symlink() or not path.is_dir())
     files = [path for path in paths if not path.is_symlink()]
     with ThreadPoolExecutor(max_workers=8) as pool:
-        digests = dict(pool.map(lambda path: (path, sha256(path)), files))
+        digests = dict(zip(files, pool.map(sha256, files)))
     lines = [
         f"link {os.readlink(path)} {path.relative_to(root)}" if path.is_symlink()
         else f"{'x' if path.stat().st_mode & 0o111 else '-'} {digests[path]} {path.relative_to(root)}"
@@ -266,8 +266,8 @@ def identity(args):
         )
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
-    rc11.write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
-    rc11.write_output(evidence / "pins.txt",
+    (evidence / "identity.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    (evidence / "pins.txt").write_text(
         f"- verus {record.get('version')} at {record.get('commit')}; {record.get('platform')}; toolchain {record.get('toolchain')}\n"
         f"- {record.get('z3')} at {record['z3_path']}\n"
         f"- install tree sha256 {install['sha256']} over {install['files']} files\n"
@@ -585,9 +585,9 @@ def derive(evidence, revision):
 def run_judge(args):
     evidence = Path(args.evidence)
     report, derived = derive(evidence, args.revision or git_revision())
-    rc11.write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
+    (evidence / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     derived["inputs"]["report.json"] = sha256(evidence / "report.json")
-    rc11.write_output(evidence / "receipt.json", json.dumps(derived, indent=2, sort_keys=True) + "\n")
+    (evidence / "receipt.json").write_text(json.dumps(derived, indent=2, sort_keys=True) + "\n")
     print(json.dumps(report, sort_keys=True))
     if report["reason"]:
         print(f"judge-verus: {report['reason']}", file=sys.stderr)

@@ -43,23 +43,6 @@ thread_local! {
 
     /// [`hint_read`] calls made on this thread.
     pub(crate) static READ_HINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-
-    /// The hints issued on this thread while a test keeps a log here, in call
-    /// order: each hint's address and whether it asked for a store
-    /// ([`hint`]) or for a load ([`hint_read`]). `None`, the initial value,
-    /// records nothing.
-    pub(crate) static HINT_LOG: std::cell::RefCell<Option<Vec<(usize, bool)>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Appends one hint to this thread's [`HINT_LOG`] when a test keeps one.
-#[cfg(test)]
-fn log_hint(address: *const u8, for_store: bool) {
-    HINT_LOG.with(|log| {
-        if let Some(log) = log.borrow_mut().as_mut() {
-            log.push((address.addr(), for_store));
-        }
-    });
 }
 
 /// Hints that the line at `address` is about to be stored to. The address is
@@ -68,8 +51,6 @@ fn log_hint(address: *const u8, for_store: bool) {
 pub(crate) fn hint(address: *const u8) {
     #[cfg(test)]
     WRITE_HINTS.with(|count| count.set(count.get() + 1));
-    #[cfg(test)]
-    log_hint(address, true);
     write_hint(address);
 }
 
@@ -109,8 +90,6 @@ fn write_hint(address: *const u8) {
 pub(crate) fn hint_read(address: *const u8) {
     #[cfg(test)]
     READ_HINTS.with(|count| count.set(count.get() + 1));
-    #[cfg(test)]
-    log_hint(address, false);
     // SAFETY: as for `hint`.
     unsafe {
         core::arch::asm!(
@@ -127,8 +106,6 @@ pub(crate) fn hint_read(address: *const u8) {
 pub(crate) fn hint_read(address: *const u8) {
     #[cfg(test)]
     READ_HINTS.with(|count| count.set(count.get() + 1));
-    #[cfg(test)]
-    log_hint(address, false);
     // SAFETY: as for `hint`.
     unsafe {
         core::arch::asm!(
@@ -150,8 +127,6 @@ fn write_hint(_address: *const u8) {}
 pub(crate) fn hint_read(_address: *const u8) {
     #[cfg(test)]
     READ_HINTS.with(|count| count.set(count.get() + 1));
-    #[cfg(test)]
-    log_hint(_address, false);
 }
 
 #[cfg(test)]

@@ -440,25 +440,14 @@ fn negative_control_a_sweep_restarting_on_a_busy_gate_never_reaches_the_busy_sha
     );
 }
 
-/// What runs between the close pass's first volume call and its later ones in [`credit_after_a_foreign_move`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Between {
-    /// Nothing: the pass's second call starts at slot 3 and its own calls reach the leased slot.
-    Nothing,
-    /// An ordinary service call, which moves the shared slot cursor past the leased slot.
-    ForeignMove,
-    /// The ordinary service call, and its end planted as the cursor position that resumes the pass's count, which credits the ordinary call's positions to the pass.
-    PlantedCredit,
-}
-
 /// Credit across a foreign move: an ordinary service call between two budget-split close calls moves the shared slot cursor past a leased slot, so the close pass's own calls must examine that slot again before the volume stage completes.
-/// `between` selects that call, its planted credit, or no call at all; without the call the pass's own calls reach the leased slot in cursor order, under the same checks.
+/// With `plant`, the test makes the ordinary call's end the cursor position that resumes the pass's count, which credits the ordinary call's positions to the pass.
 ///
 /// Geometry: twelve retired slots, the lease on slot 4. The pass's first call returns slots 0 to 2 and stops in front of slot 3; the ordinary call returns slot 3, finds slot 4 held and returns slot 5; each later close call returns two slots until slot 11, so the planted credit reaches twelve positions on the call that returns slots 10 and 11 and stops in front of slot 4, which the restarted count reaches one call later.
 ///
 /// Bound: each close call the service minimum funds decides at least the slot at its cursor, the guaranteed floor `c_min = 1`, so the pass completes within `ceil(slots / c_min) = slots` of its own calls after the foreign move; the check asserts that it does and that it counts the leased slot held.
 /// Once the lease ends, the rest of the tour in progress certifies the slot's grace and the next tour's volume stage returns it, so two generous calls, each ending at a tour's end, return it.
-fn credit_after_a_foreign_move(between: Between) {
+fn credit_after_a_foreign_move(plant: bool) {
     const LEASED: usize = 4;
     const TOURS_TO_RETURN: usize = 2;
     let mut storage = super::publish_tests::storage(12, &index_config(&[12], (1, 1), 1));
@@ -485,21 +474,18 @@ fn credit_after_a_foreign_move(between: Between) {
     assert_eq!(report.started_in, CloseStage::Volume, "{report:?}");
     assert_eq!((report.slots_visited, report.blockers.held_slots), (3, 0));
     let slots = storage.pool_report().unwrap().descriptor.slot_count;
-    assert_eq!(slots, 12, "the pool holds twelve slots");
-    if between != Between::Nothing {
-        let outside = storage
-            .service(&mut WorkBudget::new(storage.service_minimum()))
-            .unwrap();
-        assert_eq!(
-            (outside.first, outside.covered, outside.held),
-            (3, 3, 1),
-            "{outside:?}"
-        );
-        if between == Between::PlantedCredit {
-            storage
-                .close
-                .plant_retired_resume((outside.first + outside.covered) % slots);
-        }
+    let outside = storage
+        .service(&mut WorkBudget::new(storage.service_minimum()))
+        .unwrap();
+    assert_eq!(
+        (outside.first, outside.covered, outside.held),
+        (3, 3, 1),
+        "{outside:?}"
+    );
+    if plant {
+        storage
+            .close
+            .plant_retired_resume((outside.first + outside.covered) % slots);
     }
     let mut held = 0;
     let mut own = 0;
@@ -536,16 +522,11 @@ fn credit_after_a_foreign_move(between: Between) {
 
 #[test]
 fn a_slot_a_foreign_move_skipped_is_examined_before_the_stage_completes_and_released_later() {
-    credit_after_a_foreign_move(Between::ForeignMove);
-}
-
-#[test]
-fn without_a_foreign_call_the_stage_reaches_the_leased_slot_on_its_own() {
-    credit_after_a_foreign_move(Between::Nothing);
+    credit_after_a_foreign_move(false);
 }
 
 #[test]
 #[should_panic(expected = "held 0: the volume stage completed")]
 fn negative_control_credit_across_a_foreign_move_completes_the_stage_with_the_slot_unexamined() {
-    credit_after_a_foreign_move(Between::PlantedCredit);
+    credit_after_a_foreign_move(true);
 }

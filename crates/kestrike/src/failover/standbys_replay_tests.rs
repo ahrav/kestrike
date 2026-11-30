@@ -26,11 +26,9 @@
 //! runs neither, so a transfer step shows only that the operations around it agree with the model over the record
 //! the model's one step leaves. `end_attach` takes the shard's active volume and the number of the host's latest
 //! entry from the stored records at its `endRead` step, standing for the caller's survey. A reservation's
-//! candidate report comes from the model's state at that reservation's volume read ([`Replay::report`]), and its
-//! judged target is the model's shard record at that reservation's shard read ([`Replay::planned`]), so the replay
-//! never reaches `reserve`'s `Stale` refusal. A `flip` of a shard whose end is decided drops that end's operation
-//! before its volume write, whose request then returns `Outcome::Unknown` with no store write, as the model's end
-//! of that shard lands nowhere.
+//! candidate report comes from the model's state at that reservation's volume read ([`Replay::report`]). A `flip` of
+//! a shard whose end is decided drops that end's operation before its volume write, whose request then returns
+//! `Outcome::Unknown` with no store write, as the model's end of that shard lands nowhere.
 //!
 //! # Comparison
 //!
@@ -101,7 +99,7 @@ macro_rules! fixtures {
 
 /// The traces `quint/standbys_fixtures.py` writes: the directed recipes, then 32 seeded runs of 24 steps of the
 /// model's `step`, each named `step_` and its seed in hexadecimal.
-const FIXTURES: [(&str, &str); 97] = fixtures![
+const FIXTURES: [(&str, &str); 93] = fixtures![
     "recipe_conflictBeforeDesignation",
     "recipe_designationBeforeEndLands",
     "recipe_designationOvertaken",
@@ -114,16 +112,12 @@ const FIXTURES: [(&str, &str); 97] = fixtures![
     "recipe_heldDeliveryRefused",
     "recipe_recordRefusedAfterFlip",
     "recipe_recordRefusedAtFlip",
-    "recipe_recordedAfterFlipNotReopened",
-    "recipe_releaseAfterFlipUncredited",
     "recipe_releaseDropsOnLoss",
     "recipe_releasedAfterEnd",
     "recipe_reopenedAfterEnd",
-    "recipe_reservationClosedForDeposedOwner",
     "recipe_suspicionHeldAcrossLoss",
     "recipe_unenrolledKeepsLive",
     "recipe_unlistedKeepsCensus",
-    "recipe_unrelatedReleaseUncredited",
     "recipe_volumeConditionLost",
     "replay_designationAsIs",
     "replay_designationStale",
@@ -865,25 +859,6 @@ impl Replay<'_> {
         Ok(report)
     }
 
-    /// The `(g, owner, E)` process `r`'s reservation of shard `s` judged its candidate for: the model's shard record
-    /// at that reservation's shard read, or at this step when the trace ends before it. The model's reservation
-    /// takes the record it reads, so the replay passes the target that read returns.
-    fn planned(&self, r: u64, s: u64) -> Result<Target, String> {
-        let decided = self.states[self.at..]
-            .iter()
-            .find(|state| {
-                let ev = &state[EV];
-                ev["proc"].as_u64() == Some(r) && ev["op"] == "reserve" && ev["key"] == "shard"
-            })
-            .unwrap_or(&self.states[self.at]);
-        let held = at(&decided[ST]["shards"], s, "shard")?;
-        Ok(Target {
-            generation: ShardGeneration::new(num(&held["g"], "g")?).ok_or("g")?,
-            owner: self.known(num(&held["owner"], "owner")?)?,
-            attempts: u32::try_from(num(&held["e"], "e")?).map_err(|_| "e")?,
-        })
-    }
-
     fn begin(&mut self, r: usize, name: &str, s: u64, h: u64) -> Result<Running, String> {
         if !self.shards.contains(&s) {
             return Err(format!("shard {s} lies outside the instance"));
@@ -912,7 +887,6 @@ impl Replay<'_> {
                     let found = records.iter().find(|(listed, _)| *listed == held);
                     found.map(|&(_, active)| active)
                 };
-                let target = self.planned(r as u64, s)?;
                 let out = Arc::new(Mutex::new(None));
                 self.procs[r].reserved = Some(out.clone());
                 Op::start(move |proxy| {
@@ -922,7 +896,6 @@ impl Replay<'_> {
                         &capped(8),
                         Zone(ZONES[0]),
                         shard,
-                        target,
                         &report,
                         known,
                         lost,

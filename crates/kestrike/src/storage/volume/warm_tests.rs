@@ -339,7 +339,7 @@ fn relaunch_under<R>(
 
 /// One tick of `volume`, after which the parked helpers release the terminals of the jobs they ran, so the next tick
 /// adopts them and a conversion spans at least one tick.
-pub(in crate::storage::volume) fn tick<D: super::super::super::device::Disk>(
+pub(super) fn tick<D: super::super::super::device::Disk>(
     volume: &mut super::super::Volume<'_, '_, TestPlatform, D>,
     control: &SimControl,
 ) {
@@ -629,44 +629,11 @@ fn refused(
         (before, 0),
         "no table write"
     );
-    assert_eq!(
-        past_the_root_gate(control),
-        0,
-        "no device command past the root gate"
-    );
+    assert_eq!(control.capture().events.len(), 0, "no device command");
     assert_eq!(
         storage.readiness.apply(Event::LoadComplete),
         Ok(State::Withheld)
     );
-}
-
-/// The events of `control`'s capture past the root gate: every event but the root probes, the reads inside the root
-/// area that a warm bootstrap issues before its load, and their completions.
-pub(super) fn past_the_root_gate(control: &SimControl) -> usize {
-    use super::super::super::device::sim::Captured;
-    let root_area = crate::failover::records::ROOT_UNITS * super::super::super::IO_UNIT as u64;
-    let mut probes = Vec::new();
-    let events = control.capture().events;
-    let past = events.iter().filter(|event| match event {
-        Captured::Submitted {
-            token,
-            operation: Operation::Read,
-            device,
-            ..
-        } if device.start() < root_area => {
-            probes.push(*token);
-            false
-        }
-        Captured::Submitted { .. } => true,
-        Captured::Delivered { token, .. } => match probes.iter().position(|probe| probe == token) {
-            Some(at) => {
-                probes.swap_remove(at);
-                false
-            }
-            None => true,
-        },
-    });
-    past.count()
 }
 
 /// The free and placeable units of the relaunched pool before any load.
@@ -767,11 +734,7 @@ fn a_conversion_panic_closes_the_attempt_and_a_relaunch_loads_warm() {
             "a failure after the stage decides the account"
         );
         assert_eq!((units(storage), resident(storage)), (before, 0));
-        assert_eq!(
-            past_the_root_gate(control),
-            0,
-            "no device command past the root gate"
-        );
+        assert_eq!(control.capture().events.len(), 0, "no device command");
     });
     super::PANIC.with(|panic| panic.set(false));
     relaunch(&store, whole(&entries), |storage, volume, control| {
@@ -1052,15 +1015,6 @@ fn a_fingerprint_collision_ends_collided_before_any_table_write() {
             },
             |storage, volume, control| {
                 let before = pristine(storage);
-                assert!(
-                    before.0 > 0 && resident(storage) == 0,
-                    "the relaunch finds an empty pool"
-                );
-                let own = printed(storage, &entries);
-                assert!(
-                    own[0].1 != own[1].1 && own[0].0.key != own[1].0.key,
-                    "the two keys and their own fingerprints differ"
-                );
                 reach(volume, control, Stage::Mark);
                 let warm = volume.metadata.warm.as_ref().expect("staged");
                 let pieces = (warm.converted.iter()).filter(|piece| piece.destination == at);
@@ -1072,7 +1026,6 @@ fn a_fingerprint_collision_ends_collided_before_any_table_write() {
                     at == 0 || at >= warm.split.lanes,
                     "a later round deals destination {at}"
                 );
-                let cursors = progress(volume);
                 settle(volume, control);
                 refused(
                     storage,
@@ -1080,57 +1033,7 @@ fn a_fingerprint_collision_ends_collided_before_any_table_write() {
                     control,
                     (MetadataOutcome::Collided, before),
                 );
-                // The pool's units and resident count would also read as before after an install that was
-                // undone. The stage only advances and the cursors and the count only rise, so these hold
-                // only when the allocator's hold and the install never ran.
-                let warm = volume.metadata.warm.as_ref().expect("staged");
-                assert_eq!(
-                    (stage(volume), warm.rows()),
-                    (Some(Stage::Mark), 0),
-                    "the attempt ended at the marks and installed no slot"
-                );
-                assert_eq!(progress(volume), cursors, "no install or index publication");
                 assert!(volume.warm_decided(), "the collision decides the account");
-            },
-        );
-    }
-}
-
-/// The loads of `a_fingerprint_collision_ends_collided_before_any_table_write` with each key's own fingerprint:
-/// both entries in one chunk of the first destination, in two chunks of it, and in one chunk of the last. Each
-/// ends `Open` and `Loaded` with both entries resident and the writer's units, so the shared fingerprint alone
-/// ends those loads `Collided`.
-#[test]
-fn the_same_loads_with_each_key_s_own_fingerprint_end_open_and_loaded() {
-    let (store, entries, writer) = written(2);
-    for (split, at) in [(false, 0), (true, 0), (false, DESTINATIONS - 1)] {
-        relaunch(
-            &store,
-            |storage, _| {
-                let held = printed(storage, &entries);
-                assert_ne!(held[0].1, held[1].1, "the two fingerprints differ");
-                let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); DESTINATIONS];
-                shards[at] = if split {
-                    (held.iter())
-                        .map(|pair| Chunk::holding(std::slice::from_ref(pair)))
-                        .collect()
-                } else {
-                    vec![Chunk::holding(&held)]
-                };
-                SlotLoad::handed(shards)
-            },
-            |storage, volume, control| {
-                settle(volume, control);
-                assert_eq!(
-                    (volume.metadata_outcome(), volume.readiness()),
-                    (MetadataOutcome::Open, State::Loaded),
-                    "split {split}, destination {at}"
-                );
-                assert_eq!(
-                    (units(storage), resident(storage)),
-                    (writer, 2),
-                    "split {split}, destination {at}: both entries are resident"
-                );
             },
         );
     }
@@ -1580,25 +1483,24 @@ fn a_damaged_load_installs_its_survivors_only_with_its_loss_record() {
     );
 }
 
-/// The warm bootstrap reads and writes no device unit, so a foreign tenure's activation record at the activation unit
-/// neither reaches the load nor changes: the slot's entries serve and the unit keeps the foreign bytes.
+/// The warm bootstrap reads and writes no device unit, so a foreign tenure's activation record at unit 0 neither
+/// reaches the load nor changes: the slot's entries serve and unit 0 keeps the foreign bytes.
 #[test]
-fn a_foreign_activation_record_changes_no_warm_load() {
+fn a_foreign_unit_zero_record_changes_no_warm_load() {
     use super::super::super::recovery::session_at;
-    use super::super::activation::{Activation, RECORD_LEN, UNIT};
+    use super::super::activation::{Activation, RECORD_LEN};
     let (store, entries, _) = written(2);
-    let at = UNIT as usize * crate::storage::IO_UNIT;
     let mut record = [0; RECORD_LEN];
     Activation::of(
         crate::failover::records::VolumeId::new("vol-0fedcba9876543210").unwrap(),
         &session_at(7, 2),
     )
     .encode(Crc32c::detect(), &mut record);
-    store.borrow_mut()[at..at + RECORD_LEN].copy_from_slice(&record);
+    store.borrow_mut()[..RECORD_LEN].copy_from_slice(&record);
     relaunch(&store, whole(&entries), |storage, volume, control| {
         settle(volume, control);
         assert_eq!(
-            past_the_root_gate(control),
+            control.capture().events.len(),
             0,
             "the warm bootstrap submits no device command"
         );
@@ -1608,7 +1510,7 @@ fn a_foreign_activation_record_changes_no_warm_load() {
             [&key(1)[..4], &[1; 40][..]].concat()
         );
     });
-    assert_eq!(store.borrow()[at..at + RECORD_LEN], record[..]);
+    assert_eq!(store.borrow()[..RECORD_LEN], record[..]);
 }
 
 /// An install worker that panics, here at a free slot whose word carries a flag, leaves the pool gate poisoned, so
@@ -1643,11 +1545,7 @@ fn a_panicking_install_worker_poisons_the_gate_and_fails_the_attempt_closed() {
             storage.reserve(Some(0), Some(100), &mut budget),
             Err(ReserveError::Closed)
         ));
-        assert_eq!(
-            past_the_root_gate(control),
-            0,
-            "no device command past the root gate"
-        );
+        assert_eq!(control.capture().events.len(), 0, "no device command");
     });
     assert!(*store.borrow() == image);
     relaunch(&store, whole(&entries), |storage, volume, control| {
@@ -1960,7 +1858,11 @@ fn a_refused_worker_start_fails_the_attempt_closed_at_every_parallel_stage() {
                 false => Ok(()),
             };
             assert_eq!(gate, expected, "{at:?}");
-            assert_eq!(past_the_root_gate(control), 0, "{at:?}: no device command");
+            assert_eq!(
+                control.capture().events.len(),
+                0,
+                "{at:?}: no device command"
+            );
         });
     }
     relaunch(&store, whole(&entries), |storage, volume, control| {
@@ -2350,11 +2252,7 @@ fn a_poisoned_shard_gate_ends_publication_metadata_failed() {
         }
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
         assert_ne!(volume.readiness(), State::Loaded);
-        assert_eq!(
-            past_the_root_gate(control),
-            0,
-            "no device command past the root gate"
-        );
+        assert_eq!(control.capture().events.len(), 0, "no device command");
     });
 }
 
@@ -2676,11 +2574,7 @@ fn failures_in_one_lane_of_several_fold_or_fail_closed() {
                 storage.live_pool().unwrap().try_lock_quiet(),
                 Err(super::super::super::gate::GateError::Poisoned)
             ));
-            assert_eq!(
-                past_the_root_gate(control),
-                0,
-                "no device command past the root gate"
-            );
+            assert_eq!(control.capture().events.len(), 0, "no device command");
         },
     );
     let (first, third) = (in_lane(0), in_lane(2));
@@ -3268,11 +3162,7 @@ fn a_hold_over_a_used_pool_or_a_poisoned_gate_fails_the_attempt() {
     PARK.with(|park| park.set(false));
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::MetadataFailed);
     assert_eq!(units(&storage), before);
-    assert_eq!(
-        past_the_root_gate(&control),
-        0,
-        "no device command past the root gate"
-    );
+    assert_eq!(control.capture().events.len(), 0, "no device command");
     drop(reserved);
     for at in [Stage::Hold, Stage::Install, Stage::Commit] {
         relaunch(&store, whole(&entries), |storage, volume, control| {

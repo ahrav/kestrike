@@ -310,10 +310,8 @@ impl<'s, P: Platform> Builder<'s, P> {
     /// # Errors
     ///
     /// `Reserve(TornDown)`, `Reserve(BudgetExhausted)` when the budget
-    /// holds fewer than `place_steps` steps, `Reserve(Gate)`, the
-    /// readiness word's refusal under the gate, `Reserve(Bootstrapping)`,
-    /// `Reserve(Withdrawn)` or `Reserve(Closed)` as for
-    /// [`promise`](Storage::promise), then `Reserve(PayloadFull)` when the first pass finds no free run for
+    /// holds fewer than `place_steps` steps, `Reserve(Gate)`, then
+    /// `Reserve(PayloadFull)` when the first pass finds no free run for
     /// its extent: the root summary's longest run is shorter than the
     /// extent, one visit debited, or the search passes its work limit,
     /// with the search's visits debited; every refusal leaves the storage's
@@ -344,10 +342,6 @@ impl<'s, P: Platform> Builder<'s, P> {
             .map_err(|error| refused(ReserveError::Gate(error)))?
             .poison_on_unwind();
         let mut place = || {
-            // Readiness under the gate and before the hold's first write, as for the promise, so a placement after a close or a withdrawal claims nothing (ALLOCATION-READY).
-            if let Some(refusal) = self.storage.readiness.fill_refusal() {
-                return Err(refused(refusal));
-            }
             let mut tables = access.tables();
             // The root summary holds the longest free run, so a first pass whose
             // extent exceeds it refuses before the sequence opens or a search

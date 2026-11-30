@@ -927,9 +927,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when the reports of `changes` cannot be read,
-    /// when the kernel does not tell whether a directory a pass found absent
-    /// is absent now, when an entry was reported in every pass, or as
+    /// `Unverifiable("targets")` when the reports of `changes` cannot be read, when
+    /// an
+    /// entry was reported in every pass, or as
     /// [`target_backing_pass`](Self::target_backing_pass) refuses.
     fn target_backing_files<'a>(
         &self,
@@ -1064,9 +1064,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("gadgets")` when the reports of `changes` cannot be read,
-    /// when the kernel does not tell whether a directory a pass found absent
-    /// is absent now, when a change was reported in every pass, or as
+    /// `Unverifiable("gadgets")` when the reports of `changes` cannot be read, when
+    /// a
+    /// change was reported in every pass, or as
     /// [`gadget_lun_pass`](Self::gadget_lun_pass) refuses.
     fn gadget_lun_files<'a>(
         &self,
@@ -1203,9 +1203,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when the reports of `changes` cannot be read,
-    /// when the kernel does not tell whether a directory a pass found absent
-    /// is absent now, when a change was reported in every pass, or as
+    /// `Unverifiable("targets")` when the reports of `changes` cannot be read, when
+    /// a
+    /// change was reported in every pass, or as
     /// [`target_pass`](Self::target_pass) refuses.
     fn target_device_paths<'a>(
         &self,
@@ -1873,9 +1873,8 @@ impl Host {
     ///
     /// `Unverifiable("heartbeats")` when a `configfs` mount's directory is a
     /// malformed escape or lies outside UTF-8, when the reports of
-    /// `changes` cannot be read, when the kernel does not tell whether a
-    /// directory a pass found absent is absent now, when a change was
-    /// reported in every pass, or as
+    /// `changes` cannot be read, when a change was reported in every pass,
+    /// or as
     /// [`heartbeat_devices_under`](Self::heartbeat_devices_under) refuses.
     fn heartbeat_devices<'a>(
         &self,

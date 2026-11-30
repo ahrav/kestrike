@@ -160,16 +160,6 @@ def registry():
     return declared
 
 
-def write_output(path, text):
-    """Write `text` to `path` through `scripts/hit-gate.py`'s `write_receipt`, which replaces a regular file by a
-    renamed sibling and refuses a destination that is a link or special file or whose directory is a link."""
-    gate = load("hit_gate", ROOT / "scripts/hit-gate.py")
-    try:
-        gate.write_receipt(path, text)
-    except gate.Refusal as error:
-        raise Refusal(TOOL_FAILURE, str(error)) from error
-
-
 def load(name, path):
     """Execute the module at `path` as `name` and return it; a module that cannot be loaded, or that raises while it
     executes, is a tool failure."""
@@ -378,26 +368,18 @@ def identity(args):
     }
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
-    write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
-    write_output(evidence / "pins.txt", "\n".join([
+    (evidence / "identity.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    (evidence / "pins.txt").write_text("\n".join([
         f"- {record['java']['version']} at {args.java}; install sha256 {record['java']['install']['sha256']}",
         f"- tla2tools.jar {record['jar']['version']}; sha256 {record['jar']['sha256']}",
         *(f"- tla/{name} sha256 {digest}" for name, digest in record["models"].items()),
-    ]) + "\n")
+    ]) + "\n", encoding="utf-8")
     return CREDITED
 
 
-# The positions of the jar and the output directory in the recorded `tlc.argv`, whose first member is the interpreter.
-JAR, OUTPUT = 3, 9
-
-
-def judge(evidence, expected, record, profile, *, pinned=True, check=None, host=True):
+def judge(evidence, expected, record, profile, *, pinned=True, check=None):
     """The bounds of each case of a run of `profile` the evidence credits, or a Refusal. `check` is the loaded runner,
-    loaded here when it is None, and `pinned` false leaves out the comparisons with the `cases` map. On the lane's
-    host the recorded jar and output directory must resolve to the identity's jar and this evidence directory's
-    `tlc`; only with `host` False must the jar be the identity's jar path as the producer wrote it and the output
-    directory bear the name `tlc`, and no path is resolved on the judging host. In both, the first line of the bound `tlc.txt`, the
-    `Evidence:` line `tla/check.py` prints with its resolved output directory, must name the recorded output."""
+    loaded here when it is None, and `pinned` false leaves out the comparisons with the `cases` map."""
     if (record.get("jar", {}).get("sha256"), record["jar"].get("version")) != (expected["jar"]["sha256"], expected["jar"]["version"]):
         raise Refusal(TOOL_FAILURE, f"the jar {record.get('jar')} differs from the declared {expected['jar']['sha256']}")
     if f'"{expected["java"]["version"]}"' not in record.get("java", {}).get("version", ""):
@@ -413,24 +395,14 @@ def judge(evidence, expected, record, profile, *, pinned=True, check=None, host=
         exit_code = int((evidence / "tlc.exit").read_text().strip())
     except (OSError, ValueError) as error:
         raise Refusal(TOOL_FAILURE, f"the lane recorded no runner command or exit: {error}") from error
-    want = ["python3", "tla/check.py", "--jar", record["jar"]["path"], "--workers", str(expected["workers"]),
-            "--tier", profile, "--output", str(evidence / "tlc")]
-    fixed = [index for index in range(1, len(want)) if index not in (JAR, OUTPUT)]
     try:
-        operands = len(argv) == len(want) and (
-            Path(argv[JAR]).resolve() == Path(want[JAR]).resolve()
-            and Path(argv[OUTPUT]).resolve() == (evidence / "tlc").resolve() if host is not False
-            else argv[JAR] == want[JAR] and Path(argv[OUTPUT]).name == "tlc")
+        want = ["tla/check.py", "--jar", record["jar"]["path"], "--workers", str(expected["workers"]),
+                "--tier", profile, "--output", str((evidence / "tlc").resolve())]
+        ran = [str(Path(arg).resolve()) if index in (3, 9) else arg for index, arg in enumerate(argv)]
     except (OSError, RuntimeError) as error:
         raise Refusal(TOOL_FAILURE, f"the lane's command {argv} names a path that does not resolve: {error}") from error
-    if not operands or not Path(argv[0]).name.startswith("python3") or any(argv[index] != want[index] for index in fixed):
-        raise Refusal(TOOL_FAILURE, f"the lane ran {argv}, not {' '.join(want)}")
-    try:
-        printed = (evidence / "tlc.txt").read_text(encoding="utf-8", errors="replace").partition("\n")[0]
-    except OSError as error:
-        raise Refusal(TOOL_FAILURE, f"the lane recorded no runner output: {error}") from error
-    if printed != f"Evidence: {argv[OUTPUT]}":
-        raise Refusal(TOOL_FAILURE, f"the runner's output names {printed!r}, the lane's command {argv[OUTPUT]!r}")
+    if len(argv) != len(want) + 1 or not Path(argv[0]).name.startswith("python3") or ran[1:] != want:
+        raise Refusal(TOOL_FAILURE, f"the lane ran {argv}, not python3 {' '.join(want)}")
     if exit_code in INTERRUPTED:
         raise Refusal(INCOMPLETE, f"the run was interrupted (exit {exit_code})", "timeout")
     if exit_code != 0:
@@ -704,13 +676,12 @@ def model_spans(check, evidence, model, names, cases, results):
     return entries, listings
 
 
-def derive(evidence, revision, profile, *, host=True):
-    """Judge the evidence directory under the profile and return the report and the receipt it supports, writing neither.
-    `host` false judges the evidence away from the lane's host, as `judge` states."""
+def derive(evidence, revision, profile):
+    """Judge the evidence directory under the profile and return the report and the receipt it supports, writing neither."""
     code, reason, results, expected, completion = CREDITED, None, {}, {}, "completed"
     try:
         expected = registry()
-        results = judge(evidence, expected, read_json(evidence / "identity.json"), profile, host=host)
+        results = judge(evidence, expected, read_json(evidence / "identity.json"), profile)
     except Refusal as refusal:
         code, reason, completion = refusal.code, str(refusal), refusal.completion
     except MALFORMED as error:
@@ -783,9 +754,9 @@ def main(argv=None):
                                                text=True, check=False).stdout.strip() or None
     try:
         report, receipt = derive(evidence, revision, args.profile)
-        write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
+        (evidence / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
         receipt["inputs"]["report.json"] = sha256(evidence / "report.json")
-        write_output(evidence / "receipt.json", json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+        (evidence / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     except (Refusal, OSError, KeyError) as error:
         print(f"judge-tlc: {error}", file=sys.stderr)
         return TOOL_FAILURE

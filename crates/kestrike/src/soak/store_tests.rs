@@ -12,13 +12,19 @@ use crate::storage::store::Tracked;
 
 /// A fresh private state directory: created exclusively, so the test owns everything under it.
 pub(in crate::soak) fn state(name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     // The state directory check refuses a parent writable by others, as a shared temporary directory is.
     let base = std::env::var_os("HOME")
         .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
         .join(".tmp/kestrike-soak-store-tests");
     let owner = fs::metadata("/proc/self").unwrap().uid();
     crate::bind::prepare_state_dir(&base, owner).unwrap();
-    crate::scratch::own_dir(&base, name, 0o700)
+    let dir = base.join(format!("{name}-{}-{nanos}", std::process::id()));
+    DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    dir
 }
 
 /// Removes the files the cases leave, one level under `state` and its store directory, then both directories.

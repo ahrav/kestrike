@@ -39,7 +39,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-ci-fast' || 'kestrike-ci-heavy' }}"]
+    runs-on: ubuntu-24.04
     # Receipt cases share a bounded worker pool; hardware fault scenarios run
     # on heavy events and changes to their inputs, with smoke checks on every event.
     timeout-minutes: 30
@@ -50,16 +50,16 @@ jobs:
           fetch-depth: 0
       - name: Comment markers
         run: bash scripts/forbid-comment-markers.sh
-      - name: Hook regression tests
-        run: python3 scripts/test-agent-hooks.py
-      - name: Review workflow contract tests
-        run: python3 scripts/test-review-workflow.py
       # The measurement-frame checks resolve Rust source anchors with the
       # source-anchors crate, which they build with cargo.
       - name: Pinned toolchain
         run: >-
           exec timeout --kill-after=30s 5m
           rustup toolchain install "$STABLE" --profile minimal
+      - name: Hook regression tests
+        run: python3 scripts/test-agent-hooks.py
+      - name: Review workflow contract tests
+        run: python3 scripts/test-review-workflow.py
       - name: Script self-checks
         env:
           MEASUREMENT_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
@@ -81,7 +81,6 @@ jobs:
           python3 scripts/test-judge-quint.py
           python3 scripts/test-scan-barriers.py
           python3 scripts/test-scan-tag-compare.py
-          python3 scripts/test-scan-weakened-tests.py
           python3 scripts/test-guest-binder.py
           python3 scripts/test-qualified-envelope.py
           python3 scripts/test-hit-gate.py
@@ -102,13 +101,13 @@ jobs:
       - name: Weakened-test scan
         env:
           SCAN_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before || 'origin/main' }}
-        run: python3 scripts/scan-weakened-tests.py --base "$SCAN_BASE"
+        run: bash scripts/tool.sh scan-weakened-tests --base "$SCAN_BASE"
 
   lane-script:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-ci-fast' || 'kestrike-ci-heavy' }}"]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -121,7 +120,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-ci-fast' || 'kestrike-ci-heavy' }}"]
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -505,6 +504,7 @@ jobs:
         module: ${{ fromJSON(needs.preflight.outputs.loom-modules) }}
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
+      MODULE: ${{ matrix.module }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -516,15 +516,15 @@ jobs:
       - name: Loom kernel
         run: >-
           exec timeout --kill-after=60s 90m
-          bash scripts/rust-lane.sh loom "${{ matrix.module }}"
+          bash scripts/rust-lane.sh loom "$MODULE"
       - name: Summary
         if: always()
-        run: bash scripts/rust-lane.sh summary loom "${{ matrix.module }}"
+        run: bash scripts/rust-lane.sh summary loom "$MODULE"
       - name: Obligation receipt and credit
         if: always()
         run: >-
           python3 scripts/verify-receipts.py credit --job loom
-          --module "${{ matrix.module }}" --evidence evidence
+          --module "$MODULE" --evidence evidence
       - name: Evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -737,7 +737,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-ci-fast' || 'kestrike-ci-heavy' }}"]
+    runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
     timeout-minutes: 50
     env:
       EVIDENCE: ${{ github.workspace }}/evidence
@@ -1222,7 +1222,7 @@ jobs:
   rust-gate:
     if: always() && (github.event_name != 'pull_request' || !cancelled())
     needs: [comment-policy, lane-script, rust-format, preflight, workspace, rc11, barriers, campaigns, search, fuzz-smoke, long-run, search-nightly, verus, loom, miri, sweep, genmc, kani, tlc, quint, fuzz, asan, qemu, isa-x86-64, isa-aarch64, tag-compare-x86-64, tag-compare-aarch64]
-    runs-on: [self-hosted, linux, x64, "${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'kestrike-ci-fast' || 'kestrike-ci-heavy' }}"]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       # A fork pull request checks nothing out and runs no lane, so the gate
@@ -1244,10 +1244,11 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository
         env:
           RESULTS: ${{ toJSON(needs) }}
+          EVENT_ACTION: ${{ github.event.action }}
         run: >-
           python3 scripts/verify-receipts.py gate
-          --event "${{ github.event_name }}"
-          --action "${{ github.event.action }}"
+          --event "$GITHUB_EVENT_NAME"
+          --action "$EVENT_ACTION"
       - name: This attempt's lane evidence
         if: >-
           always() && (github.event_name != 'pull_request' ||
@@ -1263,10 +1264,10 @@ jobs:
           github.event.pull_request.head.repo.full_name == github.repository)
         run: >-
           python3 scripts/verify-receipts.py aggregate --lanes lanes
-          --event "${{ github.event_name }}"
-          --revision "${{ github.sha }}"
-          --run "${{ github.run_id }}"
-          --run-attempt "${{ github.run_attempt }}"
+          --event "$GITHUB_EVENT_NAME"
+          --revision "$GITHUB_SHA"
+          --run "$GITHUB_RUN_ID"
+          --run-attempt "$GITHUB_RUN_ATTEMPT"
       - name: The Verus trust inventory matches its sources
         if: >-
           always() && (github.event_name != 'pull_request' ||

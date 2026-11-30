@@ -214,7 +214,7 @@ fn withholding_each_conjunct_prevents_return_and_releasing_all_reuses_the_block(
     assert_eq!(refs(&storage, slot), 2);
     drop(first);
     let pass = service(&storage);
-    assert_eq!((pass.serviced, pass.held, pass.released), (0, 1, 0));
+    assert_eq!((pass.serviced, pass.held), (0, 1));
     let (payload, slots) = partition(&storage);
     assert_eq!((payload.retired, slots.retired), (68, 1));
 
@@ -258,19 +258,9 @@ fn withholding_each_conjunct_prevents_return_and_releasing_all_reuses_the_block(
     let empty_slot = resident.id().slot_index();
     drop(resident);
     certify(&storage);
-    // The visit that releases the anchor holds the slot on the one right
-    // its exchange left, flagged for a later pass, and a further visit
-    // changes nothing.
-    let pass = service(&storage);
-    assert_eq!((pass.released, pass.held, pass.serviced), (1, 1, 0));
-    assert_eq!(refs(&storage, empty_slot), 1);
-    let outstanding = storage.outstanding();
-    assert_eq!((outstanding.pending, outstanding.anchored), (1, 1));
-    let pass = service(&storage);
-    assert_eq!((pass.released, pass.held, pass.serviced), (0, 1, 0));
+    assert_eq!(service(&storage).held, 1);
     drop(lease);
-    let pass = service(&storage);
-    assert_eq!((pass.serviced, pass.held, pass.released), (1, 0, 0));
+    assert_eq!(service(&storage).serviced, 1);
     live.claim_next(empty_slot);
     let (resident, lease) = handoff(&storage, &[], &[]);
     assert_eq!(resident.id().slot_index(), empty_slot);

@@ -44,28 +44,6 @@
 //! the task's directory then reports `ENOENT`. Any other failure fails the
 //! pass.
 //!
-//! The kernel returns a `task` directory's listing over several reads and
-//! resumes by count once a thread it stood on has exited, so a listing that
-//! threads exit during can pass over a thread that stays, and still names
-//! as many tasks as the directory's link count reports when as many threads
-//! start during it. The pass reads each thread's table as a first listing
-//! names the thread. It then reads the link count. A count of one task
-//! ends the step: that task holds the process's ID, and the pass reads the
-//! table under that ID before and after. Otherwise the pass lists the
-//! directory twice more, and then again, with the link count read between
-//! each of these listings and the next, until two successive ones are
-//! exact: the tasks both name are as many as the count between them
-//! reports. Each task both name is in the process at the instant of that
-//! count, on the premise that no thread takes the ID of another between two
-//! successive listings, and the count leaves room for no other, so those
-//! tasks are the process's threads at that instant, and a thread the
-//! process holds from before the pass reads it to after is among them. The
-//! first listing is in no pair: the pass reads tables between its names,
-//! and the premise is held to the time two listings take with no read
-//! between them. The pass reads each thread of the exact pair the first
-//! listing did not, and fails when [`TASK_LISTINGS`] listings after the
-//! first hold no exact pair.
-//!
 //! One pass over a table opens the task's `fd` directory, lists it, and
 //! reads each link relative to that open directory as the listing returns
 //! its name.
@@ -92,9 +70,8 @@
 //! a child's ID is above its parent's while a listing runs, and no process
 //! takes, within a pass, the ID of one that started in its own clock tick.
 //! A pass whose every round lists a new process fails. A process's threads
-//! are not listed again after the exact pair or the count of one task, so a
-//! ring that passes to a thread started after them, on a table of its own,
-//! is not read.
+//! are listed once, so a ring that passes to a thread started after that
+//! listing, on a table of its own, is not read.
 //!
 //! The rounds read each table at a different instant, so a ring that a
 //! task not yet read hands to a task already read is in no table they
@@ -117,7 +94,6 @@ use std::fs;
 use std::io;
 use std::num::NonZero;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::panic;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -125,8 +101,8 @@ use std::thread;
 
 use super::host::Host;
 use super::walk::{
-    Directory, Listed, RECORDS, TASK_LINKS, WALKERS, leader_start_tick, numbers_tasks_as_kcmp,
-    settled, shares_leader_table, unlisted,
+    Directory, Listed, RECORDS, WALKERS, leader_start_tick, numbers_tasks_as_kcmp, settled,
+    shares_leader_table, unlisted,
 };
 
 /// The text the link of a descriptor open on a ring reads as.
@@ -142,13 +118,6 @@ const PASSES: usize = 16;
 /// Runs of the pass's rounds over the process table. A ring that changes
 /// tasks during one run is in a table the next one reads.
 const LISTINGS: usize = 2;
-/// Listings of one process's `task` directory, after the pass's first,
-/// before the pass fails for want of an exact pair. A pair is exact when
-/// both of its listings name every thread the process holds at the link
-/// count between them: neither passes over one, each started in time for
-/// the earlier listing to name it, and none exits before the later names
-/// it. The bound outlasts a burst of starts and exits.
-const TASK_LISTINGS: usize = 1024;
 /// Listed processes per reader thread of a round.
 const PER_READER: usize = 8;
 
@@ -173,12 +142,10 @@ impl Host {
     /// directory, a descriptor's link or a ring's `fdinfo` cannot be read
     /// while its task is [`present`], when [`READS`] reads of one ring's
     /// `fdinfo` each fail [`registered_files`], when [`PASSES`] passes over
-    /// one task's table each showed a sign of a moved ring, when
-    /// [`TASK_LISTINGS`] listings of one process's `task` directory hold no
-    /// exact pair, as [`threads`] states, when a round lists a process
-    /// without a start tick under an ID an earlier round of its run listed
-    /// without one, or when every round [`settled`] allows listed a process
-    /// no earlier round had.
+    /// one task's table each showed a sign of a moved ring, when a round
+    /// lists a process without a start tick under an ID an earlier round of
+    /// its run listed without one, or when every round [`settled`] allows
+    /// listed a process no earlier round had.
     ///
     /// # Panics
     ///
@@ -297,47 +264,25 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
     /// and of the table under the process's ID again. With `kcmp` set, the
     /// table of a thread that `kcmp` reports on the table the process's ID
     /// names is left to the reads of that table. `None` as
-    /// [`Host::registered`] states for a failed read or for want of an
-    /// exact pair of listings.
-    ///
-    /// Each thread is read as a first listing of `task` names it. Threads
-    /// that exit during that listing can make it pass over a thread that
-    /// stays, so each thread [`threads`] names is read next unless the
-    /// first listing read it. A thread the process holds throughout the
-    /// call is among those names, so the call reads it.
+    /// [`Host::registered`] states for a failed read.
     fn process(&mut self, pid: u32, process: &Path) -> Option<()> {
         self.files(process)?;
         let task = process.join("task");
-        let mut read = HashSet::new();
         for tid in present(process, fs::read_dir(&task))?.into_iter().flatten() {
             let tid = present(process, tid)?.map(|tid| tid.file_name());
-            if let Some(tid) = tid.filter(|tid| numeric(tid)) {
-                self.thread(pid, process, &task, &tid)?;
-                read.insert(tid);
-            }
-        }
-        for tid in threads(process, &task)?.into_iter().flatten() {
-            if !read.contains(&tid) {
-                self.thread(pid, process, &task, &tid)?;
+            if let Some(tid) =
+                tid.filter(|tid| numeric(tid) && Some(tid.as_os_str()) != process.file_name())
+            {
+                let shared = self.kernel.kcmp
+                    && (tid.to_str())
+                        .and_then(|tid| tid.parse().ok())
+                        .is_some_and(|tid| shares_leader_table(pid, tid));
+                if !shared {
+                    self.files(&task.join(tid))?;
+                }
             }
         }
         self.files(process)
-    }
-
-    /// Reads the table of the thread `tid` of the process `pid`, whose
-    /// `task` directory is `task`, unless `tid` is the process's ID or,
-    /// with `kcmp` set, `kcmp` reports the thread on the table the
-    /// process's ID names. `None` as [`files`](Self::files) states.
-    fn thread(&mut self, pid: u32, process: &Path, task: &Path, tid: &OsStr) -> Option<()> {
-        let shared = Some(tid) == process.file_name()
-            || self.kernel.kcmp
-                && (tid.to_str())
-                    .and_then(|tid| tid.parse().ok())
-                    .is_some_and(|tid| shares_leader_table(pid, tid));
-        if shared {
-            return Some(());
-        }
-        self.files(&task.join(tid))
     }
 
     /// Adds to the reader's names the registered files of every ring in the
@@ -570,77 +515,8 @@ fn present<T>(task: &Path, read: io::Result<T>) -> Option<Option<T>> {
     }
 }
 
-/// The names of the threads of the process whose procfs directory is
-/// `process` and whose `task` directory is `task`, at one instant during
-/// the call.
-///
-/// A link count of one task, read before any listing, names the thread
-/// without one: a leader stays in its thread group until the group is
-/// empty, and an exec gives the leader's ID to the thread that remains, so
-/// the one task holds the process's ID.
-///
-/// Otherwise the directory is listed, its link count read, and the
-/// directory listed again. The two listings are exact when the tasks both
-/// name are [`TASK_LINKS`] fewer than that count. Each task both name is in
-/// the process at the instant of the count, on the premise that no thread
-/// takes the ID of another between two successive listings, and the count
-/// leaves room for no other, so those tasks are the process's threads at
-/// that instant. A listing that passed over a thread, a thread started
-/// after the first listing, and one that exited before the second named it
-/// each leave the tasks fewer than the count. The second listing then
-/// stands as the first of the next pair. A file system that reports a link
-/// count under [`TASK_LINKS`] for a directory, as one that reports 1 for
-/// every directory does, gives no exact pair, so the call returns the outer
-/// `None` for a `task` directory on it.
-///
-/// The inner `None` when the directory vanished, as its process has. The
-/// outer `None` when a read fails while `process` is [`present`], or when
-/// [`TASK_LISTINGS`] listings hold no exact pair.
-fn threads(process: &Path, task: &Path) -> Option<Option<BTreeSet<OsString>>> {
-    let Some(links) = present(process, fs::metadata(task))? else {
-        return Some(None);
-    };
-    if holds(links.nlink(), 1) {
-        let leader = process.file_name().map(OsString::from);
-        return Some(Some(leader.into_iter().collect()));
-    }
-    let mut counted: Option<(BTreeSet<OsString>, u64)> = None;
-    for _ in 0..TASK_LISTINGS {
-        let Some(listing) = present(process, fs::read_dir(task))? else {
-            return Some(None);
-        };
-        let mut tids = BTreeSet::new();
-        for tid in listing {
-            let tid = present(process, tid)?.map(|tid| tid.file_name());
-            tids.extend(tid.filter(|tid| numeric(tid)));
-        }
-        if let Some((before, links)) = &counted
-            && holds(*links, before.intersection(&tids).count())
-        {
-            tids.retain(|tid| before.contains(tid));
-            return Some(Some(tids));
-        }
-        let Some(links) = present(process, fs::metadata(task))? else {
-            return Some(None);
-        };
-        counted = Some((tids, links.nlink()));
-    }
-    None
-}
-
-/// Whether `links`, the link count of a procfs `task` directory, is that of
-/// a directory with `tasks` tasks. The sum is taken in `u128`, which holds
-/// a `usize` and an `nlink_t` of either width without loss.
-fn holds(links: u64, tasks: usize) -> bool {
-    u128::try_from(tasks).is_ok_and(|tasks| tasks + u128::from(TASK_LINKS) == u128::from(links))
-}
-
 /// Whether `name` is made only of ASCII digits, as a process or thread ID is.
 fn numeric(name: &std::ffi::OsStr) -> bool {
     let name = name.as_encoded_bytes();
     !name.is_empty() && name.iter().all(u8::is_ascii_digit)
 }
-
-#[cfg(test)]
-#[path = "rings_thread_listing_tests.rs"]
-mod thread_listing_tests;

@@ -10,7 +10,7 @@ pub(crate) const CONTRACT_LEN: usize = 24;
 const UNIT_NANOS: u8 = 1;
 const WIDTH_BITS: u8 = 64;
 const GUARANTEE_ASSUMED: u8 = 1;
-pub(crate) const PROTOCOL_VERSION: u8 = 2;
+const PROTOCOL_VERSION: u8 = 2;
 const PROVIDER_SEGMENT_V2: u16 = 1;
 
 /// Physical-clock bounds the caller supplies in full.

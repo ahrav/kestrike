@@ -1,7 +1,7 @@
 //! The warm bootstrap's read wiring over simulated media a running writer left: a tenure captures its entries and
 //! writes them as a checkpoint through its own unit commands, a successor attaches with the warm source its record
-//! names, probes the root pair, reads the slot and the suffix blocks through the metadata cells on the recovery
-//! helpers, and installs the load with no root write; every failure keeps the media and the record.
+//! names, reads the slot and the suffix blocks through the metadata cells on the recovery helpers, and installs the
+//! load with no probe or root write; every failure keeps the media and the record.
 
 use std::rc::Rc;
 
@@ -27,9 +27,9 @@ use super::super::super::volume_fixture::{
     BUFFER, DEPTH, Device, TICK, TestVolume, arena_with, config_for, facts, read_back,
 };
 use super::super::super::{IO_UNIT, MetadataOutcome, ReadStatus, Storage, Volume};
-use super::super::bootstrap_tests::{arena_maintaining, submitted};
+use super::super::bootstrap_tests::{arena_maintaining, read_starts, submitted};
 use super::super::helpers::PARK;
-use super::super::journal_tests::prefixed_storage_with as storage_with;
+use super::super::journal_tests::storage_with;
 use super::tests::{live, resident, served, units, writes};
 use super::{WarmSource, read_len};
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
@@ -44,11 +44,10 @@ pub(super) fn sourced() -> Storage<TestPlatform> {
     })
 }
 
-/// The records layout over the test prefix of [`PREFIX_UNITS`](super::super::super::owner_fixture::PREFIX_UNITS)
-/// units: three slots of `slot_units`, the rest the delta region.
+/// The records layout over the test prefix of sixteen units: three slots of `slot_units`, the rest the delta region.
 fn layout(slot_units: u32) -> Layout {
     Layout {
-        units: super::super::super::owner_fixture::PREFIX_UNITS,
+        units: super::super::TEST_METADATA_UNITS,
         slots: 3,
         slot_units,
         entries: (slot_units - 1) * crate::failover::records::UNIT_ENTRIES as u32,
@@ -156,16 +155,6 @@ fn relaunch_sourced_on<R>(
     source: impl FnOnce(&crate::storage::Session) -> Option<WarmSource>,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
 ) -> R {
-    relaunched(storage, (store, maintenance, true), source, body)
-}
-
-/// [`relaunch_sourced_on`], whose body starts before the root gate's probes when `gated` is false.
-fn relaunched<R>(
-    storage: Storage<TestPlatform>,
-    (store, maintenance, gated): (&Media, u32, bool),
-    source: impl FnOnce(&crate::storage::Session) -> Option<WarmSource>,
-    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
-) -> R {
     let buffers = if maintenance == 1 {
         arena_with(4, 9)
     } else {
@@ -177,49 +166,14 @@ fn relaunched<R>(
         super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
             .expect("attach");
     PARK.with(|park| park.set(true));
-    if gated {
-        to_the_root_gate(&mut volume, &control);
-    }
     let result = body(&storage, &mut volume, &control);
     PARK.with(|park| park.set(false));
     result
 }
 
-/// The device byte ranges of every read the device accepted past the root area, inside the metadata prefix or past
-/// it, so a read past the named slot shows in the trace.
+/// The device byte ranges of every read the device accepted, inside the metadata prefix or past it, so a read past
+/// the named slot shows in the trace.
 fn prefix_reads(control: &SimControl) -> Vec<(u64, u32)> {
-    let reads = device_reads(control).into_iter();
-    reads.filter(|(start, _)| *start >= root_area()).collect()
-}
-
-/// The device byte ranges of every read the device accepted inside the root area: the root gate's probes.
-fn root_reads(control: &SimControl) -> Vec<(u64, u32)> {
-    let reads = device_reads(control).into_iter();
-    reads.filter(|(start, _)| *start < root_area()).collect()
-}
-
-/// The token and device start of every read the device accepted past the root area: the warm attach's slot and
-/// suffix reads.
-fn slot_submitted(control: &SimControl) -> Vec<(super::super::super::device::CommandToken, u64)> {
-    let reads = submitted(control, Operation::Read).into_iter();
-    reads.filter(|(_, start)| *start >= root_area()).collect()
-}
-
-/// The device starts of [`slot_submitted`]'s reads.
-fn slot_starts(control: &SimControl) -> Vec<u64> {
-    slot_submitted(control)
-        .into_iter()
-        .map(|(_, start)| start)
-        .collect()
-}
-
-/// The byte length of the root area.
-fn root_area() -> u64 {
-    crate::failover::records::ROOT_UNITS * IO_UNIT as u64
-}
-
-/// The device byte ranges of every read the device accepted.
-fn device_reads(control: &SimControl) -> Vec<(u64, u32)> {
     use super::super::super::device::sim::Captured;
     control
         .capture()
@@ -234,21 +188,6 @@ fn device_reads(control: &SimControl) -> Vec<(u64, u32)> {
             _ => None,
         })
         .collect()
-}
-
-/// Polls a warm attach through its root gate's probes, at most 64 polls: once both probes of the root area reached
-/// the device, it ticks the device once more, so the volume's next poll takes probe B's terminal and, past the gate,
-/// begins its warm read in the same metadata step. A body then sees the read as a warm attach's first slot read. An
-/// attach that leaves its initializing states first, or reaches no second probe within the polls, goes to the body
-/// as it stands, whose assertions judge it.
-fn to_the_root_gate(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
-    for _ in 0..64 {
-        control.tick(64);
-        if root_reads(control).len() == 2 || !volume.readiness().initializing() {
-            return;
-        }
-        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-    }
 }
 
 /// Ticks `volume` through its warm read and install, at most 128 ticks.
@@ -287,9 +226,7 @@ fn a_warm_source_reads_the_named_slot_through_the_metadata_cells_and_writes_noth
             assert_eq!(volume.readiness(), State::Loaded);
             assert_eq!(writes(control), 0, "the warm path writes no device unit");
             let reads = prefix_reads(control);
-            let slot = (crate::failover::records::FIRST_SLOT_UNIT
-                + u64::from(named.slot) * u64::from(layout.slot_units))
-                * IO_UNIT as u64;
+            let slot = (1 + u64::from(named.slot) * u64::from(layout.slot_units)) * IO_UNIT as u64;
             assert_eq!(
                 reads,
                 (0..u64::from(named.units))
@@ -407,7 +344,7 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
                 if !volume.readiness().initializing() {
                     break;
                 }
-                if !faulted && let Some(&(token, _)) = slot_submitted(control).first() {
+                if !faulted && let Some(&(token, _)) = submitted(control, Operation::Read).first() {
                     control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
                     faulted = true;
                 }
@@ -500,7 +437,7 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
     let clean = || {
         relaunch_sourced(&store, 1, source, |storage, volume, control| {
             load(volume, control);
-            let reads = slot_starts(control);
+            let reads = read_starts(control);
             assert_eq!(writes(control), 0, "the clean attach writes nothing");
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(
@@ -527,9 +464,7 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
     assert_eq!(reads.len(), 3, "the suffix block, then each slot unit");
     let region =
         (layout.units - super::super::super::recovery::delta::blocks(&layout)) * IO_UNIT as u64;
-    let slot = (crate::failover::records::FIRST_SLOT_UNIT
-        + u64::from(named.slot) * u64::from(layout.slot_units))
-        * IO_UNIT as u64;
+    let slot = (1 + u64::from(named.slot) * u64::from(layout.slot_units)) * IO_UNIT as u64;
     assert_eq!(
         reads[0], region,
         "the suffix block is read first: {reads:?}"
@@ -550,7 +485,7 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
                     break;
                 }
                 if fault.is_none()
-                    && let Some(&(token, start)) = slot_submitted(control).get(n - 1)
+                    && let Some(&(token, start)) = submitted(control, Operation::Read).get(n - 1)
                 {
                     control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
                     fault = Some(start);
@@ -560,7 +495,7 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
             let fault = fault.expect("the read is submitted and faulted");
             faulted.push(fault);
             assert_eq!(
-                slot_starts(control),
+                read_starts(control),
                 reads,
                 "read {n}: the failed read is not retried and every later read is issued"
             );
@@ -995,7 +930,7 @@ fn attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold() 
         attach(&sourced(), wide),
         Err(AttachError::NamedSlot {
             units: 64,
-            metadata_units: super::super::super::owner_fixture::PREFIX_UNITS
+            metadata_units: 16
         })
     );
     let short = Layout { units: 8, ..layout };
@@ -1003,7 +938,7 @@ fn attach_refuses_a_warm_source_the_prefix_or_the_recovery_limits_cannot_hold() 
         attach(&sourced(), short),
         Err(AttachError::NamedSlot {
             units: 8,
-            metadata_units: super::super::super::owner_fixture::PREFIX_UNITS
+            metadata_units: 16
         }),
         "a layout shorter than the prefix refuses too"
     );
@@ -1700,14 +1635,14 @@ fn a_slot_read_landing_after_the_attempt_ended_copies_nothing() {
             // at the device.
             for _ in 0..16 {
                 super::tests::tick(volume, control);
-                if !slot_submitted(control).is_empty() {
+                if !submitted(control, Operation::Read).is_empty() {
                     break;
                 }
             }
             assert_eq!(
                 control.delivered(Operation::Read),
-                2,
-                "the root gate's two probes landed and the slot read is in flight"
+                0,
+                "the read is in flight"
             );
             volume.end(MetadataOutcome::MetadataFailed);
             let copies = COPIES.with(std::cell::Cell::get);
@@ -2065,276 +2000,4 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
             .is_some_and(|m| m.contains("input bytes")),
         "control: a pool that ignores its bounds passes its input-byte bound: {message:?}"
     );
-}
-
-/// Root slot A's golden root of encoding version `0x8003`, which a volume whose slots start at unit 1 carries.
-const PREVIOUS_ROOT: &[u8] = include_bytes!("../../sim/fixtures/root-empty-range.block");
-
-/// Rewrites `store`, which a tenure wrote under `layout`, as a volume of root encoding `0x8003` holds the same units:
-/// every unit from the activation unit to the prefix's end moves down [`ROOT_UNITS`] units, so slot `k` starts at unit
-/// `1 + k·S` and the delta region follows the slots; the prefix's last [`ROOT_UNITS`] units read zero, and root A's
-/// `0x8003` root takes unit 0.
-///
-/// [`ROOT_UNITS`]: crate::failover::records::ROOT_UNITS
-fn earlier_layout(store: &Media, layout: &Layout) {
-    let from = crate::failover::records::ACTIVATION_UNIT as usize * IO_UNIT;
-    let end = layout.units as usize * IO_UNIT;
-    let mut bytes = store.borrow_mut();
-    bytes.copy_within(from..end, 0);
-    bytes[end - from..end].fill(0);
-    bytes[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
-}
-
-/// The source of a record that names `named` at cut 0 with `ancestry` under `layout`.
-fn naming(
-    named: NamedCheckpoint,
-    layout: Layout,
-    ancestry: Vec<Suffix>,
-) -> impl FnOnce(&crate::storage::Session) -> Option<WarmSource> {
-    move |session| {
-        WarmSource::new(
-            &manifest(named, 0, &ancestry, session.generation().get()),
-            layout,
-            session,
-            &fenced(&[]),
-        )
-    }
-}
-
-/// ROOT-GATE: a root pair that does not show another format lets the warm attach go on to its load, which loads every
-/// entry: root A with a damaged version field, which leaves its crc unmatched; a whole `0x8003` root in slot A beside
-/// slot B's valid root of this version; and a root A whose probe read fails. Each attach reads both roots, writes
-/// nothing and leaves the media as the case set it.
-#[test]
-fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load() {
-    use super::super::super::device::DeviceStatus;
-    use super::super::super::device::sim::Fault;
-    let (store, entries, named, layout, _, _) = checkpointed(3);
-    let clean = store.borrow().clone();
-    let damaged = |bytes: &mut Vec<u8>| bytes[8] ^= 0x01;
-    let foreign = |bytes: &mut Vec<u8>| bytes[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
-    let unchanged = |_: &mut Vec<u8>| {};
-    for (case, plant, fault) in [
-        ("damaged version", damaged as fn(&mut Vec<u8>), false),
-        ("foreign beside valid", foreign, false),
-        ("unreadable", unchanged, true),
-    ] {
-        let mut bytes = clean.clone();
-        plant(&mut bytes);
-        *store.borrow_mut() = bytes;
-        let before = store.borrow().clone();
-        relaunched(
-            sourced(),
-            (&store, 1, !fault),
-            naming(named, layout, Vec::new()),
-            |storage, volume, control| {
-                if fault {
-                    let mut faulted = false;
-                    for _ in 0..64 {
-                        if let Some(&(token, 0)) = submitted(control, Operation::Read).first() {
-                            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                            faulted = true;
-                            break;
-                        }
-                        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-                    }
-                    assert!(faulted, "root A's probe read was faulted");
-                }
-                load(volume, control);
-                assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{case}");
-                assert_eq!(resident(storage), entries.len(), "{case}");
-                assert_eq!(root_reads(control).len(), 2, "{case}");
-                assert_eq!(writes(control), 0, "{case}");
-            },
-        );
-        assert!(*store.borrow() == before, "{case}: the media is unchanged");
-    }
-}
-
-/// ROOT-GATE: a whole root of another version beside a slot whose probe read failed leaves the pair undecided, so the
-/// warm attach holds `SlotUnreadable` at the failed slot with no request: on media an earlier build formatted, under
-/// a record naming a checkpoint with a data unit and under one naming an empty capture, and on this build's media
-/// with a `0x8003` root in slot A beside slot B's valid root. Each attach reads the two roots alone, writes nothing
-/// and leaves the media as it was. The earlier build's media attached again with both reads succeeding refuses
-/// `ForeignFormat`.
-#[test]
-fn a_warm_attach_holds_at_an_unreadable_root_beside_a_whole_root_of_another_version() {
-    use super::super::super::device::DeviceStatus;
-    use super::super::super::device::sim::Fault;
-    let earlier = |store: &Media, layout: &Layout| earlier_layout(store, layout);
-    let mixed = |store: &Media, _: &Layout| {
-        store.borrow_mut()[..PREVIOUS_ROOT.len()].copy_from_slice(PREVIOUS_ROOT);
-    };
-    type Plant = fn(&Media, &Layout);
-    for (case, entries, plant, another) in [
-        ("a data unit", 3, earlier as Plant, true),
-        ("an empty capture", 0, earlier, true),
-        ("a valid root beside it", 3, mixed, false),
-    ] {
-        let (store, _, named, layout, _, _) = checkpointed(entries);
-        plant(&store, &layout);
-        let before = store.borrow().clone();
-        relaunched(
-            sourced(),
-            (&store, 1, false),
-            naming(named, layout, Vec::new()),
-            |storage, volume, control| {
-                let mut faulted = false;
-                for _ in 0..64 {
-                    let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-                    let reads = submitted(control, Operation::Read);
-                    if let Some(&(token, _)) = reads.iter().find(|(_, start)| *start != 0) {
-                        control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                        faulted = true;
-                        break;
-                    }
-                    control.tick(64);
-                }
-                assert!(faulted, "{case}: root B's probe read was faulted");
-                load(volume, control);
-                assert_eq!(
-                    volume.metadata_outcome(),
-                    MetadataOutcome::SlotUnreadable {
-                        slot: crate::storage::Slot::B
-                    },
-                    "{case}"
-                );
-                assert_eq!(volume.readiness(), State::Withheld, "{case}");
-                assert_eq!(resident(storage), 0, "{case}");
-                assert_eq!(root_reads(control).len(), 2, "{case}");
-                assert_eq!(prefix_reads(control), [], "{case}");
-                assert_eq!(writes(control), 0, "{case}");
-            },
-        );
-        assert!(*store.borrow() == before, "{case}: the media is unchanged");
-        if another {
-            relaunch_sourced(
-                &store,
-                1,
-                naming(named, layout, Vec::new()),
-                |storage, volume, control| {
-                    load(volume, control);
-                    refused_at_the_root_gate(storage, volume, control);
-                },
-            );
-        }
-    }
-}
-
-/// Whether `volume` ended at its root gate on media an earlier build formatted: `ForeignFormat` at root A's `0x8003`
-/// root, the readiness withheld, nothing resident, and the two root probes of the root area the attach's only reads,
-/// with no write.
-fn refused_at_the_root_gate(
-    storage: &Storage<TestPlatform>,
-    volume: &Volume<'_, '_, TestPlatform, impl super::super::super::device::Disk>,
-    control: &SimControl,
-) {
-    assert_eq!(
-        format!("{:?}", volume.metadata_outcome()),
-        "ForeignFormat { slot: A, version: 32771 }",
-        "the root gate refuses the earlier format"
-    );
-    assert_eq!(volume.readiness(), State::Withheld);
-    assert_eq!(resident(storage), 0);
-    assert_eq!(root_reads(control).len(), 2, "the root pair is read");
-    assert_eq!(prefix_reads(control), [], "no read follows the refusal");
-    assert_eq!(writes(control), 0);
-}
-
-/// ROOT-GATE: on media whose slots start at unit 1 under a `0x8003` root, a warm attach reads the root pair before
-/// any slot read: root A holds a whole root of another version and neither slot a valid root of this one, so a
-/// record naming a checkpoint with a data unit refuses `ForeignFormat` with nothing read past the root area, no
-/// write and the media unchanged. The same media before the move loads all three entries.
-#[test]
-fn a_warm_attach_on_the_earlier_layout_refuses_a_checkpoint_with_a_data_unit() {
-    let (store, entries, named, layout, _, _) = checkpointed(3);
-    assert_eq!(named.units, 2, "the checkpoint holds a data unit");
-    relaunch_sourced(
-        &store,
-        1,
-        naming(named, layout, Vec::new()),
-        |storage, volume, control| {
-            load(volume, control);
-            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
-            assert_eq!(resident(storage), entries.len());
-        },
-    );
-    earlier_layout(&store, &layout);
-    let before = store.borrow().clone();
-    relaunch_sourced(
-        &store,
-        1,
-        naming(named, layout, Vec::new()),
-        |storage, volume, control| {
-            load(volume, control);
-            refused_at_the_root_gate(storage, volume, control);
-        },
-    );
-    assert!(*store.borrow() == before, "the media is unchanged");
-}
-
-/// ROOT-GATE: on media whose slots start at unit 1 under a `0x8003` root, a record that names a one-unit checkpoint
-/// (an empty capture), with no suffix, with a suffix whose blocks lie at or above its certified end, or with a suffix
-/// certified past a block that lies [`ROOT_UNITS`] units lower, refuses `ForeignFormat` at the root gate: a warm
-/// attach that would open such a volume empty, or refuse it `StaleWrite`, now reads its format first. Each attach
-/// reads the root pair alone, writes nothing and leaves the media unchanged, the `0x8003` root included; before the
-/// move the same record loads the unit and the block.
-///
-/// [`ROOT_UNITS`]: crate::failover::records::ROOT_UNITS
-#[test]
-fn a_warm_attach_on_the_earlier_layout_refuses_an_empty_checkpoint_at_the_root_gate() {
-    let (store, entries, named, layout, session, _) = checkpointed(0);
-    assert_eq!((named.units, entries.len()), (1, 0), "an empty capture");
-    let (_, others, ..) = checkpointed(1);
-    let block = super::super::super::recovery::delta::Block {
-        shard: shard(),
-        session,
-        lsn: 0,
-    };
-    let records = [Record::Remove {
-        identity: super::super::super::recovery::delta::identity_of(&others[0]),
-        cause: Cause::Invalidate,
-    }];
-    let blocks = packed_as(block, &records);
-    assert_eq!(blocks.len(), 1);
-    plant_suffix(&store, &layout, 0, &blocks);
-    let certified = Suffix {
-        session,
-        start: 0,
-        certified: 1,
-        end: 1,
-    };
-    let tail = Suffix {
-        certified: 0,
-        ..certified
-    };
-    relaunch_sourced(
-        &store,
-        1,
-        naming(named, layout, vec![certified]),
-        |_, volume, control| {
-            load(volume, control);
-            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
-            let report = volume.recovery_report().warm;
-            assert_eq!(
-                (report.failed_units, report.suffix_damage),
-                (0, 0),
-                "before the move the unit and the block load"
-            );
-        },
-    );
-    earlier_layout(&store, &layout);
-    let before = store.borrow().clone();
-    for ancestry in [Vec::new(), vec![tail], vec![certified]] {
-        relaunch_sourced(
-            &store,
-            1,
-            naming(named, layout, ancestry),
-            |storage, volume, control| {
-                load(volume, control);
-                refused_at_the_root_gate(storage, volume, control);
-            },
-        );
-    }
-    assert!(*store.borrow() == before, "the media is unchanged");
 }

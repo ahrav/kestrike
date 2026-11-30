@@ -464,7 +464,7 @@ fn watermark_label(alarm: Watermark) -> &'static str {
     }
 }
 
-pub(crate) fn exit_label(status: ExitStatus) -> &'static str {
+fn exit_label(status: ExitStatus) -> &'static str {
     match status {
         ExitStatus::Received => "received",
         ExitStatus::Draining => "draining",
@@ -771,22 +771,6 @@ fn assert_labels_match(contract: &Value) {
             if field == "recovery.store" {
                 // A store class names the error its refusing check carries.
                 bytes[ENTRY + 196] = 24;
-            }
-            if field == "withdrawal"
-                && usize::from(code)
-                    .checked_sub(first)
-                    .and_then(|at| labels.get(at))
-                    == Some(&"unverified")
-            {
-                // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-                let serving = contract["labels"]["serving"].as_array().unwrap();
-                let withdrawn = serving
-                    .iter()
-                    .position(|label| label == "withdrawn")
-                    .unwrap();
-                let first = contract["label_first_code"]["serving"].as_u64().unwrap() as usize;
-                bytes[label_offset("serving")] = (withdrawn + first) as u8;
-                bytes[label_offset("serving") + 1] &= !4;
             }
             if field == "retention.first_damage" && [0, 5].contains(&code) {
                 // No damage reads no failed or unread unit, and an unread first damage reads unread units alone.
@@ -1352,18 +1336,9 @@ fn fields_and_fixtures() {
             role: Some(v),
             ..base
         }))
-        .chain(WITHDRAWALS.iter().map(|&v| match v {
-            // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified => VolumeEntry {
-                withdrawal: Some(v),
-                serving: Some(serving::State::Withdrawn),
-                flip: false,
-                ..base
-            },
-            v => VolumeEntry {
-                withdrawal: Some(v),
-                ..base
-            },
+        .chain(WITHDRAWALS.iter().map(|&v| VolumeEntry {
+            withdrawal: Some(v),
+            ..base
         }))
         .chain(REFUSALS.iter().map(|&v| VolumeEntry {
             refusal: Some(v),
@@ -1505,13 +1480,6 @@ fn fields_and_fixtures() {
             },
             "unsupported",
         ),
-        (
-            MetadataOutcome::ForeignFormat {
-                slot: crate::storage::Slot::A,
-                version: 0x8003,
-            },
-            "foreign-format",
-        ),
         (MetadataOutcome::Collided, "collided"),
         (
             MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
@@ -1616,7 +1584,7 @@ fn fields_and_fixtures() {
             exit: None,
             pressure: Pressure {
                 ancestry: known(2, 4),
-                frontier: known(20, 49),
+                frontier: known(20, 57),
                 full: known(0, 3),
                 ..unavailable_pressure()
             },
@@ -1835,7 +1803,7 @@ fn fields_and_fixtures() {
                 entry.pressure.frontier,
                 entry.pressure.full
             ),
-            (known(4, 4), known(8, 49), known(1, 3)),
+            (known(4, 4), known(8, 57), known(1, 3)),
             "a full chain reads full through the owner's entry"
         );
         // A refused charge in the share's window open at the report adds the share to `full`; the next window,
@@ -2666,10 +2634,9 @@ fn snapshot(scene: &Scene<'_, '_>, store: &Shared, keys: &[StoreKey; 2]) -> Snap
 /// REPORTS-CONFER-NO-AUTHORITY: producing, sealing and accepting reports, including foreign reports that name the
 /// owner's shard under a later owner or a flipped standby, and a reconciler status that rows the shard as cold,
 /// leaves the owner's reports and authority and the device double's command counters unchanged, and the report
-/// module's lines other than whole-line comments, its status files included, name no write path and no `Reconciler`
-/// handle, which a handle planted in the status builder shows. The loop holds no store handle, so the store double's
-/// commits and replies stay unchanged with it; one store write and one authority event afterwards each change the
-/// snapshot, so the snapshot detects both kinds of change.
+/// module's lines other than whole-line comments, its status files included, name no write path. The loop holds no store handle, so the store double's commits and replies stay unchanged with it; one
+/// store write and one authority event afterwards each change the snapshot, so the snapshot detects both kinds of
+/// change.
 #[test]
 fn report_grants_no_authority() {
     scene(&[], |mut scene| {
@@ -2693,13 +2660,11 @@ fn report_grants_no_authority() {
         let mut writer = fixed(host(1), BOOT, 1);
         let mut foreign = fixed(host(2), BOOT, 1);
         let mut reader = Reader::default();
-        // A filled driver part on alternate cycles, beside the empty one: every part present, the recovery status
-        // before any attempt included.
+        // A filled driver part on alternate cycles, beside the empty one.
         let filled = Observed {
             enumeration: Enumeration::Matches,
             alarm: Some(crate::storage::store::Alarm::Clear),
             store: Some(crate::storage::store::Tally::default()),
-            recovery: Some(RecoveryStatus::NO_ATTEMPT),
             captures: Captures {
                 refused: Some(0),
                 abandoned: Some(0),
@@ -2708,6 +2673,7 @@ fn report_grants_no_authority() {
             suffix_due: Some(crate::storage::checkpoint::SuffixDue::default()),
             roll_due: Some(false),
             roll_active: Some(false),
+            ..Observed::UNAVAILABLE
         };
         for cycle in 0..64 {
             let at = cycle * PERIOD.get();
@@ -2804,18 +2770,7 @@ fn report_grants_no_authority() {
         write_paths(&planted)
     });
     assert_eq!(found, PLANTS.map(|_| vec![(recovery.to_owned(), "Device")]));
-    let build = "failover/report/status/build.rs";
-    let planted: Vec<(String, String)> = sources
-        .iter()
-        .filter(|(path, _)| path == build)
-        .map(|(path, text)| (path.clone(), format!("{text}\n{RECONCILER_PLANT}")))
-        .collect();
-    assert_eq!(write_paths(&planted), [(build.to_owned(), "Reconciler")]);
 }
-
-/// A status source that takes the reconciler's handle and retires a volume through `Reconciler::retire`, an entry
-/// point no gate guards and whose call matches no write spelling, so the guard must report the handle itself.
-const RECONCILER_PLANT: &str = "fn planted<S: Store, L: WatermarkLog>(reconciler: &mut Reconciler<S, L>, shard: Shard, volume: VolumeId) {\n    let _ = reconciler.retire(shard, volume);\n}\n";
 
 /// Inside a block comment or string literal, `//` leaves the closing delimiter active, so the guard must report the
 /// `Device` use in the following function signature.
@@ -2844,7 +2799,7 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
         "designate",
         ".run(",
     ];
-    const HANDLES: [&str; 4] = ["Device", "LocalRecords", "LocalSource", "Reconciler"];
+    const HANDLES: [&str; 3] = ["Device", "LocalRecords", "LocalSource"];
     let mut found = Vec::new();
     for (path, text) in sources {
         let code: Vec<&str> = text
@@ -2868,10 +2823,9 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
 
 /// The non-test sources that name `HostReport` or `VolumeEntry`: the report module, the readers that take a candidate
 /// host, its headroom or its entries from an accepted report, the owner that builds an entry, the population proofs
-/// that build a candidate's report, the host agent and link that build and carry a host's entries, the standby's
-/// wait that builds its own entry, and the deploy gate and its phase, which grade admitted actions from accepted
-/// reports.
-const READERS: [&str; 16] = [
+/// that build a candidate's report, the host agent and link that build and carry a host's entries, and the standby's
+/// wait that builds its own entry.
+const READERS: [&str; 13] = [
     "failover/report.rs",
     "failover/report/status/build.rs",
     "failover/standbys.rs",
@@ -2885,9 +2839,6 @@ const READERS: [&str; 16] = [
     "host/link.rs",
     "host/agent.rs",
     "host/recover.rs",
-    "failover/rollout/gate.rs",
-    "failover/rollout/grade.rs",
-    "failover/zone_loop/deploy.rs",
 ];
 
 /// Whether the tokens of `text` include `HostReport` or `VolumeEntry`. A token is a slice of its source, so a source
@@ -3101,8 +3052,7 @@ fn largest(at: usize) -> VolumeEntry {
         withheld: true,
         quarantine: true,
         flip: true,
-        // The last label, `unverified`, stands with no flip request, so the flip takes the label before it.
-        withdrawal: WITHDRAWALS.iter().rev().nth(1).copied(),
+        withdrawal: last(WITHDRAWALS),
         refusal: last(REFUSALS),
         enumeration: last(ENUMERATIONS).unwrap(),
         watermark: last(WATERMARKS).unwrap(),
@@ -3243,44 +3193,6 @@ fn a_maximum_report_seals_and_accepts_at_max_len() {
         entries,
     };
     assert_eq!(report, expected);
-}
-
-/// CLOSED-LABELS: a lapsed deferral's withdrawal reads `unverified` with no flip request, under the serving state
-/// `Withdrawn` or `Closed`. An entry that carries the label beside a flip request, or beside another serving state,
-/// refuses at `VolumeEntry::encode`, at the decoder and at `Writer::seal` with `Field`.
-#[test]
-fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
-    let (state, entries) = owner_serving();
-    let unverified = VolumeEntry {
-        withdrawal: Some(Withdrawal::Unverified),
-        ..entries[0]
-    };
-    for serving in [serving::State::Withdrawn, serving::State::Closed] {
-        let entry = VolumeEntry {
-            serving: Some(serving),
-            ..unverified
-        };
-        let bytes = entry.encode().unwrap();
-        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry), "{serving:?}");
-    }
-    let flipped = VolumeEntry {
-        serving: Some(serving::State::Withdrawn),
-        flip: true,
-        ..unverified
-    };
-    let serving = VolumeEntry {
-        serving: Some(serving::State::Serving),
-        ..unverified
-    };
-    for invalid in [flipped, serving] {
-        assert_eq!(invalid.encode(), Err(ReportError::Field), "{invalid:?}");
-        assert_eq!(
-            VolumeEntry::decode(&entry_bytes(&invalid)),
-            Err(ReportError::Field)
-        );
-        let refused = writer(1).seal(&state, &[invalid], 0, 0);
-        assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
-    }
 }
 
 /// The public entry codec: `VolumeEntry::encode` returns only bytes `VolumeEntry::decode` accepts, so an entry with a
@@ -3911,37 +3823,6 @@ fn a_boot_outside_the_window_drops_until_its_clock_passes_the_oldest_kept_boot()
     );
 }
 
-/// `accept_boot` names the slot of each accepted report's boot: a new boot takes the next slot until [`BOOTS`] are
-/// kept, then the slot of the lowest seal time, the first on a tie, and a kept boot's higher sequence keeps its slot.
-#[test]
-fn accept_boot_names_the_slot_the_reader_keeps_the_boot_in() {
-    let (state, entries) = standby_unavailable();
-    let report = |boot: u8, next, at| {
-        fixed(host(WRITER_HOST), [boot; 16], next)
-            .seal(&state, &entries, at, 0)
-            .unwrap()
-    };
-    let mut reader = Reader::default();
-    let mut admitted = |bytes: Vec<u8>| reader.accept_boot(&bytes, key_of).unwrap().1;
-    let new = |slot| BootAdmission::New { slot };
-    let kept = |slot| BootAdmission::Kept { slot };
-    for (slot, (boot, at)) in [(0x52, 300), (0x53, 200), (0x54, 400), (0x55, 200)]
-        .into_iter()
-        .enumerate()
-    {
-        assert_eq!(admitted(report(boot, 1, at)), new(slot));
-    }
-    assert_eq!(
-        admitted(report(0x56, 1, 500)),
-        new(1),
-        "the first of two slots sealed at 200"
-    );
-    assert_eq!(admitted(report(0x57, 1, 600)), new(3));
-    assert_eq!(admitted(report(0x54, 2, 410)), kept(2));
-    assert_eq!(admitted(report(0x52, 2, 310)), kept(0));
-    assert_eq!(admitted(report(0x58, 1, 700)), new(0));
-}
-
 /// A boot's `sealed_at_us` stays nondecreasing across wall-clock steps, so a delayed lower sequence of a kept boot
 /// drops by its high-water, and after the boot leaves the window its earlier reports, including a replay of an
 /// accepted one, drop by the lowest kept seal time.
@@ -4238,7 +4119,7 @@ fn exit_status_and_build_identity() {
 #[test]
 fn the_history_pressure_reads_the_chain_and_the_required_delta_history() {
     let layout = crate::failover::records::Layout {
-        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 2 + 16,
+        units: 1 + 3 * 2 + 16,
         slots: 3,
         slot_units: 2,
         entries: 41,
@@ -4324,7 +4205,7 @@ fn the_history_pressure_reads_the_chain_and_the_required_delta_history() {
         unavailable_pressure()
     );
     let narrow = crate::failover::records::Layout {
-        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 2 + 8,
+        units: 1 + 3 * 2 + 8,
         ..layout
     };
     let past = Pressure::recorded(Some(&record), Some(&narrow), false);
@@ -4334,7 +4215,7 @@ fn the_history_pressure_reads_the_chain_and_the_required_delta_history() {
         "a history past the region saturates the frontier and counts as full"
     );
     let regionless = crate::failover::records::Layout {
-        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 2,
+        units: 1 + 3 * 2,
         ..layout
     };
     let at_rest = ShardRecord {
@@ -4357,7 +4238,7 @@ fn the_history_pressure_reads_the_chain_and_the_required_delta_history() {
 fn the_unresolved_history_gauge_counts_quarantined_and_unsettled_slots() {
     use crate::storage::checkpoint::PossiblyNamed;
     let layout = crate::failover::records::Layout {
-        units: crate::failover::records::FIRST_SLOT_UNIT + 3 * 2,
+        units: 1 + 3 * 2,
         slots: 3,
         slot_units: 2,
         entries: 41,
@@ -4525,102 +4406,5 @@ fn an_observation_moves_an_exit_by_its_authority_and_record() {
                 assert_eq!(after, expected, "{start:?}, stopped {stopped}, {name}");
             }
         }
-    }
-}
-
-/// HELD-RESTART-SHAPE: an entry of phase held whose recovery part is the unknown-bump hold and that carries a tenure
-/// decodes only as the held restart's diagnostic entry ([`VolumeEntry::held_restart`]), so a reader that keys on the
-/// tenure tells that entry apart by phase and recovery. The diagnostic entry with one more field present, a present
-/// zero count or an exit request among them, is refused as a field; the same field beside another recovery part or
-/// another phase decodes, as does such an entry with no tenure.
-#[test]
-fn a_held_unknown_bump_entry_decodes_only_in_the_held_restart_s_shape() {
-    let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
-    let held = crate::host::agent::tests::held_final(&read, crate::host::link::tests::run(7))
-        .entry
-        .expect("the held restart's entry");
-    assert!(held.held_restart());
-    assert_eq!(VolumeEntry::decode(&entry_bytes(&held)), Ok(held));
-    let operation = ExitOperation::new([7; 16]).unwrap();
-    let departures = [
-        (
-            "served",
-            VolumeEntry {
-                served: Some(0),
-                ..held
-            },
-        ),
-        (
-            "read defects",
-            VolumeEntry {
-                read_defects: Some(0),
-                ..held
-            },
-        ),
-        (
-            "report age",
-            VolumeEntry {
-                report_age_us: Some(0),
-                ..held
-            },
-        ),
-        (
-            "exit request",
-            VolumeEntry {
-                exit: Some(Exit {
-                    operation,
-                    status: ExitStatus::Received,
-                }),
-                ..held
-            },
-        ),
-        (
-            "role",
-            VolumeEntry {
-                role: Some(RecordedRole::Standby),
-                ..held
-            },
-        ),
-    ];
-    let untenured = VolumeEntry {
-        tenure: None,
-        served: Some(0),
-        ..held
-    };
-    assert!(!untenured.held_restart());
-    assert_eq!(
-        VolumeEntry::decode(&entry_bytes(&untenured)),
-        Ok(untenured),
-        "an entry with no tenure joins no tenure and decodes"
-    );
-    for (name, departed) in departures {
-        assert!(!departed.held_restart(), "{name}");
-        assert_eq!(
-            VolumeEntry::decode(&entry_bytes(&departed)),
-            Err(ReportError::Field),
-            "{name}"
-        );
-        assert_eq!(departed.encode(), Err(ReportError::Field), "{name}");
-        let other_phase = VolumeEntry {
-            phase: Some(Phase::Parked),
-            ..departed
-        };
-        assert_eq!(
-            VolumeEntry::decode(&entry_bytes(&other_phase)),
-            Ok(other_phase),
-            "{name} under phase parked"
-        );
-        let other_recovery = VolumeEntry {
-            recovery: Recovery {
-                store: Some(StoreClass::Unavailable),
-                ..departed.recovery
-            },
-            ..departed
-        };
-        assert_eq!(
-            VolumeEntry::decode(&entry_bytes(&other_recovery)),
-            Ok(other_recovery),
-            "{name} under store class unavailable"
-        );
     }
 }

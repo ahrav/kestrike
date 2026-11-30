@@ -29,7 +29,7 @@ use super::exit::{Exit, Refusal, Rerun};
 use super::fencer::{Fencer, Release};
 use super::gate::HostGate;
 use super::inputs::{self, Inputs};
-use super::link::{Run, Status, StatusCell};
+use super::link::{Status, StatusCell};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -201,12 +201,6 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     /// [`Restarted::lineage`]: crate::failover::restart::Restarted::lineage
     pub fn lineage(&self) -> bool {
         self.lineage
-    }
-
-    /// The `(g, owner, E)` of the tenure's session, the value `serve::start_up` reads as it brings the tenure up.
-    #[cfg(test)]
-    pub(crate) fn target(&self) -> Target {
-        self.authority.session().target()
     }
 }
 
@@ -395,10 +389,8 @@ pub struct Signals<'w, W, N, T> {
     /// Waits until the view period passed or `bound_us` microseconds of it passed, whichever comes first, on the
     /// clock `now` reads, and returns whether the view period passed. The arm calls it with a bound of at most
     /// [`STATUS_US`] and at most half of `window_us`, and of one microsecond at least, so it publishes and reads
-    /// `nominations` between the calls of a longer period. A view period of at most [`STALE_US`] keeps a healthy wait's
-    /// status fresh at the agent between role reads; a longer one ends the republication of a read once that read is
-    /// [`STALE_US`] old, and the agent, which dates a status at its arrival, keeps that read's last copy fresh for
-    /// [`STALE_US`] past its arrival and then holds no fresh status of the wait until a later role read publishes.
+    /// `nominations` between the calls of a longer period. A view period of at most [`STALE_US`] keeps a healthy wait's status fresh at the agent between
+    /// role reads; a longer one leaves the agent without a fresh status once the last read is [`STALE_US`] old.
     pub period: W,
     /// Takes the pending witness of a nomination of this standby's shard. The source holds at most one witness: a
     /// witness the host's detector sends replaces an unread one, and a call takes it, so an expired witness never
@@ -409,8 +401,8 @@ pub struct Signals<'w, W, N, T> {
     pub now: T,
     /// The link status cell the owner's phases publish to, which the host agent takes the waiting status from.
     pub status: &'w StatusCell,
-    /// The process id and incarnation the waiting status names, as the starter gave them to this run.
-    pub run: Run,
+    /// The process id the waiting status names.
+    pub pid: u32,
     /// The detector window in microseconds, which is the lifetime of a witness at its mint: the validated
     /// `WatchBounds::detect.h` of the host's agent. The arm bounds each call of `period` by half of it, and by one
     /// microsecond at least, so a witness delivered during a call waits at most that bound for the arm to take it,
@@ -440,8 +432,6 @@ pub struct Signals<'w, W, N, T> {
 ///   reads, so a record that changes after the role read costs at most one view period.
 ///   The takeover requires the enrolled pair, so the witness read from `signals.nominations` waits until after the
 ///   enrollment period.
-///   For a named standby, a missing attach, an ended attach, or a live unenrolled attach that fails
-///   `records_admit_standby` makes the role read the period's last request, and `pending` keeps the latest witness.
 ///   An enrolled named standby reads `signals.nominations` each period and runs the takeover a witness starts.
 /// - `Role::Standby`, when `signals.nominations` returns a witness that [`Takeover::nominated`] accepts at
 ///   `signals.now()`: [`Takeover::run`] in the same period through `fencer`, over the peers `instance` resolves in
@@ -464,21 +454,21 @@ pub struct Signals<'w, W, N, T> {
 ///
 /// STANDBY-PUBLISHES: each view period whose role read returns a waiting role (`Standby`, `Unnamed` or `Retired`)
 /// publishes that read's status to `signals.status` before the period acts on it: phase `Standby`, the process id
-/// and incarnation `signals.run`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no
-/// tenure and no serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live
-/// attach that binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
-/// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable. The
-/// arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
+/// `signals.pid`, the shard record's `(g, owner, E)` as its target, no tenure, and an entry with no tenure and no
+/// serving state whose role is `Standby` while the volume read lists this host's enrolled pair for a live attach that
+/// binds this host's instance or none, on an active volume the shard record names active, and `Unrecorded`
+/// otherwise, with `named` and `volume_state` from the same records and every other field absent or unavailable.
+/// The arm waits out a view period in calls of `signals.period` bounded by the smaller of [`STATUS_US`] and half of
 /// `signals.window_us`, and by one microsecond at least. After each call that returns before the period passed, and
-/// after a failed role read, it publishes the last successful read's status again once its last accepted publication is
-/// [`STATUS_US`] old or the cell refused it, while that read is less than [`STALE_US`] old, so the gap between accepted
-/// publications is [`STATUS_US`] plus the time of the calls, the role read and the act between them. The agent dates a
-/// status at its arrival, so it can hold a republished read for up to [`STALE_US`] past that read's last republication.
-/// A witness that `signals.nominations` returns between the calls ends the period, so the arm takes a witness within
-/// half a detector window of its delivery, and the role read and the takeover follow in the other half while the
-/// witness is live, where that half covers them (`Signals::window_us`); at most one role read is added per witness the
-/// agent sends. A set stop flag ends the period at the next call. Publishing adds no store request, no store write and
-/// no device command.
+/// after a failed role read, it publishes the last successful read's status again once its last accepted
+/// publication is [`STATUS_US`] old or the cell refused it, while that read is less than [`STALE_US`] old, so the
+/// gap between accepted publications is [`STATUS_US`] plus the time of the calls, the role read and the act between
+/// them. The agent dates a status at its arrival, so it can hold a republished read for up to [`STALE_US`] past
+/// that read's last republication. A witness that `signals.nominations` returns between the calls ends the period,
+/// so the arm takes a witness within half a detector window of its delivery, and the role read and the takeover
+/// follow in the other half while the witness is live, where that half covers them (`Signals::window_us`); at most
+/// one role read is added per witness the agent sends. A set stop flag ends the period at the next call.
+/// Publishing adds no store request, no store write and no device command.
 ///
 /// `local` reads the record `persist` makes durable, replacements during this call included; one owner lock
 /// behind both gives that.
@@ -521,7 +511,7 @@ where
         nominations,
         now,
         status,
-        run,
+        pid,
         window_us,
     } = signals;
     let holder = *inputs.holder();
@@ -540,9 +530,9 @@ where
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
     let pending = Cell::new(None);
-    let witness = || {
-        let taken = pending.take();
-        (nominations.borrow_mut())().or(taken)
+    let witness = || match (nominations.borrow_mut())() {
+        Some(latest) => Some(latest),
+        None => pending.take(),
     };
     // A delivered witness waits unread for at most half its lifetime, and the role read has the other half.
     let bound = STATUS_US.min(window_us / 2).max(1);
@@ -558,7 +548,7 @@ where
     // A takeover's refusal that ends the incarnation leaves the wait as its exit with the refusal's class.
     let act = |read: Surveyed, client: &mut Client<S, L>| {
         if let Ok((Role::Unnamed | Role::Standby { .. } | Role::Retired, volume, shard)) = &read {
-            let standing = standing((&holder, inputs.shard(), run), volume, shard);
+            let standing = standing((&holder, inputs.shard(), pid), volume, shard);
             publisher.publish(standing, now());
         }
         match read {
@@ -584,7 +574,6 @@ where
                 None
             }
             Ok((Role::Unnamed, ..)) => None,
-            Ok((Role::Standby { .. }, volume, _)) if volume.enrolled(holder.host).is_none() => None,
             Ok((Role::Standby { .. }, volume, _)) => {
                 let witness = witness()?;
                 let peers = inputs::peers(&holder, &volume, instance)?;
@@ -626,7 +615,7 @@ where
 /// otherwise. The entry's `named` and `volume_state` come from the same two records, and every other field is
 /// absent or unavailable.
 pub(crate) fn standing(
-    (holder, shard, run): (&Holder, Shard, Run),
+    (holder, shard, pid): (&Holder, Shard, u32),
     volume: &VolumeRecord,
     record: &ShardRecord,
 ) -> Status {
@@ -647,24 +636,23 @@ pub(crate) fn standing(
     Status {
         target: Some(Target::of(record)),
         entry: Some(entry),
-        ..Status::idle(shard, holder.volume, run, Phase::Standby)
+        ..Status::idle(shard, holder.volume, pid, Phase::Standby)
     }
 }
 
 /// The final status of an incarnation whose restart held after a bump whose reply is unknown (HELD-RESTART), for the
-/// volume of `holder` and the run `run`, its process id and incarnation: phase `Held` with no tenure, `target` the
-/// `(g, owner, E)` the restart read, the exit label `held`, and the diagnostic entry [`VolumeEntry::held_restart`]
-/// names, whose tenure is `(g, 2E)` and whose recovery part is `recovery` once `refusal` ends its running attempt at
-/// `now_us`. The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it. `None`
-/// for every other end: an exit other than [`Exit::Held`], a hold of another refusal class, no refusal, a `recovery`
-/// with no running attempt for the refusal to end, and a read at `E = 0`.
+/// volume of `holder` and process `pid`: phase `Held` with no tenure, `target` the `(g, owner, E)` the restart read,
+/// the exit label `held`, and the diagnostic entry [`VolumeEntry::held_restart`] names, whose tenure is `(g, 2E)`
+/// and whose recovery part is `recovery` once `refusal` ends its running attempt at `now_us`. The status carries no
+/// tenure, so no heartbeat entry, progress baseline or count derives from it. `None` for every other end: an exit
+/// other than [`Exit::Held`], a hold of another refusal class, no refusal, a `recovery` with no running attempt for
+/// the refusal to end, and a read at `E = 0`.
 ///
 /// The caller hands the status over with [`hand_over`] and finishes or abandons the hand-over before the volume's
 /// next incarnation starts (the STARTING-ORDER rule of [`super`]), so the hand-over never replaces a successor's
-/// untaken status in the cell; the status carries `run`'s incarnation, by which the agent drops it once it has taken
-/// a successor's status.
+/// status.
 pub fn held_status(
-    (holder, shard, run): (&Holder, Shard, Run),
+    (holder, shard, pid): (&Holder, Shard, u32),
     (exit, refusal): (&Exit, Option<RecoveryRefusal>),
     mut recovery: RecoveryStatus,
     now_us: u64,
@@ -688,7 +676,7 @@ pub fn held_status(
         target: Some(target),
         entry: Some(entry),
         ended: Some(Exited::Held),
-        ..Status::idle(shard, holder.volume, run, Phase::Held)
+        ..Status::idle(shard, holder.volume, pid, Phase::Held)
     })
 }
 

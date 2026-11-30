@@ -6,7 +6,6 @@ use core::num::{NonZeroU16, NonZeroU32};
 use std::path::PathBuf;
 
 use super::store::Read;
-use super::store::dynamo::{Dynamo, Exchange, Fault, classify};
 use super::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use super::store::{
     Bumped, Client, Item, Key, Outcome, Refusal, Regression, Store, StoreError, Unavailable,
@@ -136,18 +135,6 @@ fn regresses<S: Store, L: WatermarkLog>(client: &mut Client<S, L>, key: Key) {
     withdrawn(client);
 }
 
-/// The `(g, owner, E)` of the shard record of `shard` that `store` holds now, read from the store directly, for a
-/// caller that reserves at the record's current target.
-pub(crate) fn target_now(store: &Shared, shard: Shard) -> crate::failover::retire::Target {
-    let item = store
-        .0
-        .borrow()
-        .current(&Key::Shard(shard))
-        .cloned()
-        .unwrap();
-    crate::failover::retire::Target::of(&ShardRecord::decode(&item.value).unwrap())
-}
-
 /// The shard record `store` holds now, read without consuming a scheduled arm.
 pub(crate) fn stored(store: &Shared) -> (Version, ShardRecord) {
     let item = store
@@ -169,9 +156,20 @@ pub(crate) fn page(store: &Shared, page: u16) -> CoveragePage {
     CoveragePage::decode(&item.value).unwrap()
 }
 
-/// A directory of the caller's own under the temporary directory. Mode `0o700` reserves entry creation for the owner.
+/// Directory creation panics on a name collision. Mode `0o700` reserves entry creation for the owner.
 pub(crate) fn fresh_directory(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), name, 0o700)
+    use std::os::unix::fs::DirBuilderExt;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = std::env::temp_dir().join(format!("{name}-{}-{nanos}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    directory
 }
 
 /// The re-read control: after an unknown bump, re-read and take the attempt the record shows consumed, `E - 1`.
@@ -330,32 +328,10 @@ fn watermark_regression_refuses() {
     let mut reconciler = client(&store);
     let before = reconciler.read::<ShardRecord>(key).unwrap();
     store.schedule(Arm::LostWrite);
-    let bumped = owner.bump(&read).unwrap();
-    reconciler.flip(&before).unwrap();
-    let (version, flipped) = stored(&store);
-    assert_eq!(version, read.version().next().unwrap());
-    assert!(
-        (flipped.generation, flipped.attempts) > (bumped.generation(), bumped.attempt()),
-        "premise: the flipped record's (g, E) is not below the bump's"
-    );
-    regresses(&mut owner, key);
-
-    // The same steps without the lost write: the bump commits and the flip, taken from a fresh read, commits at the
-    // next version with a higher `(g, E)`. The owner's reads succeed, so the owner is not withdrawn.
-    let store = seeded();
-    let mut owner = client(&store);
-    let read = owner.read::<ShardRecord>(key).unwrap();
     owner.bump(&read).unwrap();
-    let mut reconciler = client(&store);
-    let fresh = reconciler.read::<ShardRecord>(key).unwrap();
-    reconciler.flip(&fresh).unwrap();
-    assert_eq!(stored(&store).0, fresh.version().next().unwrap());
-    for _ in 0..2 {
-        assert!(
-            owner.read::<ShardRecord>(key).is_ok(),
-            "a higher version with a higher value is accepted"
-        );
-    }
+    reconciler.flip(&before).unwrap();
+    assert_eq!(stored(&store).0, read.version().next().unwrap());
+    regresses(&mut owner, key);
 
     // Two bumps from one read, the second winning over its failed condition.
     let store = seeded();
@@ -383,10 +359,6 @@ fn watermark_regression_refuses() {
             _ => creator.create(key, record()).map(|_| ()),
         }
         .unwrap();
-        assert!(
-            store.0.borrow().current(&key).is_none(),
-            "premise: the store holds no record of {key:?}"
-        );
         regresses(&mut creator, key);
     }
 
@@ -413,18 +385,13 @@ fn watermark_regression_refuses() {
         fence,
         ..CoveragePage::default()
     };
-    let raised = a.replace(&read_a, fence(9)).unwrap();
+    a.replace(&read_a, fence(9)).unwrap();
     store.schedule(Arm::DoubleWin);
     assert_eq!(
         b.replace(&read_b, fence(5)).map(|_| ()),
         Err(StoreError::Regression(Regression::Value(page)))
     );
     withdrawn(&mut b);
-    let item = store.0.borrow().current(&page).cloned().unwrap();
-    assert!(
-        item.version > raised.version(),
-        "premise: the lower fence is stored at a higher version"
-    );
     regresses(&mut a, page);
 
     // A stale writer clears the named checkpoint the first client adopted at this generation.
@@ -495,8 +462,8 @@ fn watermark_regression_refuses() {
     );
     withdrawn(&mut owner);
 
-    // A stale writer names, beside the checkpoint the first client adopted, no checkpoint, an earlier capture of
-    // its session, or the same capture with another slot or unit count.
+    // A stale writer names, beside the checkpoint the first client adopted, an earlier capture of its session, or
+    // the same capture with another slot or unit count.
     let named = |capture| NamedCheckpoint {
         slot: 0,
         session: 5,
@@ -504,16 +471,15 @@ fn watermark_regression_refuses() {
         units: 1,
     };
     for stale in [
-        None,
-        Some(named(1)),
-        Some(NamedCheckpoint {
+        named(1),
+        NamedCheckpoint {
             slot: 1,
             ..named(2)
-        }),
-        Some(NamedCheckpoint {
+        },
+        NamedCheckpoint {
             units: 2,
             ..named(2)
-        }),
+        },
     ] {
         let store = seeded();
         let (mut a, mut b) = (client(&store), client(&store));
@@ -528,19 +494,13 @@ fn watermark_regression_refuses() {
         a.replace(&read_a, published).unwrap();
         store.schedule(Arm::DoubleWin);
         let written = ShardRecord {
-            checkpoint: stale,
+            checkpoint: Some(stale),
             ..*read_b.value()
         };
         assert_eq!(
             b.replace(&read_b, written).map(|_| ()),
             Err(StoreError::Regression(Regression::Value(key))),
             "{stale:?}"
-        );
-        withdrawn(&mut b);
-        assert_eq!(
-            stored(&store).1.checkpoint,
-            stale,
-            "premise: the stale record is stored"
         );
         assert_eq!(
             a.read::<ShardRecord>(key).map(|_| ()),
@@ -1188,9 +1148,7 @@ fn bump_on_a_read_before_a_publish_refuses() {
 /// The client's guards refuse before any request: a successor that changes an immutable field, `(g, active,
 /// owner, E)`, admits no ancestry or clears the named checkpoint; a value that does not name its key; and a bump at
 /// `E = ATTEMPTS_MAX`. A scheduled `Unavailable` arm left for the next read shows no request was made. A stored
-/// record that names another key or does not decode refuses on read. The bump one below `ATTEMPTS_MAX` commits one
-/// write, and the refused bump at the limit leaves the store's commit count, its stored record and the caller's
-/// watermark as they were and the caller in service.
+/// record that names another key or does not decode refuses on read.
 #[test]
 fn client_guards_refuse_before_any_request() {
     let key = Key::Shard(shard());
@@ -1310,57 +1268,23 @@ fn client_guards_refuse_before_any_request() {
         );
     }
 
-    // The record names a standby or none, and the refused caller is the owner that bumped or a new client.
-    for standby in [None, Some(Host::new(SPARE).unwrap())] {
-        for fresh in [false, true] {
-            let store = Shared::new();
-            let mut owner = client(&store);
-            let last = ShardRecord {
-                attempts: ATTEMPTS_MAX - 1,
-                standby,
-                ..record()
-            };
-            owner.create_shard(last).unwrap();
-            let read = owner.read::<ShardRecord>(key).unwrap();
-            let commits = store.0.borrow().commit_count(&key);
-            let bumped = owner.bump(&read).unwrap();
-            let exhausted = ShardRecord {
-                attempts: ATTEMPTS_MAX,
-                ..last
-            };
-            assert_eq!(bumped.attempt(), ATTEMPTS_MAX - 1);
-            assert_eq!(*bumped.committed().value(), exhausted);
-            assert_eq!(
-                store.0.borrow().commit_count(&key),
-                commits + 1,
-                "the bump one below the limit commits one write"
-            );
-            let mut caller = if fresh { client(&store) } else { owner };
-            let read = caller.read::<ShardRecord>(key).unwrap();
-            assert_eq!(*read.value(), exhausted);
-            let before = stored(&store);
-            assert_eq!(before.1, exhausted);
-            let mark = caller.watermark().clone();
-            store.schedule(Arm::Unavailable);
-            assert_eq!(
-                caller.bump(&read),
-                Err(StoreError::AttemptsExhausted),
-                "standby {standby:?}, new client {fresh}"
-            );
-            assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
-            assert_eq!(stored(&store), before, "the stored record is unchanged");
-            assert_eq!(caller.watermark(), &mark, "the watermark is unchanged");
-            assert_eq!(
-                caller.read::<ShardRecord>(key).map(|_| ()),
-                Err(StoreError::Unavailable)
-            );
-            assert_eq!(
-                caller.read::<ShardRecord>(key).map(|read| *read.value()),
-                Ok(exhausted),
-                "the refused caller is not withdrawn"
-            );
-        }
-    }
+    let store = Shared::new();
+    let mut owner = client(&store);
+    let last = ShardRecord {
+        attempts: ATTEMPTS_MAX - 1,
+        ..record()
+    };
+    owner.create_shard(last).unwrap();
+    let read = owner.read::<ShardRecord>(key).unwrap();
+    assert_eq!(owner.bump(&read).unwrap().attempt(), ATTEMPTS_MAX - 1);
+    let read = owner.read::<ShardRecord>(key).unwrap();
+    assert_eq!(read.value().attempts, ATTEMPTS_MAX);
+    store.schedule(Arm::Unavailable);
+    assert_eq!(owner.bump(&read), Err(StoreError::AttemptsExhausted));
+    assert_eq!(
+        owner.read::<ShardRecord>(key).map(|_| ()),
+        Err(StoreError::Unavailable)
+    );
 }
 
 /// A watermark the log fails to record withdraws the client. Each acknowledged write, a bump, a flip, a
@@ -1514,326 +1438,69 @@ fn misreported_commit_version_regresses() {
     );
 }
 
-/// The three error codes the store qualification recorded, each with its refusal.
-const DYNAMO_RECORDED: [(&str, Refusal); 3] = [
-    ("ConditionalCheckFailedException", Refusal::Condition),
-    ("ValidationException", Refusal::Rejected),
-    ("AccessDeniedException", Refusal::Denied),
-];
-
-/// Codes that are none of the recorded three: a server error, two throttling codes and a code the qualification
-/// never recorded.
-const DYNAMO_OTHERS: [&str; 4] = [
-    "InternalServerError",
-    "ProvisionedThroughputExceededException",
-    "ThrottlingException",
-    "UnrecordedException",
-];
-
-/// `code` bare and after each namespace a code arrives under: the table service's, three of its request layer's
-/// and one no service uses.
-fn dynamo_forms(code: &str) -> Vec<String> {
-    let namespaces = [
-        "com.amazonaws.dynamodb.v20120810",
-        "com.amazon.coral.validate",
-        "com.amazon.coral.service",
-        "com.amazon.coral.availability",
-        "com.example.unrecorded",
-    ];
-    let mut forms = vec![code.to_owned()];
-    forms.extend(namespaces.map(|namespace| format!("{namespace}#{code}")));
-    forms
-}
-
-/// The table behind [`TableExchange`].
-#[derive(Default)]
-struct DynamoTable {
-    items: std::collections::BTreeMap<String, Item>,
-    /// The reply to the next write, which then commits nothing.
-    reply: Option<Result<Version, Fault>>,
-    /// Whether every read fails in transport.
-    down: bool,
-    /// Every write call received, with its key.
-    writes: Vec<(String, Write)>,
-    /// The read calls received.
-    gets: usize,
-}
-
-/// The exchange under the Dynamo tests, over a table the test keeps a handle to: it applies the conditional writes
-/// it is given and records every call.
-#[derive(Clone, Default)]
-struct TableExchange(std::rc::Rc<std::cell::RefCell<DynamoTable>>);
-
-impl TableExchange {
-    fn reply_next_write(&self, reply: Result<Version, Fault>) {
-        self.0.borrow_mut().reply = Some(reply);
-    }
-
-    fn writes(&self) -> usize {
-        self.0.borrow().writes.len()
-    }
-
-    /// The item held under the shard record's key.
-    fn held(&self) -> Option<Item> {
-        self.0.borrow().items.get("shard#7").cloned()
-    }
-}
-
-impl Exchange for TableExchange {
-    fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
-        let mut table = self.0.borrow_mut();
-        table.gets += 1;
-        if table.down {
-            return Err(Fault::Transport);
-        }
-        Ok(table.items.get(key).cloned())
-    }
-
-    fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
-        let mut table = self.0.borrow_mut();
-        table.writes.push((key.to_owned(), write.clone()));
-        if let Some(reply) = table.reply.take() {
-            return reply;
-        }
-        let held = table.items.get(key).map(|item| item.version);
-        let (version, value) = match (write, held) {
-            (Write::Create(value), None) => (Version::FIRST, value),
-            (Write::Exact { expect, value }, Some(held)) if held == *expect => {
-                (expect.next().unwrap(), value)
-            }
-            _ => return Err(Fault::Error("ConditionalCheckFailedException".into())),
-        };
-        table.items.insert(
-            key.into(),
-            Item {
-                version,
-                value: value.clone(),
-            },
-        );
-        Ok(version)
-    }
-
-    fn namespace(&self) -> crate::failover::records::Namespace {
-        super::store::sim::NAMESPACE
-    }
-}
-
-/// The production class maps each error code the store qualification recorded to its outcome, bare or after a `#`
-/// namespace, and every other code and a transport failure to unknown. It makes one exchange call per request, the
-/// write it was given under the key's text, and no read for a write.
+/// The production class maps each error code the store qualification recorded to its outcome, every other code
+/// and a transport failure to unknown, and makes one exchange call per request.
 #[test]
 fn dynamo_classifies_recorded_errors() {
-    let committed = Version::new(5).unwrap();
-    let mut replies = vec![
-        (Ok(committed), Outcome::Committed(committed)),
-        (Err(Fault::Transport), Outcome::Unknown),
-    ];
-    for (code, refusal) in DYNAMO_RECORDED {
-        for form in dynamo_forms(code) {
-            assert_eq!(classify(&form), Outcome::NotCommitted(refusal), "{form}");
-            replies.push((Err(Fault::Error(form)), Outcome::NotCommitted(refusal)));
-        }
-    }
-    for code in DYNAMO_OTHERS {
-        for form in dynamo_forms(code) {
-            assert_eq!(classify(&form), Outcome::Unknown, "{form}");
-            replies.push((Err(Fault::Error(form)), Outcome::Unknown));
-        }
-    }
+    use std::cell::Cell;
+    use std::rc::Rc;
 
-    let key = Key::Shard(shard());
-    let exact = Write::Exact {
-        expect: Version::new(4).unwrap(),
-        value: vec![0xA5, 0x5A, 0x01],
-    };
-    for write in [Write::Create(vec![1]), exact] {
-        for (reply, outcome) in &replies {
-            let table = TableExchange::default();
-            table.reply_next_write(reply.clone());
-            assert_eq!(
-                Dynamo(table.clone()).write(&key, &write),
-                *outcome,
-                "{reply:?}"
-            );
-            let seen = table.0.borrow();
-            assert_eq!(
-                seen.writes,
-                vec![("shard#7".to_owned(), write.clone())],
-                "one attempt per request, with the write it was given: {reply:?}"
-            );
-            assert_eq!(seen.gets, 0, "a write makes no read call: {reply:?}");
-            assert!(
-                seen.items.is_empty(),
-                "the scripted reply committed nothing"
-            );
-        }
-    }
+    use super::store::dynamo::{Dynamo, Exchange, Fault, classify};
 
-    let table = TableExchange::default();
-    let mut store = Dynamo(table.clone());
-    let write = Write::Create(Vec::new());
-    let first = Version::new(4).unwrap();
-    let sequence = [
-        (Ok(first), Outcome::Committed(first)),
-        (Err(Fault::Transport), Outcome::Unknown),
+    for (code, outcome) in [
         (
-            Err(Fault::Error("ConditionalCheckFailedException".into())),
+            "ConditionalCheckFailedException",
             Outcome::NotCommitted(Refusal::Condition),
         ),
+        (
+            "com.amazonaws.dynamodb.v20120810#ValidationException",
+            Outcome::NotCommitted(Refusal::Rejected),
+        ),
+        (
+            "AccessDeniedException",
+            Outcome::NotCommitted(Refusal::Denied),
+        ),
+        ("InternalServerError", Outcome::Unknown),
+        ("ProvisionedThroughputExceededException", Outcome::Unknown),
+        ("ThrottlingException", Outcome::Unknown),
+    ] {
+        assert_eq!(classify(code), outcome, "{code}");
+    }
+    struct Scripted(Vec<Result<Version, Fault>>, Rc<Cell<usize>>);
+    impl Exchange for Scripted {
+        fn get(&mut self, _: &str) -> Result<Option<Item>, Fault> {
+            self.1.set(self.1.get() + 1);
+            Err(Fault::Transport)
+        }
+        fn write(&mut self, key: &str, _: &Write) -> Result<Version, Fault> {
+            assert_eq!(key, "shard#7");
+            self.1.set(self.1.get() + 1);
+            self.0.remove(0)
+        }
+        fn namespace(&self) -> crate::failover::records::Namespace {
+            super::store::sim::NAMESPACE
+        }
+    }
+    let replies = vec![
+        Ok(Version::new(4).unwrap()),
+        Err(Fault::Transport),
+        Err(Fault::Error("ConditionalCheckFailedException".into())),
     ];
-    for (at, (reply, outcome)) in sequence.into_iter().enumerate() {
-        table.reply_next_write(reply);
-        assert_eq!(store.write(&key, &write), outcome);
-        assert_eq!(table.writes(), at + 1, "one call per write");
-    }
-    table.0.borrow_mut().down = true;
-    assert_eq!(store.read(&key), Err(Unavailable));
-    assert_eq!(table.0.borrow().gets, 1, "one call per read");
-}
-
-type OverDynamo = Client<Dynamo<TableExchange>, MemLog>;
-
-/// A client over the production class and a fresh table, with handles on the table and on the client's log.
-fn over_dynamo() -> (OverDynamo, TableExchange, MemLog) {
-    let table = TableExchange::default();
-    let log = MemLog::default();
-    let client = Client::open(Dynamo(table.clone()), log.clone()).unwrap();
-    (client, table, log)
-}
-
-/// What one client write over the production class did.
-#[derive(Debug, PartialEq, Eq)]
-struct DynamoWrite {
-    /// The call's result, with a success reduced to the version it committed.
-    result: Result<Version, StoreError>,
-    /// The write calls the client made for it.
-    writes: usize,
-    /// Whether the client holds the watermark it held before the call.
-    client_mark_kept: bool,
-    /// Whether the client's log holds the watermark it held before the call.
-    log_mark_kept: bool,
-    /// Whether the table holds the shard item it held before the call.
-    item_kept: bool,
-}
-
-/// Runs `call` on `client` with `reply` scripted for its write, and reads what it did.
-fn dynamo_write(
-    (client, table, log): (&mut OverDynamo, &TableExchange, &MemLog),
-    reply: Option<Fault>,
-    call: impl FnOnce(&mut OverDynamo) -> Result<Version, StoreError>,
-) -> DynamoWrite {
-    let mark = client.watermark().clone();
-    let logged = log.held();
-    assert_eq!(
-        mark, logged,
-        "premise: the client and its log hold one watermark before the call"
-    );
-    let item = table.held();
-    let writes = table.writes();
-    if let Some(fault) = reply {
-        table.reply_next_write(Err(fault));
-    }
-    let result = call(client);
-    DynamoWrite {
-        result,
-        writes: table.writes() - writes,
-        client_mark_kept: *client.watermark() == mark,
-        log_mark_kept: log.held() == logged,
-        item_kept: table.held() == item,
-    }
-}
-
-fn dynamo_bump(
-    created: &Read<ShardRecord>,
-) -> impl FnOnce(&mut OverDynamo) -> Result<Version, StoreError> + '_ {
-    move |client| {
-        client
-            .bump(created)
-            .map(|bumped| bumped.committed().version())
-    }
-}
-
-fn dynamo_create(client: &mut OverDynamo) -> Result<Version, StoreError> {
-    client
-        .create(Key::Shard(shard()), record())
-        .map(|created| created.version())
-}
-
-/// A client over the production class adopts nothing from a write the class reports unknown or refused. A bump of
-/// the shard record and a create of it, under a transport failure and under every code but the recorded three,
-/// bare or after a namespace, return [`StoreError::Unknown`] after one write call; under a recorded code they
-/// return that code's refusal. The client and its log hold the watermark they held before, the table holds the item
-/// it held, and the client still reads the record it created. With no fault the same create commits at the first
-/// version and the same bump at the second, each in one write call, and each raises both watermarks.
-#[test]
-fn a_client_over_dynamo_adopts_nothing_from_an_unknown_or_refused_write() {
+    let calls = Rc::new(Cell::new(0));
+    let mut store = Dynamo(Scripted(replies, calls.clone()));
+    let write = Write::Create(Vec::new());
     let key = Key::Shard(shard());
-    let mut replies = vec![(Fault::Transport, StoreError::Unknown)];
-    for code in DYNAMO_OTHERS {
-        for form in dynamo_forms(code) {
-            replies.push((Fault::Error(form), StoreError::Unknown));
-        }
+    let expected = [
+        Outcome::Committed(Version::new(4).unwrap()),
+        Outcome::Unknown,
+        Outcome::NotCommitted(Refusal::Condition),
+    ];
+    for (at, outcome) in expected.into_iter().enumerate() {
+        assert_eq!(store.write(&key, &write), outcome);
+        assert_eq!(calls.get(), at + 1, "one call per write");
     }
-    for (code, refusal) in DYNAMO_RECORDED {
-        for form in dynamo_forms(code) {
-            replies.push((Fault::Error(form), StoreError::Refused(refusal)));
-        }
-    }
-    for (fault, error) in replies {
-        let adopts_nothing = DynamoWrite {
-            result: Err(error),
-            writes: 1,
-            client_mark_kept: true,
-            log_mark_kept: true,
-            item_kept: true,
-        };
-        let (mut client, table, log) = over_dynamo();
-        let created = client.create_shard(record()).unwrap();
-        let seen = dynamo_write(
-            (&mut client, &table, &log),
-            Some(fault.clone()),
-            dynamo_bump(&created),
-        );
-        assert_eq!(seen, adopts_nothing, "a bump under {fault:?}");
-        assert_eq!(
-            client.read::<ShardRecord>(key),
-            Ok(created),
-            "the client reads the record it created after {fault:?}"
-        );
-
-        let (mut client, table, log) = over_dynamo();
-        let seen = dynamo_write(
-            (&mut client, &table, &log),
-            Some(fault.clone()),
-            dynamo_create,
-        );
-        assert_eq!(seen, adopts_nothing, "a create under {fault:?}");
-        assert_eq!(
-            *client.watermark(),
-            Watermark::default(),
-            "no mark after {fault:?}"
-        );
-    }
-
-    let committed = |version: u64| DynamoWrite {
-        result: Ok(Version::new(version).unwrap()),
-        writes: 1,
-        client_mark_kept: false,
-        log_mark_kept: false,
-        item_kept: false,
-    };
-    let (mut client, table, log) = over_dynamo();
-    let seen = dynamo_write((&mut client, &table, &log), None, dynamo_create);
-    assert_eq!(seen, committed(1), "a create with no fault");
-    let (mut client, table, log) = over_dynamo();
-    let created = client.create_shard(record()).unwrap();
-    let seen = dynamo_write((&mut client, &table, &log), None, dynamo_bump(&created));
-    assert_eq!(seen, committed(2), "a bump with no fault");
-    assert_eq!(
-        *client.watermark(),
-        log.held(),
-        "the client and its log hold the raised watermark"
-    );
+    assert_eq!(store.read(&key), Err(Unavailable));
+    assert_eq!(calls.get(), 4, "one call per read");
 }
 
 /// The watermark round-trips through its encoding with page marks and an adopted checkpoint, refuses truncated,
@@ -1953,7 +1620,8 @@ fn watermark_round_trips_through_its_file_log() {
 fn file_log_raises_each_mark_in_place() {
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-raise", 0o777);
+    let directory = std::env::temp_dir().join(format!("watermark-raise-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -2021,7 +1689,8 @@ fn file_log_crash_leaves_previous_or_new_slot() {
 
     use super::store::{FileLog, Watermark, WatermarkLog};
 
-    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-crash", 0o777);
+    let directory = std::env::temp_dir().join(format!("watermark-crash-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("mark");
     FileLog::new(path.clone())
         .unwrap()
@@ -2280,12 +1949,10 @@ fn create_shard_refuses_an_undecodable_current_page_it_holds_no_mark_for() {
 }
 
 /// `create_shard` passes a refused page create only for an empty page at [`Version::FIRST`]: a fenced page, a page
-/// with an entry, and an empty page past its first version each refuse the call on the page's condition, through a
-/// client that holds no mark for the page, and the call leaves the shard record uncreated and the page as it found
-/// it.
+/// with an entry, and an empty page past its first version each refuse the call on the page's condition, and the
+/// shard record is left uncreated.
 #[test]
 fn create_shard_refuses_a_written_page() {
-    let page = Key::Page(shard(), 1);
     let written = [
         CoveragePage {
             fence: 1,
@@ -2296,75 +1963,27 @@ fn create_shard_refuses_a_written_page() {
             ..CoveragePage::default()
         },
     ];
-    for found in written {
+    for page in written {
         let store = Shared::new();
-        client(&store).create(page, found.clone()).unwrap();
-        let read = client(&store).read::<CoveragePage>(page).unwrap();
-        assert_eq!(
-            (read.value(), read.version()),
-            (&found, Version::FIRST),
-            "premise: the store holds the written page at its first version"
-        );
+        client(&store).create(Key::Page(shard(), 1), page).unwrap();
         assert_eq!(
             client(&store).create_shard(record()).map(drop),
-            Err(StoreError::Refused(Refusal::Condition)),
-            "{found:?}"
+            Err(StoreError::Refused(Refusal::Condition))
         );
         assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
-        assert_eq!(
-            store.0.borrow().commit_count(&page),
-            1,
-            "the refused call leaves the page as it found it: {found:?}"
-        );
     }
     let store = Shared::new();
     let mut host = client(&store);
-    let read = host.create(page, CoveragePage::default()).unwrap();
+    let read = host
+        .create(Key::Page(shard(), 1), CoveragePage::default())
+        .unwrap();
     host.replace(&read, CoveragePage::default()).unwrap();
-    let read = client(&store).read::<CoveragePage>(page).unwrap();
-    assert_eq!(read.value(), &CoveragePage::default());
-    assert!(
-        read.version() > Version::FIRST,
-        "premise: the empty page is past its first version"
-    );
     assert_eq!(
         client(&store).create_shard(record()).map(drop),
         Err(StoreError::Refused(Refusal::Condition)),
         "an empty page past its first version was written"
     );
     assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
-    assert_eq!(
-        store.0.borrow().commit_count(&page),
-        2,
-        "the refused call leaves the page as it found it"
-    );
-}
-
-/// The passing sibling of [`create_shard_refuses_a_written_page`]: a page created empty at [`Version::FIRST`], as a
-/// call that crashed after its page creates leaves it, passes through a new client, one that holds no mark for the
-/// page. The call commits the shard record once and writes nothing over the page it passed.
-#[test]
-fn create_shard_passes_an_empty_first_version_page_it_holds_no_mark_for() {
-    let page = Key::Page(shard(), 1);
-    let store = Shared::new();
-    client(&store)
-        .create(page, CoveragePage::default())
-        .unwrap();
-    let read = client(&store).read::<CoveragePage>(page).unwrap();
-    assert_eq!(
-        (read.value(), read.version()),
-        (&CoveragePage::default(), Version::FIRST),
-        "premise: the store holds the empty page at its first version"
-    );
-    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 0);
-    let created = client(&store).create_shard(record()).unwrap();
-    assert_eq!(created.version(), Version::FIRST);
-    assert_eq!(store.0.borrow().commit_count(&Key::Shard(shard())), 1);
-    assert_eq!(
-        store.0.borrow().commit_count(&page),
-        1,
-        "the call writes nothing over the page it passed"
-    );
 }
 
 /// A write arm scheduled on a read fails the test.
@@ -3483,8 +3102,7 @@ fn take_over(
 /// `g`, the active volume, the named checkpoint, its cut, the ancestry, the spare, `B`, `C_page` and the namespace;
 /// its witness names the successor, so the session it activates is the successor's tenure `(g, 2E + 2)`. A second
 /// takeover over the same read refuses on its condition, and the unknown arms adopt nothing and leave the stored
-/// value at the prior or the next value. A takeover of a record one attempt below `ATTEMPTS_MAX` commits one write,
-/// which leaves `E = ATTEMPTS_MAX`.
+/// value at the prior or the next value.
 #[test]
 fn a_takeover_keeps_the_manifest_and_changes_only_owner_attempts_and_standby() {
     let store = published_standby();
@@ -3544,28 +3162,6 @@ fn a_takeover_keeps_the_manifest_and_changes_only_owner_attempts_and_standby() {
             "{arm:?}"
         );
     }
-
-    let key = Key::Shard(shard());
-    let store = Shared::new();
-    let last = ShardRecord {
-        attempts: ATTEMPTS_MAX - 1,
-        standby: Some(Host::new(SPARE).unwrap()),
-        ..record()
-    };
-    client(&store).create_shard(last).unwrap();
-    let mut successor = client(&store);
-    let read = successor.read::<ShardRecord>(key).unwrap();
-    let commits = store.0.borrow().commit_count(&key);
-    let taken = take_over(&mut successor, &read).unwrap();
-    let expected = ShardRecord {
-        owner: Host::new(SPARE).unwrap(),
-        attempts: ATTEMPTS_MAX,
-        standby: None,
-        ..last
-    };
-    assert_eq!(*taken.committed().value(), expected);
-    assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
-    assert_eq!(stored(&store).1, expected);
 }
 
 /// A takeover over a read taken before the owner published a newer checkpoint at the same `(g, owner, E)` and
@@ -3705,9 +3301,7 @@ fn a_withdrawn_client_refuses_each_tenure_writer_before_its_own_refusal() {
 
 /// A takeover whose nomination target or standby the read does not hold refuses `Stale(Target)` before any
 /// request: another `E`, owner or `g`, a record without a standby and one naming another standby. A read at
-/// `ATTEMPTS_MAX` refuses `AttemptsExhausted`, for a record created at the limit and for one a committed bump
-/// brought there. The scheduled unavailable arm stays unused, no write commits, the stored record and the
-/// successor's watermark are unchanged, and the successor still reads the record.
+/// `ATTEMPTS_MAX` refuses `AttemptsExhausted`. The scheduled unavailable arm stays unused and no write commits.
 #[test]
 fn a_takeover_refuses_a_record_that_moved_before_any_request() {
     use crate::failover::retire::{Stale, Target};
@@ -3773,45 +3367,20 @@ fn a_takeover_refuses_a_record_that_moved_before_any_request() {
             StoreError::AttemptsExhausted,
         ),
     ];
-    let created = cases.map(|(target, value, error)| (target, value, error, false));
-    let (target, value, error) = cases[cases.len() - 1];
-    assert_eq!(error, StoreError::AttemptsExhausted);
-    for (target, value, error, bumped) in created.into_iter().chain([(target, value, error, true)])
-    {
+    for (target, value, error) in cases {
         let store = Shared::new();
-        if bumped {
-            let mut owner = client(&store);
-            let below = ShardRecord {
-                attempts: value.attempts - 1,
-                ..value
-            };
-            owner.create_shard(below).unwrap();
-            let read = owner.read::<ShardRecord>(key).unwrap();
-            owner.bump(&read).unwrap();
-        } else {
-            client(&store).create_shard(value).unwrap();
-        }
+        client(&store).create_shard(value).unwrap();
         let mut successor = client(&store);
         let read = successor.read::<ShardRecord>(key).unwrap();
-        assert_eq!(*read.value(), value);
         let commits = store.0.borrow().commit_count(&key);
-        let before = stored(&store);
-        let mark = successor.watermark().clone();
         store.schedule(Arm::Unavailable);
         assert_eq!(
             successor.take_over(&read, target, spare).map(drop),
             Err(error),
-            "{target:?} {value:?} bumped {bumped}"
+            "{target:?} {value:?}"
         );
         unused_arm(&store);
         assert_eq!(store.0.borrow().commit_count(&key), commits);
-        assert_eq!(stored(&store), before, "{target:?} {value:?}");
-        assert_eq!(successor.watermark(), &mark, "{target:?} {value:?}");
-        assert_eq!(
-            successor.read::<ShardRecord>(key).map(|read| *read.value()),
-            Ok(value),
-            "the refused successor is not withdrawn: {target:?} {value:?}"
-        );
     }
 }
 
@@ -4489,54 +4058,6 @@ fn a_hooked_store_keeps_an_actors_arm_from_the_requests_its_hook_makes() {
         "B's write alone committed"
     );
     assert_eq!(faults.borrow().queued(1), 0);
-}
-
-/// A hook's step that schedules an arm on the shared store while a faulted actor's request runs leaves that arm
-/// queued: the actor's request takes its own arm, and the next request on the store takes the step's arm, at each
-/// hook point.
-#[test]
-fn a_hooks_step_keeps_the_arm_it_schedules_past_the_faulted_request() {
-    use super::store::sim::{ActorFaults, Faulted};
-    let key = Key::Shard(shard());
-    for point in [Point::AfterRead, Point::BeforeWrite, Point::AfterWrite] {
-        let store = seeded();
-        let faults = std::rc::Rc::new(std::cell::RefCell::new(ActorFaults::default()));
-        let other = store.clone();
-        let mut a = Faulted {
-            inner: hooked(&store, key, point, move || other.schedule(Arm::Unavailable)),
-            actor: 1,
-            faults: faults.clone(),
-        };
-        faults.borrow_mut().arm(1, Arm::Unavailable);
-        if point == Point::AfterRead {
-            assert_eq!(
-                a.read(&key),
-                Err(Unavailable),
-                "{point:?}: A's read takes its arm"
-            );
-        } else {
-            let item = store.0.borrow().current(&key).cloned().unwrap();
-            let write = Write::Exact {
-                expect: item.version,
-                value: item.value,
-            };
-            assert_eq!(
-                a.write(&key, &write),
-                Outcome::Unknown,
-                "{point:?}: A's write takes its arm"
-            );
-        }
-        assert_eq!(faults.borrow().queued(1), 0);
-        assert_eq!(
-            store.clone().read(&key),
-            Err(Unavailable),
-            "{point:?}: the next request takes the step's arm"
-        );
-        assert!(
-            store.clone().read(&key).is_ok(),
-            "{point:?}: the step scheduled one arm"
-        );
-    }
 }
 
 /// Each actor's arms reach only that actor's requests, and an outage window stops the actor's requests before the

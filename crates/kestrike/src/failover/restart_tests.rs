@@ -27,10 +27,6 @@ pub(crate) enum Plant {
     NoFinalReread,
     /// The lineage arm registers into a Report #1 table at `N_reg` (REGISTER-ROOM removed).
     NoRoom,
-    /// The parse reads a count of `N_reg + 1` as over the bound whatever its rows (`parse_above_bound` removed).
-    NoBeside,
-    /// Step 2 of the restart and of the takeover reads no instance of the live entry (INSTANCE-BOUND removed there).
-    UnboundStep2,
 }
 
 thread_local! {
@@ -147,8 +143,7 @@ fn foreign() -> Pair {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Fault {
     Start(Driver),
-    /// The ready step ends without success: with no completion, or with the generic status `code`.
-    Ready(Option<u16>),
+    Ready,
     HostId,
     FirstReportFails,
     /// The `nth` Report completes with the generic status `code`.
@@ -235,9 +230,7 @@ impl Device for Card {
     fn ready(&mut self) -> Result<(), Failed> {
         self.command("ready")?;
         match self.fault {
-            Some(Fault::Ready(status)) => {
-                Err(Failed(status.map(|code| DeviceStatus::Nvme(code << 1))))
-            }
+            Some(Fault::Ready) => Err(Failed(None)),
             _ => Ok(()),
         }
     }
@@ -641,13 +634,6 @@ fn device_rows() -> Vec<Case> {
         (row.flip, row.recovery) = (Flip::None, Flip::Read);
         row
     };
-    // A tenure that took its first acquisition alone: the same refusal over the record at `E = 1`.
-    let first = |mut row: Case| {
-        row.shard = shard_record(1);
-        row
-    };
-    let not_ready = Check::Ready(Failed(None));
-    let not_ready_status = Check::Ready(Failed(Some(DeviceStatus::Nvme(0x06 << 1))));
     vec![
         hold(with(
             case("live queues", 1, Check::Driver(Driver::LiveQueues)),
@@ -657,14 +643,6 @@ fn device_rows() -> Vec<Case> {
             case("kernel binding", 1, Check::Driver(Driver::KernelBinding)),
             Fault::Start(Driver::KernelBinding),
         )),
-        first(hold(with(
-            case(
-                "kernel binding, E = 1",
-                1,
-                Check::Driver(Driver::KernelBinding),
-            ),
-            Fault::Start(Driver::KernelBinding),
-        ))),
         hold(with(
             case(
                 "Report #1 reservation conflict",
@@ -674,30 +652,9 @@ fn device_rows() -> Vec<Case> {
             Fault::ReportStatus(1, 0x83),
         )),
         hold(with(
-            case("controller not ready", 2, not_ready.clone()),
-            Fault::Ready(None),
+            case("controller not ready", 2, Check::Ready(Failed(None))),
+            Fault::Ready,
         )),
-        first(hold(with(
-            case("controller not ready, E = 1", 2, not_ready),
-            Fault::Ready(None),
-        ))),
-        // The refusal carries the status the ready step completed with.
-        hold(with(
-            case(
-                "controller not ready with a status",
-                2,
-                not_ready_status.clone(),
-            ),
-            Fault::Ready(Some(0x06)),
-        )),
-        first(hold(with(
-            case(
-                "controller not ready with a status, E = 1",
-                2,
-                not_ready_status,
-            ),
-            Fault::Ready(Some(0x06)),
-        ))),
         hold(with(
             case("host ID unset", 3, Check::HostId(Failed(None))),
             Fault::HostId,
@@ -997,8 +954,7 @@ fn cases() -> Vec<Case> {
 }
 
 /// The refusal witness of every `cases()` row over `run`: the row's check, no device command after the refusal, the
-/// flip request, the recovery hint, the bumps the shard record shows, the whole shard record as the run read it where
-/// the row expects no bump, and the reconciler's verdict on the flip.
+/// flip request, the recovery hint, the bumps the shard record shows and the reconciler's verdict on the flip.
 fn refuses_every_row(
     run: impl Fn(&mut Client<Shared, MemLog>, &Stored, &mut Card) -> Result<Restarted, Refused>,
 ) {
@@ -1063,13 +1019,6 @@ fn refuses_every_row(
             "{}: the bump follows Report #1's verdict",
             row.name
         );
-        if bumps == 0 {
-            assert_eq!(
-                after, read,
-                "{}: a refusal with no bump leaves the shard record as it was",
-                row.name
-            );
-        }
         if let Some(target) = refused.flip {
             let admitted = Retirement::new(volume_id(), Role::Active, target, Trigger::Events)
                 .unwrap()
@@ -1357,34 +1306,6 @@ fn crash_at_each_step() {
     }
 }
 
-/// A plain restart over a tenure at `E = 1` issues the device commands of `FULL` once each in that order, so the one
-/// ready report follows the driver inspection and precedes the host ID. It returns the session of its acknowledged
-/// bump, `(g, owner, E + 1)`, and the stored shard record names the same target.
-#[test]
-fn a_plain_restart_returns_the_session_of_its_acknowledged_bump() {
-    let store = store(shard_record(1), volume_record());
-    let read = Target::of(&shard_now(&store));
-    let bumped = Target {
-        attempts: read.attempts + 1,
-        ..read
-    };
-    let mut card = Card::new();
-    let restarted = restart()
-        .run(&mut client(&store), &sample(), &mut card)
-        .expect("the restart reaches the fencing boundary");
-    assert_eq!(card.log, FULL);
-    assert_eq!(
-        restarted.session().target(),
-        bumped,
-        "the session of the acknowledged bump"
-    );
-    assert_eq!(
-        Target::of(&shard_now(&store)),
-        bumped,
-        "the shard record after the bump"
-    );
-}
-
 /// A self Preempt-and-Abort that succeeds while unregistering its caller leaves nobody holding. Report #2 and the
 /// rerun's Report #1 each refuse `Unheld` with no flip and the bumped target as the recovery hint (NO-HOLDER-HOLD): a
 /// registration that ended without a preempt of another pair shows no volume loss, so the retained volume stays
@@ -1452,7 +1373,7 @@ fn an_unheld_hold_survives_a_rerun_whose_device_step_fails() {
     };
     let held = versions(&store);
     let reruns: [(Option<Fault>, Option<usize>, Check); 5] = [
-        (Some(Fault::Ready(None)), None, Check::Ready(Failed(None))),
+        (Some(Fault::Ready), None, Check::Ready(Failed(None))),
         (Some(Fault::HostId), None, Check::HostId(Failed(None))),
         (None, Some(3), Check::FirstReport(Failed(None))),
         (
@@ -1997,10 +1918,8 @@ fn an_enrolled_standby_registration_survives_the_restart() {
 /// OVER-BOUND-NO-FLIP: under `N_reg = 1`, Report #1 lists the own holder and the enrolled standby, so it is over the
 /// bound with every registrant recorded. Under reservation limits wider than `N_reg` the parser reads the entries, and
 /// the restart refuses after Report #1 with `Check::Unobserved`, no flip, no bump and no later device command. An
-/// unrecorded second registrant under the same bound still refuses with `Excess` and the flip. Under limits equal to
-/// `N_reg` the parser reads the one row above the bound, so the recorded standby beside the own holder refuses
-/// `Unobserved` with no flip as well (FULL-ABOVE-HOLDS), and a count two above the bound refuses `Excess` with the
-/// flip before the entries are read.
+/// unrecorded second registrant under the same bound still refuses with `Excess` and the flip, and so does the
+/// recorded standby under limits equal to `N_reg`, whose parser refuses the count before reading the entries.
 #[test]
 fn an_enrolled_standby_over_a_narrow_bound_refuses_the_restart_without_a_flip() {
     let narrow = Restart {
@@ -2069,33 +1988,12 @@ fn an_enrolled_standby_over_a_narrow_bound_refuses_the_restart_without_a_flip() 
         .run(&mut client(&store), &sample(), &mut card)
         .unwrap_err();
     assert_eq!(
-        (refused.check, refused.flip, refused.recovery),
-        (Check::Unobserved, None, Some(Target::of(&shard_record(4)))),
-        "a parser at N_reg reads the one row above the bound, so every listed pair is shown recorded"
-    );
-    assert_eq!(card.log, FULL[..4]);
-    assert_eq!(shard_now(&store).attempts, 4, "no bump");
-    let mut card = Card::new();
-    card.entries.extend([
-        Registrant {
-            holder: false,
-            ..holder(standby_pair(), 2)
-        },
-        Registrant {
-            holder: false,
-            ..holder(standby_pair(), 3)
-        },
-    ]);
-    let refused = parsed
-        .run(&mut client(&store), &sample(), &mut card)
-        .unwrap_err();
-    assert_eq!(
         (refused.check, refused.flip),
         (
             Check::NotHolding(NotSole::Excess),
             Some(Target::of(&shard_record(4)))
         ),
-        "a parser at N_reg refuses a count two above the bound before reading the entries"
+        "a parser at N_reg refuses the count before reading the entries, so no listed pair is shown recorded"
     );
     assert_eq!(card.log, FULL[..4]);
 }
@@ -3418,8 +3316,7 @@ pub(crate) fn bind_entry(store: &Shared, host: Host) {
 /// `Local(Binding)` at step 2 with no flip and no device command, though the local record binds the holder's
 /// instance and the record enrolls its pair; the entry bound to the holder's own instance reaches the fencing
 /// boundary; an unbound entry that a write binds to another instance during Report #1 refuses at the reread after it,
-/// before the bump, and one that a write binds during Report #2 refuses at the reread after that Report, after the
-/// bump and the preempt; each refusal carries no flip, no recovery hint and no capability.
+/// before the bump, with no flip.
 #[test]
 fn a_restart_whose_attach_entry_binds_another_instance_refuses_with_no_flip() {
     refuses_before_commands(
@@ -3439,27 +3336,19 @@ fn a_restart_whose_attach_entry_binds_another_instance_refuses_with_no_flip() {
         .unwrap();
     assert_eq!(card.log, FULL);
 
-    for (at, commands, attempts) in [(1, 4, 4), (2, 6, 5)] {
-        let store = store(shard_record(4), volume_record());
-        let mut card = Card::new();
-        let writer = store.clone();
-        card.on_report = Some(Box::new(move || bind_entry(&writer, host())));
-        card.on_report_at = at;
-        let refused = restart()
-            .run(&mut client(&store), &sample(), &mut card)
-            .unwrap_err();
-        assert_eq!(
-            (refused.check, refused.flip, refused.recovery),
-            (Check::Local(Local::Binding), None, None),
-            "Report #{at}"
-        );
-        assert_eq!(card.log, FULL[..commands], "Report #{at}");
-        assert_eq!(
-            shard_now(&store).attempts,
-            attempts,
-            "Report #{at}: the bump follows Report #1 only"
-        );
-    }
+    let store = store(shard_record(4), volume_record());
+    let mut card = Card::new();
+    let writer = store.clone();
+    card.on_report = Some(Box::new(move || bind_entry(&writer, host())));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Local(Local::Binding), None, None)
+    );
+    assert_eq!(card.log, FULL[..4]);
+    assert_eq!(shard_now(&store).attempts, 4, "no bump");
 }
 
 /// Step 2 as it stood before INSTANCE-BOUND: the local record's binding and the enrolled pair, with no look at the
@@ -3479,54 +3368,19 @@ pub(crate) fn unbound_step_2(
     }
 }
 
-/// Step 2's result `own`, or under [`Plant::UnboundStep2`] the result of [`unbound_step_2`] over the same holder,
-/// local record and volume record.
-pub(crate) fn step_two(
-    own: Result<Pair, Local>,
-    holder: &Holder,
-    source: &impl LocalSource,
-    volume: &VolumeRecord,
-) -> Result<Pair, Local> {
-    if !planted(Plant::UnboundStep2) {
-        return own;
-    }
-    unbound_step_2(holder, &source.local()?, volume)
-}
-
-/// Control for INSTANCE-BOUND at the restart: with step 2 reading no instance of the live entry, the holder passes
-/// step 1's record checks and step 2 over its entry bound to another instance and takes the restart through
-/// Report #1, starting the driver, setting its host ID and reading the reservation, where `bound` refuses `Binding`
-/// before any device command. The reread after Report #1 still compares the instance and refuses before the bump.
+/// Control for INSTANCE-BOUND at the restart: step 2 without the entry's instance admits the holder over the entry
+/// bound to another instance, where `bound` refuses `Binding`.
 #[test]
 fn negative_control_a_restart_step_2_without_the_entry_instance_admits_another_instances_attach() {
     let volume = owner_bound_to(OTHER_INSTANCE);
     assert_eq!(
         unbound_step_2(&restart_holder(), &local_record(), &volume),
-        Ok(own())
+        Ok(own()),
+        "a holder on another instance than its attach entry's takes the restart"
     );
     assert_eq!(
         super::bound(&restart_holder(), &sample(), &volume),
         Err(Local::Binding)
-    );
-    let store = store(shard_record(4), volume);
-    let mut card = Card::new();
-    let refused = with_plant(Plant::UnboundStep2, || {
-        restart().run(&mut client(&store), &sample(), &mut card)
-    })
-    .unwrap_err();
-    assert_eq!(
-        card.log,
-        FULL[..4],
-        "a holder on another instance than its attach entry's takes the restart"
-    );
-    assert_eq!(
-        (refused.check, refused.flip, refused.recovery),
-        (Check::Local(Local::Binding), None, None)
-    );
-    assert_eq!(
-        shard_now(&store).attempts,
-        4,
-        "the reread refuses before the bump"
     );
 }
 
@@ -3765,302 +3619,4 @@ fn a_restart_issues_the_same_requests_and_commands_whatever_the_tally_holds() {
         "{:?}",
         reached.result
     );
-}
-
-/// The record `volume_record` becomes once the own entry 0 ended, its pair dropped, the entry went gone and another
-/// host attached at entry 1 with its instance bound, the history a successor's tenure writes; with `shed` the gone
-/// entry has also left the record. Each step is a successor of the one before.
-fn own_entry_gone(shed: bool) -> VolumeRecord {
-    let mut record = volume_record();
-    let mut steps: Vec<VolumeRecord> = vec![record.clone()];
-    record.events[0].kind = EventKind::Ended;
-    steps.push(record.clone());
-    record.pairs.clear();
-    steps.push(record.clone());
-    record.events[0].kind = EventKind::Gone;
-    steps.push(record.clone());
-    record.push(EventKind::Attach, standby_host(), ERA);
-    record.events[1].instance = Some(InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap());
-    steps.push(record.clone());
-    if shed {
-        record.events.remove(0);
-        steps.push(record.clone());
-    }
-    for pair in steps.windows(2) {
-        assert_eq!(
-            crate::failover::records::Record::succeeds(&pair[1], &pair[0]),
-            Ok(()),
-            "{:?}",
-            pair[1]
-        );
-    }
-    record
-}
-
-/// Writes each step of [`own_entry_gone`] from `volume_record` to `store` in order.
-fn write_own_entry_gone(store: &Shared, shed: bool) {
-    let mut writer = client(store);
-    let last = own_entry_gone(shed);
-    let mut record = volume_record();
-    let mut apply = |next: VolumeRecord| {
-        let read = writer
-            .read::<VolumeRecord>(Key::Volume(volume_id()))
-            .unwrap();
-        writer.replace(&read, next).unwrap();
-    };
-    record.events[0].kind = EventKind::Ended;
-    apply(record.clone());
-    record.pairs.clear();
-    apply(record.clone());
-    record.events[0].kind = EventKind::Gone;
-    apply(record.clone());
-    apply(VolumeRecord {
-        events: last.events.clone(),
-        next: last.next,
-        ..record.clone()
-    });
-    if shed {
-        apply(last);
-    }
-}
-
-/// ENDED-GRANTS-NOTHING on a volume reread after the own entry left the record: an end of the own entry committed
-/// after Report #1's bytes, followed by the pair drop, the gone mark and the gone entry's removal beside another
-/// host's bound attach, refuses `Local::Ended` with no flip at the Report #1 reread, as the retained gone entry does.
-/// The restart judges the reread by the entry step 1's record enrolled the own pair for, so the removal leaves no
-/// `Volume(Events)` refusal with the flip.
-#[test]
-fn a_removed_own_entry_seen_at_a_report_reread_refuses_with_no_flip() {
-    for shed in [false, true] {
-        let store = store(shard_record(4), volume_record());
-        let mut card = Card::new();
-        card.on_report_at = 1;
-        let writer = store.clone();
-        card.on_report = Some(Box::new(move || write_own_entry_gone(&writer, shed)));
-        let refused = restart()
-            .run(&mut client(&store), &sample(), &mut card)
-            .unwrap_err();
-        assert_eq!(
-            (refused.check, refused.flip, refused.recovery),
-            (Check::Local(Local::Ended), None, None),
-            "gone entry removed: {shed}"
-        );
-        assert_eq!(card.log, FULL[..4], "gone entry removed: {shed}");
-        assert_eq!(shard_now(&store).attempts, 4, "gone entry removed: {shed}");
-    }
-}
-
-/// ENDED-GRANTS-NOTHING on a volume reread that enrolls the own pair for a later attach of its host.
-#[test]
-fn an_own_pair_enrolled_again_seen_at_a_report_reread_refuses_with_no_flip() {
-    let store = store(shard_record(4), volume_record());
-    let mut card = Card::new();
-    card.on_report_at = 1;
-    let st = store.clone();
-    card.on_report = Some(Box::new(move || {
-        let mut writer = client(&st);
-        let mut step = |edit: &dyn Fn(&VolumeRecord) -> VolumeRecord| {
-            let read = writer
-                .read::<VolumeRecord>(Key::Volume(volume_id()))
-                .unwrap();
-            let next = edit(read.value());
-            writer.replace(&read, next).unwrap();
-        };
-        step(&|prior| {
-            let mut next = prior.clone();
-            next.events[0].kind = EventKind::Ended;
-            next
-        });
-        step(&|prior| {
-            let mut next = prior.clone();
-            next.pairs.clear();
-            next
-        });
-        step(&|prior| {
-            let mut next = prior.clone();
-            next.push(EventKind::Attach, host(), ERA).unwrap();
-            next
-        });
-        step(&|prior| {
-            (prior.enroll(host(), own(), &restart().bounds))
-                .unwrap()
-                .unwrap()
-        });
-    }));
-    let refused = restart()
-        .run(&mut client(&store), &sample(), &mut card)
-        .unwrap_err();
-    assert_eq!(
-        (refused.check, refused.flip, refused.recovery),
-        (Check::Local(Local::Ended), None, None)
-    );
-    assert_eq!(card.log, FULL[..4]);
-    assert_eq!(shard_now(&store).attempts, 4);
-}
-
-/// The owner's poll by the serving authority a restart over `admitted` built: at the restart's target, with an
-/// unreadable Report, no listing, the volume record `record` and the shard record `shard` when one was read.
-fn served_poll(
-    admitted: VolumeRecord,
-    record: &VolumeRecord,
-    shard: Option<&ShardRecord>,
-) -> crate::failover::poll::Verdict {
-    use crate::storage::gate_fixture::{arena, attach_reserving};
-    let store = store(shard_record(2), admitted);
-    let restarted = reach_fb(&store, &mut Card::new(), &sample());
-    let target = restarted.session().target();
-    let (authority, _) = crate::storage::ServingAuthority::restarted(
-        restart().bounds,
-        Box::new(ZeroClock),
-        restarted,
-    );
-    let arena = arena();
-    let storage = crate::storage::owner_fixture::storage(8);
-    let (mut volume, _control, _registry) = attach_reserving(&storage, &arena, authority);
-    let reads = crate::failover::poll::Reads {
-        shard,
-        volume: Some(record),
-        listed: None,
-        peers: &[],
-    };
-    let sent_at = volume.serving_sample();
-    volume.owner_poll(
-        &restart_holder(),
-        target,
-        own(),
-        Err(NotSole::Unreadable),
-        &reads,
-        sent_at,
-    )
-}
-
-/// ENDED-GRANTS-NOTHING at the serving poll after the own entry left the record: a tenure the restart admitted at
-/// entry 0 withdraws with no request on a record whose gone entry 0 left beside another host's bound attach, as on
-/// the record that retains the gone entry. The poll judges the entry the admission's record enrolled the own pair
-/// for, so the removal leaves no `Retire(Events)` at the deposed target.
-#[test]
-fn a_served_poll_withdraws_once_the_own_gone_entry_left_the_record() {
-    use crate::failover::poll::Verdict;
-    for shed in [false, true] {
-        assert_eq!(
-            served_poll(volume_record(), &own_entry_gone(shed), None),
-            Verdict::Withdraw,
-            "gone entry removed: {shed}"
-        );
-    }
-}
-
-/// ENDED-GRANTS-NOTHING at the serving poll for an own pair whose key no entry of its host derives: a tenure the
-/// restart admitted at entry 0 under the key of entry 1, as `volume_record` enrolls it, withdraws on a record that
-/// ended entry 0, dropped the own pair and enrolls another pair for the host's later live attach at entry 1, with or
-/// without the shard read that names its target.
-#[test]
-fn a_served_poll_withdraws_an_underived_own_pair_beside_a_later_attach() {
-    use crate::failover::poll::Verdict;
-    let admitted = volume_record();
-    assert_eq!(admitted.pairs[0].attach, 0);
-    assert_eq!(crate::failover::records::attachment_seq(own().key), Some(1));
-    let mut later = admitted.clone();
-    later.events[0].kind = EventKind::Ended;
-    later.pairs.clear();
-    let at = later.push(EventKind::Attach, host(), ERA).unwrap();
-    later.pairs = vec![RecordedPair {
-        host: host(),
-        pair: Pair {
-            exhid: Exhid::new([0x33; 16]).unwrap(),
-            key: crate::failover::records::attachment_key(at).unwrap(),
-        },
-        attach: at,
-    }];
-    let named = shard_record(3);
-    for shard in [Some(&named), None] {
-        assert_eq!(
-            served_poll(admitted.clone(), &later, shard),
-            Verdict::Withdraw,
-            "shard read {}",
-            shard.is_some()
-        );
-    }
-}
-
-/// ENDED-GRANTS-NOTHING applies to the entry that admitted the tenure.
-#[test]
-fn a_served_poll_withdraws_an_own_pair_enrolled_again_for_a_later_attach() {
-    use crate::failover::poll::Verdict;
-    use crate::failover::records::Record;
-    let admitted = volume_record();
-    assert_eq!(admitted.pinned_attach(host(), own()), Some(0));
-    let mut ended = admitted.clone();
-    ended.events[0].kind = EventKind::Ended;
-    let mut dropped = ended.clone();
-    dropped.pairs.clear();
-    let mut attached = dropped.clone();
-    let at = attached.push(EventKind::Attach, host(), ERA).unwrap();
-    let later = attached
-        .enroll(host(), own(), &restart().bounds)
-        .unwrap()
-        .unwrap();
-    for (next, prior) in [
-        (&ended, &admitted),
-        (&dropped, &ended),
-        (&attached, &dropped),
-        (&later, &attached),
-    ] {
-        assert_eq!(next.succeeds(prior), Ok(()));
-    }
-    assert_eq!(
-        (later.pinned_attach(host(), own()), later.live(host())),
-        (Some(at), Some(at))
-    );
-    let named = shard_record(3);
-    for shard in [Some(&named), None] {
-        assert_eq!(
-            served_poll(admitted.clone(), &later, shard),
-            Verdict::Withdraw,
-            "shard read {}",
-            shard.is_some()
-        );
-    }
-    assert_eq!(
-        served_poll(later.clone(), &later, None),
-        Verdict::Unobserved,
-        "admitted at the live entry"
-    );
-}
-
-/// The owner's poll infers no own entry from the own pair's key: a tenure the restart admitted at its live entry 4
-/// of a format-2 record, under the key of entry 1, another host's attach, is not withdrawn once entries 0 to 3 left
-/// as a legacy prefix, a fence dropped the own pair and another host's bound attach made the record format 3. With
-/// entry 4 still live, the volume record shows no end of the own attach, and the poll without the shard read is
-/// unobserved.
-#[test]
-fn a_served_poll_reads_no_own_entry_from_a_key_after_a_legacy_prefix_left() {
-    use crate::failover::poll::Verdict;
-    let third = Host::new(host().get() + 9).unwrap();
-    let fourth = Host::new(host().get() + 10).unwrap();
-    let mut admitted = volume_record();
-    admitted.events.clear();
-    admitted.next = 0;
-    admitted.push(EventKind::Attach, third, ERA);
-    admitted.push(EventKind::Attach, fourth, ERA);
-    admitted.push(EventKind::Detach, fourth, ERA);
-    admitted.push(EventKind::Detach, third, ERA);
-    let live = admitted.push(EventKind::Attach, host(), ERA).unwrap();
-    admitted.pairs = vec![RecordedPair {
-        host: host(),
-        pair: own(),
-        attach: live,
-    }];
-    assert_eq!(crate::failover::records::attachment_seq(own().key), Some(1));
-    let mut later = admitted.clone();
-    later.events.drain(..4);
-    later.pairs.clear();
-    later.fence = (u64::from(shard_record(3).generation.get() as u32) << 32) | 2;
-    later.push(EventKind::Attach, standby_host(), ERA);
-    later.events[1].instance = Some(InstanceId::new("i-0eeeeeeeeeeeeeee0").unwrap());
-    assert_eq!(
-        crate::failover::records::Record::succeeds(&later, &admitted),
-        Ok(())
-    );
-    assert_eq!(served_poll(admitted, &later, None), Verdict::Unobserved);
 }

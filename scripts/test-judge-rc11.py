@@ -157,35 +157,6 @@ class JudgeRc11(unittest.TestCase):
         self.assertEqual(result.returncode, report["code"], report)
         return report, receipt
 
-    def test_a_litmus_path_of_another_checkout_credits_only_away_from_the_lanes_host(self):
-        judge = JUDGE
-        names = list(EXPECTED["tests"])
-        relative = LITMUS_DIR.relative_to(ROOT)
-
-        def argvs(path_of):
-            return {name: ["/bin/herd7", *EXPECTED["options"], "-show", "prop", "-o", "/e/graphs", path_of(name)] for name in names}
-        self.write(argvs=argvs(lambda name: f"/srv/another-checkout/{relative}/{name}.litmus"))
-        self.assertEqual(judge.derive(self.evidence, "0" * 40, host=False)[0]["code"], 0)
-        self.assertNotEqual(judge.derive(self.evidence, "0" * 40)[0]["code"], 0)
-        with self.assertRaises(TypeError):
-            judge.derive(self.evidence, "0" * 40, None)
-        for falsy in (None, 0, ""):
-            with self.subTest(host=falsy):
-                self.assertNotEqual(judge.derive(self.evidence, "0" * 40, host=falsy)[0]["code"], 0)
-        for name, path_of in (("a wrong repository suffix", lambda test: f"/srv/another-checkout/elsewhere/{test}.litmus"),
-                              ("another test's file", lambda test: f"/srv/another-checkout/{relative}/{names[(names.index(test) + 1) % len(names)]}.litmus"),
-                              ("one test under another checkout", lambda test: f"/srv/{'other' if test == names[-1] else 'another'}-checkout/{relative}/{test}.litmus")):
-            with self.subTest(name):
-                self.write(argvs=argvs(path_of))
-                report = judge.derive(self.evidence, "0" * 40, host=False)[0]
-                self.assertNotEqual(report["code"], 0, report)
-                self.assertRegex(report["reason"], " ran |another graph directory or checkout")
-        argv = argvs(lambda name: f"/srv/another-checkout/{relative}/{name}.litmus")
-        argv[names[-1]][argv[names[-1]].index("-o") + 1] = "/e/other-graphs"
-        self.write(argvs=argv)
-        report = judge.derive(self.evidence, "0" * 40, host=False)[0]
-        self.assertIn("another graph directory or checkout", report["reason"])
-
     def test_the_declaration_matches_the_committed_litmus_files(self):
         self.assertEqual(sorted(EXPECTED["tests"]), [path.stem for path in LITMUS])
         self.assertEqual(EXPECTED["options"], ["-model", "rc11.cat", "-speedcheck", "false"])

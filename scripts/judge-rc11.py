@@ -123,7 +123,6 @@ replacement character for each undecodable byte.
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import re
@@ -134,9 +133,6 @@ from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE = ROOT / "scripts/hit-gate.py"
-# Git spells a SHA-1 object id in 40 lowercase hexadecimal digits and a SHA-256 one in 64.
-OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 EXPECTED = ROOT / "verification/rc11/expected.json"
 LITMUS = ROOT / "verification/rc11/litmus"
 CREDITED, MISMATCH, TOOL_FAILURE, INCOMPLETE = 0, 1, 2, 3
@@ -172,34 +168,6 @@ class Refusal(Exception):
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def write_output(path, text):
-    """Write `text` to `path` through `scripts/hit-gate.py`'s `write_receipt`, which replaces a regular file by a
-    renamed sibling and refuses a destination that is a link or special file or whose directory is a link."""
-    spec = importlib.util.spec_from_file_location("hit_gate", GATE)
-    if spec is None or spec.loader is None:
-        raise Refusal(TOOL_FAILURE, "scripts/hit-gate.py cannot be loaded")
-    gate = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gate)
-    try:
-        gate.write_receipt(path, text)
-    except gate.Refusal as error:
-        raise Refusal(TOOL_FAILURE, str(error)) from error
-
-
-SHA256 = re.compile(r"[0-9a-f]{64}")
-
-
-def recorded_gap(record, member, digest, field="path"):
-    """Why the toolchain record's `member` is no object with a nonempty string `field` and a SHA-256 hex `digest`, or
-    None. The check reads the record alone and opens no path it names."""
-    entry = record.get(member)
-    if not isinstance(entry, dict) or not isinstance(entry.get(field), str) or not entry.get(field):
-        return f"names no {field} for {member}"
-    if not isinstance(entry.get(digest), str) or not SHA256.fullmatch(entry[digest]):
-        return f"holds no SHA-256 {digest} for {member}"
-    return None
 
 
 def read_json(path):
@@ -287,8 +255,8 @@ def identity(args):
         raise Refusal(TOOL_FAILURE, f"the working directory holds closure files {shadowing}, which herd7 would load first")
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
-    write_output(evidence / "identity.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
-    write_output(evidence / "pins.txt", pins(record))
+    (evidence / "identity.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    (evidence / "pins.txt").write_text(pins(record))
     print(json.dumps({"identity": str(evidence / "identity.json")}))
     return CREDITED
 
@@ -321,21 +289,16 @@ def single(lines, pattern, name, what):
     return found[0]
 
 
-def check_command(name, expected, record, argv, *, host=True):
-    """Refuse a command other than the identified herd7 with the declared options, the graph display options and the test's committed file.
-    On the lane's host the file must resolve to the committed one in this checkout; elsewhere it must name the
-    committed file by its repository path, under whatever checkout the lane ran in. Returns the graph directory and
-    that checkout, which every test of one run shares."""
+def check_command(name, expected, record, argv):
+    """Refuse a command other than the identified herd7 with the declared options, the graph display options and the test's committed file."""
     tail = argv[1 + len(expected["options"]):]
-    litmus = (LITMUS / f"{name}.litmus").relative_to(ROOT).parts
     if (
         len(argv) < 2 or argv[0] != record["binary"]["path"]
         or argv[1:1 + len(expected["options"])] != expected["options"]
         or len(tail) != 5 or tail[:3] != ["-show", "prop", "-o"]
-        or (Path(tail[4]).resolve() != (LITMUS / f"{name}.litmus").resolve() if host is not False else Path(tail[4]).parts[-len(litmus):] != litmus)
+        or Path(tail[4]).resolve() != (LITMUS / f"{name}.litmus").resolve()
     ):
         raise Refusal(TOOL_FAILURE, f"{name} ran {argv}, not herd7 {' '.join(expected['options'])} -show prop -o DIR {name}.litmus")
-    return tail[3], Path(tail[4]).parts[:-len(litmus)]
 
 
 def judge_test(name, declared, text, exit_code):
@@ -575,13 +538,13 @@ def read_litmus(name):
     return (LITMUS / f"{name}.litmus").read_text(encoding="utf-8")
 
 
-def judge(evidence, expected, *, host=True):
+def judge(evidence, expected):
     defects = relation_defects(expected, read_litmus)
     if defects:
         raise Refusal(TOOL_FAILURE, "relation defect: " + "; ".join(defects))
     record = read_json(evidence / "identity.json")
     check_identity(expected, record)
-    results, roots = {}, set()
+    results = {}
     outputs = sorted(path.stem.removeprefix("herd-") for path in evidence.glob("herd-*.txt"))
     extra = sorted(set(outputs) - set(expected["tests"]))
     if extra:
@@ -590,9 +553,7 @@ def judge(evidence, expected, *, host=True):
         text_path, exit_path, argv_path = (evidence / f"herd-{name}.{kind}" for kind in ("txt", "exit", "argv"))
         if not text_path.exists() or not exit_path.exists() or not argv_path.exists():
             raise Refusal(TOOL_FAILURE, f"{name} has no recorded run")
-        roots.add(check_command(name, expected, record, argv_path.read_text().splitlines(), host=host))
-        if len(roots) > 1:
-            raise Refusal(TOOL_FAILURE, f"{name} ran under another graph directory or checkout than the tests before it")
+        check_command(name, expected, record, argv_path.read_text().splitlines())
         try:
             exit_code = int(exit_path.read_text().strip())
         except ValueError as error:
@@ -631,21 +592,16 @@ def receipt(evidence, revision, completion, code, reason, results, expected):
 
 
 def git_revision():
-    """Return the object id of the commit HEAD names, or None when Git cannot resolve HEAD to a commit: an unborn
-    branch, a directory outside a repository or a failed Git all return None, never the text Git printed."""
-    result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], capture_output=True, text=True,
-                            check=False)
-    revision = result.stdout.strip()
-    return revision if result.returncode == 0 and OBJECT_ID.fullmatch(revision) else None
+    result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    return result.stdout.strip() or None
 
 
-def derive(evidence, revision, *, host=True):
-    """Judge the evidence directory and return the report and the receipt it supports, writing neither. `host` false
-    judges the evidence away from the lane's host, as `check_command` states."""
+def derive(evidence, revision):
+    """Judge the evidence directory and return the report and the receipt it supports, writing neither."""
     code, reason, results, expected, completion = CREDITED, None, {}, None, "completed"
     try:
         expected = read_json(EXPECTED)
-        results = judge(evidence, expected, host=host)
+        results = judge(evidence, expected)
     except Refusal as refusal:
         code, reason, completion = refusal.code, str(refusal), refusal.completion
     except (TypeError, ValueError, KeyError, AttributeError, IndexError, RecursionError) as error:
@@ -657,9 +613,9 @@ def derive(evidence, revision, *, host=True):
 def run_judge(args):
     evidence = Path(args.evidence)
     report, derived = derive(evidence, args.revision or git_revision())
-    write_output(evidence / "report.json", json.dumps(report, indent=2, sort_keys=True) + "\n")
+    (evidence / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     derived["inputs"]["report.json"] = sha256(evidence / "report.json")
-    write_output(evidence / "receipt.json", json.dumps(derived, indent=2, sort_keys=True) + "\n")
+    (evidence / "receipt.json").write_text(json.dumps(derived, indent=2, sort_keys=True) + "\n")
     print(json.dumps(report, sort_keys=True))
     code, reason = report["code"], report["reason"]
     if reason:

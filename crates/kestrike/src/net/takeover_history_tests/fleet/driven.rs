@@ -683,34 +683,6 @@ fn a_tenure_that_reads_nothing_leaves_its_retained_set_never_served() {
     );
 }
 
-/// A booted shard whose history passes fails F3 by `ACCOUNT` through `Cell::judged` once its swept recovery's record
-/// counts one more object eligible, and served, than the history oracle's account of that tenure holds. The sweep
-/// stays whole, so the account rule alone decides the verdict.
-#[test]
-fn a_swept_tenure_whose_account_holds_fewer_objects_than_its_sweep_fails_the_history_check() {
-    let (passed, edited, report) = driven(
-        &six(),
-        (&ALL, &[]),
-        |_| {},
-        |mut fleet| {
-            let passed = fleet.fleet.cells[0].judged();
-            let recovered =
-                (fleet.fleet.cells[0].recoveries.last_mut()).expect("the boot recovery");
-            let (eligible, served) = recovered.sweep.expect("the boot's sweep");
-            assert_eq!(eligible, served, "a whole sweep");
-            recovered.sweep = Some((eligible + 1, served + 1));
-            (passed, fleet.fleet.cells[0].judged(), fleet.judged())
-        },
-    );
-    assert_eq!(passed, Judged::Passed);
-    let account =
-        "the history oracle's account of a swept tenure does not hold every object served";
-    assert_eq!(account, oracles::ACCOUNT);
-    assert_eq!(edited, Judged::Violated(account));
-    let short = Verdict::Fail(account, "shard 1".into());
-    assert_eq!(report.verdicts.retained, short);
-}
-
 #[test]
 fn a_recovery_reports_its_rounds_from_the_crash_its_owners_peak_and_its_storages_share() {
     let config = six();
@@ -766,45 +738,6 @@ fn an_acknowledged_invalidate_takes_no_store_request_beyond_its_duties() {
             assert_eq!(fleet.fleet.hosts_requests(2), before + 1);
         },
     );
-}
-
-/// A drawn span's background workload leaves the store's request counts on its shards' records as they were. Across
-/// one `Fleet::background` call of span 0 on the `large` layout, the count the untouched-shard rule samples
-/// (`Fleet::hosts_requests`) stays equal on every cell whose tenure held an INVALIDATE: the workload keys the held
-/// INVALIDATE's coverage page with `Cell::page_key`, from the cell's seeded page count. The serving duties take
-/// their turns outside the call, so a rise of the count across it is the workload's own request.
-#[test]
-fn a_spans_background_hold_takes_no_store_request_beyond_its_duties() {
-    use super::cycles::{FIRST_ROUND, WORK_ROUND};
-    let config = Config::large(1);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let fleet = seeded.expect("a recorded topology");
-    let _inline = Inline::set();
-    let mut rises = Vec::new();
-    let _ = fleet.play_script_with(draws, |fleet, live, _| {
-        // Span 0's workload runs at its work round once boundary 0 is sampled.
-        fleet.round = fleet.host_start + FIRST_ROUND + WORK_ROUND;
-        fleet.cycles.sampled = 1;
-        let cells = 0..fleet.cells.len();
-        let before: Vec<u64> = cells.map(|at| fleet.hosts_requests(at)).collect();
-        fleet.background(live);
-        assert_eq!(fleet.cycles.work.held as usize, fleet.cycles.holds.len());
-        let held = fleet.cycles.holds.iter().map(|hold| hold.0);
-        rises = held
-            .map(|at| (at, fleet.hosts_requests(at) - before[at]))
-            .collect();
-        // The run ends here: its report would judge a workload the test ran out of turn.
-        Err(Stopped::Stalled(Stall {
-            identity: String::new(),
-            shard: None,
-            waited: "the test's end",
-            round: fleet.round,
-        }))
-    });
-    assert!(!rises.is_empty(), "span 0 holds an INVALIDATE");
-    let none: Vec<(usize, u64)> = rises.iter().map(|&(at, _)| (at, 0)).collect();
-    assert_eq!(rises, none, "each holding cell and its requests' rise");
 }
 
 /// A torn-down tenure's device is sampled once its drain ends. The tenure is torn down with a GET's medium read on
@@ -908,59 +841,6 @@ fn a_turn_whose_duties_withdrew_the_tenure_notes_the_withdrawal_before_the_teard
             assert_eq!(before, after, "the drain accepted no command");
         },
     );
-}
-
-/// A deposition's exit is judged by the records the duties met when they named it. A tenure whose exit names
-/// `Rerun(RecordedHolder)` while its own pair holds the shard's reservation, and whose record a later write moves
-/// past it before its close, ends at an exit the scenario does not script: a write after the exit excuses nothing,
-/// whether the exit came from no duties turn or from a turn that met the tenure's own reservation. A `Deposed` the
-/// duties named under a record that already named a later tenure is the scenario's.
-#[test]
-fn a_write_after_a_duty_exit_excuses_no_deposition_the_exits_turn_did_not_meet() {
-    let unscripted = "a tenure's serving duties ended at an exit its scenario does not script";
-    assert_eq!(hosts::DUTY_EXIT, unscripted);
-    use crate::host::{Exit, Rerun};
-    let judged = |seen: bool| {
-        driven(
-            &six(),
-            (&ALL, &[]),
-            |_| {},
-            |mut fleet| {
-                let mut serving = fleet.live[2].take().expect("a live tenure");
-                serving.duty_exit = Some(Exit::Rerun(Rerun::RecordedHolder));
-                if seen {
-                    serving.exit_seen = Some(serving.records_seen());
-                    assert_eq!(serving.exit_seen.map(|(_, other)| other), Some(false));
-                }
-                fleet.record_later_attempt(2);
-                let _ = fleet.fleet.tear_down(2, serving);
-                let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
-                hosts::unscripted_exit(&report).and_then(|verdict| verdict.rule())
-            },
-        )
-    };
-    assert_eq!(judged(false), Some(hosts::DUTY_EXIT));
-    assert_eq!(judged(true), Some(hosts::DUTY_EXIT));
-    let deposed = driven(
-        &six(),
-        (&ALL, &[]),
-        |_| {},
-        |mut fleet| {
-            fleet.record_later_attempt(2);
-            let mut serving = fleet.live[2].take().expect("a live tenure");
-            for _ in 0..64 {
-                if serving.duty_exit.is_some() {
-                    break;
-                }
-                let _ = super::actors::duties(&mut serving);
-            }
-            assert_eq!(serving.duty_exit, Some(Exit::Deposed));
-            let _ = fleet.fleet.tear_down(2, serving);
-            let report = fleet.fleet.report(&fleet.live, 0, Vec::new());
-            hosts::unscripted_exit(&report)
-        },
-    );
-    assert_eq!(deposed, None);
 }
 
 /// A published capture's `Captured` rows name the entries its checkpoint holds, whatever the tenure's resident set

@@ -1117,13 +1117,9 @@ impl<K: Kernel> Binder<K> {
     /// written after the bind. A device found on a driver other than its
     /// original one is unbound only as `unbind` allows; otherwise, or when
     /// its driver cannot be read, the restore refuses with `Changed` and
-    /// leaves the device where it is. The driver is read again after the
-    /// unbind, since another actor can bind the device once it has none: a
-    /// device that read finds on a driver other than its original one, or
-    /// whose driver it cannot read, is refused the same way. A failed
-    /// bind's restore first writes the recorded override back over the
-    /// `vfio-pci` override the bind wrote, when the device still carries
-    /// it; no other refusal writes.
+    /// leaves the device where it is. A failed bind's restore first writes
+    /// the recorded override back over the `vfio-pci` override the bind
+    /// wrote, when the device still carries it; no other refusal writes.
     /// The unbind goes to that driver's own
     /// [unbind file](Host::unbind_file), which the kernel refuses when
     /// another actor has moved the device off it before the write arrives.
@@ -1135,35 +1131,27 @@ impl<K: Kernel> Binder<K> {
         unbind: VfioUnbind<'_>,
     ) -> Result<(), BindError> {
         let override_file = self.host.pci(bdf).join("driver_override");
-        let refuse = || {
-            // A failed bind's own `vfio-pci` override goes back to the recorded one before the refusal.
-            if matches!(unbind, VfioUnbind::Moved)
-                && self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
-            {
-                self.write(
-                    "override",
-                    bdf,
-                    override_file.clone(),
-                    original_override.unwrap_or("\n"),
-                )?;
-            }
-            Err(BindError::Changed)
-        };
         let found = self.host.driver_link(bdf).ok_or(BindError::Changed)?;
         if let Some(driver) = found.filter(|driver| driver != original_driver) {
             if !unbind.allows(bdf, &driver) {
-                return refuse();
+                // The bind wrote its override before its unbind was refused.
+                if matches!(unbind, VfioUnbind::Moved)
+                    && self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
+                {
+                    self.write(
+                        "override",
+                        bdf,
+                        override_file,
+                        original_override.unwrap_or("\n"),
+                    )?;
+                }
+                return Err(BindError::Changed);
             }
             self.write("unbind", bdf, self.host.unbind_file(&driver), bdf)?;
         }
-        match self.host.driver_link(bdf) {
-            Some(None) => {
-                self.write("override", bdf, override_file.clone(), original_driver)?;
-                self.write("bind", bdf, self.host.bind_file(original_driver), bdf)?;
-            }
-            Some(Some(driver)) if driver == original_driver => {}
-            // Another actor bound the device after the unbind, or its driver cannot be read.
-            _ => return refuse(),
+        if self.host.driver_link(bdf) == Some(None) {
+            self.write("override", bdf, override_file.clone(), original_driver)?;
+            self.write("bind", bdf, self.host.bind_file(original_driver), bdf)?;
         }
         let recorded = original_override.unwrap_or("\n");
         self.write("override", bdf, override_file, recorded)?;

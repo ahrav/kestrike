@@ -15,9 +15,9 @@
 //! Each history runs under `Geometry::WideUnit`, whose run draws one
 //! fixture session before its scene, so the tenure's session
 //! `session_at(g, n)` has `n` of 1 or more and the probe can attach under
-//! `session_at(g, n - 1)`. The tenure's root blocks take the prefix's
-//! first 32768 bytes, its root area, and its checkpoint units lie past the
-//! root area, so two checkpoints in two slots leave both root blocks whole.
+//! `session_at(g, n - 1)`. The tenure's checkpoint units land at 4096-byte
+//! offsets from byte 0 and its root blocks at 16384-byte offsets from byte
+//! 0, so two checkpoints in two slots overwrite both root blocks.
 //!
 //! The judgment reads the probe's outcomes, the root writes the probe's own
 //! device executed, and the generations both root blocks decode to after
@@ -27,8 +27,9 @@
 //! fails the check under every final outcome of the probe and every later
 //! content of the root blocks. Before that failure a probe whose first
 //! outcome was `Unformatted` marks [`UNFORMATTED`], and a probe that found
-//! neither block decoding marks [`LOST`]. `Verdict::Unjudged` ends the
-//! history Unsuccessful under [`JUDGED`].
+//! neither block decoding marks [`LOST`]; the pin declares both marks as
+//! its premise. `Verdict::Unjudged` ends the history Unsuccessful under
+//! [`JUDGED`].
 //!
 //! The second pass runs through the first pass's steps, so a second pass
 //! that does not start or publish ends the run Unsuccessful under the first
@@ -38,7 +39,7 @@
 //! waiting while the scene's device accepts and delivers no command.
 
 use crate::storage::device::Operation;
-use crate::storage::owner_fixture::{arena, storage_prefixed_as};
+use crate::storage::owner_fixture::{arena, storage_shaped_as};
 use crate::storage::volume_fixture::{BUFFER, Probe, attach_probing, root_generations, unit};
 use crate::storage::{MetadataOutcome, session_at};
 
@@ -196,7 +197,7 @@ fn probe(
     };
     let media = world.scene.control.shared_media();
     let (shape, chunk_len) = world.plan.geometry.shape();
-    let storage = storage_prefixed_as(shape, chunk_len);
+    let storage = storage_shaped_as(shape, chunk_len);
     let arena = arena(16);
     let before = root_generations(&media, unit());
     let at = session_at(roots.generation, attempts);
@@ -313,8 +314,6 @@ const RS1_LOST_WITNESSES: &[&str] = &[
     SECOND_PUBLISHED,
     OWNER_CLOSED,
     BELOW,
-    STALE,
-    KEPT,
 ];
 
 const RS1_KEPT_WITNESSES: &[&str] = &[ADMITTED, HELD, OWNER_CLOSED, BELOW, STALE, KEPT];
@@ -337,13 +336,19 @@ const fn root_slot(
     wide(history(name, script, witnesses, OBLIGATIONS, expect))
 }
 
+/// The marks the pin's run holds before its judgment's violation.
+const LOST_PREMISE: &[&str] = &[LOST, UNFORMATTED];
+
 pub(super) const ROOT_SLOTS: [History; 3] = [
-    root_slot(
-        "rs1-wide-unit-roots-lost",
-        &RS1_LOST,
-        RS1_LOST_WITNESSES,
-        Expect::Pass,
-    ),
+    History {
+        premise: LOST_PREMISE,
+        ..root_slot(
+            "rs1-wide-unit-roots-lost",
+            &RS1_LOST,
+            RS1_LOST_WITNESSES,
+            ROOT_REISSUED,
+        )
+    },
     root_slot(
         "rs1-wide-unit-without-pass",
         &RS1_KEPT,
@@ -371,8 +376,8 @@ mod tests {
     use super::super::tests::{ends_as_declared_at, first_failure, manifest};
     use super::super::{Failure, always, named, replaced, step};
     use super::{
-        Expect, Mixed, PASS_PUBLISHED, REISSUED, ROOT_SLOTS, RS1_LOST, UNIT_WAITS, Verdict, Waits,
-        publish_bounded, verdict,
+        Expect, LOST, Mixed, PASS_PUBLISHED, REISSUED, ROOT_SLOTS, RS1_LOST, UNFORMATTED,
+        UNIT_WAITS, Verdict, Waits, publish_bounded, verdict,
     };
 
     const ROOTS: [u64; 3] = [1, 2, 4_302_617_955_180_736_441];
@@ -386,6 +391,10 @@ mod tests {
                 "rs1-without-pass-reissued" => {
                     assert_eq!(history.expect, reissued, "{name}");
                     assert!(!history.premise.is_empty(), "{name} declares its premise");
+                }
+                "rs1-wide-unit-roots-lost" => {
+                    assert_eq!(history.expect, reissued, "{name}");
+                    assert_eq!(history.premise, [LOST, UNFORMATTED], "{name}");
                 }
                 _ => assert_eq!(history.expect, Expect::Pass, "{name}"),
             }

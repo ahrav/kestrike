@@ -11,19 +11,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-#[path = "../src/scratch.rs"]
-mod scratch;
-
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns
 /// everything under it; the run's state-directory rule admits it, and dropping the guard removes it.
 fn scratch(name: &str) -> Scratch {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let base = std::env::var_os("HOME")
         .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
         .join(".tmp/kestrike-soak-cli-tests");
     let owner = fs::metadata("/proc/self").unwrap().uid();
     kestrike::bind::prepare_state_dir(&base, owner).unwrap();
-    Scratch(scratch::own_dir(&base, name, 0o700))
+    let dir = base.join(format!("{name}-{}-{nanos}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    Scratch(dir)
 }
 
 struct Scratch(PathBuf);

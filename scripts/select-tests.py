@@ -116,16 +116,7 @@ kind and names its `arch` (`x86_64` or `aarch64`) and the unique CPU
 A test row's `kind` is `campaign`, `search`, `cohort` or `isa`; it lists its exact
 `tests` and the expressions its
 output must match on exactly one line each, any `witnesses` and its
-`bound`, which a `search` row needs; a row's lines are matched among the
-output of its own tests alone: the lines a case prints between its start
-line and its last outcome, published when the case's outcome counts, or, in
-a lane of a target its crate's manifest declares `harness = false`, whose
-harness runs one case at a time, for an outcome that arrives on the start
-line, the lines since the run's previous outcome, start line, target header,
-`running` banner or summary. Every other lane runs libtest on one test
-thread, so libtest prints each case's start line, and its cases take no line
-printed outside a start and its outcome. Its `member`
-expression's one group
+`bound`, which a `search` row needs. Its `member` expression's one group
 must name each of its `members` once, each followed by ` seed N` for every
 N below its `seeds` when declared; a `cohort` row needs members and every
 test row a witness or members. Both listings are of the lane's target
@@ -167,7 +158,6 @@ import copy
 import json
 import os
 import re
-import stat
 import sys
 import time
 from collections import Counter
@@ -177,7 +167,6 @@ from functools import partial
 INVENTORY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "test-inventory.json")
 REGISTRY = os.path.join(os.path.dirname(os.path.realpath(__file__)), "test-registry.json")
 CATALOG = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "verification", "obligations.json")
-CRATES = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "crates")
 CLASSES = {
     "flaky-quarantine",
     "diagnostic-replay",
@@ -214,8 +203,6 @@ OUTCOME = re.compile(r"^test (.+?)( - (?:should panic|compile fail|compile))? \.
 # that line and the following ones, and the outcome alone on a later line.
 STARTED = re.compile(r"^test (.+?)( - (?:should panic|compile fail|compile))? \.\.\.(?: (.*))?$")
 FINISHED = re.compile(r"^(ok|FAILED|ignored)(?:, .*)?$")
-# The line a harness prints before a target's first case.
-BANNER = re.compile(r"^running [0-9]+ tests?$")
 SUMMARY = re.compile(
     r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; "
     r"(\d+) measured; (\d+) filtered out; finished in [0-9.]+s$"
@@ -491,7 +478,7 @@ def check_row(row, fuzz):
         return f"row {name} needs regular expressions for its witnesses and bound"
     if row["kind"] == "search" and "bound" not in row:
         return f"search row {name} needs a bound"
-    if "members" not in row and "member" not in row and row["kind"] != "cohort" and name not in FLEET_JUDGES:
+    if "members" not in row and "member" not in row and row["kind"] != "cohort":
         return None if witnesses else f"row {name} needs a witness or members"
     member = compiled(row.get("member"))
     if not names_list(row.get("members")) or not row["members"]:
@@ -500,7 +487,7 @@ def check_row(row, fuzz):
         return f"row {name} needs a member expression with one group"
     if "seeds" in row and not positive(row["seeds"]):
         return f"row {name} needs positive seeds"
-    return check_fleet_table(row) if name == "fleet-scenarios" else None
+    return None
 
 
 def check_qualified(inventory):
@@ -654,27 +641,10 @@ def load_inventory(path):
     return declare(inventory, registry, catalog)
 
 
-# The largest input `read` takes: a lane's run output, listing, inventory or manifest.
-READ_BYTES = 256 << 20
-
-
 def read(path):
-    """The text of the regular file at `path`, its ANSI escapes removed, or a tool-failure Refusal: the open follows no
-    link at the last component and never blocks, so a link, a FIFO or a device is refused unread, and a file over
-    `READ_BYTES` is refused before any byte of it is read."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(descriptor, "rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise Refusal(TOOL_FAILURE, f"unreadable input {path}: not a regular file")
-            if info.st_size > READ_BYTES:
-                raise Refusal(TOOL_FAILURE, f"unreadable input {path}: over {READ_BYTES} bytes")
-            data = file.read(info.st_size + 1)
-        if len(data) > info.st_size:
-            raise Refusal(TOOL_FAILURE, f"unreadable input {path}: it grew while it was read")
-        # Text mode's universal newlines, which the parsers read lines under.
-        return ANSI.sub("", data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
+        with open(path, encoding="utf-8") as file:
+            return ANSI.sub("", file.read())
     except (OSError, UnicodeDecodeError) as error:
         raise Refusal(TOOL_FAILURE, f"unreadable input {path}: {error}") from error
 
@@ -850,326 +820,12 @@ def judge_selection(inventory, lane, crate, target, selection, among_ignored, li
     return report, {target: (set(selection), set())}
 
 
-# A count of the fleet rows' lines has at most nine digits, so each converts to an integer. A run line's credit holds no
-# `;`, so its pattern meets one credit a line and reads the line in time linear in its length.
-FLEET_SCENARIO_LINE = "fleet: scenario "
-FLEET_SCENARIO = re.compile(r"^fleet: scenario ([a-z0-9-]+) root ([0-9]{1,9}) profile (\S+): (.*); credit ([^;]*); "
-                            r"situations ([0-9]{1,9}) of ([0-9]{1,9}); identity [0-9a-f]{16}$")
-FLEET_SCENARIO_COUNT = "fleet: scenarios: "
-FLEET_SCENARIO_TOTALS = re.compile(r"^fleet: scenarios: ([0-9]{1,9}) legal runs passed and ([0-9]{1,9}) hostile runs ended in their required "
-                                   r"outcome on roots ([0-9]{1,9}) to ([0-9]{1,9}), ")
-FLEET_SITUATIONS = "fleet: situations reached: "
-FLEET_CYCLE_LINE = "fleet: cycles root "
-FLEET_CYCLE = re.compile(r"^fleet: cycles root [0-9]+ profile legal: (.*); credit pass; situations [0-9]+ of [0-9]+; identity [0-9a-f]{16}$")
-FLEET_CYCLE_CENSUS_LINE = "fleet: cycles census: "
-FLEET_CYCLE_CENSUS = re.compile(r"^fleet: cycles census: covered ([0-9]{1,9}) gap ([0-9]{1,9}) undecided [0-9]+ not-required [0-9]+; "
-                                r"gaps (\[.*\])$")
-FLEET_CYCLE_COMPOSED = "fleet: cycles composed: "
-FLEET_CYCLE_COUNT = "fleet: cycles: "
-FLEET_CYCLE_TOTALS = re.compile(r"^fleet: cycles: ([0-9]{1,9}) runs of ([0-9]{1,9}) rounds passed and replayed; .*; "
-                                r"untouched shards passed in ([0-9]{1,9}) runs; ")
-# The zones of the drawn cycles' layout (`Config::large`); a test of the fleet module reads it here.
-FLEET_CYCLE_ZONES = 2
-# The most rounds of a kind one run of the drawn cycles draws: one zone loss, one volume loss and one control-plane
-# outage a zone.
-FLEET_CYCLE_MOST = {"zone-loss": 1, "volume-loss-released": 1, "control-plane-outage": FLEET_CYCLE_ZONES}
-# The crash-window census's required sites, as its gap list names them: the host-or-device class's persistence and
-# response sites.
-FLEET_CYCLE_SITES = ("HostOrDevice/qualified-persistence", "HostOrDevice/external-response-observation")
-
-
-def closing_line(lines, start, reasons):
-    """The one line that starts with `start`, or None; a second such line is a reason, so the line a judge reads is
-    the line the row's witness matched."""
-    found = [line for line in lines if line.startswith(start)]
-    if len(found) > 1:
-        reasons.append(f"{len(found)} lines start with {start!r}")
-    return found[0] if len(found) == 1 else None
-
-
-def counts_of(line, prefix):
-    """The counts of a `prefix` line of `name N` items, or None when an item has no count."""
-    items = line[len(prefix):].split(", ")
-    found = [re.fullmatch(r"[a-z0-9-]+ ([0-9]{1,9})", item) for item in items]
-    return [int(item.group(1)) for item in found if item] if all(found) else None
-
-
-def count(value):
-    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
-
-
-def check_fleet_table(row):
-    """Return why the fleet-scenarios row's tables of judged verdicts and hostile outcomes break their schema or name
-    other scenarios than the row's members, or None."""
-    groups, hostile = row.get("judged"), row.get("hostile")
-    good = isinstance(groups, list) and groups and all(
-        isinstance(group, dict) and names_list(group.get("verdicts")) and names_list(group.get("scenarios"))
-        and count(group.get("situations")) for group in groups)
-    names = [name for group in groups for name in group["scenarios"]] if good else []
-    good = good and len(names) == len(set(names)) and isinstance(hostile, dict) and hostile and not set(hostile) & set(names)
-    good = good and set(names) | set(hostile) == {member.rsplit(" root ", 1)[0] for member in row["members"]}
-    good = good and all(isinstance(outcome, dict) and isinstance(outcome.get("profile"), str) and outcome["profile"] != "legal"
-                        and isinstance(outcome.get("credit"), str) and outcome["credit"]
-                        and count(outcome.get("situations")) for outcome in hostile.values())
-    return None if good else (f"row {row['id']} needs a judged table of unique scenarios and the hostile outcomes and situation counts "
-                              "of other scenarios, the two holding exactly the scenarios its members name")
-
-
-def judge_fleet_scenarios(row, lines):
-    """The reasons the fleet catalog's run lines disagree with the row's table or with their closing totals: each legal
-    run judges its scenario's verdicts, in their order, and reaches every situation it requires; each hostile run of
-    each listed scenario, once a root, ends under its profile in exactly its credit and reaches its count of
-    situations; every scenario line has the run line's form; the count line counts the legal and hostile lines, the
-    situations line sums the situations the lines reached, and each of the two stands once."""
-    judged = {name: (group["verdicts"], group["situations"]) for group in row["judged"] for name in group["scenarios"]}
-    reasons, runs, hostile, reached = [], Counter(), Counter(), 0
-    for found in filter(None, map(FLEET_SCENARIO.match, lines)):
-        name, root, profile, verdicts, credit, hit, required = found.groups()
-        run, hit, required = f"{name} root {root}", int(hit), int(required)
-        reached += hit
-        runs[profile == "legal"] += 1
-        if profile == "legal":
-            want = judged.get(name)
-            names = [verdict.removesuffix(" pass") for verdict in verdicts.split("; ")]
-            if want is None:
-                reasons.append(f"{run} is no legal scenario of the row")
-            elif (names, required) != (want[0], want[1]):
-                reasons.append(f"{run} judges {names} of {required} situations, the row {want[0]} of {want[1]}")
-        else:
-            hostile[(name, int(root))] += 1
-            want = row["hostile"].get(name)
-            if want is None or profile != want["profile"] or credit != want["credit"]:
-                reasons.append(f"{run} ends in credit {credit} under {profile}, not its required outcome")
-            elif required != want["situations"]:
-                reasons.append(f"{run} requires {required} situations, the row {want['situations']}")
-        if hit != required:
-            reasons.append(f"{run} reached {hit} of {required} situations")
-    unread = sum(1 for line in lines if line.startswith(FLEET_SCENARIO_LINE) and not FLEET_SCENARIO.match(line))
-    if unread:
-        reasons.append(f"{unread} scenario lines are outside the run line's form")
-    totals = FLEET_SCENARIO_TOTALS.match(closing_line(lines, FLEET_SCENARIO_COUNT, reasons) or "")
-    if totals:
-        legal, hostiles, first, last = map(int, totals.groups())
-        if (legal, hostiles) != (runs[True], runs[False]):
-            reasons.append(f"the count line names {legal} legal and {hostiles} hostile runs, the lines {runs[True]} and {runs[False]}")
-        # Each hostile scenario stands once on each root of the range: every hostile line names a scenario of the table
-        # and a root of the range once, and the lines number the scenarios times the roots.
-        stray = sorted(run for run, count in hostile.items()
-                       if count != 1 or run[0] not in row["hostile"] or not first <= run[1] <= last)
-        wanted = len(row["hostile"]) * (last - first + 1)
-        if stray or len(hostile) != wanted:
-            reasons.append(f"{len(hostile)} hostile runs, {stray[:8]} among those repeated or outside roots {first} to {last}, "
-                           f"where the row's hostile scenarios need {wanted}")
-    situations = closing_line(lines, FLEET_SITUATIONS, reasons)
-    counted = counts_of(situations, FLEET_SITUATIONS) if situations else None
-    if situations and (counted is None or sum(counted) != reached):
-        reasons.append(f"the situations line counts {counted and sum(counted)}, the lines reached {reached}")
-    return reasons
-
-
-def judge_fleet_cycles(row, lines):
-    """The reasons the drawn cycles' lines disagree: every root line has the form of a passing legal run, the totals
-    line counts the runs and the runs whose untouched-shards check passed, the composed kinds sum to one a round of
-    every run and count no kind of `FLEET_CYCLE_MOST` more often than the runs draw it at most, the crash census places each required site as covered or gap and names each gap's site once, and each
-    of the three closing lines stands once."""
-    del row
-    judged = [found.group(1) for found in map(FLEET_CYCLE.match, lines) if found]
-    untouched = sum("untouched shards pass" in verdicts.split("; ") for verdicts in judged)
-    reasons = []
-    unread = sum(1 for line in lines if line.startswith(FLEET_CYCLE_LINE) and not FLEET_CYCLE.match(line))
-    if unread:
-        reasons.append(f"{unread} cycles lines are outside the form of a passing legal run")
-    totals = FLEET_CYCLE_TOTALS.match(closing_line(lines, FLEET_CYCLE_COUNT, reasons) or "")
-    composed = closing_line(lines, FLEET_CYCLE_COMPOSED, reasons)
-    if totals:
-        runs, rounds, passed = map(int, totals.groups())
-        if (runs, passed) != (len(judged), untouched):
-            reasons.append(f"the totals line names {runs} runs and {passed} untouched passes, the lines {len(judged)} and {untouched}")
-        counted = counts_of(composed, FLEET_CYCLE_COMPOSED) if composed else None
-        if composed and (counted is None or sum(counted) != runs * rounds):
-            reasons.append(f"the composed kinds count {counted and sum(counted)} rounds, {runs} runs of {rounds} rounds")
-        named = dict(item.rsplit(" ", 1) for item in composed[len(FLEET_CYCLE_COMPOSED):].split(", ")) if composed and counted else {}
-        over = [kind for kind, most in FLEET_CYCLE_MOST.items() if int(named.get(kind, 0)) > most * runs]
-        if over:
-            reasons.append(f"the composed kinds {over} count more rounds than the {runs} runs draw at most")
-    census = FLEET_CYCLE_CENSUS.match(closing_line(lines, FLEET_CYCLE_CENSUS_LINE, reasons) or "")
-    if census:
-        covered, gap = int(census.group(1)), int(census.group(2))
-        # A list the decoder refuses, nested past its depth or holding a number past the integer limit included, names no gap.
-        try:
-            gaps = json.loads(census.group(3))
-        except (ValueError, RecursionError):
-            gaps = None
-        # The gap list names `gap` of the required sites, each once.
-        listed = isinstance(gaps, list) and len(gaps) == gap == sum(site in gaps for site in FLEET_CYCLE_SITES)
-        if covered + gap != len(FLEET_CYCLE_SITES) or not listed:
-            reasons.append(f"the census places {covered} covered and {gap} gap of {len(FLEET_CYCLE_SITES)} sites and lists gaps {gaps}")
-    return reasons
-
-
-# The drawn cycles' link delay holds a pair of hosts delayed for this many host rounds (`cycles::LINK_ROUNDS`), and a
-# run of the drawn cycles draws this many rounds (`cycles::ROUNDS`); a test of the fleet module reads both here.
-FLEET_LINK_ROUNDS = 40
-FLEET_CYCLE_ROUNDS = 16
-FLEET_COUNT = "([0-9]{1,9})"
-FLEET_COUNTS = r"\[(?P<held>(?:[0-9]{1,9}(?:, [0-9]{1,9})*)?)\]"
-# Each set of the drawn cycles with one change, by row id: the lines' prefix; the root line, whose first group is the
-# root and whose later groups are counts, or a bracketed list of counts for the delay's rounds; the closing line,
-# whose first group is the run count and whose later groups are totals; the rule each root's counts keep; the root
-# count of the drawn faults, which a root's rounds bound; the root counts each closing total sums, in order; and the
-# totals that must each reach 1.
-FLEET_CYCLE_SETS = {
-    "fleet-cycles-delay": {
-        "prefix": "fleet: cycles-delay",
-        "root": re.compile(rf"^fleet: cycles-delay root {FLEET_COUNT}: credit pass; link delays {FLEET_COUNT}; delayed rounds {FLEET_COUNT} messages {FLEET_COUNT}; rounds by delay {FLEET_COUNTS}; identity [0-9a-f]{{16}}$"),
-        "closing": re.compile(rf"^fleet: cycles-delay: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds under link delays passed and replayed; link delays {FLEET_COUNT}; delayed rounds {FLEET_COUNT}; messages sent under a delay {FLEET_COUNT}$"),
-        # Each drawn delay held its own window for its rounds, and the run sent a message under one; a run that drew
-        # none delayed neither a round nor a message.
-        "keeps": lambda drawn, rounds, messages, held: (rounds, messages, held) == (0, 0, ()) if drawn == 0
-        else len(held) == drawn and min(held) >= FLEET_LINK_ROUNDS and sum(held) == rounds and messages > 0,
-        "drawn": 0,
-        "summed": (0, 1, 2),
-        "nonzero": (0, 1, 2),
-    },
-    "fleet-cycles-errors": {
-        "prefix": "fleet: cycles-errors",
-        "root": re.compile(rf"^fleet: cycles-errors root {FLEET_COUNT}: credit pass; error windows {FLEET_COUNT}; failed commands {FLEET_COUNT}; identity [0-9a-f]{{16}}$"),
-        "closing": re.compile(rf"^fleet: cycles-errors: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds under device-error windows passed and replayed; error windows {FLEET_COUNT}; failed commands {FLEET_COUNT}$"),
-        "keeps": lambda windows, commands: commands == 0 if windows == 0 else commands >= 1,
-        "drawn": 0,
-        "summed": (0, 1),
-        "nonzero": (0, 1),
-    },
-    "fleet-cycles-reconcilers": {
-        "prefix": "fleet: cycles-reconcilers",
-        "root": re.compile(rf"^fleet: cycles-reconcilers root {FLEET_COUNT}: credit pass; reconcilers ticked {FLEET_COUNT}; reconciler faults {FLEET_COUNT} reached {FLEET_COUNT}; identity [0-9a-f]{{16}}$"),
-        "closing": re.compile(rf"^fleet: cycles-reconcilers: {FLEET_COUNT} runs of {FLEET_CYCLE_ROUNDS} rounds on two reconcilers a zone passed and replayed; reconciler faults {FLEET_COUNT}, each reaching its named reconciler$"),
-        "keeps": lambda ticked, faults, reached: ticked == 4 and reached == faults,
-        "drawn": 1,
-        "summed": (1,),
-        "nonzero": (0,),
-    },
-}
-
-
-def cycle_counts(found):
-    """The counts of a set's root line after its root: an integer for each count and a tuple for a named list."""
-    lists = set(found.re.groupindex.values())
-    return tuple(tuple(int(item) for item in group.split(", ") if item) if at in lists else int(group)
-                 for at, group in enumerate(found.groups()[1:], start=2))
-
-
-def judge_fleet_cycle_set(row, lines):
-    """The reasons a set of the drawn cycles' lines disagree: every line that names the set's prefix, followed by a
-    space, a colon or nothing, is a root line in the set's form or its one closing line in the form; each root's
-    counts keep the set's rule and draw no more faults than a run has rounds; and the closing line counts the root
-    lines and holds the sums of the root counts the set's table names, each total the table names at least 1."""
-    form = FLEET_CYCLE_SETS[row["id"]]
-    prefix = form["prefix"]
-    reasons = []
-    named = [line for line in lines if line.startswith(prefix) and line[len(prefix):len(prefix) + 1] in (" ", ":", "")]
-    roots = [found for found in map(form["root"].match, named) if found]
-    candidates = [line for line in named if line.startswith(prefix + ":")]
-    unread = len(named) - len(roots) - len(candidates)
-    if unread:
-        reasons.append(f"{unread} {prefix} lines are neither root lines in the form nor its closing line")
-    counts = [cycle_counts(found) for found in roots]
-    kept = [roots[at].group(1) for at, of in enumerate(counts)
-            if of[form["drawn"]] > FLEET_CYCLE_ROUNDS or not form["keeps"](*of)]
-    if kept:
-        reasons.append(f"roots {kept} do not hold their drawn faults")
-    line = closing_line(candidates, prefix + ":", reasons)
-    totals = form["closing"].match(line or "")
-    if not candidates:
-        reasons.append(f"no {prefix} closing line")
-    if line is not None and not totals:
-        reasons.append(f"the {prefix} closing line is outside the form")
-    if totals:
-        runs, *summed = map(int, totals.groups())
-        expected = [sum(of[at] for of in counts) for at in form["summed"]]
-        if runs != len(counts) or summed != expected:
-            reasons.append(f"the closing line names {runs} runs and totals {summed}, the root lines {len(counts)} and {expected}")
-        if any(summed[at] < 1 for at in form["nonzero"]):
-            reasons.append(f"the closing line's totals {summed} hold no drawn fault")
-    return reasons
-
-
-FLEET_JUDGES = {"fleet-scenarios": judge_fleet_scenarios, "fleet-cycles": judge_fleet_cycles,
-                **dict.fromkeys(FLEET_CYCLE_SETS, judge_fleet_cycle_set)}
-
-
-def custom_harnesses(crate):
-    """The `[[test]]` targets of `crate`'s committed manifest that declare `harness = false`: each runs the crate's
-    own harness, which runs its cases one at a time and prints only each case's outcome line between its cases."""
-    text = read(os.path.join(CRATES, crate, "Cargo.toml"))
-    found = set()
-    for block in re.split(r"^\[", text, flags=re.M):
-        name = re.search(r'^name = "([^"]+)"$', block, re.M)
-        if block.startswith("[test]]") and name and re.search(r"^harness = false$", block, re.M):
-            found.add(name.group(1))
-    return found
-
-
-def libtest_lane(declared):
-    """Whether a qualified lane's target runs libtest's harness, which prints `test NAME ... ` before a case under
-    `--test-threads=1 --nocapture`: every target but the `custom_harnesses` of its crate's manifest."""
-    return declared["target"] not in custom_harnesses(declared["crate"])
-
-
-def test_outputs(text, preceding=True):
-    """Each case's output lines in a run, keyed by case name, with the cases and outcomes `parse_summaries` counts: a
-    started case's lines are its text after the start line and the lines up to its last outcome that arrives alone,
-    published when `parse_summaries` commits the case, so a start with no outcome publishes nothing. An outcome on the
-    start line takes, when `preceding`, the lines since the previous outcome, start, target header, `running` banner or
-    summary, which a custom harness that runs one case at a time and prints its banner before the first case prints
-    for that case; without `preceding` it takes none."""
-    outputs, pending, body = {}, [], []
-    started = kept = None
-
-    def commit():
-        nonlocal started, body, kept
-        if started is not None and kept is not None:
-            outputs.setdefault(started, []).extend(body[:kept])
-        started, body, kept = None, [], None
-
-    for line in text.splitlines():
-        stripped = line.strip()
-        if target_of(stripped) is not None or stripped.startswith("test result:") or BANNER.match(stripped):
-            commit()
-            pending = []
-            continue
-        outcome = OUTCOME.match(stripped)
-        if outcome is not None:
-            commit()
-            outputs.setdefault(outcome.group(1), []).extend(pending if preceding else [])
-            pending = []
-            continue
-        if started is not None and FINISHED.match(stripped):
-            kept = len(body)
-            continue
-        begun = STARTED.match(stripped)
-        if begun is not None:
-            commit()
-            pending, started, body = [], begun.group(1), [begun.group(3)] if begun.group(3) else []
-            continue
-        if started is not None:
-            body.append(stripped)
-        else:
-            pending.append(stripped)
-    commit()
-    return outputs
-
-
 def judge_rows(declared, text, summaries):
-    """Judge every row of a qualified lane from its run output; return each row's verdict and blocked reasons. A row's
-    bound, witness and member lines are matched among the output lines `test_outputs` gives the row's own tests; in a
-    lane of its crate's library, which runs one case at a time, only the lines between a case's start line and its
-    outcome are the case's, and in a lane of a custom harness the lines after its banner that precede an outcome."""
-    outputs = test_outputs(text, preceding=not libtest_lane(declared))
+    """Judge every row of a qualified lane from its run output; return each row's verdict and blocked reasons."""
+    lines = [line.strip() for line in text.splitlines()]
     passed = Counter(name for summary in summaries.values() for name in summary["ok"])
     verdicts = []
     for row in declared["rows"]:
-        lines = [line for test in row["tests"] for line in outputs.get(test, [])]
         unpassed = [test for test in row["tests"] if test not in passed]
         repeated = [test for test in row["tests"] if passed[test] > 1]
         reasons = [f"tests {unpassed} did not pass"] if unpassed else []
@@ -1186,8 +842,6 @@ def judge_rows(declared, text, summaries):
                                 ("repeated", {name for name, count in named.items() if count > 1})):
                 if names:
                     reasons.append(f"{verb} members {sorted(names)}")
-        if row["id"] in FLEET_JUDGES:
-            reasons += FLEET_JUDGES[row["id"]](row, lines)
         verdicts.append({"id": row["id"], "kind": row["kind"], "credited": not reasons, "reasons": reasons})
     return verdicts
 

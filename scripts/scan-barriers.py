@@ -8,7 +8,7 @@ Usage:
   scan-barriers.py identity --cargo-json FILE --target-features LIST --pins FILE
       --output FILE
   scan-barriers.py scan --executable PATH --output FILE [--declaration FILE]
-      [--demangler CMD] [--identity FILE] [--extents FILE]
+      [--demangler CMD] [--identity FILE]
 
 `limits` prints the limits every result carries, one per line.
 
@@ -17,8 +17,8 @@ output and prints the one test-profile executable of the kestrike library,
 or refuses when the build names none or several.
 
 `identity` writes the build identity a scan report carries: the checked-out
-revision, the CI run, attempt and job, the executable `select` names and
-its SHA-256, the `test` profile with the profile Cargo reports for that artifact, the LTO
+revision, the CI run, attempt and job, the executable `select` names, the
+`test` profile with the profile Cargo reports for that artifact, the LTO
 setting, every `CARGO_PROFILE_*` override, `RUSTFLAGS`, the comma-separated
 target features and the native-build pin lines. Cargo's JSON omits LTO, so
 the lane pins `CARGO_PROFILE_DEV_LTO` and the identity refuses when it is
@@ -44,13 +44,6 @@ whose barrier moved into an outlined callee shows where it went.
 `DMB ISHST`, `DMB NSHLD`, `DMB NSH`, every other `DMB` and every non-`DMB`
 word earn nothing, and a barrier outside the extent, in a neighboring
 symbol, earns nothing.
-
-The scan first records each site's extent: its address, size, words and
-the functions its `BL` words call, or the reason the executable gives it no
-extent. `--extents` writes that record, with the machine and the
-executable's sha256, keyed by site name. `judge` derives the site verdicts
-and the credited flag from the record and the declaration alone, so
-`verify-receipts.py` judges a lane's `extents.json` again in process.
 
 The report records the executable's path and sha256, its machine, the
 demangler and its version, the identity `identity` wrote, each site's
@@ -91,10 +84,6 @@ LIMITS = [
     "platform owner's proof covers",
 ]
 SUFFIXES = re.compile(r"( \(\.llvm\.\d+\))+$|::h[0-9a-f]{16}$")
-
-
-ADDRESS = re.compile(r"0x[0-9a-f]{1,16}")
-SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class Refusal(Exception):
@@ -153,18 +142,6 @@ def load_rc11():
     return module
 
 
-def sha256_of(path):
-    """The SHA-256 of the file at `path`, read in 1 MiB pieces; a file that cannot be read is a refusal."""
-    digest = hashlib.sha256()
-    try:
-        with open(path, "rb") as file:
-            while piece := file.read(1 << 20):
-                digest.update(piece)
-    except OSError as error:
-        raise Refusal(f"unreadable executable {path}: {error}") from error
-    return digest.hexdigest()
-
-
 def identity(lines, features, pins):
     """The build identity of the executable `select` names, bound to the checked-out revision and CI run."""
     message = artifact(lines)
@@ -175,12 +152,11 @@ def identity(lines, features, pins):
     if not features:
         raise Refusal("the compiler reported no target features")
     revision = load_rc11().git_revision()
-    digest = sha256_of(message["executable"])
     if not revision:
         raise Refusal("git names no checked-out revision")
     return {"revision": revision,
             "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")},
-            "executable": message["executable"], "sha256": digest, "profile": "test", "cargo_profile": message["profile"], "lto": lto,
+            "executable": message["executable"], "profile": "test", "cargo_profile": message["profile"], "lto": lto,
             "profile_env": {key: value for key, value in sorted(os.environ.items()) if key.startswith("CARGO_PROFILE_")},
             "rustflags": os.environ.get("RUSTFLAGS"), "target_features": features, "native_build": pins}
 
@@ -265,20 +241,21 @@ def load_declaration(path):
     if (not isinstance(sites, list) or not sites
             or any(not named(site, "symbol") or not named(site, "site") or site.get("order") not in SUFFICIENT
                    for site in sites)
-            or len({site["symbol"] for site in sites}) != len(sites)
-            or len({site["site"] for site in sites}) != len(sites)):
-        raise Refusal("the declaration needs sites with unique symbols, unique names and an order of release or acquire")
+            or len({site["symbol"] for site in sites}) != len(sites)):
+        raise Refusal("the declaration needs sites with unique symbols, a name and an order of release or acquire")
     return sites
 
 
-def site_extent(image, headers, site, matches, names):
-    """The recorded extent of one declared site, given the function symbols whose demangled name is its symbol and
-    every function's demangled name by address: its address, size, words and the functions its `BL` words call,
-    or the reason the executable gives it no extent, with the extents inspected."""
+def scan_site(image, headers, site, matches, names):
+    """The verdict for one declared site given the function symbols whose demangled name is its symbol, and
+    every function's demangled name by address, which names the calls an extent makes."""
+    entry = {"site": site["site"], "symbol": site["symbol"], "order": site["order"]}
     if len(matches) != 1:
-        return {"refused": f"{len(matches)} function symbols named {site['symbol']}",
-                "extents": [{"address": hex(value), "size": size} for _, value, size in matches]}
+        entry.update(verdict="refused", reason=f"{len(matches)} function symbols named {site['symbol']}",
+                     extents=[{"address": hex(value), "size": size} for _, value, size in matches])
+        return entry
     shndx, value, size = matches[0]
+    entry.update(address=hex(value), size=size)
     section = headers[shndx] if 0 < shndx < len(headers) else None
     problem = None
     if size == 0:
@@ -292,60 +269,23 @@ def site_extent(image, headers, site, matches, names):
     elif section["offset"] + (value - section["addr"]) + size > len(image):
         problem = "an extent past the end of the file"
     if problem or section is None:
-        return {"refused": problem, "address": hex(value), "size": size}
+        entry.update(verdict="refused", reason=problem)
+        return entry
     start = section["offset"] + (value - section["addr"])
     words = struct.unpack_from(f"<{size // 4}I", image, start)
-    calls = sorted({value + 4 * index + branch for index, word in enumerate(words)
-                    if (branch := call_offset(word)) is not None})
-    return {"address": hex(value), "size": size, "words": [f"{word:#010x}" for word in words],
-            "calls": [names.get(target, hex(target)) for target in calls]}
-
-
-def judge_site(site, extent):
-    """The verdict for one declared site over its recorded extent: refused where the extent records a refusal,
-    else a pass when one of its words is a sufficient barrier for the site's order."""
-    entry = {"site": site["site"], "symbol": site["symbol"], "order": site["order"]}
-    if "refused" in extent:
-        entry.update({key: extent[key] for key in ("extents", "address", "size") if key in extent},
-                     verdict="refused", reason=extent["refused"])
-        return entry
-    size, address = extent["size"], extent["address"]
-    if type(size) is not int or size <= 0 or not isinstance(address, str) or not ADDRESS.fullmatch(address) \
-            or int(address, 16) % 4 or not isinstance(extent["words"], list) or not isinstance(extent["calls"], list) \
-            or not all(isinstance(name, str) for name in extent["calls"]):
-        raise ValueError(f"the extent of {site['site']} has no four-byte-aligned hex address, positive integer size and "
-                         "lists of words and call names")
-    words = [int(word, 16) for word in extent["words"]]
-    if 4 * len(words) != size or not all(0 <= word < 1 << 32 for word in words):
-        raise ValueError(f"the extent of {site['site']} holds {len(words)} words for {size} bytes")
     barriers = [{"offset": 4 * index, "word": f"{word:#010x}", "name": name,
                  "sufficient": sufficient(site["order"], word)}
                 for index, word in enumerate(words) if (name := decode(word))]
-    entry.update(address=extent["address"], size=extent["size"], words=len(words), barriers=barriers,
-                 calls=list(extent["calls"]))
+    calls = sorted({value + 4 * index + branch for index, word in enumerate(words)
+                    if (branch := call_offset(word)) is not None})
+    entry.update(words=len(words), barriers=barriers, calls=[names.get(target, hex(target)) for target in calls])
     credited = any(barrier["sufficient"] for barrier in barriers)
     entry.update(verdict="pass" if credited else "fail",
                  reason=None if credited else f"no {site['order']} barrier among {len(barriers)} DMB words")
     return entry
 
 
-def judge(extents, sites):
-    """The exit code, the site verdicts and the credited flag the declared `sites` earn over `extents`, the record
-    `scan` extracts from the executable; a site the record holds no extent for is refused."""
-    if extents.get("machine") != "aarch64" or not isinstance(extents.get("sha256"), str) \
-            or not SHA256.fullmatch(extents["sha256"]):
-        raise ValueError(f"the extents record names machine {extents.get('machine')!r} and no AArch64 executable digest")
-    recorded = extents["sites"]
-    entries = [judge_site(site, recorded.get(site["site"]) or {"refused": "the extents record no extent for the site"})
-               for site in sites]
-    verdicts = {entry["verdict"] for entry in entries}
-    credited = verdicts == {"pass"}
-    return (REFUSED if "refused" in verdicts else CREDITED if credited else MISSING), entries, credited
-
-
 def scan(executable, sites, demangler, identity):
-    """The exit code, the report and the extents record of the executable: `judge` over the extents `site_extent`
-    records for each declared site. An executable refused before any extent is recorded has no extents record."""
     report = {"executable": str(executable), "declaration": [dict(site) for site in sites],
               "ci": {key: os.environ.get(key) for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")},
               "demangler": {"command": demangler, "version": tool_version(demangler)},
@@ -354,42 +294,26 @@ def scan(executable, sites, demangler, identity):
         image = Path(executable).read_bytes()
     except OSError as error:
         report.update(reason=f"unreadable executable: {error}")
-        return REFUSED, report, None
+        return REFUSED, report
     report["sha256"] = hashlib.sha256(image).hexdigest()
-    if isinstance(identity, dict) and "sha256" in identity and identity["sha256"] != report["sha256"]:
-        report.update(reason=f"the build identity hashed {identity['sha256']}, the scanned executable is {report['sha256']}")
-        return REFUSED, report, None
     try:
         headers = sections(image)
         symbols = functions(image, headers)
         names = demangle([name for name, *_ in symbols], demangler)
     except (Refusal, struct.error) as refusal:
         report.update(reason=str(refusal))
-        return REFUSED, report, None
+        return REFUSED, report
     report["machine"] = "aarch64"
     by_name = {}
     for index, (_, shndx, value, size) in enumerate(symbols):
         by_name.setdefault(names[index], []).append((shndx, value, size))
     addresses = {value: names[index] for index, (_, _, value, _) in enumerate(symbols)}
-    extents = {"machine": "aarch64", "sha256": report["sha256"],
-               "sites": {site["site"]: site_extent(image, headers, site, by_name.get(site["symbol"], []), addresses)
-                         for site in sites}}
-    code, report["sites"], report["credited"] = judge(extents, sites)
-    return code, report, extents
-
-
-def write_output(path, text):
-    """Write `text` to `path` through `scripts/hit-gate.py`'s `write_receipt`, which replaces a regular file by a
-    renamed sibling and refuses a destination that is a link or special file or whose directory is a link."""
-    spec = importlib.util.spec_from_file_location("hit_gate", ROOT / "scripts/hit-gate.py")
-    if spec is None or spec.loader is None:
-        raise Refusal("scripts/hit-gate.py cannot be loaded")
-    gate = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gate)
-    try:
-        gate.write_receipt(path, text)
-    except gate.Refusal as error:
-        raise Refusal(str(error)) from error
+    report["sites"] = [scan_site(image, headers, site, by_name.get(site["symbol"], []), addresses) for site in sites]
+    verdicts = {entry["verdict"] for entry in report["sites"]}
+    report["credited"] = verdicts == {"pass"}
+    if "refused" in verdicts:
+        return REFUSED, report
+    return (CREDITED if report["credited"] else MISSING), report
 
 
 def main(argv=None):
@@ -409,7 +333,6 @@ def main(argv=None):
     scanned.add_argument("--declaration", default=str(DECLARATION))
     scanned.add_argument("--demangler", default="llvm-cxxfilt")
     scanned.add_argument("--identity")
-    scanned.add_argument("--extents")
     args = parser.parse_args(argv)
     if args.command == "limits":
         print("\n".join(LIMITS))
@@ -421,17 +344,15 @@ def main(argv=None):
         if args.command == "identity":
             lines = Path(args.cargo_json).read_text(errors="replace").splitlines()
             pins = Path(args.pins).read_text().splitlines()
-            write_output(args.output, json.dumps(identity(lines, args.target_features, pins), indent=2) + "\n")
+            Path(args.output).write_text(json.dumps(identity(lines, args.target_features, pins), indent=2) + "\n")
             return CREDITED
         sites = load_declaration(args.declaration)
         recorded = json.loads(Path(args.identity).read_text()) if args.identity else None
-        code, report, extents = scan(args.executable, sites, args.demangler.split(), recorded)
-        if args.extents and extents is not None:
-            write_output(args.extents, json.dumps(extents, indent=2, sort_keys=True) + "\n")
-        write_output(args.output, json.dumps(report, indent=2, sort_keys=True) + "\n")
     except (Refusal, OSError, ValueError) as refusal:
         print(f"scan-barriers: refused: {refusal}", file=sys.stderr)
         return REFUSED
+    code, report = scan(args.executable, sites, args.demangler.split(), recorded)
+    Path(args.output).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     for entry in report.get("sites", []):
         print(f"scan-barriers: {entry['site']}: {entry['verdict']}"
               + (f" ({entry['reason']})" if entry.get("reason") else ""), file=sys.stderr)

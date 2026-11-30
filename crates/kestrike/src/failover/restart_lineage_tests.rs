@@ -257,74 +257,6 @@ fn an_end_of_the_own_attach_after_the_register_refuses_the_arm_with_no_preempt()
     assert_eq!(shard_now(&store).attempts, 6, "the bump committed");
 }
 
-/// ENDED-GRANTS-NOTHING at the arm's volume read applies to the entry that step 1 enrolled the own pair for.
-#[test]
-fn an_own_entry_that_left_after_the_register_refuses_the_arm_with_no_preempt() {
-    use crate::failover::records::{ERA, EventKind};
-    for enrolled_again in [false, true] {
-        let store = seeded(shard_record(5), handed());
-        let mut card = predecessor_holds();
-        let st = store.clone();
-        card.after_register = Some(Box::new(move |_| {
-            let mut writer = client(&st);
-            let mut step = |edit: &dyn Fn(&mut VolumeRecord)| {
-                let read = writer
-                    .read::<VolumeRecord>(Key::Volume(volume_id()))
-                    .unwrap();
-                let mut next = read.value().clone();
-                edit(&mut next);
-                writer.replace(&read, next).unwrap();
-            };
-            let own_entry = |next: &VolumeRecord| {
-                (next.events.iter())
-                    .rposition(|event| event.host == host())
-                    .unwrap()
-            };
-            step(&|next| {
-                let at = own_entry(next);
-                next.events[at].kind = EventKind::Ended;
-            });
-            step(&|next| next.pairs.retain(|recorded| recorded.host != host()));
-            if enrolled_again {
-                step(&|next| {
-                    next.push(EventKind::Attach, host(), ERA).unwrap();
-                });
-                step(&|next| {
-                    let attach = next.live(host()).unwrap();
-                    next.pairs.push(RecordedPair {
-                        host: host(),
-                        pair: own(),
-                        attach,
-                    });
-                });
-            } else {
-                step(&|next| {
-                    let at = own_entry(next);
-                    next.events[at].kind = EventKind::Gone;
-                });
-                step(&|next| {
-                    let at = own_entry(next);
-                    next.events.remove(at);
-                });
-            }
-        }));
-        let refused = restart()
-            .run(&mut client(&store), &sample(), &mut card)
-            .unwrap_err();
-        assert_eq!(
-            (refused.check, refused.flip, refused.recovery),
-            (Check::Local(Local::Ended), None, None),
-            "enrolled again: {enrolled_again}"
-        );
-        assert_eq!(card.log, UNLISTED[..5], "enrolled again: {enrolled_again}");
-        assert!(
-            card.preempted.is_empty(),
-            "enrolled again: {enrolled_again}"
-        );
-        assert_eq!(shard_now(&store).attempts, 6, "the bump committed");
-    }
-}
-
 /// A target Report #1 already lists as a registrant takes the arm with no Register, and its reread before the
 /// preempt still runs: a record another writer moves after the bump commits, and before its reply reaches the
 /// restart, refuses `Lineage::Superseded` at the bumped target with no Register and no preempt.
@@ -907,117 +839,6 @@ fn a_full_table_without_the_own_pair_holds_before_the_bump() {
     }
 }
 
-/// FULL-ABOVE-HOLDS: a Report #1 one row above `N_reg` with no own Register beside it is judged under `N_reg + 1`
-/// and ends in a refusal before the bump, with no command after Report #1 and no write. Every row admitted, the
-/// predecessor's recorded holder beside registrations under ended attaches' keys, refuses `Lineage::Full` with no
-/// flip; the own pair holding beside admitted rows refuses `Unobserved` with no flip; nobody holding among admitted
-/// rows refuses `Unheld` with no flip; an unknown registrant beside the recorded
-/// holder and an unrecorded holder refuse `ForeignHolder`, and an own-host row under another key and a count two
-/// above the bound refuse `Excess`, each with its flip.
-#[test]
-fn a_table_one_above_the_bound_holds_only_over_admitted_rows() {
-    let unknown = Pair {
-        exhid: Exhid::new([0x5a; 16]).unwrap(),
-        key: crate::failover::records::attachment_key(900).unwrap(),
-    };
-    let at = Target::of(&shard_record(5));
-    type Row = (&'static str, u8, fn(&mut Card, Pair), Check, Option<Target>);
-    let rows: [Row; 7] = [
-        (
-            "every row admitted",
-            n_reg(),
-            |_, _| {},
-            Check::Lineage(Lineage::Full),
-            None,
-        ),
-        (
-            "the own pair holding",
-            n_reg(),
-            |card, _| {
-                card.entries
-                    .iter_mut()
-                    .for_each(|entry| entry.holder = false);
-                let last = card.entries.last_mut().unwrap();
-                (last.pair, last.holder) = (own(), true);
-            },
-            Check::Unobserved,
-            None,
-        ),
-        (
-            "nobody holding",
-            n_reg(),
-            |card, _| {
-                card.entries
-                    .iter_mut()
-                    .for_each(|entry| entry.holder = false)
-            },
-            Check::Unheld,
-            None,
-        ),
-        (
-            "an unknown registrant",
-            n_reg(),
-            |card, unknown| card.entries.last_mut().unwrap().pair = unknown,
-            Check::NotHolding(NotSole::ForeignHolder),
-            Some(at),
-        ),
-        (
-            "an unrecorded holder",
-            n_reg(),
-            |card, unknown| {
-                let holder = card.entries.iter_mut().find(|entry| entry.holder).unwrap();
-                holder.pair = unknown;
-            },
-            Check::NotHolding(NotSole::ForeignHolder),
-            Some(at),
-        ),
-        (
-            "an own-host row under another key",
-            n_reg(),
-            |card, unknown| {
-                card.entries.last_mut().unwrap().pair = Pair {
-                    key: unknown.key,
-                    ..own()
-                };
-            },
-            Check::NotHolding(NotSole::Excess),
-            Some(at),
-        ),
-        (
-            "two above the bound",
-            n_reg() + 1,
-            |_, _| {},
-            Check::NotHolding(NotSole::Excess),
-            Some(at),
-        ),
-    ];
-    for (case, ended, change, check, flip) in rows {
-        let (store, mut card) = table(ended, false);
-        change(&mut card, unknown);
-        assert_eq!(
-            card.entries.len(),
-            usize::from(ended) + 1,
-            "{case}: the table's rows"
-        );
-        let (result, trace) = traced(&store, &mut card);
-        let refused = result.unwrap_err();
-        assert_eq!((&refused.check, refused.flip), (&check, flip), "{case}");
-        assert_eq!(refused.recovery.is_some(), flip.is_none(), "{case}");
-        assert_eq!(
-            card.log,
-            UNLISTED[..4],
-            "{case}: no command after Report #1"
-        );
-        assert!(
-            !trace
-                .iter()
-                .any(|request| matches!(request, Request::Write(..))),
-            "{case}: no write: {trace:?}"
-        );
-        assert_eq!(shard_now(&store), shard_record(5), "{case}: no bump");
-    }
-}
-
 /// A full table that already lists the own pair needs no Register, and a table with room for it takes the Register:
 /// both take the arm, preempt the predecessor and reach FB at the bumped tenure.
 #[test]
@@ -1051,47 +872,11 @@ fn a_full_table_listing_the_own_pair_and_a_table_with_room_take_the_arm() {
     }
 }
 
-/// An arm that registered into a full table and held, with REGISTER-ROOM planted away so it registers: the table
-/// stands at `N_reg + 1` with the own pair's registration holding nothing, and the rerun reads Report #1 as the own
-/// Register beside the full table, issues no second Register, preempts the predecessor after its own bump and
-/// reaches FB at the next `E` with no flip.
+/// Control: with REGISTER-ROOM planted away, the arm registers into the full table, its reread fails and it holds;
+/// the rerun over the same table, now at `N_reg + 1`, refuses Report #1 as `NotHolding(Excess)` and requests the flip
+/// of the healthy volume, the outcome the check prevents.
 #[test]
-fn an_arm_that_registered_into_a_full_table_completes_on_its_rerun() {
-    let (store, mut card) = registered_into_a_full_table();
-    let (result, trace) = traced(&store, &mut card);
-    let restarted = result.unwrap_or_else(|refused| panic!("the rerun refused: {refused:?}"));
-    assert!(restarted.lineage());
-    assert_eq!(
-        card.log,
-        ["start", "ready", "host", "report", "lineage", "report"],
-        "no second Register"
-    );
-    assert_eq!(card.preempted, [standby_pair().key]);
-    assert!(own_bump_first(&trace), "{trace:?}");
-    assert!(reread_before_each_preempt(&trace), "{trace:?}");
-    assert_eq!(card.entries.len(), usize::from(n_reg()));
-    assert_eq!(shard_now(&store), shard_record(7));
-}
-
-/// Control: with the parse of the own Register beside a full table planted away, the rerun over the table an arm
-/// left at `N_reg + 1` refuses Report #1 as `NotHolding(Excess)` and requests the flip of the healthy volume, the
-/// outcome `parse_above_bound` prevents.
-#[test]
-fn control_an_arm_that_registers_into_a_full_table_requests_the_flip_on_a_rerun_with_no_beside_parse()
- {
-    let (store, mut card) = registered_into_a_full_table();
-    let rerun = with_plant(Plant::NoBeside, || {
-        restart()
-            .run(&mut client(&store), &sample(), &mut card)
-            .unwrap_err()
-    });
-    assert_eq!(rerun.check, Check::NotHolding(NotSole::Excess));
-    assert_eq!(rerun.flip, Some(Target::of(&shard_record(6))));
-}
-
-/// The arm's Register into a full table with REGISTER-ROOM planted away, then a failed reread before its preempt: the
-/// store at the bumped record and a card over the `N_reg + 1` registrations it left.
-fn registered_into_a_full_table() -> (Shared, Card) {
+fn control_an_arm_that_registers_into_a_full_table_requests_the_flip_on_its_rerun() {
     let (store, mut card) = table(n_reg() - 1, false);
     let failing = store.clone();
     card.after_register = Some(Box::new(move |_| failing.schedule(Arm::Unavailable)));
@@ -1108,5 +893,9 @@ fn registered_into_a_full_table() -> (Shared, Card) {
     let entries = card.entries.clone();
     let mut card = Card::new();
     card.entries = entries;
-    (store, card)
+    let rerun = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(rerun.check, Check::NotHolding(NotSole::Excess));
+    assert_eq!(rerun.flip, Some(Target::of(&shard_record(6))));
 }

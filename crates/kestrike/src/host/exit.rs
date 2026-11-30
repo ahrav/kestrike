@@ -40,9 +40,8 @@ pub enum Exit {
     Deposed,
     /// A sequence refused with a flip request: on observed evidence, exhausted counters or a retained host-local
     /// refusal, or a fresh first acquisition's refusal that requests its spare's flip. A bring-up whose authority
-    /// withdrew with a flip request also ends `Retire`, and so do a bring-up whose volume another build formatted
-    /// (`MetadataOutcome::ForeignFormat`), at the tenure's own `(g, owner, E)`, and a serving tenure that withdrew
-    /// on a retirement trigger. `target` is the `(g, owner, E)` the request names. The process
+    /// withdrew with a flip request also ends `Retire`, and so does a serving tenure that withdrew on a retirement
+    /// trigger. `target` is the `(g, owner, E)` the request names. The process
     /// parks with the volume retained; no automatic step serves the request.
     Retire(Target),
     /// A sequence refused with neither a flip request nor a hold, or with a hold that recurs on every rerun: a
@@ -117,11 +116,9 @@ pub enum Rerun {
     /// open, an unheld reservation or an unverified registrant (`Cause::Unverified`) whose lapse no owner poll has
     /// verified (`Owner::lapse_verified`). A deposing command status is one such cause, and so is a verified or closed
     /// unverified withdrawal; the rerun is a new incarnation, never the withdrawn tenure resumed. The tenure's duties
-    /// also end it `Withdrawn` (`host::duties::Duties::turn`): in any state of the authority, when a store-lane
-    /// completion shows the store client withdrawn, or when a View finds the volume or shard record missing or
-    /// undecodable and its poll names no exit; and when an owner poll's `Deposed` verdict finds no later tenure
-    /// observed and no exit named by `serve::ended`, as under an open unheld, recorded-holder or unverified
-    /// withdrawal. The next incarnation's sequence judges the records and the reservation again.
+    /// also end it `Withdrawn`, in any state of the authority, when a store-lane completion shows the store client
+    /// withdrawn (`host::duties::Duties::turn`). The next incarnation's sequence judges the records and the
+    /// reservation again.
     Withdrawn,
     /// The serving tenure's authority withdrew for a planned exit (`Cause::Planned`), whether it is still open or
     /// closed, with no flip requested and no later tenure observed (`serve::ended`). A roll at the tenure's bound, an

@@ -1,14 +1,12 @@
 //! Test doubles for [`Platform`]: a recorder that logs every kernel call and
 //! can fail the n-th call of one kind, over either the real Linux binding or a
-//! heap backing that runs under Miri. The heap backing serves each mapping
-//! from a private anonymous mapping of its own, so a page its holder never
-//! writes takes no memory and a released range returns its pages at once.
+//! heap backing that runs under Miri.
 //!
 //! The heap backing proves control construction and offset code with
 //! production code paths; it proves nothing about the kernel. Tests that need
 //! kernel behavior use the Linux backing and are skipped under Miri.
 
-use std::alloc::Layout;
+use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::VecDeque;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,13 +126,13 @@ struct LogInner {
 }
 
 /// One heap range handed out as a mapping: the integer base and extent the
-/// caller sees, and the anonymous mapping it lies in, unmapped whole.
+/// caller sees, and the allocation it lies in, freed with its own layout.
 #[derive(Debug, Clone, Copy)]
 struct LiveRange {
     base: usize,
     len: usize,
-    reservation: usize,
-    reserved: usize,
+    allocation: usize,
+    layout: Layout,
 }
 
 const LOG_CAPACITY: usize = 256;
@@ -384,7 +382,7 @@ impl TestPlatform {
 
 // SAFETY: every kernel-shaped method forwards to `LinuxPlatform` or to a
 // heap-backed range of `len` bytes that starts `skew` bytes past an aligned
-// address inside one private anonymous mapping of `len + skew + align`
+// address inside one `alloc_zeroed` allocation of `len + skew + align`
 // bytes, so the heap-backed range reads as zero until its holder writes it.
 unsafe impl Platform for TestPlatform {
     fn page_size(&self) -> Result<usize, OsCode> {
@@ -641,46 +639,30 @@ impl TestPlatform {
         Ok(base)
     }
 
-    /// A zeroed range of `len` bytes starting `skew` bytes past an address
-    /// aligned to `align`, standing in for a fresh mapping. It lies in one
-    /// private anonymous mapping of `len + skew + align` bytes: the kernel
-    /// backs a page of it when the holder first writes the page, and the
-    /// release unmaps the whole reservation.
+    /// A zeroed heap range of `len` bytes starting `skew` bytes past an
+    /// address aligned to `align`, standing in for a fresh mapping.
     fn heap_map(&self, len: usize, align: usize, skew: usize) -> Result<NonNull<u8>, OsCode> {
         let size = len.checked_add(skew).ok_or(OsCode(libc::EINVAL))?;
         let aligned = Layout::from_size_align(size, align).map_err(|_| OsCode(libc::EINVAL))?;
-        let reserved = (aligned.size().checked_add(aligned.align())).ok_or(OsCode(libc::EINVAL))?;
-        // SAFETY: a private anonymous mapping with a null hint, no file
-        // descriptor and no `MAP_FIXED` aliases no existing memory; `align`
-        // is at least 1, so `reserved` is non-zero.
-        let reservation = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                reserved,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if reservation == libc::MAP_FAILED {
-            let code = std::io::Error::last_os_error().raw_os_error();
-            return Err(OsCode(code.unwrap_or(libc::ENOMEM)));
-        }
-        let reservation = NonNull::new(reservation.cast::<u8>()).ok_or(OsCode(libc::ENOMEM))?;
-        let address = reservation.as_ptr() as usize;
+        let padded = (aligned.size().checked_add(aligned.align())).ok_or(OsCode(libc::EINVAL))?;
+        let layout = Layout::array::<u8>(padded).map_err(|_| OsCode(libc::EINVAL))?;
+        // SAFETY: `align` is at least 1, so the layout of `size + align` bytes
+        // has a non-zero size.
+        let allocation =
+            NonNull::new(unsafe { alloc_zeroed(layout) }).ok_or(OsCode(libc::ENOMEM))?;
+        let address = allocation.as_ptr() as usize;
         let pad = address.next_multiple_of(align) - address;
-        // SAFETY: `pad < align` and the reservation holds `size + align`
+        // SAFETY: `pad < align` and the allocation holds `size + align`
         // bytes, so the offset and the `len` bytes after it stay inside the
-        // reservation.
-        let base = unsafe { reservation.add(pad + skew) };
+        // allocation.
+        let base = unsafe { allocation.add(pad + skew) };
         self.note_mapped(
             base,
             Some(LiveRange {
                 base: base.as_ptr() as usize,
                 len,
-                reservation: address,
-                reserved,
+                allocation: allocation.as_ptr() as usize,
+                layout,
             }),
         )
     }
@@ -701,14 +683,13 @@ impl TestPlatform {
                     .position(|live| (live.base, live.len) == range)
                     .expect("a heap unmap names a live range");
                 let live = log.live.swap_remove(position);
-                // The reservation starts `base - reservation` bytes before the
-                // mapping, inside the same anonymous mapping, so the pointer
-                // keeps the caller's provenance.
-                let reservation = base.as_ptr().wrapping_sub(live.base - live.reservation);
-                // SAFETY: `heap_map` mapped `live.reserved` bytes at
-                // `reservation`, and the caller guarantees no surviving
-                // reference.
-                unsafe { unmap_reservation(reservation, live.reserved) };
+                // The allocation starts `base - allocation` bytes before the
+                // mapping, inside the same allocation, so the pointer keeps
+                // the caller's provenance.
+                let allocation = base.as_ptr().wrapping_sub(live.base - live.allocation);
+                // SAFETY: `allocation` came from `alloc_zeroed` with this
+                // layout and the caller guarantees no surviving reference.
+                unsafe { dealloc(allocation, live.layout) };
                 Ok(())
             }
         }
@@ -718,26 +699,14 @@ impl TestPlatform {
 impl Drop for TestPlatform {
     fn drop(&mut self) {
         for live in self.log.0.lock().unwrap().live.drain(..) {
-            // SAFETY: the heap backing mapped this reservation and nothing
-            // released it: an armed failure refused it or its owner was
-            // dropped unreleased, and the owner is gone with this platform.
-            // The integer round trip is test bookkeeping for a pointer the
-            // backing itself produced.
-            unsafe { unmap_reservation(live.reservation as *mut u8, live.reserved) };
+            // SAFETY: the heap backing allocated this range with this layout
+            // and nothing released it: an armed failure refused it or its
+            // owner was dropped unreleased, and the owner is gone with this
+            // platform. The integer round trip is test bookkeeping for a
+            // pointer the backing itself produced.
+            unsafe { dealloc(live.allocation as *mut u8, live.layout) };
         }
     }
-}
-
-/// Unmaps the whole anonymous mapping [`TestPlatform::heap_map`] reserved.
-///
-/// # Safety
-///
-/// `reservation` and `reserved` are the start and length of one such
-/// mapping, unmapped once, and no reference into it survives.
-unsafe fn unmap_reservation(reservation: *mut u8, reserved: usize) {
-    // SAFETY: forwarded from the caller, who names one whole live mapping.
-    let unmapped = unsafe { libc::munmap(reservation.cast(), reserved) };
-    assert_eq!(unmapped, 0, "a heap reservation unmaps");
 }
 
 #[cfg(test)]

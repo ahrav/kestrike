@@ -11,26 +11,14 @@
 //!   `test`, and `gated` when one of its attributes, or one of an enclosing
 //!   item's, removes it from every such build ([`gating`]).
 //! - `kind` is `item`, `field`, `variant`, `module` for a `mod name;` line
-//!   among the file's own items that takes its module from the file of its
-//!   own name in every build without `test`, `path` for the file a
-//!   `path = "file"` attribute gives the `mod name;` line listed before it,
-//!   or `value` for the initializer of the `const` listed on the line
-//!   before. A `mod name;` line with a `path` attribute that can hold in a
-//!   build without `test` is an `item`. A `path` line is `production` when
-//!   its attribute holds in every such build and its line is in production,
-//!   and `gated` when its attribute stands under a `cfg_attr` whose predicate
-//!   is false without `test`; an attribute that another option decides has
-//!   no `path` line, and then the line's other attributes have none in
-//!   production either.
+//!   among the file's own items, declaring an out-of-line child module, or
+//!   `value` for the initializer of the `const` listed on the line before.
 //! - `text` is the declaration's visibility, keyword and name
 //!   (`pub(crate) fn moved`), a named field's visibility and name
-//!   (`pub held_units`), a variant's name, a `module`'s text, ` = ` and the
-//!   attribute's file (`mod capture = duties_capture.rs`), or a `const`'s
-//!   text, ` = ` and its initializer rendered as integer arithmetic
+//!   (`pub held_units`), a variant's name, or a `const`'s text, ` = ` and its
+//!   initializer rendered as integer arithmetic
 //!   (`pub const IO_UNIT = 4096`). A `value` line exists only for a `const`
-//!   whose initializer renders as integer arithmetic ([`value`]), and a
-//!   `path` line only for an attribute whose value is a string literal
-//!   without a control character or a line separator.
+//!   whose initializer renders as integer arithmetic ([`value`]).
 //!
 //! Exit 0 lists the file. Exit 2 reports, on standard error, a file that is
 //! unreadable or that does not parse as Rust, and lists nothing.

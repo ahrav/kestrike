@@ -75,23 +75,16 @@
 //!   recorded histories O1 fails only through that script, O2 only through a
 //!   step list, and O3 compares the harness's `Recovered` cut with its own
 //!   `Fenced.durable` cut. The O1 control skips the script to inject a
-//!   post-fence success that triggers O1, and the fleet world's
-//!   `StaleDeviceEffect` plant on its isolated-old-owner cell drops the script
-//!   for a deposed tenure's FILL write, which fails O1. An O1 failure in these
-//!   histories is a harness result until its replay traces the failure to
-//!   cache code.
+//!   post-fence success that triggers O1. An O1 failure in these histories is
+//!   a harness result until its replay traces the failure to cache code.
 //! - The harness judges a device capture beyond its bound inconclusive. No test
 //!   fills a capture past its bound, no control fails the seeded cycles' wiring
 //!   of this verdict or the ownership arms of the actual-volume-loss control,
 //!   and no count records how often each rule's precondition forms.
 //! - Tests assert post-fence device acceptance of a deposed tenure's command
-//!   only in the deposed-fill history, the O1 control, the `Frozen` case of
-//!   the stale-owner history `so4`, whose read ends in Reservation Conflict,
-//!   and the fleet world's isolated-old-owner cell with its `StaleDeviceEffect`
-//!   control. The device accepts that cell's deposed FILLs after the
-//!   successor's fence. The scripted FILLs complete with Reservation Conflict;
-//!   the `StaleDeviceEffect` control lets a FILL succeed, violating O1. In the
-//!   seeded cycles, the superseded tenure acts only
+//!   only in the deposed-fill history, the O1 control, and the `Frozen` case
+//!   of the stale-owner history `so4`, whose read ends in Reservation
+//!   Conflict. In the seeded cycles, the superseded tenure acts only
 //!   before its successor's fence. O1 evidence requires a command from that
 //!   tenure after the fence.
 //! - The takeover history tests and the seeded cycles step the monitor; the

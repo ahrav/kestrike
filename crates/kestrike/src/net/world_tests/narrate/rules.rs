@@ -311,16 +311,14 @@ const WORLD: &[&str] = &[
     "an upload collected as published without its result",
 ];
 
-/// The oracle's texts that a scripted history's own step also raises, one
-/// entry for each text. The test
-/// `every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes`
-/// holds this list to exactly the oracle texts a history source writes,
-/// less the verdicts a history step takes from another producer.
+/// The oracle's texts that a scripted history's own step also raises: the
+/// key-operation histories', the two isolation controls', the late
+/// BEGIN's, the covered version's, the prepared manifest's and the known-result
+/// incident histories'.
 const HISTORY_SHARED: &[&str] = &[
     "the owner filled after the attempt's authority",
     "a hit of a version an acknowledged invalidation covered",
     "the owner prepared another manifest",
-    "the rows of one attempt name two keys",
     "a fill admitted after the cache closed",
     "a lookup answered after the cache closed",
     "a fill revoked by an invalidation or a tenure change published",
@@ -336,24 +334,6 @@ const HISTORY_SHARED: &[&str] = &[
     "a hit after a recorded removal of its label in the same tenure",
     "a known attempt result changed",
     "a publication before every write of its attempt delivered success",
-    "a publication acknowledged without a clock sample",
-    "a production report disagreed with the independent count",
-    "a changed retry replayed the attempt",
-    "a source slot took a fragment the receipt base had passed",
-    "attempt activity after a known result",
-    "a source slot was taken after the attempt's result or cancel",
-    "a source slot named a fragment beyond the attempt's manifest",
-    "a hit at or past the deadline",
-    "the attempt's receipt base or grant regressed",
-    "the rows of one attempt name two serials",
-    "delivered identity differs from the acquired content",
-    "an attempt validated one fragment twice",
-    "the attempt's phases are out of order",
-    "a visibility end by expiry before the deadline",
-    "an owner row beyond the attempt's manifest",
-    "an attempt took one fragment into two source slots",
-    "expiry removed a label before its deadline",
-    "an exclusive custodian retook an incarnation it had returned",
 ];
 
 /// The cluster checker and the tenure-binding history steps raise the same

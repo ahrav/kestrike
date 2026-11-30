@@ -13,19 +13,12 @@
     "pointer": "crates/kestrike/src/storage/gate.rs, module documentation and `GateGuard`"
   },
   "fix": {
-    "state": "merged",
-    "pull_request": 2482,
-    "regression": {
-      "path": "crates/kestrike/src/storage/remove_pool_gate_tests.rs",
-      "tests": [
-        "storage::remove_pool_gate_tests::a_removal_whose_commit_panics_under_the_pool_gate_poisons_it_also_during_unwinding"
-      ]
-    }
+    "state": "not-delivered"
   },
   "cause": "environment",
   "evidence": {
     "gap": "The defect needs a panic under the storage gate that `clear_member` in `crates/kestrike/src/storage/remove.rs` takes, inside a call a destructor makes on a thread already unwinding. No profile or history raises a panic there: the reason of `verification/intake/exclusions/panic-during-unwinding.json` lists every panic the simulation raises, the driver unwinds and the `panicking` and `asserting` control plants, with the commands that show where each arises.",
-    "standing_check": "crates/kestrike/src/storage/remove_pool_gate_tests.rs, storage::remove_pool_gate_tests::a_removal_whose_commit_panics_under_the_pool_gate_poisons_it_also_during_unwinding"
+    "standing_check": "none"
   },
   "exclusion": "panic-during-unwinding"
 }

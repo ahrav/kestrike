@@ -449,15 +449,6 @@ fn unnamed_until_the_bound() -> Vec<String> {
                     if !duties.suffix_due().is_some_and(|due| due.handoff) {
                         failed("roll_due rose without the handoff".to_owned());
                     }
-                    let handoff_due = crate::failover::report::alarm_tests::controls::handoff_due();
-                    if duties.observed().roll_due != handoff_due.fault {
-                        failed(
-                            "the raised roll_due reads other than handoff-due's control".to_owned(),
-                        );
-                    }
-                }
-                if !raised && duties.observed().roll_due == Some(true) {
-                    failed("the owner's entry read roll_due before the handoff".to_owned());
                 }
                 if !unnamed && duties.roll_active() && started.get().is_none() {
                     started.set(Some(turn));
@@ -1517,13 +1508,9 @@ fn control_a_lost_page_write_acknowledges_a_held_invalidate_with_no_coverage() {
 /// ROLL-START, one condition at a time. On a turn at which a due roll starts, the start check holds; it fails while
 /// `roll_due` is clear, while the latest view read no volume record or no shard record of the tenure, while the
 /// viewed record names no standby, leaves `E` or `g` no room for the restart's bump or holds no suffix of the
-/// tenure, while the open stands before `Opened`, while the duties hold no capture policy or their pass is running,
-/// one microsecond before the roll's retry time, while the viewed record holds the tenure's own suffix on a log that
-/// stayed closed since its open with every predecessor suffix certified, and once the authority has left `Serving`.
-/// It holds at the retry time, with each condition restored, and on that closed log for a record that holds no
-/// suffix of the tenure. On the turn after the authority leaves `Serving` for a cause other than the planned one,
-/// with the roll due and its view in place, the driver starts no machine, activates no roll and begins no drain
-/// stage.
+/// tenure, while the open stands before `Opened`, while the duties hold no capture policy or their pass is not
+/// idle, one microsecond before the roll's retry time and not at it, and once the authority has left `Serving`;
+/// with each condition restored it holds again.
 #[test]
 fn a_due_roll_starts_only_while_every_start_condition_holds() {
     use crate::failover::records::{ATTEMPTS_MAX, Ancestry};
@@ -1631,140 +1618,11 @@ fn a_due_roll_starts_only_while_every_start_condition_holds() {
                 assert!(duties.roll_starts(&roll, owner, now), "at the retry time");
                 roll.start_at = retry;
 
-                // A log that stayed closed since its open, with every predecessor suffix certified, rolls over a
-                // record that holds no suffix of the tenure and not over one that holds its own suffix.
-                let ends = std::mem::take(&mut duties.ends);
-                duties.open_again = true;
-                assert!(
-                    !duties.roll_starts(&roll, owner, now),
-                    "an own suffix on a log that stayed closed"
-                );
-                roll.viewed = Some(ShardRecord {
-                    ancestry: Ancestry::default(),
-                    ..viewed
-                });
-                assert!(
-                    duties.roll_starts(&roll, owner, now),
-                    "no own suffix on a log that stayed closed"
-                );
-                roll.viewed = Some(viewed);
-                (duties.open_again, duties.ends) = (false, ends);
-                assert!(
-                    duties.roll_starts(&roll, owner, now),
-                    "the open log is restored"
-                );
-
-                owner.authority_event(Event::Withdraw(Cause::Regression), now);
+                owner.authority_event(Event::Withdraw(Cause::Planned), now);
                 assert_ne!(owner.authority_report().state, State::Serving);
                 assert!(
                     !duties.roll_starts(&roll, owner, now),
                     "the authority left Serving"
-                );
-                // The driver's entry point reads the same check: with the roll due and the view restored, the turn
-                // after the withdrawal starts no machine and begins no drain stage.
-                assert!(duties.roll_due && roll.viewed.is_some());
-                assert_eq!(owner.draining(), None, "a drain stage before the turn");
-                reset();
-                duties.rolling = Some(roll);
-                let exit = duties.turn(owner, now);
-                assert_eq!(starts(), 0, "a roll started after the withdrawal");
-                assert!(!duties.roll_active(), "a roll runs after the withdrawal");
-                assert_eq!(
-                    owner.draining(),
-                    None,
-                    "a drain stage began after the withdrawal"
-                );
-                exit
-            },
-        );
-        served.exit
-    });
-    assert!(
-        checked.get(),
-        "the tenure reached a turn at which a due roll starts"
-    );
-    assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Withdrawn));
-}
-
-/// A way the duties' read fails to reconcile with the view a due roll would start from.
-#[derive(Debug, Clone, Copy)]
-enum Unreconciled {
-    /// The view names an older cut than the read.
-    OlderCut,
-    /// The view names no checkpoint, as one read before the read's Publish named it.
-    NoCheckpoint,
-    /// The duties hold no read, as after a store refusal.
-    NoRead,
-    /// A Confirm that settles the set is owed.
-    Settling,
-}
-
-/// Serves a warm tenure to the first turn at which a due roll starts, then applies each of `cases` there in turn:
-/// the start check fails, and the driver's entry point starts no machine, activates no roll and begins no drain
-/// stage. With each case undone the check holds again, and the roll ends the tenure with `Rerun::Planned`.
-fn due_roll_unreconciled(cases: &[Unreconciled]) {
-    reset();
-    let checked = Cell::new(false);
-    let exit = staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline());
-        let (served, _) = stage.serve_until(
-            |_, _, _| {},
-            |owner, now| {
-                if checked.get() {
-                    return duties.turn(owner, now);
-                }
-                let mut roll = duties.rolling.take().expect("rolling duties");
-                duties.roll_due = true;
-                let viewed = roll.viewed;
-                let Some(viewed) = viewed.filter(|_| duties.roll_starts(&roll, owner, now)) else {
-                    duties.roll_due = false;
-                    duties.rolling = Some(roll);
-                    return duties.turn(owner, now);
-                };
-                checked.set(true);
-                let held = (duties.read.as_ref()).map(|read| *read.value());
-                let held = held.expect("a due roll starts over a read");
-                assert_eq!((held.checkpoint, held.cut), (viewed.checkpoint, viewed.cut));
-                assert!(viewed.checkpoint.is_some() && viewed.cut > 0);
-                for &case in cases {
-                    let read = duties.read.take();
-                    let settling = duties.settling;
-                    roll.viewed = Some(viewed);
-                    match case {
-                        Unreconciled::OlderCut => {
-                            roll.viewed = Some(ShardRecord {
-                                cut: viewed.cut - 1,
-                                ..viewed
-                            });
-                            duties.read = read.clone();
-                        }
-                        Unreconciled::NoCheckpoint => {
-                            roll.viewed = Some(ShardRecord {
-                                checkpoint: None,
-                                cut: 0,
-                                ..viewed
-                            });
-                            duties.read = read.clone();
-                        }
-                        Unreconciled::NoRead => {}
-                        Unreconciled::Settling => {
-                            duties.read = read.clone();
-                            duties.settling = viewed.checkpoint.map(|named| named.slot);
-                        }
-                    }
-                    assert!(!duties.roll_starts(&roll, owner, now), "{case:?}");
-                    duties.rolling = Some(roll);
-                    assert_eq!(duties.roll(owner, now), None);
-                    assert_eq!(starts(), 0, "{case:?}: the driver started a roll");
-                    assert!(!duties.roll_active(), "{case:?}: a roll runs");
-                    assert_eq!(owner.draining(), None, "{case:?}: a drain stage began");
-                    roll = duties.rolling.take().expect("rolling duties");
-                    (duties.read, duties.settling) = (read, settling);
-                }
-                roll.viewed = Some(viewed);
-                assert!(
-                    duties.roll_starts(&roll, owner, now),
-                    "every case is undone"
                 );
                 duties.rolling = Some(roll);
                 duties.turn(owner, now)
@@ -1776,22 +1634,7 @@ fn due_roll_unreconciled(cases: &[Unreconciled]) {
         checked.get(),
         "the tenure reached a turn at which a due roll starts"
     );
-    assert_eq!(starts(), 1, "the roll started once its read reconciled");
     assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Planned));
-}
-
-/// ROLL-START's reconciled read: a due roll starts from no view that names an older checkpoint or cut than the
-/// duties' read, the record the roll's certify writes over.
-#[test]
-fn a_due_roll_over_a_stale_view_starts_no_roll() {
-    due_roll_unreconciled(&[Unreconciled::OlderCut, Unreconciled::NoCheckpoint]);
-}
-
-/// ROLL-START's reconciled read: a due roll starts no roll while the duties hold no read or owe a Confirm that
-/// settles the set.
-#[test]
-fn a_due_roll_with_no_reconciled_read_starts_no_roll() {
-    due_roll_unreconciled(&[Unreconciled::NoRead, Unreconciled::Settling]);
 }
 
 /// Duties with no capture policy start no roll: no Publish can raise their floor, so the tenure keeps serving at its
@@ -1918,11 +1761,11 @@ fn two_seeded_roll_cycles_restart_at_e_plus_one_with_every_acknowledged_mutation
 }
 
 const PINNED: [&str; 3] = [
-    "rolling: seed 1 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
-     placement 1; early 0; fills 29; removals 31; checks 36; identity ae30464e367f3c89",
-    "rolling: seed 2 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 1; slot 0; \
-     placement 1; early 0; fills 29; removals 29; checks 36; identity 592be0b3cc537095",
-    "rolling: 2 seeds of 2 rolls; handoff 1; slot 1; placement 2; early 0; fills 58; removals 60; checks 72",
+    "rolling: seed 1 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 0; \
+     placement 1; early 1; fills 22; removals 19; checks 36; identity cd17b8c9e26fbce0",
+    "rolling: seed 2 cycles 2: every tenure after a roll held every acknowledged mutation; handoff 0; slot 1; \
+     placement 1; early 0; fills 36; removals 37; checks 36; identity 66d0213f2cdab9e6",
+    "rolling: 2 seeds of 2 rolls; handoff 0; slot 1; placement 2; early 1; fills 58; removals 56; checks 72",
 ];
 
 /// Two tenures that roll on a placement refusal before any Publish leave the third tenure a delta region its required

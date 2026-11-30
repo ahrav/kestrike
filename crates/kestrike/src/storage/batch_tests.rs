@@ -32,7 +32,7 @@ const PAGE: usize = super::publish_tests::PAGE;
 /// the hash, the prepaid chain bound of two visits and `14 (1 + D) + 2`
 /// comparisons, the matching candidate's identity and fingerprint checks, the
 /// acquisition's bundle and the two reservation attempts.
-pub(super) const HIT: usize = GUARD_STEPS + HASH_CHARGE + (2 + 30) + 2 + ACQUISITION + 2;
+const HIT: usize = GUARD_STEPS + HASH_CHARGE + (2 + 30) + 2 + ACQUISITION + 2;
 
 pub(super) fn ready() -> Storage<TestPlatform> {
     ready_wide(BATCH_MAX)
@@ -619,7 +619,7 @@ fn paused_at_element(
 
 /// Arms the pause before the next batch element; the first `skip` elements
 /// pass through and re-arm, the one after them waits on the barriers.
-pub(super) fn arm(start: Arc<Barrier>, done: Arc<Barrier>, skip: usize) {
+fn arm(start: Arc<Barrier>, done: Arc<Barrier>, skip: usize) {
     INTERPOSE.with(|hook| {
         hook.set(Some((
             Pause::Element,

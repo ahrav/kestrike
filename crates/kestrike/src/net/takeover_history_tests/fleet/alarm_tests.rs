@@ -82,9 +82,9 @@ fn each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text()
 
 /// A run with no sealed record, or with reports and no status while its reconcilers run, reads
 /// `Unrun(NO_RECORDS)` whatever its expected set; a sealed record the readers refuse fails `UNREAD`, and a tick a
-/// writer refused for a reason other than its pacing, or an early tick in the settle or in the two-reconciler
-/// race, fails `UNSEALED`; a configuration off its fixture's census cap and a run under a test's own fault script
-/// read `Unrun(NOT_JUDGED)`, and a run under a hostile configuration reads
+/// writer refused for a reason other than its pacing, or an early tick no scenario scripts, fails `UNSEALED`; a
+/// volume case and a run under a
+/// test's own fault script read `Unrun(NOT_JUDGED)`, and a run under a hostile configuration reads
 /// `Unrun(PLANTED)`. The fleet verdict over any scenario that did not pass, and over no scenario, reads
 /// `Unrun(INCOMPLETE)`, while one failure reads that failure. The status requirement follows the configuration, and
 /// a configuration off its fixture's census cap has no expected set.
@@ -117,14 +117,8 @@ fn a_run_with_no_sealed_record_is_not_run_and_a_scenario_with_no_set_makes_the_f
     forged.receive(Source::Report, 0, &bytes);
     let refused = alarms::judged(&forged, &shipped, none, false);
     assert_eq!(refused.rule(), Some(alarms::UNREAD), "{refused:?}");
-    let mut off_fixture = Config::reenroll(1);
-    off_fixture.shape.cap = 5;
-    let not_judged = alarms::judged(
-        &report.alarm_log,
-        &shipped,
-        alarms::expected(&off_fixture),
-        true,
-    );
+    let volume = Config::lost_alone(1);
+    let not_judged = alarms::judged(&report.alarm_log, &shipped, alarms::expected(&volume), true);
     let mut scripted = report.alarm_log.clone();
     scripted.scripted = true;
     assert_eq!(
@@ -135,18 +129,10 @@ fn a_run_with_no_sealed_record_is_not_run_and_a_scenario_with_no_set_makes_the_f
     unsealable.unsealable = 1;
     let refused = alarms::verdict(&unsealable, &Config::settle(1));
     assert_eq!(refused.rule(), Some(alarms::UNSEALED), "{refused:?}");
-    // One early tick fails a run that would pass.
+    // One early tick outside the two-reconciler race fails a run that would pass.
     let mut early = report.alarm_log.clone();
     early.unsealed = 1;
     let refused = alarms::verdict(&early, &Config::settle(1));
-    assert_eq!(refused.rule(), Some(alarms::UNSEALED), "{refused:?}");
-    // The two-reconciler race's run passes with no early tick, and one early tick fails it as it fails the settle.
-    let raced = run_shared(&Config::racing(1)).expect("a run that ends");
-    assert_eq!(raced.alarm_log.unsealed, 0);
-    assert_eq!(raced.alarms(), Verdict::Pass, "{}", raced.summary());
-    let mut early = raced.alarm_log.clone();
-    early.unsealed = 1;
-    let refused = alarms::verdict(&early, &Config::racing(1));
     assert_eq!(refused.rule(), Some(alarms::UNSEALED), "{refused:?}");
     // The status requirement follows the configuration: the settle's reports alone read not run under the settle,
     // whose reconciler runs, and pass under the host loss, which runs none and states the same empty set.
@@ -193,10 +179,9 @@ fn a_run_with_no_sealed_record_is_not_run_and_a_scenario_with_no_set_makes_the_f
 /// Every scenario's configuration on root 1, by the name its scheduled line prints.
 fn scenarios() -> Vec<(String, Config)> {
     use super::hosts::Unknown;
-    use super::hosts::WaveCase;
     use super::reconcile::CrashCell;
     use super::volumes::ReplaceCell;
-    let named: [(&str, Config); 51] = [
+    let named: [(&str, Config); 37] = [
         ("restarts", Config::six(1)),
         ("host-loss", Config::host_loss(1)),
         ("partition-loss", Config::partition_loss(1)),
@@ -206,11 +191,7 @@ fn scenarios() -> Vec<(String, Config)> {
         ("owner-isolation", Config::owner_isolation(1)),
         ("page-regressed", Config::page_regressed(1)),
         ("record-regressed", Config::record_regressed(1)),
-        ("record-namespace", Config::record_namespace(1)),
         ("settle", Config::settle(1)),
-        ("forged", Config::forged(1)),
-        ("reconciler-namespace", Config::reconciler_read(1, true)),
-        ("reconciler-regressed", Config::reconciler_read(1, false)),
         ("tiny-settle", Config::tiny_settle(1)),
         ("az-settle", Config::az_settle(1)),
         ("reenroll", Config::reenroll(1)),
@@ -218,7 +199,6 @@ fn scenarios() -> Vec<(String, Config)> {
         ("standby-silent", Config::standby_silent(1)),
         ("double-loss", Config::double_loss(1)),
         ("quorum-loss", Config::quorum_loss(1)),
-        ("unknown-bump", Config::unknown_bump(1)),
         ("partition-repair", Config::partition_repair(1)),
         ("partition-repair-at", Config::partition_repair_at(1)),
         ("census-full", Config::census_full(1)),
@@ -226,7 +206,6 @@ fn scenarios() -> Vec<(String, Config)> {
         ("attach-survivor", Config::attach_survivor(1)),
         ("attach-closed", Config::attach_closed(1)),
         ("foreign", Config::foreign(1)),
-        ("foreign-attach", Config::foreign_attach(1)),
         ("racing", Config::racing(1)),
         ("slot-moved", Config::slot_moved(1)),
         ("handoff", Config::handoff(1)),
@@ -240,17 +219,6 @@ fn scenarios() -> Vec<(String, Config)> {
         ("lost-alone", Config::lost_alone(1)),
         ("correlated", Config::correlated(1)),
         ("correlated-late", Config::correlated_late(1)),
-        ("shared-stall", Config::shared_stall(1)),
-        ("wave", Config::wave(1)),
-        ("wave-wide", Config::wave_wide(1)),
-        ("wave-apart", Config::wave_case(1, WaveCase::Apart)),
-        (
-            "wave-unenrolled",
-            Config::wave_case(1, WaveCase::Unenrolled),
-        ),
-        ("wave-refused", Config::wave_case(1, WaveCase::Refused)),
-        ("planned-handoff", Config::planned_handoff(1)),
-        ("planned-handoff-ended", Config::planned_handoff_ended(1)),
     ];
     let mut all: Vec<(String, Config)> = (named.into_iter())
         .map(|(name, config)| (name.to_owned(), config))
@@ -262,86 +230,18 @@ fn scenarios() -> Vec<(String, Config)> {
     all.extend(
         (ReplaceCell::all().into_iter()).map(|cell| (cell.name(), Config::replace(1, cell))),
     );
-    all.extend(
-        (super::handoff_faults::HandoffFault::all().into_iter()).map(|fault| {
-            let name = format!("handoff-{}", fault.name());
-            (name, Config::handoff_fault(1, fault))
-        }),
-    );
-    // The dependency-fault scenarios, which state no set.
-    let faulted: [(&str, Config); 7] = [
-        ("plane-outage", Config::plane_outage(1)),
-        ("store-outage", Config::store_outage(1)),
-        ("store-latency", Config::store_latency(1)),
-        ("enroll-outage", Config::enroll_outage(1)),
-        ("serving-outage", Config::serving_outage(1)),
-        ("serving-latency", Config::serving_latency(1)),
-        ("serving-unknown", Config::serving_unknown(1)),
-    ];
-    all.extend(faulted.map(|(name, config)| (name.to_owned(), config)));
-    let restarts = super::restarting::Cell::ALL.into_iter();
-    all.extend(restarts.map(|cell| (cell.name().to_owned(), Config::restart(1, cell))));
-    let takeovers = super::restarting::Takeover::ALL.into_iter();
-    all.extend(takeovers.map(|cell| (cell.name().to_owned(), Config::takeover(1, cell))));
-    let successive = super::successive::Cell::ALL.into_iter();
-    all.extend(successive.map(|cell| (cell.name().to_owned(), Config::successive(1, cell))));
     all
 }
 
-/// A scheduled scenario's verdict beside its alarm set: its required outcome and witnesses ([`hosts::expected`]),
-/// then, for the standby-target scenario, F5 judged from the same report's evidence ([`Report::judged`]), since its
-/// stop condition and its witnesses read no blocker's refusal.
-fn member(report: &Report) -> Verdict {
-    match (hosts::expected(report), report.config.scenario) {
-        (Verdict::Pass, Scenario::PastTarget) => report.judged().settles,
-        (reached, _) => reached,
-    }
-}
-
-/// The standby-target witness counts a tick by s5's own exception row. On the seeded standby-target fleet, whose one
-/// cell seeded with no standby is cell 5, a status part whose one `Past` row is another shard's, with a zone-wide
-/// `Past` count of 1, leaves `ReconLog::past_target` at zero, and the same part with s5's row counts one tick.
-#[test]
-fn the_standby_target_witness_reads_the_exception_row_of_s5() {
-    use crate::failover::report::status::{Class, ExceptionRow, Standby, ZonePart};
-    let config = Config::past_target(1);
-    let mut draws = Draws::record(config.root);
-    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
-    let mut fleet = seeded.expect("a recorded topology");
-    let bare = |at: &usize| !config.scenario.seed(*at).standby;
-    let bare: Vec<usize> = (0..fleet.cells.len()).filter(bare).collect();
-    assert_eq!(bare, [5]);
-    let (s5, other) = (fleet.cells[5].placement, fleet.cells[2].placement);
-    assert_eq!(s5.zone, other.zone);
-    let row = |shard| ExceptionRow {
-        shard,
-        class: Class::Served,
-        standby: Standby::Past,
-        age_us: 0,
-    };
-    let mut part = ZonePart::blank(s5.zone);
-    part.standby[Standby::Past as usize] = 1;
-    part.rows.push(row(other.shard));
-    fleet.count_past_target(&part);
-    assert_eq!(fleet.recon.past_target, 0);
-    part.rows.push(row(s5.shard));
-    fleet.count_past_target(&part);
-    assert_eq!(fleet.recon.past_target, 1);
-}
-
 /// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it, holds its
-/// required outcome and witnesses, and for the standby-target scenario F5, on the same report ([`member`]), and
-/// prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the
-/// dependency-fault scenarios and the owner-path cells, which state no set, read not judged. The fleet verdict over all of them reads
-/// incomplete, and over the scenarios that state a set and sealed records it passes. Four controls then fail by `ALARM_SET`: the double loss judged
+/// required outcome and witnesses (`hosts::expected`) on the same report, and prints one line; the restart scenario, whose hosts run no agent and seal no report, reads not run; the volume cases and
+/// the replacement cells read not judged. The fleet verdict over all of them reads incomplete, and over the scenarios
+/// that state a set and sealed records it passes. Four controls then fail by `ALARM_SET`: the double loss judged
 /// against its set widened by `volume-lost` reads that row missing, and a settle under a census cap of five read
 /// through `Report::alarms` under the clean settle's configuration, whose set is empty, reads its two census rows
 /// extra; the standby-target scenario judged under a catalog without `no-standby-past-target` reads that row
-/// missing; and the quorum loss under `LostProbersCounted` (code 99) reads `quorum-unreachable` missing. A fifth
-/// control fails the standby-target member by F5: its report with the refusal link of s5's logged blockers dropped
-/// fires its set and holds its outcome and witnesses, and `member` reads "a blocker was recorded with no typed
-/// refusal behind it". The scenarios' names and configuration identities are distinct. The last line counts the
-/// three kinds and the four `ALARM_SET` controls.
+/// missing; and the quorum loss under `LostProbersCounted` (code 99) reads `quorum-unreachable` missing. The scenarios'
+/// names and configuration identities are distinct. The last line counts the three kinds and the controls.
 #[test]
 #[ignore = "every fleet scenario's alarm set on root 1; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
@@ -363,7 +263,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         match &verdict {
             Verdict::Pass => {
                 // The member counts only when the scenario's own outcome and witnesses hold on the same report.
-                let reached = member(&report);
+                let reached = hosts::expected(&report);
                 assert_eq!(reached, Verdict::Pass, "{name}: {}", report.summary());
                 println!("fleet: scheduled alarms-{name} root {root}: pass");
                 passed.push(verdict.clone());
@@ -386,7 +286,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (121, 1, 24));
+    assert_eq!((passed.len(), not_run, not_judged), (66, 1, 27));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";
@@ -424,16 +324,6 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
     let at = "missing [\"no-standby-past-target\"] extra []".to_owned();
     assert_eq!(judged, Verdict::Fail(text, at));
     println!("fleet: scheduled alarms-control-past-target-row root 1: pass");
-    // The standby-target member reads F5: the same report with the refusal link of each of s5's logged blockers
-    // dropped fires the scenario's set and holds its outcome and witnesses, and its member fails by F5's rule.
-    let mut unlinked = past;
-    let s5 = (unlinked.recon.blockers.iter_mut()).filter(|(_, shard, ..)| *shard == 6);
-    s5.for_each(|entered| entered.3 = None);
-    assert_eq!(unlinked.alarms(), Verdict::Pass);
-    assert_eq!(hosts::expected(&unlinked), Verdict::Pass);
-    let unbacked = "a blocker was recorded with no typed refusal behind it";
-    let at = "shard 6 CensusFull".to_owned();
-    assert_eq!(member(&unlinked), Verdict::Fail(unbacked, at));
     quorum_unreachable_control_on(1);
     println!("fleet: scheduled alarms-control-quorum-unreachable-row root 1: pass");
     println!(
@@ -470,345 +360,6 @@ fn the_quorum_loss_scenario_fires_its_set_with_quorum_unreachable() {
     );
     let stated = alarms::expected(&Config::quorum_loss(1));
     assert!(matches!(stated, Expected::Rows(rows) if rows.contains(&"quorum-unreachable")));
-}
-
-/// Judges the records of `config` run under `plant` at cell `at` against the unplanted scenario's expected set, and
-/// returns the failure's detail; the plant must change the run.
-fn planted_set(config: Config, plant: Plant, at: usize) -> String {
-    let planted = run_shared(&config.hostile(plant, at as u32)).expect("a run that ends");
-    assert!(planted.planted, "{plant:?} changed the run");
-    let expected = alarms::expected(&config);
-    let judged = alarms::judged(
-        &planted.alarm_log,
-        &catalog(),
-        expected,
-        config.scenario.repairs(),
-    );
-    let text = "the fired alarm rows differ from the scenario's expected set";
-    let Verdict::Fail(rule, at) = judged else {
-        panic!("{plant:?}: {judged:?}");
-    };
-    assert_eq!(rule, text);
-    at
-}
-
-/// Runs `config`, asserts that its alarm set, its credit and its scenario's outcome pass, and that its stated set
-/// holds `row`.
-fn fires_its_set_with(config: Config, row: &str) {
-    let report = run_shared(&config).expect("a run that ends");
-    assert_eq!(report.alarms(), Verdict::Pass, "{}", report.summary());
-    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
-    let stated = alarms::expected(&config);
-    assert!(
-        matches!(stated, Expected::Rows(rows) if rows.contains(&row)),
-        "{row}"
-    );
-}
-
-/// The unknown-bump scenario fires its stated set, `unknown-recovery-write`: H3's restart of s3 holds at a bump
-/// whose reply is unknown, and H3's reports carry s3's `Held` entry with that store outcome. Under `HeldNoRecovery`
-/// (code 100) the held entry carries no recovery attempt: the run's records judged against the scenario's set read
-/// that row missing, and its scenario's witness reads missing.
-#[test]
-fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_it() {
-    let rule = "the fired alarm rows differ from the scenario's expected set";
-    assert_eq!(alarms::ALARM_SET, rule);
-    assert_eq!(hosts::HELD_UNKNOWN, "witness held-at-unknown-bump missing");
-    fires_its_set_with(Config::unknown_bump(1), "unknown-recovery-write");
-    let at = planted_set(Config::unknown_bump(1), Plant::HeldNoRecovery, 3);
-    assert_eq!(at, "missing [\"unknown-recovery-write\"] extra []");
-    let plant = Config::unknown_bump(1).hostile(Plant::HeldNoRecovery, 3);
-    let unrecorded = run_shared(&plant).expect("a run that ends");
-    assert_eq!(
-        hosts::expected(&unrecorded),
-        Verdict::Unrun(hosts::HELD_UNKNOWN),
-        "{}",
-        unrecorded.summary()
-    );
-}
-
-/// The lone volume loss fires its stated set: the zone loop judges s3's volume lost (`volume-lost`), and the owner's
-/// restart over the lost device holds at a device check, which its host's reports carry (`hold-device`). Under
-/// `HeldNoRecovery` (code 100) at s3 the held entry carries no recovery attempt and `hold-device` reads missing;
-/// under `LostListedHealthy` (code 101) at s3 the zone double lists the lost volume healthy, so `volume-lost` reads
-/// missing, and the shard with no live owner and no blocker reads silent.
-#[test]
-fn the_lone_volume_loss_fires_hold_device_and_volume_lost_and_their_controls_fail_them() {
-    let rule = "the fired alarm rows differ from the scenario's expected set";
-    assert_eq!(alarms::ALARM_SET, rule);
-    let config = Config::lost_alone(1);
-    fires_its_set_with(config, "hold-device");
-    fires_its_set_with(config, "volume-lost");
-    let unrecorded = planted_set(config, Plant::HeldNoRecovery, hosts::FAULTED);
-    assert_eq!(unrecorded, "missing [\"hold-device\"] extra []");
-    let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
-    assert_eq!(listed, "missing [\"volume-lost\"] extra [\"shard-silent\"]");
-}
-
-/// The correlated loss fires its stated set: s3's volume is lost while s4's reads impaired, so the zone loop holds
-/// s3's replacement (`replacement-held`) until the operator's release, beside the lost volume, the held restart, the
-/// blocked shard and the shard with no live owner. Under `LostListedHealthy` (code 101) at s3 the zone double lists
-/// the lost volume healthy: the loop reads no loss to hold, and `replacement-held` and `volume-lost` read missing.
-#[test]
-fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
-    let rule = "the fired alarm rows differ from the scenario's expected set";
-    assert_eq!(alarms::ALARM_SET, rule);
-    let config = Config::correlated(1);
-    fires_its_set_with(config, "replacement-held");
-    let listed = planted_set(config, Plant::LostListedHealthy, hosts::FAULTED);
-    assert_eq!(
-        listed,
-        "missing [\"replacement-held\", \"volume-lost\"] extra []"
-    );
-}
-
-/// The forged-report scenario fires its stated set, `report-forged`: H2's first report after the boot reaches the
-/// zone loop with its tag altered, the loop refuses it and counts the refused tag, and H2's next report reaches it
-/// intact. Under `ForgeUndelivered` (code 102) the altered report never reaches the loop: the run's records judged
-/// against the scenario's set read that row missing, its log counts no forged report, and its scenario's witness
-/// reads missing.
-#[test]
-fn the_forged_report_scenario_fires_report_forged_and_its_control_fails_it() {
-    let rule = "the fired alarm rows differ from the scenario's expected set";
-    assert_eq!(alarms::ALARM_SET, rule);
-    assert_eq!(hosts::FORGED, "witness forged-report missing");
-    fires_its_set_with(Config::forged(1), "report-forged");
-    let report = run_shared(&Config::forged(1)).expect("a run that ends");
-    assert_eq!(report.hosts.forged, 1);
-    let at = planted_set(
-        Config::forged(1),
-        Plant::ForgeUndelivered,
-        hosts::FORGED_MEMBER,
-    );
-    assert_eq!(at, "missing [\"report-forged\"] extra []");
-    let plant = Config::forged(1).hostile(Plant::ForgeUndelivered, hosts::FORGED_MEMBER as u32);
-    let undelivered = run_shared(&plant).expect("a run that ends");
-    assert_eq!(undelivered.hosts.forged, 0, "{}", undelivered.summary());
-    assert_eq!(
-        hosts::expected(&undelivered),
-        Verdict::Unrun(hosts::FORGED),
-        "{}",
-        undelivered.summary()
-    );
-}
-
-/// The foreign-attachment scenario fires its stated set: s0's volume is listed attached to an instance no host runs,
-/// s0's owner reads its listing foreign (`enumeration-foreign`) and withdraws with a flip request, so s0 carries
-/// `RetirementRequested` (`retirement-requested`, `shard-blocked`). Its scenario's outcome and witnesses hold, and its
-/// credit fails by the flip request with no volume lost, as the foreign registrant's does. Under `ForeignUnlisted`
-/// (code 103) the zone double lists no foreign attachment, and the run's records judged against the scenario's set
-/// read every row of it missing.
-#[test]
-fn the_foreign_attachment_scenario_fires_enumeration_foreign_and_its_control_fails_it() {
-    let rule = "the fired alarm rows differ from the scenario's expected set";
-    assert_eq!(alarms::ALARM_SET, rule);
-    let config = Config::foreign_attach(1);
-    let report = run_shared(&config).expect("a run that ends");
-    assert_eq!(report.alarms(), Verdict::Pass, "{}", report.summary());
-    assert_eq!(
-        hosts::expected(&report),
-        Verdict::Pass,
-        "{}",
-        report.summary()
-    );
-    assert_eq!(report.credit().rule(), Some(oracles::FLIP_REQUEST));
-    let stated = alarms::expected(&config);
-    assert!(matches!(stated, Expected::Rows(rows) if rows.contains(&"enumeration-foreign")));
-    let at = planted_set(config, Plant::ForeignUnlisted, 0);
-    let missing =
-        "missing [\"enumeration-foreign\", \"retirement-requested\", \"shard-blocked\"] extra []";
-    assert_eq!(at, missing);
-}
-
-/// The store-instance scenario fires its stated set, `store-instance-change`: the record view of s4's acknowledged
-/// boot tenure reads its shard record under another namespace, the duties' store client withdraws for the change, and
-/// s4's entry reports it; the tenure ends `Rerun(Withdrawn)` and its host recovers s4 again. Its outcome and witnesses
-/// hold; as a store-kill run it earns no credit. Under `NamespaceUnserved` (code 104) the read returns the record
-/// under the store's own namespace, and the run's records judged against the scenario's set read that row missing.
-#[test]
-fn the_store_instance_scenario_fires_store_instance_change_and_its_control_fails_it() {
-    let rule = "the fired alarm rows differ from the scenario's expected set";
-    assert_eq!(alarms::ALARM_SET, rule);
-    assert_eq!(
-        hosts::NAMESPACE_REPORTED,
-        "witness namespace-alarm-reported missing"
-    );
-    assert_eq!(hosts::NAMESPACE_RERAN, "witness namespace-rerun missing");
-    let config = Config::record_namespace(1);
-    let report = run_shared(&config).expect("a run that ends");
-    assert_eq!(report.alarms(), Verdict::Pass, "{}", report.summary());
-    assert_eq!(
-        hosts::expected(&report),
-        Verdict::Pass,
-        "{}",
-        report.summary()
-    );
-    assert_eq!(report.credit(), Verdict::Unrun(super::HOSTILE));
-    let stated = alarms::expected(&config);
-    assert!(matches!(stated, Expected::Rows(rows) if rows.contains(&"store-instance-change")));
-    let at = planted_set(config, Plant::NamespaceUnserved, hosts::DUTY_CELL);
-    assert_eq!(at, "missing [\"store-instance-change\"] extra []");
-    // The report whose sealed entries name a regression where the run named the namespace, and the report with the
-    // withdrawn tenure's teardown removed, each read their witness missing.
-    let mut regression = report.clone();
-    for store in &mut regression.hosts.stores {
-        if store.watermark == crate::failover::report::Watermark::Namespace {
-            store.watermark = crate::failover::report::Watermark::Regression;
-        }
-    }
-    assert_eq!(
-        hosts::expected(&regression),
-        Verdict::Unrun(hosts::NAMESPACE_REPORTED)
-    );
-    let mut untorn = report.clone();
-    let shard = untorn.shards[hosts::DUTY_CELL].placement.shard.get();
-    untorn.duties.torn.retain(|(at, ..)| *at != shard);
-    assert_eq!(
-        hosts::expected(&untorn),
-        Verdict::Unrun(hosts::NAMESPACE_RERAN)
-    );
-}
-
-/// The two reconciler-read scenarios fire their stated sets: the loop's next read of s0's shard record once every
-/// shard booted returns it under another namespace, or at its version before the last; the loop's store client
-/// withdraws, the tick's status names the alarm (`store-instance-change-reconciler`, `store-regression-reconciler`),
-/// and the loop's incarnation ends as the service's run ends with exit 3; the operator's restart opens a new client
-/// over the same watermark. Their outcomes and witnesses hold; as store-kill runs they earn no credit. Under
-/// `ReconcilerReadUnaimed` (code 110) the script carries no aimed read and the loop reads the record as the store
-/// holds it: each run's records judged against its scenario's set read its row missing, and its scenario's witness
-/// reads missing, as it does for a withdrawn tick that named the other read's alarm.
-#[test]
-fn the_reconciler_read_scenarios_fire_the_reconciler_store_rows_and_their_control_fails_them() {
-    let rule = "the fired alarm rows differ from the scenario's expected set";
-    assert_eq!(alarms::ALARM_SET, rule);
-    assert_eq!(
-        hosts::RECONCILER_READ,
-        "witness reconciler-aimed-read missing"
-    );
-    assert_eq!(
-        hosts::LOOP_WITHDRAWN,
-        "witness loop-withdrawn-and-restarted missing"
-    );
-    let rows = [
-        (true, "store-instance-change-reconciler"),
-        (false, "store-regression-reconciler"),
-    ];
-    for (namespace, row) in rows {
-        let config = Config::reconciler_read(1, namespace);
-        let report = run_shared(&config).expect("a run that ends");
-        assert_eq!(report.alarms(), Verdict::Pass, "{}", report.summary());
-        assert_eq!(
-            hosts::expected(&report),
-            Verdict::Pass,
-            "{}",
-            report.summary()
-        );
-        assert_eq!(report.credit(), Verdict::Unrun(super::HOSTILE), "{row}");
-        let stated = alarms::expected(&config);
-        assert!(
-            matches!(stated, Expected::Rows(&[only]) if only == row),
-            "{stated:?}"
-        );
-        let at = planted_set(config, Plant::ReconcilerReadUnaimed, 0);
-        assert_eq!(at, format!("missing [{row:?}] extra []"));
-        let plant = config.hostile(Plant::ReconcilerReadUnaimed, 0);
-        let unaimed = run_shared(&plant).expect("a run that ends");
-        assert_eq!(
-            hosts::expected(&unaimed),
-            Verdict::Unrun(hosts::RECONCILER_READ),
-            "{row}"
-        );
-        // A withdrawn incarnation whose tick named the other read's alarm reads its witness missing.
-        use crate::failover::report::status::StoreAlarm;
-        let mut other = report.clone();
-        other.recon.withdrawn_alarms = vec![match namespace {
-            true => StoreAlarm::Regression,
-            false => StoreAlarm::Namespace,
-        }];
-        assert_eq!(
-            hosts::expected(&other),
-            Verdict::Unrun(hosts::LOOP_WITHDRAWN),
-            "{row}"
-        );
-    }
-}
-
-/// The quorum-loss witnesses bind to H4's outage. The run's `quorum-unreachable` run of s2 starts while H4 is down,
-/// and H5's recovery of s2 became active after H4's return. The report altered so that every such run of s2 starts
-/// at H4's return reads the blocker witness `Unrun`, and the report altered so that H5's recovery of s2 became
-/// active one round before H4's return reads the takeover witness `Unrun`, with the alarm rows and the takeover log
-/// unchanged.
-#[test]
-fn the_quorum_loss_witnesses_read_unrun_outside_h4s_outage() {
-    let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
-    assert_eq!(hosts::expected(&report), Verdict::Pass);
-    let down = report.hosts.fired[1].expect("H4's crash");
-    assert_eq!(
-        report.hosts.fired[0],
-        Some(down),
-        "H0 and H4 crash together"
-    );
-    let back = down + hosts::QUORUM_DOWN_ROUNDS;
-    let s2 = hosts::QUORUM_CELL as u32 + 1;
-    let quorum = crate::failover::zone_loop::status::Blocker::QuorumUnreachable;
-    let runs: Vec<_> = (report.recon.runs.iter())
-        .filter(|&&(shard, blocker, ..)| shard == s2 && blocker == quorum)
-        .collect();
-    assert!(
-        runs.iter()
-            .any(|&&(_, _, from, _)| (down..back).contains(&from)),
-        "{runs:?}"
-    );
-    let mut late = report.clone();
-    for run in &mut late.recon.runs {
-        if (run.0, run.1) == (s2, quorum) {
-            run.2 = back;
-        }
-    }
-    assert_eq!(
-        hosts::expected(&late),
-        Verdict::Unrun(hosts::QUORUM_UNREACHABLE)
-    );
-    let standby = report.evidence.histories[hosts::QUORUM_CELL].1[0].standby;
-    let mut early = report.clone();
-    let recoveries = &mut early.shards[hosts::QUORUM_CELL].recoveries;
-    let taken = (recoveries.iter_mut()).filter(|recovery| Some(recovery.host) == standby);
-    let mut altered = 0;
-    for recovery in taken {
-        assert!(recovery.rounds >= hosts::QUORUM_DOWN_ROUNDS, "{recovery:?}");
-        recovery.rounds = hosts::QUORUM_DOWN_ROUNDS - 1;
-        altered += 1;
-    }
-    assert_eq!(altered, 1, "H5's one recovery of s2");
-    assert_eq!(
-        hosts::expected(&early),
-        Verdict::Unrun("witness takeovers missing")
-    );
-}
-
-/// The quorum-loss takeover witness judges the takeover's own recovery, H5's first recovery of s2. Control: the
-/// report altered so that this recovery became active one round before H4's return, followed by a later recovery of
-/// s2 by H5 that counts `QUORUM_DOWN_ROUNDS` rounds after a crash, reads the takeover witness `Unrun`, with the
-/// takeover log unchanged. The later recovery alone, appended to the unaltered report, leaves the verdict `Pass`.
-#[test]
-fn control_an_early_takeover_with_a_later_recovery_of_h5_fails_the_quorum_loss_takeover_witness() {
-    let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
-    assert_eq!(hosts::expected(&report), Verdict::Pass);
-    let standby = report.evidence.histories[hosts::QUORUM_CELL].1[0].standby;
-    let recoveries = &report.shards[hosts::QUORUM_CELL].recoveries;
-    let taken = (recoveries.iter()).position(|recovery| Some(recovery.host) == standby);
-    let taken = taken.expect("H5's recovery of s2");
-    let later = recoveries[taken];
-    assert!(later.after_crash && later.rounds >= hosts::QUORUM_DOWN_ROUNDS);
-    let mut restarted = report.clone();
-    restarted.shards[hosts::QUORUM_CELL].recoveries.push(later);
-    assert_eq!(hosts::expected(&restarted), Verdict::Pass);
-    let mut early = restarted;
-    early.shards[hosts::QUORUM_CELL].recoveries[taken].rounds = hosts::QUORUM_DOWN_ROUNDS - 1;
-    assert_eq!(
-        hosts::expected(&early),
-        Verdict::Unrun("witness takeovers missing")
-    );
 }
 
 /// The report's digest covers the alarm log: an edit of one sealed byte, of either refused-seal count or of the
@@ -856,12 +407,16 @@ fn a_sealer_counts_an_early_tick_apart_from_any_other_refusal() {
 
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds: the fleet's alarm oracle
 /// judges each of them by its absence alone, as an extra row of a run that fires it.
-const UNJUDGED: [&str; 34] = [
+const UNJUDGED: [&str; 40] = [
+    "store-instance-change",
     "hold-recorded-holder",
     "hold-no-holder",
+    "hold-device",
     "hold-store",
+    "unknown-recovery-write",
     "suffix-only",
     "load-refused",
+    "enumeration-foreign",
     "retention-damage",
     "read-defect",
     "chain-at-cap",
@@ -876,7 +431,11 @@ const UNJUDGED: [&str; 34] = [
     "suffix-backlog-full",
     "publication-stuck",
     "enumeration-unlisted",
+    "replacement-held",
     "replacement-exhausted",
+    "volume-lost",
+    "volume-unnamed",
+    "report-forged",
     "report-schema",
     "stale-serving",
     "store-unread",
@@ -885,12 +444,10 @@ const UNJUDGED: [&str; 34] = [
     "status-absent",
     "budget-attempts",
     "budget-generation",
+    "store-regression-reconciler",
+    "store-instance-change-reconciler",
     "store-unknown-rate-reconciler",
     "registrant-ended",
-    "withdrawn-unverified",
-    "fresh-held-operator",
-    "instances-unread",
-    "warm-up-unended",
 ];
 
 /// The shipped catalog's rows, in catalog order, that no expected set of `listed` holds.

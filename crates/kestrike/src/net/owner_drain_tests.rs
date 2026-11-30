@@ -354,8 +354,7 @@ fn control_a_reading_that_counts_replays_fails_the_replay_test() {
 
 /// A planned withdrawal sends no queued reply: a fill publishes while sends toward its client are blocked, the owner
 /// drains both stages and withdraws for `Cause::Planned` before sends resume, and the queued PUT RESULT stays unsent
-/// (ResponseInIncarnation), and the queued-result reading clears with it. The published key stays visible, so the
-/// object is the next tenure's to serve.
+/// (ResponseInIncarnation). The published key stays visible, so the object is the next tenure's to serve.
 #[test]
 fn a_planned_withdrawal_leaves_a_published_fill_s_queued_result_unsent() {
     use super::link::Faults;
@@ -375,10 +374,6 @@ fn a_planned_withdrawal_leaves_a_published_fill_s_queued_result_unsent() {
         scene.turns(2);
         scene.owner.drain(DrainStage::Mutations, scene.turn * 100);
         scene.turns(2);
-        assert!(
-            scene.owner.put_results_queued(),
-            "the published fill's result waits behind the blocked sends"
-        );
         let withdraw = Event::Withdraw(Cause::Planned);
         scene.owner.authority_event(withdraw, scene.turn * 100);
         scene.nets[1].borrow_mut().set_faults(0, Faults::default());
@@ -387,10 +382,6 @@ fn a_planned_withdrawal_leaves_a_published_fill_s_queued_result_unsent() {
             .filter(|reply| reply.kind == Kind::PutResult)
             .count();
         assert_eq!(results, 0, "a PUT RESULT sent after the withdrawal");
-        assert!(
-            !scene.owner.put_results_queued(),
-            "the withdrawal's peer retirement takes the unsent result out of the count"
-        );
         assert!(scene.visible(6), "the published key stays visible");
     });
 }

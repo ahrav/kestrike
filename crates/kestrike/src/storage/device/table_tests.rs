@@ -17,7 +17,7 @@ use super::{
     Terminal,
 };
 
-pub(super) const LEN: u32 = 16384;
+const LEN: u32 = 16384;
 const DEPTH: u16 = 20;
 
 const POOLS: [PoolSpec; 3] = [
@@ -38,7 +38,7 @@ const POOLS: [PoolSpec; 3] = [
     },
 ];
 
-pub(super) fn arena() -> (BufferArena<TestPlatform>, Log) {
+fn arena() -> (BufferArena<TestPlatform>, Log) {
     let platform = TestPlatform::heap(4096);
     let log = platform.log();
     let validated = BufferConfig {
@@ -77,10 +77,7 @@ fn table_with(
     (table, control)
 }
 
-pub(super) fn table(
-    arena: &BufferArena<TestPlatform>,
-    seed: u64,
-) -> (CommandTable<'_, SimDisk>, SimControl) {
+fn table(arena: &BufferArena<TestPlatform>, seed: u64) -> (CommandTable<'_, SimDisk>, SimControl) {
     table_with(arena, config(seed), DEPTH)
 }
 

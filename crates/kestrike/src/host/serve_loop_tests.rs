@@ -1688,7 +1688,6 @@ fn the_exit_reading_of_a_withdrawn_tenure_takes_no_clock_reading() {
         (Cause::ForceDetach, Some(Exit::Retire(target))),
         (Cause::Planned, Some(Exit::Rerun(Rerun::Planned))),
         (Cause::RecordedHolder, None),
-        (Cause::Unverified, None),
         (Cause::Regression, Some(Exit::Rerun(Rerun::Withdrawn))),
     ];
     for (cause, exit) in rows {

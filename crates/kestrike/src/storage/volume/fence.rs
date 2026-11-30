@@ -4,8 +4,6 @@
 //!
 //! ADMISSION-CAPABILITY: a [`Fenced`] value licenses the volume's medium work under its tenure, because its Report showed the own pair holding after the sequence's reservation commands completed. The reservation is a deposition observable and stops the ordinary new writes of a preempted registration. The Report shows the registrant set at one instant and the controller's view of completed commands, so the recovery order after the boundary, the record checks and the preservation mechanism carry the residual of an earlier registration's effect that is already past the controller.
 //!
-//! `pass_gate` admits medium commands only after the serving machine crosses its fencing boundary into `Recovering`. If the machine rejects the crossing, the medium gate stays shut. With debug assertions enabled, `pass_gate` panics; otherwise it ends the attach with `Unfenced(AuthorityLost)`.
-//!
 //! Passing the gate opens the driver's medium commands ([`Disk::admit_medium`]), moves the readiness word from `Detached` to `Loading` and admits the root probes, the named-slot reads, the root writes and payload reads. Payload writes need the bootstrap to reach `Open`, which follows the gate: [`WritableFill::receive`](crate::storage::WritableFill::receive) refuses `Bootstrapping` until the metadata opens, for fills reserved before the attach as well, and the readiness word refuses new fills until `Live`.
 //!
 //! The gate's Report is the serving machine's pending Report, so the Report deadline, the window renewal of an own-holder Report and the withdrawal on retirement evidence apply to it; the gate's verdict applies before the machine's event. On an open, unlost volume, a serving machine that withdraws, closes or reaches its window's end while the gate runs ends the attach `Unfenced(AuthorityLost)`, also after the owner's withdrawal close effects stopped metadata, and so does the gate's Report when it completes under such a machine. A close or the volume's loss during the gate keeps the outcome `Bootstrapping`. After a readiness withdrawal by [`Storage::withdraw`](super::super::Storage::withdraw) under a serving machine that still holds authority, an outstanding gate command still takes its verdict: a refused or failed command ends the attach `Unfenced`, and a passing Report sets the gate while the readiness word stays `Withheld`, so no medium command follows.
@@ -140,9 +138,9 @@ pub enum GateRefusal {
     Unsupported,
     /// The table refused the Register, the Acquire or the Report for a reason other than a full queue or the device's loss, or the command completed without success; a Report whose status deposes the serving machine ends `AuthorityLost` instead.
     CommandFailed(GateStep),
-    /// The serving machine withdrew, closed or reached its window's end while the gate ran, or rejected the boundary crossing of a passing gate.
+    /// The serving machine withdrew, closed or reached its window's end while the gate ran.
     AuthorityLost,
-    /// `ReportUnreadable` covers missing Report data, bytes withheld for truncated or inconclusive headers, parse failures, and registrant counts that exceed bounds or disagree with entries. A reservation-type parse failure of a type NVMe defines maps to `ReservationType`, and one of a reserved type value to `ReportUnreadable`; withheld `DuplicateOwnHostId` or `OwnHostIdKey` refusals map to `DuplicateOwnRecord`; a `DuplicateKey` or `Identity` parse failure maps to `ForeignRegistrant`.
+    /// `ReportUnreadable` covers missing Report data, bytes withheld for truncated or inconclusive headers, parse failures, and registrant counts that exceed bounds or disagree with entries. Reservation-type parse failures map to `ReservationType`; withheld `DuplicateOwnHostId` or `OwnHostIdKey` refusals map to `DuplicateOwnRecord`; a `DuplicateKey` or `Identity` parse failure maps to `ForeignRegistrant`.
     ReportUnreadable,
     /// The Report shows a reservation type other than 2 after the Acquire.
     ReservationType,
@@ -311,12 +309,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         }
     }
 
-    /// `pass_gate` admits medium commands only after the serving machine crosses its fencing boundary into `Recovering` under `fenced`. The driver then opens its medium gate, the bootstrap probes slot A, and the readiness word becomes `Loading`. On rejection, the driver keeps its medium gate shut. With debug assertions enabled, `pass_gate` panics at the crossing; otherwise, `pass_gate` records [`AuthorityRefusal::Boundary`](super::authority::AuthorityRefusal::Boundary) and ends the attach with `Unfenced(AuthorityLost)`.
+    /// Admits medium commands under `fenced`: the driver opens its medium gate, the bootstrap moves to its probe of slot A and the readiness word to `Loading`.
     fn pass_gate(&mut self, fenced: Fenced) {
         debug_assert!(
             self.metadata.fenced.is_none() && matches!(self.metadata.phase, Phase::Gate { .. }),
             "the gate passes once, from its own phase"
         );
+        self.table.admit_medium(&fenced);
         let crossed = self.authority.machine.cross_boundary(&fenced);
         debug_assert!(
             matches!(
@@ -330,11 +329,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         );
         if matches!(crossed, crate::failover::serving::Outcome::Rejected(_)) {
             self.authority.refusal = Some(super::authority::AuthorityRefusal::Boundary);
-            self.authority_effects();
-            self.end(MetadataOutcome::Unfenced(GateRefusal::AuthorityLost));
-            return;
         }
-        self.table.admit_medium(&fenced);
         self.authority_effects();
         self.metadata.fenced = Some(fenced);
         self.metadata.phase = Phase::ProbeA;

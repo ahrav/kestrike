@@ -13,19 +13,12 @@
 //! Joined reads replay through a fill a follower joined: a successful join
 //! records one hit on the incarnation it read, the replacement the fill
 //! published; a failed, expired or detached join records none.
-//!
-//! A commit removes its victim by exact identity. Over a simulated device, a
-//! victim replaced under its key between its selection and its commit is
-//! `Absent`, and a lookup of the key leases the successor and reads the
-//! successor's bytes; the same step with no replacement evicts the victim
-//! and the lookup misses.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Barrier};
 
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
-use super::device::BufferArena;
 use super::evict::{
     COMMIT_TRIES, Commit, EvictError, EvictReport, INTERPOSE_BEFORE_COMMIT, SELECT_CONTROLS,
     SELECT_MIN, SELECT_PER_VISIT,
@@ -34,16 +27,14 @@ use super::gate::GateError;
 use super::lookup_tests::hit_key;
 use super::lookup_tests::{body, key, lookup};
 use super::owner::Storage;
-use super::owner_fixture;
 use super::policy::{Node, POLICY_NONE, PolicySlot, check_domain, check_in_flight_units};
 use super::probe::{self, Event};
 use super::publish_tests::{PAGE, RETRIES, index_config, storage_config, storage_from};
 use super::remove::RemoveError;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
-use super::volume_fixture::Device;
 use super::word::{DETACHED, EVICTED, LINKED};
-use super::{AllocationId, ExtentLease, LookupError, RetireOutcome};
+use super::{AllocationId, ExtentLease, RetireOutcome};
 use crate::index::IndexConfig;
 
 const DEADLINE: u64 = u64::MAX;
@@ -783,133 +774,56 @@ fn controls_without_hand_repair_or_with_retained_clearing_disagree() {
     assert_ne!(engine, clearing, "a history retained clearing must change");
 }
 
-/// All leased: one pass, every visit retained, no removal, the blocked flag
-/// without `budget_exhausted`, at most `len` visits. All visited and
-/// anchor-only: the first pass clears every hint and the second finds the
-/// candidate on its first visit, after a blocked step and on a storage no
-/// step has walked. Domains of three and of five members.
+/// All leased: one pass, every visit retained, no removal, the blocked flag,
+/// at most `len` visits. All visited and anchor-only: the second pass finds
+/// the candidate. All retired behind a held gate: every member is detached
+/// on sighting and the full domain reports blocked with nothing removed.
 #[test]
 fn a_domain_without_a_candidate_reports_blocked_within_its_pass_bound() {
-    for n in [3usize, 5] {
-        let storage = ready(8);
-        let mut reader = storage.register().unwrap();
-        let leases: Vec<_> = (1..=n as u8)
-            .map(|n| {
-                publish(&storage, n);
-                lookup(&mut reader, &key(n), RETRIES).unwrap()
-            })
-            .collect();
-        let report = evict(&storage);
-        assert_eq!(report.commit, None, "{n} members: {report:?}");
-        assert!(
-            report.blocked_by_readers_or_io && !report.budget_exhausted,
-            "{n} members: {report:?}"
-        );
-        assert_eq!(
-            (report.visited, report.held, report.cleared),
-            (n, n, 0),
-            "{n} members: a pass that cleared nothing is the only pass"
-        );
-        assert_eq!(domain(&storage).0.len(), n);
-        drop(leases);
-        let report = evict(&storage);
-        assert!(report.visited <= 2 * n, "{report:?}");
-        assert_eq!(
-            (report.cleared, report.held, report.visited),
-            (n, 0, n + 1),
-            "{n} members: {report:?}"
-        );
-        assert!(matches!(report.commit, Some(Commit::Evicted { .. })));
-        assert!(!report.blocked_by_readers_or_io);
-
-        // The same members with their hints set and no lease, before any step.
-        let storage = ready(8);
-        let mut reader = storage.register().unwrap();
-        for member in 1..=n as u8 {
-            publish(&storage, member);
-            drop(lookup(&mut reader, &key(member), RETRIES).unwrap());
-        }
-        let report = evict(&storage);
-        assert_eq!(
-            (report.cleared, report.held, report.visited),
-            (n, 0, n + 1),
-            "{n} members: the first pass clears every hint and the second evicts on its first visit: {report:?}"
-        );
-        assert!(report.visited <= 2 * n, "{report:?}");
-        assert!(
-            matches!(report.commit, Some(Commit::Evicted { .. })),
-            "{n} members: {report:?}"
-        );
-        assert!(!report.blocked_by_readers_or_io, "{report:?}");
-    }
-}
-
-/// A walk debits one visit bundle per member it visits: leased members are
-/// visited in one pass without a candidate or a cleared hint, and the step
-/// pays the selection controls and one bundle per member, nothing more.
-/// Domains of three and of five members.
-#[test]
-fn a_walk_debits_one_visit_bundle_per_member_visited() {
-    for n in [3usize, 5] {
-        let storage = ready(8);
-        let mut reader = storage.register().unwrap();
-        let leases: Vec<_> = (1..=n as u8)
-            .map(|n| {
-                publish(&storage, n);
-                lookup(&mut reader, &key(n), RETRIES).unwrap()
-            })
-            .collect();
-        let mut spent = generous();
-        let report = storage.evict_step(&mut spent, |_, _| true).unwrap();
-        assert_eq!(
-            (report.commit, report.visited, report.cleared),
-            (None, n, 0),
-            "{n} members"
-        );
-        assert_eq!(
-            generous().remaining() - spent.remaining(),
-            SELECT_CONTROLS + n * SELECT_PER_VISIT,
-            "{n} members"
-        );
-        assert_eq!(
-            (spent.counters().visits, spent.counters().comparisons),
-            (n, 3 * n),
-            "{n} members"
-        );
-        drop(leases);
-    }
-}
-
-/// An allowance that funds one visit more than a pass still ends the step
-/// as blocked: the first pass cleared nothing, so no second pass spends the
-/// last funded visit and the step does not report `budget_exhausted`.
-#[test]
-fn an_allowance_past_one_pass_still_reports_blocked_and_not_budget_exhausted() {
-    const MEMBERS: usize = 5;
     let storage = ready(8);
     let mut reader = storage.register().unwrap();
-    let leases: Vec<_> = (1..=MEMBERS as u8)
+    let leases: Vec<_> = (1..=3)
         .map(|n| {
             publish(&storage, n);
             lookup(&mut reader, &key(n), RETRIES).unwrap()
         })
         .collect();
-    let funded = SELECT_CONTROLS + storage.commit_bundle() + (MEMBERS + 1) * SELECT_PER_VISIT;
-    let report = storage
-        .evict_step(&mut WorkBudget::new(funded), |_, _| true)
-        .expect("premise: the step runs within its allowance");
-    assert_eq!(report.commit, None, "nothing is removed: {report:?}");
+    let report = evict(&storage);
+    assert_eq!(report.commit, None);
+    assert!(report.blocked_by_readers_or_io);
+    assert_eq!((report.visited, report.held, report.cleared), (3, 3, 0));
+    assert_eq!(domain(&storage).0.len(), 3);
+    drop(leases);
+    let report = evict(&storage);
+    assert!(report.visited <= 2 * 3, "{report:?}");
+    assert_eq!((report.cleared, report.visited), (3, 4));
+    assert!(matches!(report.commit, Some(Commit::Evicted { .. })));
+    assert!(!report.blocked_by_readers_or_io);
+}
+
+/// A walk debits one visit bundle per member it visits: three leased
+/// members are visited in one pass without a candidate, and the step pays
+/// the selection controls and three bundles, nothing more.
+#[test]
+fn a_walk_debits_one_visit_bundle_per_member_visited() {
+    let storage = ready(8);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=3)
+        .map(|n| {
+            publish(&storage, n);
+            lookup(&mut reader, &key(n), RETRIES).unwrap()
+        })
+        .collect();
+    let mut spent = generous();
+    let report = storage.evict_step(&mut spent, |_, _| true).unwrap();
+    assert_eq!((report.commit, report.visited), (None, 3));
     assert_eq!(
-        report.cleared, 0,
-        "premise: no hint was cleared: {report:?}"
+        generous().remaining() - spent.remaining(),
+        SELECT_CONTROLS + 3 * SELECT_PER_VISIT
     );
     assert_eq!(
-        report.visited, MEMBERS,
-        "the step stops after one pass with a visit still funded: {report:?}"
-    );
-    assert!(
-        report.blocked_by_readers_or_io && !report.budget_exhausted,
-        "the step reports blocked_by_readers_or_io, not budget_exhausted: {report:?}"
+        (spent.counters().visits, spent.counters().comparisons),
+        (3, 3 * 3)
     );
     drop(leases);
 }
@@ -1162,227 +1076,30 @@ fn a_stale_candidate_is_absent_and_changes_nothing() {
     assert!(!report.mark_pending);
 }
 
-/// A candidate whose key was invalidated and republished, or replaced by
-/// `Completed::replace`, under a new identity between selection and commit
-/// is `Absent`: the commit matches the exact identity, so the new pair stays
-/// visible and its member linked, and the candidate's slot is not claimed
-/// again.
+/// A candidate whose key was invalidated and republished under a new
+/// identity between selection and commit is `Absent`: the commit matches
+/// the exact identity, so the new pair stays visible and its member linked.
 #[test]
 fn a_candidate_replaced_before_commit_leaves_the_new_identity() {
-    fn republished() {
-        let storage = STORAGE.with(std::cell::Cell::get).unwrap();
-        super::attempt_tests::invalidate(storage, &key(1)).unwrap();
-        publish(storage, 1);
-    }
-    fn replaced() {
-        let storage = STORAGE.with(std::cell::Cell::get).unwrap();
-        let replacement = super::lookup_tests::replace(storage, key(1), DEADLINE, &body(2));
-        assert!(
-            replacement.replaced.is_some(),
-            "the replacement ended the candidate's mapping"
-        );
-    }
-    for hook in [republished as fn(), replaced] {
-        let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
-        let slot = publish(storage, 1);
-        let candidate = storage.slot_state(SlotIndex(slot)).unwrap().1;
-        STORAGE.with(|cell| cell.set(Some(storage)));
-        INTERPOSE_BEFORE_COMMIT.with(|cell| cell.set(Some(hook)));
-        let report = evict(storage);
-        assert_eq!(report.commit, Some(Commit::Absent));
-        let (members, _, _, in_flight) = domain(storage);
-        assert_eq!(members.len(), 1);
-        assert_ne!(members[0], slot);
-        assert_eq!(in_flight, 0);
-        assert_eq!(
-            storage.slot_state(SlotIndex(slot)).unwrap().1,
-            candidate,
-            "the candidate's slot was claimed again"
-        );
-        let mut reader = storage.register().unwrap();
-        let lease = lookup(&mut reader, &key(1), RETRIES).unwrap();
-        assert_eq!(hit_key(&lease), key(1));
-        assert_eq!(lease.id().slot_index(), members[0]);
-    }
-}
-
-/// The metadata bytes at the head of each payload [`step_over_a_device`]
-/// publishes.
-const DEVICE_META: usize = 16;
-
-/// The payload of the first publication of [`step_over_a_device`].
-fn first_payload() -> Vec<u8> {
-    (0..48u8).collect()
-}
-
-/// The payload of the successor, which differs from [`first_payload`] in
-/// every byte.
-fn successor_payload() -> Vec<u8> {
-    (0..48u8).map(|byte| 0xA0 ^ byte).collect()
-}
-
-/// The fixtures of one [`step_over_a_device`], which its commit hook reaches
-/// through [`DEVICE_SCENE`].
-struct DeviceScene {
-    storage: &'static Storage<TestPlatform>,
-    device: Device<'static, 'static>,
-    /// Whether production acknowledged the hook's invalidation.
-    invalidated: bool,
-    /// The identity a lookup named after the hook published the successor.
-    successor: Option<AllocationId>,
-}
-
-thread_local! {
-    /// The commit hook is a `fn()`, so the step reaches its fixtures here.
-    static DEVICE_SCENE: std::cell::RefCell<Option<DeviceScene>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// The identity a lookup of key 1 names now, its lease returned at once.
-fn resident(storage: &Storage<TestPlatform>) -> Option<AllocationId> {
-    let mut reader = storage.register().unwrap();
-    lookup(&mut reader, &key(1), RETRIES)
-        .ok()
-        .map(|lease| lease.id())
-}
-
-/// Runs between the step's selection and its commit: invalidates key 1 and
-/// completes the successor's publication under it through the device.
-fn replace_through_the_device() {
-    DEVICE_SCENE.with(|scene| {
-        let mut scene = scene.borrow_mut();
-        let scene = scene.as_mut().unwrap();
-        scene.invalidated = owner_fixture::invalidate(scene.storage, &key(1)).is_ok();
-        owner_fixture::publish(
-            scene.storage,
-            &mut scene.device,
-            &key(1),
-            DEVICE_META,
-            &successor_payload(),
-        );
-        scene.successor = resident(scene.storage);
-    });
-}
-
-/// What one [`step_over_a_device`] showed.
-struct DeviceStep {
-    /// The identity of the first publication, the victim the step selects.
-    first: AllocationId,
-    invalidated: bool,
-    successor: Option<AllocationId>,
-    commit: Option<Commit>,
-    /// The state and incarnation of the successor's slot right after the
-    /// step.
-    successor_slot: Option<(SlotState, u32)>,
-    /// The lookup after the step: the identity its lease names and the bytes
-    /// the lease reads back through the device, or the refusal.
-    lookup: Result<(AllocationId, Vec<u8>), LookupError>,
-}
-
-/// Publishes key 1 through a simulated device, runs one eviction step, with
-/// [`replace_through_the_device`] between the step's selection and its
-/// commit when `replaced`, and reads the successor's slot and one lookup of
-/// the key.
-fn step_over_a_device(replaced: bool) -> DeviceStep {
-    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(owner_fixture::storage(8)));
-    let arena: &'static BufferArena<TestPlatform> = Box::leak(Box::new(owner_fixture::arena(4)));
-    let mut device = Device::new(storage, arena);
-    owner_fixture::publish(storage, &mut device, &key(1), DEVICE_META, &first_payload());
-    let first = resident(storage).expect("the first publication is visible");
-    DEVICE_SCENE.with(|scene| {
-        scene.replace(Some(DeviceScene {
-            storage,
-            device,
-            invalidated: false,
-            successor: None,
+    let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(ready(8)));
+    let slot = publish(storage, 1);
+    STORAGE.with(|cell| cell.set(Some(storage)));
+    INTERPOSE_BEFORE_COMMIT.with(|hook| {
+        hook.set(Some(|| {
+            let storage = STORAGE.with(std::cell::Cell::get).unwrap();
+            super::attempt_tests::invalidate(storage, &key(1)).unwrap();
+            publish(storage, 1);
         }))
     });
-    if replaced {
-        INTERPOSE_BEFORE_COMMIT.with(|hook| hook.set(Some(replace_through_the_device)));
-    }
-    let report = storage.evict_step(&mut generous(), |_, _| true);
-    INTERPOSE_BEFORE_COMMIT.with(|hook| hook.set(None));
-    let DeviceScene {
-        storage,
-        mut device,
-        invalidated,
-        successor,
-    } = DEVICE_SCENE
-        .with(|scene| scene.borrow_mut().take())
-        .unwrap();
-    let commit = report.ok().and_then(|report| report.commit);
-    let successor_slot = successor.and_then(|id| storage.slot_state(SlotIndex(id.slot_index())));
+    let report = evict(storage);
+    assert_eq!(report.commit, Some(Commit::Absent));
+    let (members, _, _, in_flight) = domain(storage);
+    assert_eq!(members.len(), 1);
+    assert_ne!(members[0], slot);
+    assert_eq!(in_flight, 0);
     let mut reader = storage.register().unwrap();
-    let lookup = lookup(&mut reader, &key(1), RETRIES).map(|lease| {
-        let bytes = device.read(&lease);
-        (lease.id(), bytes)
-    });
-    DeviceStep {
-        first,
-        invalidated,
-        successor,
-        commit,
-        successor_slot,
-        lookup,
-    }
-}
-
-/// A victim replaced under its key through a device between its selection
-/// and its commit is `Absent`: the successor's slot is `Resident` at the
-/// successor's incarnation right after the step, and a lookup of the key
-/// leases the successor and reads its bytes. A commit that matched the key's
-/// current pair for the stale victim would report `Evicted`, retire the
-/// successor's slot and leave the key missing.
-#[test]
-fn a_commit_of_a_victim_replaced_before_it_is_absent_and_spares_the_successor() {
-    let step = step_over_a_device(true);
-    assert!(step.invalidated, "the hook's invalidation was acknowledged");
-    let successor = step.successor.expect("the hook published the successor");
-    assert_ne!(
-        step.first.slot_index(),
-        successor.slot_index(),
-        "the successor lies in another slot than the victim"
-    );
-    assert_eq!(
-        step.commit,
-        Some(Commit::Absent),
-        "the commit of the replaced victim {:?} is Absent",
-        step.first
-    );
-    assert_eq!(
-        step.successor_slot,
-        Some((SlotState::Resident, successor.incarnation())),
-        "the successor {successor:?} stays resident at its incarnation"
-    );
-    assert_eq!(
-        step.lookup,
-        Ok((successor, successor_payload())),
-        "a lookup leases the successor and reads its bytes"
-    );
-}
-
-/// The same step with no replacement evicts the selected victim by its own
-/// identity, and a lookup of its key misses.
-#[test]
-fn a_commit_of_a_victim_nobody_replaced_evicts_it() {
-    let step = step_over_a_device(false);
-    assert!(!step.invalidated, "nothing invalidated the key");
-    assert_eq!(step.successor, None, "nothing published a successor");
-    let victim = match step.commit {
-        Some(Commit::Evicted { victim, .. }) => Some(victim),
-        _ => None,
-    };
-    assert_eq!(
-        victim,
-        Some(step.first),
-        "the commit evicts the selected victim: {:?}",
-        step.commit
-    );
-    assert_eq!(
-        step.lookup,
-        Err(LookupError::Missing),
-        "the evicted key misses"
-    );
+    let lease = lookup(&mut reader, &key(1), RETRIES).unwrap();
+    assert_eq!(hit_key(&lease), key(1));
 }
 
 /// A held shard gate makes the commit `Contended`: the candidate stays

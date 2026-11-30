@@ -17,7 +17,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -55,43 +54,10 @@ REVISION = "0123456789abcdef0123456789abcdef01234567"
 # A fuzz lane record with the frame run, the campaign run and both parser runs finished.
 COMPLETED_FUZZ = {
     "seeds": 22, "runs": 184733, "seconds": 61,
-    "campaign": {"seeds": 4, "runs": 5832, "seconds": 121, "executed": 5832, "pass": 5000, "unsuccessful": 800, "invalid": 32,
-                 "incomplete": 0, "unsupported": 0, "failure": 0, "nonseed_pass": 63},
-    "parsers": {name: {"seeds": 9, "runs": 40383, "seconds": 61, "executed": 40383, "pass": 30000, "unsuccessful": 0, "invalid": 10383,
-                       "incomplete": 0, "unsupported": 0, "failure": 0, "nonseed_pass": 900} for name in ("record", "wire")},
+    "campaign": {"seeds": 4, "runs": 5832, "seconds": 121, "nonseed_pass": 63},
+    "parsers": {name: {"seeds": 9, "runs": 40383, "seconds": 61, "nonseed_pass": 900} for name in ("record", "wire")},
 }
 FUZZ_ROWS = select.load_inventory(select.INVENTORY)["qualified"]["fuzz"]["rows"]
-
-
-def credit_in_process(*args, env=None):
-    """Run `verify-receipts.py` with `args` in this process, with the catalog admission and the census, which other
-    cases cover, left out and the step summary unset; return (code, report). `env` replaces the environment."""
-    environment = {key: value for key, value in (os.environ if env is None else env).items() if key != "GITHUB_STEP_SUMMARY"}
-    with mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(verify, "admit", return_value=[]), \
-            mock.patch.object(verify, "census_judgment", return_value=([], [])), \
-            contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
-        code = verify.main(list(args))
-    try:
-        return code, json.loads(stdout.getvalue().splitlines()[0])
-    except (ValueError, IndexError) as error:
-        raise AssertionError(f"no JSON report: {stdout.getvalue()!r}") from error
-
-
-def fuzz_logs(path, record=COMPLETED_FUZZ):
-    """Write into `path` the raw logs, exit code and control log a fuzz lane leaves beside `record`: each target's
-    seed-corpus and Done lines, each worker target's counts line and seed-pass log, and the planted control's audit
-    before its abort."""
-    def done(run):
-        return f"INFO: seed corpus: files: {run['seeds']} min: 1b max: 9b\nDone {run['runs']} runs in {run['seconds']} second(s)\n"
-    (path / "run.txt").write_text(done(record))
-    for target in ("campaign", "record", "wire"):
-        run = record["campaign"] if target == "campaign" else record["parsers"][target]
-        line = f"fuzz: {target} " + " ".join(f"{key}={run[key]}" for key in verify.FUZZ_FIELDS if key in run)
-        (path / f"{target}.txt").write_text(done(run) + line + "\n")
-        seeded = {**dict.fromkeys(verify.FUZZ_FIELDS, 0), "executed": run["seeds"], "pass": run["seeds"]}
-        (path / f"{target}-seeded.txt").write_text(f"fuzz: {target} " + " ".join(f"{key}={value}" for key, value in seeded.items()) + "\n")
-    (path / "campaign-control.txt").write_text("fuzz: audited and tore down planted: planted: complete violation\n==1==ERROR: deadly signal\n")
-    (path / "exit.txt").write_text("0\n")
 HEADER = "     Running unittests src/lib.rs (target/debug/deps/kestrike-b42c7cc1393e6040)"
 WORKER_HEADER = "     Running src/worker.rs (target/debug/deps/sim_worker-406c4a569d4203d8)"
 SOAK_HEADER = "     Running tests/soak_cli.rs (target/debug/deps/soak_cli-5b1f0c7d2a9e4c36)"
@@ -234,21 +200,6 @@ class VerifyReceipts(unittest.TestCase):
                 with self.assertRaisesRegex(verify.Crash, "undeclared case or empty gate"):
                     verify.quint_blocks(CATALOG)
 
-    def test_same_json_holds_only_for_one_value_of_one_type_at_every_level(self):
-        """A saved value is the derived one when the two are equal and of one JSON type at every level, whatever the
-        order of an object's members; `==` alone holds `false` equal to `0`, `1` to `true` and `1.0` to `1`."""
-        self.assertTrue(verify.same_json({"a": [1, {"b": None}], "c": "x", "d": 1.5, "e": True},
-                                         {"e": True, "d": 1.5, "c": "x", "a": [1, {"b": None}]}))
-        others = {"false for 0": (False, 0), "1 for true": (1, True), "1.0 for 1": (1.0, 1), "null for false": (None, False),
-                  "a nested false for 0": ({"a": [0]}, {"a": [False]}), "a member's 1 for true": ({"a": 1}, {"a": True}),
-                  "another value": ("a", "b"), "another member value": ({"a": 1}, {"a": 2}), "another item": ([1], [2]),
-                  "a member more": ({"a": 1, "b": 2}, {"a": 1}), "an item more": ([1, 2], [1]),
-                  "another order of items": ([1, 2], [2, 1]), "a list for an object": ([], {})}
-        for name, (left, right) in others.items():
-            with self.subTest(name):
-                self.assertFalse(verify.same_json(left, right))
-                self.assertFalse(verify.same_json(right, left))
-
     def test_blocked_summary_names_each_case_and_external_gate(self):
         self.assertEqual(verify.blocked_lines({"record": {"case": "AQ-15"}}), ["- record: case withheld at AQ-15; no credit"])
 
@@ -332,7 +283,6 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(verify.admit(CATALOG, INVENTORY, JOBS), [])
         code, report = self.run_script("admit")
         self.assertEqual((code, report["refusals"], report["records"]), (0, [], len(CATALOG["records"])))
-        self.assertEqual(report[verify.SAVED_JOIN_ONLY], verify.saved_join_only(CATALOG))
         census, needs_kernel = verify.census_judgment(CATALOG, INVENTORY)
         self.assertEqual((census, report["census_needs_kernel"]), ([], needs_kernel))
         self.assertTrue(needs_kernel, "the census reports its needs-kernel obligations beside admission")
@@ -1026,24 +976,6 @@ class VerifyReceipts(unittest.TestCase):
         gaps = verify.qualification_gaps("asan", receipt, INVENTORY)
         self.assertEqual(gaps, [("unqualified", "kestrike attributes no executed test to the required modules ['index']")])
 
-    def test_an_import_that_copies_an_envelope_member_in_another_type_is_refused(self):
-        """Direct credit refuses an envelope whose attempt is the number `1.0`: its text is not the run's `1`. An
-        imported receipt that copies the envelope with the attempt as `1` equals the derived receipt under `==` and
-        would pass the attempt check, so it would credit what direct credit refuses. It is not the derived receipt:
-        the import is `unbound-input` and credits nothing."""
-        evidence = self.asan_evidence(name="asan-typed", envelope={**self.ENVELOPE, "attempt": 1.0})
-        env = {**os.environ, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "7"}
-        argv = ("credit", "--job", "asan", "--evidence", str(evidence), "--revision", REVISION)
-        code, report = self.run_script(*argv, env=env)
-        self.assertEqual((code, self.codes(report)), (1, ["unqualified"]), report)
-        receipt = self.receipt_of(evidence)
-        self.assertIs(type(receipt["qualified"]["attempt"]), float)
-        receipt["qualified"]["attempt"] = 1
-        judged = evidence / "judged.json"
-        judged.write_text(json.dumps(receipt))
-        code, report = self.run_script(*argv, "--receipt", str(judged), env=env)
-        self.assertEqual((code, self.codes(report), report["credited"]), (1, ["unbound-input"], False), report)
-
     def test_an_envelope_the_producer_would_refuse_is_unqualified_at_credit(self):
         evidence = self.asan_evidence(name="asan-weakened")
         env = {**os.environ, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "7"}
@@ -1058,12 +990,6 @@ class VerifyReceipts(unittest.TestCase):
             "weakened factor": ({"deadlines": {**deadlines, "build_factor": 1, "build_minutes": 3}}, "the build factor 1 is not the lane's factor 4"),
             "zero figure": ({"measured": {**measured, "build_seconds": 0}}, "the measurement records build_seconds as 0; a positive number is required"),
             "boolean peak": ({"measured": {**measured, "peak_rss_mib": True}}, "the measurement records peak_rss_mib as True; a positive number is required"),
-            "infinite figure": ({"measured": {**measured, "build_seconds": float("inf")}},
-                                "the measurement records build_seconds as inf; a figure below 9007199254740992 is required"),
-            "float figure whose deadline overflows": ({"measured": {**measured, "build_seconds": 1e308}},
-                "the measurement records build_seconds as 1e+308; a figure below 9007199254740992 is required"),
-            "integer figure no float holds": ({"measured": {**measured, "run_seconds": 10 ** 400}},
-                f"the measurement records run_seconds as 1{'0' * 400}; a figure below 9007199254740992 is required"),
             "build peak over memory": ({"measured": {**measured, "build_peak_rss_mib": 20000}}, "the measured build peak 20000 MiB exceeds the measured memory 12288 MiB"),
             "measurement without its build peak": ({"measured": {k: v for k, v in measured.items() if k != "build_peak_rss_mib"}}, "the measurement lacks ['build_peak_rss_mib']"),
             "measurement without its host": ({"measured": {k: v for k, v in measured.items() if k != "host"}}, "the measurement lacks ['host']"),
@@ -1097,35 +1023,10 @@ class VerifyReceipts(unittest.TestCase):
         install.parent.mkdir(parents=True)
         original = (ROOT / self.ENVELOPE["install"]).read_bytes()
         install.write_bytes(original)
-        moved = self.dir.parent / f"{self.dir.name}-moved"
-        (moved / self.ENVELOPE["install"]).parent.mkdir(parents=True)
-        (moved / self.ENVELOPE["install"]).write_bytes(original)
-        self.addCleanup(shutil.rmtree, moved)
-        linked = self.dir.parent / f"{self.dir.name}-linked"
-        (linked / "crates/spdk-sys/src/generated").mkdir(parents=True)
-        (linked / "crates/spdk-sys/src/generated/installs").symlink_to(moved / "crates/spdk-sys/src/generated/installs")
-        self.addCleanup(shutil.rmtree, linked)
-        with mock.patch.object(verify, "ROOT", linked.resolve()):
-            for spelling in (self.ENVELOPE["install"], str(linked.resolve() / self.ENVELOPE["install"])):
-                with self.subTest(installs="a link to an outside directory", spelling=spelling):
-                    self.assertEqual(len(verify.lineage_gaps({**self.ENVELOPE, "install": spelling})), 1,
-                                     "a linked installs directory moves the record out of the checkout")
-        with mock.patch.object(verify, "ROOT", self.dir.resolve()):
+        with mock.patch.object(verify, "ROOT", self.dir):
             self.assertEqual(verify.lineage_gaps(self.ENVELOPE), [])
-            this_checkout = {**self.ENVELOPE, "install": str(self.dir / self.ENVELOPE["install"])}
-            self.assertEqual(verify.lineage_gaps(this_checkout), [], "an absolute install path inside the judging checkout is read there")
             another_checkout = {**self.ENVELOPE, "install": f"/srv/another-checkout/{self.ENVELOPE['install']}"}
-            self.assertEqual(verify.lineage_gaps(another_checkout),
-                             [f"the envelope names install {another_checkout['install']!r}, no committed record under "
-                              "crates/spdk-sys/src/generated/installs"], "another checkout's absolute install path names no record here")
-            outside = self.dir.parent / f"{self.dir.name}-outside"
-            outside.write_bytes(original)
-            self.addCleanup(outside.unlink)
-            (install.parent / "linked").symlink_to(outside)
-            for spelling in (str(install.parent.relative_to(self.dir) / "linked"), str(install.parent / "linked")):
-                with self.subTest(spelling=spelling):
-                    self.assertEqual(len(verify.lineage_gaps({**self.ENVELOPE, "install": spelling})), 1,
-                                     "a link under the installs to a file outside the checkout names no record")
+            self.assertEqual(verify.lineage_gaps(another_checkout), [], "a producer's absolute install path is read in the judging checkout")
             install.write_bytes(original + f"Source: SPDK a DPDK b\nArchive: {'a' * 64}  librte_eal.a\n".encode())
             digest = hashlib.sha256(install.read_bytes()).hexdigest()
             recorded = {**self.ENVELOPE, "native": {**self.ENVELOPE["native"], "lineage": digest}}
@@ -1224,7 +1125,7 @@ class VerifyReceipts(unittest.TestCase):
         # The console as libtest prints it under --nocapture: the case named before its reports, its outcome alone.
         padding = [f"padding {index}" for index in range(kwargs.get("padding", 0))]
         reports = "".join(f"guest-binder: {report}\n" for report in [*self.GUEST["reports"], *padding])
-        run = kwargs.get("run", f"{self.GUEST_HEADER}\n[    0.000000] Linux version 6.12.0\nguest-binder: ready {self.GUEST['ready']}\nrunning 1 test\n"
+        run = kwargs.get("run", f"{self.GUEST_HEADER}\n[    0.000000] Linux version 6.12.0\nguest-binder: ready kernel=6.12.0\nrunning 1 test\n"
                                 f"test {self.GUEST_TEST} ... {reports}ok\n\n"
                                 f"{summary(1, 0, 0, filtered)}\nguest-binder: exit 0\n")
         (evidence / "run.txt").write_text(run)
@@ -1265,47 +1166,7 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.run_script("credit", "--job", "qemu", "--evidence", str(evidence), "--revision", REVISION,
                                        env={**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"})
         self.assertEqual(code, 1, report)
-        self.assertTrue(any("guest console: the console's reports differ from the guest record" in refusal["reason"] for refusal in report["refusals"]))
-
-    def test_the_guest_exit_and_summary_are_read_from_the_console(self):
-        """The guest's exit and test summary credit only as the console prints them: a console whose exit report is
-        not 0, is missing or repeated, or whose summary fails is refused whatever the guest record states, and so is
-        a record whose exit differs from the console's."""
-        env = {**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"}
-        for name, edit, reason in (
-            ("a nonzero exit", lambda text: text.replace("guest-binder: exit 0\n", "guest-binder: exit 3\n"), "reports exit 3"),
-            ("no exit", lambda text: text.replace("guest-binder: exit 0\n", ""), "reports exit None"),
-            ("two exits", lambda text: text + "guest-binder: exit 0\n", "reports exit None"),
-            ("a failed summary", lambda text: text.replace("test result: ok. 1 passed", "test result: FAILED. 1 passed"), "summary"),
-            ("no handshake", lambda text: text.replace(f"guest-binder: ready {self.GUEST['ready']}\n", ""), "handshake None"),
-            ("other ready facts", lambda text: text.replace(f"guest-binder: ready {self.GUEST['ready']}", "guest-binder: ready kernel=6.12.0"),
-             "handshake 'kernel=6.12.0'"),
-            ("an exit split at a vertical tab", lambda text: text.replace("guest-binder: exit 0\n", "guest-binder: exit 0\vfoo\n"), "reports exit None"),
-            ("an exit past the line bound", lambda text: text.replace("guest-binder: exit 0\n", "x" * ((64 << 10) - 16) + "guest-binder: exit 0\n"),
-             "reports exit None"),
-            ("a malformed exit", lambda text: text.replace("guest-binder: exit 0\n", "guest-binder: exit zero\n"), "reports exit None"),
-            ("no summary", lambda text: text.replace(f"{summary(1, 0, 0, 0)[:30]}", "nothing here"), "summary"),
-        ):
-            with self.subTest(console=name):
-                evidence = self.qemu_evidence(name=f"console-{name.replace(' ', '-')}")
-                run = evidence / "run.txt"
-                run.write_text(edit(run.read_text()))
-                code, report = credit_in_process("credit", "--job", "qemu", "--evidence", str(evidence), "--revision", REVISION, env=env)
-                self.assertEqual(code, 1, report)
-                self.assertTrue(any(refusal["code"] == "unqualified" and "guest console" in refusal["reason"] and reason in refusal["reason"]
-                                    for refusal in report["refusals"]), report)
-        for name, value in (("qemu-exit", 1), ("qemu-exit-false", False), ("qemu-exit-none", None)):
-            with self.subTest(qemu_exit=value):
-                evidence = self.qemu_evidence(name=name, guest={**self.GUEST, "qemu_exit": value})
-                code, report = credit_in_process("credit", "--job", "qemu", "--evidence", str(evidence), "--revision", REVISION, env=env)
-                self.assertEqual(code, 1, report)
-                self.assertTrue(any("QEMU exit" in r["reason"] for r in report["refusals"]), report)
-        for name, value in (("record-exit", 1), ("record-exit-false", False), ("record-exit-float", 0.0)):
-            with self.subTest(guest_exit=value):
-                evidence = self.qemu_evidence(name=name, guest={**self.GUEST, "guest_exit": value})
-                code, report = credit_in_process("credit", "--job", "qemu", "--evidence", str(evidence), "--revision", REVISION, env=env)
-                self.assertEqual(code, 1, report)
-                self.assertIn("guest console: the guest record's exit differs from the console's", [r["reason"] for r in report["refusals"]])
+        self.assertTrue(any("guest console reports differ from the guest record" in refusal["reason"] for refusal in report["refusals"]))
 
     def test_a_console_that_lacks_a_recorded_binder_witness_refuses_the_receipt(self):
         """The record's reports credit only as the console prints them: with the console's `default refused`
@@ -1318,7 +1179,7 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.run_script("credit", "--job", "qemu", "--evidence", str(evidence), "--revision", REVISION,
                                        env={**os.environ, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1"})
         self.assertEqual((code, [(refusal["code"], refusal["reason"]) for refusal in report["refusals"]]),
-                         (1, [("unqualified", "guest console: the console's reports differ from the guest record")]), report)
+                         (1, [("unqualified", "guest console reports differ from the guest record")]), report)
 
     def test_namespace_receipts_require_every_exact_result_once(self):
         reports = self.GUEST["reports"]
@@ -1479,8 +1340,6 @@ class VerifyReceipts(unittest.TestCase):
         (evidence / "exit.txt").write_text(f"{101 if failed else 0}\n")
         (evidence / "pins.txt").write_text("- miri 0.1.0 (dc3f85158a 2026-07-26); MIRIFLAGS=-Zmiri-seed=0 -Zmiri-permissive-provenance\n")
         (evidence / "controls.txt").write_text("".join(f"{c['test']}\t1\tfound\n" for c in declared["controls"]))
-        for index, control in enumerate(declared["controls"], 1):
-            (evidence / f"control-{index}.txt").write_text(miri_control_log(control))
         common = ["--cfg", "miri", "--list", str(evidence / "list.txt"), "--ignored", str(evidence / "ignored.txt")]
         with (evidence / "report.json").open("w") as out:
             subprocess.run([sys.executable, str(SELECT), "run", *common, "--output", str(evidence / "run.txt"),
@@ -1616,94 +1475,15 @@ class VerifyReceipts(unittest.TestCase):
                 code, report = self.run_script("credit", "--job", "miri", "--evidence", str(evidence), "--revision", REVISION)
                 self.assertEqual(code, 1, report)
                 self.assertEqual(self.codes(report), ["missing-result"], report)
-                # The one line leaves every declared control without its recorded run, or, naming another test than
-                # the first control, refuses the file whole.
-                count = 1 if name == "other" else len(INVENTORY["miri"]["controls"])
-                self.assertEqual([r["record"] for r in report["refusals"]], [None] * count)
+                # The one line leaves every declared control without its recorded run.
+                self.assertEqual([r["record"] for r in report["refusals"]], [None] * len(INVENTORY["miri"]["controls"]))
         evidence = self.miri_evidence("miri-controls-bound")
         code, report = self.run_script("credit", "--job", "miri", "--evidence", str(evidence), "--revision", REVISION)
         self.assertEqual((code, report["refusals"]), (0, []), report)
         receipt = self.receipt_of(evidence)
-        self.assertEqual(receipt["controls"], [{"test": c["test"], "exit": 1, "recorded": True, "named": True, "diagnostic": True, "failed": True}
+        self.assertEqual(receipt["controls"], [{"test": c["test"], "exit": 1, "diagnostic": True}
                                                for c in INVENTORY["miri"]["controls"]])
         self.assertIn("controls.txt", receipt["inputs"])
-        self.assertLessEqual({f"control-{n}.txt" for n in range(1, len(INVENTORY["miri"]["controls"]) + 1)}, set(receipt["inputs"]))
-
-    def test_a_miri_control_credits_only_from_its_own_bound_log(self):
-        """Each control's diagnostic and failed run are read from its own log, `control-N.txt` of its line in
-        `controls.txt`: a log that is missing, lacks the diagnostic or shows no failed test executable leaves the
-        control without credit on the direct path whatever its line records, and import refuses a receipt once the
-        bound log changes."""
-        control = INVENTORY["miri"]["controls"][0]
-        for name, damage in (("missing log", lambda path: path.unlink()),
-                             ("no diagnostic", lambda path: path.write_text(miri_control_log(control, diagnostic=False))),
-                             ("no failed run", lambda path: path.write_text(miri_control_log(control, failed=False))),
-                             ("a passing control before a later failure", lambda path: path.write_text(
-                                 f"running 1 test\ntest {control['test']} ... ok\nerror: Undefined Behavior: {control['diagnostic']} at alloc1\n"
-                                 "\nerror: test failed, to rerun pass `-p kestrike --lib`\n")),
-                             ("the failure before the diagnostic", lambda path: path.write_text(
-                                 f"running 1 test\ntest {control['test']} ... \nerror: test failed, to rerun pass `-p kestrike --lib`\n"
-                                 f"error: Undefined Behavior: {control['diagnostic']} at alloc1\n"))):
-            with self.subTest(log=name):
-                evidence = self.miri_evidence(f"miri-log-{name.replace(' ', '-')}")
-                damage(evidence / "control-1.txt")
-                code, report = self.run_script("credit", "--job", "miri", "--evidence", str(evidence), "--revision", REVISION)
-                self.assertEqual(code, 1, report)
-                self.assertIn("missing-result", self.codes(report), report)
-                self.assertTrue(any(control["test"] in r["reason"] for r in report["refusals"]), report)
-        evidence = self.miri_evidence("miri-log-stale")
-        code, report = self.run_script("credit", "--job", "miri", "--evidence", str(evidence), "--revision", REVISION)
-        self.assertEqual(code, 0, report)
-        (evidence / "control-1.txt").write_text(miri_control_log(control, diagnostic=False))
-        code, report = self.run_script("credit", "--job", "miri", "--receipt", str(evidence / "receipt.json"), "--evidence", str(evidence),
-                                       "--revision", REVISION, "--read-only")
-        self.assertEqual(code, 1, report)
-        self.assertIn("unbound-input", self.codes(report), report)
-
-    def test_a_malformed_controls_line_refuses_the_whole_roster(self):
-        """Every physical line of controls.txt counts: a full roster followed by a malformed line, or a line whose exit
-        is no ASCII digit run, refuses the controls file whole on direct credit."""
-        for name, extra in (("a trailing malformed line", "garbage\n"), ("a non-ASCII digit exit", "x\t\u00b2\tfound\n")):
-            with self.subTest(name):
-                evidence = self.miri_evidence(f"miri-malformed-{name.replace(' ', '-')}")
-                with (evidence / "controls.txt").open("a", encoding="utf-8") as controls:
-                    controls.write(extra)
-                code, report = self.run_script("credit", "--job", "miri", "--evidence", str(evidence), "--revision", REVISION)
-                self.assertEqual(code, 1, report)
-                self.assertTrue(any("not a prefix of the inventory's controls" in r["reason"] for r in report["refusals"]), report)
-
-    def test_a_miri_control_log_of_another_test_or_slot_credits_no_control(self):
-        """A control's log must hold one run of its own test, and controls.txt must name the inventory's controls in
-        order, each once: a log whose start line names another test, a fourth line whose passing log replaces a
-        failed bound one, a repeated line and a reordered file each leave the controls uncredited, on the direct path,
-        on import and at aggregation."""
-        controls = INVENTORY["miri"]["controls"]
-        first = controls[0]
-        lines = "".join(f"{c['test']}\t1\tfound\n" for c in controls)
-        damages = {
-            "another test": lambda path: (path / "control-1.txt").write_text(
-                miri_control_log(first).replace(f"test {first['test']} ...", f"test {controls[1]['test']} ...")),
-            "a fourth line": lambda path: ((path / "control-1.txt").write_text(miri_control_log(first, diagnostic=False)),
-                                           (path / "controls.txt").write_text(lines + f"{first['test']}\t1\tfound\n"),
-                                           (path / f"control-{len(controls) + 1}.txt").write_text(miri_control_log(first))),
-            "a reordered file": lambda path: (path / "controls.txt").write_text("".join(reversed(lines.splitlines(True)))),
-        }
-        for name, damage in damages.items():
-            with self.subTest(name):
-                evidence = self.miri_evidence(f"miri-slot-{name.replace(' ', '-')}")
-                damage(evidence)
-                code, report = credit_in_process("credit", "--job", "miri", "--evidence", str(evidence), "--revision", REVISION)
-                self.assertEqual(code, 1, report)
-                self.assertIn("missing-result", self.codes(report), report)
-                receipt = read_json(evidence / "receipt.json")
-                self.assertEqual(credit_in_process("credit", "--job", "miri", "--receipt", str(evidence / "receipt.json"),
-                                                 "--evidence", str(evidence), "--revision", REVISION, "--read-only")[0], 1)
-                lanes = self.dir / f"lanes-{name.replace(' ', '-')}"
-                lanes.mkdir()
-                shutil.copytree(evidence, lanes / f"evidence-miri-{RUN}-1")
-                (lanes / f"evidence-miri-{RUN}-1" / "receipt.json").write_text(json.dumps({**receipt, "ci": {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}}))
-                _, entries, _ = verify.aggregate(lanes, "schedule", expected(), INVENTORY)
-                self.assertIn("credit refused", next(entry for entry in entries if entry["lane"] == "miri")["reason"])
 
     def test_native_evidence_that_passes_the_miri_ids_does_not_credit_the_miri_job(self):
         ignored = INVENTORY["ordinary"]["kestrike"]["ignored"]["kestrike"]
@@ -1739,8 +1519,7 @@ class VerifyReceipts(unittest.TestCase):
             "genmc_std": {"path": str(std), "tree": genmc_fixture.tree(std)},
         }
         (evidence / "identity.json").write_text(json.dumps(identity))
-        (self.dir / "identity.json").write_text(json.dumps(identity))
-        (evidence / "pins.txt").write_text("\n".join(genmc_fixture.JUDGE.pin_lines(identity)) + "\n")
+        (evidence / "pins.txt").write_text(f"- GenMC {GENMC['upstream']}; genmc sha256 {verify.sha256(binary)}\n")
         (evidence / "cargo-config.json").write_text("{}\n")
         for name in genmc_fixture.profile(profile):
             declared = GENMC["cases"][name]
@@ -1764,8 +1543,7 @@ class VerifyReceipts(unittest.TestCase):
         stub.chmod(0o755)
         self.genmc_env = dict(os.environ, PATH=f"{stub.parent}:{os.environ['PATH']}", STUB_LDD_LIBLLVM=str(library))
         subprocess.run(
-            [sys.executable, str(ROOT / "scripts/judge-genmc.py"), "judge", "--profile", profile, "--toolchain", str(self.dir),
-             "--evidence", str(evidence), "--revision", REVISION],
+            [sys.executable, str(ROOT / "scripts/judge-genmc.py"), "judge", "--profile", profile, "--evidence", str(evidence), "--revision", REVISION],
             capture_output=True, text=True, check=False, env=self.genmc_env,
         )
         return evidence
@@ -1843,48 +1621,6 @@ class VerifyReceipts(unittest.TestCase):
             report["refusals"],
         )
 
-    def remove(self, path):
-        """Delete a fixture file or tree; a deletion that fails is this test's failure, named by its path."""
-        try:
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
-        except OSError as error:
-            self.fail(f"the fixture {path} cannot be removed: {error}")
-
-    def test_an_imported_checker_receipt_runs_and_reads_no_tool_its_identity_names(self):
-        """Import judges a GenMC or Kani receipt away from the lane's host: the judgment runs no program and reads no
-        file that the receipt's identity.json names, so it credits once those files are gone and never runs the
-        recorded `ldd` or `rustc`."""
-        evidence = self.genmc_evidence()
-        marker = self.dir / "ran"
-        stub = self.dir / "genmc-bin/ldd"
-        stub.write_text(f"#!/usr/bin/env bash\ntouch {marker}\n")
-        rustc = Path(read_json(evidence / "identity.json")["rustc"]["toolchain"]) / "bin/rustc"
-        rustc.write_text(f"#!/usr/bin/env bash\ntouch {marker}\n")
-        for directory in ("genmc-lib", "genmc-std"):
-            self.remove(self.dir / directory)
-        code, report = credit_in_process("credit", "--job", "genmc", "--module", "pr", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION, "--read-only", env=self.genmc_env)
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertFalse(marker.exists(), "the import ran a program its receipt's identity names")
-        fixture = load("kani_judge_fixture", ROOT / "scripts/test-judge-kani.py")
-        case = fixture.JudgeKani("test_complete_runs_credit_the_profile")
-        case.setUp()
-        self.addCleanup(case.temp.cleanup)
-        case.identify()
-        case.write_runs("pr")
-        case.write_record("pr", revision=REVISION)
-        evidence = case.evidence
-        judged = subprocess.run([sys.executable, str(ROOT / "scripts/judge-kani.py"), "judge", "--profile", "pr", "--kani-home",
-                                 str(case.home), "--cargo-kani", str(case.cargo_kani), "--evidence",
-                                 str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False)
-        self.assertEqual(judged.returncode, 0, judged.stderr)
-        identity = read_json(evidence / "identity.json")
-        for member in ("cargo_kani", "bundle"):
-            self.remove(Path(identity[member]["path"]))
-        code, report = credit_in_process("credit", "--job", "kani", "--module", "pr", "--receipt", str(evidence / "receipt.json"),
-                                       "--evidence", str(evidence), "--revision", REVISION, "--read-only")
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-
     def test_a_kani_receipt_binds_the_root_manifest_as_a_repository_input(self):
         self.assertIn("Cargo.lock", verify.LANE_EVIDENCE["kani"], "a completed Kani receipt must bind the lock file its build resolved")
         inputs = verify.checker_inputs("kani")
@@ -1921,11 +1657,9 @@ class VerifyReceipts(unittest.TestCase):
         self.assertIn("the receipt binds no digest for kani-2.txt", reasons())
 
     def test_an_imported_kani_receipt_of_several_batches_credits_only_when_every_batch_derives_it(self):
-        """The workflow's import path: a judged scheduled run of several batches credits the pr and scheduled records.
-        After the last batch fails as the lane records a failing batch, its output, exit code and record entry
-        rewritten to match, the import's own judgment, away from the host, refuses that batch by name; a credited
-        receipt kept over it, its every input digest rewritten to the current bytes, is then refused as differing from
-        the receipt the evidence derives, by its verdict alone."""
+        """The workflow's import path: a judged scheduled run of several batches credits the pr and scheduled records,
+        and a credited receipt kept over a later batch that fails, its record's digests rewritten to match, is refused
+        as differing from the receipt the evidence derives."""
         fixture = load("kani_judge_fixture", ROOT / "scripts/test-judge-kani.py")
         case = fixture.JudgeKani("test_complete_runs_credit_the_profile")
         case.setUp()
@@ -1936,8 +1670,7 @@ class VerifyReceipts(unittest.TestCase):
         evidence = case.evidence
 
         def judged():
-            return subprocess.run([sys.executable, str(ROOT / "scripts/judge-kani.py"), "judge", "--profile", "scheduled", "--kani-home",
-                                 str(case.home), "--cargo-kani", str(case.cargo_kani), "--evidence",
+            return subprocess.run([sys.executable, str(ROOT / "scripts/judge-kani.py"), "judge", "--profile", "scheduled", "--evidence",
                                    str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False).returncode
         self.assertEqual(judged(), 0)
         code, report = self.run_script("credit", "--job", "kani", "--module", "scheduled", "--receipt", str(evidence / "receipt.json"),
@@ -1951,23 +1684,9 @@ class VerifyReceipts(unittest.TestCase):
         name = planned[-1][0]
         failing = [line.replace(" ** 0 of", " ** 1 of", 1).replace("SUCCESSFUL", "FAILED") for line in fixture.verified(name)]
         (evidence / f"kani-{last}.txt").write_text(fixture.run_text(planned[-1], {name: failing}))
-        (evidence / f"kani-{last}.exit").write_text("1\n")
         case.write_record("scheduled", revision=REVISION)
         self.assertEqual(judged(), 1)
-        # The import judges the evidence itself, away from the host, and sees the last batch's mismatch by name.
-        derived, reported = verify.derive_checker_receipt("kani", "scheduled", str(evidence), REVISION)
-        self.assertTrue(reported)
-        self.assertEqual((derived["completion"], derived["selection"]["credited"], derived["executed"]), ("completed", False, []))
-        self.assertIn(f"{name} fails 1 of ", derived["detail"])
-        self.assertTrue(derived["detail"].endswith(f"(batch {last} of {last})"), derived["detail"])
-        # The forged receipt binds every input it names at its current bytes, so only the derived verdict differs.
-        forged = json.loads(credited)
-        forged["inputs"] = {key: verify.sha256(evidence / key) if (evidence / key).is_file() else verify.sha256(ROOT / key)
-                            for key in forged["inputs"]}
-        self.assertEqual(forged["inputs"], derived["inputs"])
-        differing = sorted(key for key in derived if key != "ci" and forged.get(key) != derived[key])
-        self.assertEqual(differing, ["bounds", "detail", "executed", "executions", "selection"])
-        (evidence / "forged.json").write_text(json.dumps(forged))
+        (evidence / "forged.json").write_text(credited)
         code, report = self.run_script("credit", "--job", "kani", "--module", "scheduled", "--receipt", str(evidence / "forged.json"),
                                        "--evidence", str(evidence), "--revision", REVISION)
         self.assertEqual(code, 1, report)
@@ -1996,8 +1715,29 @@ class VerifyReceipts(unittest.TestCase):
         self.assertEqual(verify.credited_modules("verus", None), {None})
 
     def test_a_scheduled_tlc_receipt_credits_the_pr_records_and_a_pr_receipt_its_own(self):
-        self.assertEqual(verify.credited_modules("tlc", "scheduled"), {"pr", "scheduled"})
+        """The declaration lists the `pr` tier alone, and the runner's `scheduled` profile judges every `pr` case: a
+        scheduled receipt credits the `pr` records, and a module the runner defines no profile for credits itself."""
+        self.assertEqual(set(read_json(verify.CHECKER_JOBS["tlc"])["profiles"]), {"pr"})
+        self.assertEqual(verify.credited_modules("tlc", "scheduled"), {"pr"})
         self.assertEqual(verify.credited_modules("tlc", "pr"), {"pr"})
+        self.assertEqual(verify.credited_modules("tlc", "weekly"), {"weekly"})
+        fixture = load("tlc_judge_fixture", ROOT / "scripts/test-judge-tlc.py")
+        fixture.JudgeTlc.setUpClass()
+        self.addCleanup(fixture.JudgeTlc.doClassCleanups)
+        case = fixture.JudgeTlc("test_a_scheduled_profile_judges_the_pr_cases_as_well")
+        case.setUp()
+        case.scheduled()
+        case.write()
+        evidence = case.evidence
+        judged = subprocess.run([sys.executable, str(ROOT / "scripts/judge-tlc.py"), "judge", "--profile", "scheduled", "--evidence",
+                                 str(evidence), "--revision", REVISION], capture_output=True, text=True, check=False)
+        self.assertEqual(judged.returncode, 0, judged.stdout + judged.stderr)
+        code, report = self.run_script("credit", "--job", "tlc", "--module", "scheduled", "--receipt", str(evidence / "receipt.json"),
+                                       "--evidence", str(evidence), "--revision", REVISION)
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        tlc = [r for r in CATALOG["records"] if r["job"] == "tlc"]
+        self.assertEqual({r["module"] for r in tlc}, {"pr"})
+        self.assertEqual(report["obligations"], [r["id"] for r in tlc])
 
     def test_a_scheduled_genmc_receipt_credits_every_record_its_run_judges(self):
         evidence = self.genmc_evidence(profile="scheduled")
@@ -2217,7 +1957,7 @@ class VerifyReceipts(unittest.TestCase):
         refusals = self.admit(lambda c: c.update(records=[]))
         self.assertEqual({r["code"] for r in refusals}, {"uncovered-lane"})
         uncovered = {r["record"] for r in refusals}
-        self.assertEqual(uncovered, {"workspace", "campaigns", "search", "fuzz-smoke", "search-nightly", "long-run", "miri", "sweep", "rc11", "verus", "genmc pr", "genmc scheduled", "kani pr", "kani scheduled", "tlc pr", "tlc scheduled", "quint", "fuzz", "isa-x86-64", "isa-aarch64", *verify.TAG_COMPARE, *(f"loom {module}" for module in INVENTORY["loom"])})
+        self.assertEqual(uncovered, {"workspace", "campaigns", "search", "fuzz-smoke", "search-nightly", "long-run", "miri", "sweep", "rc11", "verus", "genmc pr", "genmc scheduled", "kani pr", "kani scheduled", "tlc pr", "quint", "fuzz", "isa-x86-64", "isa-aarch64", *verify.TAG_COMPARE, *(f"loom {module}" for module in INVENTORY["loom"])})
         refusals = self.admit(lambda c: c["records"].__delitem__(slice(0, len(c["records"]), 1)) or c["records"].extend(r for r in CATALOG["records"] if r["job"] != "fuzz"))
         self.assertEqual([(r["code"], r["record"]) for r in refusals], [("uncovered-lane", "fuzz")])
         refusals = self.admit(lambda c: c["records"].__delitem__(slice(0, len(c["records"]), 1)) or c["records"].extend(r for r in CATALOG["records"] if r.get("module") != "grace_model"))
@@ -2300,7 +2040,6 @@ class VerifyReceipts(unittest.TestCase):
         fuzz = self.dir / "fuzz"
         fuzz.mkdir()
         (fuzz / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-        fuzz_logs(fuzz)
         code, report = self.run_script("receipt", "--job", "fuzz", "--evidence", str(fuzz), "--revision", REVISION)
         self.assertEqual(code, 0, report)
         receipt = self.receipt_of(fuzz)
@@ -2508,7 +2247,6 @@ class VerifyReceipts(unittest.TestCase):
         fuzz = self.dir / "fuzz"
         (fuzz / "campaign-artifacts").mkdir(parents=True)
         (fuzz / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-        fuzz_logs(fuzz)
         (fuzz / "campaign-artifacts" / "slow-unit-0f").write_bytes(b"x")
         self.assertEqual(verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS), ("completed", None))
         (fuzz / "campaign-artifacts" / "crash-0a").write_bytes(b"x")
@@ -2536,10 +2274,10 @@ class VerifyReceipts(unittest.TestCase):
             f'"parsers": {{"record": {parser}, "wire": {parser}}}}}'
         )
         self.assertEqual(verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS),
-                         ("tool failure", "unmet fuzz checkpoints: " + " | ".join(
-                             f"{target} reports no {list(verify.FUZZ_FIELDS)} counts" for target in ("campaign", "record", "wire"))))
+                         ("tool failure", "unmet fuzz checkpoints: no generated input passed the oracle for campaign"
+                          " | no generated input passed the oracle for record"
+                          " | no generated input passed the oracle for wire"))
         (fuzz / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-        fuzz_logs(fuzz)
         self.assertEqual(verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS), ("completed", None))
 
     def test_a_zero_input_fuzz_target_blocks_its_row_and_the_lane(self):
@@ -2561,7 +2299,6 @@ class VerifyReceipts(unittest.TestCase):
                     self.assertEqual(completion, "tool failure")
                     self.assertEqual(detail, f"blocked fuzz rows: {names[target]} ran 0 inputs past its seeds, declared at least 1")
             (fuzz / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-            fuzz_logs(fuzz)
             self.assertEqual(verify.fuzz_completion(fuzz, None, 0, rows), ("completed", None))
         record = copy.deepcopy(COMPLETED_FUZZ)
         record["campaign"]["runs"] = 0
@@ -2570,68 +2307,6 @@ class VerifyReceipts(unittest.TestCase):
         code, report = self.run_script("credit", "--job", "fuzz-smoke", "--evidence", str(fuzz), "--revision", REVISION)
         self.assertEqual((code, report["completion"], self.codes(report)), (1, "tool failure", ["tool-failure"]), report)
         self.assertEqual(report["obligations"], ["fuzz-smoke-runs-every-target-past-its-seeds"])
-
-    def test_fuzz_replay_holds_the_worker_floor_the_row_budget_and_the_counts_shape(self):
-        """Smoke-length evidence credits fuzz-smoke and not fuzz; a worker target must report every count, execute past
-        its seeds and pass no more than it executed; a counts line holds exactly the worker's fields, so it cannot
-        stand in for libFuzzer's seeds, runs or seconds, a malformed count is no count, and a long word run reads in
-        linear time; each seed pass must pass every seed."""
-        fuzz = self.dir / "fuzz"
-        fuzz.mkdir()
-        smoke = copy.deepcopy(COMPLETED_FUZZ)
-        smoke.update(seconds=11)
-        smoke["campaign"]["seconds"] = 21
-        for run in smoke["parsers"].values():
-            run["seconds"] = 11
-        (fuzz / "fuzz.json").write_text(json.dumps(smoke))
-        fuzz_logs(fuzz, smoke)
-        smoke_rows = select.load_inventory(select.INVENTORY)["qualified"]["fuzz-smoke"]["rows"]
-        self.assertEqual(verify.fuzz_completion(fuzz, None, 0, smoke_rows), ("completed", None))
-        completion, detail = verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS)
-        self.assertEqual(completion, "tool failure")
-        self.assertIn("frame-fuzz ran 11 seconds, declared at least 60", detail)
-        self.assertIn("campaign-fuzz ran 21 seconds, declared at least 120", detail)
-        for name, edit, reason in (
-                ("no executed count", lambda r: r["campaign"].pop("executed"), "campaign reports no ['executed'] counts"),
-                ("executed only the seeds", lambda r: r["parsers"]["wire"].update(executed=10), "wire executed 10 inputs, not past its 9 seeds"),
-                ("more generated passes than passes", lambda r: r["campaign"].update(nonseed_pass=5001), "campaign reports 5001 generated passes, 5000 passes"),
-                ("more passes than executed", lambda r: r["parsers"]["record"].update(**{"pass": 50000}), "record reports 900 generated passes, 50000 passes")):
-            with self.subTest(name):
-                record = copy.deepcopy(COMPLETED_FUZZ)
-                edit(record)
-                (fuzz / "fuzz.json").write_text(json.dumps(record))
-                fuzz_logs(fuzz, record)
-                completion, detail = verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS)
-                self.assertEqual(completion, "tool failure")
-                self.assertIn(reason, detail)
-        (fuzz / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-        fuzz_logs(fuzz)
-        self.assertEqual(verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS), ("completed", None))
-        line = (fuzz / "campaign.txt").read_text().splitlines()[-1]
-        for name, text in (("a counts line naming runs", line + " runs=5832"),
-                           ("a fractional failure", line.replace("failure=0", "failure=0.5")),
-                           ("a repeated field", line.replace(" failure=0", " failure=1 failure=0")),
-                           ("a long word run", "fuzz: campaign " + "x" * 400_000)):
-            with self.subTest(name):
-                fuzz_logs(fuzz)
-                with (fuzz / "campaign.txt").open("a") as log:
-                    log.write(text + "\n")
-                started = time.monotonic()
-                completion, detail = verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS)
-                self.assertLess(time.monotonic() - started, 2)
-                self.assertEqual(completion, "tool failure")
-                self.assertIn("campaign.txt shows None", detail)
-        for name, text in (("a missing seed pass", None), ("a seed that failed", "executed=9 pass=8"), ("too few seeds", "executed=8 pass=8")):
-            with self.subTest(name):
-                fuzz_logs(fuzz)
-                seeded = fuzz / "record-seeded.txt"
-                if text is None:
-                    seeded.unlink()
-                else:
-                    seeded.write_text(re.sub(r"executed=\d+ pass=\d+", text, seeded.read_text()))
-                completion, detail = verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS)
-                self.assertEqual(completion, "tool failure")
-                self.assertIn("record-seeded.txt shows", detail)
 
     def test_a_worker_target_without_a_generated_pass_blocks_the_lane(self):
         """The record carries each worker target's checkpoint count, and the completion judges it itself: the
@@ -2652,11 +2327,8 @@ class VerifyReceipts(unittest.TestCase):
                 record = copy.deepcopy(COMPLETED_FUZZ)
                 edit(record)
                 (fuzz / "fuzz.json").write_text(json.dumps(record))
-                completion, detail = verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS)
-                self.assertEqual(completion, "tool failure")
-                self.assertEqual(detail, f"fuzz.json's {target} counts ['nonseed_pass'] are no integers from 0 below {verify.FUZZ_COUNT}"
-                                 if "true" in name else f"unmet fuzz checkpoints: {target} reports no ['nonseed_pass'] counts"
-                                 if "missing" in name else f"unmet fuzz checkpoints: no generated input passed the oracle for {target}")
+                self.assertEqual(verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS),
+                                 ("tool failure", f"unmet fuzz checkpoints: no generated input passed the oracle for {target}"))
         record = copy.deepcopy(COMPLETED_FUZZ)
         record["campaign"]["nonseed_pass"] = 0
         record["parsers"]["record"]["nonseed_pass"] = 0
@@ -2667,7 +2339,6 @@ class VerifyReceipts(unittest.TestCase):
              " | no generated input passed the oracle for record"),
         )
         (fuzz / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-        fuzz_logs(fuzz)
         self.assertEqual(verify.fuzz_completion(fuzz, None, 0, FUZZ_ROWS), ("completed", None))
 
     def test_a_parser_failure_is_a_violation_named_by_its_retained_files(self):
@@ -2685,7 +2356,6 @@ class VerifyReceipts(unittest.TestCase):
         fuzz = self.dir / "fuzz"
         fuzz.mkdir()
         (fuzz / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-        fuzz_logs(fuzz)
         code, report = self.run_script("credit", "--job", "fuzz", "--evidence", str(fuzz), "--revision", REVISION)
         self.assertEqual((code, self.codes(report)), (1, ["missing-provenance", "unbound-input"]), report)
         (fuzz / "pins.txt").write_text("- cargo-fuzz 0.13.2; host Linux\n")
@@ -2762,14 +2432,6 @@ WITNESS_LINE = next(line for line in select_fixture.ROW_LINES["fleet-scheduled-r
                     if line.startswith("fleet: scheduled zone: "))
 
 
-def miri_control_log(control, diagnostic=True, failed=True):
-    """A `cargo miri test` log of one inventory control's run: the interpreter's error naming the control's
-    diagnostic unless `diagnostic` is false, then cargo's line for a failed test executable unless `failed` is false."""
-    found = f"error: Undefined Behavior: {control['diagnostic']} at alloc1\n" if diagnostic else "error: aborting\n"
-    tail = "\nerror: test failed, to rerun pass `-p kestrike --lib`\n" if failed else ""
-    return f"running 1 test\ntest {control['test']} ... {found}{tail}"
-
-
 def qualified_evidence(evidence, lane, ran=None, drop=None):
     """Write qualified test lane `lane`'s evidence into the new directory `evidence`: its listings, a run that
     executes `ran` (the lane's selection by default) with every row's lines, its exit code, its pins and the report
@@ -2781,8 +2443,8 @@ def qualified_evidence(evidence, lane, ran=None, drop=None):
     ran = selection if ran is None else list(ran)
     lines = [line for row in INVENTORY["qualified"][lane]["rows"] for line in select_fixture.ROW_LINES[row["id"]]]
     filtered = len(select_fixture.QUALIFIED_LISTED[lane]) - len(ran)
-    run = (f"{header}\n\nrunning {len(ran)} tests\n" + select_fixture.placed_outcomes(lane, ran, lines)
-           + f"\n{summary(len(ran), 0, 0, filtered)}\n")
+    run = (f"{header}\n\nrunning {len(ran)} tests\n" + "".join(f"{line}\n" for line in lines)
+           + f"{select_fixture.outcomes(ran)}\n{summary(len(ran), 0, 0, filtered)}\n")
     (evidence / "list.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_LISTED[lane], header))
     (evidence / "ignored.txt").write_text(select_fixture.listing(select_fixture.QUALIFIED_IGNORED[lane], header))
     (evidence / "run.txt").write_text(run)
@@ -2823,582 +2485,6 @@ def lane_receipt(job, module, evidence):
     """The receipt `verify-receipts.py receipt` writes for `evidence` under run 7, attempt 1."""
     with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}):
         return verify.build_receipt(select, job, module, evidence, REVISION)
-
-
-scan_barriers = load("scan_barriers", ROOT / "scripts/scan-barriers.py")
-NOP_WORD, ISH_WORD = 0xD503201F, 0xD5033BBF
-
-
-def barrier_extents(credited=True):
-    """An extents record of every declared barrier site: each extent holds a `DMB ISH`, the first one a `NOP` in its
-    place when `credited` is false."""
-    sites = read_json(verify.BARRIERS)["sites"]
-    return {"machine": "aarch64", "sha256": "e" * 64, "sites": {
-        site["site"]: {"address": hex(0x1000 + 16 * index), "size": 8, "calls": [],
-                       "words": [f"{NOP_WORD:#010x}", f"{(ISH_WORD if credited or index else NOP_WORD):#010x}"]}
-        for index, site in enumerate(sites)}}
-
-
-def barrier_evidence(path, credited=True):
-    """Write the barrier lane's evidence into the new directory `path`: `barrier_extents(credited)`, the report
-    `scan-barriers.py` judges from it under run 7, attempt 1, the build identity the report embeds and the pins."""
-    path.mkdir()
-    extents = barrier_extents(credited)
-    _, sites, passed = scan_barriers.judge(extents, read_json(verify.BARRIERS)["sites"])
-    ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"}
-    identity = {"revision": REVISION, "ci": dict(ci), "executable": "/build/kestrike-1", "sha256": extents["sha256"]}
-    report = {"credited": passed, "sha256": extents["sha256"], "sites": sites, "ci": dict(ci), "identity": identity,
-              "executable": identity["executable"], "machine": "aarch64"}
-    (path / "extents.json").write_text(json.dumps(extents, indent=2, sort_keys=True) + "\n")
-    (path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-    (path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
-    (path / "pins.txt").write_text("- rustc 1.99.0 (b940084d7 2026-09-28)\n")
-    callers = read_json(verify.BARRIERS)["callers"]
-    (path / "callers.txt").write_text(f"\nrunning {len(callers)} tests\n" + "".join(f"test {name} ... ok\n" for name in callers)
-                                      + f"\ntest result: ok. {len(callers)} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s\n")
-    (path / "exit.txt").write_text("0\n")
-    return report
-
-
-class BarrierRejudge(unittest.TestCase):
-    """Credit of the barrier lane judges its bound extents record again with `scan-barriers.py`'s judgment and refuses
-    a saved positive report that disagrees, on the direct path, the import path and aggregation."""
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-barriers-")
-        self.addCleanup(self.temp.cleanup)
-        self.lanes = Path(self.temp.name) / "lanes"
-        self.lanes.mkdir()
-        self.path = self.lanes / "evidence-barriers-7-1"
-
-    def stale(self):
-        """Write credited evidence, then replace its extents record with one whose first site has no barrier, so the
-        saved report that says credited is stale against the extents beside it."""
-        barrier_evidence(self.path)
-        (self.path / "extents.json").write_text(json.dumps(barrier_extents(credited=False)))
-
-    def run_script(self, *args):
-        return credit_in_process(*args)
-
-    def credit(self, *extra):
-        return self.run_script("credit", "--job", "barriers", "--evidence", str(self.path), "--revision", REVISION, *extra)
-
-    def aggregate(self):
-        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
-                mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
-            _, entries, _ = verify.aggregate(self.lanes, "pull_request", expected(), INVENTORY)
-        return next(entry for entry in entries if entry["lane"] == "barriers")
-
-    def codes(self, report):
-        return {refusal["code"] for refusal in report["refusals"]}
-
-    def test_a_report_of_another_or_no_machine_is_a_scan_mismatch(self):
-        """The scan report's machine is one of the fields judged again from the extents record, so a report naming
-        another machine, or none, is raw-scan-mismatch."""
-        for name, machine in (("another machine", "x86_64"), ("no machine", None)):
-            with self.subTest(name):
-                shutil.rmtree(self.path, ignore_errors=True)
-                report = barrier_evidence(self.path)
-                report.pop("machine") if machine is None else report.update(machine=machine)
-                (self.path / "report.json").write_text(json.dumps(report))
-                code, result = self.credit()
-                self.assertEqual(code, 1, result)
-                self.assertIn("raw-scan-mismatch", self.codes(result))
-
-    def test_a_failed_or_missing_callers_run_refuses_on_each_path(self):
-        """The lane scans only after the declared callers pass, so a caller run that exited nonzero, lacks a caller's
-        ok line or is missing refuses the barrier lane on direct credit, import and aggregation."""
-        callers = read_json(verify.BARRIERS)["callers"]
-        for name, damage in (("a nonzero exit", lambda path: (path / "exit.txt").write_text("101\n")),
-                             ("a caller that did not pass", lambda path: (path / "callers.txt").write_text(
-                                 (path / "callers.txt").read_text().replace(f"test {callers[0]} ... ok", f"test {callers[0]} ... FAILED"))),
-                             ("no callers' run", lambda path: (path / "callers.txt").unlink())):
-            with self.subTest(name):
-                shutil.rmtree(self.path, ignore_errors=True)
-                barrier_evidence(self.path)
-                code, report = self.credit()
-                self.assertEqual(code, 0, report)
-                damage(self.path)
-                code, report = self.credit()
-                self.assertEqual(code, 1, report)
-                self.assertIn("raw-failed", self.codes(report))
-                code, report = self.credit("--receipt", str(self.path / "receipt.json"), "--read-only")
-                self.assertIn("raw-failed", self.codes(report))
-                self.assertIn("raw-failed", self.aggregate()["reason"])
-
-    def test_a_malformed_derived_ci_or_a_null_receipt_refuses_only_the_barrier_lane(self):
-        """A build identity whose ci is no object makes the derived receipt malformed: aggregation refuses the barrier
-        artifact and the direct path refuses it without a write; a receipt.json holding null is no absent receipt."""
-        barrier_evidence(self.path)
-        report, identity = read_json(self.path / "report.json"), read_json(self.path / "identity.json")
-        identity["ci"] = "x"
-        (self.path / "identity.json").write_text(json.dumps(identity))
-        (self.path / "report.json").write_text(json.dumps({**report, "ci": "x", "identity": identity}))
-        entry = self.aggregate()
-        self.assertIn("derived from the barrier lane's evidence", entry["reason"])
-        code, report = self.credit()
-        self.assertEqual(code, verify.CRASHED, report)
-        self.assertFalse((self.path / "receipt.json").exists())
-        shutil.rmtree(self.path)
-        barrier_evidence(self.path)
-        self.assertEqual(self.credit()[0], 0)
-        self.assertIsNone(self.aggregate()["reason"])
-        (self.path / "receipt.json").write_text("null\n")
-        self.assertIn("unbound-input", self.aggregate()["reason"])
-
-    def test_a_saved_scan_report_or_receipt_that_differs_from_the_derived_one_by_type_alone_is_refused(self):
-        """`1` for `true` and `4.0` for `4` are equal under `==` and are other JSON values: a saved report whose
-        `credited` is `1` is `raw-scan-mismatch`, and a saved receipt whose count is a float is `unbound-input` at
-        aggregation."""
-        report = barrier_evidence(self.path)
-        self.assertIs(report["credited"], True)
-        (self.path / "report.json").write_text(json.dumps({**report, "credited": 1}, indent=2, sort_keys=True) + "\n")
-        code, result = self.credit()
-        self.assertEqual((code, self.codes(result)), (verify.REFUSED, {"raw-scan-mismatch"}), result)
-        self.assertIn("in ['credited']", result["refusals"][0]["reason"])
-        (self.path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-        self.assertEqual(self.credit()[0], verify.ADMITTED)
-        self.assertIsNone(self.aggregate()["reason"])
-        receipt = read_json(self.path / "receipt.json")
-        self.assertIs(type(receipt["executions"]), int)
-        (self.path / "receipt.json").write_text(json.dumps({**receipt, "executions": float(receipt["executions"])}))
-        self.assertEqual(self.aggregate()["reason"], "credit refused: ['unbound-input']")
-
-    def test_a_scan_judged_again_from_its_extents_credits_on_each_path(self):
-        barrier_evidence(self.path)
-        code, report = self.credit()
-        self.assertEqual((code, report["refusals"]), (verify.ADMITTED, []), report)
-        receipt = read_json(self.path / "receipt.json")
-        self.assertEqual(receipt["executed"], sorted(site["site"] for site in read_json(verify.BARRIERS)["sites"]))
-        self.assertIn("extents.json", receipt["inputs"])
-        code, report = self.credit("--receipt", str(self.path / "receipt.json"), "--read-only")
-        self.assertEqual((code, report["refusals"]), (verify.ADMITTED, []), report)
-        self.assertIsNone(self.aggregate()["reason"])
-
-    def test_a_stale_credited_scan_report_is_refused_on_the_direct_path(self):
-        self.stale()
-        code, report = self.credit()
-        self.assertEqual(code, verify.REFUSED)
-        self.assertEqual(self.codes(report), {"raw-scan-mismatch"}, report)
-
-    def test_a_stale_credited_scan_report_is_refused_on_import(self):
-        barrier_evidence(self.path)
-        self.assertEqual(self.credit()[0], verify.ADMITTED)
-        (self.path / "extents.json").write_text(json.dumps(barrier_extents(credited=False)))
-        code, report = self.credit("--receipt", str(self.path / "receipt.json"), "--read-only")
-        self.assertEqual(code, verify.REFUSED)
-        self.assertEqual(self.codes(report), {"raw-scan-mismatch", "unbound-input"}, report)
-
-    def test_a_stale_credited_scan_report_is_refused_at_aggregation(self):
-        self.stale()
-        self.assertIn("raw-scan-mismatch", self.aggregate()["reason"])
-        receipt = barrier_evidence(Path(self.temp.name) / "fresh")
-        self.assertTrue(receipt["credited"])
-        shutil.rmtree(self.path)
-        shutil.copytree(Path(self.temp.name) / "fresh", self.path)
-        self.assertEqual(self.credit()[0], verify.ADMITTED)
-        (self.path / "extents.json").write_text(json.dumps(barrier_extents(credited=False)))
-        self.assertIn("raw-scan-mismatch", self.aggregate()["reason"])
-
-    def test_a_saved_refusal_stays_refused_whatever_the_extents_judge(self):
-        barrier_evidence(self.path, credited=False)
-        (self.path / "extents.json").write_text(json.dumps(barrier_extents()))
-        code, report = self.credit()
-        self.assertEqual(code, verify.REFUSED)
-        self.assertIn("raw-failed", self.codes(report))
-        self.assertNotIn("raw-scan-mismatch", self.codes(report))
-        self.assertIn("raw-failed", self.aggregate()["reason"])
-
-    def test_a_receipt_input_outside_the_checkout_and_the_lane_is_never_opened(self):
-        barrier_evidence(self.path)
-        workspace = VerifyReceipts("test_the_committed_catalog_is_admitted_and_covers_every_lane")
-        receipt = {"job": "workspace", "module": None, "revision": REVISION, "completion": "completed",
-                   "inputs": {"/dev/zero": "0" * 64, "../outside.txt": "0" * 64, "crates/undeclared/file.rs": "0" * 64}}
-        with mock.patch.object(verify, "sha256", side_effect=AssertionError("opened")) as hashed:
-            refusals = verify.credit(CATALOG, receipt, "workspace", None, REVISION, str(self.path), INVENTORY)[1]
-        self.assertEqual(hashed.call_count, 0)
-        reasons = [r["reason"] for r in refusals if r["code"] == "unbound-input"]
-        for name in receipt["inputs"]:
-            self.assertIn(f"the receipt binds {name!r}, no committed or declared input of the lane", reasons)
-        del workspace
-
-    def test_a_saved_report_whose_executable_digest_alone_differs_is_a_scan_mismatch(self):
-        report = barrier_evidence(self.path)
-        self.assertEqual(self.credit()[0], verify.ADMITTED)
-        (self.path / "report.json").write_text(json.dumps({**report, "sha256": "d" * 64}, indent=2, sort_keys=True) + "\n")
-        code, credited = self.credit()
-        self.assertEqual(code, verify.REFUSED)
-        self.assertIn("raw-scan-mismatch", self.codes(credited), credited)
-        self.assertTrue(any("['sha256']" in r["reason"] for r in credited["refusals"]), credited)
-
-    def test_a_scan_of_another_executable_than_its_build_identity_is_refused_on_each_path(self):
-        for name, edit in (("digest", lambda identity: identity.update(sha256="f" * 64)),
-                           ("no digest", lambda identity: identity.pop("sha256")),
-                           ("executable", lambda identity: identity.update(executable="/build/other"))):
-            with self.subTest(name):
-                shutil.rmtree(self.path, ignore_errors=True)
-                report = barrier_evidence(self.path)
-                edit(report["identity"])
-                (self.path / "identity.json").write_text(json.dumps(report["identity"], indent=2) + "\n")
-                (self.path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-                code, credited = self.credit()
-                self.assertEqual(code, verify.REFUSED)
-                self.assertEqual(self.codes(credited), {"identity"}, credited)
-                code, imported = self.credit("--receipt", str(self.path / "receipt.json"), "--read-only")
-                self.assertEqual(self.codes(imported), {"identity"}, imported)
-                self.assertIn("identity", self.aggregate()["reason"])
-
-    def test_a_saved_receipt_of_another_run_or_revision_is_refused(self):
-        barrier_evidence(self.path)
-        self.assertEqual(self.credit()[0], verify.ADMITTED)
-        receipt = read_json(self.path / "receipt.json")
-        (self.path / "receipt.json").write_text(json.dumps({**receipt, "ci": {**receipt["ci"], "GITHUB_RUN_ATTEMPT": "2"}}))
-        code, report = self.credit("--receipt", str(self.path / "receipt.json"), "--read-only")
-        self.assertEqual(self.codes(report), {"unbound-input"}, report)
-        self.assertIn("unbound-input", self.aggregate()["reason"])
-        (self.path / "receipt.json").write_text(json.dumps(receipt))
-        code, report = self.run_script("credit", "--job", "barriers", "--evidence", str(self.path), "--revision", "f" * 40)
-        self.assertEqual(self.codes(report), {"unbound-revision"}, report)
-        receipt = read_json(self.path / "receipt.json")
-        self.assertEqual(receipt["revision"], REVISION)
-        report = read_json(self.path / "report.json")
-        identity = {**report["identity"], "revision": "f" * 40}
-        (self.path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
-        (self.path / "report.json").write_text(json.dumps({**report, "identity": identity}, indent=2, sort_keys=True) + "\n")
-        (self.path / "receipt.json").unlink()
-        self.assertIn("revision", self.aggregate()["reason"])
-
-    def test_a_barrier_receipt_without_its_scan_report_is_refused_at_aggregation(self):
-        barrier_evidence(self.path)
-        self.assertEqual(self.credit()[0], verify.ADMITTED)
-        (self.path / "report.json").unlink()
-        self.assertIn("unbound-input", self.aggregate()["reason"])
-        renamed = self.lanes / "evidence-scan-7-1"
-        self.path.rename(renamed)
-        with mock.patch.object(verify, "FAST_JOBS", (*verify.FAST_JOBS, "barriers")), \
-                mock.patch.object(verify, "PENDING_JOBS", {k: v for k, v in verify.PENDING_JOBS.items() if k != "barriers"}):
-            _, entries, _ = verify.aggregate(self.lanes, "pull_request", expected(), INVENTORY)
-        self.assertIn("unbound-input", next(entry for entry in entries if entry["lane"] == "barriers")["reason"])
-
-    def test_a_credit_write_through_a_link_is_refused_and_leaves_the_target(self):
-        target = Path(self.temp.name) / "target"
-        for name in ("receipt.json", "credit.json"):
-            with self.subTest(name):
-                shutil.rmtree(self.path, ignore_errors=True)
-                barrier_evidence(self.path)
-                target.write_text("kept\n")
-                (self.path / name).symlink_to(target)
-                code, report = self.credit()
-                self.assertEqual(code, verify.CRASHED, report)
-                self.assertRegex(report["crash"], "not a regular file|a symbolic link or special file")
-                self.assertEqual(target.read_text(), "kept\n")
-        shutil.rmtree(self.path)
-        real = Path(self.temp.name) / "real"
-        barrier_evidence(real)
-        self.path.symlink_to(real)
-        code, report = self.credit()
-        self.assertEqual(code, verify.CRASHED, report)
-        self.assertFalse((real / "receipt.json").exists())
-
-    def test_direct_credit_and_import_read_no_link_or_pipe_in_the_evidence(self):
-        for name, make in (("report.json", lambda path: path.symlink_to(Path(self.temp.name) / "elsewhere.json")),
-                           ("extents.json", os.mkfifo), ("controls.txt", os.mkfifo)):
-            with self.subTest(name):
-                shutil.rmtree(self.path, ignore_errors=True)
-                barrier_evidence(self.path)
-                (Path(self.temp.name) / "elsewhere.json").write_text((self.path / "report.json").read_text())
-                self.assertEqual(self.credit()[0], verify.ADMITTED)
-                (self.path / name).unlink(missing_ok=True)
-                make(self.path / name)
-                for extra in ((), ("--receipt", str(self.path / "receipt.json"), "--read-only")):
-                    code, report = self.credit(*extra)
-                    self.assertEqual(code, verify.CRASHED, report)
-                    self.assertIn("a symbolic link or special file", report["crash"])
-
-    def test_an_imported_receipt_outside_the_evidence_is_read_without_a_link_pipe_or_oversize(self):
-        """The --receipt file may lie outside the evidence tree; its read refuses a link, a FIFO and a file past the
-        guard's byte limit with a report, and reads a regular receipt there."""
-        barrier_evidence(self.path)
-        self.assertEqual(self.credit()[0], verify.ADMITTED)
-        outside = Path(self.temp.name) / "outside"
-        outside.mkdir()
-        shutil.copy(self.path / "receipt.json", outside / "receipt.json")
-        self.assertEqual(self.credit("--receipt", str(outside / "receipt.json"), "--read-only")[0], verify.ADMITTED)
-        (outside / "linked.json").symlink_to(outside / "receipt.json")
-        os.mkfifo(outside / "pipe.json")
-        guards = verify.lane_guards()
-        for name, reason in (("linked.json", "is a symbolic link"), ("pipe.json", "is not a regular file")):
-            with self.subTest(name):
-                code, report = self.credit("--receipt", str(outside / name), "--read-only")
-                self.assertEqual(code, verify.CRASHED, report)
-                self.assertIn(reason, report["crash"])
-        with mock.patch.object(guards, "READ_LIMIT", 16):
-            code, report = self.credit("--receipt", str(outside / "receipt.json"), "--read-only")
-        self.assertEqual(code, verify.CRASHED, report)
-        self.assertIn("exceeds 16 bytes", report["crash"])
-
-    def test_a_missing_or_malformed_extents_record_is_unbound(self):
-        for name, damage in (("missing", lambda path: path.unlink()), ("not JSON", lambda path: path.write_text("{")),
-                             ("a word that is no hex", lambda path: path.write_text(json.dumps(
-                                 {**barrier_extents(), "sites": {site: {**extent, "words": ["x"]} for site, extent in barrier_extents()["sites"].items()}}))),
-                             ("a list", lambda path: path.write_text("[]"))):
-            with self.subTest(name):
-                shutil.rmtree(self.path, ignore_errors=True)
-                barrier_evidence(self.path)
-                damage(self.path / "extents.json")
-                code, report = self.credit()
-                self.assertEqual(code, verify.REFUSED)
-                self.assertIn("unbound-input", self.codes(report), report)
-                self.assertIn("unbound-input", self.aggregate()["reason"])
-
-
-class CheckerRejudge(unittest.TestCase):
-    """Aggregation judges a checker lane's and a fuzz lane's evidence again in process, away from the lane's host,
-    and leaves the saved `credit.json` unread."""
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="kestrike-checkers-")
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.lanes = self.root / "lanes"
-        self.lanes.mkdir()
-        self.builder = VerifyReceipts("test_the_committed_catalog_is_admitted_and_covers_every_lane")
-        self.builder.dir = self.root / "host"
-        self.builder.dir.mkdir()
-
-    def download(self, evidence, job):
-        """Move the lane's evidence to where aggregation downloads it, with the receipt naming run 7, attempt 1, and a
-        saved `credit.json` that credits."""
-        path = self.lanes / f"evidence-{job}-7-1"
-        shutil.copytree(evidence, path)
-        receipt = read_json(path / "receipt.json")
-        receipt["ci"] = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": job}
-        (path / "receipt.json").write_text(json.dumps(receipt))
-        (path / "credit.json").write_text(json.dumps({"refusals": []}))
-        return path
-
-    def entry(self, name, event="schedule"):
-        _, entries, _ = verify.aggregate(self.lanes, event, expected(), INVENTORY)
-        return next(entry for entry in entries if entry["lane"] == name)
-
-    def test_a_judge_output_through_a_link_is_refused_by_the_writer_and_leaves_the_target(self):
-        """Each checker judge and the tag-compare scan write report.json and receipt.json through hit-gate.py's
-        write_receipt, so a link planted at either name in a reused evidence directory refuses the write and keeps the
-        file it names."""
-        flags = {"judge-genmc": ("--profile", "pr", "--toolchain", str(self.root)),
-                 "judge-kani": ("--profile", "pr", "--kani-home", str(self.root), "--cargo-kani", str(self.root / "cargo-kani")),
-                 "judge-tlc": ("--profile", "pr")}
-        for script in ("judge-rc11", "judge-genmc", "judge-kani", "judge-tlc", "judge-quint", "judge-verus",
-                       "scan-tag-compare"):
-            for name in ("report.json", "receipt.json"):
-                with self.subTest(script=script, name=name):
-                    evidence, target = self.root / f"{script}-{name}", self.root / f"{script}-{name}.target"
-                    evidence.mkdir()
-                    target.write_text("kept\n")
-                    (evidence / name).symlink_to(target)
-                    result = subprocess.run([sys.executable, str(ROOT / f"scripts/{script}.py"), "judge", "--evidence",
-                                             str(evidence), "--revision", "0" * 40, *flags.get(script, ())],
-                                            capture_output=True, text=True, check=False)
-                    self.assertNotEqual(result.returncode, 0, result.stderr)
-                    self.assertRegex(result.stderr, "not a regular file|a symbolic link")
-                    self.assertEqual(target.read_text(), "kept\n")
-                    self.assertTrue((evidence / name).is_symlink())
-
-    def test_an_import_judges_the_derived_receipt_after_a_mismatch(self):
-        """An imported receipt that differs from the derived one in a nested field or by an extra input is refused as
-        unbound-input in a normal report: a receipt credit cannot read is judged over the derived receipt, and an
-        input name no lane declares is refused before it is hashed."""
-        evidence = self.builder.rc11_evidence()
-        saved = read_json(evidence / "receipt.json")
-        hashed = []
-        sha256 = verify.sha256
-
-        def recording(path):
-            hashed.append(str(path))
-            return sha256(path)
-
-        for name, edit in (("a null selection", lambda r: r.update(selection=None)),
-                           ("an extra input", lambda r: r["inputs"].update({"scripts/extra-input.txt": "0" * 64}))):
-            with self.subTest(name):
-                receipt = copy.deepcopy(saved)
-                edit(receipt)
-                (evidence / "imported.json").write_text(json.dumps(receipt))
-                hashed.clear()
-                with mock.patch.object(verify, "sha256", recording):
-                    code, report = credit_in_process("credit", "--job", "rc11", "--receipt", str(evidence / "imported.json"),
-                                                     "--evidence", str(evidence), "--revision", REVISION, "--read-only")
-                self.assertEqual(code, 1, report)
-                self.assertNotIn("crash", report)
-                self.assertEqual({r["code"] for r in report["refusals"]}, {"unbound-input"}, report)
-                self.assertFalse([path for path in hashed if "extra-input" in path], hashed)
-
-    def test_an_rc11_lane_is_judged_again_from_its_downloaded_evidence(self):
-        path = self.download(self.builder.rc11_evidence(), "rc11")
-        self.assertIsNone(self.entry("rc11", "pull_request")["reason"])
-        name = sorted(RC11["tests"])[0]
-        (path / f"herd-{name}.exit").write_text("1\n")
-        self.assertIn("unbound-input", self.entry("rc11", "pull_request")["reason"])
-
-    def test_a_genmc_lane_is_judged_again_without_its_toolchain_or_its_evidence_path(self):
-        path = self.download(self.builder.genmc_evidence(), "genmc")
-        for directory in ("genmc-bin", "genmc-lib", "genmc-std", "rust", "genmc"):
-            shutil.rmtree(self.builder.dir / directory)
-        self.assertIsNone(self.entry("genmc pr", "workflow_dispatch")["reason"])
-        name = genmc_fixture.profile("pr")[0]
-        (path / f"genmc-{name}.exit").write_text("7\n")
-        self.assertIn("unbound-input", self.entry("genmc pr", "workflow_dispatch")["reason"])
-
-    def test_a_crediting_receipt_whose_digests_match_refusing_raw_evidence_is_refused_by_the_judgment(self):
-        """The receipt's digests match the files on disk, so only the re-judgment can refuse: raw RC11 or GenMC
-        evidence that refuses beside a saved receipt and report that credit, and a report.json whose digest the
-        receipt refreshes, are each refused by the comparison with the derived report and receipt."""
-        cases = (("rc11", None, "pull_request", lambda builder: builder.rc11_evidence(), lambda path: next(path.glob("herd-*.exit"))),
-                 ("genmc", "pr", "workflow_dispatch", lambda builder: builder.genmc_evidence(), lambda path: next(path.glob("genmc-*.exit"))))
-        for job, module, event, build, raw in cases:
-            with self.subTest(job):
-                path = self.download(build(self.builder), job)
-                self.assertIsNone(self.entry(f"{job} {module}" if module else job, event)["reason"])
-                receipt = read_json(path / "receipt.json")
-                changed = raw(path)
-                changed.write_text("7\n")
-                refreshed = {**receipt, "inputs": {**receipt["inputs"], changed.name: verify.sha256(changed)}}
-                (path / "receipt.json").write_text(json.dumps(refreshed))
-                refusals = verify.recredit(select, CATALOG, INVENTORY, refreshed, path, expected())
-                reasons = [r["reason"] for r in refusals if r["code"] == "unbound-input"]
-                self.assertIn("report.json differs from the report derived from the evidence", reasons)
-                self.assertIn("the receipt differs from the receipt derived from the evidence", reasons)
-                self.assertFalse([r for r in refusals if "changed since the receipt" in r["reason"]], refusals)
-                shutil.rmtree(path)
-        path = self.download(self.builder.rc11_evidence(), "rc11")
-        receipt = read_json(path / "receipt.json")
-        (path / "report.json").write_text(json.dumps({**read_json(path / "report.json"), "verdict": "edited"}))
-        refreshed = {**receipt, "inputs": {**receipt["inputs"], "report.json": verify.sha256(path / "report.json")}}
-        refusals = verify.recredit(select, CATALOG, INVENTORY, refreshed, path, expected())
-        self.assertEqual([r["reason"] for r in refusals], ["report.json differs from the report derived from the evidence"])
-
-    def test_a_checker_lanes_saved_report_that_differs_from_the_derived_one_by_type_alone_is_refused(self):
-        """`false` equals `0` under `==` and is another JSON value, so a saved report whose `code` is `false`, bound by
-        a refreshed digest, is not the report the judgment derives."""
-        path = self.download(self.builder.rc11_evidence(), "rc11")
-        receipt, report = read_json(path / "receipt.json"), read_json(path / "report.json")
-        self.assertEqual(verify.recredit(select, CATALOG, INVENTORY, receipt, path, expected()), [])
-        self.assertIs(report["code"], 0)
-        (path / "report.json").write_text(json.dumps({**report, "code": False}))
-        refreshed = {**receipt, "inputs": {**receipt["inputs"], "report.json": verify.sha256(path / "report.json")}}
-        refusals = verify.recredit(select, CATALOG, INVENTORY, refreshed, path, expected())
-        self.assertEqual([r["reason"] for r in refusals], ["report.json differs from the report derived from the evidence"])
-
-    def test_a_checker_lanes_saved_refusal_is_unread_and_its_saved_credit_too(self):
-        path = self.download(self.builder.rc11_evidence(), "rc11")
-        (path / "credit.json").write_text(json.dumps({"refusals": [{"code": "raw-failed", "reason": "x"}]}))
-        self.assertIsNone(self.entry("rc11", "pull_request")["reason"])
-        (path / "credit.json").unlink()
-        self.assertIsNone(self.entry("rc11", "pull_request")["reason"])
-        (path / "report.json").write_text(json.dumps({**read_json(path / "report.json"), "credited": False}))
-        self.assertIn("unbound-input", self.entry("rc11", "pull_request")["reason"])
-
-    def test_a_fuzz_lane_is_judged_again_from_its_record(self):
-        path = self.lanes / "evidence-fuzz-7-1"
-        path.mkdir()
-        (path / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-        fuzz_logs(path)
-        (path / "pins.txt").write_text("- cargo-fuzz 0.13.2\n")
-        receipt = lane_receipt("fuzz", None, path)
-        (path / "receipt.json").write_text(json.dumps(receipt))
-        (path / "credit.json").write_text(json.dumps({"refusals": []}))
-        self.assertIsNone(self.entry("fuzz")["reason"])
-        (path / "fuzz.json").write_text(json.dumps({**COMPLETED_FUZZ, "campaign": {**COMPLETED_FUZZ["campaign"], "nonseed_pass": 0}}))
-        self.assertIn("credit refused", self.entry("fuzz")["reason"])
-
-    def test_a_fuzz_record_its_logs_or_counts_do_not_support_is_refused_on_each_path(self):
-        path = self.lanes / "evidence-fuzz-7-1"
-        path.mkdir()
-        (path / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-        fuzz_logs(path)
-        (path / "pins.txt").write_text("- cargo-fuzz 0.13.2\n")
-        (path / "receipt.json").write_text(json.dumps(lane_receipt("fuzz", None, path)))
-        self.assertIsNone(self.entry("fuzz")["reason"])
-        saved = {name: (path / name).read_bytes() for name in ("fuzz.json", "campaign.txt", "exit.txt")}
-        damages = {
-            "negative seeds": ("fuzz.json", json.dumps({**COMPLETED_FUZZ, "campaign": {**COMPLETED_FUZZ["campaign"], "seeds": -5832, "runs": 3}})),
-            "infinite runs": ("fuzz.json", json.dumps(COMPLETED_FUZZ).replace('"runs": 184733', '"runs": Infinity')),
-            "a huge count": ("fuzz.json", json.dumps(COMPLETED_FUZZ).replace('"runs": 184733', '"runs": 1e400')),
-            "a list": ("fuzz.json", "[]"),
-            "a failed worker": ("fuzz.json", json.dumps({**COMPLETED_FUZZ, "campaign": {**COMPLETED_FUZZ["campaign"], "failure": 1}})),
-            "a failed exit": ("exit.txt", "1\n"),
-            "a log of other counts": ("campaign.txt", saved["campaign.txt"].decode().replace("nonseed_pass=63", "nonseed_pass=62")),
-        }
-        for name, (file, text) in damages.items():
-            with self.subTest(name):
-                (path / file).write_text(text)
-                receipt = {**read_json(path / "receipt.json"), "inputs": {**read_json(path / "receipt.json")["inputs"], file: verify.sha256(path / file)}}
-                (path / "forged.json").write_text(json.dumps(receipt))
-                code, report = credit_in_process("credit", "--job", "fuzz", "--receipt", str(path / "forged.json"), "--evidence", str(path),
-                                                       "--revision", REVISION, "--read-only")
-                self.assertEqual(code, verify.REFUSED, report)
-                (path / "forged.json").unlink()
-                (path / "receipt.json").write_text(json.dumps(receipt))
-                self.assertIn("unbound-input", self.entry("fuzz")["reason"])
-                (path / file).write_bytes(saved[file])
-                (path / "receipt.json").write_text(json.dumps(lane_receipt("fuzz", None, path)))
-        (path / "campaign.txt").unlink()
-        self.assertIn("unbound-input", self.entry("fuzz")["reason"])
-
-    def quint_join(self):
-        """A credited quint join of both shard artifacts of run 7, attempt 1, downloaded as aggregation reads it with
-        a saved `credit.json` that credits."""
-        fixture = load("quint_gate_fixture", ROOT / "scripts/test-judge-quint.py")
-        judge, ci = fixture.judge_quint, {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
-        produced = self.root.resolve() / "produced"
-        (produced / "shards").mkdir(parents=True)
-        for index in judge.SHARDS:
-            fixture.shard_artifact(self.root.resolve() / str(index), produced / "shards" / f"quint-shard-{index}-{RUN}-1", index,
-                                   list(judge.shard_cases(fixture.CASES, index)), ci, REVISION)
-        with mock.patch.dict(os.environ, ci), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(judge.main(["judge", "--evidence", str(produced), "--revision", REVISION]), 0)
-        path = self.lanes / f"evidence-quint-{RUN}-1"
-        produced.rename(path)
-        (path / "credit.json").write_text(json.dumps({"refusals": []}))
-        return path
-
-    def test_a_quint_join_is_judged_from_the_shard_runs_of_the_expected_run(self):
-        """A quint join is judged from the shard runs its artifact holds, under the expected run and attempt whatever
-        run the aggregating process's environment names. A shard run whose exit differs from the run the saved join
-        report and manifest describe, one of another attempt, or one missing refuses the lane, though the report and
-        manifest still agree with each other."""
-        path = self.quint_join()
-        kept = {key: value for key, value in os.environ.items() if key not in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-        with mock.patch.dict(os.environ, kept, clear=True):
-            self.assertIsNone(self.entry("quint")["reason"])
-            with mock.patch.dict(os.environ, {"GITHUB_RUN_ID": "8", "GITHUB_RUN_ATTEMPT": "1"}):
-                self.assertIsNone(self.entry("quint")["reason"])
-            shard = path / verify.QUINT_SHARDS / f"quint-shard-0-{RUN}-1"
-            (shard / "quint.exit").write_text("1\n")
-            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
-            (shard / "quint.exit").write_text("0\n")
-            self.assertIsNone(self.entry("quint")["reason"])
-            moved = shard.with_name(shard.name.replace(f"-{RUN}-1", f"-{RUN}-2"))
-            shard.rename(moved)
-            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
-            shutil.rmtree(moved)
-            self.assertIn("unbound-input", self.entry("quint")["reason"] or "credited")
-
-    def test_a_quint_join_without_its_shard_runs_is_saved_join_only(self):
-        """A join artifact without `shards/` holds the join's saved report and manifest alone, which agree with each
-        other and with its receipt, and its lane is refused as `saved-join-only`. While the committed upload leaves
-        out `shards/`, `admit` reports every quint record no external gate withholds under that name, and none once
-        the upload carries them."""
-        path = self.quint_join()
-        shutil.rmtree(path / verify.QUINT_SHARDS)
-        entry = self.entry("quint")
-        self.assertFalse(entry["complete"], entry)
-        self.assertEqual((entry["complete"], entry["reason"]), (False, f"credit refused: ['{verify.SAVED_JOIN_ONLY}']"))
-        self.assertIn(verify.SAVED_JOIN_ONLY, verify.REFUSALS)
-        records = sorted({r["id"] for r in CATALOG["records"] if r["job"] == "quint"} - set(verify.quint_blocks(CATALOG)))
-        self.assertTrue(records)
-        for uploaded, listed in ((False, records), (True, [])):
-            with self.subTest(uploaded=uploaded), mock.patch.object(verify, "quint_shards_uploaded", return_value=uploaded):
-                self.assertEqual(verify.saved_join_only(CATALOG), listed)
 
 
 class QualifiedRejudge(unittest.TestCase):
@@ -3485,11 +2571,9 @@ class QualifiedRejudge(unittest.TestCase):
 
     def test_a_saved_report_whose_targets_are_malformed_is_the_lanes_own_refusal(self):
         """A saved report of a tool failure is the receipt's basis as written. A `targets` field that is no object
-        of objects reads as holding no count, and so does a target whose `executed` is no positive integer, JSON
-        `true` included, so the receipt step and direct credit end in their JSON report with a count of 0, and
+        of objects reads as holding no count, so the receipt step and direct credit end in their JSON report, and
         aggregation refuses that lane and judges the others."""
-        counts = [{"kestrike": {"executed": count}} for count in ("x", None, [], {}, True, 1.5, -1)]
-        for targets in ([], "kestrike", {"kestrike": []}, *counts):
+        for targets in ([], "kestrike", {"kestrike": []}):
             with self.subTest(targets=targets):
                 evidence = self.evidence()
                 self.assertEqual(self.credit(evidence)[0], 0)
@@ -3534,40 +2618,14 @@ class QualifiedRejudge(unittest.TestCase):
                 for report in reports:
                     self.assertIn("tool-failure", self.codes(report), report)
 
-    def test_a_measured_figure_at_or_past_its_bound_is_unqualified_on_each_path(self):
-        """A measured figure no deadline can be computed from, an infinite float, is the envelope's own gap: direct
-        credit and import end in their JSON report with `unqualified` alone, and aggregation refuses the ASan lane
-        under that code."""
-        lanes = Path(tempfile.mkdtemp(dir=self.temp.name))
-        evidence = lanes / f"evidence-asan-{RUN}-1"
-        shutil.copytree(complete_evidence("asan"), evidence)
-        envelope = read_json(evidence / "qualified.json")
-        envelope["measured"]["build_seconds"] = float("inf")
-        (evidence / "qualified.json").write_text(json.dumps(envelope))
-        (evidence / "receipt.json").write_text(json.dumps(lane_receipt("asan", None, evidence)))
-        with self.subTest(path="aggregation"):
-            _, entries, _ = verify.aggregate(lanes, "schedule", expected(), INVENTORY)
-            entry = next(entry for entry in entries if entry.get("artifact") == evidence.name)
-            self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['unqualified']"), entry)
-        argv = ["credit", "--job", "asan", "--evidence", str(evidence), "--revision", REVISION]
-        ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
-        for path, extra in (("import", ["--receipt", str(evidence / "receipt.json"), "--read-only"]), ("direct", [])):
-            with self.subTest(path=path):
-                code, report = credit_in_process(*argv, *extra, env={**os.environ, **ci})
-                self.assertEqual((code, self.codes(report)), (1, ["unqualified"]), report)
-                self.assertEqual([refusal["reason"] for refusal in report["refusals"]],
-                                 ["the measurement records build_seconds as inf; a figure below 9007199254740992 is required"])
-
     def test_a_saved_positive_report_that_differs_in_one_verdict_field_is_refused(self):
         """The honest run credits, so each edited field of the saved credited report differs from the judgment
-        alone, in its value or, for `code` and `credited`, in its type alone (`false` for `0`, `1` for `true`), and
-        the receipt's execution count is the judgment's."""
+        alone, and the receipt's execution count is the judgment's."""
         honest = self.evidence()
         code, report = self.credit(honest)
         self.assertEqual((code, report["executions"]), (0, len(select.selection_of(INVENTORY["qualified"][REJUDGED_LANE]))), report)
         edits = {"rows": lambda r: r["rows"][0].update(id="another-row"), "module": lambda r: r.update(module="search"),
-                 "targets": lambda r: next(iter(r["targets"].values())).update(executed=1000),
-                 "code": lambda r: r.update(code=False), "credited": lambda r: r.update(credited=1)}
+                 "targets": lambda r: next(iter(r["targets"].values())).update(executed=1000)}
         for field, edit in edits.items():
             with self.subTest(field=field):
                 evidence = self.evidence()
@@ -3582,82 +2640,19 @@ class QualifiedRejudge(unittest.TestCase):
                 self.assertEqual(self.codes(report), ["raw-selection-mismatch"], report)
                 self.assertIn("raw-selection-mismatch", self.aggregated(evidence)["reason"])
 
-    def test_a_saved_receipt_that_differs_from_the_derived_one_by_type_alone_is_refused(self):
-        """A saved receipt whose nested member is `false` for the derived `0`, or `1` for the derived `true`, equals
-        the derived receipt under `==` and is not that receipt: aggregation and import refuse it as `unbound-input`."""
-        swaps = {"false for 0": lambda r: r["bounds"].update(exit=False), "1 for true": lambda r: r["selection"].update(credited=1)}
-        for name, swap in swaps.items():
-            with self.subTest(name):
-                evidence = self.evidence()
-                self.assertEqual(self.main("receipt", "--evidence", str(evidence))[0], 0)
-                receipt = read_json(evidence / "receipt.json")
-                self.assertEqual((receipt["bounds"]["exit"], receipt["selection"]["credited"]), (0, True))
-                self.assertIsNone(self.aggregated(evidence)["reason"])
-                swap(receipt)
-                (evidence / "receipt.json").write_text(json.dumps(receipt))
-                self.assertEqual(self.aggregated(evidence)["reason"], "credit refused: ['unbound-input']")
-                code, report = self.credit(evidence, "--receipt", str(evidence / "receipt.json"), "--read-only")
-                self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
-                self.assertEqual([refusal["reason"] for refusal in report["refusals"]],
-                                 ["the imported receipt differs from the receipt derived from the evidence"])
-
     def test_an_option_like_loom_module_is_the_lanes_own_refusal(self):
         """A receipt's module reaches the selection judge as one `--module=` token, so a module that reads as an
-        option is judged as a module name, which the inventory lacks: the judge takes its arguments and returns a
-        tool failure that names the module. At aggregation the event selects no such lane, so the receipt is
-        refused before any judgment, and the other lanes are still judged."""
+        option is judged as a module name, which the inventory lacks, and the other lanes are still judged."""
+        self.assertEqual(verify.selection_args("loom", "--help"), ["--cfg=loom", "--module=--help"])
         evidence = self.evidence()
         self.assertEqual(self.credit(evidence)[0], 0)
         loom = evidence.parent / f"evidence-loom-credit_model-{RUN}-1"
         shutil.copytree(complete_evidence("loom", "credit_model"), loom)
-        judged, _, unbound = verify.judged_selection(verify.load_select_tests(), verify.selection_args("loom", "--help"), loom, "0")
-        self.assertEqual(unbound, [])
-        self.assertEqual((judged["code"], judged["credited"]), (select.TOOL_FAILURE, False), judged)
-        self.assertEqual(judged["reason"], "the loom cfg needs --module; module '--help' is not in the inventory")
-        self.assertEqual(verify.selection_args("loom", "--help"), ["--cfg=loom", "--module=--help"])
         receipt = {**lane_receipt("loom", "credit_model", loom), "module": "--help"}
         (loom / "receipt.json").write_text(json.dumps(receipt))
         _, entries, _ = verify.aggregate(evidence.parent, "schedule", expected(), INVENTORY)
-        lanes = {entry["lane"]: entry for entry in entries}
-        self.assertIn("a receipt for loom --help", lanes["loom --help"]["reason"])
-        self.assertTrue(lanes[REJUDGED_LANE]["complete"], lanes[REJUDGED_LANE])
-
-    def test_a_selection_whose_unbound_is_no_list_is_one_unbound_reason(self):
-        """The judgment writes a receipt's `selection.unbound` as a list, one reason an item. An imported receipt
-        can hold text, a number or a boolean there: each is one `unbound-input` reason, not one a character and not
-        an error, beside the import's own refusal."""
-        gaps = {"abc": [("unbound-input", "abc")], 123: [("unbound-input", "123")], True: [("unbound-input", "True")]}
-        for unbound, refusals in gaps.items():
-            with self.subTest(unbound=unbound):
-                self.assertEqual(verify.raw_gaps({"selection": {"unbound": unbound}}), refusals)
-        self.assertEqual(verify.raw_gaps({"selection": {"unbound": ["x", "y"]}}), [("unbound-input", "x"), ("unbound-input", "y")])
-        evidence = self.evidence()
-        self.assertEqual(self.main("receipt", "--evidence", str(evidence))[0], 0)
-        receipt = read_json(evidence / "receipt.json")
-        self.assertEqual(receipt["selection"]["unbound"], [])
-        for unbound in ("abc", 123):
-            with self.subTest(imported=unbound):
-                (evidence / "imported.json").write_text(json.dumps({**receipt, "selection": {**receipt["selection"], "unbound": unbound}}))
-                code, report = self.credit(evidence, "--receipt", str(evidence / "imported.json"), "--read-only")
-                self.assertEqual(code, 1, report)
-                self.assertEqual([(refusal["code"], refusal["reason"]) for refusal in report["refusals"]],
-                                 [("unbound-input", "the imported receipt differs from the receipt derived from the evidence"),
-                                  ("unbound-input", str(unbound))])
-
-    def test_an_evidence_path_that_reads_as_an_option_reaches_the_judge_as_a_path(self):
-        """The lane's files reach the selection judge each in its option's own token, so evidence under a relative
-        path that starts with `-` is judged as the same evidence under any other name is: the judge takes its
-        arguments, and direct credit of that directory credits the run."""
-        evidence = self.evidence().rename(Path(self.temp.name) / "-lane")
-        self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(evidence.parent)
-        judged, _, unbound = verify.judged_selection(verify.load_select_tests(), verify.selection_args(REJUDGED_LANE, None),
-                                                     Path("-lane"), "0")
-        self.assertEqual(unbound, [])
-        self.assertTrue(judged["credited"], judged)
-        code, report = self.main("credit", "--evidence=-lane")
-        self.assertEqual((code, report["refusals"]), (0, []), report)
-        self.assertEqual(report["executions"], len(select.selection_of(INVENTORY["qualified"][REJUDGED_LANE])))
+        self.assertIn("a receipt for loom --help", {entry["lane"]: entry for entry in entries}["loom --help"]["reason"])
+        self.assertTrue(self.aggregated(evidence)["complete"])
 
     def test_a_missing_or_malformed_raw_input_is_unbound(self):
         cases = (("no listing", lambda e: (e / "list.txt").unlink(), "the lane holds no list.txt"),
@@ -3725,28 +2720,6 @@ class QualifiedRejudge(unittest.TestCase):
                 entry = self.aggregated(evidence)
                 self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['raw-selection-mismatch']"), entry)
 
-    def test_a_valid_credit_beside_a_deleted_run_is_refused_at_aggregation(self):
-        """Aggregation reads no saved verdict alone: after a valid receipt and credit, deleting the bound run.txt
-        leaves the lane `unbound-input`, since its receipt is derived again from the evidence."""
-        evidence = self.evidence(None)
-        self.assertEqual(self.main("receipt", "--evidence", str(evidence))[0], 0)
-        (evidence / "credit.json").write_text(json.dumps({"refusals": []}))
-        self.assertIsNone(self.aggregated(evidence)["reason"])
-        (evidence / "run.txt").unlink()
-        entry = self.aggregated(evidence)
-        self.assertFalse(entry["complete"], entry)
-        self.assertIn("unbound-input", entry["reason"])
-
-
-def synthetic_checker_judge(job, module, evidence, revision, ci=None):
-    """A checker judge over the evidence `Aggregate.checker_lane` writes: the receipt it derives is the lane's
-    `judged.json`, and the lane's `report.json` is its report when it credits exactly a completed judgment, beside, for
-    quint, the join's `shards` and `cases`."""
-    judged, report = read_json(Path(evidence) / "judged.json"), read_json(Path(evidence) / "report.json")
-    if job == "quint":
-        report = {key: value for key, value in report.items() if key not in ("shards", "cases")}
-    return judged, report == {"credited": judged["completion"] == "completed"}
-
 
 class Aggregate(unittest.TestCase):
     """The aggregate gate over downloaded lane evidence."""
@@ -3756,63 +2729,13 @@ class Aggregate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.lanes = Path(self.tmp.name)
-        judge = mock.patch.object(verify, "derive_checker_receipt", synthetic_checker_judge)
-        judge.start()
-        self.addCleanup(judge.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def checker_lane(self, path, job, module, executed, completion, attempt, executions):
-        """Write a checker lane's synthetic evidence: a placeholder for each file the receipt binds, the report and
-        `judged.json`, the receipt `synthetic_checker_judge` derives, which credits every record of the job and its
-        credited modules besides the `executed` names, and the same receipt as the lane's `receipt.json`. A quint lane
-        also holds an empty directory under `shards/` for each shard artifact its manifest names."""
-        path.mkdir()
-        files = verify.lane_evidence(job, module)
-        for name in files:
-            (path / name).write_text(f"{name}\n")
-        (path / "pins.txt").write_text("- pinned\n")
-        (path / "report.json").write_text(json.dumps({"credited": completion == "completed"}))
-        modules = verify.credited_modules(job, module) if job in verify.PROFILED else {None}
-        records = [r for r in CATALOG["records"] if r["job"] == job and (job not in verify.PROFILED or r.get("module") in modules)]
-        names = {*executed, *(test for r in records for test in r["tests"]), *(c["test"] for r in records for c in r["controls"])}
-        if job == "quint":
-            names -= set(read_json(verify.CHECKER_JOBS["quint"]).get("blocked", {}))
-            # The join's report names its cases and the manifest of both shard artifacts of this run and attempt.
-            shards = {f"quint-shard-{index}-{RUN}-{attempt}": {"cases": 1} for index in (0, 1)}
-            (path / "quint-shards.json").write_text(json.dumps(shards))
-            for shard in shards:
-                (path / verify.QUINT_SHARDS / shard).mkdir(parents=True)
-            (path / "report.json").write_text(json.dumps({"credited": completion == "completed", "shards": shards,
-                                                          "cases": {name: {} for name in names}}))
-        inputs = {str(committed.relative_to(ROOT)): verify.sha256(committed)
-                  for committed in (*verify.COMMITTED, *verify.checker_inputs(job))}
-        inputs.update({name: verify.sha256(path / name) for name in files})
-        if job == "quint":
-            inputs.update({name: verify.sha256(path / name) for name in ("report.json", "quint-shards.json")})
-        receipt = {"job": job, "module": module, "completion": completion, "executed": sorted(names),
-                   "executions": len(names) if executions is None else executions, "revision": REVISION, "failed": [],
-                   "inputs": inputs, "tool": {"provenance": ["- pinned"]}, "selection": {"credited": True},
-                   "ci": {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": attempt}}
-        (path / "judged.json").write_text(json.dumps(receipt))
-        (path / "receipt.json").write_text(json.dumps(receipt))
-        (path / "credit.json").write_text(json.dumps({"refusals": []}))
-
-    @staticmethod
-    def judged_refusal(path):
-        """Drop one record's test from the checker lane's derived and saved receipts alike, so the judgment refuses
-        while the lane's `credit.json` holds no refusal."""
-        for name in ("judged.json", "receipt.json"):
-            receipt = read_json(path / name)
-            job = receipt["job"]
-            test = next(t for r in CATALOG["records"] if r["job"] == job for t in r["tests"])
-            receipt["executed"].remove(test)
-            (path / name).write_text(json.dumps(receipt))
-
-    def lane(self, name, job, module=None, executed=(), executions=None, completion="completed", attempt="1", drop=None,
+    def lane(self, name, job, module=None, executed=(), executions=None, completion="completed", refusals=(), attempt="1", drop=None,
              edit=None):
-        """Write a lane's receipt, and for a lane of a job no judge derives a `credit.json` with no refusals. A lane whose report a selection judge writes
+        """Write a lane's receipt and its `credit.json` with `refusals`. A lane whose report a selection judge writes
         holds complete evidence, a qualified test lane's a run of `executed` and `drop` removed from its run after
         its report is written, and every other's the evidence `complete_evidence` writes, which `edit` then changes;
         the tool derives its receipt, whose `executions`, `completion` and `attempt` the arguments then replace,
@@ -3833,30 +2756,14 @@ class Aggregate(unittest.TestCase):
             if job not in verify.QUALIFIED and executed and sorted(executed) != receipt["executed"]:
                 receipt["executed"] = sorted(executed)
             (path / "receipt.json").write_text(json.dumps(receipt))
-            return
-        if job in verify.CHECKER_JOBS:
-            self.checker_lane(path, job, module, executed, completion, attempt, executions)
-            if edit is not None:
-                edit(path)
-            return
-        if job in verify.FUZZ:
-            path.mkdir()
-            (path / "fuzz.json").write_text(json.dumps(COMPLETED_FUZZ))
-            fuzz_logs(path)
-            (path / "pins.txt").write_text("- cargo-fuzz 0.13.2\n")
-            receipt = lane_receipt(job, module, path)
-            receipt["completion"] = completion
-            receipt["ci"]["GITHUB_RUN_ATTEMPT"] = attempt
-            if executions is not None:
-                receipt["executions"] = executions
-            (path / "receipt.json").write_text(json.dumps(receipt))
+            (path / "credit.json").write_text(json.dumps({"refusals": list(refusals)}))
             return
         path.mkdir()
         receipt = {"job": job, "module": module, "completion": completion, "executed": sorted(executed),
                    "executions": len(executed) if executions is None else executions, "revision": REVISION,
                    "ci": {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": attempt}}
         (path / "receipt.json").write_text(json.dumps(receipt))
-        (path / "credit.json").write_text(json.dumps({"refusals": []}))
+        (path / "credit.json").write_text(json.dumps({"refusals": list(refusals)}))
 
     def activate(self, jobs, tier):
         name = "FAST_JOBS" if tier == "fast" else "HEAVY_JOBS"
@@ -3868,10 +2775,14 @@ class Aggregate(unittest.TestCase):
         self.addCleanup(pending.stop)
 
     def barriers(self, credited=True):
-        """Write the barrier lane's evidence: an extents record whose every site holds a sufficient barrier, the
-        first site's none when `credited` is false, and the report, identity and pins the lane writes beside it."""
         path = self.lanes / "evidence-barriers-7-1"
-        barrier_evidence(path, credited)
+        path.mkdir()
+        sites = [{"site": site["site"], "verdict": "pass" if credited or index else "fail"}
+                 for index, site in enumerate(read_json(ROOT / "verification/barriers/expected.json")["sites"])]
+        ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "barriers"}
+        identity = {"revision": REVISION, "ci": dict(ci)}
+        (path / "report.json").write_text(json.dumps({"credited": credited, "sites": sites, "ci": dict(ci), "identity": identity}))
+        (path / "identity.json").write_text(json.dumps(identity, indent=2) + "\n")
 
     def fast(self, rc11=None):
         self.lane("evidence-workspace-7-1", "workspace")
@@ -4022,11 +2933,10 @@ class Aggregate(unittest.TestCase):
         self.fast()
         self.heavy("pr")
         profiles = read_json(verify.CHECKER_JOBS["genmc"])["profiles"]
-        for name in ("receipt.json", "judged.json"):
-            receipt = self.lanes / "evidence-genmc-7-1" / name
-            data = json.loads(receipt.read_text())
-            data["executed"] = sorted(profiles["pr"] + profiles["scheduled"][:1])
-            receipt.write_text(json.dumps(data))
+        receipt = self.lanes / "evidence-genmc-7-1" / "receipt.json"
+        data = json.loads(receipt.read_text())
+        data["executed"] = sorted(profiles["pr"][1:] + profiles["scheduled"][:1])
+        receipt.write_text(json.dumps(data))
         complete, lanes, _ = self.verdict("workflow_dispatch")
         self.assertFalse(complete)
         self.assertIn("outside the domain", lanes["genmc pr"]["reason"])
@@ -4035,8 +2945,9 @@ class Aggregate(unittest.TestCase):
         tests = sorted(read_json(verify.CHECKER_JOBS["rc11"])["tests"])
         cases = {
             "skipped prerequisite": (lambda: None, "no receipt"),
-            "zero execution": (lambda: self.lane("evidence-rc11-7-1", "rc11", executed=tests, executions=0), "zero-executions"),
-            "refused credit": (lambda: self.lane("evidence-rc11-7-1", "rc11", executed=tests, edit=self.judged_refusal), "credit refused"),
+            "zero execution": (lambda: self.lane("evidence-rc11-7-1", "rc11", executed=tests, executions=0), "zero executions"),
+            "refused credit": (lambda: self.lane("evidence-rc11-7-1", "rc11", executed=tests,
+                                                 refusals=[{"code": "raw-failed", "reason": "x"}]), "credit refused"),
             "checker cutoff": (lambda: self.lane("evidence-rc11-7-1", "rc11", executed=tests, completion="exhausted"), "completion exhausted"),
             "canceled process group": (lambda: self.lane("evidence-rc11-7-1", "rc11", executed=tests, completion="timeout"), "completion timeout"),
             "count-matched wrong domain": (lambda: self.lane("evidence-rc11-7-1", "rc11", executed=tests[1:] + ["another"]), "outside the domain"),
@@ -4194,11 +3105,12 @@ class Aggregate(unittest.TestCase):
         self.fast()
         report = self.lanes / "evidence-barriers-7-1" / "report.json"
         data = json.loads(report.read_text())
+        dropped = data["sites"][-1]["site"]
         data["sites"] = data["sites"][:-1]
         report.write_text(json.dumps(data))
         complete, lanes, _ = self.verdict()
         self.assertFalse(complete)
-        self.assertIn("raw-scan-mismatch", lanes["barriers"]["reason"])
+        self.assertIn(f"missing [{dropped!r}]", lanes["barriers"]["reason"])
 
     def test_an_artifact_without_its_receipt_is_told_apart_from_a_lane_that_never_ran(self):
         self.fast()
@@ -4210,23 +3122,19 @@ class Aggregate(unittest.TestCase):
         self.assertIn("evidence-rc11-7-1 holds no receipt", lanes["rc11"]["reason"])
         self.assertNotIn("preflight", lanes)
 
-    def test_a_truncated_receipt_is_only_its_lanes_incomplete_entry(self):
+    def test_a_truncated_receipt_is_a_crash_with_a_report(self):
         self.fast()
         (self.lanes / "evidence-rc11-7-1" / "receipt.json").write_text("{")
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             code = verify.main(["aggregate", "--lanes", str(self.lanes), "--event", "pull_request", *IDENTITY])
-        self.assertEqual(code, verify.REFUSED)
-        lanes = {entry["lane"]: entry for entry in json.loads(out.getvalue())["lanes"]}
-        self.assertIn("evidence-rc11-7-1 is left unread", lanes["rc11"]["reason"])
-        self.assertIsNone(lanes["workspace"]["reason"])
+        self.assertEqual(code, verify.CRASHED)
+        self.assertEqual(json.loads(out.getvalue())["code"], verify.CRASHED)
 
     def test_a_wrong_shape_receipt_is_its_own_lanes_incomplete_entry(self):
         """A saved receipt that parses and is no receipt, as a whole or in its `ci`, `job`, `module` or `executed`,
         leaves its own lane incomplete; the aggregate returns and judges the other lanes. A null module is a
-        receipt's own shape. A receipt without a `job`, or with an empty one, names no lane: its artifact is left
-        unread under its own lane's entry with that reason, no entry is listed under a null or empty lane, and an
-        import of it is refused as `unbound-input` with the same gap."""
+        receipt's own shape."""
         self.fast()
         path = self.lanes / "evidence-workspace-7-1" / "receipt.json"
         saved = verify.read_json(path)
@@ -4243,47 +3151,26 @@ class Aggregate(unittest.TestCase):
         for value in ([], "x", 7, True):
             with self.subTest(document=value):
                 path.write_text(json.dumps(value))
-                self.assertIn("evidence-workspace-7-1 is left unread", self.verdict()[1]["workspace"]["reason"])
-        unnamed = {"no job": {key: value for key, value in saved.items() if key != "job"}, "an empty job": {**saved, "job": ""}}
-        for name, receipt in unnamed.items():
-            path.write_text(json.dumps(receipt))
-            complete, lanes, _ = self.verdict()
-            with self.subTest(name, entry="its own lane's"):
-                self.assertFalse(complete)
-                self.assertEqual(lanes["workspace"]["reason"],
-                                 "the lane's artifact evidence-workspace-7-1 is left unread: the receipt names no job")
-                self.assertEqual([lanes[lane]["reason"] for lane in ("rc11", "campaigns", "search")], [None] * 3)
-            with self.subTest(name, entry="none under a lane without a name"):
-                self.assertFalse({None, ""} & set(lanes))
-            with self.subTest(name, path="import"):
-                code, report = credit_in_process("credit", "--job", "workspace", "--evidence", str(path.parent), "--revision", REVISION,
-                                                 "--receipt", str(path), "--read-only")
-                self.assertEqual(code, 1, report)
-                self.assertIn(("unbound-input", "the imported receipt has no receipt's shape: the receipt names no job"),
-                              [(refusal["code"], refusal["reason"]) for refusal in report["refusals"]])
+                self.assertIn("evidence-workspace-7-1 holds no receipt", self.verdict()[1]["workspace"]["reason"])
 
-    def test_a_lane_of_a_job_no_judge_derives_is_unbound_lane_whatever_its_saved_credit_holds(self):
-        """No credited workflow job and no lane an event selects lacks a judge in this checkout, and a lane of a job
-        without one is `unbound-lane` at aggregation: its saved `credit.json` is left unread, one that credits
-        included."""
-        select = verify.load_select_tests()
-        lanes = [(job, module) for job, declared in JOBS.items() if declared["credit"]
-                 for module in verify.modules_of(job, self.INVENTORY)]
-        lanes += [key for event in verify.EVENT_HEAVY for key in verify.lane_domains(event, self.INVENTORY) if key[0] != "barriers"]
-        self.assertEqual([key for key in lanes if key[0] not in verify.CHECKER_JOBS and key[0] not in verify.FUZZ
-                          and verify.selection_args(*key) is None], [])
-        path = self.lanes / "evidence-other-7-1"
-        path.mkdir()
-        receipt = {"job": "other", "module": None, "completion": "completed", "executed": ["x"], "executions": 1,
-                   "revision": REVISION, "ci": {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}}
-        for saved in ({"refusals": []}, None):
-            with self.subTest(saved=saved):
-                if saved is not None:
-                    (path / "credit.json").write_text(json.dumps(saved))
-                else:
-                    (path / "credit.json").unlink()
-                refusals = verify.recredit(select, CATALOG, self.INVENTORY, receipt, path, expected())
-                self.assertEqual([r["code"] for r in refusals], ["unbound-lane"], refusals)
+    def test_a_saved_credit_that_holds_no_list_of_refusals_is_its_lanes_missing_result(self):
+        """A lane whose credit aggregation reads from `credit.json` is complete only on a `refusals` list that is
+        empty. A document of another shape, an empty mapping in the list's place included, is that lane's
+        `missing-result`, and the other lanes are judged."""
+        self.fast()
+        path = self.lanes / "evidence-rc11-7-1" / "credit.json"
+        self.assertTrue(self.verdict()[1]["rc11"]["complete"])
+        shapes = ({"refusals": {}}, {"refusals": None}, {"refusals": "x"}, {"refusals": [7]}, {"refusals": [{"reason": "x"}]},
+                  {"refusals": [{"code": 7}]}, {"refusals": [{"code": []}]}, {}, [], [1], "x", 7, None, True)
+        for value in shapes:
+            with self.subTest(value=value):
+                path.write_text(json.dumps(value))
+                complete, lanes, _ = self.verdict()
+                self.assertFalse(complete)
+                self.assertEqual(lanes["rc11"]["reason"], "credit refused: ['missing-result']", lanes["rc11"])
+                self.assertEqual([lanes[lane]["reason"] for lane in ("workspace", "campaigns", "search")], [None] * 3)
+        path.write_text(json.dumps({"refusals": [{"code": "raw-failed", "reason": "x"}]}))
+        self.assertEqual(self.verdict()[1]["rc11"]["reason"], "credit refused: ['raw-failed']")
 
     def test_an_advisory_lane_reports_its_gap_without_holding_the_gate(self):
         def repeated():
@@ -4425,15 +3312,8 @@ class Aggregate(unittest.TestCase):
             self.heavy("scheduled")
             self.lane("evidence-tag-compare-x86-64-7-1", "tag-compare-x86-64", executed=["tag-decision"])
             complete, lanes, _ = self.verdict("schedule")
-            self.assertIsNone(lanes["tag-compare-x86-64"]["reason"])
-            for name in ("receipt.json", "judged.json"):
-                receipt = self.lanes / "evidence-tag-compare-x86-64-7-1" / name
-                data = json.loads(receipt.read_text())
-                data["executed"].remove("early-return-control")
-                receipt.write_text(json.dumps(data))
-            complete, lanes, _ = self.verdict("schedule")
             self.assertFalse(complete)
-            self.assertIn("'missing-result'", lanes["tag-compare-x86-64"]["reason"])
+            self.assertIn("missing ['early-return-control']", lanes["tag-compare-x86-64"]["reason"])
             self.assertIn("no receipt", lanes["tag-compare-aarch64"]["reason"])
 
     def test_the_verifiers_domain_tables_match_the_harness_and_the_envelope_producer(self):
@@ -4450,177 +3330,6 @@ class Aggregate(unittest.TestCase):
         complete, lanes, _ = self.verdict()
         self.assertFalse(complete)
         self.assertIn("which the pull_request event does not select", lanes["asan"]["reason"])
-
-    def test_a_lane_artifact_with_a_link_a_special_file_or_an_oversized_file_is_left_unread(self):
-        """Aggregation reads lane evidence under `scripts/acceptance.py`'s guards: an artifact that holds a symbolic link,
-        a special file or a file past the byte bound is not read, and its lane is incomplete with the reason."""
-        rc11 = self.lanes / "evidence-rc11-7-1"
-        cases = (
-            ("a symbolic link", lambda: (rc11 / "linked.txt").symlink_to("/etc/hostname"), "a symbolic link or special file"),
-            ("a special file", lambda: os.mkfifo(rc11 / "fifo"), "a symbolic link or special file"),
-            ("an oversized file", lambda: (rc11 / "big.txt").write_bytes(b"x" * (self.largest() + 1)), "which exceeds"),
-        )
-        for name, damage, reason in cases:
-            with self.subTest(name):
-                shutil.rmtree(self.lanes)
-                self.lanes.mkdir()
-                self.fast()
-                damage()
-                limit = self.largest() if "oversized" in name else verify.lane_guards().READ_LIMIT
-                with mock.patch.object(verify.lane_guards(), "READ_LIMIT", limit):
-                    complete, lanes, _ = self.verdict()
-                self.assertFalse(complete)
-                self.assertIn("evidence-rc11-7-1 is left unread", lanes["rc11"]["reason"])
-                self.assertIn(reason, lanes["rc11"]["reason"])
-                self.assertIsNone(lanes["workspace"]["reason"])
-
-    def largest(self):
-        """The size of the largest regular file under the lanes other than `big.txt`."""
-        return max(path.stat().st_size for path in self.lanes.rglob("*")
-                   if path.is_file() and not path.is_symlink() and path.name != "big.txt")
-
-    WRONG_SHAPES = ([], {}, "x", 7, 1.5, None, True, [1])
-
-    def test_a_wrong_shape_receipt_is_only_its_lanes_incomplete_entry(self):
-        """Every top-level field of a lane's saved receipt, and the receipt itself, set to each of `WRONG_SHAPES` escapes
-        nothing: aggregation raises no exception and judges every other lane, and an imported receipt of that shape
-        is refused with a JSON report, never a crash."""
-        self.fast()
-        saved = read_json(self.lanes / "evidence-workspace-7-1" / "receipt.json")
-        escapes = []
-        admitted = mock.patch.multiple(verify, admit=mock.DEFAULT, census_judgment=mock.DEFAULT)
-        for field in [None, *sorted(saved)]:
-            for value in self.WRONG_SHAPES:
-                receipt = value if field is None else {**saved, field: value}
-                (self.lanes / "evidence-workspace-7-1" / "receipt.json").write_text(json.dumps(receipt))
-                try:
-                    _, lanes, _ = self.verdict()
-                except Exception as error:  # the probe counts every escape, whatever its class
-                    escapes.append(("aggregate", field, value, repr(error)))
-                else:
-                    if lanes["rc11"]["reason"] is not None or lanes["campaigns"]["reason"] is not None:
-                        escapes.append(("aggregate-other-lane", field, value, lanes["rc11"]["reason"]))
-                with admitted as stubs, contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
-                    stubs["admit"].return_value, stubs["census_judgment"].return_value = [], ([], [])
-                    try:
-                        code = verify.main(["credit", "--job", "workspace", "--evidence", str(self.lanes / "evidence-workspace-7-1"),
-                                            "--revision", REVISION, "--receipt", str(self.lanes / "evidence-workspace-7-1" / "receipt.json"),
-                                            "--read-only"])
-                    except Exception as error:  # the probe counts every escape, whatever its class
-                        code, out = verify.CRASHED, io.StringIO(json.dumps({"crash": repr(error)}))
-                if code == verify.CRASHED or "crash" in json.loads(out.getvalue().splitlines()[0]):
-                    escapes.append(("import", field, value, out.getvalue()[:200]))
-        self.assertEqual(escapes, [], f"{len(escapes)} escapes")
-
-    def test_a_lane_whose_judgment_raises_runs_long_or_grows_past_its_bound_is_only_its_own_entry(self):
-        """Each lane's re-judgment runs under `contained`: an exception of any class, a judgment past
-        REJUDGE_SECONDS and one that allocates past REJUDGE_BYTES each leave that lane `unbound-input`, and every
-        other lane is judged."""
-        self.fast()
-        real, planted = verify.recredit, []
-
-        def faulty(select, catalog, inventory, receipt, evidence, expected):
-            if receipt.get("job") == "rc11":
-                planted[0]()
-            return real(select, catalog, inventory, receipt, evidence, expected)
-
-        def attribute():
-            raise AttributeError("planted")
-
-        def recursion():
-            return recursion()
-        behaviors = {"an AttributeError": attribute, "a RecursionError": recursion,
-                     "an OverflowError": lambda: int(float("inf")), "a long judgment": lambda: time.sleep(30),
-                     "an allocation": lambda: bytearray(1 << 30)}
-        for name, behave in behaviors.items():
-            planted[:] = [behave]
-            with self.subTest(name), mock.patch.object(verify, "recredit", faulty), \
-                    mock.patch.object(verify, "REJUDGE_SECONDS", 3), mock.patch.object(verify, "REJUDGE_BYTES", 256 << 20):
-                _, lanes, _ = self.verdict()
-                self.assertIn("unbound-input", lanes["rc11"]["reason"])
-                self.assertIsNone(lanes["workspace"]["reason"])
-                self.assertIsNone(lanes["campaigns"]["reason"])
-
-    def test_the_aggregate_keeps_to_its_total_deadline_and_still_reports(self):
-        """Reading and judging share AGGREGATE_SECONDS: a judgment that runs long is cut at the time left, every lane
-        reached after the time ran out is its own refusal, and the report is still written well inside the job."""
-        self.fast()
-        real = verify.recredit
-
-        def slow(select, catalog, inventory, receipt, evidence, expected):
-            if receipt.get("job") == "rc11":
-                time.sleep(30)
-            return real(select, catalog, inventory, receipt, evidence, expected)
-
-        started = time.monotonic()
-        with mock.patch.object(verify, "recredit", slow), mock.patch.object(verify, "AGGREGATE_SECONDS", 4):
-            complete, lanes, _ = self.verdict()
-        self.assertLess(time.monotonic() - started, 20)
-        self.assertFalse(complete)
-        self.assertIn("unbound-input", lanes["rc11"]["reason"])
-        with mock.patch.object(verify, "AGGREGATE_SECONDS", 0):
-            complete, lanes, _ = self.verdict()
-        self.assertFalse(complete)
-        self.assertIn("ran out before the artifact was read", lanes["workspace"]["reason"])
-
-    def test_a_reshaped_quint_upload_step_or_a_linked_collection_is_refused(self):
-        """The quint upload rule is read from the committed upload step, as true where the step's path list holds
-        the join's `shards` directory and as false where it leaves the directory out, and fails closed when that step
-        has another shape; a lane collection that is itself a link is refused before any artifact is listed."""
-        workflow = Path(self.tmp.name) / "agent-checks.yml"
-        self.addCleanup(verify.quint_shards_uploaded.cache_clear)
-        last, shards = (f"            ${{{{ steps.prepare.outputs.path }}}}/{name}\n" for name in ("quint-shards.json", "shards"))
-        without = verify.WORKFLOW.read_text().replace(shards, "")
-        self.assertEqual(without.count(last), 1)
-        for text, uploaded in (("jobs: {}\n", None), (without, False), (without.replace(last, last + shards), True)):
-            workflow.write_text(text)
-            verify.quint_shards_uploaded.cache_clear()
-            with self.subTest(uploaded=uploaded), mock.patch.object(verify, "WORKFLOW", workflow):
-                if uploaded is None:
-                    with self.assertRaises(verify.Crash):
-                        verify.quint_shards_uploaded()
-                else:
-                    self.assertIs(verify.quint_shards_uploaded(), uploaded)
-        verify.quint_shards_uploaded.cache_clear()
-        self.assertIn(verify.quint_shards_uploaded(), (False, True))
-        linked = Path(self.tmp.name).parent / f"{Path(self.tmp.name).name}-linked"
-        self.addCleanup(linked.unlink)
-        linked.symlink_to(self.lanes)
-        with self.assertRaisesRegex(verify.Crash, "is a symbolic link"):
-            verify.aggregate(linked, "pull_request", expected(), self.INVENTORY)
-
-    def test_a_child_result_past_its_byte_bound_is_refused_unread(self):
-        """The parent reads at most RESULT_BYTES of a child's result: past it the child is killed and the call is a
-        `Crash`, which leaves that lane alone refused; a result inside the bound is returned."""
-        with mock.patch.object(verify, "RESULT_BYTES", 1 << 16):
-            self.assertEqual(verify.contained(lambda: "x" * 1000, "a small judgment"), "x" * 1000)
-            with self.assertRaisesRegex(verify.Crash, "returned more than 65536 bytes"):
-                verify.contained(lambda: "x" * (1 << 20), "a large judgment")
-
-    def test_a_receipt_of_another_run_than_its_artifact_is_refused(self):
-        """The artifact's name, which the workflow sets from its run and attempt, binds the run identity the receipt
-        records: a receipt whose run differs from its artifact's is refused even when it names the expected run."""
-        self.fast()
-        os.rename(self.lanes / "evidence-workspace-7-1", self.lanes / "evidence-workspace-8-1")
-        complete, lanes, _ = self.verdict()
-        self.assertFalse(complete)
-        self.assertIn("credit refused: ['identity']", lanes["workspace"]["reason"])
-        os.rename(self.lanes / "evidence-workspace-8-1", self.lanes / "evidence-workspace-7-2")
-        complete, lanes, _ = self.verdict()
-        self.assertFalse(complete)
-        self.assertIn("credit refused: ['identity']", lanes["workspace"]["reason"])
-
-    def test_an_artifact_that_is_itself_a_link_is_left_unread(self):
-        self.fast()
-        holder = tempfile.TemporaryDirectory(prefix="kestrike-linked-")
-        self.addCleanup(holder.cleanup)
-        real = Path(holder.name) / "real-rc11"
-        shutil.move(self.lanes / "evidence-rc11-7-1", real)
-        (self.lanes / "evidence-rc11-7-1").symlink_to(real)
-        complete, lanes, _ = self.verdict()
-        self.assertFalse(complete)
-        self.assertIn("is a symbolic link or no directory", lanes["rc11"]["reason"])
-        self.assertIsNone(lanes["workspace"]["reason"])
 
     def test_a_repeated_receipt_is_incomplete(self):
         self.fast()

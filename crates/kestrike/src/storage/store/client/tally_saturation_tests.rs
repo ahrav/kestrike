@@ -20,13 +20,3 @@ fn a_count_at_its_limit_and_a_total_past_it_saturate() {
     assert_eq!(tally.total(Tallied::Unknown), u64::MAX);
     assert_eq!(tally.total(Tallied::Unavailable), 0);
 }
-
-/// A tally whose total of each outcome is `totals[outcome]`, each count held under the shard class, for readers that
-/// map the totals at their bounds.
-pub(crate) fn totals(totals: [u64; Tallied::ALL.len()]) -> Tally {
-    let mut tally = Tally::default();
-    for outcome in Tallied::ALL {
-        tally.0[RecordClass::Shard as usize][outcome as usize] = totals[outcome as usize];
-    }
-    tally
-}

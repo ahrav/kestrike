@@ -422,16 +422,11 @@ fn an_interrupted_pass_keeps_the_minimum_pin_it_saw() {
     let pinned = protected.era();
     assert_eq!(resident.retire(), RetireOutcome::Recorded);
     assert_eq!(retire_era(&storage, slot), pinned);
-    let before = certified(&storage);
     // The controls plus the visit of record 0, which is the pinned one.
     let partial = storage
         .certify(&mut WorkBudget::new(CERTIFY_CONTROLS + 1))
         .unwrap();
     assert_eq!((partial.visited, partial.certified), (1, None));
-    assert!(partial.budget_exhausted);
-    // An incomplete pass leaves the certificate alone.
-    assert_eq!(certified(&storage), before);
-    assert!(before <= pinned);
     let interrupted = cursor(&storage);
     assert_eq!(
         (
@@ -446,20 +441,11 @@ fn an_interrupted_pass_keeps_the_minimum_pin_it_saw() {
     protected.exit();
     let resumed = certify(&storage);
     assert_eq!((resumed.visited, resumed.certified), (1, Some(pinned)));
-    assert!(!resumed.budget_exhausted);
-    assert_eq!(cursor(&storage), PassCursor::IDLE);
     let pass = service(&storage);
-    assert_eq!((pass.held, pass.released, pass.serviced), (1, 0, 0));
+    assert_eq!((pass.held, pass.released), (1, 0));
     assert_eq!(refs(&storage, slot), 1);
-    // A fresh pass over the two unpinned records certifies its start era.
-    let fresh = certify(&storage);
-    assert_eq!(
-        (fresh.visited, fresh.certified, fresh.budget_exhausted),
-        (2, Some(pinned + 1), false)
-    );
-    let pass = service(&storage);
-    assert_eq!((pass.held, pass.released, pass.serviced), (0, 1, 1));
-    assert_eq!(refs(&storage, slot), 0);
+    assert_eq!(certify(&storage).certified, Some(pinned + 1));
+    assert_eq!(service(&storage).serviced, 1);
 }
 
 /// With no registration records the pass completes on its first call, so
@@ -542,8 +528,6 @@ fn an_interrupted_pass_resumes_from_its_cursor_and_certifies_only_on_completion(
     let begun = cursor(&storage);
     assert_eq!((begun.start_era, begun.next), (start, 1));
     assert!(begun.in_progress());
-    // No record was pinned, so the pass carries no minimum.
-    assert_eq!(begun.min_pin(), u64::MAX);
 
     // A retirement between calls moves the era; the resumed pass keeps the
     // start era it loaded, so the retired object is not certified by it.

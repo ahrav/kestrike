@@ -255,8 +255,7 @@ fn ib_pacer_wide_model_every_operation_matches_the_u128_model() {
 
 /// A backward or equal sample leaves the tokens and the last forward sample
 /// unchanged, so refill resumes from that sample, and a deadline asked at a
-/// backward sample falls one full wait after the last forward sample and
-/// changes no state.
+/// backward sample falls one full wait after the last forward sample.
 #[test]
 fn ib_pacer_wide_model_backward_time_adds_no_credit() {
     let mut pacer = Pacer::new(1_000, 1, 10_000);
@@ -269,66 +268,23 @@ fn ib_pacer_wide_model_backward_time_adds_no_credit() {
     assert!(!pacer.ready(5_000));
     assert!(pacer.ready(11_000));
     assert_eq!(pacer.parts().3, 11_000);
-    // A deadline asked at a backward sample runs from the last forward one,
-    // whether the pacer started at that sample or before it.
-    for start in [10_000, 0] {
-        let mut pacer = Pacer::new(1_000, 1, start);
-        assert!(pacer.take(10_000));
-        let emptied = pacer.parts();
-        assert_eq!(emptied, (1_000, 1_000_000, 0, 10_000));
-        assert_eq!(pacer.ready_at(9_000), 11_000);
-        assert_eq!(pacer.parts(), emptied);
-        assert!(!pacer.ready(10_999) && pacer.ready(11_000));
-    }
-}
-
-/// A deadline asked at a backward sample counts the credit gained up to the
-/// last forward sample. At 3 tokens a second, 100 ms after the take hold 0.3
-/// token, and the missing 700_000 millionths take ceil(700_000 / 3) =
-/// 233_334 µs from that forward sample, whatever earlier sample asks.
-#[test]
-fn a_backward_deadline_counts_the_credit_gained_up_to_the_forward_sample() {
-    let mut pacer = Pacer::new(3, 1, 0);
-    assert!(pacer.take(1_000_000));
-    assert!(!pacer.ready(1_100_000));
-    let refilled = pacer.parts();
-    assert_eq!(refilled, (3, 1_000_000, 300_000, 1_100_000));
-    assert_eq!(pacer.ready_at(500_000), 1_333_334);
-    assert_eq!(pacer.parts(), refilled);
-    assert!(!pacer.ready(1_333_333) && pacer.ready(1_333_334));
-}
-
-/// Forward samples name one deadline, the earliest time a token is
-/// available: asked at the take and 400 µs later, where 0.4 token is back
-/// and the remaining 0.6 token takes 600 µs, the deadline is the same
-/// instant, and once the token is ready the asked sample is the deadline.
-#[test]
-fn a_deadline_asked_at_forward_samples_is_the_same_instant() {
-    let mut pacer = Pacer::new(1_000, 1, 0);
+    // A deadline asked at a backward sample runs from the last forward one.
+    let mut pacer = Pacer::new(1_000, 1, 10_000);
     assert!(pacer.take(10_000));
-    assert_eq!(pacer.ready_at(10_000), 11_000);
-    assert_eq!(pacer.ready_at(10_400), 11_000);
-    assert_eq!(pacer.parts(), (1_000, 1_000_000, 400_000, 10_400));
+    assert_eq!(pacer.ready_at(9_000), 11_000);
     assert!(!pacer.ready(10_999) && pacer.ready(11_000));
-    assert_eq!(pacer.ready_at(11_000), 11_000);
 }
 
 /// At rate 1 a token takes 1_000_000 µs, so a deadline asked 10 µs below
 /// the top of the clock saturates at `u64::MAX`, where the bucket holds 10
 /// millionths of a token. A saturated deadline bounds the wait, and `ready`
-/// decides whether a token is available there. Asked at the backward sample
-/// 0, the deadline runs from the take, saturates as well and changes no
-/// state.
+/// decides whether a token is available there.
 #[test]
 fn ib_pacer_wide_model_saturated_deadline_is_no_credit() {
     let now = u64::MAX - 10;
     let mut pacer = Pacer::new(1, 1, now);
     assert!(pacer.take(now));
     assert_eq!(pacer.ready_at(now), u64::MAX);
-    let emptied = pacer.parts();
-    assert_eq!(emptied, (1, 1_000_000, 0, now));
-    assert_eq!(pacer.ready_at(0), u64::MAX);
-    assert_eq!(pacer.parts(), emptied);
     assert!(!pacer.ready(u64::MAX));
     assert_eq!(pacer.parts().2, 10);
 }

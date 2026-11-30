@@ -21,8 +21,8 @@ use super::test_platform::TestPlatform;
 use super::{ReserveError, SlotIndex, Storage, WorkBudget};
 
 thread_local! {
-    /// The storage the interposed step acts on: it withdraws the storage's readiness or its authority.
-    pub(super) static PAUSED: Cell<Option<&'static Storage<TestPlatform>>> = const { Cell::new(None) };
+    /// The storage whose readiness the interposed step withdraws.
+    static PAUSED: Cell<Option<&'static Storage<TestPlatform>>> = const { Cell::new(None) };
 }
 
 /// Withdraws the paused storage's readiness, leaving its admission cutoff

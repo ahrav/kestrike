@@ -84,16 +84,7 @@ pub struct RequestKey(Keyed);
 impl RequestKey {
     /// The request key of `host_key`, in an HMAC domain of its own.
     pub fn derive(host_key: &[u8; 32]) -> Self {
-        Self::of(&Self::value(host_key))
-    }
-
-    pub fn value(host_key: &[u8; 32]) -> [u8; 32] {
-        hmac(host_key, &[KEY_DOMAIN])
-    }
-
-    /// Callers must supply the output of [`RequestKey::value`] for the host.
-    pub fn of(value: &[u8; 32]) -> Self {
-        Self(keyed(value))
+        Self(keyed(&hmac(host_key, &[KEY_DOMAIN])))
     }
 }
 

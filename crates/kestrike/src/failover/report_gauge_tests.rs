@@ -37,9 +37,8 @@ const LAST: (u64, u64) = (20, 30);
 /// The delta blocks the record's replay requires: from the cut, which lies above the first suffix's start, to
 /// the end of the last suffix.
 const REQUIRED: u64 = LAST.1 - CUT;
-/// The delta region of the layout `volume_record` gives: 64 units less the root area, the activation unit and 3
-/// slots of 2 units.
-const REGION: u64 = 64 - (crate::failover::records::FIRST_SLOT_UNIT + 3 * 2);
+/// The delta region of the layout `volume_record` gives: 64 units less the first and 3 slots of 2 units.
+const REGION: u64 = 64 - (1 + 3 * 2);
 /// The bound of the ancestry gauge, the longest chain a record keeps.
 const CHAIN: u64 = 4;
 /// The resources the full gauge counts: the ancestry, the delta history and the recovery I/O share.

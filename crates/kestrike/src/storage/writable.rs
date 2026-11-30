@@ -4,8 +4,7 @@
 //! It returns `Superseded` when the decision was made for other lengths or under a record format other than this storage's. An object of several extents is claimed through a builder: its whole charge is promised and every extent placed before the shard hold. [`FillAttempt::promise_storage`] starts that claim as a [`PlacingFill`], whose [`place`](PlacingFill::place) calls each place the extents one call's budget funds and whose [`reserve_storage`](PlacingFill::reserve_storage) runs the shard hold once every extent is placed, so a caller bounds each call's work and the placement spans calls; `FillAttempt::reserve_storage` drives the same owner to completion within its one budget.
 //! Drained and geometry refusals precede the cutoff read, so `TornDown` and `Layout` are possible after close, as they are for the decision itself; the `MultipleExtents` refusal of a volume without a sequence arena follows it.
 //! The extent claim follows [`Storage::reserve`], or for an object of several extents [`Storage::promise`] and its placements, outside the shard hold and shares the caller's budget.
-//! Each placement of an object of several extents reads the volume's readiness word under the pool gate before it writes, as the claim and the promise do, so a placement after the owner's close or a withdrawal places nothing; a waiting placement's proven no-run `PayloadFull` precedes that read and claims nothing, so the placement refuses `Closed` at its first retry that reaches the gate.
-//! The shard gate is then taken within the caller's tries; under it the cutoff is read once more, the readiness word too for a placement completed in an earlier call, and the record is revalidated: it must still carry this attempt's serial, undeparted and unrevoked, and this attempt's key.
+//! The shard gate is then taken within the caller's tries; under it the cutoff is read once more and the record is revalidated: it must still carry this attempt's serial, undeparted and unrevoked, and this attempt's key.
 //! Before the shard gate the key's fingerprint is routed again; a route to a shard other than the record's returns `Superseded`.
 //! After the record check, under the same hold, the `place_claim` module claims the key's index place, one pending pair and one additional key against `V + P_index <= N`, and two `Shared` lease credits, the publisher's and the terminal read right's, and the record's place word names the place; a refused claim takes none of them.
 //! The same hold marks the record's row upload-granted with the allocation and both lengths, so a follower may join the fill from then on.
@@ -252,6 +251,8 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     extent: Extent,
     /// The write set and its staged buffers, from the first `receive` on.
     staging: Option<Staging<'a>>,
+    /// Whether the last `receive` returned `Ok` after a submit it made was refused for the call's budget.
+    budget_refused: bool,
     /// Whether the last `receive` returned `Ok` after a submit it made was refused, for the call's budget or by the volume.
     submit_refused: bool,
 }
@@ -412,14 +413,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
                 return Err(error);
             }
         };
-        revalidated(
-            storage,
-            record,
-            reservation,
-            ReadinessRead::Skipped,
-            tries,
-            budget,
-        )
+        revalidated(storage, record, reservation, tries, budget)
     }
 
     /// [`reserve_storage`](Self::reserve_storage) for an object of several
@@ -508,15 +502,6 @@ impl<P: Platform> Drop for KeepOnUnwind<'_, '_, P> {
     }
 }
 
-/// Whether a revalidation under the shard gate reads the readiness word.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReadinessRead {
-    /// The revalidation leaves the word unread: a one-extent claim read it under the pool gate in the same call, and a publication serves a fill granted its hold earlier.
-    Skipped,
-    /// The revalidation reads the word: the shard hold of a placement completed in an earlier call.
-    Read,
-}
-
 /// Takes the shard hold for `record` and builds the owner of `reservation`, or disposes of the reservation and departs the record.
 // Forced inline, as `reserve_storage` is, so the one-extent owner returns in registers.
 #[inline(always)]
@@ -524,7 +509,6 @@ fn revalidated<'s, 'a, P: Platform>(
     storage: &'s Storage<P>,
     record: AttemptRecord<'s>,
     reservation: ManuallyDrop<ExtentReservation<'s, P>>,
-    readiness: ReadinessRead,
     tries: usize,
     budget: &mut WorkBudget,
 ) -> Result<WritableFill<'s, 'a, P>, FillReserveError> {
@@ -534,15 +518,7 @@ fn revalidated<'s, 'a, P: Platform>(
     }
     let layout = reservation.layout();
     let lengths = (layout.record().metadata_len(), layout.record().body_len());
-    match revalidate(
-        storage,
-        &record,
-        reservation.id(),
-        lengths,
-        readiness,
-        tries,
-        budget,
-    ) {
+    match revalidate(storage, &record, reservation.id(), lengths, tries, budget) {
         // The owner is built once, in the caller's slot, only for a reservation that succeeds.
         Ok(()) => {
             let object = Object::of(&reservation.layout(), &storage.record);
@@ -556,6 +532,7 @@ fn revalidated<'s, 'a, P: Platform>(
                 object,
                 extent,
                 staging: None,
+                budget_refused: false,
                 submit_refused: false,
             })
         }
@@ -617,7 +594,7 @@ impl<'s, P: Platform> PlacingFill<'s, P> {
     ///
     /// # Errors
     ///
-    /// [`Builder::place`]'s refusals as [`FillReserveError`]: `TornDown`, `BudgetExhausted` for a budget below `place_steps`, `Contended` for a busy gate, `Bootstrapping`, `Withdrawn` or `Closed` from the readiness word read under the gate, and `PayloadFull` when the first pass finds no free run. Every refusal leaves the placement as it was, apart from `PayloadFull`, which sets [`waiting`](Self::waiting), so the caller retries with another budget, once extents return, or aborts.
+    /// [`Builder::place`]'s refusals as [`FillReserveError`]: `TornDown`, `BudgetExhausted` for a budget below `place_steps`, `Contended` for a busy gate, and `PayloadFull` when the first pass finds no free run. Every refusal leaves the placement as it was, apart from `PayloadFull`, which sets [`waiting`](Self::waiting), so the caller retries with another budget, once extents return, or aborts.
     pub fn place(&mut self, budget: &mut WorkBudget) -> Result<bool, FillReserveError> {
         if self.builder.is_complete() {
             return Ok(true);
@@ -650,7 +627,7 @@ impl<'s, P: Platform> PlacingFill<'s, P> {
     ///
     /// # Errors
     ///
-    /// The revalidation's refusals of [`FillReserveError`], with the readiness word's `Bootstrapping`, `Withdrawn` or `Closed` after the cutoff's `Closed`; every variant consumes the placement and the attempt.
+    /// The revalidation's refusals of [`FillReserveError`]; every variant consumes the placement and the attempt.
     ///
     /// # Panics
     ///
@@ -679,14 +656,7 @@ impl<'s, P: Platform> PlacingFill<'s, P> {
         let reservation =
             ManuallyDrop::new(builder.into_reservation(AllocationLayout::of_extent(first)));
         let record = attempt.into_record();
-        revalidated(
-            storage,
-            record,
-            reservation,
-            ReadinessRead::Read,
-            tries,
-            budget,
-        )
+        revalidated(storage, record, reservation, tries, budget)
     }
 
     /// Ends the placement: refunds the unplaced charge, parks the slot so service returns the placed extents and the block, and departs the attempt's record.
@@ -813,6 +783,11 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             .unwrap_or(0)
     }
 
+    /// Whether the last [`receive`](Self::receive) or [`receive_verified`](Self::receive_verified) returned `Ok` after a submit it made was refused for its budget, so a segment waits staged for a call with budget.
+    pub fn budget_refused(&self) -> bool {
+        self.budget_refused
+    }
+
     /// Whether the last [`receive`](Self::receive) or [`receive_verified`](Self::receive_verified) returned `Ok` after a submit it made was refused, for its budget or by the volume, so a segment waits staged for the next call, which retries it with or without new bytes.
     pub fn submit_refused(&self) -> bool {
         self.submit_refused
@@ -885,6 +860,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 let crc = volume.crc();
                 crc.from_zero(checksum, &crc.zero_run(input.len() as u64))
             });
+        self.budget_refused = false;
         self.submit_refused = false;
         if !volume.serves(self.storage) {
             return Err(ReceiveError::ForeignVolume);
@@ -1015,7 +991,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             taken += count;
             // A refusal leaves its segment staged; the next call retries it before taking a byte.
             if at + count as u64 == end
-                && flush(
+                && let Err(refusal) = flush(
                     staging,
                     &mut self.reservation,
                     &self.record,
@@ -1024,8 +1000,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     received + count as u64,
                     budget,
                 )
-                .is_err()
             {
+                self.budget_refused = matches!(refusal, ReceiveError::Budget(_));
                 self.submit_refused = true;
                 break;
             }
@@ -1455,7 +1431,6 @@ fn revalidate<P: Platform>(
     record: &AttemptRecord<'_>,
     id: AllocationId,
     lengths: (u32, u32),
-    readiness: ReadinessRead,
     tries: usize,
     budget: &mut WorkBudget,
 ) -> Result<(), FillReserveError> {
@@ -1488,7 +1463,7 @@ fn revalidate<P: Platform>(
     probe::note(Primitive::GateTaken);
     // SAFETY: the storage is live, `table` is one of its root image's tables, and the gate hold just taken makes the keys' `&mut` the only reference into them for the hold.
     let hold = unsafe { storage.fill_hold(table) };
-    let outcome = check(storage, &hold, record, readiness, budget).and_then(|()| {
+    let outcome = check(storage, &hold, record, budget).and_then(|()| {
         // SAFETY: as for the fill hold, under the same gate hold.
         let mut tables = Tables {
             shard: image,
@@ -1509,24 +1484,17 @@ fn revalidate<P: Platform>(
     outcome
 }
 
-/// The revalidation under the gate: the cutoff, the readiness word when `readiness` is `Read`, then one paid visit of the record and one paid comparison of its key.
+/// The revalidation under the gate: the cutoff, then one paid visit of the record and one paid comparison of its key.
 #[inline(always)]
 pub(super) fn check<P: Platform>(
     storage: &Storage<P>,
     hold: &FillHold<'_, '_>,
     record: &AttemptRecord<'_>,
-    readiness: ReadinessRead,
     budget: &mut WorkBudget,
 ) -> Result<(), FillReserveError> {
     // `SeqCst` orders this reservation with concurrent close operations.
     if storage.closed().load(Ordering::SeqCst) {
         return Err(FillReserveError::Closed);
-    }
-    // A placement completed in an earlier call read the word only at its placements, so a close or a withdrawal since then refuses the hold before it claims anything.
-    if readiness == ReadinessRead::Read
-        && let Some(refusal) = storage.readiness.fill_refusal()
-    {
-        return Err(refusal.into());
     }
     budget.debit(WorkKind::Visit)?;
     probe::note(Primitive::Load);

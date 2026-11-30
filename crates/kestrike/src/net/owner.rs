@@ -2054,16 +2054,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.poll_report()
     }
 
-    /// `polled`, a value [`Self::poll_report`] returned, or `NotSole::Unreadable` for a Report submitted at or before
-    /// the last clock fault's deadline sample
-    /// ([`Volume::polled_since_fault`](crate::storage::Volume::polled_since_fault)).
-    pub fn polled_since_fault(
-        &self,
-        polled: Result<crate::storage::PolledReport, crate::failover::evidence::NotSole>,
-    ) -> Result<crate::storage::PolledReport, crate::failover::evidence::NotSole> {
-        self.volume.polled_since_fault(polled)
-    }
-
     /// The serving clock's reading at the authority's latest deadline sample, the time base of
     /// `Event::Refresh` and `Event::ReadFailed`.
     pub fn serving_sample(&self) -> u64 {

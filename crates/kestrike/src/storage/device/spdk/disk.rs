@@ -356,8 +356,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// The attached driver admits reservation commands that name the
     /// authority's key and pair and encode their payload, and refuses every
     /// read and write `NotVerified` until a gate pass for the own pair admits
-    /// them ([`Disk::admit_medium`]): the fresh fencer's before its write of
-    /// the activation unit, or the volume's.
+    /// them ([`Disk::admit_medium`]): the fresh fencer's before its unit-0
+    /// write, or the volume's.
     ///
     /// `metadata` confirms the instance ID and availability zone the
     /// assignment names, and that confirmation is as strong as the provider:

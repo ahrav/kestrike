@@ -128,7 +128,8 @@ fn each_absent_cause_counts_once_and_binds_the_absent_pair() {
 /// A volume whose production reader finds no segment publishes the absent pair, reports the segment missing, counts one untrusted cause, and serves until its monotonic deadline.
 #[test]
 fn a_reader_over_absent_files_publishes_absent_pairs_and_lives_as_before() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "volume-clock-absent", 0o777);
+    let dir = std::env::temp_dir().join(format!("volume-clock-absent-{}", std::process::id()));
+    std::fs::create_dir(&dir).expect("a fresh, empty test directory");
     let clock = SegmentV2::open(
         &dir.join("shm0"),
         &dir.join("vmclock0"),

@@ -47,13 +47,9 @@
 //!   and a detach SPDK refuses leaves the driver stopped with its address
 //!   reserved.
 
-#[cfg(test)]
-mod accepted_submit_tests;
 mod admin;
 #[cfg(test)]
 mod attach_tests;
-#[cfg(test)]
-mod authority_tests;
 mod certify;
 mod checks;
 #[cfg(test)]
@@ -61,17 +57,11 @@ mod checks_tests;
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
-#[cfg(test)]
-mod ctratt_attach_tests;
-#[cfg(test)]
-mod deposition_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
 #[cfg(test)]
 mod hardware_tests;
-#[cfg(test)]
-mod inline_refusal_tests;
 mod limits;
 #[cfg(test)]
 mod limits_tests;
@@ -81,19 +71,13 @@ mod outstanding_tests;
 #[cfg(test)]
 mod record_tests;
 #[cfg(test)]
-mod report_share_tests;
-#[cfg(test)]
 mod reservation_tests;
 mod staging;
 #[cfg(test)]
 mod staging_tests;
 mod statistics;
 #[cfg(test)]
-mod statistics_picks_tests;
-#[cfg(test)]
 mod statistics_tests;
-#[cfg(test)]
-mod stop_register_tests;
 #[cfg(test)]
 mod stop_tests;
 

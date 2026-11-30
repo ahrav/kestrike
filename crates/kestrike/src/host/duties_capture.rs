@@ -335,9 +335,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// Starts a pass when the policy is due, the tenure open reached `Opened`, the last view read this tenure's
     /// shard record, and the set is on the owner thread. A refused start waits one view period. A halted tenure
-    /// refuses every later start from the first turn on which one is due. The log reopen's placement, owed after an
-    /// open that settled with the log closed, takes the capture mutex before the start and shares its outcomes: a
-    /// busy mutex keeps the start owed, and a poisoned mutex or a closed storage refuses every later start.
+    /// refuses every later start from the first turn on which one is due.
     fn start<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -360,8 +358,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.planned_pass(None, Published::Refused);
             return Pass::Idle;
         }
-        // A planned exit under way and an accepted restart each hold the elective starts.
-        if (self.roll_active() || self.restart_accepted()) && !planned {
+        if self.roll_active() && !planned {
             return Pass::Idle;
         }
         let (planned_restart, fill_stopped) = (planned, planned);
@@ -387,25 +384,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         let free = possible.free_slot().is_some();
         let view_us = self.periods.view_us;
-        // `with_suffix` fails `Unavailable`, `Poisoned` or `Closed`, each an error the start's own arms read. `place`
-        // positions a log that never opened and leaves an opened one as it is.
-        let placed = match (self.open_again, &self.read) {
-            (true, Some(read)) => {
-                let start = checkpoint::suffix_start(read.value());
-                owner.storage().with_suffix(|log| log.place(start))
+        if self.open_again
+            && let Some(read) = &self.read
+        {
+            let start = checkpoint::suffix_start(read.value());
+            if owner.storage().with_suffix(|log| log.place(start)).is_err() {
+                return Pass::Idle;
             }
-            _ => Ok(false),
-        };
+        }
         let capture = self.counts();
-        let started = placed.and_then(|_| {
-            (owner.storage()).try_start_capture(
-                &mut capture.policy,
-                nanos(now),
-                planned_restart,
-                fill_stopped,
-                free,
-            )
-        });
+        let started = (owner.storage()).try_start_capture(
+            &mut capture.policy,
+            nanos(now),
+            planned_restart,
+            fill_stopped,
+            free,
+        );
         match started {
             Ok(Some(started)) => {
                 capture.serving_due = serving_due;
@@ -417,9 +411,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             }
             Ok(None) | Err(CaptureError::Unavailable) => Pass::Idle,
-            // A poisoned capture mutex, a closed storage and a drained one, at the placement or at the start, refuse
-            // every later start.
-            Err(CaptureError::Poisoned | CaptureError::Closed | CaptureError::Drained) => {
+            // A poisoned capture mutex and a closed storage refuse every later start.
+            Err(CaptureError::Poisoned | CaptureError::Closed) => {
                 capture.start_at = u64::MAX;
                 self.release(owner);
                 self.planned_pass(None, Published::Refused);

@@ -11,7 +11,7 @@
 //!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties: a lost
 //!   device, a poisoned owner, or an authority that withdrew or closed with an exit.
 
-use super::super::link::{Inbound, Link, Request, Run, Status};
+use super::super::link::{Inbound, Link, Request, Status};
 use super::Duties;
 use crate::failover::report::{Observed, Phase, RecoveryStatus};
 use crate::failover::serving::{Event, State};
@@ -24,8 +24,7 @@ pub const STATUS_US: u64 = 1_000_000;
 /// The link an owner process publishes its status to and drains its inbox from.
 pub struct Linked<'l> {
     pub link: &'l Link,
-    /// The process id and incarnation every status names, as the starter gave them to this run.
-    pub run: Run,
+    pub pid: u32,
     /// The status period on the serving clock, in microseconds. The publisher caps it at [`STATUS_US`], the period
     /// the agent's staleness bound counts in, so a live owner's status stays fresh between publications, and reads
     /// zero as [`STATUS_US`].
@@ -183,7 +182,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if !last && now < linking.status_at && linking.phase == Some(phase) {
             return;
         }
-        let (link, run) = (linking.linked.link, linking.linked.run);
+        let (link, pid) = (linking.linked.link, linking.linked.pid);
         let observed = self.observed();
         let authority = owner.authority_report();
         let reads = owner.volume_report();
@@ -200,7 +199,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             ..Status::idle(
                 owner.tenure().shard(),
                 self.records.holder.volume,
-                run,
+                pid,
                 phase,
             )
         };

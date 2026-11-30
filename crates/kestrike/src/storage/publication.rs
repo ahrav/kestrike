@@ -36,7 +36,7 @@ use super::slot::expired;
 use super::tables::Naming;
 use super::volume::Volume;
 use super::word;
-use super::writable::{FillReserveError, ReadinessRead, WritableFill, check};
+use super::writable::{FillReserveError, WritableFill, check};
 use crate::index::{Busy, RouteError, terminate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,7 +426,7 @@ fn install<'s, P: Platform>(
     super::prefetch::hint(slot_word.as_ptr().cast());
     // SAFETY: the index mapping is owned and initialized while the storage is live; `guard` holds the shard gate, which excludes every other access to the fill keys and the stack for as long as `fills` and `hold` live.
     let (fills, hold) = unsafe { (storage.fill_hold(table), shard.hold(&index.mapping)) };
-    match check(storage, &fills, record, ReadinessRead::Skipped, budget) {
+    match check(storage, &fills, record, budget) {
         Ok(()) => {}
         Err(FillReserveError::Corrupt) => return Err(refuse(fail_closed(guard).into())),
         Err(error) => return Err(refuse(released(guard, error.into()))),
@@ -618,7 +618,6 @@ fn install<'s, P: Platform>(
                 pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded);
             }
             pool.capture_insert(&capture, id.slot_index());
-            capture.joined(recorded);
             store(&tables.hold, &route, id, &placement);
             custody.advance(phase::STORED);
             cut(Cut::MidStores);
