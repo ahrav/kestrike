@@ -609,6 +609,21 @@
      "path": "crates/kestrike/src/failover/zone_loop/sources.rs",
      "symbol": "pub trait RequestSink",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/status.rs",
+     "symbol": "pub fn document",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "fn admits",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub struct Exit",
+     "sha256": null
     }
    ],
    "alarms": [],

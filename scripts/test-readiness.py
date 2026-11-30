@@ -3860,6 +3860,104 @@ class Runbooks(unittest.TestCase):
             assert row is not None, name
             self.assertIn("[RB-emergency-stop](RB-emergency-stop.md) step 4", row.group(), name)
 
+    def test_a_committed_emergency_stop_reads_the_authorizations_end_on_the_loops_clock_and_waits_out_its_abandons(
+            self):
+        # The gate compares `until_us` with the loop's clock. A wall-clock reading is far above it, and an abandon
+        # sent on that reading goes out under a current authorization and frees a slot the wave fills again.
+        status = (ROOT / "crates/kestrike-reconciler/src/status.rs").read_text(encoding="utf-8")
+        for printed in ('"observed_us": context.now_us', '"observed_at_us": context.wall_us'):
+            with self.subTest(printed):
+                self.assertEqual(status.count(printed), 1, printed)
+        lapse = self.step("RB-emergency-stop.md", 2)
+        action = lapse.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        with self.subTest("the loop's clock is named ahead of the bound it is compared with"):
+            self.assertIn("`observed_us` in `status.json`", action.partition("`until_us`")[0])
+        for mark in ("`observed_at_us` is the wall clock", "no input of the gate",
+                     "Once `observed_us` reads at or above the authorization's `until_us`"):
+            with self.subTest(mark):
+                self.assertIn(mark, action)
+        timeout = lapse.partition("**Timeout:**")[2].partition("- **Deviation:**")[0]
+        for mark in ("a document whose `observed_us` reads at or above `until_us`",
+                     "one tick for the deploy phase that decides the abandons",
+                     "one more for each repeat of the list read"):
+            with self.subTest(mark):
+                self.assertIn(mark, timeout)
+
+    def test_a_committed_emergency_stop_blocks_on_the_controllers_stop_command(self):
+        # No file of this tree holds the controller or its stop, so each place that rests on the stop carries the
+        # marker the activation audit lists a step by.
+        stop = (ROOT / rd.RUNBOOKS / "RB-emergency-stop.md").read_text(encoding="utf-8")
+        row = re.search(r"^\| Required access \|.*$", stop, re.M)
+        assert row is not None
+        access = row.group().partition("`{deploy_controller}`")[2].partition("The control that closes")[0]
+        for mark in ("`{controller_stop}`", rd.TBD, "(O-12)"):
+            with self.subTest("Required access", mark=mark):
+                self.assertIn(mark, access)
+        halt = self.step("RB-emergency-stop.md", 1)
+        action = halt.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        command = action.partition("`{controller_stop}`")[2].partition("Under the O-12 assumption")[0]
+        for mark in (rd.TBD, "(O-12)", "`ZoneLoop::command`, has no production caller on this tree"):
+            with self.subTest("step 1 Action", mark=mark):
+                self.assertIn(mark, command)
+        deviation = halt.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        with self.subTest("step 1 Deviation"):
+            self.assertIn("the operator file names no stop command", deviation)
+
+    def test_a_committed_emergency_stop_reads_a_resumed_handoffs_retry_as_no_wave_admission(self):
+        # Past the authorization's end the gate still admits the one retry of a handoff that resumed in place, so
+        # step 2's Action names the states that retry shows.
+        lapse = self.step("RB-emergency-stop.md", 2)
+        action = lapse.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        # A document's `gate` stays the outcome of a phase before the end while no deploy phase runs, so the order
+        # of the documents proves no phase past the end; the abandons rest on the clock alone.
+        phase = action.partition("A document's `gate` is")[2].partition("The gate reads `Held` with reason")[0]
+        for mark in ("the outcome of the last deploy phase that ran before its tick",
+                     "a tick runs a deploy phase only inside a `ZoneLoop::actuate` call the loop accepts",
+                     "leaves the earlier outcome in the documents that follow",
+                     "only from a document that follows a deploy phase proved at or above `until_us`",
+                     "`ZoneLoop::actuate` has no production caller on this tree", rd.TBD,
+                     "The abandons below wait for no such proof"):
+            with self.subTest("the document that shows a phase past the end", mark=mark):
+                self.assertIn(mark, phase)
+        with self.subTest("document order alone proves no phase past the end"):
+            self.assertNotIn("judge the gate past the end from a later document", action)
+        retry = action.partition("An unreleased handoff that resumed in place")[2].partition(
+            "If the expiry cannot be proved")[0]
+        for mark in ("`Gate::advance` runs `Gate::retry` ahead of its authorization check",
+                     "`Held` with `Resumed`", "`Verifying` under a refusal the gate waits out",
+                     "`Admitting` on the tick that admits the retry",
+                     "an `Abandon` of the handoff it replaced abandons the retry"):
+            with self.subTest("step 2 Action", mark=mark):
+                self.assertIn(mark, retry)
+        deviation = lapse.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        # No reading of the step excuses an admission past the end: the owner's entry keeps `resumed-*` until its
+        # owner takes another request, and a `Handoff` command's admission shows no `Admitting`. So every action
+        # admitted after the end escalates, the gate's own retry included, and the escalation's owner closes that one.
+        for mark in ("an action is admitted after the authorization's end: escalate, whatever the action",
+                     "One rule covers a restart of the release, the transfer of a `Handoff` command and the gate's "
+                     "one retry",
+                     "no reading of this step excuses it",
+                     "until that owner takes another request",
+                     "it cannot tell the retry from a wave admission under a renewed authorization",
+                     "`{escalation_owner}` closes the escalation where the admitted action is the retry",
+                     "only in a document that follows a deploy phase proved at or above `until_us`",
+                     "where the proof cannot be had, escalate",
+                     "A `Handoff` command's admission reads no `Admitting`",
+                     "an action on the list whose `admitted_us` reads at or above `until_us`",
+                     "the abandon does not replace the escalation"):
+            with self.subTest("step 2 Deviation", mark=mark):
+                self.assertIn(mark, deviation)
+        for excuse in ("is no deviation", "unless", "is a `Handoff` command taken from the queue",
+                       "in a later document than the one whose"):
+            with self.subTest("step 2 Deviation excuses no admission", excuse=excuse):
+                self.assertNotIn(excuse, deviation)
+        stop = (ROOT / rd.RUNBOOKS / "RB-emergency-stop.md").read_text(encoding="utf-8")
+        verification = re.search(r"^\| Verification \|.*$", stop, re.M)
+        assert verification is not None
+        with self.subTest("Verification"):
+            self.assertIn("whose ticks can read `verifying` or `admitting`",
+                          verification.group().partition("the gate's own retry of a resumed handoff")[2])
+
     def test_a_runbook_item_cites_an_index_entry(self):
         slug = SLUG
         record = edited(lambda r: item(r, "runbook-coverage").update(source=f"runbook:{slug}"))
