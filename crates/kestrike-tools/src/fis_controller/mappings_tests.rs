@@ -1,9 +1,9 @@
 use std::fs;
-use std::io;
+use std::io::{self, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::{
     LISTED_BYTES, LISTED_VALUES, MAPPINGS_BYTES, VOLUME_ID_BINDINGS, fill, read_closing, record,
@@ -83,10 +83,23 @@ fn an_interrupted_metadata_read_of_the_mappings_file_is_tried_again() {
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
 
+fn placed(file: &fs::File, asked: usize, read: usize) -> io::Result<()> {
+    let mut file = file;
+    let expected = if asked == 1 { 0 } else { read };
+    assert_eq!(
+        file.stream_position()?,
+        u64::try_from(expected).expect("a length fits 64 bits"),
+        "the descriptor's offset at metadata check {asked}"
+    );
+    Ok(())
+}
+
 /// `read_closing` checks the open descriptor's metadata before and after reading the bytes.
 /// `read_closing` returns an error if the file size, modification time or change time differs
-/// between the two checks. The last rewrite keeps the size and the modification time, so its
-/// refusal rests on the change time alone.
+/// between the two checks. The descriptor's offset shows that the first check precedes the read
+/// and the second follows it. When size, change time, and whole modification-time seconds match,
+/// `read_closing` rejects a rewrite if the modification-time nanoseconds differ. When size and
+/// modification time match, `read_closing` rejects a rewrite if the change time differs.
 #[test]
 fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let scratch = scratch();
@@ -100,6 +113,7 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let mut asked = 0;
     let ahead = |file: &fs::File| {
         asked += 1;
+        placed(file, asked, local.len())?;
         let read = file.metadata();
         if asked == 1 {
             fs::write(&path, &local).expect("the mappings file is rewritten in place");
@@ -113,6 +127,7 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let mut asked = 0;
     let behind = |file: &fs::File| {
         asked += 1;
+        placed(file, asked, EBS.len())?;
         if asked == 2 {
             fs::write(&path, &EBS[1..]).expect("the mappings file is rewritten in place");
         }
@@ -125,6 +140,7 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let mut asked = 0;
     let touched = |file: &fs::File| {
         asked += 1;
+        placed(file, asked, EBS.len())?;
         if asked == 2 {
             let earlier = file.metadata()?.modified()? - std::time::Duration::from_secs(60);
             let writer = fs::OpenOptions::new().write(true).open(&path)?;
@@ -137,6 +153,40 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
         got, changed,
         "the same size under another modification time"
     );
+    assert_eq!(asked, 2);
+    let whole = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    for _ in 0..64 {
+        fs::write(&path, EBS).expect("the mappings file is written");
+        let mut asked = 0;
+        let mut checks = Vec::new();
+        let nanos = |file: &fs::File| {
+            asked += 1;
+            placed(file, asked, EBS.len())?;
+            let writer = fs::OpenOptions::new().write(true).open(&path)?;
+            let part = if asked == 1 { 0 } else { 500 };
+            writer.set_modified(whole + Duration::from_millis(part))?;
+            let seen = file.metadata()?;
+            checks.push(seen.clone());
+            Ok(seen)
+        };
+        let got = read_closing(&path, nanos, close).map_err(|error| error.to_string());
+        assert_eq!(
+            got, changed,
+            "the same size and second under other nanoseconds"
+        );
+        let [first, second] = checks.as_slice() else {
+            panic!("the read makes two metadata checks");
+        };
+        assert_eq!(
+            (second.len(), second.mtime()),
+            (first.len(), first.mtime()),
+            "the rewrite keeps the size and the second"
+        );
+        assert_ne!(second.mtime_nsec(), first.mtime_nsec());
+        if (second.ctime(), second.ctime_nsec()) == (first.ctime(), first.ctime_nsec()) {
+            break;
+        }
+    }
     fs::write(&path, EBS).expect("the mappings file is written");
     let local = String::from_utf8_lossy(EBS)
         .replace("1d0f:8061", "1d0f:cd01")
@@ -145,6 +195,7 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let mut asked = 0;
     let restored = |file: &fs::File| {
         asked += 1;
+        placed(file, asked, EBS.len())?;
         if asked == 2 {
             let first = file.metadata()?;
             fs::write(&path, &local)?;
