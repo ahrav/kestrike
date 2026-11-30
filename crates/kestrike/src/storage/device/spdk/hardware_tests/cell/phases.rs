@@ -59,10 +59,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     }
 
     fn halt(&mut self, tenure: Tenure<'_, 'a, R::Disk>, cut: Cut) -> Cut {
-        match stop(self.rig, tenure) {
-            Ok(()) => cut,
-            Err(stop) => Cut::new(format!("{}; stop {}", cut.what, stop.what)),
-        }
+        cut.behind(stop(self.rig, tenure))
     }
 
     fn live<'s, T>(
