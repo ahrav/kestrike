@@ -25,6 +25,7 @@ use super::fixture::{
 const ROLE: &str = "MUTANTS_DIFF_WINDOW";
 const PLACE: &str = "MUTANTS_DIFF_PLACE";
 const ARGS: &str = "MUTANTS_DIFF_ARGS";
+/// The environment variable named by `STARTED` identifies the window's start directory.
 const STARTED: &str = "MUTANTS_DIFF_STARTED";
 const PASSED: &str = "the window passed: ";
 const SPAWN_CASE: &str = "mutants_diff::signals::a_signal_during_a_spawn_stops_the_new_process";

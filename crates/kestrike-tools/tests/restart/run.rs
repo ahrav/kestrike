@@ -48,6 +48,7 @@ pub(crate) struct Start {
 }
 
 impl Start {
+    /// The child finds the token through `variable`, which `of` sets in `command`'s environment.
     pub(crate) fn of(command: &mut Command, variable: &str) -> Self {
         let made = Removed::new("start");
         let place = made.0.clone();
@@ -136,6 +137,7 @@ pub(crate) fn role_needs_its_token(case: &str, variables: &[&str], token: &str, 
     with_shell_token(case, variables, token).refused(sentence);
 }
 
+/// `Removed` recursively removes its directory under `CARGO_TARGET_TMPDIR` on drop.
 struct Removed(PathBuf);
 
 impl Removed {
@@ -556,6 +558,8 @@ fn a_claimed_start_answers_each_later_question_the_same() {
     print!("{TWICE_RAN}");
 }
 
+/// A start's directory stands under `CARGO_TARGET_TMPDIR`, so the child passes while `TMPDIR` names
+/// a missing directory.
 #[test]
 fn a_start_needs_no_usable_temporary_directory() {
     let missing = Removed::new("missing").0.join("missing");
