@@ -3,13 +3,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{Closed, Soak, SoakConfig, SoakFailure};
-use crate::bind::{Host, NvmeBinding, OwnerLock};
+use crate::bind::{Host, OwnerLock};
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
+use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, hold, stop};
-use crate::storage::device::{ReservationLimits, attaches_kind};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use crate::storage::{
     BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EngineBudget,
@@ -408,18 +408,6 @@ fn storage_indexed(
     })
 }
 
-/// Rejecting a binding kind outside the driver's attach path leaves the soak
-/// store unchanged.
-pub(super) fn session(lock: &mut OwnerLock, nvme: &NvmeBinding) -> Result<Session, String> {
-    if !attaches_kind(nvme.kind) {
-        return Err(format!(
-            "the mappings record kind {}, which the driver does not attach",
-            nvme.kind
-        ));
-    }
-    super::store::session(lock, &nvme.volume)
-}
-
 /// The operator supplies KESTRIKE_N_RESV as 2. The Extended Report for KESTRIKE_N_REG registrants must fit one arena hugepage.
 /// KESTRIKE_T_REPORT and KESTRIKE_T_PA are positive, in the owner's clock unit.
 /// KESTRIKE_N_RETRY must be positive. The run validates every reservation and serving input, including KESTRIKE_SERVING_WINDOW_US, KESTRIKE_REPORT_PERIOD_US and KESTRIKE_CLOCK_ERROR_US, before it takes the owner lock.
@@ -482,7 +470,7 @@ pub fn soak_bound<W: Write>(
         .nvme
         .as_ref()
         .ok_or("the mappings record no volume")?;
-    let session = session(&mut lock, nvme)?;
+    let session = super::store::session(&mut lock, nvme)?;
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     // The storage and the arena come before the native environment, so a
