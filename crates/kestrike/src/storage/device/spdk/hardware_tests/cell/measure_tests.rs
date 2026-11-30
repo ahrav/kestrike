@@ -713,14 +713,14 @@ fn an_unsynced_record_ends_with_exit_1_and_no_line() {
     let judge = || Ok(vec![line.clone()]);
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     assert_eq!((end.exit, end.measures.len()), (0, 1));
-    let kept = sealed(&inputs, end.clone());
+    let kept = sealed(&inputs, end.clone(), true);
     assert_eq!(kept, end);
     let synced = state::read(scratch.path(), "cell-record").unwrap().unwrap();
     assert_eq!(synced, format!("{}\n", end.record));
 
     state::remove(scratch.path(), "cell-record").unwrap();
     std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
-    let unsynced = sealed(&inputs, end);
+    let unsynced = sealed(&inputs, end, true);
     assert_eq!((unsynced.exit, unsynced.measures.len()), (1, 0));
     assert_eq!(
         (&unsynced.record["exit"], &unsynced.record["measures"]),
@@ -762,14 +762,14 @@ fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alon
     let judge = || Ok(lines.map(str::to_owned).to_vec());
     let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
     let mut printed = Vec::new();
-    assert_eq!(finished(&inputs, end.clone(), &mut printed), 0);
+    assert_eq!(finished(&inputs, end.clone(), true, &mut printed), 0);
     let expected = format!("\n{}\n\n{}\n\nRECORD {}\n", lines[0], lines[1], end.record);
     assert_eq!(String::from_utf8(printed).unwrap(), expected);
 
     state::remove(scratch.path(), "cell-record").unwrap();
     std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
     let mut printed = Vec::new();
-    assert_eq!(finished(&inputs, end, &mut printed), 1);
+    assert_eq!(finished(&inputs, end, true, &mut printed), 1);
     let printed = String::from_utf8(printed).unwrap();
     let record = printed.strip_prefix("\nRECORD ").unwrap();
     assert!(!record.contains("MEASURE") && record.ends_with('\n'));
