@@ -14,6 +14,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
 use super::ran::Ran;
+use super::sigchld::waitable;
 use super::token::{
     DEEPEST, TOKEN, answered, bound_the_chain, expect_child, parent_in, parent_of, removed,
     started_again, starts_above, unclaimed,
@@ -75,6 +76,10 @@ impl Start {
         expect_child(&place);
         command.env(variable, &place);
         Self { made, place }
+    }
+
+    pub(crate) fn place(&self) -> &Path {
+        &self.place
     }
 
     pub(crate) fn taken(&self) -> bool {
@@ -301,8 +306,6 @@ pub(crate) fn bounded(mut command: Command, limit: Duration) -> Output {
         stderr: stderr.join().expect("the reader of standard error ends"),
     }
 }
-
-pub(crate) use super::writer::waitable;
 
 #[test]
 fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {

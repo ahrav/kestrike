@@ -6,108 +6,87 @@
 //! until its own `execve`. A file the test process opened for writing can therefore be busy at its
 //! start after the test process has closed it.
 
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+use super::sigchld::waitable;
 
 /// The longest run of the writer's child.
 const LIMIT: Duration = Duration::from_secs(120);
 
-/// The child's exit code where the write to the file fails.
+/// `UNWRITTEN` is the writer child's exit status for a `printf` or redirection failure.
 const UNWRITTEN: i32 = 3;
-/// The child's exit code where the change of the file's mode fails.
-const UNCHANGED: i32 = 4;
 
 /// `executable` puts `text` at `path` with mode 0755: the file is written, closed and made
 /// executable so that no descriptor open for writing on it stands in the test process when a child
-/// is forked. A child `/bin/sh` opens, writes, closes and changes the file, and this process opens
-/// it at no moment of the call, so a fork of another test thread between the child's open and its
-/// close inherits no descriptor of the file, and the file starts once `executable` returns.
+/// is forked. The write descriptor created by this call belongs exclusively to the writer child.
+/// The test process changes the mode by path, preserving the writer child's exclusive ownership
+/// of the write descriptor. A child that another test thread forks between the writer's open and
+/// its close inherits the test process's descriptors alone. A later start of the file is
+/// therefore safe from an `ETXTBSY` caused by this call.
 ///
-/// The text is one argument of the child and the child's three streams are the null device, so the
-/// child's end waits for no descriptor that a fork of another thread holds. The kernel's bound on
-/// one argument bounds the text, at 128 KiB on Linux with 4 KiB pages. The child leads a process
-/// group of its own and is waited for within [`LIMIT`].
+/// Passing `text` as one argument subjects it to the kernel's per-argument size limit, 128 KiB on
+/// Linux with 4 KiB pages, and lets the writer finish independently of the test process's
+/// descriptors. The writer inherits the test process's process group, so group signals reach the
+/// writer. Its empty environment keeps the caller's shell options out of it.
 ///
 /// # Panics
 ///
-/// `executable` panics before it starts the child where [`waitable`] fails, and where the child
-/// cannot start, which a text past the argument bound or with a NUL byte gives. It panics where
-/// the child fails to write or to change the file, and where the child runs past [`LIMIT`]: then
-/// the child's group is killed while the child stands unreaped, and the child is reaped.
-pub(crate) fn executable(path: &Path, text: &str) {
-    written(path, text, LIMIT, || ());
+/// `executable` panics before it starts the child where [`waitable`] fails.
+/// `executable` panics at child startup if `text` exceeds the argument size limit or contains a
+/// NUL byte. The call also panics on an unsuccessful exit of the child and on a failed change of
+/// mode. If `try_wait` reports the writer still running and elapsed time exceeds [`LIMIT`],
+/// `finished` calls `kill` and then `wait` before panicking.
+pub fn executable(path: &Path, text: &str) {
+    let writer = started(path, text);
+    finished(path, writer, LIMIT);
 }
 
-/// `written` is [`executable`] with the child's limit named, and with `midway` called once the
-/// child has started and before it is waited for.
-fn written(path: &Path, text: &str, limit: Duration, midway: impl FnOnce()) {
-    use std::os::unix::process::CommandExt;
+/// The caller assumes responsibility for reaping the returned child.
+fn started(path: &Path, text: &str) -> Child {
     let shown = path.display();
     if let Err(reason) = waitable() {
         panic!("{shown} is not written: {reason}");
     }
-    let script = format!(
-        "printf %s \"$2\" > \"$1\" || exit {UNWRITTEN}; /bin/chmod 755 \"$1\" || exit {UNCHANGED}"
-    );
-    let mut writer = Command::new("/bin/sh")
+    let script = format!("printf %s \"$2\" > \"$1\" || exit {UNWRITTEN}");
+    Command::new("/bin/sh")
         .args(["-c", &script, "sh"])
         .arg(path)
         .arg(text)
-        .process_group(0)
+        .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .unwrap_or_else(|error| panic!("{shown} is not written: the writer starts: {error}"));
-    midway();
+        .unwrap_or_else(|error| panic!("{shown} is not written: the writer starts: {error}"))
+}
+
+/// `finished` is the sole waiter for `writer`.
+fn finished(path: &Path, mut writer: Child, limit: Duration) {
+    let shown = path.display();
     let begun = Instant::now();
     let status = loop {
         if let Some(status) = writer.try_wait().expect("the writer is waited for") {
             break status;
         }
         if begun.elapsed() > limit {
-            let group = -libc::pid_t::try_from(writer.id()).expect("a process id fits");
-            // SAFETY: `kill` takes a process group and a signal number and touches no memory of
-            // this process; the group's leader stands unreaped and SIGCHLD was waitable at the
-            // start, so the group is the writer's while this thread is the leader's one waiter.
-            let killed = unsafe { libc::kill(group, libc::SIGKILL) };
+            let killed = writer.kill();
             let reaped = writer.wait();
             panic!(
-                "{shown} is not written: the writer ran past {limit:?}; kill {killed}, wait {reaped:?}"
+                "{shown} is not written: the writer ran past {limit:?}; kill {killed:?}, wait {reaped:?}"
             );
         }
         std::thread::sleep(Duration::from_millis(1));
     };
-    let failure = match status.code() {
-        Some(0) => return,
-        Some(UNWRITTEN) => "the write failed",
-        Some(UNCHANGED) => "the change of its mode failed",
-        _ => "the writer failed",
-    };
-    panic!("{shown} is not written: {failure}: {status}");
-}
-
-/// `waitable` rejects a `SIGCHLD` action with handler `SIG_IGN` or flag `SA_NOCLDWAIT` because the
-/// kernel reaps children on exit in either case.
-pub(crate) fn waitable() -> Result<(), String> {
-    // SAFETY: all-zero bytes are a valid `sigaction`. With a null new action, `sigaction` preserves
-    // the installed action and copies it into `current`, a local owned by the block.
-    let current = unsafe {
-        let mut current: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current) != 0 {
-            let error = std::io::Error::last_os_error();
-            return Err(format!("the action of SIGCHLD cannot be read: {error}"));
-        }
-        current
-    };
-    if current.sa_sigaction == libc::SIG_IGN {
-        Err("SIGCHLD is ignored, so the kernel reaps the child".to_owned())
-    } else if current.sa_flags & libc::SA_NOCLDWAIT != 0 {
-        Err("SIGCHLD carries SA_NOCLDWAIT, so the kernel reaps the child".to_owned())
-    } else {
-        Ok(())
-    }
+    assert!(
+        status.success(),
+        "{shown} is not written: the write failed: {status}"
+    );
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+        .unwrap_or_else(|error| panic!("{shown} is not made executable: {error}"));
 }
 
 #[cfg(target_os = "linux")]
@@ -116,14 +95,13 @@ mod cases {
     use std::io::{self, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::Path;
     use std::process::{Command, ExitStatus, Stdio};
-    use std::time::Duration;
-
-    use kestrike_tools::temp_dir::make_temp_dir;
+    use std::time::{Duration, Instant};
 
     use super::super::{Start, bounded, started_again};
-    use super::{LIMIT, executable, written};
+    use super::{LIMIT, executable, finished, started, waitable};
 
     /// The cases identify a run of the stand-in by its exit code 7.
     const TEXT: &str = "#!/bin/sh\nexit 7\n";
@@ -147,8 +125,9 @@ mod cases {
             let id = unsafe { libc::fork() };
             if id == 0 {
                 // SAFETY: `close`, `read` and `_exit` are async-signal-safe. The descriptors are
-                // the child's inherited copies, the byte is on its own stack, and `_exit` ends the
-                // child ahead of the exit handlers it inherited.
+                // the child's inherited copies and the byte is on its own stack. On this path
+                // `last_os_error` reads `errno` and allocates nothing. `_exit` bypasses inherited
+                // exit handlers.
                 unsafe {
                     libc::close(release_fd);
                     let mut byte = 0u8;
@@ -170,55 +149,54 @@ mod cases {
             }
         }
 
+        /// `release` records whether `Holder` still owes a wait. Taking `release` makes
+        /// subsequent `reap` calls return `None`.
+        fn reap(&mut self) -> Option<libc::c_int> {
+            drop(self.release.take()?);
+            let mut status = 0;
+            loop {
+                // SAFETY: `waitpid` writes the status into a local of this frame; the holder is
+                // this process's child and stands unreaped while `release` is held.
+                let reaped = unsafe { libc::waitpid(self.id, &mut status, 0) };
+                if reaped == self.id {
+                    return Some(status);
+                }
+                if io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    return None;
+                }
+            }
+        }
+
         /// `released` verifies that the holder survived the start, then releases and reaps it.
         fn released(mut self) {
-            let mut status = 0;
-            // SAFETY: `waitpid` writes the status into a local of this frame; the holder is this
-            // process's child and stands unreaped.
-            let running = unsafe { libc::waitpid(self.id, &mut status, libc::WNOHANG) };
-            assert_eq!(running, 0, "the holder stood across the start");
-            drop(self.release.take());
-            // SAFETY: `waitpid` writes the status into the same local; the holder still stands
-            // unreaped, since the wait before this one found it running.
-            let reaped = unsafe { libc::waitpid(self.id, &mut status, 0) };
-            assert_eq!(reaped, self.id, "{}", io::Error::last_os_error());
-            assert!(
-                libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
-                "the holder ended with {status:#x}"
-            );
+            let id = libc::id_t::try_from(self.id).expect("a process id is positive");
+            // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a
+            // pointer to a local. `WNOHANG` returns at once and `WNOWAIT` leaves the holder
+            // waitable, so `si_pid` reads 0 for a running holder.
+            let running = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+                libc::waitid(libc::P_PID, id, &mut info, options) == 0 && info.si_pid() == 0
+            };
+            let status = self.reap();
+            assert!(running, "the holder stood across the start");
+            assert_eq!(status, Some(0), "the released holder exits 0");
         }
     }
 
     impl Drop for Holder {
         fn drop(&mut self) {
-            if let Some(release) = self.release.take() {
-                drop(release);
-                // SAFETY: `waitpid` accepts a null status pointer and discards the status; the
-                // holder is this process's child and stands unreaped.
-                unsafe { libc::waitpid(self.id, std::ptr::null_mut(), 0) };
-            }
+            self.reap();
         }
     }
 
     fn start(file: &Path) -> io::Result<ExitStatus> {
         Command::new(file)
+            .env_clear()
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-    }
-
-    /// `write` must invoke the callback during the write, before returning.
-    fn started_under_a_fork(
-        file: &Path,
-        write: impl FnOnce(&mut dyn FnMut()),
-    ) -> io::Result<ExitStatus> {
-        let mut holder = None;
-        write(&mut || holder = Some(Holder::forked()));
-        let holder = holder.expect("the write called for its fork");
-        let started = start(file);
-        holder.released();
-        started
     }
 
     fn shown(started: io::Result<ExitStatus>) -> Result<Option<i32>, Option<i32>> {
@@ -227,49 +205,37 @@ mod cases {
             .map_err(|error| error.raw_os_error())
     }
 
-    fn window(place: &Path) {
-        let here = place.join("written-here");
-        let busy = started_under_a_fork(&here, |fork| {
-            let mut file = File::create(&here).expect("the file opens");
-            file.write_all(TEXT.as_bytes())
-                .expect("the text is written");
-            fork();
-            drop(file);
-            fs::set_permissions(&here, fs::Permissions::from_mode(0o755))
-                .expect("the file is made executable");
-        });
-        assert_eq!(shown(busy), Err(Some(libc::ETXTBSY)));
-        assert_eq!(
-            shown(start(&here)),
-            Ok(Some(7)),
-            "the same file starts once the holder has ended"
-        );
-        let by_child = place.join("written-by-the-child");
-        let started = started_under_a_fork(&by_child, |fork| written(&by_child, TEXT, LIMIT, fork));
-        assert_eq!(shown(started), Ok(Some(7)));
+    fn refusal(ended: std::thread::Result<()>) -> String {
+        let payload = ended.expect_err("the writer panics");
+        let message = payload.downcast_ref::<String>();
+        message
+            .expect("the panic carries a formatted message")
+            .clone()
     }
 
-    const WINDOW: &str = "restart::writer::cases::a_fork_during_the_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote";
-    const WINDOW_AT: &str = "KESTRIKE_TOOLS_WRITER_WINDOW";
-
-    /// The forked child inherits the parent's writable descriptor, so `start` fails with `ETXTBSY`
-    /// after the parent closes its copy and succeeds after the child exits. With [`written`], only
-    /// the writer child holds the file's writable descriptor: the fork falls between that child's
-    /// start and the wait for it, and `start` succeeds while the forked child remains alive. A
-    /// dedicated test process isolates descriptor inheritance from the other cases.
-    #[test]
-    fn a_fork_during_the_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote() {
-        if let Some(place) = started_again(WINDOW_AT) {
-            window(&place);
-            return;
-        }
-        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
-        command.args(["--exact", WINDOW, "--nocapture", "--test-threads", "1"]);
-        let start = Start::of(&mut command, WINDOW_AT);
-        passed("the window", &start, bounded(command, RESTART));
+    fn absent(path: &Path) -> bool {
+        fs::symlink_metadata(path)
+            .map_err(|error| error.kind())
+            .err()
+            == Some(io::ErrorKind::NotFound)
     }
 
-    fn passed(arm: &str, start: &Start, output: std::process::Output) {
+    fn written(path: &Path) {
+        let found = fs::symlink_metadata(path).expect("the file stands");
+        assert!(found.is_file(), "{}", path.display());
+        assert_eq!(found.permissions().mode() & 0o7777, 0o755);
+        assert_eq!(fs::read_to_string(path).expect("the file reads"), TEXT);
+    }
+
+    /// The start directory's name identifies `arm` to the restarted process.
+    fn restarted(case: &str, variable: &str, arm: &str, options: &[&str]) {
+        let mut command = Command::new("/usr/bin/env");
+        command
+            .args(options)
+            .arg(std::env::current_exe().expect("the test executable"))
+            .args(["--exact", case, "--nocapture", "--test-threads", "1"]);
+        let start = Start::named(&mut command, variable, arm);
+        let output = bounded(command, RESTART);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let shown = format!(
             "{arm}: {}\n{stdout}{}",
@@ -281,97 +247,276 @@ mod cases {
         assert!(start.taken(), "{shown}");
     }
 
+    fn arm(place: &Path) -> &str {
+        let name = place.file_name().and_then(std::ffi::OsStr::to_str);
+        name.expect("the directory is named by the arm")
+    }
+
+    fn window(place: &Path) {
+        let here = place.join("written-here");
+        let mut file = File::create(&here).expect("the file opens");
+        file.write_all(TEXT.as_bytes())
+            .expect("the text is written");
+        let holder = Holder::forked();
+        drop(file);
+        fs::set_permissions(&here, fs::Permissions::from_mode(0o755))
+            .expect("the file is made executable");
+        let busy = shown(start(&here));
+        holder.released();
+        assert_ne!(
+            busy,
+            Ok(Some(7)),
+            "this kernel starts a file that is held open for writing, so the case cannot show \
+             the window"
+        );
+        assert_eq!(busy, Err(Some(libc::ETXTBSY)));
+        assert_eq!(
+            shown(start(&here)),
+            Ok(Some(7)),
+            "the same file starts once the holder has ended"
+        );
+
+        let by_child = place.join("written-by-the-child");
+        let writer = started(&by_child, TEXT);
+        let holder = Holder::forked();
+        finished(&by_child, writer, LIMIT);
+        let free = shown(start(&by_child));
+        holder.released();
+        assert_eq!(free, Ok(Some(7)));
+    }
+
+    const WINDOW: &str = "restart::writer::cases::a_fork_during_the_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote";
+    const WINDOW_AT: &str = "KESTRIKE_TOOLS_WRITER_WINDOW";
+
+    /// The forked child inherits the parent's writable descriptor, so `start` fails with `ETXTBSY`
+    /// after the parent closes its copy and succeeds after the child exits. With the writer, only
+    /// the writer child holds the file's writable descriptor: the case's one fork falls between
+    /// [`started`] and [`finished`], and `start` succeeds while the forked child remains alive. A
+    /// dedicated test process isolates descriptor inheritance from the other cases.
+    #[test]
+    fn a_fork_during_the_write_busies_a_file_this_process_wrote_and_not_one_the_writer_wrote() {
+        match started_again(WINDOW_AT) {
+            Some(place) => window(&place),
+            None => restarted(WINDOW, WINDOW_AT, "window", &[]),
+        }
+    }
+
+    /// A `waitid` for any child fails with `ECHILD` in a process that has no child, running or
+    /// unreaped. `WNOWAIT` leaves a child it finds waitable.
+    fn childless() -> bool {
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer
+        // to a local that lives across the call.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_ALL, 0, &mut info, options)
+        };
+        waited == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD)
+    }
+
+    fn reaped(place: &Path) {
+        let file = place.join("stand-in");
+        let ignored = crate::fis_support::window::ignores(libc::SIGCHLD);
+        if arm(place) == "ignored" {
+            assert!(ignored, "the window starts with SIGCHLD ignored");
+            let message = refusal(std::panic::catch_unwind(|| executable(&file, TEXT)));
+            let reason = "SIGCHLD is ignored, so the kernel reaps the child";
+            assert_eq!(
+                message,
+                format!("{} is not written: {reason}", file.display())
+            );
+            assert!(childless(), "the refused writer started no child");
+            assert!(absent(&file), "no child wrote");
+            return;
+        }
+        assert!(!ignored, "the window starts with SIGCHLD at its default");
+        assert_eq!(
+            std::env::var("SHELLOPTS").as_deref(),
+            Ok("noexec"),
+            "the window carries a shell option under which a shell runs no command"
+        );
+        executable(&file, TEXT);
+        written(&file);
+        assert_eq!(shown(start(&file)), Ok(Some(7)));
+        std::env::set_current_dir(place).expect("the working directory changes");
+        executable(Path::new("--help"), TEXT);
+        written(&place.join("--help"));
+    }
+
     const REAPED: &str =
         "restart::writer::cases::a_stand_in_is_not_written_where_the_kernel_reaps_the_writer";
     const REAPED_AT: &str = "KESTRIKE_TOOLS_WRITER_REAPED";
 
-    fn reaped(place: &Path) {
-        let arm = place
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .expect("the directory is named by the arm");
-        let file = place.join("stand-in");
-        let ignored = crate::fis_support::window::ignores(libc::SIGCHLD);
-        let ended = std::panic::catch_unwind(|| executable(&file, TEXT));
-        match (arm, ended) {
-            ("ignored", Err(payload)) => {
-                assert!(ignored, "the window starts with SIGCHLD ignored");
-                let message = payload
-                    .downcast_ref::<String>()
-                    .expect("the panic carries a formatted message");
-                assert_eq!(
-                    *message,
-                    format!(
-                        "{} is not written: SIGCHLD is ignored, so the kernel reaps the child",
-                        file.display()
-                    )
-                );
-                let found = fs::symlink_metadata(&file).map_err(|error| error.kind());
-                assert_eq!(found.err(), Some(io::ErrorKind::NotFound), "no child wrote");
-            }
-            ("waitable", Ok(())) => {
-                assert!(!ignored, "the window starts with SIGCHLD at its default");
-                let mode = fs::metadata(&file).expect("the file stands").permissions();
-                assert_eq!(mode.mode() & 0o7777, 0o755);
-                assert_eq!(fs::read_to_string(&file).expect("the file reads"), TEXT);
-                assert_eq!(shown(start(&file)), Ok(Some(7)));
-            }
-            (arm, ended) => panic!("{arm}: {:?}", ended.map_err(|_| "a panic")),
-        }
-    }
-
-    /// Under an ignored SIGCHLD `executable` reports automatic reaping as the reason for its
-    /// panic, and the path remains absent. Under the default action the same call leaves the text
-    /// at mode 0755, and the file starts.
+    /// An ignored SIGCHLD makes the kernel reap the writer's child, so `executable` refuses ahead
+    /// of spawning. The default SIGCHLD disposition provides the control.
     #[test]
     fn a_stand_in_is_not_written_where_the_kernel_reaps_the_writer() {
-        if let Some(place) = started_again(REAPED_AT) {
-            reaped(&place);
-            return;
-        }
-        for (arm, option) in [
-            ("ignored", "--ignore-signal=CHLD"),
-            ("waitable", "--default-signal=CHLD"),
-        ] {
-            let mut command = Command::new("/usr/bin/env");
-            command
-                .arg(option)
-                .arg(std::env::current_exe().expect("the test executable"))
-                .args(["--exact", REAPED, "--nocapture", "--test-threads", "1"]);
-            let start = Start::named(&mut command, REAPED_AT, arm);
-            passed(arm, &start, bounded(command, RESTART));
+        match started_again(REAPED_AT) {
+            Some(place) => reaped(&place),
+            None => {
+                restarted(REAPED, REAPED_AT, "ignored", &["--ignore-signal=CHLD"]);
+                let options = ["--default-signal=CHLD", "SHELLOPTS=noexec"];
+                restarted(REAPED, REAPED_AT, "default", &options);
+            }
         }
     }
 
-    /// A FIFO with no reader blocks the child's open of the file. Past the limit the writer kills
-    /// and reaps the child, and its panic names the file, the limit and the child's end.
+    fn refused(place: &Path) {
+        let below = place.join("missing/stand-in");
+        let message = refusal(std::panic::catch_unwind(|| executable(&below, TEXT)));
+        assert_eq!(
+            message,
+            format!(
+                "{} is not written: the write failed: exit status: 3",
+                below.display()
+            )
+        );
+        assert!(absent(&place.join("missing")), "the writer made no entry");
+        let file = place.join("stand-in");
+        let message = refusal(std::panic::catch_unwind(|| executable(&file, "a\0b")));
+        let prefix = format!("{} is not written: the writer starts: ", file.display());
+        assert!(message.starts_with(&prefix), "{message}");
+        assert!(childless(), "the writer that could not start left no child");
+        assert!(absent(&file), "no child wrote");
+    }
+
+    const REFUSED: &str =
+        "restart::writer::cases::a_write_that_fails_and_a_writer_that_cannot_start_are_named";
+    const REFUSED_AT: &str = "KESTRIKE_TOOLS_WRITER_REFUSED";
+
+    /// A path below a missing directory fails the child's write; a text with a NUL byte fails the
+    /// child's start.
     #[test]
-    fn a_writer_past_its_limit_is_killed_reaped_and_named() {
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        let scratch =
-            make_temp_dir("kestrike-tools-restart-writer-", parent).expect("the directory is made");
-        let fifo = scratch.join("fifo");
+    fn a_write_that_fails_and_a_writer_that_cannot_start_are_named() {
+        match started_again(REFUSED_AT) {
+            Some(place) => refused(&place),
+            None => restarted(REFUSED, REFUSED_AT, "refused", &[]),
+        }
+    }
+
+    fn fifo(place: &Path) -> std::path::PathBuf {
+        let fifo = place.join("fifo");
         let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes())
             .expect("a scratch path holds no NUL");
         // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
         let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
         assert_eq!(made, 0, "{}", io::Error::last_os_error());
+        fifo
+    }
+
+    fn limited(place: &Path) {
+        let fifo = fifo(place);
+        let mode = |path: &Path| {
+            let found = fs::symlink_metadata(path).expect("the FIFO stands");
+            (found.file_type().is_fifo(), found.permissions().mode())
+        };
+        let before = mode(&fifo);
         let limit = Duration::from_millis(300);
-        let payload = std::panic::catch_unwind(|| written(&fifo, TEXT, limit, || ()))
-            .expect_err("the child runs past its limit");
-        let message = payload
-            .downcast_ref::<String>()
-            .expect("the panic carries a formatted message");
+        let begun = Instant::now();
+        let writer = started(&fifo, TEXT);
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            finished(&fifo, writer, limit);
+        }));
+        let lasted = begun.elapsed();
         assert_eq!(
-            *message,
+            refusal(ended),
             format!(
-                "{} is not written: the writer ran past 300ms; kill 0, wait \
+                "{} is not written: the writer ran past 300ms; kill Ok(()), wait \
                  Ok(ExitStatus(unix_wait_status(9)))",
                 fifo.display()
             )
         );
-        let kind = fs::symlink_metadata(&fifo).expect("the FIFO stands");
-        assert!(kind.file_type().is_fifo() && kind.permissions().mode() & 0o7777 == 0o600);
-        fs::remove_dir_all(&scratch).expect("the directory is removed");
+        assert!(
+            lasted >= limit && lasted < Duration::from_secs(60),
+            "{lasted:?}"
+        );
+        assert!(childless(), "the killed writer is reaped");
+        assert_eq!((mode(&fifo), before.0), (before, true));
+    }
+
+    const LIMITED: &str =
+        "restart::writer::cases::a_writer_past_its_limit_is_killed_reaped_and_named";
+    const LIMITED_AT: &str = "KESTRIKE_TOOLS_WRITER_LIMITED";
+
+    /// A FIFO with no reader blocks the child's open of the file, so the child runs until the
+    /// limit.
+    #[test]
+    fn a_writer_past_its_limit_is_killed_reaped_and_named() {
+        match started_again(LIMITED_AT) {
+            Some(place) => limited(&place),
+            None => restarted(LIMITED, LIMITED_AT, "limited", &[]),
+        }
+    }
+
+    fn held(place: &Path) {
+        let fifo = fifo(place);
+        let writer = started(&fifo, TEXT);
+        File::create_new(place.join("started")).expect("the marker is made");
+        finished(&fifo, writer, LIMIT);
+    }
+
+    fn runs(needle: &[u8]) -> bool {
+        let entries = fs::read_dir("/proc").expect("procfs is mounted");
+        entries.filter_map(Result::ok).any(|entry| {
+            fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
+                let mut windows = cmdline.windows(needle.len());
+                windows.any(|window| window == needle)
+            })
+        })
+    }
+
+    const HELD: &str =
+        "restart::writer::cases::a_writer_held_at_its_open_ends_with_its_caller_s_process_group";
+    const HELD_AT: &str = "KESTRIKE_TOOLS_WRITER_HELD";
+
+    /// The caller's process group includes its writer, which a FIFO blocks. The writer's command
+    /// line holds the FIFO's path, which shows the writer running before the kill of that group
+    /// and gone after it.
+    #[test]
+    fn a_writer_held_at_its_open_ends_with_its_caller_s_process_group() {
+        if let Some(place) = started_again(HELD_AT) {
+            return held(&place);
+        }
+        waitable().expect("the caller can be waited for");
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command
+            .args(["--exact", HELD, "--nocapture", "--test-threads", "1"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let start = Start::named(&mut command, HELD_AT, "held");
+        let marker = start.place().join("started");
+        let fifo = start.place().join("fifo");
+        let needle = [b"\0", fifo.as_os_str().as_encoded_bytes(), b"\0"].concat();
+        let mut caller = command.spawn().expect("the test executable starts");
+        let begun = Instant::now();
+        while !marker.exists() {
+            let ended = caller.try_wait().expect("the caller is waited for");
+            assert_eq!(ended, None, "the caller ended ahead of its writer's start");
+            if begun.elapsed() > RESTART {
+                let ended = (caller.kill(), caller.wait());
+                panic!("the caller started no writer within {RESTART:?}: {ended:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let stood = runs(&needle);
+        let group = -libc::pid_t::try_from(caller.id()).expect("a process id fits");
+        // SAFETY: A negated leader PID directs `kill` to the process group. The group's leader
+        // remains unreaped, since this thread is its one waiter and has reaped no child, so the
+        // group is the caller's.
+        let killed = unsafe { libc::kill(group, libc::SIGKILL) };
+        let reaped = caller.wait().expect("the caller is reaped");
+        assert!(
+            stood,
+            "the writer runs before the kill of its caller's group"
+        );
+        assert_eq!((killed, reaped.signal()), (0, Some(libc::SIGKILL)));
+        let begun = Instant::now();
+        while runs(&needle) {
+            let waited = begun.elapsed();
+            assert!(waited < Duration::from_secs(30), "the writer still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

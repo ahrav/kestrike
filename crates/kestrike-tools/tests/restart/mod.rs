@@ -4,12 +4,16 @@
 //! environment variable of the process it starts. The started process removes the token, and
 //! that removal makes it the child. A process whose variable names a directory without the token
 //! runs the case's own rows.
+//!
+//! Test cases use [`executable`] to write executable stand-ins.
 
 #[cfg(target_os = "linux")]
 mod ran;
 #[cfg(target_os = "linux")]
 mod run;
+mod sigchld;
 mod token;
+mod writer;
 
 use std::fs;
 use std::path::Path;
@@ -17,11 +21,14 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, bounded, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
-    waitable, without_token, without_token_with, wrapper_starts_its_role,
+    without_token, without_token_with, wrapper_starts_its_role,
 };
+#[cfg(target_os = "linux")]
+pub(crate) use sigchld::waitable;
 #[cfg(target_os = "linux")]
 pub(crate) use token::{TOKEN, claimed};
 pub(crate) use token::{expect_child, started_again, unclaimed};
+pub use writer::executable;
 
 #[test]
 fn a_relative_directory_takes_no_token() {
@@ -37,7 +44,3 @@ fn a_relative_directory_takes_no_token() {
     );
     assert!(fs::symlink_metadata("kestrike-tools-relative-start").is_err());
 }
-
-mod writer;
-
-pub(crate) use writer::executable;

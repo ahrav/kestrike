@@ -289,9 +289,7 @@ fn the_real_case_keeps_the_case_contract() {
     );
 }
 
-/// Starts `words` under `base` with `added` and the reservation or without, the log in `scratch`; a
-/// start that fails because another thread's forked child still holds the program open for writing
-/// is made again.
+/// `start_under` uses the reservation when supplied and writes the log in `scratch`.
 fn start_under(
     base: Environ,
     words: &[OsString],
@@ -312,18 +310,7 @@ fn start_under(
         log: &file,
         reservation,
     };
-    let begun = Instant::now();
-    loop {
-        match LaneStart.start(&launch) {
-            Err(error)
-                if error.raw_os_error() == Some(libc::ETXTBSY)
-                    && begun.elapsed() < Duration::from_secs(20) =>
-            {
-                thread::sleep(Duration::from_millis(10));
-            }
-            other => return other,
-        }
-    }
+    LaneStart.start(&launch)
 }
 
 /// Starts `words` under the test process's environment, as [`start_under`] does.

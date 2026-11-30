@@ -229,7 +229,7 @@ pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
     }
 }
 
-pub(crate) use crate::restart::executable;
+pub use crate::restart::executable;
 
 /// The process umask masks `mode` at creation, so `set_permissions` applies `mode` itself to each
 /// directory `directory` made.
