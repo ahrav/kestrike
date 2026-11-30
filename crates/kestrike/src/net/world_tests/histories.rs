@@ -808,7 +808,7 @@ const I10_HELD_COUNT_READ: &str =
     "every ready upload's held count equalled its lane ring's entries at both reads";
 
 /// The obligation each check's mark judges.
-const CHECKS: [(&str, Obligation); 68] = [
+const CHECKS: [(&str, Obligation); 70] = [
     ("old right returned its version", Obligation::Bytes),
     (INCOMPLETE_OVER_PREFIX, Obligation::Contain),
     ("fresh GET missed", Obligation::History),
@@ -964,8 +964,13 @@ const CHECKS: [(&str, Obligation); 68] = [
         Obligation::Custody,
     ),
     (BELOW_BASE_REFUSED, Obligation::Custody),
+    (TWICE_ONE_SLOT, Obligation::Custody),
     (PAST_MANIFEST_REFUSED, Obligation::History),
     (FILL_SERIAL_NAMED, Obligation::History),
+    (
+        "every receipt and ACK stayed within the count",
+        Obligation::History,
+    ),
     (
         "every fragment handed out named the published allocation",
         Obligation::Bytes,
@@ -1847,6 +1852,160 @@ fn below_base_supply_once(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 
 fn below_base_read_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fresh_exact_of(world, &long_b())
+}
+
+const TWICE_TAKEN: &str = "the upload took fragment 0 into a source slot";
+const TWICE_REFUSED: &str = "the second supply of fragment 0 was refused for its index";
+const TWICE_ONE_SLOT: &str = "one source slot held fragment 0";
+const TWICE_SECOND_SLOT: &str = "a second slot took fragment 0's bytes";
+
+/// Bytes of the twice-supplied histories' object: two whole fragments.
+const TWICE_OBJECT_BYTES: usize = 2 * FRAGMENT_LEN as usize;
+const TWICE_FRAGMENTS: u32 = 2;
+
+fn twice_object() -> Vec<u8> {
+    payload(TWICE_OBJECT_BYTES, 41)
+}
+
+/// Starts the upload under key 1 and records its object as the one a later
+/// read may return.
+fn twice_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    world.history.allowed = vec![twice_object()];
+    put_begin_with(world, CacheVersion(0), twice_object(), LABEL_B, now)
+}
+
+fn twice_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    incidents::prepare_len(world, TWICE_OBJECT_BYTES)
+}
+
+/// Source slots of the uploading client that hold a fragment whose bytes
+/// are `bytes`.
+fn twice_holding(world: &Mixed<'_, '_, '_>, bytes: &[u8]) -> usize {
+    world.scene.clients[0]
+        .sources()
+        .iter()
+        .filter(|slot| slot.piece().is_some() && slot.bytes() == bytes)
+        .count()
+}
+
+/// What the supply step does once the client took fragment 0.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TwiceSupply {
+    /// Nothing more: the slots are judged after the one supply.
+    Once,
+    /// Supplies fragment 0 again and judges the client's answer.
+    Again,
+    /// A control: supplies fragment 0 again and reads the client's answer as
+    /// an acceptance.
+    AgainJudgedAccepted,
+    /// A control: supplies fragment 1 with the bytes of fragment 0, so two
+    /// source slots hold those bytes.
+    OnceHeldTwice,
+}
+
+/// Supplies fragment 0 once the client accepts it, and under `Again`
+/// supplies it a second time before the step returns. No turn runs between
+/// the two supplies, so no receipt can have passed the fragment and the
+/// upload still holds its slot. An accepted second supply, or two slots
+/// holding the fragment, is the rule; a refusal by the index with one slot
+/// holding the fragment is the witness. The two fragments differ in their
+/// bytes, so a slot's bytes name its fragment. Each control makes the
+/// client's own supplies and forms the premise as the passing histories
+/// do: one reads the answer to the second supply as an acceptance, and the
+/// other has the client take fragment 0's bytes into a second slot, as
+/// fragment 1, before the slots are counted.
+fn twice_supply_first(world: &mut Mixed<'_, '_, '_>, then: TwiceSupply) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = twice_object();
+    let first = fragment_of(&object, 0);
+    if first == fragment_of(&object, 1) {
+        world.first.record(Failure::Unsuccessful(TWICE_TAKEN));
+        return 0;
+    }
+    if world.scene.clients[0].supply(id, 0, first).is_err() {
+        return STAY;
+    }
+    world.history.fragment = 1;
+    mark(world, TWICE_TAKEN);
+    match then {
+        TwiceSupply::Once => {}
+        TwiceSupply::Again | TwiceSupply::AgainJudgedAccepted => {
+            let answer = world.scene.clients[0].supply(id, 0, first).map(|_| ());
+            let judged = if then == TwiceSupply::AgainJudgedAccepted {
+                Ok(())
+            } else {
+                answer
+            };
+            match judged {
+                Ok(()) => {
+                    return fail(
+                        world,
+                        Obligation::Custody,
+                        "an attempt took one fragment into two source slots",
+                    );
+                }
+                Err(SupplyRefused::Index) => {
+                    mark(world, TWICE_REFUSED);
+                }
+                Err(_) => {
+                    world.first.record(Failure::Unsuccessful(TWICE_REFUSED));
+                    return 0;
+                }
+            }
+        }
+        TwiceSupply::OnceHeldTwice => {
+            let taken = world.scene.clients[0].supply(id, 1, first).is_ok();
+            if premised(world, taken, TWICE_SECOND_SLOT) == 0 {
+                return 0;
+            }
+        }
+    }
+    match twice_holding(world, first) {
+        0 => {
+            world.first.record(Failure::Unsuccessful(TWICE_ONE_SLOT));
+            0
+        }
+        1 => mark(world, TWICE_ONE_SLOT),
+        _ => fail(
+            world,
+            Obligation::Custody,
+            "an attempt took one fragment into two source slots",
+        ),
+    }
+}
+
+fn twice_supply_first_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    twice_supply_first(world, TwiceSupply::Again)
+}
+
+fn twice_supply_first_once(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    twice_supply_first(world, TwiceSupply::Once)
+}
+
+/// A control: the client's answer to the second supply of fragment 0 is
+/// read as an acceptance, as a client that takes a held fragment into a
+/// second slot would answer.
+fn twice_supply_first_judged_accepted(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    twice_supply_first(world, TwiceSupply::AgainJudgedAccepted)
+}
+
+/// A control: after the one supply of fragment 0 the client takes those
+/// bytes again as fragment 1, so the count finds them in two source slots,
+/// as it would had the upload taken fragment 0 twice.
+fn twice_supply_first_held_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    twice_supply_first(world, TwiceSupply::OnceHeldTwice)
+}
+
+/// Supplies the fragments after the first, resuming at one the client
+/// refused.
+fn twice_supply_rest(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    incidents::supply_below(world, &twice_object(), TWICE_FRAGMENTS)
+}
+
+/// The GET of key 1 reads the uploaded object exactly.
+fn twice_read_back(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &twice_object())
 }
 
 /// Fragments in the manifest of the past-manifest histories' object, and so
@@ -3497,6 +3656,69 @@ const H1_PUT_BELOW_BASE_JUDGED_AT_BASE: [Step; 10] = replaced(
     step("supply-at-base", always, below_base_supply_at_base),
 );
 
+/// A second supply of a held fragment: one upload of an object of two
+/// whole fragments. Once the client accepts fragment 0, the same step
+/// supplies fragment 0 again, while the upload still holds its source slot.
+/// The client must refuse it with `SupplyRefused::Index`, and one source
+/// slot holds the fragment; an accepted second supply or two slots holding
+/// it is the rule "an attempt took one fragment into two source slots".
+/// The history then supplies fragment 1, waits for the upload to publish
+/// and reads key 1 back exactly. `h1-put-once-supplied` supplies fragment 0
+/// once and judges the slots alone.
+///
+/// Property: the supply order of the `net::upload` module documentation,
+/// "`UploadCore::supply` admits any in-range fragment of the right length
+/// that the upload does not hold", and the check of an attempt's source
+/// slots in `oracle::attempts`, which raises the rule text over every
+/// history's recorded rows; the oracle's test
+/// `a_tenure_is_taken_once_and_before_the_attempt_s_result` of
+/// `oracle::custody_tests::remote_put_sources` holds the oracle to it. The
+/// text is in `narrate/rules.rs`; `h1-put-twice-supplied-judged-accepted`
+/// and `h1-put-once-supplied-held-in-two-slots` are its controls here,
+/// which the obligation record
+/// `composed-custody-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists.
+const H1_PUT_TWICE_SUPPLIED: [Step; 8] = [
+    step("put-begin", active_put, twice_begin),
+    step("put-prepare", always, twice_prepare),
+    step("put-supply-first", always, twice_supply_first_twice),
+    step("put-supply-rest", always, twice_supply_rest),
+    step("put-result", put_decided, incidents::ended_published),
+    step("key-get", incidents::uploader_idle, fresh_get),
+    step("key-read", fresh_decided, twice_read_back),
+    JUDGE,
+];
+
+const H1_PUT_ONCE_SUPPLIED: [Step; 8] = replaced(
+    H1_PUT_TWICE_SUPPLIED,
+    "put-supply-first",
+    step("put-supply-first", always, twice_supply_first_once),
+);
+
+/// The control of the second supply of a held fragment: the same steps,
+/// with the client's answer to the second supply judged as an acceptance.
+const H1_PUT_TWICE_SUPPLIED_ACCEPTED: [Step; 8] = replaced(
+    H1_PUT_TWICE_SUPPLIED,
+    "put-supply-first",
+    step(
+        "put-supply-first-judged-accepted",
+        always,
+        twice_supply_first_judged_accepted,
+    ),
+);
+
+/// The control of the slot count: the steps of `h1-put-once-supplied`, with
+/// fragment 0's bytes held in two source slots when the slots are counted.
+const H1_PUT_ONCE_SUPPLIED_HELD_TWICE: [Step; 8] = replaced(
+    H1_PUT_TWICE_SUPPLIED,
+    "put-supply-first",
+    step(
+        "put-supply-first-held-twice",
+        always,
+        twice_supply_first_held_twice,
+    ),
+);
+
 /// A supply past the manifest: one upload of an object of two whole
 /// fragments, so its manifest counts fragments 0 and 1 and a fragment at
 /// index 2 would hold no byte. Once the upload is prepared, and before any
@@ -4615,6 +4837,30 @@ const H1_BELOW_BASE_UNREPEATED_WITNESSES: &[&str] = &[
     "upload published",
     "qualified exact read",
 ];
+const H1_TWICE_SUPPLIED_WITNESSES: &[&str] = &[
+    "upload begun",
+    "upload prepared",
+    TWICE_TAKEN,
+    TWICE_REFUSED,
+    TWICE_ONE_SLOT,
+    "upload DATA supplied",
+    incidents::ENDED_PUBLISHED,
+    "qualified exact read",
+];
+/// The mark the supply step holds before it judges the second supply.
+const H1_TWICE_SUPPLIED_PREMISE: &[&str] = &[TWICE_TAKEN];
+/// The marks the supply step holds before it counts the slots of the
+/// control that holds the bytes twice.
+const H1_HELD_TWICE_PREMISE: &[&str] = &[TWICE_TAKEN, TWICE_SECOND_SLOT];
+const H1_ONCE_SUPPLIED_WITNESSES: &[&str] = &[
+    "upload begun",
+    "upload prepared",
+    TWICE_TAKEN,
+    TWICE_ONE_SLOT,
+    "upload DATA supplied",
+    incidents::ENDED_PUBLISHED,
+    "qualified exact read",
+];
 const H1_PAST_MANIFEST_WITNESSES: &[&str] = &[
     "upload begun",
     PAST_MANIFEST_PREPARED,
@@ -4826,6 +5072,7 @@ const H1: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 /// `H1` with `Progress`: the declaration of `h1-get-publish-revoked`, whose
 /// violation fails the replacement's publication.
 const H1_PROGRESS: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
+const H1_TWICE_SUPPLIED: &[Obligation] = &[Obligation::Custody, Obligation::History];
 const HISTORY: &[Obligation] = &[Obligation::History];
 const PROGRESS: &[Obligation] = &[Obligation::Progress];
 const BYTES: &[Obligation] = &[Obligation::Bytes];
@@ -4988,7 +5235,7 @@ impl History {
     }
 }
 
-pub(crate) const HISTORIES: [History; 88] = [
+pub(crate) const HISTORIES: [History; 92] = [
     history("h1-get", &H1_GET, H1_WITNESSES, H1, Expect::Pass),
     control(
         history(
@@ -5088,6 +5335,70 @@ pub(crate) const HISTORIES: [History; 88] = [
             "invalidation acknowledged",
             "upload published",
         ],
+    ),
+    sourcing(
+        uploading(
+            history(
+                "h1-put-twice-supplied",
+                &H1_PUT_TWICE_SUPPLIED,
+                H1_TWICE_SUPPLIED_WITNESSES,
+                H1_TWICE_SUPPLIED,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        TWICE_OBJECT_BYTES as u32,
+    ),
+    sourcing(
+        uploading(
+            history(
+                "h1-put-once-supplied",
+                &H1_PUT_ONCE_SUPPLIED,
+                H1_ONCE_SUPPLIED_WITNESSES,
+                H1_TWICE_SUPPLIED,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        TWICE_OBJECT_BYTES as u32,
+    ),
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "h1-put-twice-supplied-judged-accepted",
+                    &H1_PUT_TWICE_SUPPLIED_ACCEPTED,
+                    H1_TWICE_SUPPLIED_WITNESSES,
+                    H1_TWICE_SUPPLIED,
+                    Expect::Violation(
+                        Obligation::Custody,
+                        "an attempt took one fragment into two source slots",
+                    ),
+                ),
+                1,
+            ),
+            TWICE_OBJECT_BYTES as u32,
+        ),
+        H1_TWICE_SUPPLIED_PREMISE,
+    ),
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "h1-put-once-supplied-held-in-two-slots",
+                    &H1_PUT_ONCE_SUPPLIED_HELD_TWICE,
+                    H1_ONCE_SUPPLIED_WITNESSES,
+                    H1_TWICE_SUPPLIED,
+                    Expect::Violation(
+                        Obligation::Custody,
+                        "an attempt took one fragment into two source slots",
+                    ),
+                ),
+                1,
+            ),
+            TWICE_OBJECT_BYTES as u32,
+        ),
+        H1_HELD_TWICE_PREMISE,
     ),
     uploading(
         history(
@@ -6078,6 +6389,7 @@ pub(crate) fn every() -> impl Iterator<Item = &'static History> {
         .chain(incidents::DEADLINE_HELD_SOURCES.iter())
         .chain(incidents::SOURCES_PAST_A_LOST_SEND.iter())
         .chain(incidents::SWEEPS_BELOW_A_DEADLINE.iter())
+        .chain(incidents::ACKS_WITHIN_THE_MANIFEST.iter())
         .chain(cohorts::COHORTS.iter())
         .chain(handshakes::HANDSHAKES.iter())
         .chain(copies::COPIES.iter())
@@ -6305,6 +6617,35 @@ mod tests {
         assert_eq!(
             ended_of((profile, plan, goal)).1,
             Some(super::Failure::Unsuccessful(super::FILL_REVOKED))
+        );
+    }
+
+    fn cancel_before_the_rest(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let id = world.history.put.expect("a PUT");
+        world.scene.clients[0].cancel(id);
+        1
+    }
+
+    /// An upload cancelled before its second fragment is supplied never
+    /// publishes, so the premise `ENDED_PUBLISHED` of the read-back stays
+    /// unformed and the run reports `Failure::Unsuccessful(ENDED_PUBLISHED)`.
+    /// The later GET reads the resident version exactly, which is no
+    /// violation of the read.
+    #[test]
+    fn an_upload_that_ends_unpublished_ends_its_history_unsuccessful_under_the_premise() {
+        const CANCELLED: [super::Step; 8] = super::replaced(
+            super::H1_PUT_TWICE_SUPPLIED,
+            "put-supply-rest",
+            super::step("put-cancel", super::always, cancel_before_the_rest),
+        );
+        let (profile, mut plan, goal) =
+            super::named("h1-put-twice-supplied", 3).expect("the history");
+        plan.script = &CANCELLED;
+        assert_eq!(
+            ended_of((profile, plan, goal)).1,
+            Some(super::Failure::Unsuccessful(
+                super::incidents::ENDED_PUBLISHED
+            ))
         );
     }
 
@@ -6849,6 +7190,27 @@ mod tests {
         }
     }
 
+    /// A second supply of a fragment the upload still holds is refused by its
+    /// index under three pinned roots, and one source slot holds the fragment
+    /// with and without that supply. Each run ends as its history declares
+    /// and replays equal, so a run a limit stopped fails here, and the two
+    /// controls of the judgment, one for the answer to the second supply and
+    /// one for the slot count, end in their violation under the same roots.
+    #[test]
+    fn a_second_supply_of_a_held_fragment_is_refused_at_pinned_roots() {
+        for name in [
+            "h1-put-twice-supplied",
+            "h1-put-once-supplied",
+            "h1-put-twice-supplied-judged-accepted",
+            "h1-put-once-supplied-held-in-two-slots",
+        ] {
+            let history = HISTORIES.iter().find(|h| h.name == name).expect(name);
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
+    }
+
     /// A fragment supplied before the owner's READY is refused under three
     /// pinned roots, and the fragment is taken under the owner's grant with
     /// and without the early supply.
@@ -7092,6 +7454,16 @@ mod tests {
                 "h1-put-past-manifest-judged-accepted",
                 History,
                 "a source slot named a fragment beyond the attempt's manifest",
+            ),
+            (
+                "h1-put-twice-supplied-judged-accepted",
+                Custody,
+                "an attempt took one fragment into two source slots",
+            ),
+            (
+                "h1-put-once-supplied-held-in-two-slots",
+                Custody,
+                "an attempt took one fragment into two source slots",
             ),
             (
                 "h1-put-fill-serial-judged-foreign",

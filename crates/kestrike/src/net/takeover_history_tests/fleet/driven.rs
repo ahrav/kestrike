@@ -768,6 +768,45 @@ fn an_acknowledged_invalidate_takes_no_store_request_beyond_its_duties() {
     );
 }
 
+/// A drawn span's background workload leaves the store's request counts on its shards' records as they were. Across
+/// one `Fleet::background` call of span 0 on the `large` layout, the count the untouched-shard rule samples
+/// (`Fleet::hosts_requests`) stays equal on every cell whose tenure held an INVALIDATE: the workload keys the held
+/// INVALIDATE's coverage page with `Cell::page_key`, from the cell's seeded page count. The serving duties take
+/// their turns outside the call, so a rise of the count across it is the workload's own request.
+#[test]
+fn a_spans_background_hold_takes_no_store_request_beyond_its_duties() {
+    use super::cycles::{FIRST_ROUND, WORK_ROUND};
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let mut rises = Vec::new();
+    let _ = fleet.play_script_with(draws, |fleet, live, _| {
+        // Span 0's workload runs at its work round once boundary 0 is sampled.
+        fleet.round = fleet.host_start + FIRST_ROUND + WORK_ROUND;
+        fleet.cycles.sampled = 1;
+        let cells = 0..fleet.cells.len();
+        let before: Vec<u64> = cells.map(|at| fleet.hosts_requests(at)).collect();
+        fleet.background(live);
+        assert_eq!(fleet.cycles.work.held as usize, fleet.cycles.holds.len());
+        let held = fleet.cycles.holds.iter().map(|hold| hold.0);
+        rises = held
+            .map(|at| (at, fleet.hosts_requests(at) - before[at]))
+            .collect();
+        // The run ends here: its report would judge a workload the test ran out of turn.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert!(!rises.is_empty(), "span 0 holds an INVALIDATE");
+    let none: Vec<(usize, u64)> = rises.iter().map(|&(at, _)| (at, 0)).collect();
+    assert_eq!(rises, none, "each holding cell and its requests' rise");
+}
+
 /// A torn-down tenure's device is sampled once its drain ends. The tenure is torn down with a GET's medium read on
 /// its device, which the drain executes: the tenure's last `Commands` step then counts every command the device
 /// accepted, and a capture that passed its bound during the drain marks the shard's step list overflowed, which the

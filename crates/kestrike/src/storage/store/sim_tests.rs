@@ -287,3 +287,27 @@ fn the_store_double_records_the_commit_each_acknowledged_reply_belongs_to() {
         [0usize; 0]
     );
 }
+
+/// The store double lists the writes of a key it has yet to apply, the held ones ahead of the parked ones: a delayed
+/// write until the next request that holds nothing applies it, and a parked write until its release. It lists none
+/// under a key no such write names.
+#[test]
+fn the_store_double_lists_a_key_s_held_and_parked_writes_until_each_applies() {
+    use super::sim::Arm;
+    let store = Shared::new();
+    let key = Key::Shard(Shard::new(1).expect("a shard"));
+    let other = Key::Shard(Shard::new(2).expect("a shard"));
+    let mut writer = store.clone();
+    let deferred = |of: &Key| -> Vec<Write> { store.0.borrow().deferred(of).cloned().collect() };
+    let (parked, held) = (Write::Create(vec![1]), Write::Create(vec![2]));
+    store.schedule(Arm::Hold);
+    assert_eq!(writer.write(&key, &parked), Outcome::Unknown);
+    store.schedule(Arm::Delay);
+    assert_eq!(writer.write(&key, &held), Outcome::Unknown);
+    assert_eq!(deferred(&key), [held, parked.clone()]);
+    assert_eq!(deferred(&other), []);
+    let _ = writer.read(&other);
+    assert_eq!(deferred(&key), [parked], "the read applied the held write");
+    store.release();
+    assert_eq!(deferred(&key), []);
+}
