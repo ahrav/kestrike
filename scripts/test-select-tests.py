@@ -2097,6 +2097,8 @@ class SelectTests(unittest.TestCase):
              f"missing witness {witnesses[2]!r}"),
             ("a skipped declared-hold control", [line for line in scheduled if " declared-three-control " not in line],
              "skipped members ['repair-and-host declared-three-control root 1']"),
+            ("a skipped roots-and-replays check", [line for line in scheduled if " roots-and-replays host-loss-replay " not in line],
+             "skipped members ['roots-and-replays host-loss-replay root 3']"),
             ("a short roots-and-replays count",
              [line.replace("roots-and-replays: 7 checks", "roots-and-replays: 6 checks") for line in scheduled],
              f"missing witness {witnesses[3]!r}"),
