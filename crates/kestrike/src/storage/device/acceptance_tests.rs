@@ -516,3 +516,25 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
         );
     }
 }
+
+#[test]
+fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
+    for (kind, fields, expected) in [
+        (DeviceKind::Nvme, NVME_CD01, BlockWrite::Sealed),
+        (DeviceKind::Hdd, NVME_CD01, BlockWrite::Sealed),
+        (DeviceKind::Ebs, NVME_CD01, BlockWrite::Atomic),
+        (DeviceKind::Hdd, HDD_8061, BlockWrite::Atomic),
+        (DeviceKind::Hdd, HDD_CD02, BlockWrite::Atomic),
+    ] {
+        for held in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let mut given = facts(fields);
+            given.block_write = held;
+            let (returned, record) =
+                DeviceAcceptance::form_over(kind, identity(&given), given.clone(), true);
+            assert_eq!(returned.block_write, expected, "{kind}");
+            assert_eq!(record.block_write(), expected, "{kind}");
+            given.block_write = expected;
+            assert_eq!(returned, given, "{kind}: every other fact stands");
+        }
+    }
+}

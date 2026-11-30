@@ -79,6 +79,14 @@ fn root(generation: u64) -> Root {
     )
 }
 
+fn continuation(generation: u64, history: u64) -> Root {
+    Root {
+        history,
+        incarnation: history,
+        ..root(generation)
+    }
+}
+
 fn root_block(layout: Layout, root: &Root, slot: Slot) -> Vec<u8> {
     let mut bytes = vec![0; layout.unit as usize];
     encode(Crc32c::detect(), layout, FORMAT, root, slot, &mut bytes);
@@ -154,6 +162,9 @@ pub(crate) fn unit_read(
     let load = slot.load();
     match damage {
         None if torn == &image[unit][..] && load == GuardedLoad::Warm(kept.clone()) => Ok(true),
+        _ if torn == &image[unit][..] => Err(format!(
+            "read as capture {capture}: a whole unit was refused"
+        )),
         Some(damage)
             if matches!(
                 damage.first,
@@ -204,7 +215,11 @@ fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
             let whole = decode_block(crc, block(lsn), DELTA_SESSION, image, Vec::new()).ok();
             match decode_block(crc, block(lsn), DELTA_SESSION, &torn, Vec::new()) {
                 Ok(parts) if torn == *image && Some(&parts) == whole.as_ref() => seen[0] += 1,
-                Err(BlockHole::Header(_) | BlockHole::Chunk) => seen[1] += 1,
+                Err(BlockHole::Header(_) | BlockHole::Chunk)
+                    if whole.is_none() || torn != *image =>
+                {
+                    seen[1] += 1
+                }
                 other => {
                     return Err(format!(
                         "a torn delta landing decoded as a block: landing {mix} read at LSN {lsn}: {other:?}"
@@ -347,6 +362,7 @@ impl Drop for Planted {
 fn every_torn_landing_of_a_sealed_root_reads_old_new_or_root_invalid() {
     for old in [
         root_block(LAYOUT, &root(7), Slot::A),
+        root_block(LAYOUT, &continuation(7, 5), Slot::A),
         vec![0; UNIT_LEN],
         garbage(5),
     ] {

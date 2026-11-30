@@ -689,7 +689,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 command: limits.transfer,
             },
         );
-        let mut facts = AttachFacts {
+        let facts = AttachFacts {
             identity: AttachedIdentity {
                 serial: expected.serial.clone(),
                 nsid: expected.nsid,
@@ -699,8 +699,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             identify,
             block_write: BlockWrite::Atomic,
         };
-        let acceptance = DeviceAcceptance::form(kind, expected.clone(), &facts, share_fits);
-        facts.block_write = acceptance.block_write();
+        let (facts, acceptance) =
+            DeviceAcceptance::form_over(kind, expected.clone(), facts, share_fits);
         if acceptance.unsupplied() {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
@@ -883,11 +883,8 @@ impl<N: Native> SpdkDisk<'_, N> {
             capacity: facts.identity.capacity,
             ..self.acceptance.identity().clone()
         };
-        let mut facts = facts;
-        self.acceptance =
-            DeviceAcceptance::form(self.acceptance.kind(), identity, &facts, share_fits);
-        facts.block_write = self.acceptance.block_write();
-        self.facts = facts;
+        (self.facts, self.acceptance) =
+            DeviceAcceptance::form_over(self.acceptance.kind(), identity, facts, share_fits);
     }
 
     #[cfg(test)]
@@ -901,7 +898,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             attached().insert(address.to_owned()),
             "{address} is already attached"
         );
-        let mut facts = AttachFacts {
+        let facts = AttachFacts {
             identity: AttachedIdentity {
                 serial: "vol0".to_owned(),
                 nsid: 1,
@@ -922,7 +919,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             ),
             block_write: BlockWrite::Atomic,
         };
-        let acceptance = DeviceAcceptance::form(
+        let (facts, acceptance) = DeviceAcceptance::form_over(
             crate::bind::DeviceKind::Ebs,
             AcceptedIdentity {
                 address: address.to_owned(),
@@ -933,10 +930,9 @@ impl<N: Native> SpdkDisk<'_, N> {
                 sector_size: limits.sector_size,
                 capacity: limits.capacity,
             },
-            &facts,
+            facts,
             true,
         );
-        facts.block_write = acceptance.block_write();
         Self {
             authority: None,
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),

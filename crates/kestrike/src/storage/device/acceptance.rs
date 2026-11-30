@@ -251,6 +251,18 @@ impl DeviceAcceptance {
         Self::judged(kind, mechanisms(kind), identity, facts, share_fits)
     }
 
+    /// `form_over` replaces `facts.block_write` with the returned record's [`block_write`](Self::block_write) value.
+    pub(crate) fn form_over(
+        kind: DeviceKind,
+        identity: AcceptedIdentity,
+        mut facts: AttachFacts,
+        share_fits: bool,
+    ) -> (AttachFacts, Self) {
+        let acceptance = Self::form(kind, identity, &facts, share_fits);
+        facts.block_write = acceptance.block_write();
+        (facts, acceptance)
+    }
+
     #[cfg(test)]
     pub(super) fn with_row(
         kind: DeviceKind,
@@ -277,24 +289,25 @@ impl DeviceAcceptance {
             (Some(_), Some(refusal)) => SupplyVerdict::Refused(refusal),
             (Some(mechanism), None) => SupplyVerdict::Accepted(mechanism),
         };
-        let mut small = None;
-        let (durable_refusal, atomic_refusal, unit) = match derived {
+        let (durable_refusal, atomic_refusal, unit, small) = match derived {
             Some(Ok(profile)) => {
                 let unit_bytes = profile
                     .unit()
                     .saturating_mul(u64::from(profile.sector_size()));
-                small = below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES);
-                (None, None, Some((profile.unit(), profile.unit_source())))
+                let small = below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES);
+                let unit = Some((profile.unit(), profile.unit_source()));
+                (None, None, unit, small)
             }
             Some(Err(refusal @ DeriveRefusal::Ineligible(_))) => (
                 Some(SupplyRefusal::Derive(refusal)),
                 Some(SupplyRefusal::Derive(refusal)),
                 None,
+                None,
             ),
             Some(Err(refusal @ DeriveRefusal::Atomics(_))) => {
-                (None, Some(SupplyRefusal::Derive(refusal)), None)
+                (None, Some(SupplyRefusal::Derive(refusal)), None, None)
             }
-            None => (None, None, None),
+            None => (None, None, None, None),
         };
         let decoded = facts.identify.decoded();
         Self {

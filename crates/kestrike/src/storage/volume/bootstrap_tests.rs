@@ -803,7 +803,7 @@ fn a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_w
     }
 }
 
-pub(super) fn storage_and_open(arena: &BufferArena<TestPlatform>, store: &Media) -> u64 {
+fn storage_and_open(arena: &BufferArena<TestPlatform>, store: &Media) -> u64 {
     let storage = plain(2);
     let (disk, control) = over(store);
     let expected = crate::storage::upcoming_session();

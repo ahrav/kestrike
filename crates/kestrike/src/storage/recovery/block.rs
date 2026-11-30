@@ -127,8 +127,7 @@ pub(crate) fn open(
     }
     let version = u16::from_le_bytes(field(block, VERSION_AT));
     if version != VERSION {
-        let sealed = block[ROLE_AT] == role as u8
-            && u32::from_le_bytes(field(block, CRC_AT)) == checksum(crc, block, dirty(block));
+        let sealed = block[ROLE_AT] == role as u8 && checks(crc, block);
         return Err(match sealed {
             true => Undecodable::Foreign { version },
             false => Undecodable::Unsupported { version },
@@ -143,7 +142,7 @@ pub(crate) fn open(
     let skips = planted(Plant::OpenSkipsCrc);
     #[cfg(not(test))]
     let skips = false;
-    if !skips && u32::from_le_bytes(field(block, CRC_AT)) != checksum(crc, block, dirty(block)) {
+    if !skips && !checks(crc, block) {
         return Err(Undecodable::Invalid);
     }
     let format = FormatId(field(block, FORMAT_AT));

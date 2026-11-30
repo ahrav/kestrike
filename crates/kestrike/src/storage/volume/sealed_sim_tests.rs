@@ -10,23 +10,25 @@ use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, decode};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, MetadataOutcome, Root, Slot, TileRefusal, Undecodable, probe, session_at,
+    Area, AreaRefusal, Layout, MetadataOutcome, Root, Slot, TileRefusal, Undecodable, probe,
+    session_at,
 };
 use super::super::store_tests::shard;
 use super::super::volume_fixture::{
-    BUFFER, MEDIA, OneBlock, arena_with, attach_under, bootstrap, facts,
+    BUFFER, MEDIA, OneBlock, arena_with, attach_under, bootstrap, decoded_roots, facts,
+    root_generations,
 };
 use super::super::{IO_UNIT, ServingAuthority};
 use super::AttachError;
 use super::bootstrap_tests::{
-    FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, hold_new, over, place,
-    storage_and_open, tick,
+    FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, generations, hold_new, over,
+    place, run, tick,
 };
 use super::metadata::{JOURNAL, Target};
 use super::suffix_rewrite_tests::{LSN, delta_writes, session, tenure};
 use super::volume_tests::storage as plain;
-use super::warm::sim_tests::storage as suffix_storage;
-use crate::failover::records::{Layout, UNIT_ENTRIES};
+use super::warm::sim_tests::{PREFIX, storage as suffix_storage};
+use crate::failover::records::{Layout as Slots, UNIT_ENTRIES};
 
 const SEEDS: [u64; 16] = [
     1,
@@ -47,7 +49,7 @@ const SEEDS: [u64; 16] = [
     610,
 ];
 
-const SLOTS: Layout = Layout {
+const SLOTS: Slots = Slots {
     units: PREFIX_UNITS,
     slots: 3,
     slot_units: 2,
@@ -137,8 +139,17 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
         Err(other) => return Err(format!("the slot reads {other:?}")),
     };
     seen.count(&bytes, &old, &new, whole)?;
-    storage_and_open(&arena_maintaining(1, 4096), &store);
-    Ok(())
+    let other = generations(&store)[slot.other().block() as usize];
+    if other.is_none() {
+        return Err("the slot the landing did not write holds no root".into());
+    }
+    let (arena, storage) = (arena_maintaining(1, 4096), plain(2));
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    match run(&mut volume, &control) {
+        MetadataOutcome::Open => Ok(()),
+        other => Err(format!("the next attach ended {other:?} with no format")),
+    }
 }
 
 fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
@@ -203,14 +214,19 @@ fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
     drop(volume);
     let (start, new) = landed.expect("the loop lands the unit");
     let bytes = block_at(&store, start);
-    for image in &images {
-        let whole = unit_read(&bytes, unit, image)?;
-        if whole && bytes != image.1[unit][..] {
-            return Err("a reader admitted a unit of other bytes".into());
-        }
+    let admitted = [
+        unit_read(&bytes, unit, &images[0])?,
+        unit_read(&bytes, unit, &images[1])?,
+    ];
+    seen.count(
+        &bytes,
+        &images[0].1[unit][..],
+        &new,
+        admitted.contains(&true),
+    )?;
+    if root_generations(&store, 4096) != [Some(held); 2] {
+        return Err("the landing on a checkpoint unit changed a root".into());
     }
-    let admitted = images.iter().any(|image| bytes == image.1[unit][..]);
-    seen.count(&bytes, &images[0].1[unit][..], &new, admitted)?;
     let next = ServingAuthority::fixture_under(session_at(1, 3));
     let (storage, buffers) = (storage_prefixed_as(FIXTURE, CHUNK_LEN), arena(16));
     let (mut volume, control) = attach_under(&storage, &buffers, &store, next)
@@ -261,6 +277,16 @@ fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
         Err(other) => return Err(format!("the block reads {other:?}")),
     };
     seen.count(&bytes, &old, &new, whole)?;
+    let roots = Layout {
+        unit: 4096,
+        metadata_units: PREFIX,
+    };
+    let held = decoded_roots(&store, roots).map(|root| root.map(|(_, root)| root.generation));
+    if held != [Some(session().get()); 2] {
+        return Err(format!(
+            "the landing on a delta block left the roots {held:?}"
+        ));
+    }
     let (storage, buffers) = (suffix_storage(1), arena_with(4, 9));
     let next = ServingAuthority::fixture_under(session_at(3, 4));
     let (mut volume, control) = attach_under(&storage, &buffers, &store, next)
@@ -349,7 +375,7 @@ fn cold(store: &Media) -> (MetadataOutcome, usize) {
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(store);
     let mut volume = attach(&storage, &arena, disk);
-    let outcome = super::bootstrap_tests::run(&mut volume, &control);
+    let outcome = run(&mut volume, &control);
     (outcome, super::bootstrap_tests::writes(&control).len())
 }
 
