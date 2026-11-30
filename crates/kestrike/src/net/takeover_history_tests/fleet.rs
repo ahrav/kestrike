@@ -493,10 +493,15 @@ pub(crate) enum Plant {
     /// does not carry, on each turn until its report writer has refused one due report over it
     /// (`SealError::Field`). The host's next turn seals the report.
     SampleOverLimit,
+    /// Once the shard at the index carries `VolumeImpaired` or `CorrelatedHold`, `Fleet::plant_kept_blocker` writes
+    /// that blocker and its state over the shard's row of each later survey that names another or none and removes
+    /// the shard's steps from that survey's plan: a loop that never clears a volume-side blocker and repairs
+    /// nothing under it.
+    BlockerKept,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 86] = [
+    pub(crate) const ALL: [Self; 87] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -583,6 +588,7 @@ impl Plant {
         Self::UnreadBump,
         Self::DamagedRoot,
         Self::SampleOverLimit,
+        Self::BlockerKept,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -674,6 +680,7 @@ impl Plant {
             Self::UnreadBump => 88,
             Self::DamagedRoot => 89,
             Self::SampleOverLimit => 106,
+            Self::BlockerKept => 90,
         }
     }
 }
@@ -1429,7 +1436,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v72-activation-cuts";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v73-impaired-spans";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1525,6 +1532,22 @@ pub(crate) struct Verdicts {
 }
 
 impl Verdicts {
+    /// The verdicts of a report no judgment has read, each `Unrun`: `Fleet::report` holds them while it builds the
+    /// report, which [`Report::judged`] then judges whole.
+    fn unjudged() -> Self {
+        let unrun = || Verdict::Unrun("the report was not judged");
+        Self {
+            one_owner: unrun(),
+            keeps_volume: unrun(),
+            retained: unrun(),
+            settles: unrun(),
+            within_share: unrun(),
+            untouched: unrun(),
+            census: None,
+            fenced: None,
+        }
+    }
+
     pub(crate) fn named(&self) -> Vec<(&'static str, &Verdict)> {
         let mut named = vec![
             ("one owner per tenure", &self.one_owner),
@@ -1703,9 +1726,18 @@ pub(crate) struct Evidence {
 }
 
 impl Report {
-    /// The verdicts of this report's evidence, judged again as the run judged them ([`judge`]).
+    /// The verdicts of this report's evidence and logs ([`judge`]). `Fleet::report` judges the report it built
+    /// here, and a control judges its altered copy here again.
     pub(crate) fn judged(&self) -> Verdicts {
-        judge(&self.config, self.crashes, &self.evidence, &self.recon)
+        let (config, evidence) = (&self.config, &self.evidence);
+        let faults = (&self.volumes, &self.end_faults());
+        judge(config, self.crashes, evidence, &self.recon, faults)
+    }
+
+    /// The volume-side faults in force when the run ended, as the script of the report's configuration, the firing
+    /// rounds its logs and triggers bear out and the shards' receipts give them (`oracles::EndFaults::of`).
+    pub(crate) fn end_faults(&self) -> oracles::EndFaults {
+        oracles::EndFaults::of(self)
     }
 
     /// The alarm oracle's verdict over the run's sealed reports and statuses (`alarms::verdict`), evaluated at the
@@ -2109,12 +2141,18 @@ impl From<Refusal> for Stopped {
     }
 }
 
-/// The run's verdicts over its evidence, its reconcilers' log, its configuration and its crash count, as
-/// `Fleet::report` judges them: the settle verdict by F5 when reconcilers ran, by the withdrawn rule alone in a host
-/// scenario with none, and by the restart bound otherwise, the census verdict when reconcilers ran, and the fence
-/// verdict on a zoned layout. A control that alters a report's evidence judges the copy again here
-/// ([`Report::judged`]).
-fn judge(config: &Config, crashes: u32, evidence: &Evidence, recon: &ReconLog) -> Verdicts {
+/// The run's verdicts over its evidence, its reconcilers' log, its volume faults, its configuration and its crash
+/// count, as [`Report::judged`] judges them: the settle verdict by F5 when reconcilers ran, which reads `faults`,
+/// the volume log beside the faults the script and the receipts hold in force at the run's end
+/// ([`Report::end_faults`]), by the withdrawn rule alone in a host scenario with none, and by the restart bound
+/// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout.
+fn judge(
+    config: &Config,
+    crashes: u32,
+    evidence: &Evidence,
+    recon: &ReconLog,
+    faults: (&volumes::VolumeLog, &oracles::EndFaults),
+) -> Verdicts {
     let repairs = !recon.incarnations.is_empty();
     let cap = usize::from(config.shape.cap);
     Verdicts {
@@ -2127,7 +2165,7 @@ fn judge(config: &Config, crashes: u32, evidence: &Evidence, recon: &ReconLog) -
         ),
         retained: oracles::retained(&evidence.retention),
         settles: match (config.scenario.hosted(), repairs) {
-            (_, true) => oracles::settled(&evidence.settled, recon),
+            (_, true) => oracles::settled(&evidence.settled, recon, faults),
             (true, false) => oracles::unsettled(&evidence.settle),
             (false, false) => oracles::settles(&evidence.settle, SETTLE_ROUNDS, crashes),
         },
@@ -5321,11 +5359,11 @@ impl<'c> Fleet<'c> {
                 .collect();
             recon
         };
-        let verdicts = judge(self.config, self.crashes, &evidence, &recon);
-        Report {
+        // F5 reads the firings the whole report bears out, so the report is built first and judged once whole.
+        let mut report = Report {
             identity: self.config.identity(),
             config: *self.config,
-            verdicts,
+            verdicts: Verdicts::unjudged(),
             takeovers: (evidence.histories.iter())
                 .map(|(_, history)| owner_changes(history))
                 .sum(),
@@ -5430,7 +5468,9 @@ impl<'c> Fleet<'c> {
             cycles: self.cycles.clone(),
             waves: self.waves.log(),
             alarm_log: self.alarms.clone(),
-        }
+        };
+        report.verdicts = report.judged();
+        report
     }
 
     fn requests(&self) -> Vec<(crate::net::ownership::Shard, Vec<(String, usize)>)> {
