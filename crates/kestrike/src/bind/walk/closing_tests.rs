@@ -35,8 +35,8 @@ use std::time::Instant;
 use super::super::fixture::Fixture;
 use super::super::host::Host;
 use super::{
-    CLOSINGS, Directory, ENTRY, Facts, Listed, Node, Os, Procfs, Queue, ROUNDS, Status, TASK_LINKS,
-    Walker, answer, closed, ended, entered,
+    CLOSINGS, ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Walker, answer,
+    closed, ended, entered, entry_guard,
 };
 
 /// The clock tick the walk began in.
@@ -903,22 +903,18 @@ fn a_walk_over_a_quiet_host_answers_no_sooner_than_the_entry_wait() {
     assert!(took >= ENTRY, "the walk answered after {took:?}");
 }
 
-/// The count a walk reads over the running host is the kernel's own: the
+/// The count a walk and a ring pass read over the running host is the
+/// kernel's own: the
 /// host's `stat` shows it, and a thread this process starts moves it, not
 /// a new process alone. A count that stood across a thread's start would
 /// end a walk with that thread's table unread.
 #[test]
 fn the_host_s_count_of_entered_tasks_moves_when_this_process_starts_a_thread() {
     let host = Host::system();
-    let path = CString::new(host.proc.as_os_str().as_encoded_bytes()).unwrap();
-    let os = Procfs {
-        root: Directory::open(libc::AT_FDCWD, &path).unwrap(),
-        proc: &host.proc,
-        own: false,
-    };
-    let before = os.entered();
+    let (count, _wait) = entry_guard(&host.proc);
+    let before = count();
     thread::spawn(|| ()).join().unwrap();
-    let after = os.entered();
+    let after = count();
     assert!(
         before.is_some(),
         "the host's `stat` shows no count of entered tasks"
