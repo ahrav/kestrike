@@ -1,19 +1,19 @@
 //! A walk whose first stat of a process's `task` directory is refused, and
 //! whose process then loses a thread to an exec.
 //!
-//! `Walker::threaded` counts a process's threads by a stat of its `task`
-//! directory, and the later listing of that directory makes a stat of its
-//! own. When the first stat fails and the second succeeds, the recheck must
-//! not take the failed count for a process that had no other thread before
+//! `Walker::stat_tasks` stats a process's `task` directory before the read
+//! of its leader's table, and the later listing of that directory makes a
+//! stat of its own. When the first stat fails and the second succeeds, the
+//! walk must not answer as for a process that had no other thread before
 //! the read of its leader's table.
 //!
 //! The documentation of `Walker::recheck` says the walk reads the table
-//! under the process's ID again unless its witness thread remains or the
-//! process has had no other thread, which holds "when it had none before
-//! the read and the host has started no task since". `Host::opened` returns
-//! `None` when a table cannot be read for a reason other than its process
-//! vanishing. The test accepts either outcome and refuses the third: an
-//! answer that lacks the device the process held throughout.
+//! under the process's ID again unless its witness thread remains.
+//! `Host::opened` returns `None` when a table cannot be read for a reason
+//! other than its process vanishing. The test accepts either outcome and
+//! refuses the third: an answer that lacks the device the process held
+//! throughout. A further test asserts that the refused stat fails the
+//! walk.
 //!
 //! A process the host releases during that first stat did vanish: procfs
 //! answers `ESRCH` for the stat and `ENOENT` for the process's directory
@@ -57,7 +57,7 @@ fn enoent() -> io::Error {
 /// process's ID names the thread's table, the process has one thread, and
 /// the thread's former ID names nothing. The host starts no task. With
 /// `refuses` set, the first stat of the `task` directory, the one
-/// `Walker::threaded` makes, fails with `ENOMEM`.
+/// `Walker::stat_tasks` makes, fails with `ENOMEM`.
 struct Execs {
     refuses: bool,
     /// Stats of the process's `task` directory so far.
@@ -215,9 +215,8 @@ impl Os for Execs {
 }
 
 const RULE: &str = "the walk reads the table under the process's ID again unless its witness \
-     thread remains or the process has had no other thread, which it has when it had none before \
-     the read; or the walk returns None when a table cannot be read for a reason other than its \
-     process vanishing";
+     thread remains; or the walk returns None when a table cannot be read for a reason other \
+     than its process vanishing";
 
 /// The sibling without the fault: the first stat of the `task` directory
 /// counts two threads, the thread execs before the walk lists the threads,
@@ -262,6 +261,24 @@ fn a_refused_stat_of_the_task_directory_does_not_hide_a_thread_that_execs() {
         !hidden,
         "{RULE}; the walk answered {:?} without the device of the thread that execed",
         walked.answer
+    );
+}
+
+/// The refused stat itself fails the walk, whatever the recheck reads
+/// afterward: the process is present, so the refusal is no vanished
+/// process, and the walk answers only when it could stat the `task`
+/// directory of every process present.
+#[test]
+fn a_refused_stat_of_the_task_directory_of_a_present_process_fails_the_walk() {
+    let walked = Execs::walk(true);
+    assert!(walked.listed, "premise: the process table was listed");
+    assert!(
+        walked.refused,
+        "premise: the first stat of the task directory was refused"
+    );
+    assert_eq!(
+        walked.answer, None,
+        "a stat of a present process's task directory that fails with ENOMEM fails the walk"
     );
 }
 

@@ -170,7 +170,7 @@ impl Fixture {
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
     /// whose premise depends on the filesystem that holds the tree.
     pub(super) fn under(base: &Path, sector: u32) -> Self {
-        let root = crate::scratch::own_dir(base, "bind-fixture", 0o777);
+        let root = crate::scratch::own_dir(base, "bind-fixture", 0o700);
         let host = host_at(&root);
         let fixture = Self {
             root,

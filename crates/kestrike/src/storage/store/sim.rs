@@ -143,6 +143,15 @@ impl SimStore {
         &self.parked
     }
 
+    /// The writes of `key` the store has yet to apply: the held ones, which the next request that holds nothing
+    /// applies, and then the parked ones.
+    pub(crate) fn deferred(&self, key: &Key) -> impl Iterator<Item = &Write> {
+        let waiting = self.held.iter().chain(&self.parked);
+        waiting
+            .filter(move |(of, _)| of == key)
+            .map(|(_, write)| write)
+    }
+
     /// The commit positions of `key`, counted from one, whose write returned an acknowledged commit to its caller.
     pub(crate) fn acknowledged(&self, key: &Key) -> &[usize] {
         self.acknowledged.get(key).map_or(&[], Vec::as_slice)
