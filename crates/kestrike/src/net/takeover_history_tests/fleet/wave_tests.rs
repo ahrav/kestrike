@@ -540,3 +540,121 @@ pub(super) fn a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(ro
     assert_eq!(requests.count(), 2);
     round_of(H3)
 }
+
+/// The wave, its cases and the planned handoff on root 1, each with the unplanted run's report.
+fn deploy_runs() -> [(&'static str, Report); 6] {
+    [
+        ("wave", Config::wave(1)),
+        ("wave-wide", Config::wave_wide(1)),
+        ("wave-apart", Config::wave_case(1, WaveCase::Apart)),
+        (
+            "wave-unenrolled",
+            Config::wave_case(1, WaveCase::Unenrolled),
+        ),
+        ("wave-refused", Config::wave_case(1, WaveCase::Refused)),
+        ("planned-handoff", Config::planned_handoff(1)),
+    ]
+    .map(|(name, config)| (name, passing(&config)))
+}
+
+/// Whether `planted`, a run of `unplanted`'s configuration under a plant, differs from it in more than its profile,
+/// its identity and its planted flag.
+fn differs(planted: &Report, unplanted: &Report) -> bool {
+    let alike = Report {
+        config: unplanted.config,
+        identity: unplanted.identity.clone(),
+        planted: unplanted.planted,
+        ..planted.clone()
+    };
+    alike != *unplanted
+}
+
+/// `Report::planted` under the six plants the fleet arms inside the deploy gate: a run reads planted from the first
+/// verdict of a gate rule that its plant's branch changed. Over the wave, its four cases and the planned handoff on
+/// root 1, the runs that read planted are the runs whose report differs from the unplanted run of their
+/// configuration, and the others equal it in everything but their profile and identity. The plain wave reads
+/// unplanted under `BothInFlight`, `StandbyUnchecked` and `RefusalUnread`: under caps of one the exclusion rule
+/// refuses nothing the caps admit, every standby is ready and no restart is refused, so no planted branch returns
+/// another verdict than its rule. Each control run of the wave checks reads planted, and so does the planned
+/// handoff under `UnrestartedHealthy`. The refused wave under `UnrestartedHealthy` stalls and returns no report.
+/// Under `UnrestartedHealthy` the sink withholds requests as well. In the four wave runs under it the sink comes to
+/// withhold none, so they read planted from the changed grade alone. In the planned handoff the sink withholds a
+/// request, so that row reads planted with or without the grade branch's reading, which the unrestarted-healthy
+/// case of `rollout_tests/changed.rs` holds.
+#[test]
+fn a_run_reads_planted_exactly_when_a_gate_plant_changed_a_verdict_of_its_rule() {
+    let plants = [
+        Plant::BothInFlight,
+        Plant::UnrestartedHealthy,
+        Plant::StandbyUnchecked,
+        Plant::RefusalUnread,
+        Plant::ColorOnBasic,
+        Plant::CanaryOnBasic,
+    ];
+    let (mut wrong, mut stalled) = (Vec::new(), Vec::new());
+    let (mut planted, mut unplanted) = (Vec::new(), Vec::new());
+    for (name, legal) in deploy_runs() {
+        assert!(!legal.planted, "{name}: no plant is armed");
+        for plant in plants {
+            let Ok(report) = run(&legal.config.hostile(plant, 0)) else {
+                stalled.push((name, plant));
+                continue;
+            };
+            if report.planted != differs(&report, &legal) {
+                wrong.push((name, plant, report.planted));
+            }
+            match report.planted {
+                true => planted.push((name, plant)),
+                false => unplanted.push((name, plant)),
+            }
+        }
+    }
+    assert_eq!(
+        wrong,
+        [],
+        "runs whose planted flag disagrees with their difference from the unplanted run"
+    );
+    assert_eq!(stalled, [("wave-refused", Plant::UnrestartedHealthy)]);
+    for changed in [
+        ("wave", Plant::UnrestartedHealthy),
+        ("wave", Plant::ColorOnBasic),
+        ("wave", Plant::CanaryOnBasic),
+        ("wave-wide", Plant::BothInFlight),
+        ("wave-apart", Plant::BothInFlight),
+        ("wave-unenrolled", Plant::StandbyUnchecked),
+        ("wave-refused", Plant::RefusalUnread),
+        ("planned-handoff", Plant::UnrestartedHealthy),
+    ] {
+        assert!(planted.contains(&changed), "{changed:?}: {planted:?}");
+    }
+    for same in [
+        ("wave", Plant::BothInFlight),
+        ("wave", Plant::StandbyUnchecked),
+        ("wave", Plant::RefusalUnread),
+        ("wave-refused", Plant::CanaryOnBasic),
+        ("planned-handoff", Plant::StandbyUnchecked),
+    ] {
+        assert!(unplanted.contains(&same), "{same:?}: {unplanted:?}");
+    }
+    assert_eq!((planted.len(), unplanted.len()), (20, 15), "{unplanted:?}");
+}
+
+/// `Report::planted` under `RequestDropped`: a run reads planted from the first request its sink withheld. The wave
+/// and the planned handoff each read planted under the plant and differ from their unplanted run.
+#[test]
+fn a_run_whose_sink_withheld_a_request_reads_planted() {
+    for (name, config) in [
+        ("wave", Config::wave(1)),
+        ("planned-handoff", Config::planned_handoff(1)),
+    ] {
+        let legal = passing(&config);
+        let dropped = run_shared(&config.hostile(Plant::RequestDropped, 0));
+        let dropped = dropped.expect("a run inside the limits");
+        assert!(
+            dropped.planted && differs(&dropped, &legal),
+            "{name}: {}",
+            dropped.summary()
+        );
+        assert!(dropped.waves.handed.is_empty(), "{name}");
+    }
+}

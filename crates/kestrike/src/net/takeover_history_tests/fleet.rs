@@ -1333,7 +1333,12 @@ impl Config {
     /// for the run's fixed behavior: the fixtures, the schedule of one boot and one crash per shard, each host
     /// scenario's script, the reconciler actor's steps, the `DOWN_ROUNDS`, `REPAIR_SLOTS`, `reconcile::RESTART_ROUNDS`,
     /// `reconcile::REPAIR_SETTLE_ROUNDS` and share constants, the draw sites and the report's lines. A change to
-    /// any of them takes a new tag.
+    /// any of them takes a new tag. The report's lines the tag stands for are those a record holds and those of a run
+    /// with no plant armed: a pinned digest, a cataloged scenario digest, a scheduled line, and every line of a report
+    /// under `Profile::Legal` or `Profile::Arm`. The report of a run under a plant (`Profile::Hostile`) that no such
+    /// record holds says by its `planted` field whether the plant changed the run, and a change that moves lines of
+    /// those reports alone keeps the tag: a recording of such a run replays under the same identity to the moved
+    /// report.
     pub(crate) fn identity(&self) -> String {
         self.identity_tagged(IDENTITY_TAG)
     }
@@ -1581,7 +1586,10 @@ pub(crate) struct Report {
     pub(crate) crashes: u32,
     pub(crate) rounds: u64,
     pub(crate) reconciled: Reconciled,
-    /// Whether the profile's plant changed the run.
+    /// Whether the profile's plant changed the run. A plant armed inside the deploy gate counts from the first verdict
+    /// of a gate rule that its branch changed. A plant under which the wave's sink withholds requests
+    /// (`RequestDropped`, and `UnrestartedHealthy` beside its gate branch) counts from the first request the sink
+    /// withheld.
     pub(crate) planted: bool,
     pub(crate) decisions: u64,
     /// The decisions of `decisions` that record a host scenario's runnable actors, one a round from the hosts' start
