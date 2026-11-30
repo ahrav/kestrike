@@ -566,8 +566,14 @@ impl<'t> Members<'t> {
 
     pub(super) fn split(&self) -> (Vec<Range<usize>>, Option<usize>) {
         let (mut arguments, mut open, mut start) = (Vec::new(), None, 0);
-        let (mut at, mut closed) = (0, false);
+        let (mut at, mut closed, mut pattern) = (0, false, false);
         while at < self.entries.len() {
+            let eq = self.sign(at) == Some("=") && (at == 0 || self.sign(at - 1) != Some("."));
+            if self.word(at, "let") || (self.word(at, "for") && self.sign(at + 1) != Some("<")) {
+                pattern = true;
+            } else if eq || self.sign(at) == Some(",") {
+                pattern = false;
+            }
             match self.sign(at) {
                 Some("<") if self.relational(at) => {}
                 Some("<") => {
@@ -578,7 +584,10 @@ impl<'t> Members<'t> {
                         .checked_sub(1)
                         .is_some_and(|before| self.sign(before) == Some("::"))
                         || self.behind_as(at);
-                    if bound || self.operand_start(at, closed) {
+                    let lifetime = at.checked_sub(1).and_then(|before| self.entry(before));
+                    let lifetime =
+                        lifetime.is_some_and(|entry| matches!(entry.kind(), Token::Lifetime));
+                    if bound || lifetime || self.operand_start(at, closed) {
                         match self.reach(at) {
                             Reach::Closed(close)
                                 if bound || binder || self.sign(close + 1) == Some("::") =>
@@ -594,18 +603,22 @@ impl<'t> Members<'t> {
                         at += 1;
                     }
                 }
-                Some("|")
-                    if self.operand_start(at, closed)
-                        && !at.checked_sub(1).is_some_and(|before| {
-                            self.word(before, "let") || self.word(before, "for")
-                        }) =>
-                {
+                Some("|") if !pattern && self.operand_start(self.attributed(at), closed) => {
                     let end = self.entries.len();
                     if let Some(close) = (at + 1..end).find(|&here| self.sign(here) == Some("|")) {
                         at = close;
                         if self.sign(close + 1) == Some("->") {
+                            let mut depth = 0_usize;
                             let body = (close + 2..end)
                                 .take_while(|&here| !matches!(self.sign(here), Some(";" | "=>")))
+                                .filter(|&here| {
+                                    match self.sign(here) {
+                                        Some("<") => depth += 1,
+                                        Some(">") => depth = depth.saturating_sub(1),
+                                        _ => {}
+                                    }
+                                    depth == 0
+                                })
                                 .find(|&here| {
                                     matches!(
                                         self.entry(here).map(Entry::kind),
@@ -631,6 +644,18 @@ impl<'t> Members<'t> {
         }
         arguments.push(start..self.entries.len());
         (arguments, open)
+    }
+
+    fn attributed(&self, mut at: usize) -> usize {
+        while at >= 2
+            && self.sign(at - 2) == Some("#")
+            && self
+                .entry(at - 1)
+                .is_some_and(|group| self.source[group.range()].starts_with('['))
+        {
+            at -= 2;
+        }
+        at
     }
 }
 
@@ -794,7 +819,15 @@ impl<'t> Table<'t> {
                         (None, None) => return Some(Op::Unread),
                         _ => false,
                     };
-                same.then(|| self.call_op(index).unwrap_or(Op::Unread))
+                let dollar = index.checked_sub(1).is_some_and(|before| {
+                    self.sign(before) == Some("$") && self.adjacent(before, index)
+                });
+                same.then(|| {
+                    self.call_op(index)
+                        .ok()
+                        .filter(|_| !dollar)
+                        .unwrap_or(Op::Unread)
+                })
             })
             .collect()
     }
