@@ -51,6 +51,18 @@ pub trait Seam {
         Ok(())
     }
 
+    /// The seam attempts to start the AWS command with `words` as arguments, then kills and reaps
+    /// the child. It returns `true` for a child that started and `false` for a failed start.
+    /// [`call`](super::call) invokes `starts` when the call's limit exceeds 2,147,483,647 ms.
+    ///
+    /// # Errors
+    ///
+    /// `starts` returns `Err` if an armed record raises a signal or if killing or waiting for the
+    /// child fails.
+    fn starts(&mut self, _record: &mut Record<'_>, _words: &[OsString]) -> Result<bool, Failure> {
+        Ok(true)
+    }
+
     /// The clocks and the sleep.
     fn clocks(&mut self) -> &mut Self::Clocks;
 

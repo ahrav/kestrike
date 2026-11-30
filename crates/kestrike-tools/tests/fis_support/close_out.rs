@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use kestrike_tools::args::Parsed;
 use kestrike_tools::fis_controller::{
-    Invocation, Judged, Judgment, Launch, Seam, Stopped, check_manifest, check_operator, episode,
-    read,
+    Failure, Invocation, Judged, Judgment, Launch, Seam, Stopped, check_manifest, check_operator,
+    episode, read,
 };
 use kestrike_tools::host_stop::{Delivered, Disk, Files, Interrupted, Links, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
@@ -133,6 +133,12 @@ impl Seam for Tapped<'_> {
         let answer = self.stage.call(record, words, limit);
         self.act(&verb, When::After);
         answer
+    }
+
+    fn starts(&mut self, _: &mut Record<'_>, _: &[OsString]) -> Result<bool, Failure> {
+        *self.counts.entry("call-start".to_owned()).or_insert(0) += 1;
+        self.act("call-start", When::Before);
+        Ok(true)
     }
 
     fn clocks(&mut self) -> &mut Clock {

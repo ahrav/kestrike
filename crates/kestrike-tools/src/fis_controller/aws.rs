@@ -12,10 +12,11 @@ use std::ffi::OsString;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use super::failure::Failure;
+use super::failure::{Failure, SystemError};
 use super::operator::Operator;
 use crate::host_stop::{Ended, Interrupted, Record, output};
 use crate::json::{self, Value};
+use crate::process::refuse_ignored_sigchld;
 use crate::shell;
 use crate::text::Text;
 
@@ -55,25 +56,54 @@ impl Aws {
         limit: Duration,
     ) -> Result<Option<Value>, Interrupted> {
         record.read()?;
-        let Some(command) = self
+        let Some(child) = self.child(words) else {
+            return Ok(None);
+        };
+        let ended = output(record, child, &[], limit);
+        reply(record, ended)
+    }
+
+    /// Starts the child that [`Aws::call`] starts for `words`, then kills and reaps it: `true` for a
+    /// child that started, `false` where [`Aws::call`] starts none or the spawn fails.
+    ///
+    /// # Errors
+    ///
+    /// The signal an armed record raised before the start or after the child is reaped, and the
+    /// system error of the kill or the wait.
+    pub fn starts(&self, record: &mut Record<'_>, words: &[OsString]) -> Result<bool, Failure> {
+        record.read()?;
+        let Some(mut command) = self.child(words) else {
+            return Ok(false);
+        };
+        if refuse_ignored_sigchld().is_err() {
+            return Ok(false);
+        }
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let Ok(mut child) = command.spawn() else {
+            return Ok(false);
+        };
+        let killed = child.kill();
+        let reaped = child.wait();
+        record.read()?;
+        killed
+            .and(reaped)
+            .map_err(|error| SystemError::of(&error, &[]))?;
+        Ok(true)
+    }
+
+    fn child(&self, words: &[OsString]) -> Option<Command> {
+        let command = self
             .command
             .iter()
             .map(Text::to_os)
-            .collect::<Option<Vec<OsString>>>()
-        else {
-            return Ok(None);
-        };
+            .collect::<Option<Vec<OsString>>>()?;
         let mut argv = command.into_iter().chain(words.iter().cloned());
-        let Some(program) = argv.next() else {
-            return Ok(None);
-        };
-        let mut child = Command::new(program);
+        let mut child = Command::new(argv.next()?);
         child.args(argv).stdin(Stdio::inherit());
         if words.len() >= 2 && words[0] == "fis" && words[1] == "start-experiment" {
             child.env("AWS_MAX_ATTEMPTS", "1");
         }
-        let ended = output(record, child, &[], limit);
-        reply(record, ended)
+        Some(child)
     }
 }
 

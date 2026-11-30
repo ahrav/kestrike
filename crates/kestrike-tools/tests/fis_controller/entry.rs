@@ -529,21 +529,106 @@ fn a_line_standard_output_refuses_exits_120_with_the_error_on_standard_error() {
     let words = |case: &str| match case {
         "help" => vec![OsString::from("--help")],
         "held" => table_args(&fixture, &Inputs::base()),
+        "uncaught" => {
+            let mut args = table_args(&fixture, &Inputs::base());
+            let path = fixture.at("nested.json");
+            fs::write(&path, "[".repeat(995)).expect("the file is written");
+            spelled(&mut args, "--manifest", path.into_os_string());
+            args
+        }
         _ => table_args(&fixture, &Inputs::changed(REJECTIONS[0].changes)),
     };
     let failed = "fis-controller: standard output: Broken pipe (os error 32)\n";
     for on_write in [true, false] {
-        for (case, code) in [("help", 0), ("held", 4), ("rejected", 2)] {
+        for (case, code) in [("help", 0), ("held", 4), ("rejected", 2), ("uncaught", 1)] {
             let args = &words(case);
+            let (broken, err) = into_broken(args, &environ, on_write);
+            let entered = enter(args, &environ);
+            assert_eq!(entered.code, Some(code), "{case}");
             assert_eq!(
-                into_broken(args, &environ, on_write),
-                (120, failed.to_owned()),
-                "{case} {on_write}"
+                (broken, err),
+                (120, format!("{}{failed}", entered.err)),
+                "{case} {on_write}: the run's own lines, then the failed stream's"
             );
-            assert_eq!(enter(args, &environ).code, Some(code), "{case}");
         }
     }
     drop(holder);
+}
+
+/// Standard output that refuses each write that starts with `refused` and takes every other.
+struct Refusing {
+    refused: &'static str,
+    taken: Vec<u8>,
+}
+
+impl std::io::Write for Refusing {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.starts_with(self.refused.as_bytes()) {
+            return Err(std::io::Error::from_raw_os_error(libc::EPIPE));
+        }
+        self.taken.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_verdict_an_unrun_or_the_matrix_line_that_standard_output_refuses_is_rejected_input() {
+    let fixture = Fixture::new("entry-refused-line");
+    let environ = fixture.environ(&[]);
+    let mut inputs = Inputs::base();
+    inputs.names = vec![Text::from("fis-read-latency"), Text::from("fis-pause")];
+    crate::fis_support::place(&mut inputs.operator, &["volumes"], Some("[]"));
+    let args = table_args(&fixture, &inputs);
+    let verdict = "fis-read-latency: INVALID: empty target list\n";
+    let unrun = "- fis-write-latency: unrun; this host is not provisioned for it\n";
+    let rejected = "rejected input: BrokenPipeError: [Errno 32] Broken pipe\n";
+    let rows = [
+        ("fis-read-latency: ", String::new()),
+        ("- fis-write-latency: unrun", verdict.to_owned()),
+        ("- the matrix credits", String::new()),
+    ];
+    for (refused, before) in rows {
+        fresh_lock(&fixture);
+        let mut out = Refusing {
+            refused,
+            taken: Vec::new(),
+        };
+        let mut err = Vec::new();
+        let code = kestrike_tools::fis_controller::entry(
+            &crate::fis_support::tree(),
+            &args,
+            &environ.clone(),
+            &mut out,
+            &mut err,
+            crate::fis_support::delivered(),
+        );
+        let taken = String::from_utf8(out.taken).expect("UTF-8");
+        assert_eq!(code, 2, "{refused}: {taken}");
+        assert!(taken.ends_with(rejected), "{refused}: {taken}");
+        if refused.starts_with("- the matrix") {
+            assert!(
+                taken.starts_with(verdict) && taken.contains(unrun),
+                "{taken}"
+            );
+            assert_eq!(taken.matches("unrun").count(), 5, "{taken}");
+        } else {
+            assert_eq!(taken, format!("{before}{rejected}"), "{refused}");
+        }
+    }
+    fresh_lock(&fixture);
+    let whole = enter(&args, &environ);
+    assert_eq!(whole.code, Some(2), "{whole:?}");
+    assert!(
+        whole.out.starts_with(verdict) && whole.out.contains(unrun),
+        "{whole:?}"
+    );
+    assert!(whole.out.ends_with("; 5 unrun\n"), "{whole:?}");
+    assert!(!whole.out.contains("rejected input"), "{whole:?}");
+    assert_eq!(fixture.calls(), Vec::<String>::new());
 }
 
 #[test]
@@ -626,31 +711,250 @@ fn the_stand_ins_named_to_aws_and_lane_split_back_to_their_whole_paths() {
     assert_eq!(named("--lane"), OsString::from(fixture.lane_word()));
 }
 
+fn nested_line(entered: &Entered, at: usize) {
+    assert_eq!(entered.code, Some(1), "{entered:?}");
+    assert_eq!(entered.out, "", "{entered:?}");
+    assert_eq!(
+        entered.err,
+        format!(
+            "fis-controller: RecursionError: an array or an object is nested 995 deep at byte {at}\n"
+        )
+    );
+}
+
+/// The profiles file and the operator file are read to a nesting of 994 arrays or objects, and a
+/// file that opens a 995th ends the run with one line and exit 1 before the custody directory is
+/// made. A bracket inside a string opens nothing, and a file the reader refuses ahead of its 995th
+/// bracket is rejected input. The profiles file is read behind a byte-order mark, which the
+/// operator file's read refuses.
 #[test]
-fn an_input_file_nested_past_the_reader_s_depth_ends_with_one_line_and_exit_1() {
+fn an_input_file_nested_995_deep_ends_with_one_line_and_exit_1_and_one_nested_994_deep_is_read() {
     let fixture = Fixture::new("entry-depth");
     let environ = fixture.environ(&[]);
-    let deep = format!("{}{}", "[".repeat(5000), "]".repeat(5000));
+    let arrays = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let objects = |depth: usize| {
+        format!(
+            "{}{{}}{}",
+            "{\"a\":".repeat(depth - 1),
+            "}".repeat(depth - 1)
+        )
+    };
+    let quoted = format!("[\"{}\\\"{}\"]", "[".repeat(600), "{".repeat(600));
     for option in ["--manifest", "--operator"] {
-        for (bytes, code) in [(deep.as_str(), Some(1)), ("[", Some(2))] {
+        let run = |text: &str| {
             let mut args = table_args(&fixture, &Inputs::base());
             let path = fixture.at("nested.json");
-            fs::write(&path, bytes).expect("the file is written");
+            fs::write(&path, text).expect("the file is written");
             spelled(&mut args, option, path.into_os_string());
             let entered = enter(&args, &environ);
-            assert_eq!(entered.code, code, "{option}: {entered:?}");
-            if code == Some(1) {
-                assert_eq!(entered.out, "", "{option}");
-                assert!(
-                    entered.err.starts_with("fis-controller: RecursionError: ")
-                        && entered.err.lines().count() == 1,
-                    "{option}: {entered:?}"
-                );
-            } else {
-                assert!(entered.out.starts_with("rejected input: JSONDecodeError: "));
-            }
             no_call(&fixture, option);
+            assert!(
+                !fixture.at("custody").exists(),
+                "{option}: the run ended before the custody directory"
+            );
+            entered
+        };
+        nested_line(&run(&arrays(995)), 994);
+        nested_line(&run(&objects(995)), 5 * 994);
+        nested_line(&run(&format!("{}x", "[".repeat(995))), 994);
+        let marked = run(&format!("\u{feff}{}", arrays(995)));
+        if option == "--manifest" {
+            nested_line(&marked, 994);
+        } else {
+            assert_eq!(marked.code, Some(2), "a byte-order mark: {marked:?}");
         }
+        for taken in [
+            arrays(994),
+            objects(994),
+            quoted.clone(),
+            format!("{}x", "[".repeat(994)),
+            format!("[x{}", "[".repeat(995)),
+        ] {
+            let entered = run(&taken);
+            assert_eq!(entered.code, Some(2), "{option}: {entered:?}");
+            assert!(
+                entered.out.starts_with("rejected input: ") && entered.err.is_empty(),
+                "{option}: {entered:?}"
+            );
+        }
+    }
+}
+
+/// A profiles file that every check admits, with one more member that nests arrays `arrays` deep.
+fn with_member(fixture: &Fixture, inputs: &Inputs, arrays: usize) -> Vec<OsString> {
+    let args = table_args(fixture, inputs);
+    let line = kestrike_tools::json::line(&inputs.profiles);
+    let body = line.strip_suffix('}').expect("the profiles are an object");
+    let nested = format!("{}{}", "[".repeat(arrays), "]".repeat(arrays));
+    fs::write(
+        fixture.at("fis-profiles.json"),
+        format!("{body}, \"unread\": {nested}}}"),
+    )
+    .expect("the profiles are written");
+    args
+}
+
+#[test]
+fn a_profiles_file_with_an_unread_member_nested_995_deep_is_refused_before_the_reservation() {
+    let fixture = Fixture::new("entry-depth-member");
+    let environ = fixture.environ(&[]);
+    let mut inputs = Inputs::base();
+    inputs.names = vec![Text::from("fis-read-latency"), Text::from("fis-pause")];
+    crate::fis_support::place(&mut inputs.operator, &["volumes"], Some("[]"));
+    let entered = enter(&with_member(&fixture, &inputs, 994), &environ);
+    assert_eq!(entered.code, Some(1), "{entered:?}");
+    assert_eq!(entered.out, "", "{entered:?}");
+    assert!(
+        entered.err.starts_with(
+            "fis-controller: RecursionError: an array or an object is nested 995 deep at byte "
+        ) && entered.err.lines().count() == 1,
+        "{entered:?}"
+    );
+    no_call(&fixture, "a member nested 995 deep");
+    assert!(
+        !fixture.at("custody").exists(),
+        "the run ended before the reservation"
+    );
+
+    let control = enter(&with_member(&fixture, &inputs, 993), &environ);
+    assert_eq!(control.code, Some(2), "{control:?}");
+    assert!(
+        control
+            .out
+            .starts_with("fis-read-latency: INVALID: empty target list\n")
+            && control.out.ends_with("; 5 unrun\n"),
+        "a member nested 994 deep is read and the campaign runs: {control:?}"
+    );
+    assert!(
+        fixture.at("custody").join("fis.lock").exists(),
+        "the control took the reservation"
+    );
+}
+
+/// The words of a campaign over two profiles under calls of 3,000,000 s, past the range of a call's
+/// timeout, with the bounds the checks then need.
+fn wide_calls(fixture: &Fixture) -> Vec<OsString> {
+    let mut inputs = Inputs::base();
+    inputs.names = vec![Text::from("fis-read-latency"), Text::from("fis-pause")];
+    inputs.aws_seconds = 3_000_000.0;
+    inputs.grace = 1e12;
+    for name in ["fis-read-latency", "fis-pause"] {
+        let case = &["profiles", name, "case_seconds"];
+        crate::fis_support::place(&mut inputs.profiles, case, Some("1000000000000"));
+    }
+    let mut args = table_args(fixture, &inputs);
+    spelled(&mut args, "--budget-seconds", "100000000000000".into());
+    args
+}
+
+fn receipts(fixture: &Fixture) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(fixture.at("artifacts")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|entry| {
+            let name = entry.expect("the entry reads").file_name();
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_call_limit_past_its_range_is_no_reply_where_the_aws_command_names_no_program() {
+    let fixture = Fixture::new("entry-wide-absent");
+    let environ = fixture.environ(&[]);
+    let mut args = wide_calls(&fixture);
+    let absent = fixture.at("no-such-aws");
+    spelled(&mut args, "--aws", absent.into_os_string());
+    let entered = enter(&args, &environ);
+    assert_eq!(entered.code, Some(1), "{entered:?}");
+    assert_eq!(
+        entered.out,
+        "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n\
+         - fis-write-latency: unrun; this host is not provisioned for it\n\
+         fis-pause: INCONCLUSIVE: the volumes could not be described\n\
+         - fis-family-stop: unrun; this host is not provisioned for it\n\
+         - fis-read-latency-multi-attach: unrun; this host is not provisioned for it\n\
+         - fis-write-latency-multi-attach: unrun; this host is not provisioned for it\n\
+         - fis-family-stop-multi-attach: unrun; this host is not provisioned for it\n\
+         - the matrix credits only with every profile HELD; 5 unrun\n"
+    );
+    assert_eq!(
+        receipts(&fixture),
+        [
+            "fis-fis-pause-e1-fis-pause.json",
+            "fis-fis-read-latency-e1-fis-read-latency.json"
+        ]
+    );
+    assert_eq!(entered.err.matches("receipt: ").count(), 2, "{entered:?}");
+    assert_eq!(fixture.calls(), Vec::<String>::new());
+
+    let fixture = Fixture::new("entry-wide-stand-in");
+    let environ = fixture.environ(&[]);
+    let started = enter(&wide_calls(&fixture), &environ);
+    assert_eq!(
+        (started.code, started.out.as_str(), started.err.as_str()),
+        (
+            Some(1),
+            "",
+            "fis-controller: OverflowError: a call of 3000000 s passes the range of the call's timeout\n"
+        ),
+        "a command that starts gives the limit's overflow"
+    );
+    assert_eq!(receipts(&fixture), Vec::<String>::new());
+}
+
+/// A region that holds U+0000 makes each request one that an argument cannot carry. Such a request
+/// still meets the check of the `--aws` command: with an open quotation the controller fails at its
+/// first call, whatever the call's seconds, and with a command that splits the describe reads as no
+/// reply.
+#[test]
+fn a_request_no_argument_can_carry_still_fails_on_an_aws_command_that_does_not_split() {
+    let fixture = Fixture::new("entry-nul-region");
+    let environ = fixture.environ(&[]);
+    let mut inputs = Inputs::base();
+    let region = &["region"];
+    crate::fis_support::place(&mut inputs.operator, region, Some("\"us-east-\\u00001\""));
+    let failed =
+        "fis-read-latency: INCONCLUSIVE: the controller failed: Stop: No closing quotation\n";
+    let unanswered = "fis-read-latency: INCONCLUSIVE: the volumes could not be described\n";
+    for (aws, seconds, line) in [
+        (Some("aws 'x"), None, failed),
+        (Some("aws 'x"), Some("0"), failed),
+        (None, None, unanswered),
+        (None, Some("0"), unanswered),
+    ] {
+        let mut args = table_args(&fixture, &inputs);
+        if let Some(aws) = aws {
+            spelled(&mut args, "--aws", aws.into());
+        }
+        if let Some(seconds) = seconds {
+            spelled(&mut args, "--aws-seconds", seconds.into());
+        }
+        fresh_lock(&fixture);
+        let entered = enter(&args, &environ);
+        assert_eq!(
+            (entered.code, entered.out.as_str()),
+            (Some(1), line),
+            "{aws:?} {seconds:?}: {entered:?}"
+        );
+        let receipt = fixture.at("artifacts/fis-fis-read-latency-e1.json");
+        let read =
+            crate::fis_support::value(&fs::read_to_string(&receipt).expect("the receipt reads"));
+        let status = crate::fis_support::member(&read, &["fis", "status"]);
+        let expected = if aws.is_some() {
+            "CONTROLLER_LOST"
+        } else {
+            "NOT_STARTED"
+        };
+        assert_eq!(
+            status,
+            &kestrike_tools::json::Value::String(Text::from(expected)),
+            "{aws:?} {seconds:?}"
+        );
+        assert_eq!(fixture.calls(), Vec::<String>::new(), "{aws:?} {seconds:?}");
     }
 }
 

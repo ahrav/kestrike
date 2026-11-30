@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use kestrike_tools::host_stop::{Delivered, Signal};
 use kestrike_tools::json::Value;
 
-use crate::fis_support::close_out::Campaigned;
+use crate::fis_support::close_out::{Campaigned, Tap};
 use crate::fis_support::delivered as store;
 use crate::fis_support::ending::Closing;
 use crate::fis_support::episode::{Scene, volume};
@@ -333,10 +333,7 @@ fn a_later_episode_whose_state_cannot_be_built_drops_the_earlier_codes_and_the_m
 #[test]
 fn a_panic_caught_in_cleanup_stops_the_campaign_behind_an_unconfirmed_end() {
     let mut scene = Scene::new("campaign-panic", LATENCY);
-    let taps = vec![crate::fis_support::close_out::Tap::panic(
-        "delete-experiment-template",
-        1,
-    )];
+    let taps = vec![Tap::panic("delete-experiment-template", 1)];
     let mut out = Vec::new();
     let ran = scene.campaigned(Run::default(), taps, "e1-fis-read-latency", &BOTH, &mut out);
     let out = String::from_utf8(out).expect("UTF-8");
@@ -356,6 +353,10 @@ fn a_panic_caught_in_cleanup_stops_the_campaign_behind_an_unconfirmed_end() {
 }
 
 fn long_windows(label: &str, poll: f64) -> (Campaigned, String) {
+    long_run(label, poll, Run::default(), Vec::new())
+}
+
+fn long_run(label: &str, poll: f64, run: Run, taps: Vec<Tap>) -> (Campaigned, String) {
     use kestrike_tools::json::Value;
     let mut scene = Scene::new(label, LATENCY);
     scene.poll = poll;
@@ -384,13 +385,7 @@ fn long_windows(label: &str, poll: f64) -> (Campaigned, String) {
         "1e12",
     ];
     let mut out = Vec::new();
-    let ran = scene.campaigned(
-        Run::default(),
-        Vec::new(),
-        "e1-fis-read-latency",
-        &words,
-        &mut out,
-    );
+    let ran = scene.campaigned(run, taps, "e1-fis-read-latency", &words, &mut out);
     (ran, String::from_utf8(out).expect("UTF-8"))
 }
 
@@ -536,4 +531,132 @@ fn a_campaign_goes_on_past_episodes_that_exit_1_or_2_and_returns_the_most_severe
     assert!(out.ends_with("; 5 unrun\n"), "{out}");
     assert_eq!(ran.code, 2, "{out}{}", ran.err);
     assert_eq!(starts(&ran), 0, "{:?}", ran.calls);
+}
+
+/// The fields of the receipt's `fis` section.
+fn section(ran: &Campaigned) -> kestrike_tools::json::Object {
+    let receipt = ran.receipt.as_ref().expect("the receipt stands");
+    let receipt = std::str::from_utf8(receipt).expect("UTF-8");
+    match crate::fis_support::member(&crate::fis_support::value(receipt), &["fis"]) {
+        Value::Object(section) => section.clone(),
+        other => panic!("the receipt holds its section, not {other:?}"),
+    }
+}
+
+/// One campaign whose first overflow is a sleep of cleanup's reconciliation, behind a run that
+/// `run` and `taps` end with a live experiment: the stop's wait meets a poll and an effect window
+/// that both pass the clock's range.
+fn reconciled(label: &str, run: Run, taps: Vec<Tap>, code: u8, first: &str, unrun: &str) {
+    let string = |text: &str| Value::String(kestrike_tools::json::Text::from(text));
+    let (ran, out) = long_run(label, 1e300, run, taps);
+    assert_eq!(ran.code, code, "{label}: {out}{}", ran.err);
+    assert!(
+        out.starts_with(&format!("fis-read-latency: INCONCLUSIVE: {first}\n")),
+        "{label}: {out}"
+    );
+    assert!(out.contains(unrun), "{label}: {out}");
+    assert!(out.ends_with("; 6 unrun\n"), "{label}: {out}");
+    assert!(
+        ran.err.starts_with("receipt: ")
+            && ran
+                .err
+                .ends_with("/artifacts/fis-fis-read-latency-e1-fis-read-latency.json\n")
+            && ran.err.lines().count() == 1,
+        "{label}: {}",
+        ran.err
+    );
+    let section = section(&ran);
+    let Some(Value::String(failure)) = section.get("cleanup_failure") else {
+        panic!("{label}: cleanup's failure is recorded: {section:?}");
+    };
+    let failure = failure.to_string();
+    assert!(
+        failure.starts_with("OverflowError: a sleep of ")
+            && failure.ends_with(" s passes the range of the clock's sleep"),
+        "{label}: {failure}"
+    );
+    assert_eq!(
+        section.get("first_failure"),
+        Some(&string(first)),
+        "{label}"
+    );
+    assert_eq!(
+        section.get("status"),
+        Some(&string("CONTROLLER_LOST")),
+        "{label}"
+    );
+    assert_eq!(
+        section.get("fault_end_unconfirmed"),
+        Some(&Value::Bool(true)),
+        "{label}"
+    );
+    assert_eq!(
+        section.get("case_exit"),
+        Some(&Value::Integer(1u64.into())),
+        "{label}: cleanup ended the case behind the overflow"
+    );
+    let behind: Vec<&str> = ran
+        .calls
+        .iter()
+        .skip_while(|call| *call != "fis stop-experiment")
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        behind,
+        [
+            "fis stop-experiment",
+            "fis get-experiment",
+            "fis delete-experiment-template",
+            "fis list-experiments"
+        ],
+        "{label}: the stop's one reading, then the template's deletion"
+    );
+    let marker = ran.marker.as_ref().expect("the final marker stands");
+    let marker = crate::fis_support::value(std::str::from_utf8(marker).expect("UTF-8"));
+    let Value::String(custody) = crate::fis_support::member(&marker, &["custody"]) else {
+        panic!("{label}: the marker names its custody: {marker:?}");
+    };
+    assert!(
+        custody.to_string().starts_with(
+            "the FIS fault's end is unconfirmed (after the episode): experiment EXP1, "
+        ),
+        "{label}: {custody}"
+    );
+    assert_eq!(
+        crate::fis_support::member(&marker, &["durable"]),
+        &Value::Bool(true),
+        "{label}"
+    );
+    assert_eq!(starts(&ran), 1, "{label}: {:?}", ran.calls);
+}
+
+#[test]
+fn an_overflow_first_met_in_cleanup_s_reconciliation_is_recorded_and_the_close_out_follows() {
+    let plan = || crate::fis_support::fis::Plan {
+        unended_behind_stop: 1,
+        ..Default::default()
+    };
+    reconciled(
+        "campaign-reconcile-signal",
+        Run {
+            signal: Some(("get-experiment", 1, store())),
+            plan: plan(),
+            ..Run::default()
+        },
+        Vec::new(),
+        5,
+        "the controller was interrupted by signal 15",
+        "- fis-pause: unrun; the campaign was interrupted\n",
+    );
+    reconciled(
+        "campaign-reconcile-fault",
+        Run {
+            plan: plan(),
+            ..Run::default()
+        },
+        vec![Tap::panic("get-experiment", 1)],
+        1,
+        "the controller failed: panic: a planted panic at get-experiment 1",
+        "- fis-pause: unrun; the previous fault's end is unconfirmed\n",
+    );
 }

@@ -195,25 +195,48 @@ impl<C: Case> Closing<'_, '_, C> {
         }
     }
 
+    /// Whether the section holds a doubt that the final marker names: a fault whose end is
+    /// unconfirmed, or a case whose custody is unknown.
+    fn doubt(&self) -> bool {
+        let section = &self.episode.section;
+        section.get("fault_end_unconfirmed").is_some_and(truthy)
+            || section.contains("custody_unknown")
+    }
+
+    fn mark(&mut self, files: &impl Files, record: &mut Record<'_>) -> Result<(), Failure> {
+        let episode = &mut *self.episode;
+        let progress = episode.progress();
+        let note = "after the episode";
+        let section = &mut episode.section;
+        episode
+            .marker
+            .write(files, record, section, &progress, note, None, Moment::Final)
+    }
+
+    /// The marker's step of an episode that an error ends ahead of its receipt. A doubt the section
+    /// holds is written as the final marker, so the host stays quarantined behind the error; with no
+    /// doubt, the marker that stands stays as it is. A marker that cannot be written is named on
+    /// `err`, the one record of it on this path.
+    fn hold(&mut self, files: &impl Files, record: &mut Record<'_>, err: &mut dyn Write) {
+        debug_assert!(!record.is_armed());
+        if !self.doubt() {
+            return;
+        }
+        if let Err(failure) = self.mark(files, record) {
+            let shown = self.episode.marker.shown();
+            let _ = writeln!(err, "quarantine marker unwritten: {shown}: {failure}");
+        }
+    }
+
     fn settle(&mut self, files: &impl Files, record: &mut Record<'_>) -> Result<bool, Stopped> {
         debug_assert!(!record.is_armed());
-        let episode = &mut *self.episode;
-        let section = &episode.section;
-        let doubt = section.get("fault_end_unconfirmed").is_some_and(truthy)
-            || section.contains("custody_unknown");
         let mut quarantined = true;
-        if doubt {
-            let progress = episode.progress();
-            let note = "after the episode";
-            let section = &mut episode.section;
-            match episode
-                .marker
-                .write(files, record, section, &progress, note, None, Moment::Final)
-            {
+        if self.doubt() {
+            match self.mark(files, record) {
                 Ok(()) => {}
                 Err(Failure::System(error)) => {
                     let unwritten = text!("unwritten: ", error.to_string());
-                    episode.insert("quarantine", Value::String(unwritten));
+                    self.episode.insert("quarantine", Value::String(unwritten));
                     quarantined = false;
                 }
                 Err(
@@ -224,6 +247,7 @@ impl<C: Case> Closing<'_, '_, C> {
                 ) => return Err(Stopped::Failed(other)),
             }
         } else {
+            let episode = &mut *self.episode;
             match episode.marker.remove(files, &mut episode.section) {
                 Ok(()) => {}
                 Err(Unremoved::Removal(error)) => {
@@ -446,8 +470,11 @@ pub fn episode<S: Seam>(
         interrupted: false,
     };
     let ran = closing.run(seam, files, &mut record);
-    closing.clean(seam, files, &mut record)?;
-    ran?;
+    let cleaned = closing.clean(seam, files, &mut record);
+    if let Err(stopped) = cleaned.and(ran) {
+        closing.hold(files, &mut record, err);
+        return Err(stopped);
+    }
     let quarantined = closing.settle(files, &mut record)?;
     let written = closing.receipt(files, &mut record, err).map_err(lined)?;
     closing.lines(name, written, out, err).map_err(lined)?;
