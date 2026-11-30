@@ -578,6 +578,7 @@ struct Turned {
     state: State,
     cause: Option<Cause>,
     window: (Option<u64>, Option<u64>, Option<u64>),
+    failed: Option<u64>,
 }
 
 /// The naming read establishes an open serving window before the read under test.
@@ -607,6 +608,7 @@ fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
             state: owner.authority_state(),
             cause: owner.authority_withdrawal(),
             window: owner.serving_window(),
+            failed: owner.withhold().failed_at(),
         };
         (turned, opened, sent_at)
     })
@@ -623,12 +625,13 @@ fn fault(name: &str) -> Rising {
     Rising::Short(Exit::Fault(name.to_owned()))
 }
 
-fn closed(rising: Rising, (opened, sent_at): (u64, u64)) -> Turned {
+fn closed(rising: Rising, (opened, sent_at): (u64, u64), failed: bool) -> Turned {
     Turned {
         rising,
         state: State::Recovering,
         cause: None,
         window: (Some(opened), Some(sent_at), Some(sent_at)),
+        failed: failed.then_some(sent_at),
     }
 }
 
@@ -636,29 +639,36 @@ fn closed(rising: Rising, (opened, sent_at): (u64, u64)) -> Turned {
 fn each_read_error_at_the_bring_up_ends_as_its_ticket_states() {
     let (_, record) = shard_now(&World::new().store);
     let open = |store: Shared, log: MemLog| Client::open(store, log).expect("a client");
-    let check = |client, rising: Rising, case: &str| {
+    let check = |client, rising: Rising, failed: bool, case: &str| {
         let (turned, opened, sent_at) = turned(client);
         assert!(
             sent_at > opened,
             "premise: the failing read follows the naming one"
         );
-        assert_eq!(turned, closed(rising, (opened, sent_at)), "{case}");
+        assert_eq!(turned, closed(rising, (opened, sent_at), failed), "{case}");
     };
     let unavailable = holding(&record);
     unavailable.schedule(Arm::Unavailable);
     check(
         open(unavailable, MemLog::default()),
         Rising::Initializing,
+        true,
         "an unavailable read keeps the state and the bring-up goes on",
     );
     check(
         open(Shared::new(), MemLog::default()),
         fault("Absent"),
+        false,
         "absent",
     );
     let mut garbled = Shared::new();
     garbled.write(&key(), &Write::Create(vec![7; 9]));
-    check(open(garbled, MemLog::default()), fault("Codec"), "codec");
+    check(
+        open(garbled, MemLog::default()),
+        fault("Codec"),
+        false,
+        "codec",
+    );
     let foreign = ShardRecord {
         namespace: Namespace::new(*b"another-store-01").unwrap(),
         ..record
@@ -666,6 +676,7 @@ fn each_read_error_at_the_bring_up_ends_as_its_ticket_states() {
     check(
         open(holding(&foreign), MemLog::default()),
         fault("Namespace"),
+        false,
         "namespace",
     );
     let mut withdrawn = open(holding(&foreign), MemLog::default());
@@ -674,11 +685,11 @@ fn each_read_error_at_the_bring_up_ends_as_its_ticket_states() {
         Some(StoreError::Namespace),
         "premise: a namespace error withdraws the client"
     );
-    check(withdrawn, fault("Withdrawn"), "withdrawn");
+    check(withdrawn, fault("Withdrawn"), false, "withdrawn");
     let failing = MemLog::default();
     let client = open(holding(&record), failing.clone());
     failing.fail.set(true);
-    check(client, fault("Log"), "log");
+    check(client, fault("Log"), false, "log");
     let marked = MemLog::default();
     let later = holding(&record);
     for _ in 0..2 {
@@ -697,6 +708,7 @@ fn each_read_error_at_the_bring_up_ends_as_its_ticket_states() {
             state: State::Withdrawn,
             cause: Some(Cause::Regression),
             window: (None, None, None),
+            failed: None,
         },
         "a client regression withdraws the machine first"
     );
@@ -733,6 +745,7 @@ fn a_bring_up_read_that_names_a_later_tenure_withdraws_and_holds() {
                 state: State::Withdrawn,
                 cause: Some(Cause::Flipped),
                 window: (None, None, None),
+                failed: None,
             },
             "{superseding:?}"
         );
