@@ -1,135 +1,32 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::fs;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Invocation, Judged, check_manifest, check_operator, episode};
 use kestrike_tools::host_stop::Disk;
 use kestrike_tools::json::{Object, Text, Value};
 
-use crate::fis_support::close_out::{Closed, store};
-use crate::fis_support::ending::Closing;
-use crate::fis_support::episode::{EPISODE, Scene, volume};
-use crate::fis_support::fis::{Service, Stage};
-use crate::fis_support::service::{Aws, Page, Run, Seen};
-use crate::fis_support::{hardware_manifest, member, tree, value};
+use crate::fis_support::close_out::{Closed, Hook, Served};
+use crate::fis_support::deletion::{foreign, listing};
+use crate::fis_support::episode::{Scene, volume};
+use crate::fis_support::service::{Aws, Page, Run};
+use crate::fis_support::{member, value};
 
 const LATENCY: &str = "fis-read-latency";
 const DELETE: &str = "fis delete-experiment-template";
 const LIST_TEMPLATES: &str = "fis list-experiment-templates";
 
-type Hook = Box<dyn FnMut(&str, &[OsString], Duration, &Seen) -> Option<Option<Value>>>;
-
 fn closed_hooked(scene: &mut Scene, run: Run, hook: Hook) -> Closed {
     closed_losing(scene, run, hook, None)
 }
 
-fn closed_losing(
-    scene: &mut Scene,
-    run: Run,
-    mut hook: Hook,
-    lost: Option<&'static str>,
-) -> Closed {
-    let closing = run
-        .closing
-        .clone()
-        .unwrap_or_else(|| Closing::of(&run.lane));
-    scene.close(closing);
-    let _ = scene.plane.clock.clone().patient();
-    let delivered = scene.signals.unwrap_or_else(store);
-    let mut fis = scene.fis(run.plan, run.lane);
-    let (seen, mut inner) = run.aws.service(scene.plane.clock.clone());
-    let held = Rc::clone(&seen);
-    let service: Service = Box::new(move |words: &[OsString], limit: Duration| {
-        let verb = words[1].to_string_lossy().into_owned();
-        let looked = hook(&verb, words, limit, &held.borrow());
-        let answer = looked.or_else(|| inner(words, limit));
-        match answer {
-            Some(Some(_)) if lost == Some(verb.as_str()) => Some(None),
-            answer => answer,
-        }
-    });
-    fis.service = Some(service);
-    for _ in 0..2 {
-        scene.plane.judges.answer(Judged::Reasons(Vec::new()));
-    }
-    fis.lane.before(&mut scene.plane.clock.clone());
-    let highest = scene
-        .events()
-        .iter()
-        .filter_map(|event| match member(event, &["ordinal"]) {
-            Value::Integer(ordinal) => ordinal.to_string().parse::<u64>().ok(),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    let now = scene.plane.clock.now() as f64 / 1e9;
-    scene.ready_at(now + 0.01, highest + 1);
-    let contract = check_operator(&scene.contract).expect("the scene's contract is admitted");
-    let (observer, artifacts, custody) = (
-        scene.path("observer").into_os_string(),
-        scene.path("artifacts").into_os_string(),
-        scene.path("custody").into_os_string(),
-    );
-    let hardware = scene.hardware.clone().unwrap_or_else(hardware_manifest);
-    let lane = Text::from(scene.lane.as_str());
-    let top = tree();
-    let invocation = Invocation {
-        episode: EPISODE.as_ref(),
-        observer: &observer,
-        artifacts: &artifacts,
-        custody: &custody,
-        hardware_manifest: &hardware,
-        lane: &lane,
-        aws_seconds: scene.aws_seconds,
-        poll: scene.poll,
-        top: &top,
-        environ: &scene.environ,
-        reservation: scene.reservation.as_ref(),
-        profiles_sha256: scene.profiles_sha256.as_deref(),
+fn closed_losing(scene: &mut Scene, run: Run, hook: Hook, lost: Option<&'static str>) -> Closed {
+    let served = Served {
+        hook: Some(hook),
+        lost,
+        ..Served::default()
     };
-    let manifest = check_manifest(&scene.profiles).expect("the scene's profiles are admitted");
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut stage = Stage {
-        plane: &mut scene.plane,
-        fis: &mut fis,
-    };
-    let result = episode(
-        &mut stage,
-        &Disk,
-        delivered,
-        invocation,
-        manifest,
-        &scene.name,
-        &contract,
-        &mut out,
-        &mut err,
-    )
-    .map(|(code, section)| {
-        let Value::Object(receipt) = section.receipt() else {
-            unreachable!("a receipt is an object");
-        };
-        let Some(Value::Object(members)) = receipt.get("fis") else {
-            unreachable!("a receipt holds its section");
-        };
-        (code, members.clone())
-    });
-    let receipt_path = scene.receipt_path();
-    let marker_path = scene.marker();
-    Closed {
-        result,
-        out: String::from_utf8(out).expect("the verdict line is UTF-8"),
-        err: String::from_utf8(err).expect("the receipt's line is UTF-8"),
-        receipt: fs::read(&receipt_path).ok(),
-        marker: fs::read(&marker_path).ok(),
-        marker_path,
-        calls: fis.calls(),
-        seen: seen.borrow().clone(),
-        stopped: fis.sent("stop-experiment", "--id"),
-        deleted: fis.sent("delete-experiment-template", "--id"),
-        looked: Vec::new(),
-    }
+    scene.served_over(run, Vec::new(), &Disk, served)
 }
 
 fn after(words: &[OsString], flag: &str) -> Option<String> {
@@ -187,7 +84,7 @@ fn leaves(scene: &Scene, leaves: Vec<Leaf>, tokens: Rc<RefCell<Vec<String>>>) ->
         };
         let takes = Duration::from_secs_f64(page.sleep);
         clock.advance(takes.min(limit));
-        if takes > limit || page.fail {
+        if takes >= limit || page.fail {
             return Some(None);
         }
         if page.malformed {
@@ -201,7 +98,7 @@ fn leaves(scene: &Scene, leaves: Vec<Leaf>, tokens: Rc<RefCell<Vec<String>>>) ->
             .iter()
             .map(|name| match *name {
                 "own" => entry("EXP1", "completed", own.clone()),
-                "foreign" => entry("EXP0", "running", value(r#"{"request": "another"}"#)),
+                "foreign" => foreign(),
                 other => panic!("no entry {other}"),
             })
             .collect();
@@ -215,14 +112,6 @@ fn leaves(scene: &Scene, leaves: Vec<Leaf>, tokens: Rc<RefCell<Vec<String>>>) ->
         reply.insert("experiments", Value::Array(named));
         Some(Some(Value::Object(reply)))
     })
-}
-
-fn template_listing(templates: Vec<Value>, more: &str) -> Value {
-    let Value::Object(mut reply) = value(more) else {
-        panic!("a listing's continuation members are an object");
-    };
-    reply.insert("experimentTemplates", Value::Array(templates));
-    Value::Object(reply)
 }
 
 fn templates(shown: impl Fn(usize, Option<Value>) -> Option<Value> + 'static) -> Hook {
@@ -396,7 +285,7 @@ fn chain() -> Vec<Leaf> {
 #[test]
 fn an_incomplete_experiment_listing_keeps_the_quarantine() {
     let first = || leaf("", &["own"], r#"{"nextToken": "p2"}"#);
-    let rows: [(&str, Vec<Leaf>); 7] = [
+    let rows: [(&str, Vec<Leaf>); 8] = [
         (
             "late error",
             vec![
@@ -446,6 +335,16 @@ fn an_incomplete_experiment_listing_keeps_the_quarantine() {
                 },
             ],
         ),
+        (
+            "a page at the call's limit",
+            vec![
+                first(),
+                Leaf {
+                    sleep: 1.0,
+                    ..leaf("p2", &[], "")
+                },
+            ],
+        ),
         ("deadline", chain()),
     ];
     for (name, pages) in rows {
@@ -455,6 +354,24 @@ fn an_incomplete_experiment_listing_keeps_the_quarantine() {
         assert!(closed.marker.is_some(), "{name}: the quarantine stays");
         assert_eq!(tokens[..2], ["-", "p2"], "{name}");
     }
+
+    let (closed, tokens) = paged(
+        "close-under-limit",
+        1.0,
+        vec![
+            first(),
+            Leaf {
+                sleep: 0.9,
+                ..leaf("p2", &[], "")
+            },
+        ],
+    );
+    assert_eq!(tokens, ["-", "p2"]);
+    assert!(
+        closed.get("template_experiments_unconfirmed").is_none(),
+        "a page just under the call's limit is answered: {closed:?}"
+    );
+    assert!(closed.marker.is_none(), "a confirmed end lifted it");
 }
 
 fn lost_creation(label: &str, aws: Aws, hook: Option<Hook>) -> Closed {
@@ -493,7 +410,7 @@ fn a_template_lost_at_creation_is_recovered_by_its_own_request_tag_beside_a_stal
             r#"{"id": "EXT0", "tags": {"episode": "e1", "request": "earlier"}}"#,
         )];
         found.extend(own);
-        Some(template_listing(found, "{}"))
+        Some(listing(&found, "{}"))
     });
     let closed = lost_creation("close-stale", Aws::default(), Some(stale));
     assert_eq!(verdict(&closed), inconclusive(), "{closed:?}");
@@ -552,8 +469,8 @@ fn a_lost_discovery_listing_is_retried_in_cleanup_before_the_creation_token_is_f
 #[test]
 fn a_template_that_lists_late_after_a_lost_creation_is_still_found_and_deleted() {
     let late = templates(|listed, own| {
-        let found = own.filter(|_| listed > 3).into_iter().collect();
-        Some(template_listing(found, "{}"))
+        let found: Vec<Value> = own.filter(|_| listed > 3).into_iter().collect();
+        Some(listing(&found, "{}"))
     });
     let closed = lost_creation("close-late-listed", Aws::default(), Some(late));
     assert_eq!(verdict(&closed), inconclusive(), "{closed:?}");
@@ -600,19 +517,16 @@ fn a_creation_whose_every_response_was_lost_leaves_the_fault_end_unconfirmed_and
 #[test]
 fn a_lost_creation_is_discovered_only_from_a_complete_template_listing() {
     let whole = templates(|_, own| {
-        let found = own.into_iter().collect();
-        Some(template_listing(
-            found,
-            r#"{"nextToken": null, "NextToken": null}"#,
-        ))
+        let found: Vec<Value> = own.into_iter().collect();
+        Some(listing(&found, r#"{"nextToken": null, "NextToken": null}"#))
     });
     let closed = lost_creation("close-whole", Aws::default(), Some(whole));
     assert_eq!(closed.deleted, ["EXT1"], "{closed:?}");
     assert!(closed.get("template_unconfirmed").is_none(), "{closed:?}");
     for more in [r#"{"nextToken": "more"}"#, r#"{"NextToken": "more"}"#] {
         let paged = templates(move |_, own| {
-            let found = own.into_iter().collect();
-            Some(template_listing(found, more))
+            let found: Vec<Value> = own.into_iter().collect();
+            Some(listing(&found, more))
         });
         let closed = lost_creation("close-paged", Aws::default(), Some(paged));
         assert!(closed.deleted.is_empty(), "{more}: {closed:?}");
@@ -639,10 +553,7 @@ fn a_lost_deletion_response_leaves_a_deleted_template_unrecorded() {
         let mut scene = staged("close-paged-delete", 60.0);
         let aws = Aws {
             delete_failures: 1000,
-            templates_raw: Some(template_listing(
-                vec![value(r#"{"id": "EXT0", "tags": {}}"#)],
-                more,
-            )),
+            templates_raw: Some(listing(&[value(r#"{"id": "EXT0", "tags": {}}"#)], more)),
             ..Aws::default()
         };
         let closed = scene.closed(Run {
@@ -658,12 +569,14 @@ fn a_lost_deletion_response_leaves_a_deleted_template_unrecorded() {
         assert!(closed.marker.is_some(), "{more}: the custody marker stays");
     }
     let mut scene = staged("close-null-tokens", 60.0);
-    let nulls = templates(|_, own| {
-        let found = own.into_iter().collect();
-        Some(template_listing(
-            found,
-            r#"{"nextToken": null, "NextToken": null}"#,
-        ))
+    let behind = Rc::new(std::cell::Cell::new(0));
+    let counted = Rc::clone(&behind);
+    let nulls = templates(move |_, own| {
+        if own.is_none() {
+            counted.set(counted.get() + 1);
+        }
+        let found: Vec<Value> = own.into_iter().collect();
+        Some(listing(&found, r#"{"nextToken": null, "NextToken": null}"#))
     });
     let closed = closed_losing(
         &mut scene,
@@ -673,6 +586,11 @@ fn a_lost_deletion_response_leaves_a_deleted_template_unrecorded() {
     );
     assert_eq!(verdict(&closed), (0, "HELD".to_owned()), "{closed:?}");
     assert!(closed.get("template_retained").is_none(), "{closed:?}");
+    assert!(
+        behind.get() > 0,
+        "the hook answered a listing behind the lost deletion"
+    );
+    assert!(closed.marker.is_none(), "a confirmed end lifted it");
 }
 
 #[test]

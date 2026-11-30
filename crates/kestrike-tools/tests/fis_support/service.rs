@@ -1,16 +1,17 @@
 use std::cell::RefCell;
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kestrike_tools::fis_controller::{Episode, Failure, Judged, Stopped, seconds};
+use kestrike_tools::fis_controller::{Episode, Failure, Judged, Stopped, listed, seconds};
 use kestrike_tools::host_stop::{Delivered, Disk, Record, Signal};
 use kestrike_tools::json::{Object, Text, Value};
 
 use super::case::Case;
 use super::clock::Clock;
 use super::ending::{Closing, section};
-use super::episode::{CREATED, STARTED, Scene};
+use super::episode::{CREATED, STARTED, Scene, described};
 use super::fis::{LanePlan, Plan, Stage, shown};
 use super::value;
 
@@ -49,6 +50,8 @@ pub(crate) struct Aws {
     pub(crate) delete_failures: usize,
     pub(crate) hang: Vec<(&'static str, f64)>,
     pub(crate) clock_fails_behind: Option<&'static str>,
+    pub(crate) clock_fails_once_behind: Option<&'static str>,
+    pub(crate) refused_ids: Vec<&'static str>,
 }
 
 impl Default for Aws {
@@ -77,6 +80,8 @@ impl Default for Aws {
             delete_failures: 0,
             hang: Vec::new(),
             clock_fails_behind: None,
+            clock_fails_once_behind: None,
+            refused_ids: Vec::new(),
         }
     }
 }
@@ -98,33 +103,62 @@ pub(crate) struct Seen {
     pub(crate) calls: usize,
     pub(crate) listed: Vec<(usize, String)>,
     pub(crate) stops: Vec<(usize, String)>,
+    pub(crate) acknowledged: Option<usize>,
+    pub(crate) receipt_at_delete: Option<bool>,
 }
 
 impl Aws {
-    pub(crate) fn service(self, clock: Clock) -> (Rc<RefCell<Seen>>, super::fis::Service) {
+    pub(crate) fn service(
+        self,
+        clock: Clock,
+        receipt: PathBuf,
+    ) -> (Rc<RefCell<Seen>>, super::fis::Service) {
         let seen = Rc::new(RefCell::new(Seen::default()));
         let held = Rc::clone(&seen);
-        let answer = move |words: &[OsString], limit: Duration| {
+        let answer = move |record: &mut Record<'_>, words: &[OsString], limit: Duration| {
             let verb = shown(&words[1]);
+            {
+                let mut seen = held.borrow_mut();
+                seen.calls += 1;
+                let call = seen.calls;
+                let id = words
+                    .iter()
+                    .position(|word| word == "--id")
+                    .map(|at| shown(&words[at + 1]));
+                if verb == "stop-experiment"
+                    && let Some(id) = id
+                {
+                    seen.stops.push((call, id));
+                }
+                if verb == "delete-experiment-template" {
+                    seen.receipt_at_delete.get_or_insert(receipt.exists());
+                }
+            }
+            if verb == "list-experiments" {
+                let at = words
+                    .iter()
+                    .position(|word| word == "--experiment-template-id");
+                assert_eq!(
+                    at.and_then(|at| words.get(at + 1)).map(shown).as_deref(),
+                    Some("EXT1"),
+                    "a listing of the created template"
+                );
+            }
             if let Some((_, seconds)) = self.hang.iter().find(|(hung, _)| *hung == verb) {
                 let takes = Duration::from_secs_f64(*seconds);
-                clock.advance(takes.min(limit));
+                clock.pass(record, takes.min(limit))?;
                 if takes >= limit {
-                    return Some(None);
+                    return Ok(Some(None));
                 }
             }
             let mut seen = held.borrow_mut();
-            seen.calls += 1;
-            if verb == "stop-experiment"
-                && let Some(at) = words.iter().position(|word| word == "--id")
-            {
-                let call = seen.calls;
-                seen.stops.push((call, shown(&words[at + 1])));
-            }
             if self.clock_fails_behind == Some(verb.as_str()) {
                 clock.fail();
             }
-            self.answer(&mut seen, &verb, words)
+            if self.clock_fails_once_behind == Some(verb.as_str()) {
+                clock.fail_once();
+            }
+            Ok(self.answer(&mut seen, &verb, words))
         };
         (seen, Box::new(answer))
     }
@@ -143,10 +177,7 @@ impl Aws {
                     .filter(|(from, _)| seen.describes >= *from)
                     .map(|(_, volumes)| volumes);
                 let started = self.volumes_started.as_ref().filter(|_| seen.starts > 0);
-                let volumes = later.or(started).unwrap_or(&self.volumes);
-                let mut reply = Object::new();
-                reply.insert("Volumes", Value::Array(volumes.clone()));
-                Some(Value::Object(reply))
+                Some(described(later.or(started).unwrap_or(&self.volumes)))
             }
             "create-experiment-template" => {
                 seen.creates += 1;
@@ -167,17 +198,17 @@ impl Aws {
                     own.insert(key, Value::String(Text::from(tag)));
                     seen.tags = Some(own);
                 }
-                (seen.starts > self.start_lost).then(|| value(STARTED))
+                let acknowledged = seen.starts > self.start_lost;
+                if acknowledged {
+                    let call = seen.calls;
+                    seen.acknowledged.get_or_insert(call);
+                }
+                acknowledged.then(|| value(STARTED))
             }
             "list-experiments" => {
-                assert_eq!(
-                    after("--experiment-template-id").as_deref(),
-                    Some("EXT1"),
-                    "a listing of the created template"
-                );
                 let reply = self.experiments(seen, &after);
                 if let Some(reply) = &reply {
-                    Self::named(seen, reply);
+                    seen.credit(reply);
                 }
                 reply
             }
@@ -208,11 +239,14 @@ impl Aws {
                 seen.deleted = true;
                 Some(value(CREATED))
             }
-            "get-experiment" if after("--id").as_deref() == Some("EXP0") => Some(value(
-                r#"{"experiment": {"id": "EXP0", "state": {"status": "running"},
-                    "actions": {"fault": {"state": {"status": "running"}}}}}"#,
-            )),
-            "stop-experiment" if after("--id").as_deref() == Some("EXP0") => None,
+            "get-experiment" if self.refuses(after("--id").as_deref()) => {
+                let id = after("--id").expect("an ID");
+                Some(value(&format!(
+                    r#"{{"experiment": {{"id": "{id}", "state": {{"status": "running"}},
+                        "actions": {{"fault": {{"state": {{"status": "running"}}}}}}}}}}"#
+                )))
+            }
+            "stop-experiment" if self.refuses(after("--id").as_deref()) => None,
             _ => return None,
         };
         Some(reply)
@@ -220,6 +254,10 @@ impl Aws {
 }
 
 impl Aws {
+    fn refuses(&self, id: Option<&str>) -> bool {
+        id.is_some_and(|id| id == "EXP0" || self.refused_ids.contains(&id))
+    }
+
     fn experiments(
         &self,
         seen: &mut Seen,
@@ -248,15 +286,13 @@ impl Aws {
         if token.is_empty() && !seen.deleted {
             seen.rounds += 1;
         }
-        let round = self
-            .discovery_rounds
-            .get(seen.rounds.saturating_sub(1))
-            .or(self.discovery_rounds.last())
-            .cloned();
         let pages = if seen.deleted {
-            self.experiment_pages.clone()
+            self.experiment_pages.as_ref()
         } else {
-            round.or_else(|| self.discovery_pages.clone())
+            self.discovery_rounds
+                .get(seen.rounds.saturating_sub(1))
+                .or(self.discovery_rounds.last())
+                .or(self.discovery_pages.as_ref())
         };
         if let Some(pages) = pages {
             seen.page_tokens.push(if token.is_empty() {
@@ -324,21 +360,32 @@ impl Aws {
         }
         Some(Value::Object(listing(experiments)))
     }
+}
 
-    fn named(seen: &mut Seen, reply: &Value) {
-        if let Value::Object(reply) = reply
-            && let Some(Value::Array(found)) = reply.get("experiments")
-        {
-            for entry in found {
-                if let Value::Object(entry) = entry
-                    && let Some(Value::String(id)) = entry.get("id")
-                {
-                    let call = seen.calls;
-                    seen.listed
-                        .push((call, id.to_str().expect("UTF-8").to_owned()));
-                }
+impl Seen {
+    pub(crate) fn credit(&mut self, reply: &Value) {
+        let Some(found) = listed(reply, "experiments", &["tags", "state"]) else {
+            return;
+        };
+        for entry in found {
+            if let Value::String(id) = super::member(entry, &["id"]) {
+                let call = self.calls;
+                self.listed
+                    .push((call, id.to_str().expect("UTF-8").to_owned()));
             }
         }
+    }
+
+    pub(crate) fn unproven(&self) -> Vec<String> {
+        self.stops
+            .iter()
+            .filter(|(at, id)| {
+                let acknowledged = id == "EXP1" && self.acknowledged.is_some_and(|when| when < *at);
+                let listed = self.listed.iter().any(|(when, one)| when < at && one == id);
+                !acknowledged && !listed
+            })
+            .map(|(_, id)| id.clone())
+            .collect()
     }
 }
 
@@ -356,11 +403,13 @@ pub(crate) struct Cleaned {
     pub(crate) terminal: bool,
     pub(crate) restoration: Option<bool>,
     pub(crate) pending: Option<Signal>,
+    pub(crate) refused: Option<(Result<(), Failure>, bool)>,
     pub(crate) again: Option<(Result<(), Failure>, bool)>,
+    pub(crate) waits: Vec<Option<Duration>>,
+    pub(crate) receipt_before_cleanup: bool,
     pub(crate) per_call: Vec<(String, Vec<f64>, Vec<Duration>)>,
     pub(crate) phase_from: usize,
     pub(crate) cleanup_from: usize,
-    pub(crate) acknowledged: Option<String>,
 }
 
 impl Cleaned {
@@ -428,18 +477,11 @@ impl Cleaned {
     }
 
     pub(crate) fn stops_named_listed_or_acknowledged(&self) {
-        let acknowledged = self.acknowledged.as_deref();
-        for (at, id) in &self.seen.stops {
-            let listed = self
-                .seen
-                .listed
-                .iter()
-                .any(|(when, one)| when < at && one == id);
-            assert!(
-                acknowledged == Some(id.as_str()) || listed,
-                "the stop of {id} names neither the acknowledged start nor an entry listed before it"
-            );
-        }
+        assert_eq!(
+            self.seen.unproven(),
+            Vec::<String>::new(),
+            "stops that name neither the acknowledged start nor an entry listed before them"
+        );
     }
 
     pub(crate) fn before(&self, call: &str, first: &str) -> usize {
@@ -472,6 +514,7 @@ pub(crate) struct Run {
     pub(crate) signal: Option<(&'static str, usize, &'static Delivered)>,
     pub(crate) armed: bool,
     pub(crate) late: Option<Signal>,
+    pub(crate) late_in_first_reading: bool,
     pub(crate) lose: bool,
     pub(crate) twice: bool,
 }
@@ -487,6 +530,7 @@ impl Default for Run {
             signal: None,
             armed: false,
             late: None,
+            late_in_first_reading: false,
             lose: false,
             twice: false,
         }
@@ -494,6 +538,26 @@ impl Default for Run {
 }
 
 impl Scene {
+    pub(crate) fn unrun_cleanup(&mut self) -> (Result<(), Failure>, bool) {
+        let mut fis = self.fis(Plan::default(), LanePlan::default());
+        let clock = self.plane.clock.clone();
+        let (from, readings) = (fis.log.len(), clock.readings());
+        let (refused, kept) = self.with_episode(|episode, plane, record| {
+            let episode = episode.expect("the episode is built");
+            let before = section(episode);
+            let mut stage = Stage {
+                plane,
+                fis: &mut fis,
+            };
+            let refused = episode.cleanup(&mut stage, &Disk, record, false);
+            (refused, section(episode) == before)
+        });
+        (
+            refused,
+            kept && fis.log.len() == from && clock.readings() == readings,
+        )
+    }
+
     pub(crate) fn cleaned(&mut self, run: Run) -> Cleaned {
         self.cleaned_with(run, |_, _| {})
     }
@@ -510,25 +574,22 @@ impl Scene {
         if let Some((_, _, delivered)) = run.signal {
             self.signals = Some(delivered);
         }
+        if (run.late.is_some() || run.late_in_first_reading) && self.signals.is_none() {
+            self.signals = Some(super::delivered());
+        }
+        let store = self.signals;
+        let early = run.lane.pre_observe.len() as u64;
         let mut fis = self.fis(run.plan, run.lane);
         fis.signal = run.signal;
-        let (seen, service) = run.aws.service(self.plane.clock.clone());
+        let receipt = self.receipt();
+        let (seen, service) = run.aws.service(self.plane.clock.clone(), receipt.clone());
         fis.service = Some(service);
         for _ in 0..2 {
             self.plane.judges.answer(Judged::Reasons(Vec::new()));
         }
         fis.lane.before(&mut self.plane.clock.clone());
-        let highest = self
-            .events()
-            .iter()
-            .filter_map(|event| match super::member(event, &["ordinal"]) {
-                Value::Integer(ordinal) => ordinal.to_string().parse::<u64>().ok(),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
         let now = self.plane.clock.now() as f64 / 1e9;
-        self.ready_at(now + 0.01, highest + 1);
+        self.ready_at(now + 0.01, early + 1);
         let clock = self.plane.clock.clone();
         let mut cleaned = self.with_episode(|episode, plane, record| {
             let episode = episode.expect("the episode is built");
@@ -545,6 +606,9 @@ impl Scene {
                     Some(episode.complete(&mut stage, &Disk, record))
                 }
                 Phase::Finish if acknowledged => {
+                    if let Some(between) = between.take() {
+                        between(episode, &clock);
+                    }
                     Some(episode.finish(&mut stage, &Disk, record, false))
                 }
                 Phase::Abandoned if acknowledged => {
@@ -564,23 +628,35 @@ impl Scene {
                 handle.lose_at(seconds(clock.now()));
             }
             let cleanup_from = stage.fis.log.len();
-            let quiet = Delivered::new();
-            if let Some(signal) = run.late {
-                quiet.deliver(signal);
+            if let (Some(signal), Some(store)) = (run.late, store) {
+                store.deliver(signal);
             }
-            let mut unarmed = Record::new(&quiet);
-            let cleaned = if run.armed {
-                record.arm();
-                episode.cleanup(&mut stage, &Disk, record, interrupted)
-            } else {
-                episode.cleanup(&mut stage, &Disk, &mut unarmed, interrupted)
+            if let (true, Some(store)) = (run.late_in_first_reading, store) {
+                clock.signal_at(seconds(clock.now()) + 1e-6, Signal::Terminate, store);
+            }
+            let receipt_before_cleanup = receipt.exists();
+            let unchanged = |stage: &Stage<'_>, episode: &Episode<'_, Case>| {
+                (
+                    stage.fis.log.len(),
+                    section(episode),
+                    clock.readings(),
+                    clock.sleeps().len(),
+                    episode.deadlines().run(),
+                )
             };
-            let pending = unarmed.pending();
+            let refused = run.armed.then(|| {
+                record.arm();
+                let before = unchanged(&stage, episode);
+                let refused = episode.cleanup(&mut stage, &Disk, record, interrupted);
+                (refused, unchanged(&stage, episode) == before)
+            });
+            record.disarm();
+            let cleaned = episode.cleanup(&mut stage, &Disk, record, interrupted);
+            let pending = record.pending();
             let again = run.twice.then(|| {
-                let (from, before) = (stage.fis.log.len(), section(episode));
-                let again = episode.cleanup(&mut stage, &Disk, &mut unarmed, interrupted);
-                let unchanged = stage.fis.log.len() == from && section(episode) == before;
-                (again, unchanged)
+                let before = unchanged(&stage, episode);
+                let again = episode.cleanup(&mut stage, &Disk, record, interrupted);
+                (again, unchanged(&stage, episode) == before)
             });
             Cleaned {
                 section: section(episode),
@@ -595,13 +671,13 @@ impl Scene {
                 terminal: episode.terminal(),
                 restoration: episode.restoration(),
                 pending,
+                refused,
                 again,
+                waits: handle.waits(),
+                receipt_before_cleanup,
                 per_call: Vec::new(),
                 phase_from,
                 cleanup_from,
-                acknowledged: episode
-                    .experiment_id()
-                    .map(|id| id.to_str().expect("UTF-8").to_owned()),
             }
         });
         cleaned.calls = fis.calls();

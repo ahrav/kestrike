@@ -2,7 +2,8 @@ use std::io::{self, Write};
 
 use kestrike_tools::host_stop::{Delivered, Signal};
 
-use crate::fis_support::close_out::{Campaigned, store};
+use crate::fis_support::close_out::Campaigned;
+use crate::fis_support::delivered as store;
 use crate::fis_support::episode::Scene;
 use crate::fis_support::service::Run;
 
