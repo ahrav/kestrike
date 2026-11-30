@@ -714,7 +714,6 @@ fn a_hidden_spelling_of_an_ordering_is_refused() {
         "fn peek(order: Ordering) { apply(order, std::sync::atomic::fence); }",
         "fn peek(word: &W) { word.acquire_fence(); }",
         "fn peek() { $crate::x::settle_fence(); }",
-        "fn peek<W>() { <W as Foo<Bar<Baz>>>::acquire_fence(); }",
     ] {
         refused(
             with_source(FILL, ANCHOR, &format!("{spelling}\n{ANCHOR}")),
@@ -722,6 +721,12 @@ fn a_hidden_spelling_of_an_ordering_is_refused() {
             "hides",
         );
     }
+    let qualified = "fn peek<W>() { <W as Foo<Bar<Baz>>>::acquire_fence(); }";
+    refused(
+        with_source(FILL, ANCHOR, &format!("{qualified}\n{ANCHOR}")),
+        "unrowed site",
+        "<W as Foo<Bar<Baz>>>::acquire_fence(); lies in no row's find",
+    );
     let raw = "fn peek(s: &AtomicU64) -> u64 { s.load(Ordering::r#Acquire) }";
     refused(
         with_source(FILL, ANCHOR, &format!("{raw}\n{ANCHOR}")),
@@ -793,6 +798,64 @@ fn a_scoped_file_that_is_no_rust_is_refused_once() {
         FILL,
         ANCHOR,
         &format!("fn stray() {{}} {ANCHOR}"),
+    ));
+}
+
+#[test]
+fn a_scoped_file_the_two_readings_lex_apart_is_refused_once() {
+    let line = committed(FILL)
+        .split(ANCHOR)
+        .next()
+        .expect("the anchor stands")
+        .matches('\n')
+        .count()
+        + 1;
+    let planted = |literal: &str| {
+        format!("fn stray() {{ let _ = stringify!({literal}); }} // */ ); }}\n{ANCHOR}")
+    };
+    let apart = source(FILL, ANCHOR, &planted("\"a\"r\"\\\" /* \""));
+    let sentence = format!(
+        "{FILL}:{line}: the token reader and the test-only reading lex this file differently"
+    );
+    let report = refused(vec![(FILL, text(apart))], "scope file", &sentence);
+    assert_eq!(
+        messages_of(&report, "scope file"),
+        std::slice::from_ref(&sentence)
+    );
+    assert_eq!(items(member(&report, "refusals")).len(), 1);
+    accepted(with_source(FILL, ANCHOR, &planted("\"a\" r\"\\\" /* \"")));
+}
+
+#[test]
+fn a_module_file_the_two_readings_lex_apart_is_refused_once() {
+    let declaration = "\nmod fill;\n";
+    let line = committed(STORAGE)
+        .split(declaration)
+        .next()
+        .expect("the declaration stands")
+        .matches('\n')
+        .count()
+        + 2;
+    let planted = |literal: &str, tail: &str| {
+        format!(
+            "\nfn stray() {{ let _ = stringify!({literal}); }} // {tail}#[cfg(test)]{declaration}"
+        )
+    };
+    let apart = source(STORAGE, declaration, &planted("\"a\"r\"\\\" /* \"", "*/ "));
+    let sentence = format!(
+        "{STORAGE}:{line}: the token reader and the test-only reading lex this file differently"
+    );
+    let report = refused(vec![(STORAGE, text(apart))], "scope file", &sentence);
+    let found = messages_of(&report, "scope file");
+    assert_eq!(
+        found.iter().filter(|message| **message == sentence).count(),
+        1,
+        "{found:?}"
+    );
+    accepted(with_source(
+        STORAGE,
+        declaration,
+        &planted("\"a\" r\"b\"", ""),
     ));
 }
 
@@ -4508,22 +4571,6 @@ fn a_row_on_a_raw_ordering_replaces_its_whole_path() {
 /// A site as a case expects it: its line, its text and its op.
 type Read<'r> = (usize, &'r str, &'r str);
 
-/// In `return ::std::sync::atomic::fence(..);` the fence site starts at `::`. A row whose replace
-/// deletes the `return` is refused as no fence step, with exit 1 and no credit; the row whose replace
-/// keeps `return ` is accepted. `gen` is such a keyword; `crate`, the weak keyword `union` and the raw
-/// identifier `r#return` stay path segments. With no space or only a line break before the `::`, the
-/// callee is one the matcher cannot delimit. A `<` of a comparison or a shift, read up to the `>` of a
-/// later `=>`, is cut as a keyword is: the row that deletes the rooted call of the match arm alone is
-/// accepted. A label or a word that holds a combining mark before the rooted path, `'a\u{338}b`, gives
-/// a callee the matcher cannot delimit; the same label with no mark gives the site at `::`. A match
-/// guard's `<` before the arm's `=>` is cut the same way, as is a `<` behind an operand up to a later
-/// `>` that a rooted path follows: the row that deletes the call alone is accepted and the one that
-/// deletes from the `<` is refused as no fence step. A leading group behind no operand is cut where it
-/// ends in `=>` or holds `;` or a brace at its own depth. A qualified path's group that holds `;` or
-/// braces inside brackets or a nested group, `<[u8; 1] as Gate>::fence()`, stays in the site, which
-/// spans the whole call. U+200E between the keyword and the rooted path, or directly behind the
-/// leading `::`, is a gap. A `$` before the keyword, 200 spaces away, gives a callee the matcher
-/// cannot delimit, as one a single space away does.
 #[test]
 fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
     let planted = |call: &str, replace: &str| {
@@ -4572,9 +4619,9 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
         ("Self ", format!("Self {fence}")),
         ("union ", format!("union {fence}")),
         ("_x ", format!("_x {fence}")),
-        ("r#return ", format!("return {fence}")),
-        (&format!("r#return{far}"), format!("return{far}{fence}")),
-        (&format!("xreturn{far}"), format!("return{far}{fence}")),
+        ("r#return ", format!("r#return {fence}")),
+        (&format!("r#return{far}"), format!("r#return{far}{fence}")),
+        (&format!("xreturn{far}"), format!("xreturn{far}{fence}")),
         (&format!("return{far}"), fence.to_owned()),
     ] {
         let text = format!("fn extra() {{\n    {word}{fence}\n}}\n");
@@ -4584,14 +4631,21 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
             "{word}"
         );
     }
+    for (gap, line) in [("return", 2), ("return\n", 3), ("_", 2)] {
+        let text = format!("fn extra() {{\n    {gap}{fence}\n}}\n");
+        assert_eq!(
+            read_sites(FILL, &text),
+            (vec![(line, fence.to_owned(), "fence")], Vec::new()),
+            "{gap:?}"
+        );
+    }
     for (gap, line) in [
-        ("return", 2),
-        ("return\n", 3),
         ("$return ", 2),
         ("$ return ", 2),
         ("$ /* c */ return ", 2),
         (&format!("${}return ", " ".repeat(200)), 2),
-        ("_", 2),
+        ("$r#return ", 2),
+        ("$r#return", 2),
     ] {
         let text = format!("fn extra() {{\n    {gap}{fence}\n}}\n");
         let (sites, defects) = read_sites(FILL, &text);
@@ -4708,29 +4762,17 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
         read_sites(FILL, &labeled("ab")),
         (vec![(2, fence.to_owned(), "fence")], Vec::new())
     );
-    for text in [
-        labeled("a\u{338}b"),
-        "fn extra() {\n    a\u{338}b::fence(Ordering::SeqCst);\n}\n".to_owned(),
-    ] {
-        let (sites, defects) = read_sites(FILL, &text);
-        assert_eq!(
-            (sites.iter().map(|site| site.2).collect::<Vec<_>>(), defects),
-            (
-                vec!["unread"],
-                vec![format!(
-                    "{FILL}:2: a fence callee the matcher cannot delimit hides the sites it names \
-                     from the matcher"
-                )]
-            ),
-            "{text:?}"
-        );
-    }
+    assert_eq!(
+        read_sites(FILL, &labeled("a\u{338}b")),
+        (vec![(2, fence.to_owned(), "fence")], Vec::new())
+    );
+    let marked = "a\u{338}b::fence(Ordering::SeqCst);";
+    assert_eq!(
+        read_sites(FILL, &format!("fn extra() {{\n    {marked}\n}}\n")),
+        (vec![(2, marked.to_owned(), "fence")], Vec::new())
+    );
 }
 
-/// In `std::sync::atomic::r#fence(..);` the fence site is the whole call. A row whose replace keeps
-/// `std::sync::atomic::r#` is refused as no fence step, with exit 1 and no credit; the row whose replace
-/// deletes the call is accepted. White space may stand between the `::` and the `r#`, and a bare
-/// `r#fence(..)` call is a site that starts at `fence`.
 #[test]
 fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
     let planted = |call: &str, replace: &str| {
@@ -4791,7 +4833,7 @@ fn a_fence_row_that_keeps_a_raw_path_prefix_is_refused() {
             "std::sync::atomic:: r#fence(Ordering::SeqCst);",
             "std::sync::atomic:: r#fence(Ordering::SeqCst);",
         ),
-        ("r#fence(Ordering::SeqCst);", "fence(Ordering::SeqCst);"),
+        ("r#fence(Ordering::SeqCst);", "r#fence(Ordering::SeqCst);"),
     ] {
         let text = format!("fn extra() {{\n    {call}\n}}\n");
         assert_eq!(
@@ -4937,7 +4979,10 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         let reading = crate::orderings::sites::read(FILL, &text, EXTERNAL);
         assert_eq!(
             reading.refusal(),
-            crate::rust_tokens::read(&text).err().as_ref(),
+            crate::rust_tokens::read(&text)
+                .err()
+                .map(crate::orderings::sites::SourceRefusal::Tokens)
+                .as_ref(),
             "{first}"
         );
         assert_eq!(

@@ -11,6 +11,7 @@ mod cell;
 mod constants;
 mod documents;
 mod generator;
+mod judgment;
 mod number;
 mod parse;
 mod qualification;
@@ -34,6 +35,7 @@ pub use constants::{
     SAMPLES, SERVE_MARGIN_S, SOURCE, STRATA, STRATUM, SamplesPattern, U64,
 };
 pub use documents::{ObligationIds, obligation_ids, read_document};
+pub use judgment::{judge, render};
 pub use number::{integer, positive};
 pub use parse::parse;
 pub use qualification::{check, declared_cells, revisions, undeclared};
