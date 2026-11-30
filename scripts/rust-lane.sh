@@ -6,8 +6,10 @@ set -Eeuo pipefail
 # EVIDENCE is anchored to the directory the lane started in. The judges' writer
 # refuses a path that holds a `..` step, so the leading `..` steps of a relative
 # EVIDENCE are folded here against the physical starting directory, which is
-# where the kernel takes them. Every later component stays as it is named: an
-# evidence directory that is a link stays a link, and that writer refuses it.
+# where the kernel takes them, and a run of slashes behind a step goes with it,
+# since the run parts two steps as one slash does. Every later component stays
+# as it is named: an evidence directory that is a link stays a link, and that
+# writer refuses it.
 case $EVIDENCE in
   /*) ;;
   .. | ../*)
@@ -15,7 +17,7 @@ case $EVIDENCE in
     while [[ $EVIDENCE == .. || $EVIDENCE == ../* ]]; do
       EVIDENCE_ANCHOR=${EVIDENCE_ANCHOR%/*}
       EVIDENCE=${EVIDENCE#..}
-      EVIDENCE=${EVIDENCE#/}
+      while [[ $EVIDENCE == /* ]]; do EVIDENCE=${EVIDENCE#/}; done
     done
     EVIDENCE=$EVIDENCE_ANCHOR${EVIDENCE:+/$EVIDENCE}
     : "${EVIDENCE:=/}"

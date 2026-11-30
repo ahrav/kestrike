@@ -796,6 +796,7 @@ fn retired_park_run(root: u64, knob: fn(&mut Fleet<'_>)) -> Report {
     let mut fleet = seeded.expect("a recorded topology");
     knob(&mut fleet);
     fleet.alarms.scripted = true;
+    let _inline = Inline::set();
     fleet.play_script(draws).expect("a run inside the limits")
 }
 
@@ -2215,8 +2216,10 @@ fn a_replayed_forced_decision_holds_the_recorded_index() {
 /// retention, host-share and twin-start controls); the pinned runs of root 2; on root 1 the committed sibling of the
 /// takeover whose swap reply is unknown; the planned handoff and its ended-target form on root 2; on root 1 the
 /// unplanted siblings of three fast tests (the `EmitOnce` and role-read controls, and the actor decision's equal
-/// replay with its sibling) and the Held status in a host scenario, a whole test with no planted control; and the two
-/// declared-hold cases with their controls on root 1. The reconciler's and the control plane's dependency faults:
+/// replay with its sibling) and the Held status in a host scenario, a whole test with no planted control; on root 1
+/// the live `UnrefusedHold` control of the restart that succeeds with a kept command, under which the fleet keeps no
+/// hold and the run stalls at the settle; and the two declared-hold cases with their controls on root 1.
+/// The reconciler's and the control plane's dependency faults:
 /// root 2 of the control-plane outage, of the reconciler's store outage and of its store latency, whose fast-tier
 /// cases run root 1, the control of a call sent during the control-plane outage on root 1, and the stuck enrollment
 /// whose attach the loop ends and detaches, with its controls, on root 1. The serving phase under a store outage,
