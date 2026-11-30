@@ -113,6 +113,9 @@ pub(super) struct Runner<'l> {
     /// the tests of every `kill` and `unrun` loom entry of the catalog right after the copy's check, and
     /// any other test at its first judgment with a failure, under the plant then in place.
     pub(super) models: RefCell<BTreeMap<Text, Option<(String, String)>>>,
+    /// The roots of the first case with roots of each GenMC lane call, by the call's evidence directory.
+    /// Every later case of that directory is held to them, whichever entry judges it.
+    first: BTreeMap<PathBuf, Roots>,
 }
 
 /// `text_of` is `path` as Python's `str` of a path writes it.
@@ -321,6 +324,7 @@ impl<'l> Runner<'l> {
             declared: Value::Null,
             kernels: BTreeMap::new(),
             models: RefCell::new(BTreeMap::new()),
+            first: BTreeMap::new(),
         })
     }
 
@@ -771,11 +775,11 @@ impl Runner<'_> {
     /// case once per plant into `runs`: the cases not yet run go to one lane call, with the profile
     /// [`profile`] chooses.
     ///
-    /// Of the cases this call judges under one lane call's evidence directory, the first whose outcome
-    /// carries [`Roots`] gives that lane call's roots. A later case of the same directory whose roots
-    /// differ gets no verdict and no executions, and a case with the first roots keeps its verdict. Cases
-    /// of two lane calls are compared with no roots but their own call's, and a later call of `genmc`
-    /// starts with no roots held.
+    /// Of the cases of one lane call's evidence directory, the first whose command check passed gives
+    /// that directory's [`Roots`], and the runner holds them to the end of the run. A later case of the
+    /// same directory whose roots differ gets no verdict and no executions, in this call and in each
+    /// later call that names it, and a case with the first roots keeps its verdict. A case is compared
+    /// with the roots of its own lane call's directory alone.
     ///
     /// Each of `cases` is one plain file-name component, as [`is_case_name`] holds it, before the lane
     /// starts and before any path is built from it: the lane names a directory of the kernel package and
@@ -861,7 +865,6 @@ impl Runner<'_> {
             }
         }
         let mut results = Vec::new();
-        let mut first: BTreeMap<PathBuf, Roots> = BTreeMap::new();
         for case in cases {
             let ran = &runs[&("genmc", case.clone())];
             let (verdict, reason, executions) = if ran.code.is_none() {
@@ -874,7 +877,6 @@ impl Runner<'_> {
                 let kernel = family_kernel(case, &self.kernels).map(|(path, _)| path);
                 let kill = kernel.map(|kernel| (failure, kernel));
                 let named = case.to_str().unwrap_or_default();
-                // `first` holds the roots of the first case with roots of each evidence directory.
                 let outcome = genmc_result(
                     &self.copy,
                     &self.declared,
@@ -884,7 +886,8 @@ impl Runner<'_> {
                     row.is_some(),
                     ran.exit.as_ref(),
                     |roots| {
-                        let held = first
+                        let held = self
+                            .first
                             .entry(ran.evidence.clone())
                             .or_insert_with(|| roots.clone());
                         held == roots

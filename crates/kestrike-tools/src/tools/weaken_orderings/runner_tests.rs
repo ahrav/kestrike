@@ -103,6 +103,7 @@ fn standing<'l>(
         declared,
         kernels,
         models: std::cell::RefCell::new(BTreeMap::new()),
+        first: BTreeMap::new(),
     }
 }
 
@@ -266,15 +267,19 @@ fn spelled(
     Ok((Some(0), 1.0))
 }
 
-/// The cases one call of `genmc` judges under one lane call's evidence directory are held to the roots
-/// of the first case with roots: a case whose graph option or manifest names its directory through a link
-/// gets no verdict and no executions, also where it has no exit code, and the cases before and behind it
-/// keep theirs, as every case does where no case is linked. A graph directory under `//` is another
-/// directory than the same one under `/`. Two later cases under other roots, the same or each its own,
-/// both get no verdict. A first case with no exit code gives the roots too, and a case the lane left no
-/// output for gives none and keeps its own reason, first or between two cases with roots. A later call
-/// of `genmc` holds no roots of an earlier one, and a case of an earlier lane call is held to its own
-/// call's roots alone.
+/// The cases of one lane call's evidence directory are held to the roots of the first case with roots: a
+/// case whose graph option or manifest names its directory through a link gets no verdict and no
+/// executions, also where it has no exit code, and the cases before and behind it keep theirs, as every
+/// case does where no case is linked. A graph directory under `//` is another directory than the same
+/// one under `/`. Two later cases under other roots, the same or each its own, both get no verdict. A
+/// first case with no exit code gives the roots too, and a case the lane left no output for gives none
+/// and keeps its own reason, first or between two cases with roots.
+///
+/// The runner holds a directory's first roots for each later call of `genmc`: a call that starts with
+/// the case an earlier call refused refuses it again and gives the case under the first roots its
+/// verdict. A case of an earlier lane call is held to its own call's roots alone, and the first case of
+/// a lane call that starts in a later call of `genmc` gives that call's directory its roots, a linked
+/// case included, which each later call then holds the directory's cases to.
 ///
 /// The roots' refusal comes ahead of a case's judgment: a linked case whose intrinsics file is no UTF-8,
 /// or whose output counts its executions past the digit limit, gets the roots' refusal between two
@@ -385,7 +390,7 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let got: Vec<_> = again.iter().map(fields).collect();
     assert_eq!(
         got,
-        vec![survived(""), moved("terminal-own")],
+        vec![moved("credit-seq-empty"), survived("")],
         "a later call"
     );
     let later = ["join-production", "credit-seq-pool1", "credit-seq-empty"];
@@ -393,6 +398,34 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let got: Vec<_> = other.iter().map(fields).collect();
     #[rustfmt::skip]
     assert_eq!(got, vec![survived(""), survived(""), moved("credit-seq-empty")], "two lane calls");
+    let unjudged = [
+        "credit-fenced-empty",
+        "credit-seq-empty",
+        "credit-fenced-pool1",
+        "join-production",
+    ];
+    let fenced = Spelling {
+        graph: &["credit-fenced-empty"],
+        ..PLAIN
+    };
+    let fresh =
+        judged(&mut runner, &mut runs, &unjudged, fenced).expect("the third lane is judged");
+    let got: Vec<_> = fresh.iter().map(fields).collect();
+    let wanted = vec![
+        survived(""),
+        moved("credit-seq-empty"),
+        moved("credit-fenced-pool1"),
+        survived(""),
+    ];
+    assert_eq!(got, wanted, "a lane call no call has judged");
+    let held = ["credit-fenced-pool1", "credit-fenced-empty"];
+    let held = judged(&mut runner, &mut runs, &held, PLAIN).expect("the cases are judged");
+    let got: Vec<_> = held.iter().map(fields).collect();
+    assert_eq!(
+        got,
+        vec![moved("credit-fenced-pool1"), survived("")],
+        "the later call's roots, held"
+    );
     #[rustfmt::skip]
     let failing: [(&str, Spelling, [Wanted; 3]); 2] = [
         ("weaken-roots-unread", Spelling { graph: linked, unread: middle, ..PLAIN }, [survived, moved, survived]),
@@ -427,7 +460,10 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
             ..PLAIN
         },
     );
-    assert!(overflowed.contains("digits"), "{overflowed}");
+    assert_eq!(
+        overflowed,
+        "a string of 5000 digits passes the limit of 4300 for integer conversion"
+    );
 }
 
 static PROFILE: std::sync::Mutex<Vec<OsString>> = std::sync::Mutex::new(Vec::new());
@@ -995,7 +1031,8 @@ fn a_model_source_outside_the_copy_is_refused_unread() {
             format!("#[path = \"{absolute}\"]\nmod a;\n"),
             "a::t",
             format!(
-                "{MODEL}:1: the target {absolute} of the path attribute '{absolute}' is absolute"
+                "{MODEL}:1: the target {absolute} of the path attribute {} is absolute",
+                Text::from(absolute.as_str()).repr()
             ),
         ),
         (

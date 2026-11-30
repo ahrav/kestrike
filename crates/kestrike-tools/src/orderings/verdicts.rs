@@ -5,7 +5,8 @@
 //! [`is_case_name`](crate::genmc::is_case_name), and reads the kernel file a kill names where
 //! [`check_line`](crate::genmc::case::check_line) finds it under the root. Its caller's predicate on
 //! the [`Roots`] of a passed command check decides, ahead of every read of the judgment, whether the case
-//! is judged or gets the refusal of [`Outcome::moved`].
+//! is judged or gets the roots' refusal: no verdict, no executions and the reason that the case ran
+//! under another evidence directory or checkout than the cases before it.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -178,14 +179,13 @@ pub fn identity_record(evidence: &Path) -> Result<Value, Error> {
     Ok(record)
 }
 
-/// The judgment of one GenMC case. A case whose command check passed carries the [`Roots`] its command
-/// names, whatever its verdict.
+/// The judgment of one GenMC case: its verdict, the reason for it, and the count of executions where a
+/// declaration accepted the case's run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     verdict: Verdict,
     reason: String,
     executions: Option<Integer>,
-    roots: Option<Roots>,
 }
 
 impl Outcome {
@@ -194,32 +194,16 @@ impl Outcome {
             verdict: Verdict::NoVerdict,
             reason,
             executions: None,
-            roots: None,
         }
     }
 
-    fn under(self, roots: Roots) -> Self {
-        Self {
-            roots: Some(roots),
-            ..self
-        }
-    }
-
-    /// The outcome of case `case` of a lane call whose roots differ from those of the call's cases before
-    /// it: a [`Verdict::NoVerdict`] outcome that keeps the case's own roots.
-    pub fn moved(self, case: &str) -> Self {
-        Self {
-            roots: self.roots,
-            ..Self::none(format!(
-                "the lane's build or command is not the declared one: {case} ran under another evidence \
-                 directory or checkout than the cases before it"
-            ))
-        }
-    }
-
-    /// The roots of the case's command, where its command check passed.
-    pub fn roots(&self) -> Option<&Roots> {
-        self.roots.as_ref()
+    /// The roots' refusal of case `case`, whose command names other roots than the first case of its
+    /// lane call's evidence directory: no verdict and no executions.
+    fn moved(case: &str) -> Self {
+        Self::none(format!(
+            "the lane's build or command is not the declared one: {case} ran under another evidence \
+             directory or checkout than the cases before it"
+        ))
     }
 
     pub fn verdict(&self) -> Verdict {
@@ -263,20 +247,40 @@ fn checked_command(
 /// [`case_exit`] of the same directory and case; this function checks that the exit file is present and
 /// judges with `code`. A lane that passed its own deadline is the caller's to refuse before this call.
 ///
-/// `admit` decides whether the case is judged under the [`Roots`] its command check returned. It is
-/// asked once, directly behind a passed command check and ahead of every read of the case's judgment,
-/// and never for a case whose command check gave no roots. A case whose roots `admit` refuses gets the
-/// outcome of [`Outcome::moved`] with those roots and no executions.
+/// `admit` decides whether the case is judged under the [`Roots`] its command check returned. One call
+/// of this function asks it once, directly behind a passed command check and ahead of every read of the
+/// case's judgment, and leaves it unasked where the command check gave no roots. A caller that judges
+/// one case twice, as for an entry that names the case twice, is asked once for each occurrence. A case
+/// whose roots `admit` refuses gets the roots' refusal: no verdict, no executions and the reason that
+/// the case ran under another evidence directory or checkout than the cases before it.
 ///
 /// # Errors
 ///
 /// A refusal, an OS error, a value error or a missing member of the configuration and command check,
 /// and a refusal or an OS error of each attempt, become a no-verdict reason. `genmc_result` returns
-/// every other error: a link loop at the graph path or the checkout root, nesting past
-/// [`crate::json::MAX_DEPTH`] in the identity record, a type error of the declaration, and a failed read
-/// or bytes that are no UTF-8 in the intrinsics file. A case whose roots `admit` refuses meets no error
-/// of its judgment, since none of the judgment's reads takes place.
-#[allow(clippy::too_many_arguments)]
+/// every other error:
+///
+/// - [`Error::Os`] for a failed lookup of a lane file or the identity record ahead of the command
+///   check, and behind admitted roots for a failed open or read of the check log, the case's output or
+///   the intrinsics file;
+/// - [`Error::Runtime`] for nesting past [`crate::json::MAX_DEPTH`] in the identity record, for a path
+///   of the command check whose lookup meets a link loop or links nested past [`crate::paths::DEPTH`],
+///   and for the declaration file a kill attempt reads nested past that depth;
+/// - [`Error::Type`] for a member of the declaration or the identity record of another JSON type than
+///   the command check or an attempt reads, and for a case declaration that is no object where the
+///   entry's failure and kernel call for a kill attempt;
+/// - [`Error::Key`], behind admitted roots, for a declaration without `cases`, without the case or
+///   without a member an attempt reads;
+/// - [`Error::Value`], behind admitted roots, for intrinsics that are no UTF-8, for a count or a line
+///   of more digits than [`crate::json::MAX_INTEGER_DIGITS`], and for the kernel file of a kill
+///   attempt whose path holds a NUL byte or whose bytes are no UTF-8.
+///
+/// A case whose roots `admit` refuses meets no error of its judgment, since none of the judgment's reads
+/// takes place.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the case's judgment"
+)]
 pub fn genmc_result(
     root: &Path,
     declared: &Value,
@@ -305,9 +309,9 @@ pub fn genmc_result(
         Err(error) => return Err(error),
     };
     if !admit(&roots) {
-        return Ok(Outcome::none(String::new()).under(roots).moved(case));
+        return Ok(Outcome::moved(case));
     }
-    Ok(judged(root, declared, case, kill, evidence, planted, code)?.under(roots))
+    judged(root, declared, case, kill, evidence, planted, code)
 }
 
 /// The judgment of case `case` behind its passed command check and its admitted roots, as
@@ -376,7 +380,6 @@ fn judged(
                         str_of(member(declaration, "expect")?)
                     ),
                     executions: Some(judged.executions().clone()),
-                    roots: None,
                 });
             }
             Err(error @ (Error::Refusal(_) | Error::Os(_))) => reasons.push(error.to_string()),
