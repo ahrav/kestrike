@@ -15,20 +15,21 @@ unsafe extern "C" {
     safe fn pow(x: f64, y: f64) -> f64;
 }
 
-/// The exponent [`square`] reads by a volatile load, so the compiler keeps the call to `pow` where a
-/// constant exponent of 2 lets it emit a product.
+/// The exponent [`square`] reads by a volatile load, so each square is a call to `pow` with an exponent the
+/// volatile load supplies at run time.
 static TWO: f64 = 2.0;
 
-pub(super) fn power(x: f64, y: f64) -> f64 {
+#[cfg(test)]
+pub(super) fn raised(x: f64, y: f64) -> f64 {
     pow(x, y)
 }
 
-/// The square of `x` by `pow` of `|x|` and 2.0, the value Python's float power gives for the exponent 2;
-/// an infinity for a finite `x` is the overflow Python raises.
+/// `pow(|x|, 2.0)`, which can differ from `x * x` in the last bit; an infinity at a finite `x` is an
+/// overflow, which `stdev` refuses.
 pub(super) fn square(x: f64) -> f64 {
     // SAFETY: `TWO` is a live, aligned and initialized `f64` static, and no code writes it.
     let two = unsafe { std::ptr::read_volatile(&raw const TWO) };
-    power(x.abs(), two)
+    pow(x.abs(), two)
 }
 
 fn cdf(x: f64) -> f64 {
@@ -36,6 +37,8 @@ fn cdf(x: f64) -> f64 {
     0.5 * (1.0 + erf((x - mean) / (deviation * 2.0f64.sqrt())))
 }
 
+/// The chance that a normal contrast of median 0 and deviation `s` exceeds `tolerance`: 0.0 at an `s` of
+/// either zero.
 pub fn exceedance(s: f64, tolerance: f64) -> f64 {
     if s == 0.0 {
         0.0
@@ -48,7 +51,6 @@ fn refusal(sentence: &str) -> Refusal {
     Refusal::fault(Text::from(sentence))
 }
 
-/// `e^x`; a fault where a finite `x` gives an infinity, as Python's `math.exp` raises there.
 fn exp(x: f64) -> Result<f64, Refusal> {
     let value = x.exp();
     if value.is_infinite() && x.is_finite() {
@@ -132,7 +134,7 @@ fn lgamma(x: f64) -> Result<f64, Refusal> {
 /// that a `k` above `n` reaches.
 pub fn sign_power(n: u64, k: u64, q: f64) -> Result<f64, Refusal> {
     if q <= 0.0 {
-        return Ok(if k > 0 { 1.0 } else { 0.0 });
+        return Ok(certain(k));
     }
     if q >= 1.0 {
         return Err(refusal("the sign test's exceedance is 1 or more"));
@@ -150,17 +152,25 @@ pub fn sign_power(n: u64, k: u64, q: f64) -> Result<f64, Refusal> {
     Ok(if 1.0 < total { 1.0 } else { total })
 }
 
+fn certain(k: u64) -> f64 {
+    if k > 0 { 1.0 } else { 0.0 }
+}
+
+/// `below` is `P(Binomial(n, q) < k)` at the last pair's count `n` and rank `k`.
+#[derive(Debug)]
+struct Carried {
+    q: f64,
+    log_q: f64,
+    log_p: f64,
+    below: f64,
+    k: u64,
+}
+
 #[derive(Debug)]
 enum Scan {
-    Waiting,
     Certain,
-    /// `below` is `P(Binomial(n, q) < k)` at the last pair's count `n` and rank `k`.
-    Carrying {
-        log_q: f64,
-        log_p: f64,
-        below: f64,
-        k: u64,
-    },
+    Refused,
+    Carrying(Carried),
     Ended,
 }
 
@@ -169,50 +179,58 @@ enum Scan {
 #[derive(Debug)]
 pub struct FloorPowers {
     ranks: Ranks,
-    q: f64,
     scan: Scan,
 }
 
+/// The triple `(n, k, P(Binomial(n, q) < k))` for each pair of [`ranks`] at `tail` and `limit`. For
+/// `0 < q < 1`, the iterator updates the running probability; for `q <= 0`, it computes each result from
+/// `k` alone. The first item is an `Err` when `q >= 1`, even at a `limit` of 0, and an `Err` of `ranks` is
+/// the last item.
 pub fn floor_powers(tail: f64, q: f64, limit: u64) -> FloorPowers {
+    let scan = if q <= 0.0 {
+        Scan::Certain
+    } else if q >= 1.0 {
+        Scan::Refused
+    } else {
+        Scan::Carrying(Carried {
+            q,
+            log_q: q.ln(),
+            log_p: (-q).ln_1p(),
+            below: 0.0,
+            k: 0,
+        })
+    };
     FloorPowers {
         ranks: ranks(tail, limit),
-        q,
-        scan: Scan::Waiting,
+        scan,
     }
 }
 
-fn whole(count: u64) -> f64 {
-    (u128::from(count) + 1) as f64
+fn log_factorial(m: u64) -> Result<f64, Refusal> {
+    lgamma((u128::from(m) + 1) as f64)
 }
 
 /// `mass` returns `P(Binomial(n, q) = j)` for `log_q = ln(q)` and `log_p = ln(1 - q)`.
 fn mass(n: u64, j: u64, log_q: f64, log_p: f64) -> Result<f64, Refusal> {
     exp(
-        lgamma(whole(n))? - lgamma(whole(j))? - lgamma(whole(n - j))?
+        log_factorial(n)? - log_factorial(j)? - log_factorial(n - j)?
             + j as f64 * log_q
             + (n - j) as f64 * log_p,
     )
 }
 
-impl FloorPowers {
-    fn carry(&mut self, n: u64, rank: u64) -> Result<f64, Refusal> {
-        let Scan::Carrying {
-            log_q,
-            log_p,
-            below,
-            k,
-        } = &mut self.scan
-        else {
-            unreachable!("a pair is carried only while the scan carries");
-        };
-        if *k != 0 {
-            *below -= self.q * mass(n - 1, *k - 1, *log_q, *log_p)?;
+impl Carried {
+    /// `ranks` advances `n` by one and yields `rank <= n`, which bounds `j < rank`; the `self.k != 0` guard
+    /// keeps `self.k - 1` at or above 0.
+    fn step(&mut self, n: u64, rank: u64) -> Result<f64, Refusal> {
+        if self.k != 0 {
+            self.below -= self.q * mass(n - 1, self.k - 1, self.log_q, self.log_p)?;
         }
-        for j in *k..rank {
-            *below += mass(n, j, *log_q, *log_p)?;
+        for j in self.k..rank {
+            self.below += mass(n, j, self.log_q, self.log_p)?;
         }
-        *k = rank;
-        let floor = if 0.0 > *below { 0.0 } else { *below };
+        self.k = rank;
+        let floor = if 0.0 > self.below { 0.0 } else { self.below };
         Ok(if 1.0 < floor { 1.0 } else { floor })
     }
 }
@@ -221,31 +239,14 @@ impl Iterator for FloorPowers {
     type Item = Result<(u64, u64, f64), Refusal>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Scan::Waiting = self.scan {
-            let q = self.q;
-            self.scan = if q <= 0.0 {
-                Scan::Certain
-            } else if q >= 1.0 {
-                self.scan = Scan::Ended;
-                return Some(Err(refusal("the sign test's exceedance is 1 or more")));
-            } else {
-                Scan::Carrying {
-                    log_q: q.ln(),
-                    log_p: (-q).ln_1p(),
-                    below: 0.0,
-                    k: 0,
-                }
-            };
-        }
-        if let Scan::Ended = self.scan {
-            return None;
-        }
-        let item = match self.ranks.next()? {
-            Ok((n, k)) if matches!(self.scan, Scan::Certain) => {
-                Ok((n, k, if k > 0 { 1.0 } else { 0.0 }))
-            }
-            Ok((n, k)) => self.carry(n, k).map(|power| (n, k, power)),
-            Err(fault) => Err(fault),
+        let item = match &mut self.scan {
+            Scan::Ended => return None,
+            Scan::Refused => Err(refusal("the sign test's exceedance is 1 or more")),
+            Scan::Certain => self.ranks.next()?.map(|(n, k)| (n, k, certain(k))),
+            Scan::Carrying(carried) => self
+                .ranks
+                .next()?
+                .and_then(|(n, k)| carried.step(n, k).map(|power| (n, k, power))),
         };
         if item.is_err() {
             self.scan = Scan::Ended;
@@ -258,7 +259,8 @@ impl FusedIterator for FloorPowers {}
 
 /// The least count `n` up to [`MAX_CELLS`] whose rank `k` is above 0 and whose `P(Binomial(n, q) < k)` is at
 /// least `power`, for `q` the [`exceedance`] of `tolerance` at deviation `s`; `None` where no count
-/// qualifies or where `q` is 0.5 or more and `power` is above `tail`.
+/// qualifies or where `q` is 0.5 or more and `power` is above `tail`. An `Err` of [`floor_powers`] passes
+/// on.
 pub fn pilot_floor(tail: f64, power: f64, s: f64, tolerance: f64) -> Result<Option<u64>, Refusal> {
     let q = exceedance(s, tolerance);
     if q >= 0.5 && power > tail {

@@ -1,23 +1,14 @@
 use super::*;
-use crate::hit_gate::Kind;
+use crate::heap::asked;
 use crate::json::Value;
 use crate::measurement_frame::numbers::ranks;
 use crate::measurement_frame::numbers_support::{Comparison, fewest, word};
 use crate::measurement_frame::power_support::{
-    ABSOLUTE, Bound, RELATIVE, arm, brute_floor, count, double, recording, rows, within,
+    ABSOLUTE, Bound, RELATIVE, arm, brute_floor, count, double, hex, recording, rows, sentence,
+    within,
 };
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::vocabulary::FAMILY;
-
-fn sentence(result: Result<impl std::fmt::Debug, Refusal>) -> String {
-    let refusal = result.expect_err("the call is a fault");
-    assert_eq!(refusal.kind(), Kind::Fault);
-    refusal.to_string()
-}
-
-fn hex(x: f64) -> String {
-    format!("{:016x}", x.to_bits())
-}
 
 const EXCEEDANCE_FAULT: &str = "the sign test's exceedance is 1 or more";
 const RANK_FAULT: &str = "the sign test's rank is above its count";
@@ -26,10 +17,38 @@ const TAIL_FAULT: &str = "the tail of the order statistic is no finite number";
 #[test]
 fn the_recording_names_its_commit_interpreter_machine_library_and_erf() {
     let recorded = members(recording());
-    for name in ["commit", "python", "machine", "libc", "HAVE_ERF"] {
-        assert!(recorded.get(name).is_some(), "the recording names {name}");
-    }
+    let commit = word(recorded.get("commit").expect("the commit is recorded"));
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{commit}"
+    );
+    assert_eq!(word(recorded.get("python").unwrap()), "3.9.25");
+    assert_eq!(word(recorded.get("machine").unwrap()), "aarch64");
+    let libc: Vec<&str> = items(recorded.get("libc").unwrap())
+        .iter()
+        .map(word)
+        .collect();
+    assert_eq!(libc, ["glibc", "2.34"]);
     assert_eq!(recorded.get("HAVE_ERF"), Some(&Value::Integer(1u64.into())));
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+fn the_recording_host_compares_bits_and_refuses_a_value_changed_in_its_last_bit() {
+    let release = crate::measurement_frame::numbers_support::release();
+    if std::env::consts::ARCH != "aarch64" || release != Some(b"2.34".as_slice()) {
+        assert_eq!(arm(), Comparison::OneUnit);
+        return;
+    }
+    assert_eq!(arm(), Comparison::Bits);
+    let entry = &rows("sign_power")[0];
+    let [n, k, q, expected] = items(entry) else {
+        panic!("a count, a rank, an exceedance and a power, not {entry:?}");
+    };
+    let got = sign_power(count(n), count(k), double(q)).unwrap();
+    let changed = f64::from_bits(double(expected).to_bits() ^ 1);
+    assert!(within(double(expected), got, Bound::Relative, arm()));
+    assert!(!within(changed, got, Bound::Relative, arm()));
 }
 
 #[test]
@@ -142,25 +161,109 @@ fn each_input_on_which_the_script_raises_is_a_fault() {
         let [name, arguments, _class] = items(entry) else {
             panic!("a function, its arguments and a class, not {entry:?}");
         };
-        let fault = match (word(name), items(arguments)) {
-            ("sign_power", [n, k, q]) => sentence(sign_power(count(n), count(k), double(q))),
+        let (fault, expected) = match (word(name), items(arguments)) {
+            ("sign_power", [n, k, q]) => (
+                sentence(sign_power(count(n), count(k), double(q))),
+                if double(q) >= 1.0 {
+                    EXCEEDANCE_FAULT
+                } else {
+                    RANK_FAULT
+                },
+            ),
             ("floor_powers", [tail, q, limit]) => {
                 let mut scan = floor_powers(double(tail), double(q), count(limit));
-                sentence(scan.next().expect("a first item"))
+                let fault = sentence(scan.next().expect("a first item"));
+                let expected = if double(q) >= 1.0 {
+                    EXCEEDANCE_FAULT
+                } else {
+                    TAIL_FAULT
+                };
+                (fault, expected)
             }
-            ("pilot_floor", [tail, wanted, s, tolerance]) => sentence(pilot_floor(
-                double(tail),
-                double(wanted),
-                double(s),
-                double(tolerance),
-            )),
-            ("lgamma", [x]) => sentence(lgamma(double(x))),
+            ("pilot_floor", [tail, wanted, s, tolerance]) => (
+                sentence(pilot_floor(
+                    double(tail),
+                    double(wanted),
+                    double(s),
+                    double(tolerance),
+                )),
+                if exceedance(double(s), double(tolerance)) >= 1.0 {
+                    EXCEEDANCE_FAULT
+                } else {
+                    TAIL_FAULT
+                },
+            ),
+            ("lgamma", [x]) => (
+                sentence(lgamma(double(x))),
+                "log-gamma is past the largest double",
+            ),
             _ => continue,
         };
-        assert!(!fault.is_empty(), "{entry:?}");
+        assert_eq!(fault, expected, "{entry:?}");
         seen += 1;
     }
     assert_eq!(seen, 15);
+}
+
+#[test]
+fn each_log_gamma_argument_outside_the_whole_numbers_from_1_is_a_fault_where_the_interpreter_gives_a_value()
+ {
+    let mut seen = 0;
+    for entry in rows("differences") {
+        let [name, arguments, value] = items(entry) else {
+            panic!("a function, its arguments and the interpreter's value, not {entry:?}");
+        };
+        let ("lgamma", [x]) = (word(name), items(arguments)) else {
+            continue;
+        };
+        assert!(double(value).is_finite(), "{entry:?}");
+        assert_eq!(
+            sentence(lgamma(double(x))),
+            "log-gamma takes a whole number of 1 or more"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 2);
+}
+
+#[test]
+fn floor_powers_computes_no_triple_past_the_one_its_caller_takes() {
+    let tail = 0.05 / 22.0;
+    let (first, few) = asked(|| -> Vec<(u64, u64, f64)> {
+        floor_powers(tail, 0.3, u64::MAX)
+            .take(3)
+            .map(Result::unwrap)
+            .collect()
+    });
+    let (bounded, three) = asked(|| -> Vec<(u64, u64, f64)> {
+        floor_powers(tail, 0.3, 3).map(Result::unwrap).collect()
+    });
+    assert_eq!(
+        first
+            .iter()
+            .map(|t| (t.0, t.1, hex(t.2)))
+            .collect::<Vec<_>>(),
+        bounded
+            .iter()
+            .map(|t| (t.0, t.1, hex(t.2)))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        few, three,
+        "three triples of an unbounded scan ask for the bytes of a scan to 3"
+    );
+    let (last, all) = asked(|| floor_powers(tail, 0.3, 4096).map(Result::unwrap).last());
+    assert_eq!(last.map(|t| t.0), Some(4096));
+    assert!(
+        few * 1000 < all,
+        "three triples asked for {few} bytes and every triple for {all}"
+    );
+    let (floor, early) = asked(|| pilot_floor(0.25, 0.9, 0.0, 1.0));
+    assert_eq!(floor.unwrap(), Some(2));
+    assert!(
+        early * 1000 < all,
+        "a floor of 2 asked for {early} bytes and every triple for {all}"
+    );
 }
 
 #[test]
@@ -206,6 +309,9 @@ fn an_exceedance_of_1_or_more_is_the_first_item_of_floor_powers_at_any_limit_and
         );
         assert!(scan.next().is_none(), "the fault is the last item");
     }
+    let mut taken = floor_powers(tail, 0.3, 10);
+    assert!(matches!(taken.next(), Some(Ok(_))));
+    assert!(matches!(taken.next(), Some(Ok(_))));
     assert!(floor_powers(tail, 0.9999999999999999, 0).next().is_none());
     for (q, limit) in [(0.3, 0), (0.0, 3)] {
         for bad in [f64::INFINITY, f64::NAN] {
@@ -213,6 +319,9 @@ fn an_exceedance_of_1_or_more_is_the_first_item_of_floor_powers_at_any_limit_and
             assert_eq!(sentence(scan.next().expect("a first item")), TAIL_FAULT);
             assert!(scan.next().is_none());
         }
+        let mut taken = floor_powers(tail, q, limit.max(2));
+        assert!(matches!(taken.next(), Some(Ok(_))));
+        assert!(matches!(taken.next(), Some(Ok(_))));
     }
 }
 
@@ -259,7 +368,7 @@ fn the_pilot_floor_is_none_ahead_of_the_scan_at_an_exceedance_of_one_half_and_a_
         EXCEEDANCE_FAULT
     );
     assert_eq!(pilot_floor(tail, 0.9, 1.0, 0.0).unwrap(), None);
-    assert!(pilot_floor(tail, tail, 1.0, 0.0).is_ok());
+    assert_eq!(pilot_floor(tail, tail, 1.0, 0.0).unwrap(), None);
     assert_eq!(sentence(pilot_floor(f64::NAN, 0.9, 1.0, 1.0)), TAIL_FAULT);
 }
 

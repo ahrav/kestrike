@@ -1,22 +1,14 @@
 use super::*;
-use crate::hit_gate::Kind;
 use crate::measurement_frame::numbers_support::word;
-use crate::measurement_frame::power_support::{double, rows};
+use crate::measurement_frame::power_support::{double, hex, rows, sentence};
 use crate::measurement_frame::test_support::items;
-
-fn sentence(result: Result<f64, Refusal>) -> String {
-    let refusal = result.expect_err("the call is a fault");
-    assert_eq!(refusal.kind(), Kind::Fault);
-    refusal.to_string()
-}
-
-fn hex(x: f64) -> String {
-    format!("{:016x}", x.to_bits())
-}
 
 fn values(row: &crate::json::Value) -> Vec<f64> {
     items(row).iter().map(double).collect()
 }
+
+const SQUARE_FAULT: &str = "a deviation's square is past the largest double";
+const QUOTIENT_FAULT: &str = "the integer's quotient is past the largest double";
 
 #[test]
 fn each_recorded_list_gives_the_recorded_median_on_every_host() {
@@ -77,15 +69,51 @@ fn each_input_on_which_the_script_raises_is_a_fault() {
         let [name, arguments, _class] = items(entry) else {
             panic!("a function, its arguments and a class, not {entry:?}");
         };
-        let fault = match word(name) {
-            "median" => sentence(median(&values(arguments))),
-            "stdev" => sentence(stdev(&values(arguments))),
+        let given = || values(arguments);
+        let (fault, expected) = match word(name) {
+            "median" => (
+                sentence(median(&given())),
+                "the median takes at least one value",
+            ),
+            "stdev" => {
+                let expected = match given().first().map(|x| hex(*x)).as_deref() {
+                    None | Some("3ff0000000000000") => "the deviation takes at least two values",
+                    Some("5fef06d5a4bf631f") => QUOTIENT_FAULT,
+                    Some(_) => SQUARE_FAULT,
+                };
+                (sentence(stdev(&given())), expected)
+            }
             _ => continue,
         };
-        assert!(!fault.is_empty(), "{entry:?}");
+        assert_eq!(fault, expected, "{entry:?}");
         seen += 1;
     }
     assert_eq!(seen, 6);
+}
+
+#[test]
+fn a_nan_median_value_and_a_nonfinite_deviation_value_are_faults_where_the_interpreter_gives_a_value()
+ {
+    let mut seen = 0;
+    for entry in rows("differences") {
+        let [name, arguments, _value] = items(entry) else {
+            panic!("a function, its arguments and the interpreter's value, not {entry:?}");
+        };
+        let (fault, expected) = match word(name) {
+            "median" => (
+                sentence(median(&values(arguments))),
+                "a value of the median is NaN",
+            ),
+            "stdev" => (
+                sentence(stdev(&values(arguments))),
+                "a value of the deviation is no finite number",
+            ),
+            _ => continue,
+        };
+        assert_eq!(fault, expected, "{entry:?}");
+        seen += 1;
+    }
+    assert_eq!(seen, 3);
 }
 
 #[test]
@@ -161,7 +189,10 @@ fn a_negative_sum_of_squared_deviations_is_a_fault() {
         0.0
     );
     let u = natural(1).shifted(538).unwrap();
-    assert!(variance(&natural(1), &u, 2).is_err());
+    assert_eq!(
+        sentence(variance(&natural(1), &u, 2)),
+        "the sum of squared deviations is negative"
+    );
     assert!(variance(&natural(1), &natural(1).shifted(537).unwrap(), 2).is_ok());
 }
 

@@ -293,15 +293,31 @@ fn the_nearest_double_of_an_integer_is_the_u128_conversion() {
             let got = double(carried.nearest(1, -(bits as i64)));
             assert_eq!(got, expected, "{value} << {bits}");
         }
-        let low = natural(value)
+        let above = natural(value)
             .shifted(300)
             .unwrap()
             .sum(&natural(1))
             .unwrap();
-        let beside = (value as f64).to_bits();
-        assert!(
-            double(low.nearest(1, -300)) >= beside,
-            "{value} and a bit below"
+        let midpoint = [
+            (1u128 << 53) + 1,
+            (1 << 53) + 3,
+            (1 << 54) + 2,
+            (1 << 127) + (1 << 74),
+            (1 << 127) + (3 << 74),
+        ]
+        .contains(&value);
+        let rounded = value as f64;
+        let beside = if value == 0 {
+            2f64.powi(-300).to_bits()
+        } else if midpoint && (rounded as u128) < value {
+            rounded.to_bits() + 1
+        } else {
+            rounded.to_bits()
+        };
+        assert_eq!(
+            double(above.nearest(1, -300)),
+            beside,
+            "{value} and 2^-300 above it"
         );
     }
 }
@@ -415,9 +431,9 @@ fn the_nearest_double_is_within_half_a_unit_of_the_exact_quotient() {
         };
         let length = numerator.limbs.len() as i64 * 64;
         let power = (next() % 2200) as i64 - 1200 - length;
-        let Ok(got) = numerator.nearest(divisor, power) else {
-            continue;
-        };
+        let got = numerator
+            .nearest(divisor, power)
+            .expect("a quotient below 2^999 is a double");
         let bits = got.to_bits();
         let field = (bits >> 52) as i64;
         let (mantissa, least) = if field == 0 {

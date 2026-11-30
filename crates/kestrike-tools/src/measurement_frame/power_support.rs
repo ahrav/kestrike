@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
-use super::power::{exceedance, power};
+use super::power::{exceedance, raised};
+use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::numbers_support::{Comparison, comparison, word};
 use crate::natural::Natural;
@@ -49,6 +50,16 @@ pub(crate) fn count(value: &Value) -> u64 {
         Value::Integer(integer) => integer.to_string().parse().expect("a count below 2^64"),
         other => panic!("a count, not {other:?}"),
     }
+}
+
+pub(crate) fn hex(x: f64) -> String {
+    format!("{:016x}", x.to_bits())
+}
+
+pub(crate) fn sentence<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
+    let refusal = result.expect_err("the call is a fault");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    refusal.to_string()
 }
 
 /// 2⁻⁵³, the absolute bound of an exceedance on a host other than the recording's.
@@ -125,28 +136,24 @@ pub(crate) fn brute_floor(tail: f64, wanted: f64, s: f64, tolerance: f64) -> Opt
             }
         };
         let (mut sum, mut binomial) = (Natural::zero(), Natural::from_u64(1).unwrap());
-        let mut terms = Vec::new();
-        while (terms.len() as u64) < n {
+        let (mut k, mut reach) = (0u64, 0.0);
+        while k < n {
             let next = sum.sum(&binomial).expect("the sum is reserved");
             if !admits(&next) {
                 break;
             }
             sum = next;
-            terms.push(
-                binomial
-                    .nearest(1, 0)
-                    .expect("a binomial below the largest double"),
-            );
-            let i = terms.len() as u64;
+            let c = binomial
+                .nearest(1, 0)
+                .expect("a binomial below the largest double");
+            reach += c * raised(q, k as f64) * raised(1.0 - q, (n - k) as f64);
+            k += 1;
             binomial = binomial
-                .product(n - i + 1)
-                .and_then(|value| value.quotient(i))
+                .product(n - k + 1)
+                .and_then(|value| value.quotient(k))
                 .expect("the binomial is reserved");
         }
-        let reach = terms.iter().enumerate().fold(0.0, |total, (i, c)| {
-            total + c * power(q, i as f64) * power(1.0 - q, (n - i as u64) as f64)
-        });
-        if !terms.is_empty() && reach >= wanted {
+        if k != 0 && reach >= wanted {
             return Some(n);
         }
     }

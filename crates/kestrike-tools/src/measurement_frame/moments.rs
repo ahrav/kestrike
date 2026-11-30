@@ -1,5 +1,5 @@
-//! `median` averages the two middle values in `f64` for even lengths. `stdev` uses exact sums where
-//! Python 3.9's `statistics` module sums exact fractions.
+//! `median` averages the two middle values in `f64` for even lengths. `stdev` sums values, squares and
+//! deviations exactly in units of 2⁻¹⁰⁷⁴ and rounds the mean and the variance once each.
 
 use super::power::square;
 use crate::hit_gate::Refusal;
@@ -82,7 +82,8 @@ impl Sum {
 /// The sample deviation of `values`: the square root of the nearest double of
 /// `(T - U * U / n) / (n - 1)`, for `T` and `U` the exact sums of the squares and of the deviations from
 /// the nearest double `c` to the exact mean. `stdev` returns `Err` for fewer than two values, a nonfinite
-/// input, a nonfinite squared deviation, or a variance that is negative or past the largest double.
+/// input, a nonfinite squared deviation, a variance that is negative or past the largest double, or more
+/// than 2³² values.
 pub fn stdev(values: &[f64]) -> Result<f64, Refusal> {
     if values.len() < 2 {
         return Err(refusal("the deviation takes at least two values"));
@@ -98,7 +99,7 @@ pub fn stdev(values: &[f64]) -> Result<f64, Refusal> {
     let (magnitude, negative) = total.signed()?;
     let c = magnitude.nearest(n, -1074)?;
     let c = if negative { -c } else { c };
-    let mut squares = Sum::new();
+    let mut squares = Natural::zero();
     let mut deviations = Sum::new();
     for &x in values {
         let d = x - c;
@@ -106,12 +107,11 @@ pub fn stdev(values: &[f64]) -> Result<f64, Refusal> {
         if !p.is_finite() {
             return Err(refusal("a deviation's square is past the largest double"));
         }
-        squares.add(p)?;
+        squares = squares.sum(&exact(p)?)?;
         deviations.add(d)?;
     }
     let (u, _) = deviations.signed()?;
-    let (t, _) = squares.signed()?;
-    variance(&t, &u, n).map(f64::sqrt)
+    variance(&squares, &u, n).map(f64::sqrt)
 }
 
 /// `(T - U * U / n) / (n - 1)` rounded once, for `T` and `U` in units of 2⁻¹⁰⁷⁴: the numerator
