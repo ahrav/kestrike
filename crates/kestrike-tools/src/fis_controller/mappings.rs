@@ -1,5 +1,6 @@
 //! [`mapped_volume`] reads the target volume from the mappings file `KESTRIKE_MAPPINGS` names, and
-//! returns it only where the same read records a kind and PCI pair of `VOLUME_ID_BINDINGS`.
+//! returns it only where the same read records exactly one `nvme.kind` and one `nvme.pci` whose values
+//! form a pair of `VOLUME_ID_BINDINGS`.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
@@ -65,11 +66,7 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
     }
     let decoded = String::from_utf8_lossy(data);
     let (mut kinds, mut pairs) = (Vec::new(), Vec::new());
-    for line in decoded.split_inclusive('\n') {
-        let line = line
-            .strip_suffix("\r\n")
-            .or_else(|| line.strip_suffix('\n'))
-            .unwrap_or(line);
+    for line in decoded.lines() {
         match line.split_once('=').unwrap_or((line, "")) {
             ("nvme.kind", value) => kinds.push(Text::from(value)),
             ("nvme.pci", value) => pairs.push(Text::from(value)),

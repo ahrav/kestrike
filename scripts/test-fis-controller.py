@@ -537,8 +537,11 @@ def record_rows():
 
 
 def keyed(mappings, key):
-    """The lines of the mappings text `mappings` whose key, the text ahead of the first `=`, is `key`."""
-    return [line for line in mappings.splitlines() if line.partition("=")[0] == key]
+    """The lines of the mappings text `mappings` whose key, the text ahead of the first `=`, is `key`, each line ended
+    at LF or CR LF as the readers count `nvme.kind` and `nvme.pci`."""
+    fields = mappings.split("\n")
+    lines = [line[:-1] if at < len(fields) - 1 and line.endswith("\r") else line for at, line in enumerate(fields)]
+    return [line for line in lines if line.partition("=")[0] == key]
 
 
 def recorded(kind, pair):
@@ -3571,7 +3574,7 @@ class Controller(unittest.TestCase):
                                   artifacts=str(self.state / "artifacts"), lane="true", manifest="")
         path = self.state / "record-mappings"
         rows = record_rows()
-        self.assertEqual(len(rows), 21)
+        self.assertEqual(len(rows), 26)
         for row in rows:
             want = row["want"]
             with self.subTest(mappings=row["mappings"]):
@@ -3620,6 +3623,21 @@ class Controller(unittest.TestCase):
                 module.mapped_volume()
             self.assertEqual(str(raised.exception),
                              "the mappings record kind ['ebs'] on ['1d0f:8061', '1d0f:8061'], which is no EBS volume")
+        taken = []
+
+        def whole_first(descriptor, size):
+            taken.append(size)
+            return real(descriptor, min(size, len(eligible)) if len(taken) == 1 else size)
+
+        # The first read returns a whole eligible record, so only a later read shows the second kind.
+        with unittest.mock.patch.dict(os.environ, KESTRIKE_MAPPINGS=str(path)), \
+                unittest.mock.patch.object(module.os, "read", whole_first):
+            path.write_text(eligible + "nvme.kind=nvme\n")
+            with self.assertRaises(module.Rejected) as raised:
+                module.mapped_volume()
+            self.assertEqual(str(raised.exception),
+                             "the mappings record kind ['ebs', 'nvme'] on ['1d0f:8061'], which is no EBS volume")
+            self.assertGreaterEqual(len(taken), 2, "the reader read past the eligible record")
 
     def test_a_recorded_local_device_ends_the_episode_invalid_with_nothing_described_or_launched(self):
         """A complete record of `nvme` on `1d0f:cd01` or of `hdd` on `1d0f:cd02`, each naming the contract's volume,
@@ -3643,7 +3661,8 @@ class Controller(unittest.TestCase):
     def test_a_refusal_that_stdout_cannot_encode_still_announces_the_receipt_and_its_exit(self):
         """A recorded kind with a character an ASCII stdout cannot encode: the verdict line escapes it, the receipt keeps
         the sentence as read and is announced on stderr, and the episode exits 2 as INVALID."""
-        (self.state / "mappings").write_text(recorded("nvme", "1d0f:cd01").replace("nvme.kind=nvme\n", "nvme.kind=\u00e9bs\n"))
+        (self.state / "mappings").write_text(recorded("nvme", "1d0f:cd01").replace("nvme.kind=nvme\n", "nvme.kind=\u00e9bs\n"),
+                                             encoding="utf-8")
         code, out, section = self.run_episode(environ={"PYTHONIOENCODING": "ascii"})
         sentence = "the mappings record kind ['\u00e9bs'] on ['1d0f:cd01'], which is no EBS volume"
         self.assertEqual((code, section.get("verdict")), (2, "INVALID"), out)

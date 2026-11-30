@@ -15,8 +15,8 @@ instance IDs for the attachments; any other shape is rejected input before
 any call. Before any injection
 the controller requires the targets to be
 exactly the volume the case's mappings file records, under exactly one
-recorded kind and one PCI pair whose serial is the volume id, `ebs` or
-`hdd` on the EBS controller `1d0f:8061`, of a type the action
+recorded kind and one recorded PCI pair that form `ebs` or `hdd` on the
+EBS controller `1d0f:8061`, of a type the action
 supports, tagged `disposable=true`, with every volume's attachments equal to
 the declared set, each in state `attached`. A profile's `attachment` mode,
 which the receipt records, names the volumes it admits: a `single` profile
@@ -303,9 +303,11 @@ def sync_directory(directory):
 def mapped_volume():
     """The value of the first `nvme.volume` line of the mappings file `KESTRIKE_MAPPINGS` names, where the same
     read holds exactly one `nvme.kind` line and exactly one `nvme.pci` line whose values are a pair of
-    `VOLUME_ID_BINDINGS`. A read with no `nvme.volume` line raises `Rejected` with `the mappings record no
-    volume`; a read that holds one and fails the binding check raises `Rejected` with the kinds and pairs it
-    holds."""
+    `VOLUME_ID_BINDINGS`. The first `nvme.volume` line is found at every break `str.splitlines` knows, and the
+    `nvme.kind` and `nvme.pci` lines are counted on lines that end at LF or CR LF. Behind the refusals of the path,
+    the open, the file type and the size, a read with no `nvme.volume` line raises `Rejected` with `the mappings
+    record no volume`; a read that holds one and fails the binding check raises `Rejected` with the kinds and pairs
+    it holds."""
     path = os.environ.get("KESTRIKE_MAPPINGS")
     if not path:
         raise Rejected("KESTRIKE_MAPPINGS names no mappings file")
@@ -1632,6 +1634,7 @@ def episode(args, manifest, name, operator, manifest_sha256=None):
     try:
         print(line)
     except UnicodeEncodeError:
+        # Refusal messages can include mappings values outside stdout's encoding.
         encoding = sys.stdout.encoding or "ascii"
         print(line.encode(encoding, "backslashreplace").decode(encoding))
     if written:

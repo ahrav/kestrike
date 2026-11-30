@@ -312,8 +312,8 @@ fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target()
         );
         assert!(lines.is_empty(), "row {at}: nothing was described");
     }
-    assert_eq!(eligible, 6, "row count of eligible records");
-    assert_eq!(held.len() - eligible, 15, "row count of refused records");
+    assert_eq!(eligible, 9, "row count of eligible records");
+    assert_eq!(held.len() - eligible, 17, "row count of refused records");
     let scratch = Scratch::new("record");
     for (at, row) in rows("validate", "record") {
         let mappings = text(row.get("mappings").expect("the row holds its mappings"));
