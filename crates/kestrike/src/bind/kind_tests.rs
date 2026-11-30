@@ -860,4 +860,15 @@ fn the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs() {
     recorded.sort();
     rows.sort();
     assert_eq!(rows, recorded);
+    let stated: Vec<(String, String)> = IDENTITIES
+        .iter()
+        .filter(|row| row.serial == SerialRule::Stated)
+        .map(|row| (row.kind.name().to_owned(), format_pci(row.identity.pci)))
+        .filter(|pair| recorded.contains(pair))
+        .collect();
+    assert_eq!(
+        stated,
+        Vec::<(String, String)>::new(),
+        "a row whose serial is stated holds no recorded pair"
+    );
 }
