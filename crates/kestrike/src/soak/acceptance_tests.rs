@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{Judged, Stepped, attach, concluded, drawn, limits, names_mappings, step};
+use crate::bind::NvmeBinding;
 use crate::entropy::EntropyError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -77,7 +78,7 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
         &setup.lock,
         registration,
         provenance,
-        &nvme.bdf,
+        &nvme,
         limits().unwrap(),
         out,
     )
@@ -258,6 +259,7 @@ fn the_first_line_names_the_instance_and_boot_the_step_is_given() {
         "the_first_line_names_the_instance_and_boot_the_step_is_given",
         || {
             let setup = recorded_attach(0, Live::Recorded, "0000:5c:1c.2");
+            let mappings = setup.lock.mappings().unwrap();
             let provenance = Provenance {
                 instance: "checked-instance",
                 boot: "checked-boot",
@@ -271,7 +273,7 @@ fn the_first_line_names_the_instance_and_boot_the_step_is_given() {
                 &setup.lock,
                 registration,
                 provenance,
-                "0000:5c:1c.2",
+                mappings.nvme.as_ref().unwrap(),
                 limits().unwrap(),
                 &mut out,
             )
@@ -431,7 +433,7 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 &setup.lock,
                 registration,
                 provenance,
-                "0000:5c:1d.3",
+                mappings.nvme.as_ref().unwrap(),
                 limits().unwrap(),
                 &mut Closed,
             );
@@ -484,7 +486,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     &setup.lock,
                     registration,
                     provenance,
-                    BDF,
+                    mappings.nvme.as_ref().unwrap(),
                     limits().unwrap(),
                     &mut Shared(out),
                 ));
@@ -623,9 +625,9 @@ fn the_soak_s_owner_lock_refuses_a_sibling_of_mappings_before_it_takes_the_lock(
 }
 
 #[test]
-fn an_attach_to_another_address_than_the_checked_read_prints_nothing_and_stops() {
+fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stops() {
     child(
-        "an_attach_to_another_address_than_the_checked_read_prints_nothing_and_stops",
+        "an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stops",
         || {
             for (row, bdf) in [(0, "0000:5c:1f.0"), (1, "0000:5c:1f.1")] {
                 let setup = recorded_attach(row, Live::Recorded, bdf);
@@ -635,6 +637,11 @@ fn an_attach_to_another_address_than_the_checked_read_prints_nothing_and_stops()
                     boot: &mappings.boot,
                     own: own(),
                 };
+                let recorded = mappings.nvme.clone().unwrap();
+                let checked = NvmeBinding {
+                    serial: format!("{}x", recorded.serial),
+                    ..recorded.clone()
+                };
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
                 let mut out = Vec::new();
@@ -643,7 +650,7 @@ fn an_attach_to_another_address_than_the_checked_read_prints_nothing_and_stops()
                     &setup.lock,
                     registration,
                     provenance,
-                    "0000:5c:1f.9",
+                    &checked,
                     limits().unwrap(),
                     &mut out,
                 )
@@ -651,13 +658,45 @@ fn an_attach_to_another_address_than_the_checked_read_prints_nothing_and_stops()
                 assert_eq!(
                     stepped.printed,
                     Err(format!(
-                        "mappings: the attach connected {bdf}, the checked read records 0000:5c:1f.9"
+                        "mappings: the attach connected {bdf} serial={serial} nsid=1, the checked read records {bdf} serial={serial}x nsid=1",
+                        serial = recorded.serial
                     ))
                 );
                 assert!(out.is_empty(), "row {row} printed a record");
                 assert_eq!(stepped.watchdog.is_some(), row == 0, "row {row}");
                 assert_eq!(calls().last(), Some(&Call::Detach), "row {row}");
             }
+        },
+    );
+}
+
+#[test]
+fn a_sibling_of_a_valid_mappings_record_is_refused_ahead_of_the_owner_lock() {
+    child(
+        "a_sibling_of_a_valid_mappings_record_is_refused_ahead_of_the_owner_lock",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1f.2");
+            let state = setup.lock.state_dir().to_path_buf();
+            assert!(setup.lock.mappings().is_ok(), "the record is valid");
+            for path in [
+                state.join("sibling"),
+                state.join("mappings/"),
+                state.join("mappings/."),
+            ] {
+                let refused = super::acceptance::device_acceptance(&path, false);
+                assert!(
+                    refused
+                        .as_ref()
+                        .is_err_and(|error| error.starts_with("a mappings path")),
+                    "{path:?}: {refused:?}"
+                );
+            }
+            let held = super::acceptance::device_acceptance(&state.join("mappings"), false);
+            assert!(
+                held.as_ref()
+                    .is_err_and(|error| error.starts_with("owner lock")),
+                "the held lock refuses the file's own path: {held:?}"
+            );
         },
     );
 }

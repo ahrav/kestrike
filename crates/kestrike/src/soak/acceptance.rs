@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release};
-use crate::bind::{Host, OwnerLock};
+use crate::bind::{Host, NvmeBinding, OwnerLock};
 use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -119,7 +119,7 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         &lock,
         registration,
         provenance,
-        &nvme.bdf,
+        &nvme,
         limits,
         &mut out,
     )?;
@@ -151,7 +151,7 @@ pub(super) fn step<N: Native>(
     lock: &OwnerLock,
     mut registration: ArenaRegistration<'_>,
     provenance: Provenance<'_>,
-    address: &str,
+    nvme: &NvmeBinding,
     limits: ReservationLimits,
     out: &mut dyn Write,
 ) -> Result<Stepped, String> {
@@ -163,7 +163,7 @@ pub(super) fn step<N: Native>(
     let disk = match attach::<N>(host, lock, &mut registration, provenance.own, limits) {
         Ok(disk) => disk,
         Err(SpdkAttachError::Unsupplied(record)) => {
-            let printed = match moved(&record, address) {
+            let printed = match moved(&record, nvme) {
                 Some(error) => Err(error),
                 None => printed(out, &record.report(provenance)),
             };
@@ -180,7 +180,7 @@ pub(super) fn step<N: Native>(
     } else {
         Judged::Refused
     };
-    let printed = match moved(record, address) {
+    let printed = match moved(record, nvme) {
         Some(error) => Err(error),
         None => printed(out, &record.report(provenance)),
     };
@@ -209,10 +209,16 @@ pub(super) fn attach<'l, N: Native>(
     })
 }
 
-fn moved(record: &DeviceAcceptance, address: &str) -> Option<String> {
-    let connected = &record.identity().address;
-    (connected != address).then(|| {
-        format!("mappings: the attach connected {connected}, the checked read records {address}")
+fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Option<String> {
+    let connected = record.identity();
+    let same = connected.address == nvme.bdf
+        && connected.serial == nvme.serial
+        && connected.nsid == nvme.nsid;
+    (!same).then(|| {
+        format!(
+            "mappings: the attach connected {} serial={} nsid={}, the checked read records {} serial={} nsid={}",
+            connected.address, connected.serial, connected.nsid, nvme.bdf, nvme.serial, nvme.nsid
+        )
     })
 }
 
