@@ -234,8 +234,8 @@ The token comparison reads each Rust source of the kernel package as its
 bytes decode, line ends and a byte order mark as they stand, once more with
 the token reader of the tools library. A macro invocation is a path, `!`
 and a group, where the path's last name is raw or no strict or reserved
-keyword of edition 2015 nor `_` (`async`, `await`, `dyn`, `try` and
-`gen` are names), and each earlier name is raw, `crate`,
+keyword of edition 2024, the kernel package's edition, nor `_`, and each
+earlier name is raw, `crate`,
 `self`, `super`, `Self` or no such keyword; or `macro_rules`, `!`, a name
 and a group; its line is that of the path's first entry. A site is an
 invocation named `check` among no other invocation's tokens, inside no
@@ -256,8 +256,9 @@ line the include scan reads it at in the text with each `\r\n` and lone
 `\r` read as a line feed (for the tokens, the first line again), and the
 text of its string literal, `no text` where it holds none; where the two
 lines differ, the sentence names the include scan's. Each sentence of a source opens with the
-package's name, the source's path in it and the line. A check inactive
-under `cfg` counts on both sides, neither reading sees a direct call of
+package's name, the source's path in it and the line. A kernel of another
+edition than the package's is read by the keywords of edition 2024. A
+check inactive under `cfg` counts on both sides, neither reading sees a direct call of
 the function the macro expands to, and neither reads a path attribute
 whose name or whole bracket group a macro's metavariable supplies, such
 as `#[$name = "x.rs"]` or `#[$m]`; a `path` head whose value is a

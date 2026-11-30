@@ -278,6 +278,41 @@ fn each_agreement_shape_reads_the_same_sites_and_passes() {
         ),
         ("a negated condition", "if !(a) { check!(b, c\"m\"); }\n", 1),
         (
+            "gen! among an attribute's tokens on the line of a check",
+            "#[rustfmt::skip(gen!(x))] check!(a, c\"m\");\n",
+            1,
+        ),
+        (
+            "a check among the tokens of gen!",
+            "gen!(check!(a, c\"x\"));\n",
+            1,
+        ),
+        (
+            "gen! on the line of a check",
+            "check!(a(), c\"declared\"); gen!(b(), c\"other\");\n",
+            1,
+        ),
+        (
+            "a check among the tokens of try!",
+            "try!(check!(a, c\"m\"));\n",
+            1,
+        ),
+        (
+            "a check among the tokens of async!",
+            "async!(check!(a, c\"m\"));\n",
+            1,
+        ),
+        (
+            "a check among the tokens of await!",
+            "await!(check!(a, c\"m\"));\n",
+            1,
+        ),
+        (
+            "a check among the tokens of dyn!",
+            "dyn!(check!(a, c\"m\"));\n",
+            1,
+        ),
+        (
             "a loop on a negated condition",
             "while !(a) { check!(b, c\"m\"); }\n",
             1,
@@ -423,20 +458,20 @@ fn each_disagreement_is_refused_beside_a_control_that_passes() {
             "#[allow(\n_ !(x))] fn f() { check!(a, c\"m\"); }\n",
         ),
         (
-            "a check among the tokens of gen!",
-            "gen!(check!(a, c\"x\"));\n",
+            "a check among the tokens of r#gen!",
+            "r#gen!(check!(a, c\"x\"));\n",
             vec![counted(1, 1, 0, "x")],
             "check!(a, c\"x\");\n",
         ),
         (
-            "gen! on the line of a check",
-            "check!(a(), c\"declared\"); gen!(b(), c\"other\");\n",
+            "r#gen! on the line of a check",
+            "check!(a(), c\"declared\"); r#gen!(b(), c\"other\");\n",
             vec![pattern_credits(
                 1,
                 "declared",
                 "another invocation stands on line 1",
             )],
-            "check!(a(), c\"declared\");\ngen!(b(), c\"other\");\n",
+            "check!(a(), c\"declared\");\nr#gen!(b(), c\"other\");\n",
         ),
         (
             "a lone C string",
@@ -1144,15 +1179,25 @@ fn each_further_disagreement_is_refused_beside_a_control_that_passes() {
             format!("{head}::check!(a, c\"m\");\n"),
         ));
     }
-    for name in ["try", "async", "await", "dyn"] {
+    for name in ["try", "async", "await", "dyn", "gen"] {
         rows.push((
-            format!("a check among the tokens of {name}!"),
-            format!("{name}!(check!(a, c\"m\"));\n"),
+            format!("a check among the tokens of r#{name}!"),
+            format!("r#{name}!(check!(a, c\"m\"));\n"),
             vec![counted(1, 1, 0, "m")],
             "check!(a, c\"m\");\n".to_owned(),
         ));
     }
     rows.extend([
+        (
+            "r#gen! among an attribute's tokens on the line of a site".to_owned(),
+            "#[rustfmt::skip(r#gen!(x))] check!(a, c\"m\");\n".to_owned(),
+            vec![pattern_credits(
+                1,
+                "m",
+                "another invocation stands on line 1",
+            )],
+            "#[rustfmt::skip(gen!(x))] check!(a, c\"m\");\n".to_owned(),
+        ),
         (
             "a macro item on the line of a site".to_owned(),
             "check!(a, c\"m\"); macro probe($a:tt) { glue $a }\n".to_owned(),
@@ -1405,4 +1450,16 @@ fn the_package_files_are_the_listing_of_the_package_walk() {
             .all(|path| !files.contains(path))
     );
     assert!(walked.len() > files.len(), "{walked:?}");
+}
+
+#[test]
+fn the_keyword_table_is_of_the_kernel_packages_edition() {
+    for manifest in ["Cargo.toml", "ops/Cargo.toml"] {
+        let text = committed(&format!("{PACKAGE}/{manifest}"));
+        let editions: Vec<&str> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("edition = "))
+            .collect();
+        assert_eq!(editions, [format!("\"{}\"", super::EDITION)], "{manifest}");
+    }
 }

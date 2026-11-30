@@ -11,14 +11,16 @@ use crate::paths::name;
 use crate::python::repr;
 use crate::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 
-/// The strict and reserved keywords of edition 2015, and `_`. `async`, `await`, `dyn`, `try` and `gen`
-/// stay macro names here, since an edition 2015 kernel can invoke a macro by any of them.
+/// [`KEYWORDS`] holds the strict and reserved keywords of `EDITION`, and `_`.
+#[cfg(test)]
+const EDITION: &str = "2024";
+
 const KEYWORDS: &[&str] = &[
-    "Self", "_", "abstract", "as", "become", "box", "break", "const", "continue", "crate", "do",
-    "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in", "let", "loop",
-    "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return", "self",
-    "static", "struct", "super", "trait", "true", "type", "typeof", "unsafe", "unsized", "use",
-    "virtual", "where", "while", "yield",
+    "Self", "_", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
 ];
 
 /// The names of [`KEYWORDS`] that a macro path holds as a segment before `::`.
