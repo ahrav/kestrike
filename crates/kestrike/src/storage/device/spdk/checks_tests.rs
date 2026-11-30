@@ -83,6 +83,64 @@ fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
             Err(IdentityPart::Pci { read: None }),
         ),
         (
+            "a serial that differs from the recorded serial in letter case alone",
+            identity_matches(&field::<20>("VOL0ABC", b' '), &model, PCI, &expected),
+            serial_read("VOL0ABC"),
+        ),
+        (
+            "a serial that the recorded serial starts",
+            identity_matches(&field::<20>("vol0abcd", b' '), &model, PCI, &expected),
+            serial_read("vol0abcd"),
+        ),
+        (
+            "a serial that starts the recorded serial",
+            identity_matches(&field::<20>("vol0ab", b' '), &model, PCI, &expected),
+            serial_read("vol0ab"),
+        ),
+        (
+            "a model that the recorded model starts",
+            identity_matches(
+                &serial,
+                &field::<40>("Amazon Elastic Block Store 2", b' '),
+                PCI,
+                &expected,
+            ),
+            Err(IdentityPart::Model {
+                read: Some("Amazon Elastic Block Store 2".to_owned()),
+            }),
+        ),
+        (
+            "a model that starts the recorded model",
+            identity_matches(
+                &serial,
+                &field::<40>("Amazon Elastic Block", b' '),
+                PCI,
+                &expected,
+            ),
+            Err(IdentityPart::Model {
+                read: Some("Amazon Elastic Block".to_owned()),
+            }),
+        ),
+        (
+            "a model that differs from the recorded model in letter case alone",
+            identity_matches(
+                &serial,
+                &field::<40>("amazon elastic block store", b' '),
+                PCI,
+                &expected,
+            ),
+            Err(IdentityPart::Model {
+                read: Some("amazon elastic block store".to_owned()),
+            }),
+        ),
+        (
+            "the PCI pair with its vendor and device swapped",
+            identity_matches(&serial, &model, Some((0x8061, 0x1d0f)), &expected),
+            Err(IdentityPart::Pci {
+                read: Some((0x8061, 0x1d0f)),
+            }),
+        ),
+        (
             "a leading space is part of the reported serial",
             identity_matches(&field::<20>(" vol0abc", b' '), &model, PCI, &expected),
             serial_read(" vol0abc"),

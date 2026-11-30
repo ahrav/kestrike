@@ -296,6 +296,8 @@ enum Absent {
     Nothing,
     Namespace,
     OtherNamespace,
+    BetweenActive,
+    NoActive,
     Controller,
     ControllerAndNamespace,
 }
@@ -455,6 +457,18 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 SpdkAttachError::Identity(IdentityPart::Namespace),
             ),
             (
+                "inactive-id-between-active-ids",
+                *recorded,
+                Absent::BetweenActive,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
+                "no-active-namespace",
+                *recorded,
+                Absent::NoActive,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
                 "serial-and-model",
                 Recorded {
                     serial: other_serial,
@@ -514,20 +528,36 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             SCRIPT.with_borrow_mut(|script| match absent {
                 Absent::Nothing => {}
                 Absent::Namespace => script.no_namespace = true,
-                Absent::OtherNamespace => script.namespace_id = Some(2),
+                Absent::OtherNamespace => script.active = Some(vec![2]),
+                Absent::BetweenActive => script.active = Some(vec![1, 3]),
+                Absent::NoActive => script.active = Some(Vec::new()),
                 Absent::Controller => script.controller = None,
                 Absent::ControllerAndNamespace => {
                     script.controller = None;
                     script.no_namespace = true;
                 }
             });
+            let (nsid, walk) = match absent {
+                Absent::OtherNamespace | Absent::NoActive => (1, Some(1)),
+                Absent::BetweenActive => (2, Some(2)),
+                _ => (1, None),
+            };
             let refused = configure_binding(
-                &recorded.binding(&bdf, 1 << 30),
+                &NvmeBinding {
+                    nsid,
+                    ..recorded.binding(&bdf, 1 << 30)
+                },
                 &mut registration,
                 CONFIG,
                 crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
             );
             let order = calls();
+            let unlisted = walk.map(|steps| {
+                let mut order = vec![Call::ControllerData, Call::Pci];
+                order.resize(2 + steps, Call::ActiveNamespace);
+                order.push(Call::Detach);
+                order
+            });
             let field = matches!(
                 error,
                 SpdkAttachError::Identity(
@@ -541,7 +571,12 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 || [Call::GetFeature, Call::AllocQpair, Call::RegisterTimeout]
                     .iter()
                     .any(|call| order.contains(call))
+                || (!field
+                    && [Call::NamespaceData, Call::NamespaceFacts]
+                        .iter()
+                        .any(|call| order.contains(call)))
                 || (field && order.contains(&Call::NamespaceData))
+                || unlisted.is_some_and(|unlisted| order != unlisted)
                 || attached().contains(&bdf)
             {
                 wrong.push(format!(
@@ -804,9 +839,10 @@ fn holds(
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
 
-const EARLY_DETACH: [Call; 6] = [
+const EARLY_DETACH: [Call; 7] = [
     Call::ControllerData,
     Call::Pci,
+    Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceData,
     Call::NamespaceFacts,
@@ -1096,6 +1132,7 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
         [
             Call::ControllerData,
             Call::Pci,
+            Call::ActiveNamespace,
             Call::Namespace,
             Call::NamespaceData,
             Call::NamespaceFacts,
@@ -1272,7 +1309,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             };
             let order = calls();
             let calls = match name {
-                "capture" => &[&EARLY_DETACH[..4], &[Call::Detach]].concat(),
+                "capture" => &[&EARLY_DETACH[..5], &[Call::Detach]].concat(),
                 _ => &EARLY_DETACH[..],
             };
             if !expected || order != calls || attached().contains(&bdf) {
@@ -1617,13 +1654,99 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+/// The scripted namespace takes 128 KiB commands and `CONFIG` asks for a depth of 8. A Report buffer of
+/// `64 * (registrants + 2)` bytes equals the 128 KiB limit at 2046 registrants.
+#[test]
+fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_the_transfer_limit()
+{
+    let (ebs, nvme) = (RECORDED[0], RECORDED[1]);
+    let mut wrong = Vec::new();
+    for (registrants, commands, fits) in [
+        (2046, 7, true),
+        (2047, 7, false),
+        (2046, 8, false),
+        (1, 2, true),
+    ] {
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = crate::storage::ReservationLimits::new(registrants, commands, 10, 10).unwrap();
+        let bdf = format!("scripted:share-bound-nvme-{registrants}-{commands}");
+        SCRIPT.take();
+        script_recorded(&bdf, &nvme, 1 << 21);
+        let refused = configure_binding(
+            &nvme.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            limits,
+        )
+        .err();
+        let read = match &refused {
+            Some(SpdkAttachError::Unsupplied(record)) => match record.ownership().reading() {
+                Observation::Read(reading) => Some(reading.share_fits),
+                Observation::Undecodable(_) => None,
+            },
+            _ => None,
+        };
+        if read != Some(fits) {
+            wrong.push(format!("nvme {registrants} {commands}: {refused:?}"));
+        }
+        let bdf = format!("scripted:share-bound-ebs-{registrants}-{commands}");
+        SCRIPT.take();
+        script_recorded(&bdf, &ebs, 1 << 21);
+        let attached = configure_binding(
+            &ebs.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            limits,
+        );
+        let read = match &attached {
+            Ok(disk) => match disk.acceptance().ownership().reading() {
+                Observation::Read(reading) => Ok(reading.share_fits),
+                Observation::Undecodable(_) => Ok(false),
+            },
+            Err(error) => Err(error.clone()),
+        };
+        let expected = match fits {
+            true => Ok(true),
+            false => Err(SpdkAttachError::ReservationLimits),
+        };
+        if read != expected {
+            wrong.push(format!("ebs {registrants} {commands}: {read:?}"));
+        }
+        if let Ok(disk) = attached {
+            stop(disk, registration);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn the_scripted_lookup_answers_a_handle_for_an_inactive_id_within_the_namespace_count() {
+    SCRIPT.take();
+    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![2, 4]));
+    let held = |nsid| {
+        // SAFETY: `Scripted` treats the dangling controller handle as opaque.
+        !unsafe {
+            <Scripted as super::native::Native>::namespace(NonNull::dangling().as_ptr(), nsid)
+        }
+        .is_null()
+    };
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5].map(held),
+        [false, true, true, true, true, false],
+        "IDs 1 and 3 are inactive and within the count of 4"
+    );
+    SCRIPT.with_borrow_mut(|script| script.no_namespace = true);
+    assert_eq!([1, 2, 4].map(held), [false; 3]);
+}
+
 #[test]
 fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     let bdf = "scripted:ebs-namespace-2";
     let ebs = RECORDED[0];
     SCRIPT.take();
     script_recorded(bdf, &ebs, 1 << 21);
-    SCRIPT.with_borrow_mut(|script| script.namespace_id = Some(2));
+    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![1, 2]));
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = configure_binding(
@@ -1636,6 +1759,17 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
         crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
     )
     .unwrap();
+    assert_eq!(
+        calls()[..5],
+        [
+            Call::ControllerData,
+            Call::Pci,
+            Call::ActiveNamespace,
+            Call::ActiveNamespace,
+            Call::Namespace,
+        ],
+        "the walk reaches namespace 2 behind namespace 1, and the lookup follows it"
+    );
     assert_eq!(disk.acceptance().identity().nsid, 2);
     assert_eq!(disk.attach_facts().unwrap().identity.nsid, 2);
     assert_eq!(disk.attach_facts().unwrap().identify.raw().record().nsid, 2);

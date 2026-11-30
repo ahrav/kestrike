@@ -346,6 +346,44 @@ fn a_row_without_one_mechanism_refuses_that_supply_alone_and_is_unsupplied() {
 }
 
 #[test]
+fn the_s2_reading_holds_the_snapshot_s_block_size_and_the_identity_the_attached_one() {
+    let mut facts = facts(EBS);
+    facts.identity.sector_size = 4096;
+    for kind in KINDS {
+        let record = record(kind, &facts, true);
+        assert_eq!(record.identity().sector_size, 4096, "{kind}");
+        let Observation::Read(atomic) = *record.atomic().reading() else {
+            panic!("{kind}: the pages decode");
+        };
+        assert_eq!(
+            (atomic.sector_size, atomic.nawupf, atomic.namespace_atomics),
+            (512, 31, true),
+            "{kind}: the pages hold a 512-byte LBA format"
+        );
+    }
+}
+
+#[test]
+fn the_s2_reading_holds_nawupf_as_the_page_reports_it_where_nsfeat_bit_1_is_clear() {
+    let fields = Fields {
+        nsfeat: 0x10,
+        nawupf: 15,
+        awupf: 3,
+        ..EBS
+    };
+    for kind in KINDS {
+        let Observation::Read(atomic) = *form(kind, fields).atomic().reading() else {
+            panic!("{kind}: the pages decode");
+        };
+        assert_eq!(
+            (atomic.awupf, atomic.nawupf, atomic.namespace_atomics),
+            (3, 15, false),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
 fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation() {
     for kind in KINDS {
         let record = form(kind, Fields { lbads: 8, ..EBS });

@@ -20,9 +20,12 @@
 //! scripted driver saw a submit. It drops the volume, the arena and the storage before it
 //! returns, and each test asserts last.
 
+use super::super::acceptance::{AtomicReading, CacheReading, DeviceAcceptance, OwnershipReading};
+use super::super::profile::UnitSource;
 use super::disk::SpdkDisk;
 use super::disk_tests::{Call, Scripted, calls, limits};
 use super::reservation_tests::bounds;
+use crate::bind::DeviceKind;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume::AttachError;
@@ -121,12 +124,44 @@ fn episode(address: &str, read_commands: u32, reserving: bool) -> Seen {
             address,
         )
     );
-    assert!(
-        matches!(
-            disk.acceptance().durable().reading(),
-            crate::storage::Observation::Read(_)
+    assert_eq!(
+        *disk.acceptance(),
+        DeviceAcceptance::form(
+            DeviceKind::Ebs,
+            address.to_owned(),
+            String::new(),
+            (0, 0),
+            &facts,
+            true,
         ),
-        "the record reads the replaced pages"
+        "the record is the one formed from the replaced facts under the seeded share"
+    );
+    assert_eq!(
+        *disk.acceptance().ownership().reading(),
+        crate::storage::Observation::Read(OwnershipReading {
+            extended_host_id: false,
+            reservations: false,
+            share_fits: true,
+        }),
+        "the replaced pages clear CTRATT bit 0 and ONCS bit 5, and the seeded share fits"
+    );
+    assert_eq!(
+        *disk.acceptance().atomic().reading(),
+        crate::storage::Observation::Read(AtomicReading {
+            sector_size: 512,
+            awupf: 7,
+            nawupf: 0,
+            namespace_atomics: false,
+            unit: Some((8, UnitSource::Standard)),
+        }),
+        "the replaced pages report a controller-wide unit of eight 512-byte blocks"
+    );
+    assert_eq!(
+        *disk.acceptance().durable().reading(),
+        crate::storage::Observation::Read(CacheReading {
+            volatile_write_cache: false,
+        }),
+        "the replaced pages report no volatile write cache"
     );
     let report_share = disk.reservation_limits().map(ReservationLimits::commands);
     let metadata_share = storage.metadata_commands;
