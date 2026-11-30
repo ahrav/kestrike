@@ -801,7 +801,9 @@ impl<'c> Fleet<'c> {
     /// Ends the tenure of each admitted transfer's outgoing owner whose serving duties stopped on it, once the shard
     /// record names the target owner, in the order `Fleet::hand_off` takes for the scripted episode: the zone's hosts
     /// read the record the transfer wrote, then the fleet tears the outgoing owner down through `serve::teardown`.
-    /// The target's wait then reads its role and restarts the shard (`Fleet::rerun_changed`).
+    /// The target's wait then reads its role and restarts the shard (`Fleet::rerun_changed`). A stopped tenure whose
+    /// host is paused waits for the resume, as `Fleet::tear_down_ended` leaves one: a paused host's process runs
+    /// no teardown.
     pub(super) fn end_transferred(&mut self, live: &mut Live<'_>) {
         if self.config.scenario.hands_off().is_none() {
             return;
@@ -819,6 +821,7 @@ impl<'c> Fleet<'c> {
                 .is_some_and(|serving| serving.duty_exit == Some(crate::host::Exit::Stopped));
             if transfer.stopped.is_some()
                 || !stopped
+                || !self.stepping(at)
                 || self.record_now(at).owner.get() != transfer.to
             {
                 continue;

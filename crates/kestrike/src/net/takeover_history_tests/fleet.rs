@@ -3045,8 +3045,8 @@ impl Cell {
     /// authority latched, settles the INVALIDATEs the tenure held and never acknowledged against the coverage pages
     /// committed under its fence, adds the Reports the volume's table logged since the tenure started and, when
     /// `counted`, counts an authority that no longer reads `Serving`. A caller counts a tenure whose client session
-    /// opened and that no fault deposed. A tenure that ends at a `Rerun` or a `Deposed` exit closes uncounted:
-    /// `hosts::unscripted_exit` judges its exit.
+    /// opened and that no fault deposed. A tenure whose duties named an exit closes uncounted at every caller,
+    /// whatever `counted` reads: the close lists the exit, and `hosts::unscripted_exit` judges it.
     fn close(&mut self, serving: &Serving<'_>, counted: bool) {
         closed(&self.world, serving);
         let opened = (serving.duties.as_ref())
@@ -3069,7 +3069,8 @@ impl Cell {
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
         self.flip_requests += usize::from(authority.flip.is_some());
-        self.withdrawals += usize::from(counted && authority.state != State::Serving);
+        let unnamed = serving.duty_exit.is_none();
+        self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
     }
 
     /// Resolves each INVALIDATE `tenure` held and never acknowledged. It took effect when a committed version of its
@@ -3771,11 +3772,11 @@ impl<'c> Fleet<'c> {
             fleet.reconcile();
         }
         fleet.plant_records();
-        // A restart run tears no tenure down, so a tenure whose duties named an exit closes uncounted: its exit
-        // judges it.
+        // A restart run tears no tenure down, so a tenure whose duties named an exit is still in its slot: the close
+        // leaves it uncounted.
         for (cell, serving) in fleet.cells.iter_mut().zip(&live) {
             if let Some(serving) = serving {
-                cell.close(serving, !awaits_teardown(serving));
+                cell.close(serving, true);
             }
         }
         let decisions = draws.decisions();
@@ -3879,13 +3880,13 @@ impl<'c> Fleet<'c> {
             .collect();
         fleet.plant_records();
         fleet.plant_admission();
-        // A tenure whose exit still awaits its teardown, on a host that stayed paused, closes uncounted: its exit
-        // judges it. A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
+        // A tenure whose exit still awaits its teardown, on a host that stayed paused, is one whose duties named an
+        // exit: the close leaves it uncounted. A tenure whose bring-up is in progress has not served, so its close
+        // counts no withdrawal.
         let rising: Vec<usize> = fleet.rises.iter().map(|rise| rise.at).collect();
         for (at, (cell, serving)) in fleet.cells.iter_mut().zip(&live).enumerate() {
             if let Some(serving) = serving {
-                let counted = !rising.contains(&at) && !awaits_teardown(serving);
-                cell.close(serving, counted);
+                cell.close(serving, !rising.contains(&at));
             }
         }
         let slots = live.iter().skip(fleet.cells.len());
@@ -4371,7 +4372,8 @@ impl<'c> Fleet<'c> {
     /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
     /// [`DutyLog::torn`] and returns whether the owner shut down with its parts returned. The close counts no
     /// withdrawal, whichever caller ends the tenure: `hosts::unscripted_exit` judges its exit. A host crash, an
-    /// injected volume loss and a bring-up that ends short of serving end a tenure with the cell's close alone.
+    /// injected volume loss, a bring-up that ends short of serving and a fresh activation over an ended tenure
+    /// whose host is paused end a tenure with the cell's close alone.
     fn tear_down(&mut self, at: usize, serving: Serving<'_>) -> bool {
         self.cells[at].close(&serving, false);
         let tenure = serving.tenure;
@@ -4446,11 +4448,20 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Whether a shard's current tenure on a running host named an exit that waits for `Fleet::tear_down_ended`.
+    /// Whether a tenure on a running host waits for the next turn to end it: a shard's current tenure that named an
+    /// exit `Fleet::tear_down_ended` tears down, or a deposed tenure in a slot past the cells that withdrew, which
+    /// `Fleet::withdraw` tears down. The host loop takes one more turn while either waits, so its run ends with
+    /// each such tenure torn down and listed. A tenure on a paused host holds no run open: its teardown waits for
+    /// the resume. A deposed tenure that has not withdrawn holds none either: the run's end counts it unwithdrawn.
     fn ending(&self, live: &Live<'_>) -> bool {
-        let mut current = live.iter().take(self.cells.len()).enumerate();
-        current
-            .any(|(at, serving)| serving.as_ref().is_some_and(awaits_teardown) && self.stepping(at))
+        let waits = |slot: usize, serving: &Serving<'_>| match slot < self.cells.len() {
+            true => awaits_teardown(serving),
+            false => serving.withdrawn,
+        };
+        let mut slots = live.iter().enumerate();
+        slots.any(|(slot, serving)| {
+            serving.as_ref().is_some_and(|serving| waits(slot, serving)) && self.stepping(slot)
+        })
     }
 
     fn settle(

@@ -1359,7 +1359,8 @@ pub(crate) struct HostLog {
     /// Standby periods whose role read named the host standby and that published no status at that read's target
     /// (STANDBY-PUBLISHES in `host::stand_by`).
     pub(crate) unpublished_waits: u32,
-    /// Reports that reached their zone loop with an altered tag ([`Action::ForgeReport`]).
+    /// Reports that reached their zone loop with an altered tag ([`Action::ForgeReport`]), counted as each is put
+    /// before the loop, ahead of the tick that reads it.
     pub(crate) forged: u32,
     /// GETs of an object an acknowledged INVALIDATE covered that a later tenure served its bytes.
     pub(crate) stale_hits: u32,
@@ -1585,6 +1586,8 @@ pub(crate) const TWO_LOADS: &str = "witness two-loads-on-one-host missing";
 pub(crate) const BESIDE_SERVICE: &str = "witness load-while-serving-own-shard missing";
 pub(crate) const HOST_LOSSES: &str = "witness host-losses missing";
 pub(crate) const HELD_UNKNOWN: &str = "witness held-at-unknown-bump missing";
+/// The forged-report witness: an altered report reached its zone loop ([`HostLog::forged`]) and a sealed status of
+/// the run counts a report refused for its tag (`alarms::refused_tags`).
 pub(crate) const FORGED: &str = "witness forged-report missing";
 pub(crate) const RECONCILER_READ: &str = "witness reconciler-aimed-read missing";
 pub(crate) const LOOP_WITHDRAWN: &str = "witness loop-withdrawn-and-restarted missing";
@@ -2383,7 +2386,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let suspected = entered(Blocker::SelfSuspect);
     let witnesses: Vec<(bool, &'static str)> = match scenario {
         Scenario::Restarts => Vec::new(),
-        Scenario::Forged => vec![(log.forged >= 1, FORGED)],
+        Scenario::Forged => {
+            let refused = super::alarms::refused_tags(&report.alarm_log) >= 1;
+            vec![(log.forged >= 1 && refused, FORGED)]
+        }
         Scenario::ReconcilerNamespace | Scenario::ReconcilerRegressed => {
             // The aimed read was served, the one withdrawn incarnation's tick named the alarm of that read's kind, and
             // the actor's next incarnation opened a loop whose tick completed.
@@ -3974,9 +3980,7 @@ impl<'c> Fleet<'c> {
             if up == Up::Down
                 && let Some(serving) = serving.take()
             {
-                // A tenure whose exit awaits its teardown closes uncounted: its exit judges it.
-                let counted = !rising.contains(&at) && !super::awaits_teardown(&serving);
-                cell.close(&serving, counted);
+                cell.close(&serving, !rising.contains(&at));
             }
             cell.lost_at = Some(self.round);
             lost.push(at);
