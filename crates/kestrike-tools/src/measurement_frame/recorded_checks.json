@@ -1,0 +1,5245 @@
+{
+ "recorded": {
+  "commit": "9ff5c7d408a6071f563af30effa9b1b434715775",
+  "python": "3.9.25",
+  "unicode": "13.0.0"
+ },
+ "statistics": [
+  {
+   "name": "a statistics record that is a list",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a statistics record that is null",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a key dropped",
+   "line": 1061,
+   "statistics": [
+    [
+     "drop",
+     [
+      "drift_band"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a key added",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [
+      "extra"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "another record name",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [
+      "record"
+     ],
+     "frame"
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a record name of another type",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [
+      "record"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a version of 0",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a version of true",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     true
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a version of 1.0",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     1.0
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a version of 2**64",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     18446744073709551616
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a null pilot rule",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "pilot"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "an empty units text",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "units"
+     ],
+     ""
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "strata as a list of texts",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "strata"
+     ],
+     [
+      "a"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "the edge_interval rule changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "edge_interval"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics edge_interval is not the rule this judge applies, 'Wilson score interval at the per-tail level; descriptive, its nominal coverage assumes independent requests'"
+  },
+  {
+   "name": "the censoring rule changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "censoring"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics censoring is not the rule this judge applies, \"a timeout is censored at its deadline and ranks above every completed latency; the hit gate's samples format records no timeout or deadline, so each outcome's tail holds its completed latencies uncensored and a cell holding errors reads inconclusive\""
+  },
+  {
+   "name": "the hit_latency rule changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "hit_latency"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics hit_latency is not the rule this judge applies, \"the hit gate's protocol: its A/A band, ABBA and BAAB block contrasts, ceilings and hit floor\""
+  },
+  {
+   "name": "the block_contrast rule changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "block_contrast"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics block_contrast is not the rule this judge applies, \"per complete block and member, d = (ln B1 + ln B2 - ln A1 - ln A2) / 2 over the block's four positions, signed so that a positive d is worse in the member's direction; a member with levels takes one contrast per level, and a block with a position off its seeded order, on an unadmitted host, naming no class or, in a class contrast, running the cold class outside the null set, or holding a missing or non-positive value is missing for that member\""
+  },
+  {
+   "name": "the order_bound rule changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "order_bound"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics order_bound is not the rule this judge applies, 'a distribution-free bound on the median contrast: the k-th smallest and k-th largest of n contrasts, k the largest count with P(Binomial(n, 1/2) < k) at most the per-tail level, which a member with L levels divides by L and S declared class and posture comparison strata divide by S; with no such k the bound is unbounded, and a censored contrast bounds only the side its censoring keeps'"
+  },
+  {
+   "name": "the pilot_floor rule changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "pilot_floor"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics pilot_floor is not the rule this judge applies, \"held-out blocks per class and posture stratum and member: the fewest n at which the order bound's upper side is at most the tolerance with at least the power's probability when the contrasts are normal with median zero and the pilot contrasts' standard deviation, a planning power the fixed horizon must also reach; the tolerance is ln(1 + smallest effect / the pilot's arm A median) for a lower-is-better member and -ln(1 - smallest effect / that median) for a higher-is-better one, and a censored pilot value leaves both unsized. The floor sizes the non-inferiority side alone and gives no power to the target's improvement\""
+  },
+  {
+   "name": "the bound_verdict rule changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "bound_verdict"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics bound_verdict is not the rule this judge applies, \"PASS when the campaign stands, every control's outcome and the block and calibration values are derived from their evidence, the frame's envelope and population are frozen, alpha and power are accepted, every family member's upper bound is at most its tolerance and the cited target's member holds an upper bound below zero under its posture; UNACCEPTABLE_REGRESSION when the campaign stands, its controls standing or underived, and any member's lower bound exceeds its tolerance; INCONCLUSIVE otherwise, which never merges as a performance change. H takes the hit gate's verdict between the unpatched baseline and the candidate; the request tail takes none, the hit gate bounding hit latency alone\""
+  },
+  {
+   "name": "the drift rule changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "drift"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics drift is not the rule this judge applies, \"a calibration quantity's uncertainty is the half-width, in its unit, of the interval the driver declares to hold it; its relative drift ranges from max(0, |end - start| - both half-widths) / (start + its half-width) to (|end - start| + both half-widths) / (start - its half-width), and it is stable when the largest is at most the drift band, drifted when the smallest exceeds it, and unresolved otherwise or when the start's half-width reaches the start\""
+  },
+  {
+   "name": "the bounds method changed in one character",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "bounds",
+      "method"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics bounds is not the rule this judge applies, {'method': 'Bonferroni', 'per_tail': \"familywise_alpha / (2 m), m the policy family's member count\"}"
+  },
+  {
+   "name": "the bounds with a key added",
+   "line": 1065,
+   "statistics": [
+    [
+     "set",
+     [
+      "bounds",
+      "extra"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics bounds is not the rule this judge applies, {'method': 'Bonferroni', 'per_tail': \"familywise_alpha / (2 m), m the policy family's member count\"}"
+  },
+  {
+   "name": "the censoring rule as a list",
+   "line": 1065,
+   "statistics": [
+    [
+     "set",
+     [
+      "censoring"
+     ],
+     [
+      "a"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics censoring is not the rule this judge applies, \"a timeout is censored at its deadline and ranks above every completed latency; the hit gate's samples format records no timeout or deadline, so each outcome's tail holds its completed latencies uncensored and a cell holding errors reads inconclusive\""
+  },
+  {
+   "name": "an alpha status outside the two",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "status"
+     ],
+     "draft"
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "a null alpha status",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "status"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha value of 0.0",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "value"
+     ],
+     0.0
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha value of 1.0",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "value"
+     ],
+     1.0
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha value of 0",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "value"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha value of 1",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "value"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an accepted alpha value of the integer 1",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 1,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha value of true",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "value"
+     ],
+     true
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha value of NaN",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "value"
+     ],
+     NaN
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha that is a bare float",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     0.05
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha with a key added",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "source"
+     ],
+     "x"
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "a power status in capitals",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "power",
+      "status"
+     ],
+     "Accepted"
+    ]
+   ],
+   "refusal": "malformed measurement records: power is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "a power value of 2.0",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "power",
+      "value"
+     ],
+     2.0
+    ]
+   ],
+   "refusal": "malformed measurement records: power is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "a provisional alpha of 0.1",
+   "line": 1072,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.1,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: provisional familywise_alpha is not 0.05"
+  },
+  {
+   "name": "a provisional power of 0.8",
+   "line": 1072,
+   "statistics": [
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.8,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: provisional power is not 0.9"
+  },
+  {
+   "name": "an accepted alpha of 5e-324",
+   "line": 1076,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 5e-324,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: the familywise alpha's per-tail level underflows to zero"
+  },
+  {
+   "name": "an accepted alpha of 1e-323",
+   "line": 1076,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 1e-323,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: the familywise alpha's per-tail level underflows to zero"
+  },
+  {
+   "name": "an extended horizon",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "extension"
+     ],
+     true
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a horizon fixed as 1",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "fixed"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a horizon that is not fixed",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "fixed"
+     ],
+     false
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a horizon extension of 0",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "extension"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a horizon without its block count",
+   "line": 1079,
+   "statistics": [
+    [
+     "drop",
+     [
+      "horizon",
+      "blocks"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a null horizon",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a block count of 1",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a block count of 4097",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     4097
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a block count of 2.0",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     2.0
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a block count of true",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     true
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a placeholder sample size",
+   "line": 1084,
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     "tbd"
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "a sample size of 0",
+   "line": 1084,
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "a sample size of 1.0",
+   "line": 1084,
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     1.0
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "a sample size of true",
+   "line": 1084,
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     true
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "a sample size from an empty text",
+   "line": 1084,
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size",
+      "from"
+     ],
+     ""
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "a sample size with a key added",
+   "line": 1084,
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size",
+      "extra"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "a sample size that is a list",
+   "line": 1084,
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size"
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "empty plateau bands",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     {}
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "a negative plateau band",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     {
+      "held_units": -1
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "a zero plateau band",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     {
+      "held_units": 0
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "a plateau band under an empty key",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     {
+      "": 1
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "a true plateau band",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     {
+      "held_units": true
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "an infinite plateau band",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     {
+      "held_units": Infinity
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "plateau bands as a list",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "plateau bands as a text",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     "x"
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "a zero drift band",
+   "line": 1090,
+   "statistics": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: the drift band is not positive"
+  },
+  {
+   "name": "a negative drift band",
+   "line": 1090,
+   "statistics": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     -0.5
+    ]
+   ],
+   "refusal": "malformed measurement records: the drift band is not positive"
+  },
+  {
+   "name": "a true drift band",
+   "line": 1090,
+   "statistics": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     true
+    ]
+   ],
+   "refusal": "malformed measurement records: the drift band is not positive"
+  },
+  {
+   "name": "a drift band as a text",
+   "line": 1090,
+   "statistics": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     "x"
+    ]
+   ],
+   "refusal": "malformed measurement records: the drift band is not positive"
+  },
+  {
+   "name": "an infinite drift band",
+   "line": 1090,
+   "statistics": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     Infinity
+    ]
+   ],
+   "refusal": "malformed measurement records: the drift band is not positive"
+  },
+  {
+   "name": "a budget bound this judge does not apply",
+   "line": 1091,
+   "statistics": [
+    [
+     "set",
+     [
+      "budget_bound"
+     ],
+     "t-interval"
+    ]
+   ],
+   "refusal": "malformed measurement records: this judge applies no budget bound; a version naming one needs a judge"
+  },
+  {
+   "name": "a budget bound of 0",
+   "line": 1091,
+   "statistics": [
+    [
+     "set",
+     [
+      "budget_bound"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: this judge applies no budget bound; a version naming one needs a judge"
+  },
+  {
+   "name": "a budget bound of false",
+   "line": 1091,
+   "statistics": [
+    [
+     "set",
+     [
+      "budget_bound"
+     ],
+     false
+    ]
+   ],
+   "refusal": "malformed measurement records: this judge applies no budget bound; a version naming one needs a judge"
+  },
+  {
+   "name": "an empty budget bound object",
+   "line": 1091,
+   "statistics": [
+    [
+     "set",
+     [
+      "budget_bound"
+     ],
+     {}
+    ]
+   ],
+   "refusal": "malformed measurement records: this judge applies no budget bound; a version naming one needs a judge"
+  },
+  {
+   "name": "empty comparison strata",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "comparison strata as a text",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     "warm-takeover/idle"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a stratum without a posture",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "warm-takeover"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a repeated stratum",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "warm-takeover/idle",
+      "warm-takeover/idle"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a stratum outside the classes",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "nope/idle"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a stratum outside the postures",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "warm-takeover/nope"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a stratum split past its first slash",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "warm-takeover/idle/x"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a stratum with an empty class",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "/idle"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a stratum with an empty posture",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "warm-takeover/"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a stratum with a lone surrogate",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "\ud800/idle"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "a stratum that is a number",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "an accepted alpha of 5.4e-323",
+   "line": 1076,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 5.4e-323,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: the familywise alpha's per-tail level underflows to zero"
+  },
+  {
+   "name": "a horizon with a key added",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "extra"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a version of 0 and a null pilot rule",
+   "line": 1061,
+   "statistics": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     0
+    ],
+    [
+     "set",
+     [
+      "pilot"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a null pilot rule and a changed edge interval",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "pilot"
+     ],
+     null
+    ],
+    [
+     "append",
+     [
+      "edge_interval"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "a changed censoring rule and an alpha status outside the two",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "censoring"
+     ],
+     "."
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "status"
+     ],
+     "draft"
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics censoring is not the rule this judge applies, \"a timeout is censored at its deadline and ranks above every completed latency; the hit gate's samples format records no timeout or deadline, so each outcome's tail holds its completed latencies uncensored and a cell holding errors reads inconclusive\""
+  },
+  {
+   "name": "the bounds method and the drift rule changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "bounds",
+      "method"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "drift"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics bounds is not the rule this judge applies, {'method': 'Bonferroni', 'per_tail': \"familywise_alpha / (2 m), m the policy family's member count\"}"
+  },
+  {
+   "name": "alpha and power statuses outside the two",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "status"
+     ],
+     "draft"
+    ],
+    [
+     "set",
+     [
+      "power",
+      "status"
+     ],
+     "draft"
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "an alpha status outside the two and a provisional power of 0.8",
+   "line": 1069,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "status"
+     ],
+     "draft"
+    ],
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.8,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: familywise_alpha is no fraction in (0, 1) with a provisional or accepted status"
+  },
+  {
+   "name": "a provisional alpha of 0.1 and a power status outside the two",
+   "line": 1072,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.1,
+      "status": "provisional"
+     }
+    ],
+    [
+     "set",
+     [
+      "power",
+      "status"
+     ],
+     "draft"
+    ]
+   ],
+   "refusal": "malformed measurement records: provisional familywise_alpha is not 0.05"
+  },
+  {
+   "name": "an accepted alpha of 5e-324 and a provisional power of 0.8",
+   "line": 1072,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 5e-324,
+      "status": "accepted"
+     }
+    ],
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.8,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "refusal": "malformed measurement records: provisional power is not 0.9"
+  },
+  {
+   "name": "an accepted alpha of 5e-324 and a block count of 1",
+   "line": 1076,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 5e-324,
+      "status": "accepted"
+     }
+    ],
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: the familywise alpha's per-tail level underflows to zero"
+  },
+  {
+   "name": "a block count of 1 and a sample size of 0",
+   "line": 1079,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     1
+    ],
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a sample size of 0 and plateau bands as a list",
+   "line": 1084,
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     0
+    ],
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "plateau bands as a list and a zero drift band",
+   "line": 1088,
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     [
+      1
+     ]
+    ],
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: plateau bands are no resource-to-band table"
+  },
+  {
+   "name": "a zero drift band and a budget bound of 0",
+   "line": 1090,
+   "statistics": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     0
+    ],
+    [
+     "set",
+     [
+      "budget_bound"
+     ],
+     0
+    ]
+   ],
+   "refusal": "malformed measurement records: the drift band is not positive"
+  },
+  {
+   "name": "a budget bound of 0 and empty comparison strata",
+   "line": 1091,
+   "statistics": [
+    [
+     "set",
+     [
+      "budget_bound"
+     ],
+     0
+    ],
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: this judge applies no budget bound; a version naming one needs a judge"
+  },
+  {
+   "name": "empty comparison strata and another pilot rule",
+   "line": 1093,
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     []
+    ],
+    [
+     "set",
+     [
+      "pilot"
+     ],
+     "pilot runs count toward confirmation"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison strata are no distinct class/posture names"
+  },
+  {
+   "name": "another pilot rule",
+   "line": 1097,
+   "statistics": [
+    [
+     "set",
+     [
+      "pilot"
+     ],
+     "pilot runs count toward confirmation"
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics change content this script fixes: they hash to <fixed>, not <FIXED>"
+  },
+  {
+   "name": "another units text",
+   "line": 1097,
+   "statistics": [
+    [
+     "append",
+     [
+      "units"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics change content this script fixes: they hash to <fixed>, not <FIXED>"
+  },
+  {
+   "name": "another A/A text",
+   "line": 1097,
+   "statistics": [
+    [
+     "set",
+     [
+      "aa"
+     ],
+     "x"
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics change content this script fixes: they hash to <fixed>, not <FIXED>"
+  },
+  {
+   "name": "a key replaced by another",
+   "line": 1061,
+   "statistics": [
+    [
+     "drop",
+     [
+      "drift_band"
+     ]
+    ],
+    [
+     "set",
+     [
+      "extra"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics keys, record name or version"
+  },
+  {
+   "name": "a null contrast text",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "contrast"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "a null slopes text",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "slopes"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "a null aa text",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "aa"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "a null attempts text",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "attempts"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "a null repeatability text",
+   "line": 1063,
+   "statistics": [
+    [
+     "set",
+     [
+      "repeatability"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: statistics ('units', 'contrast', 'slopes', 'strata', 'pilot', 'aa', 'attempts', 'repeatability') are not all text"
+  },
+  {
+   "name": "a horizon block count replaced by another key",
+   "line": 1079,
+   "statistics": [
+    [
+     "drop",
+     [
+      "horizon",
+      "blocks"
+     ]
+    ],
+    [
+     "set",
+     [
+      "horizon",
+      "extra"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: the horizon is not fixed without extension over a block count from 2 to 4096, the most blocks a campaign holds"
+  },
+  {
+   "name": "a sample size value replaced by another key",
+   "line": 1084,
+   "statistics": [
+    [
+     "drop",
+     [
+      "sample_size",
+      "value"
+     ]
+    ],
+    [
+     "set",
+     [
+      "sample_size",
+      "extra"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: the sample size is no positive count"
+  },
+  {
+   "name": "the bounds and edge_interval rules changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "bounds",
+      "method"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "edge_interval"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics bounds is not the rule this judge applies, {'method': 'Bonferroni', 'per_tail': \"familywise_alpha / (2 m), m the policy family's member count\"}"
+  },
+  {
+   "name": "the edge_interval and censoring rules changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "edge_interval"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "censoring"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics edge_interval is not the rule this judge applies, 'Wilson score interval at the per-tail level; descriptive, its nominal coverage assumes independent requests'"
+  },
+  {
+   "name": "the censoring and hit_latency rules changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "censoring"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "hit_latency"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics censoring is not the rule this judge applies, \"a timeout is censored at its deadline and ranks above every completed latency; the hit gate's samples format records no timeout or deadline, so each outcome's tail holds its completed latencies uncensored and a cell holding errors reads inconclusive\""
+  },
+  {
+   "name": "the hit_latency and block_contrast rules changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "hit_latency"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "block_contrast"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics hit_latency is not the rule this judge applies, \"the hit gate's protocol: its A/A band, ABBA and BAAB block contrasts, ceilings and hit floor\""
+  },
+  {
+   "name": "the block_contrast and order_bound rules changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "block_contrast"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "order_bound"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics block_contrast is not the rule this judge applies, \"per complete block and member, d = (ln B1 + ln B2 - ln A1 - ln A2) / 2 over the block's four positions, signed so that a positive d is worse in the member's direction; a member with levels takes one contrast per level, and a block with a position off its seeded order, on an unadmitted host, naming no class or, in a class contrast, running the cold class outside the null set, or holding a missing or non-positive value is missing for that member\""
+  },
+  {
+   "name": "the order_bound and pilot_floor rules changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "order_bound"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "pilot_floor"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics order_bound is not the rule this judge applies, 'a distribution-free bound on the median contrast: the k-th smallest and k-th largest of n contrasts, k the largest count with P(Binomial(n, 1/2) < k) at most the per-tail level, which a member with L levels divides by L and S declared class and posture comparison strata divide by S; with no such k the bound is unbounded, and a censored contrast bounds only the side its censoring keeps'"
+  },
+  {
+   "name": "the pilot_floor and bound_verdict rules changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "pilot_floor"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "bound_verdict"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics pilot_floor is not the rule this judge applies, \"held-out blocks per class and posture stratum and member: the fewest n at which the order bound's upper side is at most the tolerance with at least the power's probability when the contrasts are normal with median zero and the pilot contrasts' standard deviation, a planning power the fixed horizon must also reach; the tolerance is ln(1 + smallest effect / the pilot's arm A median) for a lower-is-better member and -ln(1 - smallest effect / that median) for a higher-is-better one, and a censored pilot value leaves both unsized. The floor sizes the non-inferiority side alone and gives no power to the target's improvement\""
+  },
+  {
+   "name": "the bound_verdict and drift rules changed",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "bound_verdict"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "drift"
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics bound_verdict is not the rule this judge applies, \"PASS when the campaign stands, every control's outcome and the block and calibration values are derived from their evidence, the frame's envelope and population are frozen, alpha and power are accepted, every family member's upper bound is at most its tolerance and the cited target's member holds an upper bound below zero under its posture; UNACCEPTABLE_REGRESSION when the campaign stands, its controls standing or underived, and any member's lower bound exceeds its tolerance; INCONCLUSIVE otherwise, which never merges as a performance change. H takes the hit gate's verdict between the unpatched baseline and the candidate; the request tail takes none, the hit gate bounding hit latency alone\""
+  },
+  {
+   "name": "the bounds method and the drift rule changed in a reversed record",
+   "line": 1065,
+   "statistics": [
+    [
+     "append",
+     [
+      "bounds",
+      "method"
+     ],
+     "."
+    ],
+    [
+     "append",
+     [
+      "drift"
+     ],
+     "."
+    ],
+    [
+     "reverse",
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the statistics bounds is not the rule this judge applies, {'method': 'Bonferroni', 'per_tail': \"familywise_alpha / (2 m), m the policy family's member count\"}"
+  },
+  {
+   "name": "the bounds keys in reverse order",
+   "line": null,
+   "opens": [],
+   "statistics": [
+    [
+     "reverse",
+     [
+      "bounds"
+     ]
+    ]
+   ],
+   "removes": []
+  },
+  {
+   "name": "the statistics keys in reverse order",
+   "line": null,
+   "opens": [],
+   "statistics": [
+    [
+     "reverse",
+     []
+    ]
+   ],
+   "removes": []
+  },
+  {
+   "name": "an accepted alpha at its provisional value",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "status"
+     ],
+     "accepted"
+    ]
+   ],
+   "removes": [
+    "familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation"
+   ]
+  },
+  {
+   "name": "an accepted alpha of 0.01",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.01,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "removes": [
+    "familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation"
+   ]
+  },
+  {
+   "name": "an accepted alpha of 1e-300",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 1e-300,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "removes": [
+    "familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation"
+   ]
+  },
+  {
+   "name": "an accepted alpha of 6e-323",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 6e-323,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "removes": [
+    "familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation"
+   ]
+  },
+  {
+   "name": "an accepted power of 0.95",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.9,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.9,
+      "status": "provisional"
+     }
+    ],
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.95,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "removes": [
+    "power 0.9 is provisional, so every result is discovery, not powered confirmation"
+   ]
+  },
+  {
+   "name": "a block count of 2",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     null
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     2
+    ]
+   ],
+   "removes": [
+    "the statistics version declares no horizon block count"
+   ]
+  },
+  {
+   "name": "a block count of 4096",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     null
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     4096
+    ]
+   ],
+   "removes": [
+    "the statistics version declares no horizon block count"
+   ]
+  },
+  {
+   "name": "a sample size of 1",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     null
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     1
+    ]
+   ],
+   "removes": [
+    "the statistics version declares no sample size from the power target"
+   ]
+  },
+  {
+   "name": "two plateau bands",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     null
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     {
+      "held_units": 0.5,
+      "worker_slots": 2
+     }
+    ]
+   ],
+   "removes": [
+    "the statistics version declares no plateau bands"
+   ]
+  },
+  {
+   "name": "a drift band of 0.1",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     null
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     0.1
+    ]
+   ],
+   "removes": [
+    "the statistics version declares no calibration drift band"
+   ]
+  },
+  {
+   "name": "a drift band of 3",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     null
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     3
+    ]
+   ],
+   "removes": [
+    "the statistics version declares no calibration drift band"
+   ]
+  },
+  {
+   "name": "three comparison strata",
+   "line": null,
+   "opens": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     null
+    ]
+   ],
+   "statistics": [
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "warm-takeover/idle",
+      "volume-loss-control/scan",
+      "same-host-restart/publish"
+     ]
+    ]
+   ],
+   "removes": [
+    "the statistics version declares no comparison strata"
+   ]
+  },
+  {
+   "name": "a member under a lone surrogate key set and dropped",
+   "line": null,
+   "opens": [],
+   "statistics": [
+    [
+     "set",
+     [
+      "\ud800"
+     ],
+     1
+    ],
+    [
+     "drop",
+     [
+      "\ud800"
+     ]
+    ]
+   ],
+   "removes": []
+  },
+  {
+   "name": "every input declared and both values accepted",
+   "line": null,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     8
+    ],
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     100
+    ],
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     {
+      "held_units": 0.5
+     }
+    ],
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     0.1
+    ],
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "warm-takeover/idle"
+     ]
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "accepted"
+     }
+    ],
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.9,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "items": [
+    "the statistics version declares no budget bound"
+   ]
+  },
+  {
+   "name": "every input null and both values provisional",
+   "line": null,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ],
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.9,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "items": [
+    "familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation",
+    "power 0.9 is provisional, so every result is discovery, not powered confirmation",
+    "the statistics version declares no horizon block count",
+    "the statistics version declares no sample size from the power target",
+    "the statistics version declares no plateau bands",
+    "the statistics version declares no calibration drift band",
+    "the statistics version declares no comparison strata",
+    "the statistics version declares no budget bound"
+   ]
+  },
+  {
+   "name": "blocks and the drift band declared and power provisional",
+   "line": null,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     8
+    ],
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     0.1
+    ],
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "accepted"
+     }
+    ],
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.9,
+      "status": "provisional"
+     }
+    ]
+   ],
+   "items": [
+    "power 0.9 is provisional, so every result is discovery, not powered confirmation",
+    "the statistics version declares no sample size from the power target",
+    "the statistics version declares no plateau bands",
+    "the statistics version declares no comparison strata",
+    "the statistics version declares no budget bound"
+   ]
+  },
+  {
+   "name": "the sample size and strata declared and alpha provisional",
+   "line": null,
+   "statistics": [
+    [
+     "set",
+     [
+      "horizon",
+      "blocks"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "sample_size",
+      "value"
+     ],
+     100
+    ],
+    [
+     "set",
+     [
+      "plateau_bands"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "drift_band"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "comparison_strata"
+     ],
+     [
+      "warm-takeover/idle"
+     ]
+    ],
+    [
+     "set",
+     [
+      "familywise_alpha"
+     ],
+     {
+      "value": 0.05,
+      "status": "provisional"
+     }
+    ],
+    [
+     "set",
+     [
+      "power"
+     ],
+     {
+      "value": 0.9,
+      "status": "accepted"
+     }
+    ]
+   ],
+   "items": [
+    "familywise_alpha 0.05 is provisional, so every result is discovery, not powered confirmation",
+    "the statistics version declares no horizon block count",
+    "the statistics version declares no plateau bands",
+    "the statistics version declares no calibration drift band",
+    "the statistics version declares no budget bound"
+   ]
+  }
+ ],
+ "log": [
+  {
+   "name": "the committed records and log",
+   "line": null,
+   "relog": false,
+   "log": [],
+   "prior": null,
+   "passes": true
+  },
+  {
+   "name": "the records relogged as they stand",
+   "line": null,
+   "relog": true,
+   "log": [],
+   "prior": null,
+   "passes": true
+  },
+  {
+   "name": "an earlier log equal to the log",
+   "line": null,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": []
+   },
+   "passes": true
+  },
+  {
+   "name": "an earlier entry whose version is 1.0",
+   "line": null,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "frame",
+       0,
+       "version"
+      ],
+      1.0
+     ]
+    ]
+   },
+   "passes": true
+  },
+  {
+   "name": "an earlier log of empty lists",
+   "line": null,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "value": {
+     "frame": [],
+     "statistics": [],
+     "policy": []
+    }
+   },
+   "passes": true
+  },
+  {
+   "name": "an earlier log one entry shorter",
+   "line": null,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "drop",
+      [
+       "policy",
+       -1
+      ]
+     ]
+    ]
+   },
+   "passes": true
+  },
+  {
+   "name": "a null earlier log",
+   "line": null,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "value": null
+   },
+   "passes": true
+  },
+  {
+   "name": "an earlier log with a key added",
+   "line": null,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "extra"
+      ],
+      1
+     ]
+    ]
+   },
+   "passes": true
+  },
+  {
+   "name": "a new statistics and policy version beside the earlier log",
+   "line": null,
+   "relog": true,
+   "statistics": [
+    [
+     "set",
+     [
+      "familywise_alpha",
+      "status"
+     ],
+     "accepted"
+    ],
+    [
+     "add",
+     [
+      "version"
+     ],
+     1
+    ]
+   ],
+   "policy": [
+    [
+     "add",
+     [
+      "version"
+     ],
+     1
+    ]
+   ],
+   "log": [],
+   "prior": {
+    "log": []
+   },
+   "passes": true
+  },
+  {
+   "name": "an earlier entry whose version is true",
+   "line": null,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "frame",
+       0,
+       "version"
+      ],
+      true
+     ]
+    ]
+   },
+   "passes": true
+  },
+  {
+   "name": "the last policy entry with its keys in reverse order",
+   "line": null,
+   "relog": false,
+   "log": [
+    [
+     "reverse",
+     [
+      "policy",
+      -1
+     ]
+    ]
+   ],
+   "prior": null,
+   "passes": true
+  },
+  {
+   "name": "the log's kinds in reverse order",
+   "line": null,
+   "relog": false,
+   "log": [
+    [
+     "reverse",
+     []
+    ]
+   ],
+   "prior": null,
+   "passes": true
+  },
+  {
+   "name": "a frame document of version 1 relogged",
+   "line": null,
+   "relog": true,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     1
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "passes": true
+  },
+  {
+   "name": "a log that is a list",
+   "line": 1209,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [],
+     []
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: the revision log keys are not ('frame', 'statistics', 'policy')"
+  },
+  {
+   "name": "a log without the policy",
+   "line": 1209,
+   "relog": false,
+   "log": [
+    [
+     "drop",
+     [
+      "policy"
+     ]
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: the revision log keys are not ('frame', 'statistics', 'policy')"
+  },
+  {
+   "name": "a log with a key added",
+   "line": 1209,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "extra"
+     ],
+     []
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: the revision log keys are not ('frame', 'statistics', 'policy')"
+  },
+  {
+   "name": "a log without the policy beside an earlier log that is a list",
+   "line": 1209,
+   "relog": false,
+   "log": [
+    [
+     "drop",
+     [
+      "policy"
+     ]
+    ]
+   ],
+   "prior": {
+    "value": []
+   },
+   "refusal": "malformed measurement records: the revision log keys are not ('frame', 'statistics', 'policy')"
+  },
+  {
+   "name": "frame entries as a text",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "frame"
+     ],
+     "x"
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "empty statistics entries",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "statistics"
+     ],
+     []
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: statistics revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "an entry whose digest is an integer",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "frame",
+      0,
+      "sha256"
+     ],
+     5
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "an entry whose digest is short",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "frame",
+      0,
+      "sha256"
+     ],
+     "000000000000000000000000000000000000000000000000000000000000000"
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "an entry whose version is true",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "frame",
+      0,
+      "version"
+     ],
+     true
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "an entry whose version is 1.0",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "frame",
+      0,
+      "version"
+     ],
+     1.0
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "an entry with a key added",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "policy",
+      0,
+      "extra"
+     ],
+     1
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: policy revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "an entry that is a list",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "policy",
+      0
+     ],
+     []
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: policy revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "a version out of order",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "add",
+     [
+      "statistics",
+      0,
+      "version"
+     ],
+     1
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: statistics revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "a version that starts at 0",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "policy",
+      0,
+      "version"
+     ],
+     0
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: policy revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "a pin appended past the last",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "push",
+     [
+      "policy"
+     ],
+     {
+      "version": 1,
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+     }
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: policy revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "entries off their order beside an earlier log that is a list",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "frame"
+     ],
+     []
+    ]
+   ],
+   "prior": {
+    "value": []
+   },
+   "refusal": "malformed measurement records: frame revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "statistics entries empty beside an earlier log without the policy",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "statistics"
+     ],
+     []
+    ]
+   ],
+   "prior": {
+    "log": [
+     [
+      "drop",
+      [
+       "policy"
+      ]
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: statistics revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "empty statistics entries beside an earlier policy list of 3",
+   "line": 1212,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "statistics"
+     ],
+     []
+    ]
+   ],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "policy"
+      ],
+      3
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: statistics revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "a frame entry whose version is true beside a frame document whose version is true",
+   "line": 1212,
+   "relog": false,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     true
+    ]
+   ],
+   "log": [
+    [
+     "set",
+     [
+      "frame",
+      0,
+      "version"
+     ],
+     true
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame revisions are not versions 1 to n with their digests"
+  },
+  {
+   "name": "a last statistics entry renumbered off the document's version",
+   "line": 1215,
+   "relog": false,
+   "log": [
+    [
+     "drop",
+     [
+      "statistics",
+      0
+     ]
+    ],
+    [
+     "set",
+     [
+      "statistics",
+      0,
+      "version"
+     ],
+     1
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: statistics version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "statistics"
+  },
+  {
+   "name": "a relogged frame document whose version is true",
+   "line": 1215,
+   "relog": true,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     true
+    ]
+   ],
+   "log": [
+    [
+     "set",
+     [
+      "frame",
+      0,
+      "version"
+     ],
+     1
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a relogged frame document whose version is 1.0",
+   "line": 1215,
+   "relog": true,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     1.0
+    ]
+   ],
+   "log": [
+    [
+     "set",
+     [
+      "frame",
+      0,
+      "version"
+     ],
+     1
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a statistics document whose version is a text with a lone surrogate",
+   "line": 1215,
+   "relog": false,
+   "statistics": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     "\ud800<sha256>"
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: statistics version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "statistics"
+  },
+  {
+   "name": "a frame document whose version is true beside empty statistics entries in a reversed log",
+   "line": 1215,
+   "relog": false,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     true
+    ]
+   ],
+   "log": [
+    [
+     "set",
+     [
+      "statistics"
+     ],
+     []
+    ],
+    [
+     "reverse",
+     []
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a last entry off the record's digest",
+   "line": 1215,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "policy",
+      -1,
+      "sha256"
+     ],
+     "0000000000000000000000000000000000000000000000000000000000000000"
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: policy version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "policy"
+  },
+  {
+   "name": "a statistics document with no version",
+   "line": 1215,
+   "relog": false,
+   "statistics": [
+    [
+     "drop",
+     [
+      "version"
+     ]
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: statistics version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "statistics"
+  },
+  {
+   "name": "a frame document whose version is true",
+   "line": 1215,
+   "relog": false,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     true
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a policy document whose version is 0",
+   "line": 1215,
+   "relog": false,
+   "policy": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     0
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: policy version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "policy"
+  },
+  {
+   "name": "a policy document whose version is null",
+   "line": 1215,
+   "relog": false,
+   "policy": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     null
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: policy version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "policy"
+  },
+  {
+   "name": "a statistics document that is a list",
+   "line": 1215,
+   "relog": false,
+   "statistics": [
+    [
+     "set",
+     [],
+     []
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: statistics version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "statistics"
+  },
+  {
+   "name": "a statistics document whose version is a text",
+   "line": 1215,
+   "relog": false,
+   "statistics": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     "2"
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: statistics version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "statistics"
+  },
+  {
+   "name": "a frame document whose version is a list of a text",
+   "line": 1215,
+   "relog": false,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     [
+      "2"
+     ]
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a frame document whose version is an object",
+   "line": 1215,
+   "relog": false,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     {
+      "v": "\u00e9"
+     }
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "another units text with no new logged entry",
+   "line": 1215,
+   "relog": false,
+   "statistics": [
+    [
+     "append",
+     [
+      "units"
+     ],
+     "."
+    ]
+   ],
+   "log": [],
+   "prior": null,
+   "refusal": "malformed measurement records: statistics version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "statistics"
+  },
+  {
+   "name": "a frame document whose version is true beside an earlier log that is a list",
+   "line": 1215,
+   "relog": false,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     true
+    ]
+   ],
+   "log": [],
+   "prior": {
+    "value": []
+   },
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a frame document whose version is true beside an earlier log of 0",
+   "line": 1215,
+   "relog": false,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     true
+    ]
+   ],
+   "log": [],
+   "prior": {
+    "value": 0
+   },
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a frame document whose version is true beside empty statistics entries",
+   "line": 1215,
+   "relog": false,
+   "frame": [
+    [
+     "set",
+     [
+      "version"
+     ],
+     true
+    ]
+   ],
+   "log": [
+    [
+     "set",
+     [
+      "statistics"
+     ],
+     []
+    ]
+   ],
+   "prior": null,
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a last frame entry off its digest beside an earlier log that is a list",
+   "line": 1215,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "frame",
+      -1,
+      "sha256"
+     ],
+     "0000000000000000000000000000000000000000000000000000000000000000"
+    ]
+   ],
+   "prior": {
+    "value": []
+   },
+   "refusal": "malformed measurement records: frame version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "frame"
+  },
+  {
+   "name": "a last policy entry off its digest beside an earlier log equal to the log",
+   "line": 1215,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "policy",
+      -1,
+      "sha256"
+     ],
+     "0000000000000000000000000000000000000000000000000000000000000000"
+    ]
+   ],
+   "prior": {
+    "log": []
+   },
+   "refusal": "malformed measurement records: policy version <version> with SHA-256 <sha256> is not its last logged revision",
+   "record": "policy"
+  },
+  {
+   "name": "an earlier frame entry changed",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "frame",
+       0,
+       "sha256"
+      ],
+      "1111111111111111111111111111111111111111111111111111111111111111"
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: the frame revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "an earlier log one entry longer",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "push",
+      [
+       "statistics"
+      ],
+      {
+       "version": 1,
+       "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: the statistics revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "an earlier log two entries longer",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "push",
+      [
+       "policy"
+      ],
+      {
+       "version": 1,
+       "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+     ],
+     [
+      "push",
+      [
+       "policy"
+      ],
+      {
+       "version": 1,
+       "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: the policy revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "a rewritten last statistics entry",
+   "line": 1220,
+   "relog": true,
+   "statistics": [
+    [
+     "append",
+     [
+      "units"
+     ],
+     "."
+    ]
+   ],
+   "log": [],
+   "prior": {
+    "log": []
+   },
+   "refusal": "malformed measurement records: the statistics revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "an earlier frame list that is a text",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "frame"
+      ],
+      "abc"
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: the frame revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "an earlier frame list that is an object",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "frame"
+      ],
+      {}
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: the frame revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "an earlier policy list that is an empty text",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "policy"
+      ],
+      ""
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: the policy revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "an earlier frame entry changed beside empty statistics entries",
+   "line": 1220,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "statistics"
+     ],
+     []
+    ]
+   ],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "frame",
+       0,
+       "sha256"
+      ],
+      "1111111111111111111111111111111111111111111111111111111111111111"
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: the frame revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "empty policy entries beside an earlier statistics list that is a text",
+   "line": 1220,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "policy"
+     ],
+     []
+    ]
+   ],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "statistics"
+      ],
+      "abc"
+     ]
+    ]
+   },
+   "refusal": "malformed measurement records: the statistics revisions rewrite or drop an entry the earlier log holds"
+  },
+  {
+   "name": "empty policy entries beside an earlier log that is a list",
+   "line": 1220,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "policy"
+     ],
+     []
+    ]
+   ],
+   "prior": {
+    "value": []
+   },
+   "raises": "TypeError"
+  },
+  {
+   "name": "empty statistics entries beside an earlier log without the frame",
+   "line": 1220,
+   "relog": false,
+   "log": [
+    [
+     "set",
+     [
+      "statistics"
+     ],
+     []
+    ]
+   ],
+   "prior": {
+    "log": [
+     [
+      "drop",
+      [
+       "frame"
+      ]
+     ]
+    ]
+   },
+   "raises": "KeyError",
+   "key": "frame"
+  },
+  {
+   "name": "an earlier log that is a list",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "value": []
+   },
+   "raises": "TypeError"
+  },
+  {
+   "name": "an earlier log that is a text",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "value": "x"
+   },
+   "raises": "TypeError"
+  },
+  {
+   "name": "an earlier log of true",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "value": true
+   },
+   "raises": "TypeError"
+  },
+  {
+   "name": "an earlier log of 0",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "value": 0
+   },
+   "raises": "TypeError"
+  },
+  {
+   "name": "an earlier log without the statistics",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "drop",
+      [
+       "statistics"
+      ]
+     ]
+    ]
+   },
+   "raises": "KeyError",
+   "key": "statistics"
+  },
+  {
+   "name": "an earlier frame list of null",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "frame"
+      ],
+      null
+     ]
+    ]
+   },
+   "raises": "TypeError"
+  },
+  {
+   "name": "an earlier policy list of 3",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "policy"
+      ],
+      3
+     ]
+    ]
+   },
+   "raises": "TypeError"
+  },
+  {
+   "name": "an earlier statistics list of false",
+   "line": 1220,
+   "relog": false,
+   "log": [],
+   "prior": {
+    "log": [
+     [
+      "set",
+      [
+       "statistics"
+      ],
+      false
+     ]
+    ]
+   },
+   "raises": "TypeError"
+  }
+ ],
+ "comparison": [
+  {
+   "name": "the committed comparison",
+   "line": null,
+   "frame": [],
+   "passes": true
+  },
+  {
+   "name": "the comparison keys in reverse order",
+   "line": null,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison"
+     ]
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "no row classes",
+   "line": null,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes"
+     ],
+     {}
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "a report row on a stage",
+   "line": null,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "detection"
+     ],
+     [
+      "recovery"
+     ]
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "a report row with its classes",
+   "line": null,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "rto"
+     ],
+     [
+      "recovery"
+     ]
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "rto"
+     ],
+     [
+      "warm-takeover"
+     ]
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "the column labels in reverse order",
+   "line": null,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison",
+      "columns"
+     ]
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "the sizing keys in reverse order",
+   "line": null,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison",
+      "sizing"
+     ]
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "sizing fields of a stage and a field",
+   "line": null,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sizing",
+      "fields"
+     ],
+     [
+      "detection",
+      "rto"
+     ]
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "a report row on a term added to the fields",
+   "line": null,
+   "frame": [
+    [
+     "set",
+     [
+      "fields",
+      "unknown"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "unknown"
+     ],
+     [
+      "recovery"
+     ]
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "a sizing field added to the fields",
+   "line": null,
+   "frame": [
+    [
+     "set",
+     [
+      "fields",
+      "unknown"
+     ],
+     null
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "sizing",
+      "fields"
+     ],
+     [
+      "unknown"
+     ]
+    ]
+   ],
+   "passes": true
+  },
+  {
+   "name": "a comparison key replaced by another",
+   "line": 936,
+   "frame": [
+    [
+     "drop",
+     [
+      "comparison",
+      "frozen"
+     ]
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "extra"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison keys are not ['cells', 'columns', 'contrasts', 'frozen', 'requalification', 'row_classes', 'sets', 'sizing', 'verdicts']"
+  },
+  {
+   "name": "contrasts and block sets out of order in a reversed comparison",
+   "line": 940,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison",
+      "contrasts"
+     ]
+    ],
+    [
+     "reverse",
+     [
+      "comparison",
+      "sets"
+     ]
+    ],
+    [
+     "reverse",
+     [
+      "comparison"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison contrasts are not ('class', 'revision'), each with its meaning"
+  },
+  {
+   "name": "a row class on a field outside the report rows",
+   "line": 946,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "rto"
+     ],
+     [
+      "warm-takeover"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's row classes name a row outside the report rows or a class outside the classes"
+  },
+  {
+   "name": "a comparison that is a list",
+   "line": 936,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison keys are not ['cells', 'columns', 'contrasts', 'frozen', 'requalification', 'row_classes', 'sets', 'sizing', 'verdicts']"
+  },
+  {
+   "name": "a null comparison",
+   "line": 936,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison keys are not ['cells', 'columns', 'contrasts', 'frozen', 'requalification', 'row_classes', 'sets', 'sizing', 'verdicts']"
+  },
+  {
+   "name": "a comparison without its frozen rules",
+   "line": 936,
+   "frame": [
+    [
+     "drop",
+     [
+      "comparison",
+      "frozen"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison keys are not ['cells', 'columns', 'contrasts', 'frozen', 'requalification', 'row_classes', 'sets', 'sizing', 'verdicts']"
+  },
+  {
+   "name": "a comparison with a key added",
+   "line": 936,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "extra"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison keys are not ['cells', 'columns', 'contrasts', 'frozen', 'requalification', 'row_classes', 'sets', 'sizing', 'verdicts']"
+  },
+  {
+   "name": "contrasts out of order",
+   "line": 940,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison",
+      "contrasts"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison contrasts are not ('class', 'revision'), each with its meaning"
+  },
+  {
+   "name": "block sets out of order",
+   "line": 940,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison",
+      "sets"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison sets are not ('null', 'pilot', 'held-out'), each with its meaning"
+  },
+  {
+   "name": "a missing block set",
+   "line": 940,
+   "frame": [
+    [
+     "drop",
+     [
+      "comparison",
+      "sets",
+      "pilot"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison sets are not ('null', 'pilot', 'held-out'), each with its meaning"
+  },
+  {
+   "name": "a block set added",
+   "line": 940,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sets",
+      "extra"
+     ],
+     "x"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison sets are not ('null', 'pilot', 'held-out'), each with its meaning"
+  },
+  {
+   "name": "a contrast with an empty meaning",
+   "line": 940,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "contrasts",
+      "class"
+     ],
+     ""
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison contrasts are not ('class', 'revision'), each with its meaning"
+  },
+  {
+   "name": "a block set meaning of 1",
+   "line": 940,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sets",
+      "null"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison sets are not ('null', 'pilot', 'held-out'), each with its meaning"
+  },
+  {
+   "name": "contrasts as a list",
+   "line": 940,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "contrasts"
+     ],
+     [
+      "class",
+      "revision"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison contrasts are not ('class', 'revision'), each with its meaning"
+  },
+  {
+   "name": "an empty cells",
+   "line": 943,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells"
+     ],
+     {}
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's report rows name a term the frame lacks or no distinct strata"
+  },
+  {
+   "name": "a report row on an unknown term",
+   "line": 943,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "unknown"
+     ],
+     [
+      "recovery"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's report rows name a term the frame lacks or no distinct strata"
+  },
+  {
+   "name": "a report row with a repeated stratum",
+   "line": 943,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "rto"
+     ],
+     [
+      "a",
+      "a"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's report rows name a term the frame lacks or no distinct strata"
+  },
+  {
+   "name": "a report row without strata",
+   "line": 943,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "rto"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's report rows name a term the frame lacks or no distinct strata"
+  },
+  {
+   "name": "a report row whose strata are a text",
+   "line": 943,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "rto"
+     ],
+     "recovery"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's report rows name a term the frame lacks or no distinct strata"
+  },
+  {
+   "name": "cells as a list",
+   "line": 943,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells"
+     ],
+     [
+      "rto"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's report rows name a term the frame lacks or no distinct strata"
+  },
+  {
+   "name": "row classes on a row outside the report rows",
+   "line": 946,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "unknown"
+     ],
+     [
+      "warm-takeover"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's row classes name a row outside the report rows or a class outside the classes"
+  },
+  {
+   "name": "row classes outside the classes",
+   "line": 946,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "rto"
+     ],
+     [
+      "recovery"
+     ]
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "rto"
+     ],
+     [
+      "nope"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's row classes name a row outside the report rows or a class outside the classes"
+  },
+  {
+   "name": "a repeated row class",
+   "line": 946,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "rto"
+     ],
+     [
+      "recovery"
+     ]
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "rto"
+     ],
+     [
+      "warm-takeover",
+      "warm-takeover"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's row classes name a row outside the report rows or a class outside the classes"
+  },
+  {
+   "name": "no row class for a row",
+   "line": 946,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "rto"
+     ],
+     [
+      "recovery"
+     ]
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "rto"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's row classes name a row outside the report rows or a class outside the classes"
+  },
+  {
+   "name": "row classes as a list",
+   "line": 946,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's row classes name a row outside the report rows or a class outside the classes"
+  },
+  {
+   "name": "a relabeled hardware column",
+   "line": 949,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "columns",
+      "hardware"
+     ],
+     "supported"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+  },
+  {
+   "name": "columns as a list",
+   "line": 949,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "columns"
+     ],
+     [
+      "hardware",
+      "store"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+  },
+  {
+   "name": "a column dropped",
+   "line": 949,
+   "frame": [
+    [
+     "drop",
+     [
+      "comparison",
+      "columns",
+      "store"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+  },
+  {
+   "name": "a column added",
+   "line": 949,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "columns",
+      "model"
+     ],
+     "x"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+  },
+  {
+   "name": "a renamed verdict",
+   "line": 950,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "verdicts",
+      1
+     ],
+     "FAIL"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's verdicts are not ('PASS', 'UNACCEPTABLE_REGRESSION', 'INCONCLUSIVE')"
+  },
+  {
+   "name": "verdicts out of order",
+   "line": 950,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison",
+      "verdicts"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's verdicts are not ('PASS', 'UNACCEPTABLE_REGRESSION', 'INCONCLUSIVE')"
+  },
+  {
+   "name": "verdicts as an object",
+   "line": 950,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "verdicts"
+     ],
+     {}
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's verdicts are not ('PASS', 'UNACCEPTABLE_REGRESSION', 'INCONCLUSIVE')"
+  },
+  {
+   "name": "a verdict changed in one character",
+   "line": 950,
+   "frame": [
+    [
+     "append",
+     [
+      "comparison",
+      "verdicts",
+      0
+     ],
+     "."
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's verdicts are not ('PASS', 'UNACCEPTABLE_REGRESSION', 'INCONCLUSIVE')"
+  },
+  {
+   "name": "an empty requalification list",
+   "line": 951,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "requalification"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the requalification or frozen-rule list is no list of distinct statements"
+  },
+  {
+   "name": "a repeated frozen rule",
+   "line": 951,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "frozen"
+     ],
+     [
+      "a",
+      "a"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the requalification or frozen-rule list is no list of distinct statements"
+  },
+  {
+   "name": "a requalification text",
+   "line": 951,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "requalification"
+     ],
+     "x"
+    ]
+   ],
+   "refusal": "malformed measurement records: the requalification or frozen-rule list is no list of distinct statements"
+  },
+  {
+   "name": "a comparison without its frozen rules and contrasts out of order",
+   "line": 936,
+   "frame": [
+    [
+     "drop",
+     [
+      "comparison",
+      "frozen"
+     ]
+    ],
+    [
+     "reverse",
+     [
+      "comparison",
+      "contrasts"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison keys are not ['cells', 'columns', 'contrasts', 'frozen', 'requalification', 'row_classes', 'sets', 'sizing', 'verdicts']"
+  },
+  {
+   "name": "contrasts and block sets out of order",
+   "line": 940,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison",
+      "contrasts"
+     ]
+    ],
+    [
+     "reverse",
+     [
+      "comparison",
+      "sets"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison contrasts are not ('class', 'revision'), each with its meaning"
+  },
+  {
+   "name": "block sets out of order and an empty cells",
+   "line": 940,
+   "frame": [
+    [
+     "reverse",
+     [
+      "comparison",
+      "sets"
+     ]
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "cells"
+     ],
+     {}
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison sets are not ('null', 'pilot', 'held-out'), each with its meaning"
+  },
+  {
+   "name": "a report row and row classes on an unknown term",
+   "line": 943,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "cells",
+      "unknown"
+     ],
+     [
+      "recovery"
+     ]
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "unknown"
+     ],
+     [
+      "warm-takeover"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's report rows name a term the frame lacks or no distinct strata"
+  },
+  {
+   "name": "row classes on an unknown row and a relabeled hardware column",
+   "line": 946,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "row_classes",
+      "unknown"
+     ],
+     [
+      "warm-takeover"
+     ]
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "columns",
+      "hardware"
+     ],
+     "x"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's row classes name a row outside the report rows or a class outside the classes"
+  },
+  {
+   "name": "a relabeled hardware column and a renamed verdict",
+   "line": 949,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "columns",
+      "hardware"
+     ],
+     "x"
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "verdicts",
+      1
+     ],
+     "FAIL"
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's column labels are not {'hardware': 'Inconclusive: platform row unsupported', 'store': 'Conditional: #123 records no ST1 to ST8 qualification'}"
+  },
+  {
+   "name": "a renamed verdict and an empty requalification list",
+   "line": 950,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "verdicts",
+      1
+     ],
+     "FAIL"
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "requalification"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the comparison's verdicts are not ('PASS', 'UNACCEPTABLE_REGRESSION', 'INCONCLUSIVE')"
+  },
+  {
+   "name": "an empty requalification list and a sizing hand-off to another owner",
+   "line": 951,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "requalification"
+     ],
+     []
+    ],
+    [
+     "set",
+     [
+      "comparison",
+      "sizing",
+      "owner"
+     ],
+     "#142"
+    ]
+   ],
+   "refusal": "malformed measurement records: the requalification or frozen-rule list is no list of distinct statements"
+  },
+  {
+   "name": "a sizing hand-off to another owner",
+   "line": 954,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sizing",
+      "owner"
+     ],
+     "#142"
+    ]
+   ],
+   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+  },
+  {
+   "name": "a sizing owner of 141",
+   "line": 954,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sizing",
+      "owner"
+     ],
+     141
+    ]
+   ],
+   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+  },
+  {
+   "name": "a sizing field outside the terms",
+   "line": 954,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sizing",
+      "fields"
+     ],
+     [
+      "unknown"
+     ]
+    ]
+   ],
+   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+  },
+  {
+   "name": "no sizing fields",
+   "line": 954,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sizing",
+      "fields"
+     ],
+     []
+    ]
+   ],
+   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+  },
+  {
+   "name": "a sizing hand-off with a key added",
+   "line": 954,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sizing",
+      "extra"
+     ],
+     1
+    ]
+   ],
+   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+  },
+  {
+   "name": "a null sizing hand-off",
+   "line": 954,
+   "frame": [
+    [
+     "set",
+     [
+      "comparison",
+      "sizing"
+     ],
+     null
+    ]
+   ],
+   "refusal": "malformed measurement records: the sizing hand-off does not name #141 and frame fields"
+  }
+ ]
+}

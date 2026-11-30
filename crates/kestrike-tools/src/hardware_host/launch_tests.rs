@@ -4,26 +4,30 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
-use std::process::Command;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use super::{RevisionError, git_revision, mappings_facts};
 use crate::environ::Environ;
-use crate::fixtures::tests::script;
-use crate::hardware_host::within::within;
-use crate::json::{self, Value};
+use crate::hardware_host::probe::{alone, chosen, finished, program, start_modes};
+use crate::hardware_host::within::{Opens, fifo, partner, released};
+use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
 
-/// Writes a program `git` of `body` in its own directory with [`script`] and returns the environment
-/// whose `PATH` is that directory alone. The program runs under `/bin/sh` and calls its builtins alone.
+/// The returned `PATH` confines command lookup to the stand-in's directory. The stand-in `git` runs
+/// under `/bin/sh` and sets `calls` to `<scratch>/calls` from its own path before `body` runs.
 fn stand_in(scratch: &Scratch, name: &str, body: &str) -> Environ {
     let directory = scratch.0.join(name);
     fs::create_dir(&directory).expect("made");
-    script(&directory.join("git"), &format!("#!/bin/sh\n{body}\n"));
+    program(
+        &directory.join("git"),
+        &format!("#!/bin/sh\ncalls=\"${{0%/*}}/../calls\"\n{body}\n"),
+    );
     vec![(OsString::from("PATH"), directory.into_os_string())]
+}
+
+fn quoted(path: &OsStr) -> String {
+    json::text(&Value::String(Text::from_os(path)))
 }
 
 /// git starts with exactly four arguments, `-C`, `<top>/scripts`, `rev-parse` and `HEAD`, a top with a
@@ -34,13 +38,10 @@ fn stand_in(scratch: &Scratch, name: &str, body: &str) -> Environ {
 fn the_revision_is_the_stripped_output_of_rev_parse() {
     let scratch = Scratch::new("launch-revision");
     let calls = scratch.0.join("calls");
-    let body = format!(
-        "printf '%s:' \"$#\" >> '{calls}'; printf '[%s]' \"$@\" >> '{calls}'; \
-         printf '|%s|%s\\n' \"${{GIT_NO_REPLACE_OBJECTS-unset}}\" \"${{CARGO_MANIFEST_DIR-unset}}\" \
-         >> '{calls}'; printf '  abc123\\r\\n\\n'",
-        calls = calls.display()
-    );
-    let mut environ = stand_in(&scratch, "ok", &body);
+    let body = "printf '%s:' \"$#\" >> \"$calls\"; printf '[%s]' \"$@\" >> \"$calls\"; \
+                printf '|%s|%s\\n' \"${GIT_NO_REPLACE_OBJECTS-unset}\" \"${CARGO_MANIFEST_DIR-unset}\" \
+                >> \"$calls\"; printf '  abc123\\r\\n\\n'";
+    let mut environ = stand_in(&scratch, "ok", body);
     let top = Path::new("/checkout/my top");
     assert_eq!(git_revision(top, &environ).expect("a revision"), "abc123");
     environ.push((
@@ -128,8 +129,8 @@ fn the_mappings_facts_follow_the_bytes() {
     assert_eq!(
         facts(path.as_os_str()).expect("facts"),
         format!(
-            r#"{{"path":"{}","sha256":"6199ee948e32ca69a0d8feaeca6c555e0141ec9b159048dc9dc50dc370cc83eb","format":"3","functions":["a","b"],"volume":"v=1","address":"\ufffd1"}}"#,
-            path.display()
+            r#"{{"path":{},"sha256":"6199ee948e32ca69a0d8feaeca6c555e0141ec9b159048dc9dc50dc370cc83eb","format":"3","functions":["a","b"],"volume":"v=1","address":"\ufffd1"}}"#,
+            quoted(path.as_os_str())
         )
     );
     let empty = scratch.0.join("e");
@@ -137,8 +138,8 @@ fn the_mappings_facts_follow_the_bytes() {
     assert_eq!(
         facts(empty.as_os_str()).expect("facts"),
         format!(
-            r#"{{"path":"{}","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","format":null,"functions":[],"volume":null,"address":null}}"#,
-            empty.display()
+            r#"{{"path":{},"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","format":null,"functions":[],"volume":null,"address":null}}"#,
+            quoted(empty.as_os_str())
         )
     );
     let link = scratch.0.join("link");
@@ -159,8 +160,8 @@ fn a_redundant_spelling_opens_the_file_and_keeps_its_text() {
         assert_eq!(
             facts(&spelled).expect("facts"),
             format!(
-                r#"{{"path":"{}{suffix}","sha256":"f83c8ebc16969e69f7098688dbfffdb3d4c763d9e58ac89e5252638f30638f5f","format":"1","functions":[],"volume":null,"address":null}}"#,
-                path.display()
+                r#"{{"path":{},"sha256":"f83c8ebc16969e69f7098688dbfffdb3d4c763d9e58ac89e5252638f30638f5f","format":"1","functions":[],"volume":null,"address":null}}"#,
+                quoted(&spelled)
             )
         );
     }
@@ -176,14 +177,16 @@ fn the_recorded_path_holds_each_byte_of_the_name() {
     let path = OsStr::from_bytes(&name);
     fs::write(path, b"").expect("written");
     let recorded = mappings_facts(path).expect("facts");
+    let scratch_text = quoted(scratch.0.as_os_str());
+    let prefix = scratch_text
+        .strip_suffix('"')
+        .expect("a JSON string ends with a quote");
     assert_eq!(
         json::text(recorded.get("path").expect("a path")),
-        format!(r#""{}/m\u00e9\udcff""#, scratch.0.display())
+        format!(r#"{prefix}/m\u00e9\udcff""#)
     );
 }
 
-/// An empty path, an absent path, a name too long to look up, a directory and a FIFO give none, and
-/// the FIFO's open does not wait for a writer.
 #[test]
 fn a_path_that_is_no_regular_file_gives_none() {
     let scratch = Scratch::new("launch-none");
@@ -194,65 +197,31 @@ fn a_path_that_is_no_regular_file_gives_none() {
         None
     );
     assert_eq!(mappings_facts(scratch.0.as_os_str()), None);
-    let fifo = scratch.0.join("fifo");
-    let made = Command::new("/usr/bin/mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo starts");
-    assert!(made.success());
-    assert!(
-        fs::symlink_metadata(&fifo)
-            .expect("the FIFO stands")
-            .file_type()
-            .is_fifo()
-    );
-    let probe = fifo.clone();
-    let none = within("the FIFO's facts", move || {
-        mappings_facts(probe.as_os_str()).is_none()
-    });
-    assert!(none);
 }
 
-/// A FIFO at the path is not opened: a writer blocked in its open of the FIFO stays blocked after
-/// [`mappings_facts`] gives none, and the control, a nonblocking reader's open, releases it.
+/// The test checks two independent results: `mappings_facts` returns `None` for the FIFO, and the
+/// watch records zero opens during the probe. The control, a nonblocking reader's open of the same
+/// FIFO, queues one event.
 #[test]
 fn a_fifo_at_the_path_is_not_opened() {
     let scratch = Scratch::new("launch-fifo-open");
-    let fifo = scratch.0.join("fifo");
-    let made = Command::new("/usr/bin/mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo starts");
-    assert!(made.success());
-    let opened = scratch.0.join("opened");
-    let mut writer = Command::new("/bin/sh")
-        .args(["-c", "exec 3>\"$0\"; : > \"$1\""])
-        .arg(&fifo)
-        .arg(&opened)
-        .spawn()
-        .expect("the writer starts");
-    let wchan = format!("/proc/{}/wchan", writer.id());
-    let end = Instant::now() + Duration::from_secs(10);
-    while fs::read_to_string(&wchan).ok().as_deref() != Some("wait_for_partner") {
-        assert!(Instant::now() < end, "the writer waits in the FIFO's open");
-        thread::sleep(Duration::from_millis(10));
-    }
-    let probe = fifo.clone();
-    assert!(within("the FIFO's facts", move || {
-        mappings_facts(probe.as_os_str()).is_none()
-    }));
-    thread::sleep(Duration::from_millis(300));
-    let still = !opened.exists();
+    let pipe = scratch.0.join("fifo");
+    fifo(&pipe);
+    let mut opens = Opens::of(&pipe);
+    let (probe, blocked) = (pipe.clone(), pipe.clone());
+    assert!(released(
+        "the FIFO's facts",
+        move || mappings_facts(probe.as_os_str()).is_none(),
+        || partner(&blocked),
+    ));
+    assert!(!opens.any(), "the FIFO was opened");
     let reader = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(&fifo)
+        .open(&pipe)
         .expect("the control's reader opens");
-    let status = writer.wait().expect("the writer is reaped");
+    assert!(opens.any(), "the control's open is seen");
     drop(reader);
-    assert!(status.success());
-    assert!(opened.exists(), "the control's open releases the writer");
-    assert!(still, "the FIFO was opened");
 }
 
 /// The facts come from the bytes handed in alone: no file stands at the recorded path.
@@ -264,8 +233,8 @@ fn the_facts_are_those_of_the_bytes_handed_in() {
     assert_eq!(
         json::text(&Value::Object(facts)),
         format!(
-            r#"{{"path":"{}","sha256":"{}","format":"2","functions":["b"],"volume":"v","address":null}}"#,
-            path.display(),
+            r#"{{"path":{},"sha256":"{}","format":"2","functions":["b"],"volume":"v","address":null}}"#,
+            quoted(path.as_os_str()),
             crate::python::hexdigest(b"format=2\nnvme.bdf=b\nnvme.volume=v\n")
         )
     );
@@ -278,8 +247,8 @@ fn the_facts_are_those_of_the_bytes_handed_in() {
 fn a_name_with_an_equals_sign_starts_no_git() {
     let scratch = Scratch::new("launch-equals");
     let calls = scratch.0.join("calls");
-    let body = format!("printf 'ran\\n' >> '{}'; printf 'abc\\n'", calls.display());
-    let mut environ = stand_in(&scratch, "ok", &body);
+    let body = "printf 'ran\\n' >> \"$calls\"; printf 'abc\\n'";
+    let mut environ = stand_in(&scratch, "ok", body);
     environ.push((OsString::from("MODE=debug"), OsString::from("1")));
     match git_revision(Path::new("/top"), &environ) {
         Err(RevisionError::Start(error)) => {
@@ -295,4 +264,133 @@ fn a_name_with_an_equals_sign_starts_no_git() {
         "abc"
     );
     assert_eq!(fs::read_to_string(&calls).expect("logged"), "ran\n");
+}
+
+/// The FIFO partner lets the probe finish if opening the FIFO blocks while waiting for a writer.
+#[test]
+fn an_opened_object_of_another_type_gives_none() {
+    let scratch = Scratch::new("launch-opened");
+    let pipe = scratch.0.join("fifo");
+    fifo(&pipe);
+    let mut opens = Opens::of(&pipe);
+    let (probe, blocked) = (pipe.clone(), pipe.clone());
+    let read = released(
+        "the open of a FIFO without a writer",
+        move || super::regular_bytes(probe.as_os_str()),
+        || partner(&blocked),
+    );
+    assert_eq!(read, None);
+    assert!(opens.any(), "the FIFO is opened before its type is read");
+    assert_eq!(super::regular_bytes(OsStr::new("/dev/null")), None);
+    assert_eq!(super::regular_bytes(scratch.0.as_os_str()), None);
+    let file = scratch.0.join("m");
+    fs::write(&file, b"format=1\n").expect("written");
+    assert_eq!(
+        super::regular_bytes(file.as_os_str()),
+        Some(b"format=1\n".to_vec())
+    );
+}
+
+#[test]
+fn the_type_check_reads_the_opened_descriptor_and_not_the_name() {
+    let scratch = Scratch::new("launch-descriptor");
+    let path = scratch.0.join("m");
+    fifo(&path);
+    let opened = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&path)
+        .expect("the FIFO opens with no writer");
+    fs::remove_file(&path).expect("removed");
+    fs::write(&path, b"format=1\n").expect("written");
+    assert!(fs::metadata(&path).expect("the name resolves").is_file());
+    assert_eq!(super::opened_bytes(opened), None);
+    let regular = fs::File::open(&path).expect("the regular file opens");
+    assert_eq!(super::opened_bytes(regular), Some(b"format=1\n".to_vec()));
+}
+
+/// [`a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits`] runs this probe in a
+/// separate process to isolate changes to standard descriptors and SIGCHLD handling.
+#[test]
+fn start_probe() {
+    let Some(directory) = chosen("hardware_host::launch::tests::start_probe") else {
+        return;
+    };
+    let attempt = |present: bool| {
+        let path = if present { "bin" } else { "empty" };
+        let environ = vec![(
+            OsString::from("PATH"),
+            directory.join(path).into_os_string(),
+        )];
+        match git_revision(Path::new("/top"), &environ) {
+            Ok(revision) => format!("revision {revision}"),
+            Err(RevisionError::Start(error)) => match error.raw_os_error() {
+                Some(code) => format!("os error {code}"),
+                None => format!("refused: {error}"),
+            },
+            Err(other) => format!("other: {other}"),
+        }
+    };
+    let outcome = start_modes(&directory, &directory.join("bin/git"), attempt);
+    fs::write(directory.join("outcome"), outcome.join("\n")).expect("the outcome is written");
+    finished(&directory);
+}
+
+/// The empty `PATH` directory makes the check order observable: closing descriptors 0 and 1 changes
+/// the result from `ENOENT` to a descriptor error. `git_revision` rejects an ignored `SIGCHLD` or
+/// `SA_NOCLDWAIT` before launch.
+#[test]
+fn a_revision_needs_the_standard_descriptors_and_a_sigchld_that_waits() {
+    let run = |mode: &str| {
+        let scratch = Scratch::new("launch-start");
+        fs::write(scratch.0.join("mode"), mode).expect("written");
+        fs::create_dir(scratch.0.join("empty")).expect("made");
+        stand_in(
+            &scratch,
+            "bin",
+            "printf 'ran\\n' >> \"$calls\"; printf 'abc\\n'",
+        );
+        alone(
+            "hardware_host::launch::tests::start_probe",
+            &scratch.0,
+            (mode == "full").then_some("ulimit -n 64"),
+        );
+        fs::read_to_string(scratch.0.join("outcome")).expect("the probe ran")
+    };
+    let refusal = |found: &str| {
+        format!(
+            "refused: the standard descriptors are not all open and inheritable ({found}), so no \
+             child is started"
+        )
+    };
+    let closed = refusal("closed: 0, 1");
+    assert_eq!(
+        run("closed"),
+        format!(
+            "os error {}\n{closed}\n{closed}\nstarted: false",
+            libc::ENOENT
+        )
+    );
+    assert_eq!(
+        run("full"),
+        format!("{}\nstarted: false", refusal("closed: 0"))
+    );
+    assert_eq!(
+        run("close-on-exec"),
+        format!(
+            "{}\nstarted: false\nrevision abc\nstarted: true",
+            refusal("close-on-exec: 0")
+        )
+    );
+    for (mode, reason) in [
+        ("ignored", crate::process::SIGCHLD_IGNORED),
+        ("nocldwait", crate::process::SIGCHLD_NOCLDWAIT),
+    ] {
+        assert_eq!(run(mode), format!("refused: {reason}\nstarted: false"));
+    }
+    assert_eq!(run("default"), "revision abc\nstarted: true");
+    assert_eq!(
+        run("record-lock"),
+        "before: held\nrevision abc\nafter: held\nafter a closed duplicate: free"
+    );
 }
