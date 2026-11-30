@@ -453,7 +453,8 @@ The code tells a volume of another format from a damaged one by the root pair:
 - A root whose magic and role match, whose version differs from `VERSION` and whose crc checks over the whole block
   is a whole root another build wrote (`Undecodable::Foreign`). When a slot holds one and neither slot holds a valid
   root of this build's version, the bootstrap ends `MetadataOutcome::ForeignFormat { slot, version }` (FOREIGN-FORMAT
-  in `storage/recovery/root.rs`), cold or warm, with no other read and no write. The owner's entry reads
+  in `storage/recovery/root.rs`), cold or warm, with no other read and no write; the sealed items below state
+  the one root a cold attach refuses and a warm one reads as invalid. The owner's entry reads
   `entries.metadata` `foreign-format` and `entries.readiness` `withheld`, and the bring-up parks with `Exit::Retire`
   at the tenure's `(g, owner, E)` (STORED-FORMAT-RETIRES in `host/serve.rs`): the retirement request a restart
   refused on `Check::Volume` raises. A bring-up whose authority withdrew with no flip request before the refusal
@@ -471,23 +472,33 @@ The code tells a volume of another format from a damaged one by the root pair:
   such an area a root whose magic matches, whose version or recorded layout differs from this build's and whose crc
   fails is a torn landing: it reads as an invalid root, the slot holds no root, and the cold attach decides over
   the other slot, so the entry reads neither `unsupported` nor the mismatch of another recorded layout for it. Two
-  slots that both read so wait unformatted. A whole root of another version or of another recorded layout, whose
-  crc checks, refuses as the two items above and `MetadataOutcome::FormatMismatch` state, with no write. Rows
+  slots that both read so end the attach `MetadataOutcome::Unformatted` with no write, and the host bring-up and
+  the soak then format the volume (`turn_up` in `host/serve.rs`). A whole root of another version or of another
+  recorded layout, whose crc checks, refuses with no write: as the `Foreign` and `Unsupported` items above state
+  for another version, and `MetadataOutcome::FormatMismatch` for another recorded layout. Rows
   `root-invalid`, `root-unsupported` and `root-format` of the corruption table in `storage/recovery/mod.rs` state
   the rule.
 - On such a sealed area a cold attach reads a root that an earlier format wrote under a longer unit at its
-  recorded length. A slot whose first block has the magic and records a longer unit that fits the root area (8192,
-  12288 or 16384 bytes for a 4096-byte area block) is read one 4096-byte read at a time and judged by the crc over
-  the whole recorded block: a root that verifies keeps its refusal with no write, and one that fails is torn. Once
-  slot A began such a read, slot B is read at the byte the longer layout puts it, and before a pair of invalid slots
-  ends unformatted the attach reads the slot B position of each longer layout the same way, so a whole root there
-  refuses with no write. A read of those that fails or comes short ends
-  `MetadataOutcome::SlotUnreadable { slot }` with no write (`probe` and WIDER-ROOT-READ in
-  `storage/recovery/root.rs`). A warm attach on a sealed area reads each root slot once and judges it on those
-  4096 bytes: a whole root of a longer unit, of this version or another, fails the crc over them and reads as an
-  invalid root, so the warm attach goes on to its load, where the two items above say `foreign-format`
+  recorded length. A slot A whose first block has the magic and records a longer unit that is a whole number of
+  4096-byte blocks and fits the root area (8192, 12288 or 16384 bytes) is read one 4096-byte read at a time and
+  judged by the crc over the whole recorded block: a root that verifies keeps its refusal with no write, and one
+  that fails is torn. A root that records any other unit is judged on the 4096 bytes held. After a slot A that
+  verified, slot B is read at the byte the longer layout puts it. After a slot A that is torn, slot B is read at
+  byte 4096 as one sealed block, whatever unit its header records, and a valid root there is the volume's own.
+- Before a sealed cold attach writes, a RESET over the volume's own root as well as the end as unformatted, it
+  reads the slot B position of each longer layout (bytes 8192, 12288 and 16384) the same way. A whole root there
+  refuses with no write, also beside a valid sealed root and also behind a format request: the entry reads
+  `format-mismatch` for a root of this version under the longer unit, `unsupported` for a root of another version
+  beside a valid sealed root, and `foreign-format` for a root of another version with no valid root beside it. A
+  position that holds no root of its unit, or a root whose crc fails, changes nothing: the RESET or the
+  unformatted end stands. A sealed cold attach so makes five root-area reads ahead of its first write, and more
+  where a header records a longer unit. A read of those that fails or comes short ends
+  `MetadataOutcome::SlotUnreadable { slot }` with no write (`probe` and `beside` in `storage/recovery/root.rs`).
+- A warm attach on a sealed area reads each root slot once and judges it on those 4096 bytes: a whole root of a
+  longer unit, of this version or another, fails the crc over them and reads as an invalid root, so the warm
+  attach goes on to its load, where the `Foreign` item above says `foreign-format` for a cold attach
   (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
-  On `ebs` and on every area admitted as atomic the two items above hold as written.
+  On `ebs` and on every area admitted as atomic the `Foreign` and `Unsupported` items above hold as written.
 - A whole root of another version beside a slot whose probe read failed is undecided: the unread slot may hold a
   valid root of this version. The attach, cold or warm, ends `MetadataOutcome::SlotUnreadable { slot }` at the
   failed slot, the owner's entry reads `entries.metadata` `slot-unreadable`, and the bring-up holds with no

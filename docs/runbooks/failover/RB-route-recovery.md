@@ -87,9 +87,9 @@ carries only beside `entries.metadata` `unloadable` (`Owner::report_entry_at` in
 `unsupported` refused its volume's root blocks: a root's version differs from this build's and its crc does not
 check, the mark a damaged version field leaves, or a whole root of another version stands beside a valid root of this
 one. On an `nvme` or `hdd` device whose metadata area is admitted as sealed blocks, a root of another version or
-recorded layout whose crc fails is a torn write, reads as an invalid root and holds no attach (row `root-invalid`
-of the corruption table in `storage/recovery/mod.rs`), so there `unsupported` names a block of another version
-whose crc checks. On such an area a warm attach judges a root of a longer unit on the 4096 bytes of its one read,
+recorded layout whose crc fails is a torn write, reads as an invalid root and holds no attach (the sealed items of
+[RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) state the rule), so there `unsupported`
+names a block of another version whose crc checks. On such an area a warm attach judges a root of a longer unit on the 4096 bytes of its one read,
 where its crc fails, so that root reads invalid and raises neither `unsupported` nor `foreign-format`
 ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). The host holds
 the volume without formatting it. The shard counts in `shard-blocked` while the entry reads
@@ -104,7 +104,9 @@ An entry that reads `entries.metadata` `foreign-format` holds a volume whose who
 version wrote, with no valid root of this build's version beside it. Every attach probes both root slots before any
 other read, a restart or takeover whose shard record names a checkpoint included (the root gate that section of
 RB-blocker describes), so the entry reads the same label cold and warm, its bring-up parks with a retirement
-request, and neither `unsupported` nor `load-refused` arises for it. Open RB-blocker at step 1 for the shard the
+request, and neither `unsupported` nor `load-refused` arises for it. The one exception is the root of a longer
+unit on a sealed area that the paragraph above names: a cold attach reads it whole and refuses, and a warm attach
+reads it as invalid. Open RB-blocker at step 1 for the shard the
 same way; the section's step M3 serves the request through [RB-retirement](RB-retirement.md).
 
 A warm attach over a root pair that shows no format goes on to its load: a root whose version field is damaged, or

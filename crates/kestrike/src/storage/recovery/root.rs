@@ -16,10 +16,10 @@ use super::MetadataOutcome;
 use super::block::{
     self, Fold, Folded, FormatId, Header, Layout, PAYLOAD, Role, Undecodable, field,
 };
-use super::layout::{ROOT_BLOCKS, Slot, UNIT_BYTES, first_slot};
+use super::layout::{Slot, first_slot};
 use super::persisted::Area;
 use super::session::Session;
-use crate::failover::records::ROOT_UNITS;
+use crate::failover::records::MAX_ROOT_UNIT;
 
 const INCARNATION_AT: usize = PAYLOAD;
 const START_AT: usize = PAYLOAD + 8;
@@ -158,7 +158,7 @@ pub(crate) enum Probe {
     Read(Wide),
 }
 
-/// A cold probe's read of a root that records a longer unit, one area block at a time (WIDER-ROOT-READ).
+/// A cold probe's read of a root that records a longer unit, one area block at a time ([`probe`]).
 #[derive(Debug)]
 pub(crate) struct Wide {
     /// The fold in progress; `None` while the next read is the first block of a candidate root.
@@ -175,7 +175,9 @@ impl Wide {
         Self {
             fold: None,
             next: block,
-            expect: u32::try_from(block * u64::from(area.layout().unit)).ok(),
+            expect: block
+                .checked_mul(u64::from(area.layout().unit))
+                .map(|unit| u32::try_from(unit).unwrap_or(u32::MAX)),
         }
     }
 
@@ -209,20 +211,21 @@ impl Wide {
     }
 }
 
-/// The area blocks at which a longer layout that fits the root area puts its slot B: one for each unit above the area's that is a whole number of its blocks, up to the root area's half.
+/// A layout with unit `n * area.layout().unit` places slot B at area block `n`. For longer layouts, `n` starts at 2 and the unit is at most [`MAX_ROOT_UNIT`].
 pub(crate) fn candidates(area: &Area) -> std::ops::RangeInclusive<u64> {
-    2..=ROOT_UNITS * UNIT_BYTES / ROOT_BLOCKS / u64::from(area.layout().unit)
+    2..=MAX_ROOT_UNIT / u64::from(area.layout().unit)
 }
 
 /// Decodes the root slot `slot` of `area` from `block`, the slot's first area block, for a cold bootstrap when `cold` holds and for a warm one otherwise.
 ///
-/// WIDER-ROOT-READ: on a sealed area a cold bootstrap gets `Read` when the block has the root magic and records a longer unit that [`Fold::begin`] admits, whatever its version. The reads take that root at its recorded length, one area block at a time, and classify the slot by the crc32c over the whole root: a match keeps [`decode`]'s layout or version refusal and a mismatch reads `Invalid`. The bootstrap then reads slot B where the longer layout puts it ([`Wide::candidate`]), and before a pair of invalid slots ends unformatted it reads each of [`candidates`] the same way, so a whole root of a longer layout keeps its refusal.
+/// On a sealed area, a cold bootstrap gets `Read` for slot A when the root magic matches and [`Fold::begin`] admits the recorded longer unit, regardless of version. The bootstrap computes crc32c over the recorded length, one area block at a time. A match yields the refusal [`Fold::begin`] selected by version and role and directs the slot B read to [`Wide::candidate`]. A mismatch yields `Invalid`; the bootstrap then decodes slot B from its single sealed block. Before writing a RESET or returning `Unformatted`, the bootstrap checks each of [`candidates`] with the same whole-root read. A verified root yields the refusal from [`beside`].
 ///
 /// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes.
 pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, cold: bool) -> Probe {
     let sealed = area.block_write() == BlockWrite::Sealed;
     if cold
         && sealed
+        && slot == Slot::A
         && let Some(fold) = Fold::begin(crc, area.layout(), block, Role::Root, None)
     {
         return Probe::Read(Wide {
@@ -247,6 +250,18 @@ pub(crate) type Probed = Option<Result<(FormatId, Root), Undecodable>>;
 
 fn valid(probed: &Probed) -> Option<&(FormatId, Root)> {
     probed.as_ref()?.as_ref().ok()
+}
+
+/// [`beside`] treats `whole`, the root at a longer layout's slot B candidate, as slot B for [`validate`]. It pairs `whole` with the first valid sealed probe (`a` before `b`), or with an invalid probe if both are invalid. A root of this version yields `FormatMismatch`. A root of another version yields `Unsupported` at slot B beside a valid probe and the refusal from [`foreign`] beside two invalid probes.
+pub(crate) fn beside(a: &Probed, b: &Probed, whole: Undecodable) -> MetadataOutcome {
+    let invalid: Probed = Some(Err(Undecodable::Invalid));
+    let peer = [a, b]
+        .into_iter()
+        .find(|probed| valid(probed).is_some())
+        .unwrap_or(&invalid);
+    validate(peer, &Some(Err(whole)))
+        .err()
+        .unwrap_or(MetadataOutcome::FormatMismatch)
 }
 
 /// The attach's bootstrap after both root slots were probed.
