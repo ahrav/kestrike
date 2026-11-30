@@ -1557,6 +1557,11 @@
      "path": "crates/kestrike/src/failover/report.rs",
      "symbol": "pub(crate) fn authenticated",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/planned/machine.rs",
+     "symbol": "fn withdrawn",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1701,6 +1706,21 @@
      "path": "crates/kestrike/src/host/duties.rs",
      "symbol": "fn stepped",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/checkpoint.rs",
+     "symbol": "pub fn publish",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+     "symbol": "pub fn publication_due",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn settle",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1785,6 +1805,16 @@
      "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
      "symbol": "pub struct Observation",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/run.rs",
+     "symbol": "pub enum Exit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/status.rs",
+     "symbol": "pub fn publish",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1811,6 +1841,21 @@
     {
      "path": "crates/kestrike/src/failover/report/status/build.rs",
      "symbol": "pub fn finish",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "fn seal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "pub(crate) fn held_entry",
      "sha256": null
     }
    ],
@@ -1881,6 +1926,16 @@
     {
      "path": "crates/kestrike/src/storage/store/watermark.rs",
      "symbol": "pub enum Regression",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn client_withdrawn",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "fn seal",
      "sha256": null
     }
    ],

@@ -5400,6 +5400,58 @@ class Runbooks(unittest.TestCase):
             self.assertIn("whose ticks can read `verifying` or `admitting`",
                           verification.group().partition("the gate's own retry of a resumed handoff")[2])
 
+    def test_a_committed_store_runbook_reads_a_failed_watermark_log_through_the_rerun_that_follows_it(self):
+        # A completion that shows the store client withdrawn ends the incarnation `Rerun::Withdrawn`, and the next
+        # incarnation opens an admitted client over the log as it stands. So the entry's alarm can read `clear`
+        # again and the host can write again with nothing repaired, and steps L1 and L2 say so.
+        read = self.step("RB-store-degraded.md", "L1")
+        invariant = read.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        for mark in ("`Rerun::Withdrawn`", "next incarnation"):
+            with self.subTest("step L1 Expected invariant", mark=mark):
+                self.assertIn(mark, invariant)
+        deviation = read.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        with self.subTest("step L1 Deviation"):
+            self.assertIn("reads `clear` on a later report", deviation)
+        # The agent seals an entry only from a fresh status, so an ended process that nothing reruns leaves the
+        # report with no entry for the volume, and the alarm, quiet on a missing entry, ends with no repair.
+        for mark in ("A later report holds no entry for the volume", "`Agent::seal` in `host/agent.rs`",
+                     "shows no repair of the log either"):
+            with self.subTest("step L1 Deviation, the entry that left the report", mark=mark):
+                self.assertIn(mark, deviation)
+        with self.subTest("step L2 keeps no client withdrawn across a rerun"):
+            self.assertNotIn("or the client stays withdrawn", self.step("RB-store-degraded.md", "L2"))
+        text = (ROOT / rd.RUNBOOKS / "RB-store-degraded.md").read_text(encoding="utf-8")
+        # A view's completion returns the exit its poll names ahead of the rerun, and such an exit can park the
+        # process until a role read on the withdrawn client ends it. A client opens only over a log that reloads.
+        section = text.partition("## A host owner's failed watermark log")[2].partition("### Step L1")[0]
+        for mark in ("`viewed` in `host/duties.rs`", "`Rerun::Records`"):
+            with self.subTest("the section, a view's completion whose poll names an exit", mark=mark):
+                self.assertIn(mark, " ".join(section.split()))
+        with self.subTest("step L1 Expected invariant, a view's completion whose poll names an exit"):
+            self.assertIn("`Rerun::Records`", invariant)
+        repair = self.step("RB-store-degraded.md", "L2")
+        for part in (repair.partition("**Action:**")[2].partition("- **Expected invariant:**")[0],
+                     repair.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]):
+            with self.subTest("step L2 opens a client only where the log reloads", part=part[:40]):
+                self.assertIn("where the log reloads", part)
+        # A rerun's session comes from its own acknowledged write, so on the path where the entry reads `clear`
+        # again the shard record can read otherwise than step L1 first read it. The Verification row asks for the
+        # unchanged record under `log` alone, and under `clear` for the tenure and the `ver` that read found.
+        verification = re.search(r"^\| Verification \|.*$", text, re.M)
+        assert verification is not None
+        log = verification.group().partition("A host owner's failed watermark log (steps L1 and L2):")[2]
+        kept, _, rerun = log.partition("; or the entry reads `clear` on a later report")
+        with self.subTest("Verification, the record reads as step L1 read it under `log` alone"):
+            self.assertIn("reads as step L1 read it", kept)
+            self.assertNotIn("reads as step L1 read it;", rerun)
+        for mark in ("the shard record's `ver` at that read are recorded with the escalation",
+                     "`Rerun` in `host/exit.rs`", "the escalation is acknowledged"):
+            with self.subTest("Verification, the rerun's branch", mark=mark):
+                self.assertIn(mark, rerun)
+        with self.subTest("Verification, the branch of an entry that left the report"):
+            self.assertIn("; or a later report holds no entry for the volume, and the last report that held it",
+                          rerun)
+
     def test_a_runbook_item_cites_an_index_entry(self):
         slug = SLUG
         record = edited(lambda r: item(r, "runbook-coverage").update(source=f"runbook:{slug}"))
@@ -5659,6 +5711,80 @@ def still_counts(rows, entries, read):
     return found
 
 
+STORE_ALARM = "zones.store.alarm"
+JOURNAL_LINE = "`ClientWithdrawn`"
+CODE_SPAN = re.compile(r"`[^`]*`")
+
+
+def decision_cells(text, alarm):
+    """The cells of the one decision-table line of `text` that leads with `alarm` (`table_lines`), each stripped: its
+    id, severity, meaning, first read and procedure. None where no line leads with it, or more than one."""
+    lines = [line for found, line in table_lines(text) if found == alarm]
+    return [cell.strip() for cell in lines[0].strip().strip("|").split("|")] if len(lines) == 1 else None
+
+
+def journal_unread(rows, entries, read):
+    """Each alarm row, as (id, file), that reads the reconciler's own store alarm (its `signal` is STORE_ALARM), whose
+    index entry is an investigation guide, and whose decision-table line does not name the journal's
+    `ClientWithdrawn` line ahead of every other name in its first-read cell: the cell's first code span is another
+    one, or the cell or the line is absent. The service ends its run on every such alarm. A publish that fails on
+    the withdrawing tick can replace `status.sealed`, which the alarm reads, and leave `status.json` at the tick
+    before, so the journal line is the read that decides, and a cell that names a status field ahead of it sends
+    the reader to the stale document first. `read` maps a guide's repository path to its text."""
+    guides = {e["id"]: e["file"] for e in entries if e["kind"] == "investigation"}
+    found = []
+    for row in rows:
+        path = guides.get(row["runbook"])
+        if path is None or row["signal"] != STORE_ALARM:
+            continue
+        first = CODE_SPAN.search("".join((decision_cells(read(path), row["id"]) or [])[3:4]))
+        if first is None or first.group() != JOURNAL_LINE:
+            found.append((row["id"], path))
+    return found
+
+
+WARM_UP_FLAG = "zones.flags.warm-up"
+
+
+def passages(text):
+    """The passages of a guide's `text`, each with its runs of whitespace as one blank: a line that leads with `|`,
+    by itself, and each run of other lines up to an empty line or a table line."""
+    found, run = [], []
+    for line in [*text.splitlines(), ""]:
+        if line.strip() and not line.startswith("|"):
+            run.append(line)
+            continue
+        if run:
+            found.append(" ".join(" ".join(run).split()))
+            run = []
+        if line.strip():
+            found.append(" ".join(line.split()))
+    return found
+
+
+def unheld(rows, entries, read):
+    """Each alarm row, as (id, file), whose guard names the warm-up hold (WARM_UP_FLAG), whose index entry is an
+    investigation guide, and which that guide leaves untold or tells without the hold: no passage of the guide
+    (`passages`) names the row's id beside the words `this tree`, or one that does has no sentence (`sentences`)
+    that holds the word `warm-up` and the word `quiet`. On this tree's service the report source answers for no
+    host, so the hold stays on for a run whose every admitted directory listed a host in the zone, and the hold
+    keeps every record of such a row from its series. So the guide says what the row does on this tree, which is
+    to stay quiet, and names the hold in the sentence that says so: a passage that names the hold and says the row
+    fires under it tells the reader the opposite. `read` maps a guide's repository path to its text."""
+    guides = {e["id"]: e["file"] for e in entries if e["kind"] == "investigation"}
+    found = []
+    for row in rows:
+        path = guides.get(row["runbook"])
+        if path is None or not any(guard["field"] == WARM_UP_FLAG for guard in row["guard"]):
+            continue
+        told = [passage for passage in passages(read(path))
+                if "this tree" in passage and row["id"] in NAMED_ID.findall(passage)]
+        if not told or not all(any("warm-up" in part and "quiet" in part for part in sentences(passage))
+                               for passage in told):
+            found.append((row["id"], path))
+    return found
+
+
 def committed(path):
     """The committed bytes of repository `path`, decoded as UTF-8."""
     return (ROOT / path).read_text(encoding="utf-8")
@@ -5736,6 +5862,180 @@ class RouteGuides(unittest.TestCase):
                      "`report-forged`\n",
                      "`report-forged`\n"):
             self.assertEqual(still_counts(rows, entries, lambda path, t=text: t), [("report-forged", guide)], text)
+
+    def test_each_committed_guide_reads_the_journal_first_for_a_row_on_the_reconcilers_store_alarm(self):
+        catalog = json.loads(committed(ALARMS))
+        entries = json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]
+        self.assertEqual(journal_unread(catalog["rows"], entries, committed), [])
+        guides = {e["id"] for e in entries if e["kind"] == "investigation"}
+        judged = {r["id"] for r in catalog["rows"] if r["signal"] == STORE_ALARM and r["runbook"] in guides}
+        self.assertLessEqual({"store-regression-reconciler", "store-instance-change-reconciler"}, judged)
+
+    def test_a_guide_whose_row_on_the_reconcilers_store_alarm_reads_the_status_first_is_reported(self):
+        guide = f"{rd.RUNBOOKS}RB-route-store.md"
+        entries = [{"id": "RB-route-store", "file": guide, "kind": "investigation"},
+                   {"id": "RB-store-degraded", "file": f"{rd.RUNBOOKS}RB-store-degraded.md", "kind": "procedure"}]
+        rows = [{"id": a, "runbook": slug, "signal": signal} for a, slug, signal in (
+            ("store-instance-change-reconciler", "RB-route-store", STORE_ALARM),
+            ("store-instance-change", "RB-route-store", "entries.watermark"),
+            ("store-unknown-rate-reconciler", "RB-store-degraded", STORE_ALARM))]
+        line = "| `{}` | page | x | {} | [RB-store-degraded](RB-store-degraded.md#store-restore) |\n"
+        host = line.format("store-instance-change", "`entries.watermark`")
+        journal = "the journal's last `ClientWithdrawn` line, then `store_alarm`"
+        named = line.format("store-instance-change-reconciler", journal)
+        self.assertEqual(journal_unread(rows, entries, lambda path: named + host), [])
+        # The status alone, the status ahead of the journal line, the journal line named in another cell, no line
+        # and a line of another shape each leave the row's first read at a document that can hold the tick before.
+        for text in (line.format("store-instance-change-reconciler", "`store_alarm`"),
+                     line.format("store-instance-change-reconciler",
+                                 "`store_alarm`, then the journal's last `ClientWithdrawn` line"),
+                     line.format("store-instance-change-reconciler",
+                                 "`status.json`, whose `store_alarm` the journal's last `ClientWithdrawn` line confirms"),
+                     named.replace("| x |", f"| {journal} |").replace(f"| {journal} | [", "| `store_alarm` | ["),
+                     "",
+                     f"| `store-instance-change-reconciler` | page | {journal} |\n"):
+            self.assertEqual(journal_unread(rows, entries, lambda path, t=text: t + host),
+                             [("store-instance-change-reconciler", guide)], text)
+
+    def test_the_committed_store_guide_sends_a_host_log_withdrawal_that_reads_clear_again_to_the_step_that_escalates_it(
+            self):
+        # A host owner's client that withdrew under `log` ends with its incarnation, and the next incarnation's
+        # client starts admitted over the watermark log as it stands. So `clear` on a later report shows no repair,
+        # and step G1 sends that read to step L1 of the store runbook, whose Deviation records it and escalates.
+        step = STEP_G1.search(committed(f"{rd.RUNBOOKS}RB-route-store.md"))
+        deviation = step and STEP_DEVIATION.search(step.group())
+        assert deviation is not None
+        text = " ".join(deviation.group(1).split())
+        with self.subTest("the read that is no end of the condition"):
+            self.assertIn("`store-regression` on an entry that read `log` and reads `clear` on a later report", text)
+        with self.subTest("the entry that left the report is no end of the condition either"):
+            self.assertIn("or that a later report no longer holds", text)
+        with self.subTest("the code that starts the next client admitted"):
+            self.assertIn("`Client::open` in `storage/store/client.rs`", text)
+        sent = [part for part in sentences(text)
+                if ("RB-store-degraded.md", "step-l1-read-the-withdrawal") in GUIDE_LINK.findall(part)]
+        with self.subTest("the step that records the entry and escalates"):
+            self.assertEqual(["shows no repair of the log" in part for part in sent], [True])
+
+    def test_each_committed_guide_says_what_a_row_under_the_warm_up_hold_does_on_this_tree_and_names_the_hold(self):
+        catalog = json.loads(committed(ALARMS))
+        entries = json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]
+        self.assertEqual(unheld(catalog["rows"], entries, committed), [])
+        guides = {e["id"] for e in entries if e["kind"] == "investigation"}
+        self.assertTrue(any(guard["field"] == WARM_UP_FLAG for r in catalog["rows"] if r["runbook"] in guides
+                            for guard in r["guard"]))
+
+    def test_the_committed_standby_capacity_guide_ends_the_warm_up_hold_for_a_run_that_admitted_a_hostless_directory(
+            self):
+        # The survey's flag for the reports latches: one tick whose admitted directory lists no host in the zone
+        # sets it for the rest of the run. So the three guarded rows can fire in a run that admitted such a
+        # directory at some tick, also once a later directory lists a host.
+        closing = passages(committed(f"{rd.RUNBOOKS}RB-route-standby-capacity.md"))[-1]
+        for mark in ("in a run that admitted a directory with no host in the zone at some tick", "latches",
+                     "`survey` in `failover/zone_loop/plan.rs`"):
+            with self.subTest(mark=mark):
+                self.assertIn(mark, closing.partition("A row of the three fires on this tree only")[2])
+        with self.subTest("the hold's end is not tied to the directory of the tick that ended it"):
+            self.assertNotIn("whose warm-up hold ended on an admitted directory", closing)
+
+    def test_a_guide_that_leaves_a_row_under_the_warm_up_hold_untold_or_tells_it_without_the_hold_is_reported(self):
+        guide = f"{rd.RUNBOOKS}RB-route-standby-capacity.md"
+        entries = [{"id": "RB-route-standby-capacity", "file": guide, "kind": "investigation"},
+                   {"id": "RB-census", "file": f"{rd.RUNBOOKS}RB-census.md", "kind": "procedure"}]
+        held = [{"field": WARM_UP_FLAG, "in": [True]}, {"field": "zones.flags.store", "in": [False]}]
+        rows = [{"id": a, "runbook": slug, "guard": guard} for a, slug, guard in (
+            ("fresh-held-zone-host", "RB-route-standby-capacity", held),
+            ("need-fresh", "RB-route-standby-capacity", held[1:]),
+            ("census-refused-full", "RB-census", held))]
+        fires = ("On the service of this\ntree `fresh-held-zone-host` fires with any fresh need, as `need-fresh` and\n"
+                 "`census-refused-full` do.\n")
+        quiet = fires.replace("fires with", "stays quiet under the warm-up hold with")
+        line = "| `fresh-held-zone-host` | ticket | It fires on this tree. | `holds.zone_host` | Observation. |\n"
+        other = "| `need-fresh` | ticket | The row guards on no `zones.flags.warm-up`. | x | Observation. |\n"
+        # The hold is named in each passage that says what the row does on this tree, in a table line as outside one;
+        # a passage that names the row and says nothing of this tree owes no word of the hold.
+        for text in (quiet, quiet + "\n`fresh-held-zone-host` counts a fresh need.\n",
+                     line.replace("It fires", "The row guards on `zones.flags.warm-up` and stays quiet") + other):
+            self.assertEqual(unheld(rows, entries, lambda path, t=text: t), [], text)
+        # Told without the hold, to fire and to stay quiet, in a paragraph, in a table line whose neighbor names the
+        # hold, and in one passage of two; told to fire under the hold, in a paragraph, beside a sentence that is
+        # quiet about another thing, and in a table line; and untold: named in no passage, in a passage that says
+        # nothing of this tree, and in another passage than the words.
+        contrary = fires.replace("fires with", "fires while the warm-up hold stays on with")
+        for text in (fires, fires.replace("fires with", "stays quiet with"), line + other, quiet + "\n" + fires,
+                     contrary,
+                     contrary.rstrip() + " The page stays quiet at night.\n",
+                     line.replace("It fires", "The row guards on `zones.flags.warm-up` and fires"), "",
+                     fires.replace("of this\ntree", "of a\nwired tree"),
+                     "On the service of this tree the warm-up hold stays on.\n\n`fresh-held-zone-host` is quiet.\n",
+                     quiet.replace("`fresh-held-zone-host`", "`fresh-held-zone-hosts`")):
+            self.assertEqual(unheld(rows, entries, lambda path, t=text: t), [("fresh-held-zone-host", guide)], text)
+
+    def test_the_committed_deploy_guide_sends_each_restart_label_to_the_procedure_of_the_request_it_ends(self):
+        # The planned-exit machine restarts `planned` only for a requested same-host restart or a roll, and a
+        # transfer only `transfer-refused` or `transfer-unknown`. So the label names the request that ended: a wave's
+        # restart is watched in RB-wave, and a handoff's transfer in RB-handoff after the record read an unknown
+        # write asks for.
+        cells = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-deploy.md"), "exit-restarting")
+        assert cells is not None
+        with self.subTest("Means"):
+            self.assertIn("`Planned::withdrawn` in `failover/planned/machine.rs`", cells[2])
+        wave, handoff = ("RB-wave.md", "step-3-watch-the-wave"), ("RB-handoff.md", "step-3-watch-the-exit")
+        for label, links in (("restarting-planned", [wave]), ("restarting-transfer-refused", [handoff]),
+                             ("restarting-transfer-unknown", [("RB-unknown-write.md", ""), handoff])):
+            with self.subTest("Procedure", label=label):
+                self.assertEqual([GUIDE_LINK.findall(part) for part in sentences(cells[4]) if f"`{label}`" in part],
+                                 [links])
+
+    def test_the_committed_telemetry_guide_reads_a_missing_producer_by_the_agents_seal_and_health_rules(self):
+        # The gauge counts each owned role with no sealed entry of a phase other than `Standby`, a held restart's
+        # among them. The health bit falls with no wait for a held process, a parked or closing one included; the
+        # restart grace bounds silence alone.
+        cells = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-telemetry.md"), "producer-missing")
+        assert cells is not None
+        with self.subTest("Means"):
+            self.assertIn("`Agent::seal` in `host/agent.rs`", cells[2])
+        for mark in ("`Agent::healthy`", "phase `held`", "parked and closing included"):
+            with self.subTest("Procedure, the held case ahead of the grace", mark=mark):
+                self.assertIn(mark, cells[4].partition("`RESTART_GRACE_US`")[0])
+        with self.subTest("Procedure, the bit falls for more than a process silent past the grace"):
+            self.assertNotIn("Any other missing producer does not lower the health bit", cells[4])
+        # The host has one health bit, which any of its roles whose record names a standby on another host can
+        # lower. A record that names no such standby adds nothing to it and does not hold it up.
+        for mark in ("adds nothing to the host's health bit", "another shard of the host can still lower"):
+            with self.subTest("Procedure, a record that names no standby on another host", mark=mark):
+                self.assertIn(mark, cells[4])
+        with self.subTest("Procedure, one such record does not keep the host's bit up"):
+            self.assertNotIn("the bit does not fall", cells[4])
+
+    def test_the_committed_telemetry_guide_classes_a_silent_shard_as_the_builder_does_and_blocks_the_sealed_read(self):
+        # The builder reads a shard `Blocked` on a held restart's diagnostic entry in the owner's fresh report, and
+        # reads the owner's entry only for the shard's active volume. The count and the rows the row reads first are
+        # fields of the sealed status alone, whose read is blocked.
+        cells = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-telemetry.md"), "shard-silent")
+        assert cells is not None
+        for mark in ("`held_entry` in `failover/zone_loop/observe.rs`", "`2E - 2`", "active volume"):
+            with self.subTest("Read first, the builder's rule", mark=mark):
+                self.assertIn(mark, cells[3])
+        with self.subTest("Read first, the sealed status's fields"):
+            self.assertIn(rd.TBD, cells[3].partition("ONE-CLASSIFICATION")[0])
+        with self.subTest("Procedure, the count while the sealed read is blocked"):
+            self.assertIn("the count the alarm record carries", cells[4])
+
+    def test_the_committed_recovery_guide_names_no_row_that_reports_a_chain_that_stays_at_its_cap(self):
+        # `publication-stuck` reads the suffix log's own signal, which a log that is not open never raises, and an
+        # owner whose suffix open was refused at the chain's cap holds a closed log. So no row reports a chain that
+        # does not shorten: the row names the fields to compare across reports, and its escalation.
+        cells = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-recovery.md"), "chain-at-cap")
+        assert cells is not None
+        with self.subTest("Procedure, no row follows a chain that does not shorten"):
+            self.assertNotIn("`publication-stuck` if it does not", cells[4])
+        for mark in ("`publication_due` in `storage/recovery/suffix.rs`", "`settle` in `host/duties.rs`",
+                     "`{escalation_owner}`"):
+            with self.subTest("Procedure", mark=mark):
+                self.assertIn(mark, cells[4])
+        with self.subTest("Read first, the fields that show whether a publication can run"):
+            self.assertIn("`entries.checkpoint_age_us`", cells[3])
 
     def test_each_committed_runbook_header_agrees_with_its_index_entries(self):
         catalog = json.loads(committed(ALARMS))
