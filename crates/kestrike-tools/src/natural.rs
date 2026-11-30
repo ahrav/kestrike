@@ -133,6 +133,99 @@ impl Natural {
         limbs.push(carry);
         Ok(normal(limbs))
     }
+
+    pub(crate) fn times(&self, other: &Self) -> Result<Self, Refusal> {
+        let length = grown(self.limbs.len(), other.limbs.len())?;
+        let mut limbs = reserved(length)?;
+        limbs.resize(length, 0);
+        for (at, &a) in self.limbs.iter().enumerate() {
+            let mut carry = 0u64;
+            for (by, &b) in other.limbs.iter().enumerate() {
+                // (2⁶⁴ − 1)² + 2 (2⁶⁴ − 1) = 2¹²⁸ − 1, so the sum fits a u128.
+                let wide =
+                    u128::from(a) * u128::from(b) + u128::from(limbs[at + by]) + u128::from(carry);
+                limbs[at + by] = wide as u64;
+                carry = (wide >> 64) as u64;
+            }
+            limbs[at + other.limbs.len()] = carry;
+        }
+        Ok(normal(limbs))
+    }
+
+    /// The 128 bits of `self` from bit `from` up, and whether a bit below `from` is set.
+    fn window(&self, from: u64) -> (u128, bool) {
+        let (index, offset) = ((from / 64) as usize, (from % 64) as u32);
+        let limb = |at: usize| u128::from(self.limbs.get(at).copied().unwrap_or(0));
+        let mut bits = (limb(index) | limb(index + 1) << 64) >> offset;
+        if offset != 0 {
+            bits |= limb(index + 2) << (128 - offset);
+        }
+        let below = self.limbs[..index].iter().any(|&limb| limb != 0)
+            || self.limbs[index] & ((1u64 << offset) - 1) != 0;
+        (bits, below)
+    }
+
+    /// The double nearest `self / divisor * 2^exponent`, ties to even; a fault where `divisor` is 0 or the
+    /// value rounds to 2¹⁰²⁴ or above.
+    pub(crate) fn nearest(&self, divisor: u64, exponent: i64) -> Result<f64, Refusal> {
+        if divisor == 0 {
+            return Err(Refusal::fault(Text::from(
+                "the integer's quotient is by zero",
+            )));
+        }
+        let Some(&highest) = self.limbs.last() else {
+            return Ok(0.0);
+        };
+        let length = self.limbs.len() as u64 * 64 - u64::from(highest.leading_zeros());
+        // `head` holds the top 128 bits of `self`, so `self` is `(head + rest) * 2^scale` with
+        // `0 <= rest < 1`, and `rest` is 0 unless `inexact`.
+        let (head, mut inexact, scale) = if length > 128 {
+            let (head, below) = self.window(length - 128);
+            (head, below, i128::from(length - 128))
+        } else {
+            let head = self.window(0).0 << (128 - length);
+            (head, false, -i128::from(128 - length))
+        };
+        let quotient = head / u128::from(divisor);
+        inexact |= head % u128::from(divisor) != 0;
+        let scale = scale + i128::from(exponent);
+        // `head >= 2¹²⁷` and `divisor < 2⁶⁴`, so `quotient` holds 64 bits or more and `dropped` is at
+        // least 11.
+        let leading = 127 - i128::from(quotient.leading_zeros()) + scale;
+        let mut least = (leading - 52).max(-1074);
+        let dropped = least - scale;
+        let (mut mantissa, up) = if dropped > 128 {
+            // `quotient < 2¹²⁸ <= 2^(dropped - 1)` is below half the least unit, so the value rounds to 0.
+            (0, false)
+        } else {
+            let guard = dropped - 1;
+            let mantissa = if dropped == 128 {
+                0
+            } else {
+                (quotient >> dropped) as u64
+            };
+            let half = quotient >> guard & 1 == 1;
+            let sticky = inexact || quotient & ((1 << guard) - 1) != 0;
+            (mantissa, half && (sticky || mantissa & 1 == 1))
+        };
+        mantissa += u64::from(up);
+        if mantissa == 1 << 53 {
+            mantissa = 1 << 52;
+            least += 1;
+        }
+        if mantissa < 1 << 52 {
+            return Ok(f64::from_bits(mantissa));
+        }
+        let biased = least + 1075;
+        if biased >= 2047 {
+            return Err(Refusal::fault(Text::from(
+                "the integer's quotient is past the largest double",
+            )));
+        }
+        Ok(f64::from_bits(
+            (biased as u64) << 52 | (mantissa - (1 << 52)),
+        ))
+    }
 }
 
 impl Ord for Natural {
