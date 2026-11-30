@@ -229,33 +229,7 @@ pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
     }
 }
 
-/// Opening `path` in the writer child keeps the writable descriptor out of the children of other test
-/// threads. `execve` fails with `ETXTBSY` while a child holds `path` open for writing.
-pub fn executable(path: &Path, text: &str) {
-    let mut writer = Command::new("sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the program's writer starts");
-    writer
-        .stdin
-        .take()
-        .expect("the writer's standard input is a pipe")
-        .write_all(text.as_bytes())
-        .expect("the program's text reaches the writer");
-    let written = writer
-        .wait_with_output()
-        .expect("the program's writer is reaped");
-    assert!(
-        written.status.success(),
-        "the program is written: {}: {}",
-        written.status,
-        String::from_utf8_lossy(&written.stderr)
-    );
-}
+pub use crate::restart::executable;
 
 /// The process umask masks `mode` at creation, so `set_permissions` applies `mode` itself to each
 /// directory `directory` made.
@@ -576,22 +550,26 @@ impl Fixture {
     }
 
     /// `targets` lists the target directories the stand-in `cargo` was given, one for each of its runs.
+    #[cfg(target_os = "linux")]
     pub fn targets(&self) -> Vec<String> {
         self.lines(".target")
     }
 
     /// `builds` lists the build directory, the rustc cache setting and the lock's state the stand-in
     /// `cargo` logged, one line for each of its runs.
+    #[cfg(target_os = "linux")]
     pub fn builds(&self) -> Vec<String> {
         self.lines(".build")
     }
 
     /// `cargo_args` lists the stand-in `cargo`'s argument counts and arguments, a line each.
+    #[cfg(target_os = "linux")]
     pub fn cargo_args(&self) -> Vec<String> {
         self.lines(".args")
     }
 
     /// `cargo_dirs` lists the physical working directories of the stand-in `cargo`'s runs.
+    #[cfg(target_os = "linux")]
     pub fn cargo_dirs(&self) -> Vec<String> {
         self.lines(".cwd")
     }

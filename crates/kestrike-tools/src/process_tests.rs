@@ -134,8 +134,135 @@ fn reap_outside(pid: libc::pid_t) {
     assert_eq!(reaped, pid, "the leader is reaped outside the stop");
 }
 
-fn pid_of(child: &std::process::Child) -> libc::pid_t {
+pub(crate) fn pid_of(child: &std::process::Child) -> libc::pid_t {
     libc::pid_t::try_from(child.id()).expect("a process id fits pid_t")
+}
+
+/// A child a case started, killed and reaped where the case drops it while it still runs unreaped, as
+/// a panic between its spawn and its stop does. The drop sends SIGKILL to the group the child's id
+/// names, the one it leads where the case started it as a leader, and to the child, and then waits
+/// for it: the child is this process's own and unreaped, so its id names no other process. That holds
+/// while SIGCHLD is neither ignored nor set with `SA_NOCLDWAIT` and the handle is the child's only
+/// waiter, which every case of this executable needs of its children. Once a wait through the child's
+/// handle has reaped it, as the stop under test does, the drop sends nothing. A leader that has ended
+/// by the drop is reaped and its group gets no signal: the group's members end with the case's
+/// scratch directory.
+pub(crate) struct Held(pub(crate) std::process::Child);
+
+impl std::ops::Deref for Held {
+    type Target = std::process::Child;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(None)) {
+            // SAFETY: `killpg` takes two integers and touches no memory of the caller.
+            unsafe { libc::killpg(pid_of(&self.0), libc::SIGKILL) };
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// `waitable` asks for the child `pid` of this process with a `waitid` that leaves the child's status
+/// in place for its reaper: `Some(true)` for a child that has ended and is held unreaped,
+/// `Some(false)` for one that runs, and `None` where this process has no such child, as after its
+/// reap. With `ended` the call waits for a running child's end.
+///
+/// # Panics
+///
+/// `waitid` fails with an error other than `ECHILD`.
+pub(crate) fn waitable(pid: libc::pid_t, ended: bool) -> Option<bool> {
+    let id = libc::id_t::try_from(pid).expect("a process id is positive");
+    let wait = if ended { 0 } else { libc::WNOHANG };
+    // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through a pointer to a local
+    // that outlives the call; `si_pid` reads the field `waitid` set, or the zero it left.
+    let (found, child) = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let options = libc::WEXITED | libc::WNOWAIT | wait;
+        let found = libc::waitid(libc::P_PID, id, &mut info, options);
+        (found, info.si_pid())
+    };
+    if found == 0 {
+        return Some(child == pid);
+    }
+    let error = std::io::Error::last_os_error();
+    assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "waitid: {error}");
+    None
+}
+
+/// `open_record` opens the `/proc/<pid>/stat` record of this process's child `pid`, which is held unreaped.
+/// The open record names that one process, whatever process holds its id later.
+pub(crate) fn open_record(pid: libc::pid_t) -> std::fs::File {
+    let path = format!("/proc/{pid}/stat");
+    std::fs::File::open(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+/// `released` holds where the process of the open `record` has been reaped, so that a read of the
+/// record fails with `ESRCH`. A process that has ended and is held unreaped still reads.
+///
+/// # Panics
+///
+/// The read fails with another error.
+pub(crate) fn released(record: &std::fs::File) -> bool {
+    use std::os::unix::fs::FileExt;
+    match record.read_at(&mut [0], 0) {
+        Ok(_) => false,
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => true,
+        Err(error) => panic!("the record of a child: {error}"),
+    }
+}
+
+/// A child a case drops while it runs is killed and reaped by its guard, and so is the group it leads:
+/// the dropped leader's record reads as released, and its worker, which ignores SIGTERM and runs while
+/// the case's scratch directory stands, is gone. In the control a child killed with no wait behind it
+/// has ended and is held unreaped, by a wait that leaves its status in place and by its record, and
+/// its record reads as released once it is waited for.
+#[test]
+fn a_child_dropped_before_its_stop_is_killed_and_reaped() {
+    use std::os::unix::process::CommandExt;
+    let spawn = || {
+        let child = Command::new("sleep").arg("120").process_group(0).spawn();
+        Held(child.expect("the child starts"))
+    };
+    let mut control = spawn();
+    let pid = pid_of(&control);
+    let kept = open_record(pid);
+    assert_eq!(waitable(pid, false), Some(false), "the child {pid} runs");
+    control.kill().expect("killed");
+    assert_eq!(
+        waitable(pid, true),
+        Some(true),
+        "the child {pid} is unreaped"
+    );
+    assert!(!released(&kept), "the child {pid} is unreaped");
+    control.wait().expect("reaped");
+    assert!(released(&kept), "the child {pid} is reaped");
+    let held = spawn();
+    let (pid, kept) = (pid_of(&held), open_record(pid_of(&held)));
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _held = held;
+        std::panic::resume_unwind(Box::new("a case that fails behind its spawn"));
+    }));
+    assert!(failed.is_err(), "the case failed");
+    assert!(released(&kept), "the guard reaped the child {pid}");
+    let scratch = crate::paths::tests::Scratch::new("held-group");
+    let (leader, worker) = worker_group(&scratch.0, true);
+    let kept = open_record(pid_of(&leader));
+    drop(leader);
+    assert!(released(&kept), "the guard reaped the leader");
+    worker.assert_gone("the worker of a dropped leader, which ignores SIGTERM,");
+    assert!(scratch.0.is_dir(), "the worker's directory stands");
 }
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -852,18 +979,20 @@ impl Member {
 /// SIGTERM, has written its pid to `worker`, and returns the leader with the watch of the worker. The
 /// leader keeps SIGTERM's default action unless `leader_ignores_term`. Each loop of the two ends once
 /// `marker` is gone or after about 120 seconds, and the leader exits without its marker where the
-/// worker's never appears, so a case that fails leaves no process past its scratch directory.
-fn worker_group(marker: &Path, leader_ignores_term: bool) -> (std::process::Child, Member) {
+/// worker's never appears, so a case that fails leaves no process past its scratch directory. The
+/// leader is [`Held`] from its spawn, so a failure here or in the case, ahead of the stop that reaps
+/// the leader, leaves no child unreaped.
+fn worker_group(marker: &Path, leader_ignores_term: bool) -> (Held, Member) {
     let script = group_script(leader_ignores_term);
     let start = Instant::now();
     let child = {
         use std::os::unix::process::CommandExt;
-        Command::new("sh")
+        let leader = Command::new("sh")
             .args(["-c", &script, "sh"])
             .arg(marker)
             .process_group(0)
-            .spawn()
-            .expect("the leader starts")
+            .spawn();
+        Held(leader.expect("the leader starts"))
     };
     while !marker.join("leader").exists() {
         assert!(
@@ -1456,7 +1585,7 @@ fn a_worker_that_outlives_a_signal_is_reported_and_one_sigkill_ended_is_gone() {
 /// starts.
 const CASE: &str = "KESTRIKE_TOOLS_CASE";
 
-fn shell(script: &str, marker: &Path) -> Held {
+fn shell(script: &str, marker: &Path) -> Kept {
     use std::process::Stdio;
     let child = Command::new("/bin/sh")
         .args(["-c", script, "sh"])
@@ -1467,12 +1596,12 @@ fn shell(script: &str, marker: &Path) -> Held {
         .stderr(Stdio::piped())
         .spawn()
         .expect("the child starts");
-    Held(Some(child))
+    Kept(Some(child))
 }
 
-struct Held(Option<std::process::Child>);
+struct Kept(Option<std::process::Child>);
 
-impl Held {
+impl Kept {
     fn child(&mut self) -> &mut std::process::Child {
         self.0.as_mut().expect("the child is held")
     }
@@ -1482,7 +1611,7 @@ impl Held {
     }
 }
 
-impl Drop for Held {
+impl Drop for Kept {
     fn drop(&mut self) {
         if let Some(mut child) = self.0.take() {
             let _ = child.kill();
@@ -1560,7 +1689,7 @@ fn descendants(marker: &Path, named: &[Stat]) -> Vec<Pinned> {
 
 /// `guarded` pins the held child and the descendants its marker names behind the child's own record,
 /// the marker's first.
-fn guarded(held: &mut Held, marker: &Path) -> (Pinned, Vec<Pinned>) {
+fn guarded(held: &mut Kept, marker: &Path) -> (Pinned, Vec<Pinned>) {
     let child = Pinned::child(held.child());
     let named = records(marker).expect("the marker holds stat records");
     let (first, rest) = named.split_first().expect("the marker names the child");
@@ -1880,7 +2009,7 @@ fn turned(row: TurnRow<'_>, cutoff: Instant) -> Vec<String> {
         Running => "exec /bin/sleep 600",
         Unpolled | UnpolledExited => "read -r line; exit 7",
     };
-    let mut child = Held(Some(
+    let mut child = Kept(Some(
         Command::new("/bin/sh")
             .args(["-c", program])
             .stdin(if fed { Stdio::piped() } else { Stdio::null() })
@@ -2067,7 +2196,7 @@ fn a_turn_returns_while_a_reader_holds_its_slot_for_the_store() {
         } else {
             cutoff
         };
-        let mut child = Held(Some(
+        let mut child = Kept(Some(
             Command::new("/bin/sh")
                 .args(["-c", "exit 3"])
                 .stdin(std::process::Stdio::null())
@@ -2157,7 +2286,7 @@ impl std::io::Read for Breaks {
 #[test]
 fn a_reader_thread_that_ends_without_a_result_ends_the_capture_with_its_error() {
     for breaks in [true, false] {
-        let mut child = Held(Some(
+        let mut child = Kept(Some(
             Command::new("/bin/sh")
                 .args(["-c", "exit 3"])
                 .stdin(std::process::Stdio::null())
@@ -2215,7 +2344,7 @@ fn a_zero_limit_returns_an_exited_child_whose_streams_are_the_null_device() {
         } else {
             "exec /bin/sleep 600"
         };
-        let mut child = Held(Some(
+        let mut child = Kept(Some(
             Command::new("/bin/sh")
                 .args(["-c", program])
                 .stdin(std::process::Stdio::null())
@@ -2290,18 +2419,34 @@ fn a_descendant_that_writes_past_the_limit_meets_a_closed_pipe() {
     }
 }
 
-/// A watch is refused where its fixture's start stands [`WATCH_BEGINS`] before the watch's own instant,
-/// the bound itself.
+/// A watch is refused where its own instant stands [`WATCH_BEGINS`] after its fixture's start, the bound
+/// itself, and admitted one nanosecond inside the bound. Each watch holds an instant the case gives it
+/// and a file of the case as its record, so the case starts no process and reads no clock twice.
 #[test]
 fn a_watch_that_begins_late_is_refused() {
     let scratch = crate::paths::tests::Scratch::new("late-watch");
-    let (mut child, worker) = worker_group(&scratch.0, true);
-    let late = worker
-        .since
-        .checked_sub(WATCH_BEGINS)
-        .expect("the clock reads past the bound");
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.began(late)));
-    drop(scratch);
-    child.wait().expect("the leader ends with its directory");
-    assert!(refused.is_err(), "a watch past the bound is refused");
+    let record = scratch.0.join("stat");
+    std::fs::write(&record, "").expect("the record is written");
+    let started = Instant::now();
+    let watch = |age: Duration| Member {
+        pid: std::process::id(),
+        stat: std::fs::File::open(&record).expect("the record opens"),
+        since: started + age,
+    };
+    let late = watch(WATCH_BEGINS);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| late.began(started)));
+    let refused = refused.err().expect("a watch at the bound is refused");
+    let message = refused.downcast_ref::<String>().expect("a message");
+    assert_eq!(
+        *message,
+        format!(
+            "the watch of {} began {WATCH_BEGINS:?} after its fixture's start",
+            std::process::id()
+        )
+    );
+    let inside = watch(WATCH_BEGINS - Duration::from_nanos(1)).began(started);
+    assert_eq!(
+        inside.since,
+        started + WATCH_BEGINS - Duration::from_nanos(1)
+    );
 }
