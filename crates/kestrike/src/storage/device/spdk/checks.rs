@@ -1,20 +1,31 @@
 //! The SPDK driver's decisions over native results, kept apart from the
 //! native calls so each rule is checked on its own.
 
+use super::super::acceptance::AcceptedIdentity;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
-use super::disk::IdentityPart;
-use crate::bind::{DeviceKind, IDENTITIES, NvmeBinding, SerialRule, serial_of};
+use crate::bind::{IDENTITIES, NvmeBinding, SerialRule, serial_of};
 
-/// The identity a live controller must show for a mappings record: the
-/// recorded serial, the model of the identity table's row for the recorded
-/// kind and PCI pair, and that pair.
+/// `Serial`, `Model` and `Pci` identify the field that failed verification: `read: Some` holds the value read, and
+/// `read: None` marks a value that could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct RecordedIdentity {
-    pub(crate) kind: DeviceKind,
-    pub(crate) serial: String,
-    pub(crate) model: &'static str,
-    pub(crate) pci: (u16, u16),
+pub enum IdentityPart {
+    /// The mappings file records no NVMe device.
+    Record,
+    /// The identity table has no row for the recorded kind and PCI pair.
+    Row,
+    /// The row's serial is the volume ID, and the recorded serial differs from the volume's `vol` form.
+    SerialRule,
+    /// SPDK returned no controller Identify data.
+    Controller,
+    /// The controller holds no namespace of the recorded ID.
+    Namespace,
+    /// `read: None` when the field fails to decode as text.
+    Serial { read: Option<String> },
+    /// `read: None` when the field fails to decode as text.
+    Model { read: Option<String> },
+    /// `read: None` when SPDK reports no PCI pair.
+    Pci { read: Option<(u16, u16)> },
 }
 
 /// Validates `binding` against [`IDENTITIES`] and takes the model from the
@@ -26,7 +37,7 @@ pub(crate) struct RecordedIdentity {
 /// `SerialRule` when the row uses [`SerialRule::VolumeId`] and
 /// `serial_of(&binding.volume)` returns `None` or a serial other than
 /// `binding.serial`.
-pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<RecordedIdentity, IdentityPart> {
+pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<AcceptedIdentity, IdentityPart> {
     let row = IDENTITIES
         .iter()
         .find(|row| row.kind == binding.kind && row.identity.pci == binding.pci)
@@ -36,11 +47,14 @@ pub(crate) fn recorded_identity(binding: &NvmeBinding) -> Result<RecordedIdentit
     {
         return Err(IdentityPart::SerialRule);
     }
-    Ok(RecordedIdentity {
-        kind: binding.kind,
+    Ok(AcceptedIdentity {
+        address: binding.bdf.clone(),
         serial: binding.serial.clone(),
-        model: row.identity.model,
+        model: row.identity.model.to_owned(),
         pci: row.identity.pci,
+        nsid: binding.nsid,
+        sector_size: binding.sector_size,
+        capacity: binding.capacity,
     })
 }
 
@@ -56,7 +70,7 @@ pub(crate) fn identity_matches(
     serial: &[i8],
     model: &[i8],
     pci: Option<(u16, u16)>,
-    expected: &RecordedIdentity,
+    expected: &AcceptedIdentity,
 ) -> Result<(), IdentityPart> {
     let text =
         |field: &[i8]| identify_text(&field.iter().map(|&b| b as u8).collect::<Vec<_>>()).ok();
@@ -65,7 +79,7 @@ pub(crate) fn identity_matches(
         return Err(IdentityPart::Serial { read: serial });
     }
     let model = text(model);
-    if model.as_deref() != Some(expected.model) {
+    if model.as_deref() != Some(expected.model.as_str()) {
         return Err(IdentityPart::Model { read: model });
     }
     if pci != Some(expected.pci) {

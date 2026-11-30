@@ -12,8 +12,8 @@ use super::super::identify::IdentifyRaw;
 use super::super::identify_fixture::{EBS, Fields, facts_sized};
 use super::super::identify_tests::{SERIAL, controller, namespace};
 use super::super::profile::{DeriveRefusal, ProfileRefusal, UnitSource, completion_is_durable};
-use super::checks::recorded_identity;
-use super::disk::{IdentityPart, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
+use super::checks::{IdentityPart, recorded_identity};
+use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts};
 use super::limits::{LimitsError, NamespaceFacts};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
@@ -84,14 +84,16 @@ const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// The serial an operator states for an instance storage device.
 const STATED: &str = "AWS1F2E3D4C5B6A7980";
 
-/// `Recorded` represents one controller in the identity table; `reserves` sets CTRATT bit 0 and ONCS bit 5.
+/// `Recorded` represents one controller in the identity table; `ctratt` sets CTRATT bit 0 and `reservations` ONCS
+/// bit 5.
 #[derive(Clone, Copy)]
 struct Recorded {
     kind: DeviceKind,
     pci: (u16, u16),
     serial: &'static str,
     fields: Fields,
-    reserves: bool,
+    ctratt: bool,
+    reservations: bool,
 }
 
 const INSTANCE: Fields = Fields {
@@ -110,28 +112,32 @@ const RECORDED: [Recorded; 4] = [
         pci: (0x1d0f, 0x8061),
         serial: SERIAL,
         fields: EBS,
-        reserves: true,
+        ctratt: true,
+        reservations: true,
     },
     Recorded {
         kind: DeviceKind::Nvme,
         pci: (0x1d0f, 0xcd01),
         serial: STATED,
         fields: INSTANCE,
-        reserves: false,
+        ctratt: false,
+        reservations: false,
     },
     Recorded {
         kind: DeviceKind::Hdd,
         pci: (0x1d0f, 0xcd02),
         serial: STATED,
         fields: Fields { vwc: 1, ..INSTANCE },
-        reserves: false,
+        ctratt: false,
+        reservations: false,
     },
     Recorded {
         kind: DeviceKind::Hdd,
         pci: (0x1d0f, 0x8061),
         serial: SERIAL,
         fields: EBS,
-        reserves: true,
+        ctratt: true,
+        reservations: true,
     },
 ];
 
@@ -175,10 +181,10 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
         )
     };
     controller.ctratt = spdk_sys::spdk_nvme_cdata_ctratt {
-        raw: u32::from(live.reserves),
+        raw: u32::from(live.ctratt),
     };
     let mut oncs = controller.oncs;
-    oncs.set_reservations(u16::from(live.reserves));
+    oncs.set_reservations(u16::from(live.reservations));
     controller.oncs = oncs;
     SCRIPT.with_borrow_mut(|script| {
         script.controller = Some(controller);
@@ -211,7 +217,7 @@ pub(super) fn configure_binding<'l>(
     unsafe {
         SpdkDisk::<Scripted>::configured(
             NonNull::dangling(),
-            binding,
+            binding.kind,
             &expected,
             config,
             limits,
@@ -273,6 +279,13 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach(
         .unwrap();
     assert!(disk.detach(&registration_tests::undone(registration)));
     assert_eq!(disk.attach_facts(), Some(&before));
+}
+
+#[derive(Clone, Copy)]
+enum Absent {
+    Nothing,
+    Namespace,
+    Controller,
 }
 
 #[test]
@@ -357,14 +370,14 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             INSTANCE_MODEL => EBS.model,
             _ => INSTANCE_MODEL,
         };
-        let differing: [(&str, Recorded, bool, SpdkAttachError); 4] = [
+        let mut differing: Vec<(&str, Recorded, Absent, SpdkAttachError)> = vec![
             (
                 "serial",
                 Recorded {
                     serial: other_serial,
                     ..*recorded
                 },
-                false,
+                Absent::Nothing,
                 SpdkAttachError::Identity(IdentityPart::Serial {
                     read: Some(other_serial.to_owned()),
                 }),
@@ -378,7 +391,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     },
                     ..*recorded
                 },
-                false,
+                Absent::Nothing,
                 SpdkAttachError::Identity(IdentityPart::Model {
                     read: Some(other_model.to_owned()),
                 }),
@@ -389,7 +402,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     pci: (0x1d0f, 0xcd00),
                     ..*recorded
                 },
-                false,
+                Absent::Nothing,
                 SpdkAttachError::Identity(IdentityPart::Pci {
                     read: Some((0x1d0f, 0xcd00)),
                 }),
@@ -397,15 +410,77 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             (
                 "namespace",
                 *recorded,
-                true,
+                Absent::Namespace,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
+                "controller",
+                *recorded,
+                Absent::Controller,
+                SpdkAttachError::Identity(IdentityPart::Controller),
+            ),
+            (
+                "serial-and-model",
+                Recorded {
+                    serial: other_serial,
+                    fields: Fields {
+                        model: other_model,
+                        ..recorded.fields
+                    },
+                    ..*recorded
+                },
+                Absent::Nothing,
+                SpdkAttachError::Identity(IdentityPart::Serial {
+                    read: Some(other_serial.to_owned()),
+                }),
+            ),
+            (
+                "model-and-pci",
+                Recorded {
+                    pci: (0x1d0f, 0xcd00),
+                    fields: Fields {
+                        model: other_model,
+                        ..recorded.fields
+                    },
+                    ..*recorded
+                },
+                Absent::Nothing,
+                SpdkAttachError::Identity(IdentityPart::Model {
+                    read: Some(other_model.to_owned()),
+                }),
+            ),
+            (
+                "namespace-and-serial",
+                Recorded {
+                    serial: other_serial,
+                    ..*recorded
+                },
+                Absent::Namespace,
                 SpdkAttachError::Identity(IdentityPart::Namespace),
             ),
         ];
-        for (part, live, no_namespace, error) in differing {
+        if recorded.kind == DeviceKind::Hdd && recorded.pci == (0x1d0f, 0x8061) {
+            differing.push((
+                "pci-of-another-hdd-row",
+                Recorded {
+                    pci: (0x1d0f, 0xcd02),
+                    ..*recorded
+                },
+                Absent::Nothing,
+                SpdkAttachError::Identity(IdentityPart::Pci {
+                    read: Some((0x1d0f, 0xcd02)),
+                }),
+            ));
+        }
+        for (part, live, absent, error) in differing {
             let bdf = format!("scripted:differs-{index}-{part}");
             SCRIPT.take();
             script_recorded(&bdf, &live, 1 << 21);
-            SCRIPT.with_borrow_mut(|script| script.no_namespace = no_namespace);
+            SCRIPT.with_borrow_mut(|script| match absent {
+                Absent::Nothing => {}
+                Absent::Namespace => script.no_namespace = true,
+                Absent::Controller => script.controller = None,
+            });
             let refused = configure_binding(
                 &recorded.binding(&bdf, 1 << 30),
                 &mut registration,
@@ -659,8 +734,8 @@ fn readings(
             unit,
         },
         OwnershipReading {
-            extended_host_id: recorded.reserves,
-            reservations: recorded.reserves,
+            extended_host_id: recorded.ctratt,
+            reservations: recorded.reservations,
             share_fits,
         },
     )
@@ -680,11 +755,19 @@ fn holds(
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
 
+fn unsupplied_record() -> DeviceAcceptance {
+    let facts = super::super::identify_fixture::facts(INSTANCE);
+    let identity =
+        recorded_identity(&RECORDED[1].binding("0000:ab:1c.0", facts.identity.capacity)).unwrap();
+    DeviceAcceptance::form(DeviceKind::Nvme, identity, &facts, true)
+}
+
 #[test]
 fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_and_the_qpair() {
     let mut wrong = Vec::new();
-    for (index, recorded) in RECORDED.iter().enumerate().skip(1) {
-        let bdf = format!("0000:ab:1e.{index}");
+    let entries = RECORDED.iter().enumerate().skip(1);
+    for ((index, recorded), restart) in entries.flat_map(|row| [(row, false), (row, true)]) {
+        let bdf = format!("0000:ab:1e.{}", index * 2 + usize::from(restart));
         let setup = recorded_setup(recorded, &bdf);
         let host = setup.host().clone();
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -692,14 +775,26 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
         SCRIPT.take();
         script_recorded(&bdf, recorded, super::super::identify_fixture::SECTORS);
         assert!(attached().remove(&bdf));
-        let refused = SpdkDisk::<Scripted>::attach_qualification(
-            &host,
-            &setup.lock,
-            &mut registration,
-            CONFIG,
-            own(),
-            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
-        );
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        let refused = if restart {
+            SpdkDisk::<Scripted>::attach_restart(
+                &host,
+                &setup.lock,
+                &mut registration,
+                CONFIG,
+                crate::failover::assignment_tests::record(),
+                limits,
+            )
+        } else {
+            SpdkDisk::<Scripted>::attach_qualification(
+                &host,
+                &setup.lock,
+                &mut registration,
+                CONFIG,
+                own(),
+                limits,
+            )
+        };
         let order = calls();
         let identity = AcceptedIdentity {
             address: bdf.clone(),
@@ -872,28 +967,20 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
         ),
         "{record:?}"
     );
-    let facts = disk.attach_facts().cloned().unwrap();
     assert_eq!(
-        record,
-        DeviceAcceptance::form(DeviceKind::Ebs, record.identity().clone(), &facts, true),
-        "the record is the one the driver's attach facts form"
-    );
-    let get_features = order.iter().position(|&call| call == Call::GetFeature);
-    assert_eq!(
-        order[..get_features.unwrap()],
+        order,
         [
             Call::ControllerData,
             Call::Pci,
             Call::Namespace,
             Call::NamespaceData,
             Call::NamespaceFacts,
+            Call::GetFeature,
+            Call::Admin,
+            Call::AllocQpair,
+            Call::RegisterTimeout,
         ],
-        "{order:?}"
-    );
-    assert_eq!(
-        order[order.len() - 2..],
-        [Call::AllocQpair, Call::RegisterTimeout],
-        "{order:?}"
+        "the baseline's native call order of an ebs attach"
     );
     stop(disk, registration);
 }
@@ -1162,6 +1249,16 @@ fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
             None,
         ),
         (SpdkAttachError::Config, None),
+        (
+            SpdkAttachError::Identity(IdentityPart::Serial {
+                read: Some("vol0fedcba9876543210".to_owned()),
+            }),
+            None,
+        ),
+        (
+            SpdkAttachError::Unsupplied(Box::new(unsupplied_record())),
+            None,
+        ),
     ] {
         assert_eq!(Driver::of_attach(&error), driver, "{error:?}");
     }
@@ -1288,4 +1385,41 @@ fn a_kept_address_stays_marked_through_a_later_refusal_that_detaches() {
     let kept_marked = attached().contains(kept);
     let other_marked = attached().contains(other);
     assert_eq!((kept_marked, other_marked), (true, false));
+}
+
+#[test]
+fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut wrong = Vec::new();
+    for (ctratt, reservations) in [(true, false), (false, true)] {
+        let bdf = format!("scripted:s3-apart-{ctratt}-{reservations}");
+        let live = Recorded {
+            ctratt,
+            reservations,
+            ..RECORDED[1]
+        };
+        SCRIPT.take();
+        script_recorded(&bdf, &live, 1 << 21);
+        let refused = configure_binding(
+            &live.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        )
+        .err();
+        let expected = OwnershipReading {
+            extended_host_id: ctratt,
+            reservations,
+            share_fits: true,
+        };
+        let read = match &refused {
+            Some(SpdkAttachError::Unsupplied(record)) => *record.ownership().reading(),
+            _ => Observation::Undecodable(super::super::IdentifyMalformed::Text),
+        };
+        if read != Observation::Read(expected) || attached().contains(&bdf) {
+            wrong.push(format!("{ctratt} {reservations}: {refused:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }

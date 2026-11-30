@@ -165,31 +165,21 @@ pub struct AcceptedIdentity {
 }
 
 /// Each kind's mechanism for S1 to S4, in [`Supply`] order.
-const MECHANISMS: [(DeviceKind, [Option<Mechanism>; 4]); 3] = [
-    (
-        DeviceKind::Ebs,
-        [
+/// [`Supply`] discriminants index the row in S1 to S4 order.
+const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
+    match kind {
+        DeviceKind::Ebs => [
             Some(Mechanism::CompletionWithoutVolatileCache),
             Some(Mechanism::IdentifyAtomicUnit),
             Some(Mechanism::NvmeReservations),
             Some(Mechanism::ControlPlaneListing),
         ],
-    ),
-    (DeviceKind::Nvme, [None; 4]),
-    (DeviceKind::Hdd, [None; 4]),
-];
+        DeviceKind::Nvme | DeviceKind::Hdd => [None; 4],
+    }
+}
 
 pub fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
-    let index = match supply {
-        Supply::Durable => 0,
-        Supply::Atomic => 1,
-        Supply::Ownership => 2,
-        Supply::Loss => 3,
-    };
-    MECHANISMS
-        .iter()
-        .find(|(listed, _)| *listed == kind)
-        .and_then(|(_, mechanisms)| mechanisms[index])
+    mechanisms(kind)[supply as usize]
 }
 
 fn observe<T>(
@@ -213,15 +203,23 @@ pub struct DeviceAcceptance {
 }
 
 impl DeviceAcceptance {
-    /// For `Supply::Ownership` and `Supply::Loss`, `form` accepts each
-    /// supply whenever `kind` has a mechanism for that supply.
     pub(crate) fn form(
         kind: DeviceKind,
         identity: AcceptedIdentity,
         facts: &AttachFacts,
         share_fits: bool,
     ) -> Self {
-        let has = |supply| mechanism(kind, supply);
+        Self::judged(kind, mechanisms(kind), identity, facts, share_fits)
+    }
+
+    pub(super) fn judged(
+        kind: DeviceKind,
+        row: [Option<Mechanism>; 4],
+        identity: AcceptedIdentity,
+        facts: &AttachFacts,
+        share_fits: bool,
+    ) -> Self {
+        let has = |supply: Supply| row[supply as usize];
         let derived = (has(Supply::Durable).is_some() || has(Supply::Atomic).is_some())
             .then(|| PersistenceProfile::derive(facts));
         let verdict = |supply, refusal: Option<DeriveRefusal>| match (has(supply), refusal) {
@@ -229,11 +227,13 @@ impl DeviceAcceptance {
             (Some(_), Some(refusal)) => SupplyVerdict::Refused(SupplyRefusal::Derive(refusal)),
             (Some(mechanism), None) => SupplyVerdict::Accepted(mechanism),
         };
-        let refusal = derived.as_ref().and_then(|derived| derived.as_ref().err());
-        let ineligible = refusal.filter(|refusal| matches!(refusal, DeriveRefusal::Ineligible(_)));
-        let unit = match &derived {
-            Some(Ok(profile)) => Some((profile.unit(), profile.unit_source())),
-            _ => None,
+        let (durable_refusal, atomic_refusal, unit) = match derived {
+            Some(Ok(profile)) => (None, None, Some((profile.unit(), profile.unit_source()))),
+            Some(Err(refusal @ DeriveRefusal::Ineligible(_))) => {
+                (Some(refusal), Some(refusal), None)
+            }
+            Some(Err(refusal @ DeriveRefusal::Atomics(_))) => (None, Some(refusal), None),
+            None => (None, None, None),
         };
         let decoded = facts.identify.decoded();
         Self {
@@ -243,7 +243,7 @@ impl DeviceAcceptance {
                 reading: observe(decoded, |facts| CacheReading {
                     volatile_write_cache: facts.volatile_write_cache.present,
                 }),
-                verdict: verdict(Supply::Durable, ineligible.copied()),
+                verdict: verdict(Supply::Durable, durable_refusal),
             },
             atomic: SupplySlot {
                 reading: observe(decoded, |facts| AtomicReading {
@@ -253,7 +253,7 @@ impl DeviceAcceptance {
                     namespace_atomics: facts.atomics.applies,
                     unit,
                 }),
-                verdict: verdict(Supply::Atomic, refusal.copied()),
+                verdict: verdict(Supply::Atomic, atomic_refusal),
             },
             ownership: SupplySlot {
                 reading: observe(decoded, |facts| OwnershipReading {
