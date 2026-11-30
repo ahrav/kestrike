@@ -812,18 +812,13 @@ fn a_judge_past_the_limit_is_killed_and_reaped_and_one_inside_it_is_not() {
     }
 }
 
-/// Set by [`stall`] once the thread that runs it is held, and cleared by its case.
 static STALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Set by the case to end [`stall`].
 static RESUMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The handler of SIGUSR2 in the stalled-turn case: it holds the thread it runs on until [`RESUMED`]
-/// is set. It calls `poll`, which is async-signal-safe, with no descriptor as a pause of a millisecond,
-/// and sets `errno` back to the value it found.
 extern "C" fn stall(_signal: libc::c_int) {
     use std::sync::atomic::Ordering;
-    // SAFETY: `__errno_location` returns the calling thread's `errno`, valid for the thread's life, and
-    // `poll` with no descriptor reads no memory of the caller.
+    // SAFETY: `__errno_location` returns a pointer to the calling thread's `errno` that remains valid
+    // for the thread's lifetime. `poll` with a null array and a count of 0 reads no caller memory.
     unsafe {
         let errno = libc::__errno_location();
         let found = *errno;
@@ -835,13 +830,12 @@ extern "C" fn stall(_signal: libc::c_int) {
     }
 }
 
-/// The disposition of SIGUSR2 with [`stall`] as its handler until the drop sets back the one it found.
 struct Stalling(libc::sigaction);
 
 impl Stalling {
     fn installed() -> Self {
-        // SAFETY: all-zero bytes are a valid `sigaction`; `stall` is async-signal-safe, and the call
-        // writes the disposition it replaces into `found`, which outlives it.
+        // SAFETY: all-zero bytes are a valid `sigaction`. `stall` calls only async-signal-safe
+        // functions. `sigaction` writes the replaced disposition into `found`, which outlives the call.
         unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = stall as extern "C" fn(libc::c_int) as usize;
@@ -857,16 +851,13 @@ impl Stalling {
 impl Drop for Stalling {
     fn drop(&mut self) {
         RESUMED.store(true, std::sync::atomic::Ordering::SeqCst);
-        // SAFETY: `self.0` is the disposition `sigaction` wrote at the install.
+        // SAFETY: `self.0` is the disposition that `sigaction` wrote in `Stalling::installed`.
         unsafe { libc::sigaction(libc::SIGUSR2, &self.0, std::ptr::null_mut()) };
     }
 }
 
-/// A `LATE` judge records its process as [`SLEEPER`] does, waits for the file `log.go`, writes its
-/// receipt, leaves the mark `log.written` and exits.
 const LATE: &str = "read -r stat < /proc/$$/stat\nprintf '%s\\n' \"$stat\" > \"$REPLAY_LOG.tmp\"\n/bin/mv \"$REPLAY_LOG.tmp\" \"$REPLAY_LOG.started\"\nwhile [ ! -e \"$REPLAY_LOG.go\" ]; do /bin/sleep 0.01; done\n/bin/cp chaos/stored.json \"$5\" && : > \"$REPLAY_LOG.written\"\n";
 
-/// `exited` holds once the process `pid` of the start time `start` has ended and waits for its reap.
 fn exited(pid: u32, start: &str) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
         pid_and_start(&stat).is_some_and(|(_, now)| now == start)
@@ -877,8 +868,6 @@ fn exited(pid: u32, start: &str) -> bool {
     })
 }
 
-/// `pausing` holds while the thread `thread` of this process is inside a sleep system call, by the
-/// kernel's record of the call the thread is in.
 fn pausing(thread: libc::pid_t) -> bool {
     fs::read_to_string(format!("/proc/self/task/{thread}/syscall")).is_ok_and(|call| {
         call.split_whitespace()
@@ -898,14 +887,6 @@ fn until(what: &str, mut holds: impl FnMut() -> bool) {
     }
 }
 
-/// The replaying thread is held in a signal handler across the limit, so its next turn comes behind
-/// the limit whatever the host's load. The hold starts once the judge has published its record and
-/// the thread is seen inside a sleep, which behind the judge's start is a pause of its capture, so the
-/// limit is counted by then. In the first row the judge is released at once: it writes its receipt and
-/// exits with most of the limit left, both streams end inside the limit, the turn behind the limit
-/// reads the exit, and the receipt is compared. The second row differs in the time of the judge's
-/// release alone, which comes once the limit has passed: the same receipt is written, both streams end
-/// behind the limit, and the row gets the limit's line.
 #[test]
 fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_behind_it_is_not() {
     use std::sync::atomic::Ordering;
@@ -917,7 +898,7 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
         STALLED.store(false, Ordering::SeqCst);
         RESUMED.store(false, Ordering::SeqCst);
         let stalling = Stalling::installed();
-        // SAFETY: `pthread_self` and `gettid` take no argument and name the calling thread.
+        // SAFETY: `pthread_self` and `gettid` take no argument and identify the calling thread.
         let (replayer, thread) = unsafe { (libc::pthread_self(), libc::gettid()) };
         let lines = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -926,8 +907,9 @@ fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_
                 until("the replaying thread pauses in its capture", || {
                     pausing(thread)
                 });
-                // SAFETY: the scope joins this thread before the replaying thread, which is blocked in
-                // the scope, can end, so `replayer` names a live thread.
+                // SAFETY: `replayer` is the thread that runs this scope, and the scope joins the
+                // signalling thread before the scope returns, so `replayer` remains valid during
+                // `pthread_kill`.
                 assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
                 until("the replaying thread is held", || {
                     STALLED.load(Ordering::SeqCst)
@@ -1022,10 +1004,6 @@ fn a_signal_recorded_while_a_judge_runs_kills_that_judge_and_removes_the_scratch
     assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new());
 }
 
-/// The signal is recorded once the scratch tree stands. The count of the bulk entries copied, read
-/// behind the record, shows the copy unfinished then, and the copy ends ahead of the first judge's
-/// start, so that count ties the record to a place ahead of the start. An attempt whose count shows the
-/// copy finished says nothing of the place and is run again on a fresh tree, up to twenty times.
 #[test]
 fn a_signal_recorded_before_the_first_judge_starts_none() {
     const BULK: usize = 3000;
@@ -1272,9 +1250,7 @@ fn a_denied_status_read_ends_the_walk_of_the_runs_with_the_paths_found_before_it
             .collect()
     };
     // The file system determines the listing's order, and the case needs a run on each side of the
-    // denied link in that order. The link's name sorts between two runs' names, and the first link is
-    // made between two runs, so a listing by name or by creation puts it between them; a listing in
-    // another order gets 32 names to try.
+    // denied link in that order.
     runs[..10].iter().for_each(record);
     let mut between = None;
     for at in 0..32 {
@@ -1536,9 +1512,6 @@ fn a_record_or_a_judge_s_receipt_that_is_a_fifo_is_refused_at_once() {
     );
 }
 
-/// An inotify watch of one directory: the kernel queues an event as each entry is made in the
-/// directory or moved into it, so an entry made and removed again is seen whatever the file system's
-/// timestamps resolve.
 struct Watch(std::os::fd::OwnedFd);
 
 impl Watch {
@@ -1546,8 +1519,8 @@ impl Watch {
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::os::unix::ffi::OsStrExt;
         let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).expect("a path");
-        // SAFETY: `inotify_init1` takes a flag word; a return of 0 or more is a new descriptor that this
-        // call alone owns. `inotify_add_watch` reads the NUL-terminated `path`, which outlives the call.
+        // SAFETY: a return of 0 or more from `inotify_init1` is a new descriptor that `Watch` owns.
+        // `inotify_add_watch` reads the NUL-terminated `path`, which outlives the call.
         unsafe {
             let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
             assert!(fd >= 0, "{}", std::io::Error::last_os_error());
@@ -1562,7 +1535,6 @@ impl Watch {
         }
     }
 
-    /// `made` takes the queued events and returns the names of the entries made or moved in.
     fn made(&self) -> Vec<String> {
         use std::os::fd::AsRawFd;
         let mut names = Vec::new();
@@ -1576,8 +1548,8 @@ impl Watch {
                 assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock, "{error}");
                 return names;
             };
-            // An event is a header of four 32-bit words, the last the length of the name that follows,
-            // which is padded with NUL bytes.
+            // An inotify event is four 32-bit words followed by a NUL-padded name. The fourth word
+            // holds the padded name's length.
             let mut at = 0;
             while at < count {
                 let length = u32::from_ne_bytes(
@@ -1597,9 +1569,6 @@ impl Watch {
     }
 }
 
-/// The watches of the directory inside the tree and of `chaos` itself record every entry made there,
-/// one made and removed again included. The control is a parent beside the tree, whose watch records
-/// the scratch tree the replay makes and removes.
 #[test]
 fn a_scratch_parent_inside_the_tree_s_chaos_stops_the_replay_before_it_makes_an_entry() {
     let tree = Tree::new("replay-inside");
@@ -1678,7 +1647,6 @@ case \"${here#\"$UNDER\"/}\" in */*) exit 9 ;; chaos-replay-*) ;; *) exit 9 ;; e
 /// `$UNDER/top`; otherwise the stand-in exits with status 9.
 const TOP_GUARD: &str = "[ \"$(/bin/pwd -P)\" = \"$UNDER/top\" ] || exit 9\n";
 
-/// The stand-in leaves the mark `log.gone` once its scratch top's name holds no entry.
 const REMOVES_ITSELF: &str =
     "top=$PWD\ncd /\n/bin/rm -rf \"$top\"\n[ -e \"$top\" ] || : > \"$REPLAY_LOG.gone\"\n";
 
@@ -1686,10 +1654,6 @@ const LOCKS_ITS_PARENT: &str = "/bin/cp chaos/stored.json \"$5\"\n/bin/chmod 500
 
 const MOVES_ITSELF: &str = "top=$PWD\n/bin/mv \"$top\" \"$top.moved\" && /bin/ln -s \"$OTHER\" \"$top\" && /bin/chmod 500 \"${top%/*}\"\n";
 
-/// The first `REMOVER` judge of a run removes its scratch top, leaves the mark `log.gone` once the
-/// top's name holds no entry, and leaves the mark `log.held` where a descriptor of its parent, the
-/// replaying process, names the removed top. With `PLANT` set it then makes a directory of that mode
-/// under the top's name. Each later judge writes the stored receipt.
 const REMOVER: &str = "/usr/bin/stat -c '%a %u' . >> \"$REPLAY_LOG.tops\"\n\
 if [ ! -e \"$REPLAY_LOG.removed\" ]; then\n\
   : > \"$REPLAY_LOG.removed\"; top=$PWD; was=$(/usr/bin/stat -c %i .); cd /; /bin/rm -rf \"$top\"\n\
@@ -1718,8 +1682,6 @@ fn planted_apart(tree: &Tree) {
     );
 }
 
-/// The first judge found its scratch top's name free behind its removal, and a descriptor of the
-/// replaying process named the removed top then.
 fn removed_while_held(tree: &Tree) {
     assert!(
         tree.path("log.gone").exists(),
@@ -1945,13 +1907,12 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
 
 const DESCRIPTOR_LIMIT_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_DESCRIPTOR_LIMIT_ROLE";
 
-/// `descriptor_limit` reads or sets the soft limit on the count of this process's descriptors.
 fn descriptor_limit(set: Option<libc::rlim_t>) -> libc::rlim_t {
     let mut limit = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: `getrlimit` writes the limit into `limit`, and `setrlimit` reads it; both outlive the calls.
+    // SAFETY: `getrlimit` writes into `limit` and `setrlimit` reads it; `limit` outlives both calls.
     unsafe {
         assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
         let found = limit.rlim_cur;
@@ -1963,11 +1924,6 @@ fn descriptor_limit(set: Option<libc::rlim_t>) -> libc::rlim_t {
     }
 }
 
-/// The role runs the replay in a process of its own. With the value `limited` it first opens a file,
-/// which takes the lowest free descriptor, and sets the soft limit to that descriptor plus one, so
-/// every later open in the process fails with `EMFILE`; the replay then makes its scratch top and
-/// cannot open it. The role sets the limit back before it lists the scratch parent. The other value
-/// leaves the limit alone, and the same tree is judged.
 #[test]
 fn a_scratch_top_that_cannot_be_opened_at_the_descriptor_limit_is_removed() {
     use std::os::fd::AsRawFd;
@@ -2186,9 +2142,6 @@ fn taken(tree: &Tree, scratch: &Path) -> PathBuf {
     away
 }
 
-/// The top's name is taken ahead of the receipt's replay: the held top is moved away and another
-/// directory stands under its name, so the comparison ahead of the judge's start is the one that
-/// refuses. The control keeps the top under its name and starts the judge.
 #[test]
 fn another_entry_at_the_scratch_name_ahead_of_a_judge_s_start_stops_the_replay_with_no_judge() {
     for replaced in [false, true] {

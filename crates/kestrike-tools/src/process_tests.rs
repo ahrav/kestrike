@@ -1438,8 +1438,6 @@ fn a_worker_that_outlives_a_signal_is_reported_and_one_sigkill_ended_is_gone() {
     assert!(matches!(late, Err(Stays::Late(_))), "{late:?}");
 }
 
-/// `shell` starts `/bin/sh` on `script` with `marker` as `$1`, since `sh` stands as `$0`, the null device
-/// as its input and a pipe for each output stream.
 fn shell(script: &str, marker: &Path) -> Held {
     use std::process::Stdio;
     let child = Command::new("/bin/sh")
@@ -1453,7 +1451,6 @@ fn shell(script: &str, marker: &Path) -> Held {
     Held(Some(child))
 }
 
-/// A child that its case kills and reaps where it drops it unreleased, as a failed assertion does.
 struct Held(Option<std::process::Child>);
 
 impl Held {
@@ -1475,7 +1472,6 @@ impl Drop for Held {
     }
 }
 
-/// `published` waits for the marker a child publishes by its rename.
 fn published(marker: &Path) {
     let begun = Instant::now();
     while !marker.exists() {
@@ -1484,8 +1480,6 @@ fn published(marker: &Path) {
     }
 }
 
-/// `bounded` captures the child of `script` against `limit` once the child has published `marker`, so
-/// the limit counts from an instant at which the marker stands.
 fn bounded(
     script: &str,
     marker: &Path,
@@ -1497,9 +1491,6 @@ fn bounded(
     super::captured_within(child.released(), limit, interrupt)
 }
 
-/// `watched` captures the child of `script` against the limit [`WAIT`], which a capture that misses a
-/// recorded signal reaches, and sets `turned` at each poll of the child, so a case can record a signal
-/// behind the capture's first turn.
 fn watched(
     script: &str,
     marker: &Path,
@@ -1522,8 +1513,6 @@ fn watched(
     )
 }
 
-/// `signalled` waits until the marker stands, `ready` holds and the capture has taken a turn, records
-/// `signal` and returns the instant of the record.
 fn signalled(
     interrupt: &Interrupt,
     signal: i32,
@@ -1651,8 +1640,6 @@ fn a_bounded_capture_kills_and_reaps_a_running_child_at_its_limit_and_leaves_a_d
     }
 }
 
-/// The signal is recorded once the capture has taken a turn with the child's marker published, and in
-/// the second row once a turn has also reaped the child, whose descendant holds both pipes.
 #[test]
 fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
     for running in [true, false] {
@@ -1699,20 +1686,14 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
     }
 }
 
-/// What a row's child and readers show each turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
-    /// The child is reaped and both readers have returned.
     Finished,
-    /// The child is reaped and both readers still read, as where a descendant holds the streams.
     Streams,
-    /// Both readers have returned and the child runs.
     Running,
-    /// The poll of the child fails.
     Unpolled,
 }
 
-/// What a row's capture returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Turned {
     Output,
@@ -1721,12 +1702,8 @@ enum Turned {
     Failed,
 }
 
-/// A row of the turns' table: what the child and the readers show, the instant at which the output
-/// stream's end was read, the clock's readings, whether a signal is recorded, what the capture returns
-/// and the count of its polls.
 type TurnRow<'a> = (Shown, Option<Instant>, &'a [Instant], bool, Turned, usize);
 
-/// `returned` is a reader that has returned `bytes` with its stream's end read at `ended`.
 fn returned(
     bytes: &'static [u8],
     ended: Option<Instant>,
@@ -1743,7 +1720,6 @@ fn returned(
     reader
 }
 
-/// `reading` is a reader that reads until `release` is dropped.
 fn reading(
     release: &std::sync::Arc<std::sync::Mutex<()>>,
 ) -> std::thread::JoinHandle<std::io::Result<super::Drained>> {
@@ -1754,12 +1730,6 @@ fn reading(
     })
 }
 
-/// Each row hands one arrangement to the capture's turns: what the child and the readers show, the
-/// instant at which each stream's end was read, the clock's readings in order, the last one repeating,
-/// and whether a signal is recorded. The deadline is `cutoff`. A row states what the capture returns
-/// and the count of its polls, and every row checks what became of the child and of the readers'
-/// flag. The clock and the stream ends are instants the row names, so no row depends on how long a
-/// step of the capture or of the host takes.
 #[test]
 fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_and_the_clock() {
     use Shown::{Finished, Running, Streams, Unpolled};
@@ -1930,8 +1900,6 @@ fn a_turn_of_a_bounded_capture_decides_by_the_signal_the_streams_ends_the_exit_a
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// The writer leaves the mark `<marker>.met` where a write of its own fails, which the closed pipe
-/// makes it do; the watchdog that would end it after 60 seconds leaves none.
 #[test]
 fn a_descendant_that_writes_past_the_limit_meets_a_closed_pipe() {
     for (recorded, stream) in [(false, 1), (false, 2), (true, 1), (true, 2)] {

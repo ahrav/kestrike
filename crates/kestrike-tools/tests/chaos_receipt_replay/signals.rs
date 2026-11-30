@@ -5,9 +5,6 @@ use std::time::Duration;
 use super::{Judge, Tree, WAIT, Watch, defaulted, finished, started};
 use crate::pre_push_checks::push::signal as send;
 
-/// The judge is held by a pidfd from the record it published, so each row reads the fate of that one
-/// process. Behind a tool ended by SIGKILL the judge's record still shows it running, and the case ends
-/// the judge through the pidfd and sees its end there, whoever reaps it.
 #[test]
 fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_tree_removed() {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
@@ -45,9 +42,6 @@ fn a_sigterm_while_a_judge_runs_exits_143_with_the_judge_reaped_and_the_scratch_
     }
 }
 
-/// A watch of the scratch parent records every entry made there, one made and removed again included.
-/// With the signal pending it records none; the control, the same start with no signal, records the
-/// scratch tree.
 #[test]
 fn a_sigterm_pending_at_the_start_exits_143_with_no_scratch_tree_and_no_judge() {
     for pending in [false, true] {

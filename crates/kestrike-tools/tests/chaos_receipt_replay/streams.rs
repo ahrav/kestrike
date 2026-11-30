@@ -92,9 +92,8 @@ fn catches(pid: u32, signal: libc::c_int) -> bool {
         .is_some_and(|mask| mask >> (signal - 1) & 1 == 1)
 }
 
-/// `reopened` holds once the tool `pid` holds a second descriptor on the pipe its descriptor `stream`
-/// names. The tool opens its output pipe again for the write of its text and keeps that descriptor
-/// until the text is written, so the second descriptor shows the tool at that write.
+/// `reopened` returns true when at least two descriptor links for `pid` have the same target as
+/// `/proc/{pid}/fd/{stream}`.
 fn reopened(pid: u32, stream: u32) -> bool {
     let Ok(pipe) = fs::read_link(format!("/proc/{pid}/fd/{stream}")) else {
         return false;
@@ -108,8 +107,6 @@ fn reopened(pid: u32, stream: u32) -> bool {
     })
 }
 
-/// `runs` holds while the record of the unreaped tool `pid` shows a state other than an ended
-/// process's.
 fn runs(pid: u32) -> bool {
     fs::read(format!("/proc/{pid}/stat"))
         .ok()
@@ -117,14 +114,11 @@ fn runs(pid: u32) -> bool {
         .is_some_and(|(_, state, _)| state != b'Z' && state != b'X')
 }
 
-/// `status_flags` reads the file status flags of the open file description `end` names.
 fn status_flags(end: &OwnedFd) -> libc::c_int {
-    // SAFETY: `fcntl` with `F_GETFL` takes a descriptor and touches no memory of the caller.
+    // SAFETY: `fcntl` with `F_GETFL` takes the descriptor by value.
     unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
 }
 
-/// The tool has opened its full pipe again and its record shows it running when the signal is sent,
-/// so the signal meets the tool in the wait for room in that pipe.
 #[test]
 fn a_sigterm_while_an_output_stream_is_full_exits_143() {
     for stream in ["stdout", "stderr"] {
@@ -174,9 +168,6 @@ fn a_sigterm_while_an_output_stream_is_full_exits_143() {
     }
 }
 
-/// A clone of the write end stays open across the run, so the flags read behind the tool's exit are
-/// those of the open file description the tool wrote to. The clone is closed before the read to the
-/// pipe's end.
 fn read_after_the_exit(tree: &Tree, read: OwnedFd, write: OwnedFd) -> (Run, String) {
     let kept = write.try_clone().expect("the write end is duplicated");
     let flags = status_flags(&kept);

@@ -898,11 +898,11 @@ pub(crate) fn captured(
     }
 }
 
-/// One output stream's bytes and the monotonic instant of the read that found the stream's end, `None`
-/// for a child without that stream.
+/// The bytes of one output stream and the instant of the read that found its end; `None` marks a child
+/// started without that stream.
 type Drained = (Vec<u8>, Option<Instant>);
 
-/// The two reader threads of a bounded capture and the flag that ends them at their next read.
+/// The reader threads of a bounded capture. Setting `abandoned` ends each reader at its next read.
 struct Readers {
     out: JoinHandle<io::Result<Drained>>,
     err: JoinHandle<io::Result<Drained>>,
@@ -910,11 +910,12 @@ struct Readers {
 }
 
 impl Readers {
-    /// `of` takes the child's stdout and stderr and starts a reader thread for each.
+    /// `of` starts one reader thread for the child's stdout and then one for its stderr.
     ///
     /// # Errors
     ///
-    /// A reader thread cannot start; a reader that did start is abandoned.
+    /// `of` returns the thread-start error. If the stderr thread fails to start, `of` also sets
+    /// `abandoned` for the stdout reader.
     fn of(child: &mut Child) -> io::Result<Self> {
         let abandoned = Arc::new(AtomicBool::new(false));
         let started = abandonable(child.stdout.take(), &abandoned)
@@ -933,34 +934,34 @@ impl Readers {
     }
 }
 
-/// `captured_within` drains the child's stdout and stderr on two reader threads, each of which notes the
-/// instant of the read that finds its stream's end, and takes turns against a deadline `limit` after
-/// entry on the monotonic clock, or none where that sum overflows. The pause between two turns grows to
-/// [`POLL`] and is cut to the time left, so a turn runs at the deadline. A turn looks at the readers,
-/// polls the child for its exit, reads the signal record and, where it goes on, the clock:
+/// `captured_within` reads the child's stdout and stderr on two threads and polls the child against a
+/// deadline `limit` after entry on the monotonic clock. If that sum overflows, it polls until the child
+/// finishes, a signal is recorded or a poll fails. Each reader records the instant of the read that
+/// finds its stream's end. Each turn caps its pause at [`POLL`] and at the time remaining, so the next
+/// turn may run after the deadline. A turn applies the first of these rules that holds:
 ///
-/// - A signal recorded in `interrupt` ends the capture, also on a turn that sees the child reaped and
-///   both readers returned.
-/// - Else a turn that sees both readers returned and the child reaped returns the output where each
-///   stream's end was read at or before the deadline, whenever that turn runs, so the exit itself may
-///   be read after the deadline; where a stream's end was read after the deadline it returns `None`.
-/// - Else a turn at or after the deadline returns `None`.
+/// 1. A failed poll of the child returns the poll's error at once. The child's state is unknown then,
+///    and the function leaves the child as it stands.
+/// 2. A signal recorded in `interrupt` returns the outer `Err`.
+/// 3. With both readers returned and the child reaped, the turn returns the output when each stream's
+///    end was read at or before the deadline, and `None` when one was read later. This turn may run
+///    after the deadline, so the exit may be read late.
+/// 4. A turn at or after the deadline returns `None`.
 ///
-/// `None` therefore means the limit passed first: a stream's end was read after the deadline, or a turn
-/// at or after the deadline found a reader still reading or the child still running. On a signal or on
-/// `None` the function sends SIGKILL to the unreaped child's PID and, if the kill succeeds, waits with
-/// no bound to reap it; once a poll has reaped the child, it sends no signal and detaches the readers
-/// that still read. The kill by PID is sound only while the caller retains exclusive reaping rights for
-/// `child`, and SIGCHLD uses the default disposition or a handler, with `SA_NOCLDWAIT` clear.
+/// `captured_within` returns `None` if either reader observed its stream's end after the deadline or if
+/// a turn at or after the deadline found a reader still active or the child still running. Rules 2 and
+/// 4 send SIGKILL to a child that is still unreaped and wait without bound to reap it, and they detach a
+/// reader whose stream a descendant holds. The kill by PID is sound only while the caller retains
+/// exclusive reaping rights for `child`, and SIGCHLD uses the default disposition or a handler, with
+/// `SA_NOCLDWAIT` clear.
 ///
 /// # Errors
 ///
 /// The outer `Err` reports a recorded signal. The inner `Err` reports a failed start of a reader thread,
 /// read, join, kill or wait; a kill or wait failure takes precedence over a recorded signal. If a reader
 /// thread cannot start, `captured_within` calls `killed` and returns its error in preference to the
-/// start's. A failed poll returns its error at once, ahead of the turn's read of the signal record:
-/// the child's state is unknown then, so the function sends no signal and waits for nothing, the child
-/// may continue running, and a signal recorded by then stays in `interrupt` for the caller to read.
+/// start's. On poll failure, `captured_within` returns the poll error and leaves any recorded signal in
+/// `interrupt` for the caller.
 pub(crate) fn captured_within(
     mut child: Child,
     limit: Duration,
@@ -982,8 +983,6 @@ pub(crate) fn captured_within(
     )
 }
 
-/// `turns` takes the turns of [`captured_within`] for a child whose readers have started, against the
-/// deadline `cutoff`, with `poll` reading the child's exit and `now` the clock of a turn.
 fn turns(
     child: &mut Child,
     readers: Readers,
@@ -1054,9 +1053,8 @@ fn turns(
     }
 }
 
-/// `abandonable` starts a thread that reads `stream` to its end and returns its bytes with the instant
-/// of the read that found the end. A reader whose read returns once `abandoned` is set drops the stream
-/// and returns no bytes.
+/// `abandonable` starts a thread that reads `stream` to its end and returns the bytes with the instant
+/// of the read that found the end. Once `abandoned` is set, the reader's next read drops the stream.
 fn abandonable(
     stream: Option<impl Read + Send + 'static>,
     abandoned: &Arc<AtomicBool>,

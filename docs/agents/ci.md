@@ -1792,7 +1792,16 @@ require:
   group or other bit there, so the scratch parent must create directories that
   report that user and the mode 0700 the replay asks for: an NFS export that
   squashes root, a FAT or CIFS mount with a fixed owner and a mount with a
-  fixed mode are refused. The hook starts the image
+  fixed mode are refused. It makes a receipt's directories, starts the judge
+  and reads the judge's receipt beneath that open directory. Two steps act by
+  the scratch tree's name after a comparison of that name with the open
+  directory: making a removed scratch tree again, and removing the scratch
+  tree when the replay ends. Between the comparison and the step, a process
+  that a judge left running can remove the tree, and in a sticky shared
+  parent another user can then take its name; the replay holds a tree made
+  again only when the effective user owns it with group and other bits clear,
+  and the removal then acts on the other user's entry as far as the starter's
+  permissions reach. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
   top, so the pushing checkout's build judges the tip's tree, whose receipts,
   runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the

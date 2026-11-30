@@ -603,9 +603,9 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
     nested.in_child(&test, &[("CASE", "nested"), ("HEAD", &head)]);
 }
 
-/// The presence of a self-test or of the host stop controller's cases is read only where an input of it
-/// changed and none of its own files did: an unrelated edit at a tip that holds both asks Git for the
-/// links check's script, which the trace records, and for neither of them.
+/// An edit to `crates/plain.rs` at a tip that holds the game-day cases and the host stop controller's
+/// cases triggers a `cat-file -e` lookup for `scripts/model-links.py`. Git probes a cases file only when
+/// one of its inputs changes and its own files remain unchanged.
 #[test]
 fn an_unrelated_edit_reads_no_self_test_presence() {
     if let Some(row) = child() {
@@ -655,10 +655,6 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
     );
 }
 
-/// One ref line reads at its tip the presence of `chaos/ledger.json`, the file the contract check and the
-/// replay both ask for, at most once: once where the line has no comparison base, once where a path
-/// under `chaos/` changed from its base, and never for an edit outside `chaos/`. The two rows that read
-/// it plan both checks, and the row that does not read it plans neither.
 #[test]
 fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts() {
     if let Some(row) = child() {

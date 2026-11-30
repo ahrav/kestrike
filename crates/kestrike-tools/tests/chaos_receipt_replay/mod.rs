@@ -1,9 +1,5 @@
 //! `Tree` keeps the tree under replay and the scratch parent in separate directories of one top, so a
 //! case reads what the replay left under the scratch parent before the fixture's drop removes both.
-//!
-//! A started tool is a [`Tool`], which kills and reaps it where its case drops it unfinished, and a
-//! judge that a case names is a [`Judge`], which holds the judge's process by a pidfd and kills it at
-//! its drop, so a failed assertion leaves neither running.
 
 #![cfg(target_os = "linux")]
 
@@ -37,8 +33,6 @@ case \"${here##*/}\" in chaos-replay-*) ;; *) exit 9 ;; esac\n\
 [ \"$(/bin/cat chaos/fixture 2>/dev/null)\" = \"$FIXTURE\" ] || exit 9\n\
 pwd > \"$MARK.where\"\n/bin/cp chaos/stored.json \"$5\"\n";
 
-/// A `WAIT` judge publishes the record `/proc/<its id>/stat` holds of it at the path `MARK` names and
-/// then runs `sleep` in that same process, so the record's id and start time name the running judge.
 pub const WAIT: &str = "read -r stat < /proc/$$/stat\n\
 printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\" && exec /bin/sleep 600\n";
 
@@ -113,7 +107,6 @@ impl Tree {
             .into_owned()
     }
 
-    /// `python` writes `text` as the stand-in `python3` the tool finds first on its `PATH`.
     pub fn python(&self, text: &str) {
         executable(&self.bin.join("python3"), text);
     }
@@ -163,7 +156,6 @@ impl Tree {
     }
 }
 
-/// `started` starts `command` as a [`Tool`].
 pub fn started(command: &mut Command) -> Tool {
     Tool::from(command.spawn().expect("the tool starts"))
 }
@@ -180,11 +172,11 @@ pub fn scratch_trees(parent: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// A test process can hold a signal ignored or blocked, and a child inherits both. `defaulted` gives
-/// each of `signals` its default disposition in `command`'s child and unblocks it there.
+/// `defaulted` gives each of `signals` its default disposition in `command`'s child and unblocks it
+/// there. The child inherits the test process's signal dispositions and signal mask at fork.
 pub fn defaulted(command: &mut Command, signals: &'static [libc::c_int]) {
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal`,
-    // `sigemptyset`, `sigaddset` and `sigprocmask` on a set that lives on the child's stack.
+    // `sigemptyset`, `sigaddset` and `sigprocmask`. The signal set lives on the child's stack.
     unsafe {
         command.pre_exec(move || {
             let mut set: libc::sigset_t = std::mem::zeroed();
@@ -203,7 +195,6 @@ pub fn defaulted(command: &mut Command, signals: &'static [libc::c_int]) {
     }
 }
 
-/// `recorded` reads a `/proc/<pid>/stat` record: the process id, the state letter and the start time.
 pub fn recorded(stat: &[u8]) -> Option<(libc::pid_t, u8, u64)> {
     let text = std::str::from_utf8(stat).ok()?;
     let pid = text.split(' ').next()?.parse().ok()?;
@@ -212,9 +203,6 @@ pub fn recorded(stat: &[u8]) -> Option<(libc::pid_t, u8, u64)> {
     Some((pid, state, fields.nth(18)?.parse().ok()?))
 }
 
-/// A judge named by the record its stand-in published. The pidfd is opened by the record's process id,
-/// and the record read behind that open holds the published start time, so the pidfd names the judge
-/// from then on, whatever process takes the id later.
 pub struct Judge {
     pub pid: libc::pid_t,
     start: u64,
@@ -222,17 +210,15 @@ pub struct Judge {
 }
 
 impl Judge {
-    /// `published` waits for the record a stand-in publishes at `path` by a rename and holds the
-    /// process it names.
     pub fn published(path: &Path) -> Self {
         assert!(waited(|| path.exists()), "{} is written", path.display());
         let record = fs::read(path).expect("the judge's record reads");
         let (pid, _, start) = recorded(&record).expect("the stand-in published a stat record");
-        // SAFETY: `pidfd_open` takes a process id and a flag word and touches no memory of the caller.
+        // SAFETY: `pidfd_open` takes both `pid` and its flags by value.
         let opened = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
         assert!(opened >= 0, "judge {pid}: {}", io::Error::last_os_error());
         let opened = libc::c_int::try_from(opened).expect("a descriptor fits an int");
-        // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
+        // SAFETY: `opened` is a new descriptor that `pidfd_open` returned, and `held` alone owns it.
         let held = unsafe { OwnedFd::from_raw_fd(opened) };
         let judge = Self { pid, start, held };
         assert!(
@@ -242,8 +228,6 @@ impl Judge {
         judge
     }
 
-    /// `state` is the state letter of the judge's record, taken with its start time from one read, and
-    /// `None` once the record is gone or holds another start time.
     pub fn state(&self) -> Option<u8> {
         let stat = fs::read(format!("/proc/{}/stat", self.pid)).ok()?;
         recorded(&stat)
@@ -251,18 +235,15 @@ impl Judge {
             .map(|(_, state, _)| state)
     }
 
-    /// `running` holds while the judge's record stands with a state other than an ended process's.
     pub fn running(&self) -> bool {
         self.state()
             .is_some_and(|state| state != b'Z' && state != b'X')
     }
 
-    /// `reaped` waits for the judge's record to go, which its parent's reap brings about.
     pub fn reaped(&self) -> bool {
         waited(|| self.state().is_none())
     }
 
-    /// `ended` holds once the judge has ended, reaped or not: its pidfd then polls readable.
     pub fn ended(&self) -> bool {
         let mut polled = libc::pollfd {
             fd: self.held.as_raw_fd(),
@@ -273,11 +254,9 @@ impl Judge {
         unsafe { libc::poll(&mut polled, 1, 0) == 1 }
     }
 
-    /// `kill` sends SIGKILL to the judge through its pidfd and waits for its end. Where the judge is
-    /// this process's child, as an orphan is under a subreaper, it then reaps it.
     pub fn kill(&self) -> bool {
-        // SAFETY: a null `siginfo` and a zero flag word make `pidfd_send_signal` send the signal as
-        // `kill` would, to the process the pidfd names, touching no memory of the caller.
+        // SAFETY: `pidfd_send_signal` with a null `siginfo` and zero flags sends SIGKILL to the process
+        // that the pidfd `self.held` names.
         unsafe {
             libc::syscall(
                 libc::SYS_pidfd_send_signal,
@@ -289,8 +268,8 @@ impl Judge {
         }
         let ended = waited(|| self.ended());
         let id = libc::id_t::try_from(self.held.as_raw_fd()).expect("a descriptor is positive");
-        // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` overwrites; `WNOHANG` returns
-        // at once, and a pidfd of a process that is no child of this one gives `ECHILD`.
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, and `waitid` writes into `info`, which
+        // outlives the call.
         unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             libc::waitid(libc::P_PIDFD, id, &mut info, libc::WEXITED | libc::WNOHANG);
@@ -305,15 +284,13 @@ impl Drop for Judge {
     }
 }
 
-/// An inotify watch of one directory: the kernel queues an event as each entry is made in the
-/// directory or moved into it, so an entry made and removed again is seen.
 pub struct Watch(OwnedFd);
 
 impl Watch {
     pub fn of(directory: &Path) -> Self {
         let path = std::ffi::CString::new(directory.as_os_str().as_bytes()).expect("a path");
-        // SAFETY: `inotify_init1` takes a flag word; a return of 0 or more is a new descriptor that this
-        // call alone owns. `inotify_add_watch` reads the NUL-terminated `path`, which outlives the call.
+        // SAFETY: a return of 0 or more from `inotify_init1` is a new descriptor that `Watch` owns.
+        // `inotify_add_watch` reads the NUL-terminated `path`, which outlives the call.
         unsafe {
             let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
             assert!(fd >= 0, "{}", io::Error::last_os_error());
@@ -328,7 +305,6 @@ impl Watch {
         }
     }
 
-    /// `made` takes the queued events and returns the names of the entries made or moved in.
     pub fn made(&self) -> Vec<String> {
         let mut names = Vec::new();
         let mut buffer = [0u8; 4096];
@@ -341,8 +317,8 @@ impl Watch {
                 assert_eq!(error.kind(), io::ErrorKind::WouldBlock, "{error}");
                 return names;
             };
-            // An event is a header of four 32-bit words, the last the length of the name that follows,
-            // which is padded with NUL bytes.
+            // An inotify event is four 32-bit words followed by a NUL-padded name. The fourth word
+            // holds the padded name's length.
             let mut at = 0;
             while at < count {
                 let length = u32::from_ne_bytes(

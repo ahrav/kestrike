@@ -123,9 +123,6 @@ fn run_with(tree: &Tree, extra: &[(&str, &OsString)]) -> Run {
     finished(started(&mut command))
 }
 
-/// The stand-in `python3` is the process the tool starts, and it copies the environment block it was
-/// started with before a shell adds to it. The block equals the tool's own environment, the variables
-/// a shell sets for itself included as the tool was given them.
 #[test]
 fn the_judges_start_with_the_tools_own_environment() {
     let tree = Tree::new(COPY);

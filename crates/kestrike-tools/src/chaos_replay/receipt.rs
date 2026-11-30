@@ -1,17 +1,3 @@
-//! One receipt's replay: the ledger's rows, the scratch top the replay holds open, the start of a
-//! receipt's judge in that top under the limit, and the comparison of the receipt the judge writes with
-//! the stored one.
-//!
-//! [`Top`] holds the scratch top open from its creation. A receipt's directories are made, its judge is
-//! started and the judge's receipt is read beneath that descriptor, so each acts in the directory the
-//! replay made, whatever entry the top's name holds by then. Two steps act by the top's name behind a
-//! comparison of that name with the held directory: the exclusive `mkdir` and open that make a removed
-//! top again, and the removal of the scratch tree when the replay ends. Between the comparison and the
-//! step, a process that a judge of the tree left running can remove the top, and in a sticky shared
-//! parent another user can then take its name. The top made again is held only where the directory
-//! opened under the name is the effective user's with no group or other bit, and the removal then
-//! acts on that user's entry as far as the caller's permissions reach.
-
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File};

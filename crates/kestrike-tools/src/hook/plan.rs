@@ -285,8 +285,7 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 
 /// `unbased_checks` are the checks of a tip with no comparison base: every check, the links checks unless
 /// the tip holds neither the registry nor its check, and each check that asks for a file only where the tip
-/// holds it, the replay only beside the contract. Where the replay asks for the file the contract check
-/// asks for, the one read of that file's presence answers for both.
+/// holds it, the replay only beside the contract.
 fn unbased_checks(
     reads: Reads<'_>,
     local: &Text,
@@ -312,9 +311,6 @@ fn unbased_checks(
     Ok(checks)
 }
 
-/// `based_checks` are the checks `paths`, changed from `base` to `local`, require. It reads whether the tip
-/// holds a check's file only where a change to that check's inputs makes the answer count: the replay's
-/// where a path at or under `chaos` changed.
 fn based_checks(
     reads: Reads<'_>,
     base: &Text,
