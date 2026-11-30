@@ -1906,12 +1906,32 @@ require:
   `mkdir` of mode 0700, stopping where the name holds another entry. It
   refuses a scratch parent that belongs to another account than the effective
   user and root, and one that group or others can write without the sticky
-  bit, since such a user can rename the parent's entries. It holds the scratch
+  bit, since such a user can rename the parent's entries. It checks the
+  scratch parent itself and no directory above it. Another user can replace
+  the parent where that user owns a directory above it, where a directory
+  above it gives that user write access without the sticky bit, or where that
+  user owns a link on the parent's path, so name a scratch parent whose path
+  only the starter and root can replace. It holds the scratch
   tree it made open and requires a directory of the effective user with no
   group or other bit there, so the scratch parent must create directories that
   report that user and the mode 0700 the replay asks for: an NFS export that
   squashes root, a FAT or CIFS mount with a fixed owner and a mount with a
-  fixed mode are refused. The hook starts the image
+  fixed mode are refused. Where the fresh tree cannot be opened, the replay
+  tries to remove it by its name with `rmdir`, which takes an empty directory
+  alone, and only where the name holds a directory of the effective user with
+  group and other bits clear; it has no open directory to compare that name
+  with. Before the first judge starts it copies `chaos/` into the tree by the
+  tree's name. From then on it makes a receipt's directories and starts the
+  judge in the open directory, and it opens the judge's receipt by a lookup
+  that starts at the open directory and follows a link the judge left in the
+  tree. Two later steps act by the scratch tree's name after a comparison of
+  that name with the open directory: making a removed scratch tree again,
+  and removing the scratch tree when the replay ends. The comparison and the
+  step are two calls: between them a process that a judge left running can
+  remove the tree, and in a sticky shared parent another user can then take
+  its name. The replay holds a tree made again only when the effective user
+  owns it with group and other bits clear, and the removal then acts on the
+  other user's entry as far as the starter's permissions reach. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
   top, so the pushing checkout's build judges the tip's tree, whose receipts,
   runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the
