@@ -2448,7 +2448,9 @@ fn a_catalog_with_every_row_decided_and_none_refused_credits() {
 }
 
 /// A file listed outside the package's scope and a test that is no positive one are refused without a
-/// read of either: the reader sees neither the file nor any model source of the test's module.
+/// read of either for its row: the reader is asked for the file once, by the walk that reads every
+/// source of the crate for its path attributes, and for no model source of the test's module, which no
+/// file of the crate holds.
 #[test]
 fn a_refused_path_or_test_is_never_read() {
     let spy = "storage::spy_model::a_test";
@@ -2510,7 +2512,11 @@ fn a_refused_path_or_test_is_never_read() {
         "{report:?}"
     );
     let spied = spied.into_inner();
-    assert!(!spied.iter().any(|path| path == SLOT), "{spied:?}");
+    assert_eq!(
+        spied.iter().filter(|path| *path == SLOT).count(),
+        1,
+        "the walk of the crate's sources reads {SLOT} once and no row reads it: {spied:?}"
+    );
     assert!(
         !spied.iter().any(|path| path.contains("spy_model")),
         "{spied:?}"
@@ -4089,30 +4095,39 @@ fn a_path_out_of_the_checkout_ends_the_check_with_exit_2_unread() {
 
 /// A listed file that the reader refuses as outside the checkout ends the check with exit 2 and the
 /// refusal's sentence alone, where a listed file that cannot be read for another cause is a `scope file`
-/// refusal with exit 1.
+/// refusal with exit 1. The reader refuses the file from its first request, which the walk of the
+/// crate's sources makes, or from its second, which the read of the listed files makes once the walk
+/// has read the file.
 #[test]
 fn a_listed_file_refused_as_outside_the_checkout_ends_the_check_with_exit_2() {
     let committed_read = reader(vec![]);
-    let refusing = |path: &str| {
-        if path == FILL {
-            Err(crate::paths::confined(&top(), Path::new("/planted"))
-                .expect_err("an absolute path")
-                .named(format!("the listed file {FILL}"))
-                .into_error())
-        } else {
-            committed_read(path)
-        }
-    };
-    let (report, code) = check(&refusing, &top(), &top(), EXTERNAL, &package_sources);
-    assert_eq!(code, 2, "{report:?}");
-    let Value::Object(members) = &report else {
-        panic!("the report is an object");
-    };
-    assert_eq!(members.len(), 1, "{report:?}");
-    assert_eq!(
-        error_of(&report),
-        format!("a path outside the checkout: the listed file {FILL} is absolute")
-    );
+    for from in [1, 2] {
+        let requests = std::cell::Cell::new(0);
+        let refusing = |path: &str| {
+            if path == FILL {
+                requests.set(requests.get() + 1);
+            }
+            if path == FILL && requests.get() >= from {
+                Err(crate::paths::confined(&top(), Path::new("/planted"))
+                    .expect_err("an absolute path")
+                    .named(format!("the listed file {FILL}"))
+                    .into_error())
+            } else {
+                committed_read(path)
+            }
+        };
+        let (report, code) = check(&refusing, &top(), &top(), EXTERNAL, &package_sources);
+        assert_eq!(code, 2, "from request {from}: {report:?}");
+        let Value::Object(members) = &report else {
+            panic!("the report is an object");
+        };
+        assert_eq!(members.len(), 1, "from request {from}: {report:?}");
+        assert_eq!(
+            error_of(&report),
+            format!("a path outside the checkout: the listed file {FILL} is absolute")
+        );
+        assert_eq!(requests.get(), from, "the refusal ends the check");
+    }
     refused(
         vec![(FILL, Plant::Refused)],
         "scope file",
@@ -5801,6 +5816,78 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
     ]
     .map(|(name, message)| (name.to_owned(), message));
     assert_eq!((code, refusals), (1, expected.to_vec()));
+}
+
+/// A loom test that several entries name is held to the first model source the check finds for it.
+/// The reader gives the model file of the fill tests its committed text for the walk of the crate's
+/// sources and for one lookup of each test of that file that a `kill` or an `unrun` entry names, by
+/// the count of requests one lookup makes, and from the request after those a text that holds no
+/// message literal, which would refuse each later entry that names such a test. The check accepts the catalog, asks for the file that many times, and
+/// hands over the committed text for each of those tests.
+#[test]
+fn a_loom_test_named_by_several_entries_is_held_to_its_first_model_source() {
+    const MODEL: &str = "crates/kestrike/src/storage/fill_model.rs";
+    let mut named = Vec::new();
+    for row in items(get(&catalog(), "rows")) {
+        let Value::Object(row) = row else {
+            panic!("a row is an object");
+        };
+        let (entries, wanted) = row_entries(row).expect("a well-formed row");
+        for entry in entries.into_iter().filter(|_| wanted != Some("survived")) {
+            let Some(Value::Array(tests)) = entry.get("tests") else {
+                panic!("an entry lists its tests");
+            };
+            named.extend(tests.iter().filter_map(|test| match test {
+                Value::String(test) if test.to_string().starts_with("storage::fill_model::") => {
+                    Some(test.clone())
+                }
+                _ => None,
+            }));
+        }
+    }
+    let tests: BTreeSet<Text> = named.iter().cloned().collect();
+    assert!(
+        named.len() > tests.len() && !tests.is_empty(),
+        "{} entries name {} tests",
+        named.len(),
+        tests.len()
+    );
+    let first = committed(MODEL);
+    let requests = std::cell::Cell::new(0);
+    let committed_read = reader(vec![]);
+    let counted = |path: &str| {
+        requests.set(requests.get() + usize::from(path == MODEL));
+        committed_read(path)
+    };
+    let one = tests.first().expect("a test").to_string();
+    let looked = crate::orderings::sources::module_file(&one, &top(), &counted);
+    assert_eq!(
+        looked.expect("inside the checkout").map(|(name, _)| name),
+        Some(MODEL.to_owned())
+    );
+    let stable = 1 + requests.replace(0) * tests.len();
+    let read = |path: &str| {
+        if path != MODEL {
+            return committed_read(path);
+        }
+        requests.set(requests.get() + 1);
+        Ok(if requests.get() <= stable {
+            first.clone()
+        } else {
+            "// a text with no message literal\n".to_owned()
+        })
+    };
+    let (report, code, models) =
+        super::check_models(&read, &top(), &top(), EXTERNAL, &package_sources);
+    assert_eq!(code, 0, "{report:?}");
+    assert_eq!(requests.get(), stable, "the walk and one lookup a test");
+    for test in &tests {
+        assert_eq!(
+            models.get(test),
+            Some(&(MODEL.to_owned(), first.clone())),
+            "{test}"
+        );
+    }
 }
 
 fn open_storage() -> (String, String, usize) {

@@ -1605,7 +1605,10 @@ pub fn include_defects(
 }
 
 /// The crate sources under the tree `tree`, relative to it and in component order, whose text holds a
-/// path attribute, each read with `read_file`; a source that cannot be read holds none.
+/// path attribute. `read` gives each source's text by its path relative to `tree`, the path a holder
+/// is listed and read again under, so a reader that keeps each path's first result reads each source
+/// once; a source whose path is no UTF-8, which `read` cannot name, is read where it stands. A source
+/// that cannot be read holds none.
 ///
 /// The crate's source directory and each source stand under `tree`, as [`confined`] and [`within`]
 /// decide it: the directory is asked before it is listed, and each source before it is read and
@@ -1614,12 +1617,10 @@ pub fn include_defects(
 /// # Errors
 ///
 /// `path_holders` returns an error of [`walk`] or [`is_file`], the error of [`Outside::into_error`] for
-/// the source directory or a source that leaves `tree`, and an error of kind
-/// [`io::ErrorKind::InvalidData`] for a path that is no UTF-8.
-fn path_holders(
-    tree: &Path,
-    read_file: &dyn Fn(&Path) -> io::Result<String>,
-) -> io::Result<Vec<String>> {
+/// the source directory or a source that leaves `tree`, the error of a read that `read` refuses as
+/// outside the checkout, and an error of kind [`io::ErrorKind::InvalidData`] for a path that is no
+/// UTF-8.
+fn path_holders(tree: &Path, read: Reader<'_>) -> io::Result<Vec<String>> {
     let directory = confined(tree, Path::new(CRATE)).map_err(Outside::into_error)?;
     let mut sources: Vec<PathBuf> = walk(&directory)?
         .into_iter()
@@ -1632,8 +1633,17 @@ fn path_holders(
         if !is_file(&path)? {
             continue;
         }
-        if !path_attributes(&read_file(&path).unwrap_or_default()).is_empty() {
-            holders.push(text_of(path.strip_prefix(tree).unwrap_or(&path))?);
+        let relative = path.strip_prefix(tree).unwrap_or(&path);
+        let text = match relative.to_str() {
+            Some(relative) => read(relative),
+            None => read_text(&path),
+        };
+        let text = match text {
+            Err(error) if Outside::of(&error).is_some() => return Err(error),
+            text => text.unwrap_or_default(),
+        };
+        if !path_attributes(&text).is_empty() {
+            holders.push(text_of(relative)?);
         }
     }
     Ok(holders)
@@ -1960,16 +1970,18 @@ impl Classifier<'_> {
 /// lists them, classified by the declarations that load each one, relative to the checkout `root`.
 ///
 /// `package_walk` lists the sources that the scope rule classifies. The path holders are the crate
-/// sources under `tree` whose text holds a path attribute; each holder and each module file is read
-/// through `read`. A source of the package that resolves inside it is passed over, one outside
-/// `root` is refused, and each other is production, excluded, refused as declared only by a path
-/// attribute elsewhere, refused as declared by no module file. A module file of its directory that
-/// cannot be read is refused by name, and the file takes the standing its other declarations give
-/// it, in neither list when they give none. A crate source that cannot be read from `tree`, or a
-/// holder `read` fails on, holds no path attribute. Each module file and holder is read where
-/// [`confined_text`] finds it under `root`. The crate's source directory or a crate source that leaves
-/// `tree` through a link, and a module file or a holder outside the checkout, end the classification
-/// at once, unread.
+/// sources under `tree` whose text holds a path attribute. Each crate source is listed under `tree`
+/// and read through `read` by its path relative to `tree`, and each module file is read through
+/// `read`, both where [`confined_text`] finds the path under `root`. When a crate source's path
+/// contains invalid UTF-8, the scan reads the file directly under `tree`. A source of the package
+/// that resolves inside it is passed over, one outside `root` is refused, and each other is
+/// production, excluded, refused as declared only by a path attribute elsewhere, refused as declared
+/// by no module file. A module file of its directory that cannot be read is refused by name, and the
+/// file takes the standing its other declarations give it, in neither list when they give none.
+/// Unless the read reports a path outside the checkout, the classifier treats an unreadable crate
+/// source as having no path attributes. A read refused as outside the checkout ends the
+/// classification at once, as does a crate source, a module file or a holder that leaves `tree` or
+/// the checkout through a link.
 ///
 /// # Errors
 ///
@@ -1977,7 +1989,8 @@ impl Classifier<'_> {
 /// for a source, the package or `root`, an error of kind [`io::ErrorKind::InvalidData`] for a path that is no
 /// UTF-8, an error for an included file at the top of the checkout whose standing depends on a
 /// sibling named after the top's own empty name, and the error of [`Outside::into_error`] for the first
-/// source outside the checkout.
+/// source outside the checkout, including any crate source that [`confined_text`] or `read` refuses
+/// as outside.
 pub fn scope_files(
     package: &Path,
     root: &Path,
@@ -1999,7 +2012,7 @@ pub fn scope_files(
         scope: Scope::default(),
         depth: 0,
     };
-    for holder in path_holders(tree, &read_text)? {
+    for holder in path_holders(tree, &confining)? {
         if let Source::Text(text) = classifier.source(&holder)? {
             for name in declared_names(&text) {
                 let holders = classifier.pathed.entry(name).or_default();
