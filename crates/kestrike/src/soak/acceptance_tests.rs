@@ -6,12 +6,10 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Judged, Stepped, UNREAD, attach, concluded, drawn, exit_status, inspection_pair,
-    limits, moved, step,
+    CHANGED, Judged, Stepped, UNREAD, attach, concluded, exit_status, limits, moved, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
 use crate::bind::{DeviceKind, NvmeBinding, format_pci};
-use crate::entropy::EntropyError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{Environment, registration_tests};
@@ -89,7 +87,6 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
-        own: own(),
     };
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let (registration, maps) = registration_tests::registered_counted(&env, &arena);
@@ -134,13 +131,10 @@ fn child(name: &str, body: fn()) {
     isolated(&format!("soak::acceptance_tests::{name}"), body);
 }
 
-/// The final flush follows `GetFeature` and `AllocQpair` and precedes `Disconnect`.
+/// The final flush follows `AllocQpair` and precedes `Disconnect`.
 fn stopped_after_the_flush(at_flush: &[Call], ran: &Ran) {
-    let attached = [Call::GetFeature, Call::AllocQpair];
-    assert!(
-        attached.iter().all(|call| at_flush.contains(call)),
-        "{at_flush:?}"
-    );
+    assert!(at_flush.contains(&Call::AllocQpair), "{at_flush:?}");
+    assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
     let stopping = [Call::Disconnect, Call::Registers, Call::Free, Call::Detach];
     assert!(
         !stopping.iter().any(|call| at_flush.contains(call)),
@@ -151,7 +145,7 @@ fn stopped_after_the_flush(at_flush: &[Call], ran: &Ran) {
 
 const INSTANCE: &str = "instance=i-0123456789abcdef0 boot=6f2a9a1c-0000-4000-8000-000000000001";
 
-const PAIR: &str = "host_id=7065727369737465642d657868696421 key=0000000100000001";
+const PAIR: &str = "host_id=unset";
 
 const EBS_MODEL: &str =
     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736";
@@ -311,7 +305,6 @@ fn a_record_of_another_boot_or_instance_behind_the_checked_read_prints_nothing_a
                 let provenance = Provenance {
                     instance: &instance,
                     boot: &boot,
-                    own: own(),
                 };
                 let (out, stepped) = stepping(&setup, provenance, &nvme);
                 assert!(out.is_empty(), "{part}: the step printed {out:?}");
@@ -344,7 +337,6 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
             let provenance = Provenance {
                 instance: &instance,
                 boot: &boot,
-                own: own(),
             };
             let mut disk = attach::<Scripted>(
                 setup.host(),
@@ -558,7 +550,6 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
             let provenance = Provenance {
                 instance: &mappings.instance,
                 boot: &mappings.boot,
-                own: own(),
             };
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let (registration, _) = registration_tests::registered_counted(&env, &arena);
@@ -611,7 +602,6 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                 let provenance = Provenance {
                     instance: &mappings.instance,
                     boot: &mappings.boot,
-                    own: own(),
                 };
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
@@ -647,122 +637,6 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                 written.lock().unwrap().is_empty(),
                 "the parked step printed"
             );
-        },
-    );
-}
-
-#[test]
-fn the_host_identifier_is_redrawn_while_zero_and_a_failed_draw_refuses() {
-    let mut draws = 0;
-    let pair = drawn(|bytes| {
-        draws += 1;
-        bytes[15] = u8::from(draws == 3);
-        Ok(())
-    })
-    .unwrap();
-    let mut expected = [0; 16];
-    expected[15] = 1;
-    assert_eq!(
-        (draws, pair.exhid.bytes(), pair.key),
-        (3, expected, own().key)
-    );
-    let mut zeros = 0;
-    let all_zero = drawn(|bytes| {
-        zeros += 1;
-        *bytes = [0; 16];
-        Ok(())
-    });
-    assert_eq!(
-        (zeros, all_zero),
-        (4, Err("host identifier: 4 draws read zero".to_owned()))
-    );
-    assert_eq!(
-        drawn(|_| Err(EntropyError::Unavailable { code: 38 })),
-        Err("host identifier: Unavailable { code: 38 }".to_owned())
-    );
-}
-
-/// The scripted controller models an earlier attach: Get Features returns `own().exhid` regardless of the host
-/// identifier supplied at connect. A record matching the instance and volume supplies that identifier; a drawn
-/// identifier triggers `host-id-mismatch`.
-#[test]
-fn the_mode_connects_under_the_local_record_s_pair_and_draws_only_without_one() {
-    child(
-        "the_mode_connects_under_the_local_record_s_pair_and_draws_only_without_one",
-        || {
-            use crate::failover::record::{Binding, LocalRecord};
-            let seeded = crate::failover::assignment_tests::record();
-            let bound = |binding: Binding| {
-                let exhid = own().exhid.bytes();
-                LocalRecord::fresh(binding, seeded.pair().key, || Some(exhid)).unwrap()
-            };
-            let held = bound(seeded.binding().clone());
-            let cases = [
-                ("a record of this instance and volume", Some(held.clone())),
-                (
-                    "a record of another volume",
-                    Some(bound(Binding {
-                        volume: "vol-0fedcba9876543210".to_owned(),
-                        ..seeded.binding().clone()
-                    })),
-                ),
-                (
-                    "a record of another instance",
-                    Some(bound(Binding {
-                        instance: "i-0fedcba9876543210".to_owned(),
-                        ..seeded.binding().clone()
-                    })),
-                ),
-                ("no record", None),
-            ];
-            for (function, (name, record)) in cases.into_iter().enumerate() {
-                let bdf = format!("0000:5c:16.{function}");
-                let mut setup = recorded_attach(0, Live::Recorded, &bdf);
-                match &record {
-                    Some(record) => setup.lock.persist_local(record).unwrap(),
-                    None => std::fs::remove_file(setup.state.join("authority")).unwrap(),
-                }
-                let Recorded {
-                    instance,
-                    boot,
-                    nvme,
-                } = recorded(setup.host(), &setup.lock).unwrap();
-                let mut draws = 0;
-                let pair = inspection_pair(&setup.lock, &instance, &nvme.volume, |bytes| {
-                    draws += 1;
-                    bytes.fill(0x5a);
-                    Ok(())
-                })
-                .unwrap();
-                let provenance = Provenance {
-                    instance: &instance,
-                    boot: &boot,
-                    own: pair,
-                };
-                let (out, stepped) = stepping(&setup, provenance, &nvme);
-                let out = String::from_utf8(out).unwrap();
-                if record.as_ref() == Some(&held) {
-                    assert_eq!((pair, draws), (held.pair(), 0), "{name}");
-                    assert_eq!(
-                        out.lines().nth(2),
-                        Some("host_id=7065727369737465642d657868696421 key=0000000100000002"),
-                        "{name}"
-                    );
-                    assert_eq!(
-                        (stepped.judged, out.lines().last()),
-                        (Judged::Accepted, Some("verdict=accepted")),
-                        "{name}"
-                    );
-                } else {
-                    let drawn = Pair {
-                        exhid: Exhid::new([0x5a; 16]).unwrap(),
-                        key: own().key,
-                    };
-                    assert_eq!((pair, draws), (drawn, 1), "{name}");
-                    assert_eq!(out, "kestrike-soak: attach: host-id-mismatch\n", "{name}");
-                    assert_eq!(stepped.judged, Judged::Refused, "{name}");
-                }
-            }
         },
     );
 }
@@ -913,7 +787,6 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                 let provenance = Provenance {
                     instance: &instance,
                     boot: &boot,
-                    own: own(),
                 };
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (mut registration, _) = registration_tests::registered_counted(&env, &arena);
@@ -981,7 +854,6 @@ fn a_checked_binding_that_differs_from_the_connect_s_read_in_one_field_prints_no
                 let provenance = Provenance {
                     instance: &instance,
                     boot: &boot,
-                    own: own(),
                 };
                 let mut checked = nvme.clone();
                 differ(&mut checked);
@@ -1024,7 +896,6 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_whatever_it
                 let provenance = Provenance {
                     instance: &instance,
                     boot: &boot,
-                    own: own(),
                 };
                 let path = setup.state.join("mappings");
                 let first = setup.lock.mappings().unwrap();
@@ -1060,7 +931,6 @@ fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_n
             let provenance = Provenance {
                 instance: &instance,
                 boot: &boot,
-                own: own(),
             };
             std::fs::remove_file(setup.state.join("mappings")).unwrap();
             let (out, stepped) = stepping(&setup, provenance, &nvme);

@@ -7,11 +7,7 @@ use std::path::Path;
 use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
 use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
-use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::admission::AdmissionError;
-use crate::failover::evidence::Pair;
-use crate::failover::identity::{Exhid, Key};
-use crate::failover::restart::LocalSource as _;
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
@@ -54,11 +50,6 @@ pub(super) struct Stepped {
     pub(super) printed: Result<(), String>,
 }
 
-/// `KEY` encodes epoch 1 and incarnation 1.
-const KEY: u64 = 1 << 32 | 1;
-
-const DRAWS: usize = 4;
-
 pub(super) const CHANGED: &str =
     "mappings: the connect read another instance, boot or binding than the checked read";
 
@@ -67,38 +58,6 @@ pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 /// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|error| format!("reservation limits: {error:?}"))
-}
-
-pub(super) fn drawn(
-    mut fill: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
-) -> Result<Pair, String> {
-    let key = Key::decode(KEY).map_err(|error| format!("key: {error:?}"))?;
-    for _ in 0..DRAWS {
-        let mut bytes = [0; 16];
-        fill(&mut bytes).map_err(|error| format!("host identifier: {error:?}"))?;
-        if let Ok(exhid) = Exhid::new(bytes) {
-            return Ok(Pair { exhid, key });
-        }
-    }
-    Err(format!("host identifier: {DRAWS} draws read zero"))
-}
-
-/// The local record stores the host identifier the owner's attach sets on the controller. Attach returns
-/// `HostIdMismatch` if Get Features reads back a different host identifier than the one supplied at connect.
-pub(super) fn inspection_pair(
-    lock: &OwnerLock,
-    instance: &str,
-    volume: &str,
-    fill: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
-) -> Result<Pair, String> {
-    match lock.local() {
-        Ok(record)
-            if record.binding().instance == instance && record.binding().volume == volume =>
-        {
-            Ok(record.pair())
-        }
-        _ => drawn(fill),
-    }
 }
 
 fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
@@ -121,7 +80,6 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
-        own: inspection_pair(&lock, &instance, &nvme.volume, os_entropy)?,
     };
     let limits = limits()?;
     let arena = arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;

@@ -292,7 +292,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     limits: Limits,
     reservation_limits: Option<ReservationLimits>,
     /// Host ID and key of the own Report record.
-    own: Pair,
+    own: Option<Pair>,
     state: State,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
@@ -424,7 +424,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             registration,
             config,
             (
-                authority.pair(),
+                Some(authority.pair()),
                 Checked::Volume(&authority.record.binding().volume),
             ),
             reservation_limits,
@@ -466,7 +466,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (record.pair(), Checked::Volume(&record.binding().volume)),
+            (
+                Some(record.pair()),
+                Checked::Volume(&record.binding().volume),
+            ),
             reservation_limits,
         )?;
         disk.install_authority(AttachAuthority { record });
@@ -491,8 +494,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             boot: provenance.boot,
             nvme,
         };
-        let held = (provenance.own, read);
-        Self::connect_locked(host, lock, registration, config, held, limits).map(Inspected::new)
+        Self::connect_locked(host, lock, registration, config, (None, read), limits)
+            .map(Inspected::new)
     }
 
     #[cfg(test)]
@@ -504,7 +507,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Pair,
         limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        let held = (own, Checked::Nothing);
+        let held = (Some(own), Checked::Nothing);
         Self::connect_locked(host, lock, registration, config, held, limits)
     }
 
@@ -514,7 +517,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (own, checked): (Pair, Checked<'_>),
+        (own, checked): (Option<Pair>, Checked<'_>),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
@@ -565,7 +568,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
         // this address, in this process or another, from connecting to it while this driver lives.
         let ctrlr = unsafe {
-            N::connect_options(&mut opts, own.exhid.bytes());
+            N::connect_options(&mut opts, own.map(|own| own.exhid.bytes()));
             NonNull::new(N::connect(&trid, &opts))
         };
         let Some(ctrlr) = ctrlr else {
@@ -627,8 +630,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Safety
     ///
-    /// `ctrlr` was connected with options that carry `own`'s extended host
-    /// ID, with no qpair allocated and no callback registered, and is polled
+    /// When `own` is `Some(pair)`, the connection options for `ctrlr` carry
+    /// `pair`'s extended host ID. `ctrlr` has no qpair allocated and no
+    /// callback registered, and is polled
     /// only on this thread; `expected.address` is marked attached for it, and
     /// no bind or release runs on `expected.address` for `'l`; `attach` borrows
     /// the owner lock for `'l` to guarantee that. Only a successful
@@ -641,7 +645,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         expected: &AcceptedIdentity,
         config: SpdkConfig,
         reservation_limits: ReservationLimits,
-        own: Pair,
+        own: Option<Pair>,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Self, SpdkAttachError> {
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
@@ -654,7 +658,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 expected,
                 config,
                 reservation_limits,
-                own.exhid,
+                own.map(|own| own.exhid),
                 request,
             )
         } {
@@ -675,8 +679,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 return Err(error);
             }
         };
-        // SAFETY: `configure` succeeded only after the Get Features callback ran, so SPDK holds no pointer to the
-        // request.
+        // SAFETY: On success, `configure` has completed any Get Features command it submitted with `request`.
         drop(unsafe { Box::from_raw(request.as_ptr()) });
         let lease = registration.device_attached();
         let ready = registration.readiness();
@@ -719,8 +722,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ///
     /// # Safety
     ///
-    /// `ctrlr` was connected with options that carry the extended host ID
-    /// `exhid`, with no qpair allocated and no callback registered, and is
+    /// When `exhid` is `Some`, the connection options for `ctrlr` carry that
+    /// extended host ID. `ctrlr` has no qpair allocated and no callback registered, and is
     /// polled only on this thread. `request` meets the contract of
     /// [`confirm_host_id`], whose success alone shows the controller holds
     /// `exhid`. The caller must keep `ctrlr` exclusive through the call:
@@ -732,7 +735,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         expected: &AcceptedIdentity,
         config: SpdkConfig,
         reservation_limits: ReservationLimits,
-        exhid: Exhid,
+        exhid: Option<Exhid>,
         request: NonNull<AdminRequest<16>>,
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
@@ -801,16 +804,18 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if acceptance.unsupplied() {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
-        // SAFETY: the caller's contract; with no qpair allocated, the confirmation's callback is the only
-        // application callback its admin polls run.
-        unsafe {
-            confirm_host_id::<N>(
-                ctrlr,
-                exhid,
-                request,
-                Duration::from_micros(config.timeout_admin_us),
-            )
-        }?;
+        if let Some(exhid) = exhid {
+            // SAFETY: the caller's contract; with no qpair allocated, the confirmation's callback is the only
+            // application callback its admin polls run.
+            unsafe {
+                confirm_host_id::<N>(
+                    ctrlr,
+                    exhid,
+                    request,
+                    Duration::from_micros(config.timeout_admin_us),
+                )
+            }?;
+        }
         qopts.io_queue_size = limits.io_queue_size;
         qopts.io_queue_requests = qopts.io_queue_requests.max(limits.io_queue_requests);
         // A submit writes its queue entry; the next completion poll rings the
@@ -1032,10 +1037,10 @@ impl<N: Native> SpdkDisk<'_, N> {
             slots: Some(Slots::new(limits.depth)),
             limits,
             reservation_limits: None,
-            own: Pair {
+            own: Some(Pair {
                 exhid: Exhid::new([1; 16]).unwrap(),
                 key: crate::failover::identity::Key::decode((1 << 32) | 1).unwrap(),
-            },
+            }),
             state: State::Running,
             registered: None,
             medium_withheld: false,
@@ -1063,13 +1068,14 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     /// Takes `authority` as this attach's and closes the medium gate until a gate pass for the own pair.
     fn install_authority(&mut self, authority: AttachAuthority) {
-        self.own = authority.pair();
+        self.own = Some(authority.pair());
         self.authority = Some(authority);
         self.medium_withheld = true;
     }
 
     pub fn own(&self) -> Pair {
         self.own
+            .expect("every driver outside an inspection connects under its pair")
     }
 
     #[cfg(test)]
@@ -1079,7 +1085,7 @@ impl<N: Native> SpdkDisk<'_, N> {
 
     #[cfg(test)]
     pub(crate) fn set_own(&mut self, own: Pair) {
-        self.own = own;
+        self.own = Some(own);
     }
 
     /// Returns the attachment pair persisted before connect.
@@ -1293,7 +1299,8 @@ impl<N: Native> SpdkDisk<'_, N> {
         &mut self,
         registration: &ArenaRegistration<'_>,
     ) -> Result<(), SubmitRefusal> {
-        if registration.id() != self.registration || !registration.is_ready() {
+        if self.own.is_none() || registration.id() != self.registration || !registration.is_ready()
+        {
             return Err(refusal(RefusalReason::NotVerified, None));
         }
         self.reservation_registered = Some(registration.range());
@@ -1524,7 +1531,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// refused a namespace formatted with metadata or protection information
     /// ([`super::limits::NamespaceFacts::limits`], `Formatted`), so each transfer moves exactly its sector count.
     fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
-        if gate.own() != self.own {
+        if Some(gate.own()) != self.own {
             return;
         }
         if let Some(range) = self.reservation_registered {
@@ -1540,7 +1547,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         let limits = self
             .reservation_limits
             .expect("reservation Reports have validated limits");
-        check_report_identity(bytes, limits, self.own)
+        let own = self
+            .own
+            .ok_or(super::super::reservation::ReportError::Unchecked)?;
+        check_report_identity(bytes, limits, own)
     }
 
     unsafe fn submit_reservation(
@@ -1566,6 +1576,9 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             ReservationCommand::PreemptLineage(lineage) => lineage.pair() != a.pair(),
             ReservationCommand::PreemptEnded(ended) => ended.pair() != a.pair(),
         }) {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        }
+        if self.own.is_none() {
             return Err(refusal(RefusalReason::NotVerified, None));
         }
         let limits = self

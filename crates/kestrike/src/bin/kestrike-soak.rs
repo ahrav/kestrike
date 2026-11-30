@@ -30,10 +30,7 @@
 //!
 //! The device acceptance mode exits 0 when the driver attaches and its
 //! record accepts every supply, 1 when the attach or a supply is refused,
-//! and 2 for a usage or composition error. When the state directory's local
-//! record binds the recorded instance and volume, the driver connects with
-//! the host identifier and key from that record. Otherwise, the driver draws
-//! a host identifier.
+//! and 2 for a usage or composition error.
 
 use std::env::VarError;
 use std::io::Write;

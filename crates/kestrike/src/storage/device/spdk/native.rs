@@ -24,12 +24,12 @@ use super::limits::NamespaceFacts;
 /// reads report the controller's live CC and CSTS values, or all ones when a
 /// read failed.
 pub unsafe trait Native {
-    /// `spdk_nvme_ctrlr_get_default_ctrlr_opts` fills defaults, then the persisted EXHID replaces the default host ID.
+    /// `spdk_nvme_ctrlr_get_default_ctrlr_opts` fills defaults, then [`set_host_id`] writes `exhid`.
     ///
     /// # Safety
     ///
     /// `opts` is writable and fully sized.
-    unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: [u8; 16]);
+    unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>);
 
     /// `spdk_nvme_connect` connects the controller at `trid` synchronously with `opts`, and returns it, or null when
     /// the connect failed. A non-null controller belongs to the caller, which ends it through
@@ -292,17 +292,27 @@ pub unsafe trait Native {
     ) -> i32;
 }
 
+pub(super) fn set_host_id(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
+    match exhid {
+        Some(exhid) => opts.extended_host_id = exhid,
+        None => {
+            opts.host_id = [0; 8];
+            opts.extended_host_id = [0; 16];
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Spdk;
 
 // SAFETY: each method calls only the SPDK functions it names.
 unsafe impl Native for Spdk {
-    unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: [u8; 16]) {
+    unsafe fn connect_options(opts: &mut sys::spdk_nvme_ctrlr_opts, exhid: Option<[u8; 16]>) {
         // SAFETY: the caller supplies a fully sized writable options structure.
         unsafe {
             sys::spdk_nvme_ctrlr_get_default_ctrlr_opts(opts, size_of_val(opts));
         }
-        opts.extended_host_id = exhid;
+        set_host_id(opts, exhid);
     }
 
     unsafe fn connect(
