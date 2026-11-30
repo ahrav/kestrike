@@ -4,7 +4,9 @@ use std::rc::Rc;
 
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, Refused, variant};
-use crate::storage::device::sim::{Media, SimConfig, SimControl, SimDisk, media, sim_attached};
+use crate::storage::device::sim::{
+    Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::session_at;
 use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts_for, step};
@@ -23,6 +25,8 @@ pub(crate) struct Sim<'a> {
     attempts: u32,
     pub(crate) serial: String,
     pub(crate) store_refuses: bool,
+    pub(crate) halted: bool,
+    pub(crate) quiesce: Option<QuiesceMode>,
 }
 
 impl<'a> Sim<'a> {
@@ -35,7 +39,13 @@ impl<'a> Sim<'a> {
             attempts: 1,
             serial: SERIAL.to_owned(),
             store_refuses: false,
+            halted: false,
+            quiesce: None,
         }
+    }
+
+    pub(crate) fn control(&self) -> Option<&SimControl> {
+        self.control.as_ref()
     }
 
     fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
@@ -46,6 +56,10 @@ impl<'a> Sim<'a> {
         };
         let facts = facts_for(capacity, BUFFER);
         let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
+        control.set_halted(self.halted);
+        if let Some(mode) = self.quiesce {
+            control.set_quiesce(mode);
+        }
         self.control = Some(control);
         Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))
     }
@@ -89,6 +103,10 @@ impl<'a> CellRig<'a> for Sim<'a> {
 
     fn serial(&self) -> &str {
         &self.serial
+    }
+
+    fn cap(&self) -> u64 {
+        self.bytes
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {

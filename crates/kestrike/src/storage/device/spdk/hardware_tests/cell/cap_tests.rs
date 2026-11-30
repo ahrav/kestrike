@@ -4,9 +4,9 @@ use super::cap::{CapRefusal, Capped};
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::volume_fixture::{arena, attached, config_for};
 use crate::storage::{
-    CommandTable, CommandToken, DeviceRange, Disk, EngineBudget, Fenced, IO_UNIT, Operation,
-    PoolKind, QuiesceStatus, Refusal, RefusalReason, ReportError, ReservationCommand, Terminal,
-    gate_fixture,
+    CommandTable, CommandToken, CompletionSink, DeviceRange, Disk, EngineBudget, Fenced, IO_UNIT,
+    Operation, PoolKind, QuiesceStatus, Refusal, RefusalReason, ReportError, ReservationCommand,
+    Terminal, gate_fixture,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -69,6 +69,10 @@ fn the_wrapper_refuses_a_range_past_the_cap_itself() {
         (accepted(Operation::Read), accepted(Operation::Write)),
         (0, 0)
     );
+    control.tick(64);
+    let mut picked = Vec::with_capacity(4);
+    capped.pick_completions(&mut CompletionSink::new(&mut picked, 4));
+    assert_eq!(picked.len(), 0);
     assert_eq!(
         submit(&mut capped, Operation::Write, 4, cap - UNIT, UNIT),
         Ok(())
@@ -78,6 +82,8 @@ fn the_wrapper_refuses_a_range_past_the_cap_itself() {
     assert_eq!(capped.quiesce(), QuiesceStatus::Stopped);
     let gone = Err(RefusalReason::DeviceGone);
     assert_eq!(submit(&mut capped, Operation::Write, 5, cap, UNIT), gone);
+    capped.pick_completions(&mut CompletionSink::new(&mut picked, 4));
+    assert_eq!(picked.len(), 0);
     assert_eq!(control.device(cap as usize, UNIT as usize), marker);
 }
 
