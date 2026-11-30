@@ -491,9 +491,9 @@ pub(crate) enum Plant {
     /// A window of device errors is in force and the device double fails no command. The plant ignores the profile's
     /// index.
     ErrorsWithheld,
-    /// A restart that ends with no tenure after its bump moved the shard record, a bump whose reply is unknown and
-    /// that committed, leaves the zone's hosts on the record they read before it: no host reads the moved record
-    /// until another write the host loop makes. The plant ignores the profile's index.
+    /// In [`Scenario::Cycles`], a restart that ends with no tenure after its bump moved the shard record, a bump
+    /// whose reply is unknown and that committed, leaves the zone's hosts on the record they read before it: no host
+    /// reads the moved record until another write the host loop makes. The plant ignores the profile's index.
     UnreadBump,
     /// In [`Scenario::EarlierFormat`], the cell's volume holds this build's format with both roots' version fields
     /// damaged, in place of an earlier build's whole root: the root pair shows no other format, so no retirement is
@@ -1455,7 +1455,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v81-stall-window-closes-at-takeover";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v82-outage-restart-skips-uncertain-host";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

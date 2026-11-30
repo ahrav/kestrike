@@ -5075,6 +5075,52 @@ fn a_composed_restart_targets_a_host_that_owns_a_shard() {
     }
 }
 
+/// A drawn restart beside a store outage faults the owner processes of a host the draw's ledger knows to own a
+/// shard, so it targets no host that a restart with an unknown bump reply left of uncertain owner: neither that
+/// restart's host nor a standby of its shards, which the ledger names their owner while the restarted host may
+/// still be. A restart with an unknown bump reply targets a host that owns its boot shards alone, each with its boot
+/// standby, so the test replays the uncertain hosts from the boot placement. On 64 roots every round of the kind is
+/// judged, and one at least follows a restart with an unknown bump reply.
+#[test]
+fn a_restart_beside_a_store_outage_targets_no_host_an_unknown_bump_reply_left_uncertain() {
+    use super::cycles::{Kind, Kinds};
+    use super::topology::Topology;
+    let (mut judged, mut followed) = (0, 0);
+    for root in 1..=64 {
+        let mut draws = Draws::record(root);
+        let topology = Topology::draw(&Config::large(root).shape, &mut draws).expect("a placement");
+        let drawn = Kinds::DRAWN.with(Kind::RestartOutage);
+        let (_, rounds) =
+            super::cycles::draw((&topology, 1), &mut draws, drawn).expect("a drawn script");
+        let mut uncertain = BTreeSet::new();
+        for (round, &(kind, target)) in rounds.iter().enumerate() {
+            let target = target as usize;
+            match kind {
+                Kind::RestartUnknown => {
+                    let owned = topology.placements.iter().filter(|p| p.owner == target);
+                    uncertain.extend(owned.map(|p| p.standby));
+                    uncertain.insert(target);
+                }
+                Kind::RestartOutage => {
+                    judged += 1;
+                    followed += usize::from(!uncertain.is_empty());
+                    assert!(
+                        !uncertain.contains(&target),
+                        "root {root}: {} of member {target}, of uncertain owner at round {round}",
+                        kind.name()
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(judged > 0, "judged on no root of 64");
+    assert!(
+        followed > 0,
+        "no judged round follows a restart with an unknown bump reply"
+    );
+}
+
 /// Each return of a shard acknowledges an INVALIDATE of an object of its own. H3, the owner of s3 alone, crashes and
 /// returns two rounds later, twice, before a suspicion both times. Each returning tenure serves and acknowledges one
 /// FILL and one INVALIDATE, and no takeover starts.
