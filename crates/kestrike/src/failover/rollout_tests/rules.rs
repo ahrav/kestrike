@@ -675,17 +675,39 @@ fn a_later_color_start_waits_for_whole_store_reads() {
     assert_eq!(whole.decisions, [Decision::Accepted]);
 }
 
+/// Shard 1 rolls again after its restart read full evidence and before color A reads done, and no checkpoint names
+/// the new tenure, so a grade of the rolled record reads basic evidence alone. The full evidence read before the roll
+/// still counts: the color reads done and the next color starts.
 #[test]
 fn full_evidence_once_read_still_lets_the_next_color_start_after_a_later_roll() {
     let mut world = World::new();
     let mut gate = gate();
-    run_to_done(&mut gate, &mut world, start(A, release(1, NEW)));
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20);
+    world.complete(&first.admitted[0]);
+    let second = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        admitted_pairs(&second),
+        [(1, 5)],
+        "the canary's full evidence is read: the release's next action waits for it"
+    );
     let record = world.records.get_mut(&shard(1)).unwrap();
     record.attempts += 1;
     let record = *record;
     world.entries.insert(shard(1), serving_entry(&record));
-    tick(&mut gate, &mut world, Vec::new());
+    let (mut state, mut pending) = (second.state, second.admitted);
+    for _ in 0..20 {
+        if state == State::Done {
+            break;
+        }
+        world.later(20);
+        for action in pending.drain(..) {
+            world.complete(&action);
+        }
+        let outcome = tick(&mut gate, &mut world, Vec::new());
+        (state, pending) = (outcome.state, outcome.admitted);
+    }
+    assert_eq!(state, State::Done, "color A reads done after the roll");
     world.later(20);
     let next = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
     assert_eq!(next.decisions, [Decision::Accepted]);
@@ -1671,9 +1693,20 @@ fn rebuilt_rows_that_share_a_host_or_pair_an_owner_with_its_standby_are_not_deli
         delivered(&mut world, shared),
         [Err(Reason::Busy), Err(Reason::Canary)]
     );
+    // Host 3 is shard 1's standby. A log's first row is the release's canary, so it reaches the pair exclusion with
+    // the other row's host in flight, and the second row waits for the canary. The exclusion names the side of
+    // shard 1's pair that is in flight beside the row's host: the standby for the row on host 1, the owner for the
+    // row on host 3.
     let paired = vec![one, logged(&world, 8, 3)];
-    let refused = delivered(&mut world, paired);
-    assert!(refused.iter().all(Result::is_err), "{refused:?}");
+    assert_eq!(
+        delivered(&mut world, paired),
+        [Err(Reason::StandbyInFlight), Err(Reason::Canary)]
+    );
+    let reversed = vec![logged(&world, 8, 3), one];
+    assert_eq!(
+        delivered(&mut world, reversed),
+        [Err(Reason::OwnerInFlight), Err(Reason::Canary)]
+    );
 }
 
 #[test]
