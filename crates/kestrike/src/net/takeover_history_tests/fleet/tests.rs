@@ -2024,6 +2024,55 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     assert_eq!(inline(), before, "an unwound run restores inline recovery");
 }
 
+/// A fleet's script plays only under inline recovery. On a thread with the flag unset a seeded fleet refuses to play,
+/// where its owners' recovery pools would start `recovery-N` threads, and the same configuration's fleet plays its
+/// script once the thread binds the flag.
+#[test]
+fn a_scripted_run_refuses_a_thread_without_inline_recovery() {
+    let config = Config::host_loss(1);
+    let inline = || crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get);
+    assert!(!inline(), "a test thread starts without inline recovery");
+    let seeded = || {
+        let mut draws = Draws::record(config.root);
+        let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        (fleet, draws)
+    };
+    let (fleet, draws) = seeded();
+    let refused = catch_unwind(AssertUnwindSafe(|| fleet.play_script(draws).is_ok()));
+    let refused = refused.expect_err("a script played without inline recovery");
+    let refused = refused.downcast::<&str>().expect("an unformatted panic");
+    assert_eq!(*refused, "a fleet's script plays under inline recovery");
+    let (fleet, draws) = seeded();
+    let _inline = Inline::set();
+    let played = fleet.play_script(draws);
+    assert!(played.is_ok(), "{:?}", played.err());
+}
+
+/// An owner rises only under inline recovery, whichever caller brings it up. On a thread with the flag unset the boot
+/// of cell 6 of a seeded fleet through `Fleet::recover`, with no script played, refuses where the tenure would rise,
+/// and the same boot of the same configuration's fleet returns once the thread binds the flag.
+#[test]
+fn an_owner_refuses_to_rise_on_a_thread_without_inline_recovery() {
+    let config = Config::zone_loss(1);
+    let inline = || crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get);
+    assert!(!inline(), "a test thread starts without inline recovery");
+    let boot = || {
+        let mut draws = Draws::record(config.root);
+        let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+        let owner = fleet.cells[6].placement.owner;
+        let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
+        let pools = Pools::new(&grounds);
+        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws)
+    };
+    let refused = catch_unwind(AssertUnwindSafe(|| boot().is_ok()));
+    let refused = refused.expect_err("an owner rose without inline recovery");
+    let refused = refused.downcast::<&str>().expect("an unformatted panic");
+    assert_eq!(*refused, "a fleet's owner rises under inline recovery");
+    let _inline = Inline::set();
+    assert_eq!(boot(), Ok(()));
+}
+
 /// A run refuses, by name and before any draw, the recovery controls a warm load reads on the run's thread: the
 /// delta replay's planted defect and every control of the checkpoint jobs, the negative controls `PER_WINDOW`,
 /// `KEEP_SUPERSEDED` and `SKIP_UNCLASSIFIED`, the planted panics `PANIC`, `WINDOW_PANIC` and `REPLAY_PANIC` and the
