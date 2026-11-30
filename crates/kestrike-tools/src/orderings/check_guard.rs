@@ -373,7 +373,7 @@ fn macro_body(text: &str, list: &[(usize, &Entry)], at: usize) -> Vec<usize> {
         }
         _ => list
             .get(at + 2)
-            .filter(|(_, entry)| is_group(entry, None))
+            .filter(|(_, entry)| is_group(entry, Some(Bracket::Brace)))
             .map(|&(group, _)| group)
             .into_iter()
             .collect(),

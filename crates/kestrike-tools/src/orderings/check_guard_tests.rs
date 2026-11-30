@@ -327,6 +327,16 @@ fn each_agreement_shape_reads_the_same_sites_and_passes() {
             "#[allow(\n_ !(x))] fn f() { check!(a, c\"m\"); }\n",
             1,
         ),
+        (
+            "macro, a name and a bracket group inside a tool attribute on the line of a check",
+            "#[rustfmt::skip(macro probe[x])] check!(a, c\"m\");\n",
+            1,
+        ),
+        (
+            "macro, a name and a parenthesis group inside a tool attribute on the line of a check",
+            "#[rustfmt::skip(macro ghost())] check!(a, c\"m\");\n",
+            1,
+        ),
     ];
     for (label, text, count) in shapes {
         let sites = token_sites(text);
@@ -1213,6 +1223,38 @@ fn each_further_disagreement_is_refused_beside_a_control_that_passes() {
             "macro probe($a:tt) {\nglue $a } check!(a, c\"m\");\n".to_owned(),
             vec![pattern_credits(2, "m", spans)],
             "macro probe($a:tt) {\nglue $a }\ncheck!(a, c\"m\");\n".to_owned(),
+        ),
+        (
+            "a macro item of rules alone on the line of a site".to_owned(),
+            "check!(a, c\"m\"); macro probe { () => {} }\n".to_owned(),
+            vec![pattern_credits(
+                1,
+                "m",
+                "another invocation stands on line 1",
+            )],
+            "check!(a, c\"m\");\nmacro probe { () => {} }\n".to_owned(),
+        ),
+        (
+            "a macro item of rules alone that closes on the line of a site".to_owned(),
+            "macro probe {\n() => {} } check!(a, c\"m\");\n".to_owned(),
+            vec![pattern_credits(2, "m", spans)],
+            "macro probe {\n() => {} }\ncheck!(a, c\"m\");\n".to_owned(),
+        ),
+        (
+            "a brace form of macro inside a tool attribute on the line of a site".to_owned(),
+            "#[rustfmt::skip(macro probe { })] check!(a, c\"m\");\n".to_owned(),
+            vec![pattern_credits(
+                1,
+                "m",
+                "another invocation stands on line 1",
+            )],
+            "#[rustfmt::skip(macro probe { })]\ncheck!(a, c\"m\");\n".to_owned(),
+        ),
+        (
+            "a check inside a bodyless form of macro in a tool attribute".to_owned(),
+            "#[rustfmt::skip(macro ghost(check!(a, c\"m\")))]\n".to_owned(),
+            vec![counted(1, 1, 0, "m")],
+            "#[rustfmt::skip(macro ghost())]\ncheck!(a, c\"m\");\n".to_owned(),
         ),
         (
             "the first differing pair on one line by message".to_owned(),
