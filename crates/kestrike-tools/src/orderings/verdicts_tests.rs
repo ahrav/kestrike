@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::{
@@ -979,10 +980,9 @@ fn a_case_whose_command_check_passed_carries_its_roots_whatever_its_outcome() {
 }
 
 /// The predicate on the roots is asked once, with the roots of the passed command check, ahead of every
-/// read of the judgment: a case whose roots the predicate refuses gets the roots' refusal with no
-/// executions where its intrinsics file is no UTF-8, and where its check log shows no rebuild of the
-/// kernel package. Each control arm differs in the predicate alone: the same evidence under a predicate
-/// that admits its roots ends with the judgment's value error, or with the rebuild's refusal.
+/// read of the judgment. The admitted controls establish that the roots' refusal takes precedence over
+/// an observable failure of the judgment. The read-error control requires a failed probe, because root
+/// can read the file despite its mode.
 #[test]
 fn a_case_whose_roots_the_predicate_refuses_gets_the_moved_outcome_ahead_of_its_judgment() {
     let declared = declaration();
@@ -1038,6 +1038,22 @@ fn a_case_whose_roots_the_predicate_refuses_gets_the_moved_outcome_ahead_of_its_
             None
         )
     );
+    let denied = Scratch::new("genmc-admit-denied");
+    Lane::new(POSITIVE, POSITIVE_GRAPH, "0").write(&denied.0, &declared);
+    let output = denied.0.join("genmc-join-production.txt");
+    fs::set_permissions(&output, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    if fs::read(&output).is_err() {
+        let refused = judge(&denied.0, false).expect("the refused case is judged");
+        assert_eq!(
+            (refused.verdict(), refused.reason(), refused.executions()),
+            (Verdict::NoVerdict, moved_reason().as_str(), None)
+        );
+        let admitted = judge(&denied.0, true);
+        assert!(
+            matches!(admitted, Err(crate::genmc::refusal::Error::Os(_))),
+            "{admitted:?}"
+        );
+    }
 }
 
 /// The loom rules read the whole output: a summary counts without a `running` line, the first

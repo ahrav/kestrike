@@ -285,9 +285,10 @@ fn spelled(
 /// starts in a later call of `genmc` gives that call's directory its roots, a linked case included,
 /// which each later call then holds the directory's cases to.
 ///
-/// Each judgment reads a case's recorded command as it stands then: a case judged under the first roots
-/// whose record is written again with its graph option through a link is refused in the next call, and
-/// written back it is judged again.
+/// A later call of `genmc` still refuses a case that an earlier call refused for its roots, even after
+/// its recorded command names the first roots. For a case an earlier call judged, a recorded graph
+/// option changed to a path through a link makes the next call refuse the case, and restoring the plain
+/// path lets the next call judge it again.
 ///
 /// The roots' refusal comes ahead of a case's judgment: a linked case whose intrinsics file is no UTF-8,
 /// or whose output counts its executions past the digit limit, gets the roots' refusal between two
@@ -443,35 +444,43 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
         vec![moved("credit-fenced-pool1"), survived("")],
         "the later call's roots, held"
     );
+    let rewrite = |runs: &Runs, case: &'static str, linked: bool| {
+        let evidence = runs[&("genmc", Text::from(case))].evidence.clone();
+        let graph = if linked {
+            evidence.join("here")
+        } else {
+            evidence.clone()
+        };
+        Lane::new(POSITIVE, POSITIVE_GRAPH, "0")
+            .of(case)
+            .write_under(&evidence, &declaration(), &graph, &top());
+    };
+    let refused = Scratch::new("weaken-roots-rewritten-refused");
+    let mut runner = standing(&refused, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let wanted = [survived(""), moved("credit-seq-empty"), survived("")];
+    let first = judged(&mut runner, &mut runs, &three, graph).expect("the lane is judged");
+    assert_eq!(first.iter().map(fields).collect::<Vec<_>>(), wanted);
+    rewrite(&runs, "credit-seq-empty", false);
+    let again = judged(&mut runner, &mut runs, &three, PLAIN).expect("the cases are judged");
+    let got: Vec<_> = again.iter().map(fields).collect();
+    assert_eq!(got, wanted, "a refused case's command written again");
     let rewritten = Scratch::new("weaken-roots-rewritten");
     let mut runner = standing(&rewritten, &launch, spelled, |_| {});
     let mut runs: Runs = BTreeMap::new();
     let all = [survived(""), survived(""), survived("")];
     let first = judged(&mut runner, &mut runs, &three, PLAIN).expect("the lane is judged");
     assert_eq!(first.iter().map(fields).collect::<Vec<_>>(), all);
-    let evidence = runs[&("genmc", Text::from("join-production"))]
-        .evidence
-        .clone();
-    for (graph, wanted) in [
-        (
-            evidence.join("here"),
-            [moved("join-production"), survived(""), survived("")],
-        ),
-        (evidence.clone(), all.clone()),
+    for (linked, wanted) in [
+        (true, [moved("join-production"), survived(""), survived("")]),
+        (false, all.clone()),
     ] {
-        Lane::new(POSITIVE, POSITIVE_GRAPH, "0").write_under(
-            &evidence,
-            &declaration(),
-            &graph,
-            &top(),
-        );
+        rewrite(&runs, "join-production", linked);
         let again = judged(&mut runner, &mut runs, &three, PLAIN).expect("the cases are judged");
         let got: Vec<_> = again.iter().map(fields).collect();
         assert_eq!(
-            got,
-            wanted,
-            "a command written again under {}",
-            graph.display()
+            got, wanted,
+            "an admitted case's command written again, linked: {linked}"
         );
     }
     #[rustfmt::skip]

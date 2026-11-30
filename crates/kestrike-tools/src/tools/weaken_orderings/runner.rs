@@ -7,7 +7,7 @@
 //! file-name component before a path is built from them or a lane starts; that holds the name alone, and
 //! the work directory they are joined to is the caller's.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -57,6 +57,9 @@ pub(super) struct Ran {
     exit: Option<Integer>,
     text: String,
     evidence: PathBuf,
+    /// Whether the roots of a GenMC case's first passed command check were the first roots of its
+    /// evidence directory. It is unset until a command check of the case passes.
+    matched: OnceCell<bool>,
 }
 
 /// The runs of one plant, by lane and test.
@@ -757,6 +760,7 @@ impl Runner<'_> {
                     exit: None,
                     text,
                     evidence: PathBuf::new(),
+                    matched: OnceCell::new(),
                 },
             );
         }
@@ -837,9 +841,10 @@ impl Runner<'_> {
     /// Of the cases of one lane call's evidence directory, the first whose command check passed gives
     /// that directory's [`Roots`], and the runner holds them to the end of the run. A later case of the
     /// same directory whose roots differ gets no verdict and no executions, in this call and in each
-    /// later call that names it, and a case with the first roots is judged on its evidence. Each
-    /// judgment reads the case's recorded command as it stands then. A case is compared with the roots
-    /// of its own lane call's directory alone.
+    /// later call that names it, and a case with the first roots is judged on its evidence. A case keeps
+    /// the answer of its first passed command check for the plant: a later judgment admits it only where
+    /// that answer and the roots its recorded command names then both match the directory's first
+    /// roots. A case is compared with the roots of its own lane call's directory alone.
     ///
     /// Each of `cases` is one plain file-name component, as [`is_case_name`] holds it, before the lane
     /// starts and before any path is built from it: the lane names a directory of the kernel package and
@@ -920,6 +925,7 @@ impl Runner<'_> {
                     exit,
                     text: String::new(),
                     evidence: evidence.clone(),
+                    matched: OnceCell::new(),
                 };
                 runs.insert(("genmc", case.clone()), ran);
             }
@@ -950,7 +956,8 @@ impl Runner<'_> {
                             .first
                             .entry(ran.evidence.clone())
                             .or_insert_with(|| roots.clone());
-                        held == roots
+                        let matches = held == roots;
+                        *ran.matched.get_or_init(|| matches) && matches
                     },
                 )
                 .map_err(Halt::failed)?;
