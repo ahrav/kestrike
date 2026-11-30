@@ -43,7 +43,8 @@ pub fn identity_values(key: &Text) -> Object {
 /// order fills the row of its key's `evidence` and `class` whose name is its key's `field`, a slash
 /// and its `stratum`, if that row exists. A field containing a slash can therefore fill a row of
 /// another name. A row that reads `unrun` takes the entry's verdict and a row with any other value
-/// takes [`worst`] of the two.
+/// takes [`worst`] of the two. Dropping parsed key values in `columns` can overflow a small thread
+/// stack when a key nests near [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///

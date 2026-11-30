@@ -38,10 +38,14 @@ pub(crate) fn row(section: &str, name: &str) -> &'static Object {
         .unwrap_or_else(|| panic!("{section} holds a row named {name}"))
 }
 
-pub(crate) fn edits(name: &str) -> &'static Value {
-    row("judge_cell", name)
+pub(crate) fn edits_in(section: &str, name: &str) -> &'static Value {
+    row(section, name)
         .get("edits")
         .expect("a row holds its edits")
+}
+
+fn edits(name: &str) -> &'static Value {
+    edits_in("judge_cell", name)
 }
 
 pub(crate) fn name(row: &Object) -> String {
@@ -67,19 +71,40 @@ pub(crate) fn assert_outcome(row: &Object, got: Result<Value, Refusal>) {
     }
 }
 
-fn judged(edits: &Value) -> (Result<Object, Refusal>, Vec<Value>) {
+fn inputs(edits: &Value) -> Object {
     let mut inputs = RECORDED
         .get("base")
         .expect("the document holds the base")
         .clone();
     apply(&mut inputs, edits);
-    let inputs = members(&inputs);
+    members(&inputs).clone()
+}
+
+fn judge(
+    inputs: &Object,
+    summarize_samples: impl FnOnce(&Value, &Value) -> Result<Summarized, Refusal>,
+) -> Result<Object, Refusal> {
     let input = |key: &str| {
         inputs
             .get(key)
             .unwrap_or_else(|| panic!("the base holds {key}"))
     };
-    let summarized = items(input("summarized"));
+    judge_cell(
+        input("cell"),
+        input("term"),
+        input("host"),
+        input("header"),
+        input("envelope"),
+        input("offered"),
+        input("platforms"),
+        members(input("bound")),
+        summarize_samples,
+    )
+}
+
+fn judged(edits: &Value) -> (Result<Object, Refusal>, Vec<Value>) {
+    let inputs = inputs(edits);
+    let summarized = items(inputs.get("summarized").expect("the base holds summarized"));
     let summaries = match &summarized[0] {
         Value::Null => None,
         Value::Object(summaries) => Some(summaries.clone()),
@@ -93,20 +118,10 @@ fn judged(edits: &Value) -> (Result<Object, Refusal>, Vec<Value>) {
         })
         .collect();
     let mut calls = Vec::new();
-    let entry = judge_cell(
-        input("cell"),
-        input("term"),
-        input("host"),
-        input("header"),
-        input("envelope"),
-        input("offered"),
-        input("platforms"),
-        members(input("bound")),
-        |samples, workload| {
-            calls.push(Value::Array(vec![samples.clone(), workload.clone()]));
-            Ok((summaries, faults))
-        },
-    );
+    let entry = judge(&inputs, |samples, workload| {
+        calls.push(Value::Array(vec![samples.clone(), workload.clone()]));
+        Ok((summaries, faults))
+    });
     (entry, calls)
 }
 
@@ -127,6 +142,11 @@ fn reasons(entry: &Object) -> Vec<String> {
 
 fn reasons_of(name: &str) -> Vec<String> {
     reasons(&entry_of(name))
+}
+
+fn recorded_reasons(name: &str) -> Vec<String> {
+    let outcome = members(row("judge_cell", name).get("outcome").expect("an outcome"));
+    reasons(members(outcome.get("value").expect("an entry")))
 }
 
 const TAKEN: &str = "a taken cell";
@@ -277,7 +297,8 @@ fn each_way_out_and_reason_fires_alone_beside_the_taken_cell() {
 /// row changes; `summarize_samples` then has no call.
 #[test]
 fn the_summary_and_its_two_sentences_follow_a_matching_run_alone() {
-    let unbound: Vec<String> = UNBOUND.iter().map(|reason| reason.to_string()).collect();
+    let unbound = recorded_reasons(TAKEN);
+    assert_eq!(unbound.len(), 2);
     let taken = entry_of(TAKEN);
     assert_eq!(reasons(&taken), unbound);
     assert!(taken.get("summary").is_some());
@@ -315,6 +336,11 @@ fn a_header_value_off_a_declared_envelope_value_reads_the_envelopes() {
         ["header e_max is not the envelope's 268435456"]
     );
     assert!(envelope("an envelope value equal as a float").is_empty());
+    assert_eq!(
+        envelope("a text envelope value that differs"),
+        ["header cpu_family is not the envelope's Xeon"]
+    );
+    assert!(envelope("a text envelope value that is equal").is_empty());
     assert!(envelope("an envelope with a key outside the kind").is_empty());
     assert!(envelope(TAKEN).is_empty());
 }
@@ -345,7 +371,7 @@ fn the_samples_reasons_and_a_pairs_reasons_join_in_their_order() {
         Some("cell samples 'x' is unreadable")
     );
     let paired = entry_of("summaries whose pair holds reasons");
-    let mut expected: Vec<String> = UNBOUND.iter().map(|reason| reason.to_string()).collect();
+    let mut expected = recorded_reasons(TAKEN);
     expected.extend(["only 3 requests".to_string(), "late".to_string()]);
     assert_eq!(reasons(&paired), expected);
     assert!(paired.get("summary").is_some());
@@ -376,7 +402,7 @@ fn the_effective_header_takes_the_cells_values_in_the_headers_order() {
     );
 }
 
-const JUDGE_FAULTS: [(&str, &str); 31] = [
+const JUDGE_FAULTS: [(&str, &str); 38] = [
     (
         "a class that is a list",
         "the cell's class is of type list, which names no key",
@@ -489,6 +515,31 @@ const JUDGE_FAULTS: [(&str, &str); 31] = [
         "an envelope that is a list",
         "the envelope is of type list, not an object",
     ),
+    ("a cell without a class", "the cell lacks the member class"),
+    (
+        "a cell without evidence",
+        "the cell lacks the member evidence",
+    ),
+    (
+        "a term that is no object",
+        "the term is of type int, not an object",
+    ),
+    (
+        "a cell without a field on a term without its kind",
+        "the cell lacks the member field",
+    ),
+    (
+        "a host that is a text",
+        "the host is of type str, not an object",
+    ),
+    (
+        "a falsy host that is no object",
+        "the host is of type int, not an object",
+    ),
+    (
+        "a cell without a stratum",
+        "the cell lacks the member stratum",
+    ),
 ];
 
 const PLATFORM_FAULTS: [(&str, &str); 6] = [
@@ -570,23 +621,123 @@ fn each_fault_names_the_value_read() {
 
 #[test]
 fn a_refusal_of_the_samples_summary_reaches_the_caller() {
-    let inputs = members(RECORDED.get("base").expect("the document holds the base"));
-    let input = |key: &str| {
-        inputs
-            .get(key)
-            .unwrap_or_else(|| panic!("the base holds {key}"))
-    };
-    let entry = judge_cell(
-        input("cell"),
-        input("term"),
-        input("host"),
-        input("header"),
-        input("envelope"),
-        input("offered"),
-        input("platforms"),
-        members(input("bound")),
-        |_, _| Err(Refusal::fault(Text::from("the samples are unreadable"))),
-    );
+    let base = inputs(&Value::Array(Vec::new()));
+    let entry = judge(&base, |_, _| {
+        Err(Refusal::fault(Text::from("the samples are unreadable")))
+    });
     assert_fault("a refused summary", entry, "the samples are unreadable");
     assert!(judged(&Value::Array(Vec::new())).0.is_ok());
+}
+
+#[test]
+fn a_host_the_samples_reasons_and_a_pairs_reasons_each_fire_beside_their_controls() {
+    let unhosted = "no samples on an undeclared host";
+    assert_eq!(
+        reasons_of(unhosted),
+        [
+            vec!["the cell names an undeclared host 'h1'".to_string()],
+            reasons_of("no samples"),
+        ]
+        .concat()
+    );
+    assert!(judged(edits(unhosted)).1.is_empty());
+    assert!(judged(edits("no samples")).1.is_empty());
+    let none = entry_of("no summaries");
+    let with = entry_of("no summaries with a reason");
+    assert!(none.get("summary").is_none() && with.get("summary").is_none());
+    assert_eq!(
+        reasons(&with),
+        [
+            reasons(&none),
+            vec!["cell samples 'x' is unreadable".to_string()]
+        ]
+        .concat()
+    );
+    let taken = entry_of(TAKEN);
+    let paired = entry_of("summaries whose pair alone holds reasons");
+    assert_eq!(paired.get("summary"), taken.get("summary"));
+    assert_eq!(
+        reasons(&paired),
+        [reasons(&taken), vec!["only 3 requests".to_string()]].concat()
+    );
+}
+
+#[test]
+fn the_first_header_test_that_holds_gives_the_keys_one_reason() {
+    let header = |name: &str| {
+        reasons_of(name)
+            .into_iter()
+            .filter(|reason| reason.starts_with("header "))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        header("a value off its type and off the envelope's"),
+        ["header e_max 'x' is off its type"]
+    );
+    assert_eq!(
+        header("a CPU family off its type on a host of another family"),
+        ["header cpu_family 5 is off its type"]
+    );
+    assert_eq!(
+        header("a CPU family off the envelope's and the host's"),
+        ["header cpu_family is not the envelope's Xeon"]
+    );
+    assert_eq!(
+        header("a campaign header in reversed order with two null keys"),
+        [
+            "header rate is undeclared for hardware evidence",
+            "header iops is undeclared for hardware evidence"
+        ]
+    );
+}
+
+#[test]
+fn a_text_that_holds_a_quote_is_written_between_double_quotes() {
+    assert_eq!(
+        reasons_of("an undeclared host whose name holds a quote")[0],
+        "the cell names an undeclared host \"it's\""
+    );
+    assert_eq!(
+        reasons_of("a header value off its type that holds a quote")[0],
+        "header rate \"it's\" is off its type"
+    );
+}
+
+#[test]
+fn the_document_names_its_commit_and_interpreter() {
+    let (name, recorded) = RECORDED.iter().next().expect("the document has members");
+    assert_eq!(*name, "recorded");
+    let recorded = members(recorded);
+    let commit = match recorded.get("commit") {
+        Some(Value::String(commit)) => commit,
+        other => panic!("a commit, not {other:?}"),
+    };
+    assert!(super::super::COMMIT.fullmatch(commit), "{commit}");
+    assert_eq!(
+        recorded.get("python"),
+        Some(&Value::String(Text::from("3.9.25")))
+    );
+}
+
+/// A row's `line` is null or a line of the function its section judges, or 1495, where the lookup
+/// of a platform row raises.
+#[test]
+fn each_rows_line_stands_in_its_functions_lines() {
+    for (section, lines) in [("judge_cell", 1498..=1553), ("columns", 2132..=2155)] {
+        for recorded in rows(section) {
+            let recorded = members(recorded);
+            match recorded.get("line") {
+                Some(Value::Null) => {}
+                Some(Value::Integer(line)) => {
+                    let line: u64 = line.to_string().parse().expect("a line number");
+                    assert!(
+                        lines.contains(&line) || line == 1495,
+                        "{}: {line}",
+                        name(recorded)
+                    );
+                }
+                other => panic!("{}: a line, not {other:?}", name(recorded)),
+            }
+        }
+    }
 }

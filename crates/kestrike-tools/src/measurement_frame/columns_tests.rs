@@ -1,6 +1,7 @@
 use super::*;
+use crate::json::tests::on_small_stack;
 use crate::measurement_frame::cell::tests::{
-    assert_fault, assert_outcome, faults, name, recorded, row, rows,
+    assert_fault, assert_outcome, edits_in as edits, faults, name, recorded, row, rows,
 };
 use crate::measurement_frame::edits_support::apply;
 use crate::measurement_frame::test_support::{items, members};
@@ -42,8 +43,8 @@ fn deep(prefix: &str, levels: usize) -> Text {
 
 /// The script reads values up to the level before `first`, where its interpreter's recursion limit
 /// stops the read; the library reads the ten values and the nested eleventh up to
-/// [`READER_BOUND`] levels and gives an empty map past it. Building, reading and dropping a key of a
-/// thousand levels takes a stack deeper than a test thread's, so the reads run on a thread of 256 MiB.
+/// [`READER_BOUND`] levels and gives an empty map past it. Dropping a value recurses once per level,
+/// so the reads and drops run on a thread with a 256 MiB stack.
 #[test]
 fn a_key_nested_between_the_recursion_limit_and_the_readers_bound_reads_its_values() {
     let depth = members(recorded().get("identity_depth").expect("the depth rows"));
@@ -79,61 +80,101 @@ fn a_key_nested_between_the_recursion_limit_and_the_readers_bound_reads_its_valu
     .clone();
     let read = std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(move || {
-            let read: Vec<(usize, usize, Object)> = recorded
-                .iter()
-                .map(|(levels, count)| (*levels, *count, identity_values(&deep(&prefix, *levels))))
-                .collect();
-            let deepest = &read
-                .iter()
-                .find(|(levels, _, _)| *levels == READER_BOUND)
-                .expect("a row at the reader's bound")
-                .2;
-            let prefixed = deepest
-                .iter()
-                .zip(named.iter())
-                .take(IDENTITY.len() - 1)
-                .all(|((name, value), (expected, recorded))| name == expected && value == recorded);
-            let nested = deepest.get("n_max").map(nesting);
-            let counts: Vec<_> = read
-                .iter()
-                .map(|(levels, count, values)| (*levels, *count, values.len()))
-                .collect();
-            (counts, prefixed, nested)
-        })
+        .spawn(move || read_each(&prefix, &named, &recorded))
         .expect("the reading thread starts")
         .join()
         .expect("the reading thread returns");
-    let (read, prefixed, nested) = read;
     assert_eq!(json::MAX_DEPTH, READER_BOUND);
-    assert!(prefixed);
-    assert_eq!(nested, Some(READER_BOUND - 1));
-    for (levels, script, library) in read {
+    for (levels, script, library, whole) in read {
         let expected = if levels <= READER_BOUND {
             IDENTITY.len()
         } else {
             0
         };
         assert_eq!(library, expected, "{levels}");
+        assert_eq!(whole, levels <= READER_BOUND, "{levels}");
         if levels < first || levels > READER_BOUND {
             assert_eq!(library, script, "{levels}");
         }
     }
 }
 
+/// `read_each` returns tuples containing the recorded level, the script's count, the library's
+/// count, and whether the library's values hold the recorded ten in order and an eleventh of exactly
+/// `levels - 1` nested arrays.
+fn read_each(
+    prefix: &str,
+    named: &Object,
+    recorded: &[(usize, usize)],
+) -> Vec<(usize, usize, usize, bool)> {
+    recorded
+        .iter()
+        .map(|(levels, count)| {
+            let values = identity_values(&deep(prefix, *levels));
+            let prefixed = values.len() == IDENTITY.len()
+                && values
+                    .iter()
+                    .zip(named.iter())
+                    .take(IDENTITY.len() - 1)
+                    .all(|((name, value), (expected, recorded))| {
+                        name == expected && value == recorded
+                    });
+            let nested = values.get("n_max").and_then(nesting) == Some(levels - 1);
+            (*levels, *count, values.len(), prefixed && nested)
+        })
+        .collect()
+}
+
+/// `deep_objects` builds a key of `levels` nesting levels from the recorded prefix of ten values, then
+/// appends objects nested `levels - 1` deep as the eleventh.
+fn deep_objects(prefix: &str, levels: usize) -> Text {
+    let inner = levels - 2;
+    Text::from(format!(
+        "{prefix}, {}{{}}{}]",
+        "{\"a\": ".repeat(inner),
+        "}".repeat(inner)
+    ))
+}
+
+/// The reads run on the small stack and the values return through the join handle, so the test's
+/// own thread drops them.
+#[test]
+fn a_key_at_the_readers_bound_reads_its_values_on_a_small_stack() {
+    let depth = members(recorded().get("identity_depth").expect("the depth rows"));
+    let prefix = match depth.get("prefix") {
+        Some(Value::String(prefix)) => prefix.to_string(),
+        other => panic!("a prefix, not {other:?}"),
+    };
+    for build in [deep, deep_objects] {
+        let (at, past) = on_small_stack(|| {
+            (
+                identity_values(&build(&prefix, READER_BOUND)),
+                identity_values(&build(&prefix, READER_BOUND + 1)),
+            )
+        });
+        assert_eq!(at.len(), IDENTITY.len());
+        assert!(past.is_empty());
+    }
+}
+
 const READER_BOUND: usize = 1000;
 
-fn nesting(value: &Value) -> usize {
+/// `nesting` returns `Some(depth)` for a chain of singleton arrays ending in an empty array, counting
+/// the empty array as one level. It returns `None` for other shapes.
+fn nesting(value: &Value) -> Option<usize> {
     let mut levels = 0;
     let mut at = value;
-    while let Value::Array(items) = at {
+    loop {
+        let Value::Array(items) = at else {
+            return None;
+        };
         levels += 1;
         match items.as_slice() {
+            [] => return Some(levels),
             [inner] => at = inner,
-            _ => break,
+            _ => return None,
         }
     }
-    levels
 }
 
 fn filled(edits: &Value) -> Result<Object, Refusal> {
@@ -154,12 +195,6 @@ fn filled(edits: &Value) -> Result<Object, Refusal> {
         members(input("cells")),
         input("platforms"),
     )
-}
-
-fn edits(section: &str, name: &str) -> &'static Value {
-    row(section, name)
-        .get("edits")
-        .expect("a row holds its edits")
 }
 
 #[test]
@@ -270,7 +305,21 @@ fn a_hardware_entry_with_a_null_platform_row_keeps_the_hardware_label() {
     let label = Value::String(Text::from("Inconclusive: platform row unsupported"));
     let with = |row: &str| label_of(&filled(edits("columns", row)).expect("columns"), "hardware");
     assert_eq!(with("a hardware cell fills its row"), Value::Null);
+    assert_eq!(with("a row filled by pass then pass"), Value::Null);
     assert_eq!(with("a hardware cell with a null platform row"), label);
+    assert_eq!(with("a hardware entry without a header"), Value::Null);
+    assert_eq!(
+        with("a hardware entry whose header lacks a platform row"),
+        label
+    );
+    assert_eq!(
+        with("a supported entry then one with a null platform row"),
+        label
+    );
+    assert_eq!(
+        with("an entry with a null platform row then a supported one"),
+        label
+    );
     assert_eq!(
         with("a simulation entry with a null platform row"),
         Value::Null
@@ -282,7 +331,55 @@ fn a_hardware_entry_with_a_null_platform_row_keeps_the_hardware_label() {
     assert!(matches!(store, Value::String(_)));
 }
 
-const COLUMN_FAULTS: [(&str, &str); 21] = [
+#[test]
+fn a_field_and_a_stratum_fill_the_row_their_joined_name_names() {
+    let row = |name: &str| {
+        rows_of_column(
+            &filled(edits("columns", name)).expect("columns"),
+            "hardware",
+            "warm-takeover",
+        )
+        .get("device_read/idle/scan")
+        .cloned()
+    };
+    assert_eq!(row("a required stratum that holds a slash"), word("unrun"));
+    assert_eq!(
+        row("a field and stratum that join to a required row of another name"),
+        word("inconclusive")
+    );
+}
+
+#[test]
+fn the_rows_follow_the_comparisons_order_and_the_gaps_the_headers_keys() {
+    let columns = filled(edits(
+        "columns",
+        "comparison cells in another order with unsorted strata",
+    ))
+    .expect("columns");
+    let names: Vec<Text> = rows_of_column(&columns, "hardware", "warm-takeover")
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert_eq!(
+        names,
+        ["detection/recovery", "device_read/scan", "device_read/idle"].map(Text::from)
+    );
+    let recorded = row(
+        "hardware_gaps",
+        "a header in reversed order with two null hardware keys",
+    );
+    let input = |key: &str| recorded.get(key).expect("a row holds its inputs");
+    assert_eq!(
+        hardware_gaps(input("header"), input("platforms")).expect("the gaps"),
+        [
+            "header rate is undeclared for hardware evidence, so no block bound decides",
+            "header iops is undeclared for hardware evidence, so no block bound decides",
+        ]
+        .map(Text::from)
+    );
+}
+
+const COLUMN_FAULTS: [(&str, &str); 26] = [
     (
         "a key whose evidence is a list",
         "a cell key's evidence is of type list, which names no key",
@@ -367,9 +464,29 @@ const COLUMN_FAULTS: [(&str, &str); 21] = [
         "a later platform row that is no object",
         "the manifest's platforms hold no object under platform row 'bad'",
     ),
+    (
+        "a frame that is a list",
+        "the frame is of type list, not an object",
+    ),
+    (
+        "a frame without fields",
+        "the frame lacks the member fields",
+    ),
+    (
+        "a frame without stages",
+        "the frame lacks the member stages",
+    ),
+    (
+        "a comparison that is a list",
+        "the comparison is of type list, not an object",
+    ),
+    (
+        "a comparison without cells",
+        "the comparison lacks the member cells",
+    ),
 ];
 
-const FRAME_FAULTS: [(&str, &str); 6] = [
+const FRAME_FAULTS: [(&str, &str); 7] = [
     (
         "an envelope that is a list",
         "the frame's envelope is of type list, not an object",
@@ -393,6 +510,10 @@ const FRAME_FAULTS: [(&str, &str); 6] = [
     (
         "a population that is null",
         "the frame's population is of type NoneType, not an object",
+    ),
+    (
+        "an envelope and no population",
+        "the frame lacks the member population",
     ),
 ];
 
