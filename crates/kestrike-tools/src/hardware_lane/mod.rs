@@ -23,6 +23,7 @@ mod arguments;
 mod constants;
 mod error;
 mod manifest;
+mod record;
 mod shape;
 
 pub use arguments::{PLATFORM_NAMED_BY, episode_name, finite_seconds, platform_refusal};
@@ -34,3 +35,8 @@ pub use constants::{
 };
 pub use error::Error;
 pub use manifest::{check_manifest, read_manifest};
+pub use record::{
+    MAPPINGS_FORMAT, PATH_INPUTS, acknowledged_exchange, case_arguments, declared_inputs_differ,
+    envelope_gaps, function_gap, manifest_refusal, mappings_identity, mappings_path, ordinal,
+    platform_defect, recorded_row, stray_untracked,
+};
