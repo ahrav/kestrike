@@ -1,7 +1,7 @@
 //! Each recorded row of `recorded_binding.json` gives the gate's receipt, which a stand-in judgment
-//! returns, the admitted hosts, the edits of the manifest's qualification and the reference, with
-//! the result and bound runs, the refusal's sentence or the class of the exception the recorder
-//! met. The cases that build their inputs here hold them equal to the row's.
+//! returns, the admitted hosts, the edits of the manifest's qualification or a whole manifest, and
+//! the reference, with the result and bound runs, the refusal's sentence or the class of the
+//! exception the recorder met. The cases that build their inputs here hold them equal to the row's.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -11,11 +11,12 @@ use std::sync::LazyLock;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::run_support::{
-    Arranged, IDS, JUDGE, at_mut, campaign_with, counts, episode, positions, stand_in,
+    Arranged, IDS, JUDGE, campaign_with, counts, episode, positions, stand_in,
 };
 use crate::hit_gate::test_support::{CAMPAIGN, CANDIDATE, DIGEST, filled};
 use crate::json;
 use crate::measurement_frame::admit_hosts;
+use crate::measurement_frame::edits_support::{apply, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::Scratch;
 
@@ -51,13 +52,6 @@ fn at<'v>(object: &'v Object, key: &str) -> &'v Value {
     object
         .get(key)
         .unwrap_or_else(|| panic!("the object holds {key}"))
-}
-
-fn text_of(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("a text, not {other:?}"),
-    }
 }
 
 /// Panics with the path and the error where the write of `data` fails.
@@ -171,44 +165,35 @@ pub(crate) fn judged(verdict: &str, client: &str, handoff: bool, cells: Option<O
     Value::Object(receipt)
 }
 
-fn returning(
-    receipt: Value,
-) -> impl Fn(
-    &Value,
-    &Text,
-    &ObligationIds,
-    &Value,
-    &Lane<'_>,
-    Option<&Text>,
-    &Text,
-) -> Result<Value, Refusal> {
-    move |_, _, _, _, _, _, _| Ok(receipt.clone())
-}
-
+/// A recorded edit `[path, value]` sets `value` at `path` inside the qualification, and a `value`
+/// that is an object holding the key `$drop` drops the member at `path`.
 fn document_of(edits: &Value) -> Value {
     let mut document = filled();
-    for edit in items(edits) {
-        let [path, value] = items(edit) else {
-            panic!("an edit of a path and a value, not {edit:?}");
-        };
-        let (last, parents) = items(path).split_last().expect("a path of one key or more");
-        let parent = parents
-            .iter()
-            .fold(at_mut(&mut document, "qualification"), |parent, step| {
-                at_mut(parent, text_of(step).to_str().expect("a UTF-8 key"))
-            });
-        let Value::Object(parent) = parent else {
-            panic!("an edit inside an object, not {parent:?}");
-        };
-        let key = text_of(last).to_str().expect("a UTF-8 key");
-        match value {
-            Value::Object(drop) if drop.get("$drop").is_some() => {
-                parent.remove(key).expect("the dropped key stands");
+    let edits = items(edits)
+        .iter()
+        .map(|edit| {
+            let [path, value] = items(edit) else {
+                panic!("an edit of a path and a value, not {edit:?}");
+            };
+            let mut within = vec![word("qualification")];
+            within.extend(items(path).iter().cloned());
+            let within = Value::Array(within);
+            match value {
+                Value::Object(drop) if drop.get("$drop").is_some() => {
+                    Value::Array(vec![word("drop"), within])
+                }
+                _ => Value::Array(vec![word("set"), within, value.clone()]),
             }
-            _ => parent.insert(key, value.clone()),
-        }
-    }
+        })
+        .collect();
+    apply(&mut document, &Value::Array(edits));
     document
+}
+
+fn wrong_digest(dir: &Path, name: &str) -> Value {
+    let mut reference = members(&file(dir, name, b"{}")).clone();
+    reference.insert("sha256", word(&"0".repeat(64)));
+    Value::Object(reference)
 }
 
 fn reference_of(row: &Object, dir: &Path) -> Option<Value> {
@@ -217,35 +202,74 @@ fn reference_of(row: &Object, dir: &Path) -> Option<Value> {
         Value::String(name) if *name == "null" => Some(Value::Null),
         Value::String(name) if *name == "file" => Some(file(dir, "hit-gate.json", b"{}")),
         Value::String(name) if *name == "not json" => Some(file(dir, "not-json.json", b"{")),
+        Value::String(name) if *name == "wrong digest" => {
+            Some(wrong_digest(dir, "wrong-digest.json"))
+        }
+        Value::String(name) if *name == "wrong digest, unassigned name" => {
+            Some(wrong_digest(dir, "wrong-\u{378}.json"))
+        }
         reference => Some(reference.clone()),
     }
 }
 
+/// `found` writes the scratch directory in `result` as `{scratch}`, the text the recorder wrote
+/// in place of its own scratch directory.
 fn found(row: &Object) -> Result<(Value, Object), Refusal> {
     let scratch = Scratch::new("binding");
     let reference = reference_of(row, &scratch.0);
-    let judge = returning(at(row, "receipt").clone());
-    hit_gate_by(
+    let document = match row.get("document") {
+        Some(document) => document.clone(),
+        None => document_of(at(row, "edits")),
+    };
+    let receipt = at(row, "receipt");
+    let (result, bound) = hit_gate_by(
         reference.as_ref(),
         &word(COMMIT),
         members(at(row, "hosts")),
-        &document_of(at(row, "edits")),
+        &document,
         &Text::from(DIGEST),
         &IDS,
         &stand_in,
         &Text::from(JUDGE),
-        &judge,
-    )
+        &|_, _, _, _, _, _, _| Ok(receipt.clone()),
+    )?;
+    let dir = scratch.0.to_str().expect("a UTF-8 scratch directory");
+    let result = json::line(&result).replace(dir, "{scratch}");
+    let result = json::parse(&result).expect("the result is JSON");
+    Ok((result, bound))
 }
 
 const NOT_JSON: &str = "hit-gate campaign is not JSON: ";
 
+const UNREADABLE: &str = " is unreadable: ";
+
+/// A reason that names an unreadable file ends in the system's words, which differ between the
+/// recorder and the library, so `up_to_the_system` keeps each reason through [`UNREADABLE`].
+fn up_to_the_system(result: &Value) -> Value {
+    let mut result = members(result).clone();
+    let reasons = items(at(&result, "reasons"))
+        .iter()
+        .map(|reason| {
+            let reason = string(reason).to_string();
+            match reason.find(UNREADABLE) {
+                Some(at) => word(&reason[..at + UNREADABLE.len()]),
+                None => word(&reason),
+            }
+        })
+        .collect();
+    result.insert("reasons", Value::Array(reasons));
+    Value::Object(result)
+}
+
 fn holds_recorded(row: &Object, found: &Result<(Value, Object), Refusal>) {
-    let label = text_of(at(row, "label"));
+    let label = string(at(row, "label"));
     let outcome = members(at(row, "outcome"));
     if let Some(result) = outcome.get("result") {
         let bound = members(at(outcome, "bound")).clone();
-        assert_eq!(found, &Ok((result.clone(), bound)), "{label}");
+        let found = found
+            .as_ref()
+            .map(|(result, bound)| (up_to_the_system(result), bound.clone()));
+        assert_eq!(found, Ok((up_to_the_system(result), bound)), "{label}");
         return;
     }
     let refusal = found
@@ -254,7 +278,7 @@ fn holds_recorded(row: &Object, found: &Result<(Value, Object), Refusal>) {
     match outcome.get("refused") {
         Some(sentence) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{label}: {refusal}");
-            let sentence = text_of(sentence).to_string();
+            let sentence = string(sentence).to_string();
             if sentence.starts_with(NOT_JSON) {
                 assert!(
                     refusal.to_string().starts_with(NOT_JSON),
@@ -285,18 +309,18 @@ fn refusal(label: &str) -> Refusal {
 fn reasons(result: &Value) -> Vec<String> {
     items(at(members(result), "reasons"))
         .iter()
-        .map(|reason| text_of(reason).to_string())
+        .map(|reason| string(reason).to_string())
         .collect()
 }
 
 fn verdict(result: &Value) -> String {
-    text_of(at(members(result), "verdict")).to_string()
+    string(at(members(result), "verdict")).to_string()
 }
 
 fn clients(bound: &Object) -> BTreeSet<String> {
     bound
         .iter()
-        .map(|(_, entry)| text_of(at(members(entry), "client")).to_string())
+        .map(|(_, entry)| string(at(members(entry), "client")).to_string())
         .collect()
 }
 
@@ -305,7 +329,7 @@ fn digests(bound: &Object) -> BTreeSet<String> {
 }
 
 /// The rows where the binding returns a fault and the recorder met a result or a refusal.
-const STATED: [&str; 10] = [
+const STATED: [&str; 11] = [
     "digest a number",
     "host instance a number",
     "share non-ASCII digit",
@@ -316,6 +340,7 @@ const STATED: [&str; 10] = [
     "count past u32",
     "negative count",
     "boolean count",
+    "no repeats, zero blocks",
 ];
 
 fn built(label: &str, receipt: &Value, hosts: &Object) {
@@ -359,7 +384,7 @@ fn only_non_null_candidate_arm_runs_of_a_decided_cell_bind() {
     let runs = runs();
     let expected: BTreeSet<String> = candidate_arm(&plan)
         .into_iter()
-        .map(|i| text_of(at(members(&runs[i]), "samples_sha256")).to_string())
+        .map(|i| string(at(members(&runs[i]), "samples_sha256")).to_string())
         .collect();
     assert_eq!(digests(&bound), expected);
     assert_eq!(expected.len(), 4);
@@ -440,7 +465,7 @@ fn a_gate_cell_with_a_role_on_an_unadmitted_host_binds_no_cell() {
 const OTHER: &str = "request-weighted/publish/0";
 
 fn digest_of(run: &Value) -> Text {
-    text_of(at(members(run), "samples_sha256")).clone()
+    string(at(members(run), "samples_sha256")).clone()
 }
 
 fn publish(at: usize, shared: &Text) -> Value {
@@ -684,12 +709,12 @@ fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
     for (position, run) in positions.iter().zip(runs) {
         if position.arm == Arm::B && !position.null {
             let receipts = items(at(members(run), "receipts"));
-            let path = text_of(&receipts[1]).to_string();
+            let path = string(&receipts[1]).to_string();
             let client = json::parse(&fs::read_to_string(&path).expect("the receipt reads"))
                 .expect("the receipt is JSON");
             let hardware = members(at(members(&client), "hardware"));
             let case = members(&items(at(hardware, "cases"))[0]);
-            let samples = text_of(at(members(at(case, "inputs")), "KESTRIKE_HIT_SAMPLES"));
+            let samples = string(at(members(at(case, "inputs")), "KESTRIKE_HIT_SAMPLES"));
             let bytes = fs::read(samples.to_string()).expect("the samples read");
             let digest = python::hexdigest(&bytes);
             let coordinates = [
@@ -709,7 +734,11 @@ fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
             expected.insert(digest);
         }
     }
-    let cells = members(at(members(at(members(&result), "gate")), "cells"));
+    let gate = members(at(members(&result), "gate"));
+    assert_eq!(at(gate, "judge_sha256"), &word(JUDGE));
+    assert_eq!(at(gate, "manifest_sha256"), &word(DIGEST));
+    assert_eq!(at(gate, "candidate"), &word(CANDIDATE));
+    let cells = members(at(gate, "cells"));
     assert_eq!(verdict(at(cells, CELL)), "fail");
     assert_eq!(digests(&bound), expected);
     let counts = counts(members(arranged.q()));
@@ -725,13 +754,13 @@ fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
 fn each_recorded_row_gives_its_recorded_outcome() {
     let mut held = 0;
     for row in section("cases").iter().map(members) {
-        let label = text_of(at(row, "label")).to_string();
-        if !STATED.contains(&label.as_str()) {
+        let label = string(at(row, "label")).to_string();
+        if !STATED.contains(&label.as_str()) && label != QUOTED {
             holds_recorded(row, &found(row));
             held += 1;
         }
     }
-    assert_eq!(held + STATED.len(), section("cases").len());
+    assert_eq!(held + STATED.len() + 1, section("cases").len());
 }
 
 #[test]
@@ -747,11 +776,12 @@ fn each_stated_difference_is_a_fault_where_the_recorder_met_no_exception() {
 
 #[test]
 fn each_recorded_demotion_gives_its_recorded_outcome() {
+    let mut faults = 0;
     for row in section("demote").iter().map(members) {
-        let label = text_of(at(row, "label"));
+        let label = string(at(row, "label"));
         let reasons: Vec<Text> = items(at(row, "reasons"))
             .iter()
-            .map(text_of)
+            .map(string)
             .cloned()
             .collect();
         let found = demote(at(row, "result"), &reasons);
@@ -760,10 +790,23 @@ fn each_recorded_demotion_gives_its_recorded_outcome() {
             None => {
                 let fault = found.expect_err(&label.to_string());
                 assert_eq!(fault.kind(), Kind::Fault, "{label}: {fault}");
+                let (_, sentence) = DEMOTE_FAULTS
+                    .iter()
+                    .find(|(named, _)| label == named)
+                    .unwrap_or_else(|| panic!("{label} names its fault"));
+                assert_eq!(fault.to_string(), *sentence, "{label}");
+                faults += 1;
             }
         }
     }
+    assert_eq!(faults, DEMOTE_FAULTS.len());
 }
+
+const DEMOTE_FAULTS: [(&str, &str); 3] = [
+    ("not object", "the result is not an object"),
+    ("no reasons", "the result holds no reasons"),
+    ("number reasons", "the result's reasons are not iterable"),
+];
 
 fn reasons_of(label: &str) -> Vec<String> {
     reasons(&outcome(label).0)
@@ -830,7 +873,7 @@ fn each_refusal_of_the_binding_fires_alone_beside_a_taken_row() {
     }
 }
 
-const FAULTS: [(&str, &str); 42] = [
+const FAULTS: [(&str, &str); 54] = [
     (
         "unreadable reference",
         "hit-gate campaign '/proc/self/mem' cannot be read: ",
@@ -969,6 +1012,36 @@ const FAULTS: [(&str, &str); 42] = [
         "boolean count",
         "the qualification's protocol's repeats is no integer from 0 to 4294967295",
     ),
+    ("no cell", "the qualification holds no cell"),
+    ("no interface", "the qualification holds no interface"),
+    (
+        "interface a list",
+        "the qualification's interface is not an object",
+    ),
+    ("no roles", "the qualification's interface holds no roles"),
+    (
+        "protocol a list",
+        "the qualification's protocol is not an object",
+    ),
+    (
+        "no null_blocks",
+        "the qualification's protocol holds no null_blocks",
+    ),
+    ("no blocks", "the qualification's protocol holds no blocks"),
+    (
+        "blocks a text",
+        "the qualification's protocol's blocks is no integer from 0 to 4294967295",
+    ),
+    (
+        "no repeats, zero blocks",
+        "the qualification's protocol holds no repeats",
+    ),
+    ("manifest not object", "the manifest is not an object"),
+    ("no qualification", "the manifest holds no qualification"),
+    (
+        "qualification not object",
+        "the qualification is not an object",
+    ),
 ];
 
 /// A fault's sentence names the member it reads, so each row faults at the edit it carries and
@@ -990,7 +1063,7 @@ fn each_fault_of_the_binding_names_the_member_its_row_edits() {
     let rows = section("cases").iter().map(members);
     let raising: Vec<&str> = rows
         .filter(|row| members(at(row, "outcome")).get("raises").is_some())
-        .map(|row| text_of(at(row, "label")).to_str().expect("a UTF-8 label"))
+        .map(|row| string(at(row, "label")).to_str().expect("a UTF-8 label"))
         .collect();
     for label in raising {
         assert!(FAULTS.iter().any(|(named, _)| *named == label), "{label}");
@@ -1036,10 +1109,10 @@ fn a_share_written_with_spaces_reads_as_its_integer() {
     for (_, entry) in spaced.iter() {
         let entry = members(entry);
         assert_eq!(
-            text_of(at(entry, "workload")).to_string(),
+            string(at(entry, "workload")).to_string(),
             "request-weighted"
         );
-        assert_eq!(text_of(at(entry, "phase")).to_string(), "idle");
+        assert_eq!(string(at(entry, "phase")).to_string(), "idle");
     }
 }
 
@@ -1123,9 +1196,9 @@ fn the_judgment_takes_the_parsed_campaign_and_the_digest_of_its_bytes() {
     assert_eq!(digest, &word(&canonical(&receipt)));
 }
 
-fn admission_reason(role: &str, instance: &str) -> String {
+fn admission_reason(cell: &str, role: &str, instance: &str) -> String {
     format!(
-        "hit-gate cell {CELL} role {role} ran on instance {instance}, which no admitted campaign \
+        "hit-gate cell {cell} role {role} ran on instance {instance}, which no admitted campaign \
          host names"
     )
 }
@@ -1133,7 +1206,7 @@ fn admission_reason(role: &str, instance: &str) -> String {
 #[test]
 fn a_client_host_unadmitted_and_untrusted_gives_the_admission_reason_alone() {
     let (result, bound) = outcome("client unadmitted untrusted");
-    assert_eq!(reasons(&result), [admission_reason("client", "i-h1")]);
+    assert_eq!(reasons(&result), [admission_reason(CELL, "client", "i-h1")]);
     assert!(bound.is_empty(), "{bound:?}");
     assert_eq!(
         reasons_of("2078 untrusted"),
@@ -1146,7 +1219,7 @@ fn a_client_host_unadmitted_and_untrusted_gives_the_admission_reason_alone() {
 #[test]
 fn the_last_host_of_an_instance_decides_its_admission_and_clock() {
     let (result, bound) = outcome("one instance, last unadmitted");
-    assert_eq!(reasons(&result), [admission_reason("client", "i-h1")]);
+    assert_eq!(reasons(&result), [admission_reason(CELL, "client", "i-h1")]);
     assert!(bound.is_empty(), "{bound:?}");
     let (result, bound) = outcome("one instance, last untrusted");
     assert_eq!(
@@ -1176,10 +1249,10 @@ fn a_key_of_more_than_two_slashes_splits_at_its_last_two() {
     for (_, entry) in bound.iter() {
         let entry = members(entry);
         assert_eq!(
-            text_of(at(entry, "workload")).to_string(),
+            string(at(entry, "workload")).to_string(),
             "request-weighted/x"
         );
-        assert_eq!(text_of(at(entry, "phase")).to_string(), "idle");
+        assert_eq!(string(at(entry, "phase")).to_string(), "idle");
     }
 }
 
@@ -1189,12 +1262,7 @@ fn shared_digests_follow_the_host_reasons_in_first_seen_order() {
     let [host, first, second] = &found[..] else {
         panic!("three reasons, not {found:?}");
     };
-    assert_eq!(
-        *host,
-        format!(
-            "hit-gate cell {OTHER} role owner ran on instance i-stranger, which no admitted campaign host names"
-        )
-    );
+    assert_eq!(*host, admission_reason(OTHER, "owner", "i-stranger"));
     let digest = |reason: &str| reason.split("same samples ").nth(1).map(str::to_owned);
     assert!(digest(first) > digest(second), "{first} / {second}");
 }
@@ -1207,7 +1275,7 @@ fn a_shared_digest_of_an_unadmitted_cell_unbinds_another_cells_run() {
     assert_eq!(
         reasons(&result),
         [
-            admission_reason("owner", "i-stranger").replace(CELL, OTHER),
+            admission_reason(OTHER, "owner", "i-stranger"),
             shared[0].clone()
         ]
     );
@@ -1243,4 +1311,247 @@ fn a_refusal_or_fault_of_the_judgment_is_passed_on() {
         );
         assert_eq!(found, Err(refused.clone()));
     }
+}
+
+const QUOTED: &str = "wrong digest, unassigned name";
+
+/// The taken reference differs from the wrong digest in its `sha256` alone and from the missing
+/// file in its `path` alone.
+#[test]
+fn a_campaign_file_of_another_digest_or_none_reads_inconclusive_ahead_of_the_judgment() {
+    for label in ["wrong digest", "missing file"] {
+        let (result, bound) = outcome(label);
+        assert_eq!(verdict(&result), "inconclusive", "{label}");
+        assert_eq!(reasons(&result).len(), 1, "{label}");
+        assert!(bound.is_empty(), "{label}: {bound:?}");
+    }
+    let scratch = Scratch::new("binding-hosts");
+    let hosts = admitted(&hosts(&scratch.0));
+    let receipt = judged("fail", "i-h1", false, None);
+    let taken = file(&scratch.0, "hit-gate.json", b"{}");
+    let mut missing = members(&taken).clone();
+    let path = scratch.0.join("missing.json");
+    missing.insert("path", Value::String(Text::from_os(path.as_os_str())));
+    for (reference, expected) in [
+        (wrong_digest(&scratch.0, "hit-gate.json"), 0),
+        (Value::Object(missing), 0),
+        (taken, 1),
+    ] {
+        let calls = std::cell::Cell::new(0);
+        let found = hit_gate_by(
+            Some(&reference),
+            &word(COMMIT),
+            &hosts,
+            &filled(),
+            &Text::from(DIGEST),
+            &IDS,
+            &stand_in,
+            &Text::from(JUDGE),
+            &|_, _, _, _, _, _, _| {
+                calls.set(calls.get() + 1);
+                Ok(receipt.clone())
+            },
+        );
+        assert!(found.is_ok(), "{reference:?}: {found:?}");
+        assert_eq!(calls.get(), expected, "{reference:?}");
+    }
+}
+
+/// The recorder escapes a code point that Unicode leaves unassigned in a reason's path, and the
+/// library writes that code point as itself.
+#[test]
+fn a_reasons_path_holds_an_unassigned_code_point_as_itself() {
+    let row = row(QUOTED);
+    let recorded = members(at(members(at(row, "outcome")), "result"));
+    let [reason] = items(at(recorded, "reasons")) else {
+        panic!("one reason, not {recorded:?}");
+    };
+    let reason = string(reason).to_string();
+    assert!(reason.contains("wrong-\\u0378.json"), "{reason}");
+    let (result, bound) = found(row).expect("a result");
+    assert!(bound.is_empty(), "{bound:?}");
+    assert_eq!(reasons(&result), [reason.replace("\\u0378", "\u{378}")]);
+}
+
+fn bound_runs(label: &str) -> BTreeSet<String> {
+    outcome(label)
+        .1
+        .iter()
+        .map(|(_, entry)| string(at(members(entry), "run")).to_string())
+        .collect()
+}
+
+/// The two rows differ in the share alone, under one null block, two blocks and two repeats.
+#[test]
+fn a_cell_binds_by_its_schedule_under_other_counts_and_a_share_other_than_0() {
+    let labels: Vec<&str> = section("cases")
+        .iter()
+        .map(|row| string(at(members(row), "label")).to_str().expect("UTF-8"))
+        .filter(|label| label.starts_with("wide counts share "))
+        .collect();
+    let [zero, other] = labels[..] else {
+        panic!("two rows, not {labels:?}");
+    };
+    assert_eq!(zero, "wide counts share 0");
+    let (at_zero, at_other) = (bound_runs(zero), bound_runs(other));
+    assert_eq!((at_zero.len(), at_other.len()), (8, 8));
+    assert_ne!(at_zero, at_other);
+}
+
+#[test]
+fn a_share_written_with_a_sign_reads_as_its_integer() {
+    let (_, signed) = outcome("share spelled +0");
+    let (_, plain) = outcome("2057 fail");
+    assert_eq!(digests(&signed), digests(&plain));
+}
+
+#[test]
+fn each_cell_binds_its_runs_to_its_own_client_instance() {
+    let (result, bound) = outcome("two clients");
+    assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
+    assert_eq!(bound.len(), 8);
+    for (digest, entry) in bound.iter() {
+        let entry = members(entry);
+        let client = match string(at(entry, "phase")).to_str() {
+            Some("idle") => "i-h1",
+            Some("publish") => "i-ref",
+            other => panic!("the phase {other:?}"),
+        };
+        assert_eq!(string(at(entry, "client")).to_string(), client, "{digest}");
+    }
+}
+
+#[test]
+fn a_handoff_member_that_is_null_hands_off() {
+    let (result, bound) = outcome("null handoff untrusted");
+    assert_eq!(verdict(&result), "handoff");
+    assert_eq!(at(members(&result), "handoff"), &Value::Null);
+    assert_eq!(bound.len(), 4);
+    assert_eq!(verdict(&outcome("2078 untrusted").0), "inconclusive");
+    let mut result = Object::new();
+    result.insert("verdict", word("pass"));
+    result.insert("reasons", Value::Array(Vec::new()));
+    let absent = demote(&Value::Object(result.clone()), &[]).expect("a result");
+    result.insert("handoff", Value::Null);
+    let null = demote(&Value::Object(result), &[]).expect("a result");
+    assert_eq!(
+        (verdict(&absent), verdict(&null)),
+        ("inconclusive".into(), "handoff".into())
+    );
+}
+
+#[test]
+fn a_receipt_of_another_candidate_that_hands_off_reads_handoff_and_binds_nothing() {
+    let (result, bound) = outcome("another candidate, handoff");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        (
+            "handoff".into(),
+            vec!["the hit gate judged another candidate than the commit".into()]
+        )
+    );
+    assert!(members(&result).get("handoff").is_some());
+    assert!(bound.is_empty(), "{bound:?}");
+    assert_eq!(verdict(&outcome("another candidate").0), "inconclusive");
+}
+
+#[test]
+fn the_run_count_is_refused_ahead_of_the_cells_admission_and_behind_its_verdict() {
+    for (label, count) in [("seventeen runs", 17), ("stranger fifteen runs", 15)] {
+        let refused = refusal(label);
+        assert_eq!(
+            (refused.kind(), refused.to_string()),
+            (
+                Kind::Refused,
+                format!("hit-gate cell {CELL} admitted {count} runs, not its schedule's 16")
+            ),
+            "{label}"
+        );
+    }
+    assert_eq!(verdict(&outcome("2068 stranger client").0), "inconclusive");
+    let (result, bound) = outcome("undecided fifteen runs");
+    assert_eq!(
+        verdict_and_reasons(&result),
+        ("inconclusive".into(), vec![])
+    );
+    assert!(bound.is_empty(), "{bound:?}");
+}
+
+/// The cell passed over in the last two rows carries the first candidate-arm digest of the cell
+/// behind it, so the binding leaves that digest out and binds the rest.
+#[test]
+fn a_cell_passed_over_ahead_of_a_decided_cell_leaves_that_cells_runs_bound() {
+    let runs = runs();
+    let candidates: Vec<String> = candidate_arm(&plan())
+        .into_iter()
+        .map(|i| string(at(members(&runs[i]), "samples_sha256")).to_string())
+        .collect();
+    let (_, bound) = outcome("undecided no runs first");
+    assert_eq!(digests(&bound), candidates.iter().cloned().collect());
+    for label in ["undecided runs first", "unadmitted first"] {
+        let (_, bound) = outcome(label);
+        let rest: BTreeSet<String> = candidates[1..].iter().cloned().collect();
+        assert_eq!(digests(&bound), rest, "{label}");
+    }
+}
+
+/// The first reason's digest comes first in carrier order, second in binding order and second in
+/// repeat order, and sorts after the second reason's digest.
+#[test]
+fn shared_digests_are_named_in_the_order_of_their_first_carrier() {
+    let found = reasons_of("first carrier against first binding");
+    let [first, second] = &found[..] else {
+        panic!("two reasons, not {found:?}");
+    };
+    let digest = |reason: &str| reason.split("same samples ").nth(1).map(str::to_owned);
+    assert!(digest(first) > digest(second), "{first} / {second}");
+    assert_eq!(outcome("first carrier against first binding").1.len(), 2);
+}
+
+/// The nonempty text `false` admits its host.
+#[test]
+fn a_hosts_admission_is_read_by_its_truth() {
+    assert_eq!(outcome("admitted a text").1.len(), 4);
+    assert!(outcome("admitted false").1.is_empty());
+}
+
+/// The stand-in lane credits this campaign in the real judgment's receipt; `refusing` returns
+/// `the lane's own reason` for each run.
+#[test]
+fn the_binding_judges_the_campaign_under_the_callers_lane() {
+    let arranged = Arranged::new();
+    let campaign = campaign_with(&arranged, 800, None, None);
+    let data = json::line(&campaign);
+    let reference = file(arranged.dir(), "campaign.json", data.as_bytes());
+    let scratch = Scratch::new("binding-hosts");
+    let owner = host(&scratch.0, "owner", true);
+    let client = host(&scratch.0, "client", false);
+    let hosts = admitted(&[owner, client]);
+    let calls = std::cell::Cell::new(0);
+    let refusing = |_: &Value, _: &Text, _: &Value, _: &[Value], _: &Text, _: &Text| {
+        calls.set(calls.get() + 1);
+        Ok(vec![Text::from("the lane's own reason")])
+    };
+    let (result, bound) = hit_gate(
+        Some(&reference),
+        &word(CANDIDATE),
+        &hosts,
+        &arranged.document,
+        &Text::from(DIGEST),
+        &IDS,
+        &refusing,
+        &Text::from(JUDGE),
+    )
+    .unwrap_or_else(|refusal| panic!("the binding takes the receipt: {refusal}"));
+    assert!(calls.get() > 0);
+    assert!(bound.is_empty(), "{bound:?}");
+    let cells = members(at(members(at(members(&result), "gate")), "cells"));
+    assert_eq!(verdict(at(cells, CELL)), "inconclusive");
+    let cell_reasons = items(at(members(at(cells, CELL)), "reasons"));
+    assert!(
+        cell_reasons
+            .iter()
+            .any(|reason| string(reason).to_string().contains("the lane's own reason")),
+        "{cell_reasons:?}"
+    );
 }
