@@ -162,10 +162,7 @@ impl fmt::Display for Refusal {
                 )
             }
             Problem::BeforePrevious => {
-                write!(
-                    f,
-                    "holds a begin_us or command_us before the previous end_us"
-                )
+                write!(f, "holds a begin_us before the previous end_us")
             }
             Problem::CommandAfterEnd => write!(f, "holds a command_us after its phase's end_us"),
             Problem::CommandBeforeBegin => write!(f, "holds a command_us before its begin_us"),

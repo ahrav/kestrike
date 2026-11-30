@@ -496,7 +496,7 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
         ),
         (
             Problem::BeforePrevious,
-            "line 7: holds a begin_us or command_us before the previous end_us",
+            "line 7: holds a begin_us before the previous end_us",
         ),
         (
             Problem::CommandAfterEnd,
@@ -892,5 +892,19 @@ fn a_key_repeated_on_a_phase_line_is_refused_with_its_number() {
         matches!(&problem, Problem::Unreadable(fault)
             if fault.kind() == &FaultKind::RepeatedKey("phase".to_owned())),
         "{problem:?}"
+    );
+}
+
+#[test]
+fn a_command_us_before_the_previous_end_names_the_command_and_not_the_opening() {
+    let opener = r#"{"phase":"restart","begin_us":9200000,"command_us":9050000}"#;
+    assert_eq!(
+        refused(&replaced(OPENS[3], opener)),
+        (OPENS[3], Problem::CommandBeforeBegin)
+    );
+    let refusal = Samples::read(replaced(OPENS[3], opener).as_bytes()).expect_err("refused");
+    assert_eq!(
+        refusal.to_string(),
+        format!("line {}: holds a command_us before its begin_us", OPENS[3])
     );
 }
