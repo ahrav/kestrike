@@ -282,7 +282,9 @@ impl Drop for Pinned {
 }
 
 /// A blocking read-only open of the FIFO would wait for a writer. The ten-second timeout lets the test
-/// fail if the FIFO open blocks.
+/// fail if the FIFO open blocks. Behind the timeout the case gives the FIFO a writer for ten seconds
+/// and then takes it away, and joins the worker only once the worker has answered, so a worker that
+/// blocks in its open or in its read fails the case and does not hold it.
 #[test]
 fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise() {
     use std::os::unix::fs::DirBuilderExt;
@@ -324,14 +326,23 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
         refusal.send(marker(&probed).map_err(|error| error.to_string()))
     });
     let blocked = refused.recv_timeout(Duration::from_secs(10));
-    if blocked.is_err() {
-        // A writer's open ends a blocked read-only open of the FIFO, so the worker returns.
-        let _ = fs::OpenOptions::new()
+    let mut answered = blocked.is_ok();
+    if !answered {
+        // A descriptor that reads and writes the FIFO is a writer for a read-only open that blocks,
+        // one that starts behind this line included. Closing it ends a read that waits for the
+        // FIFO's last writer.
+        let held = fs::OpenOptions::new()
+            .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(&fifo);
+        answered = refused.recv_timeout(Duration::from_secs(10)).is_ok();
+        drop(held);
+        answered = answered || refused.recv_timeout(Duration::from_secs(10)).is_ok();
     }
-    let _ = worker.join();
+    if answered {
+        let _ = worker.join();
+    }
     let (read, linked, oversized) = (records(&file), marker(&link), marker(&long));
     fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
     assert_eq!(read.expect("a regular file reads"), [stat, stat]);

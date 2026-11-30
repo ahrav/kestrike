@@ -971,6 +971,11 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
 
 const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end";
 
+/// How long a window of the readers' case may run. The raised arm's call has a cut of 60 s and each
+/// of the window's waits ends within 10 s, so a window that passes this limit holds a call that does
+/// not return.
+const READERS_LIMIT: Duration = Duration::from_secs(120);
+
 /// The command of the readers' case starts a holder on both of its output streams and exits. The
 /// holder publishes its stat record at `$1` and reads one line from the FIFO `$1.gate`. A failed read
 /// or a `line` value other than `go` makes the holder exit 9. `read` strips leading and trailing IFS
@@ -1031,7 +1036,10 @@ impl Drop for Holder {
 /// call. The holder runs on, and its first write behind the return fails. Each arm runs in a process
 /// of its own, a subreaper, which collects the holder. The raised arm delivers its signal once the
 /// counts show the watcher, the two readers, their two non-blocking read ends, the cancel pipe and
-/// the pidfd. Waiting for those counts ensures the test interrupts active readers.
+/// the pidfd, each count against its value before the call. Waiting for those counts ensures the
+/// test interrupts active readers. The holder waits for a gate that the window releases behind the
+/// call's return, so the case starts each window as the leader of a process group and kills that
+/// group where the window runs past [`READERS_LIMIT`].
 #[test]
 fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
 {
@@ -1041,10 +1049,8 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
     let Some((role, place)) = window() else {
         for window in ["cut", "raised"] {
             let scratch = Scratch::new("launch-readers");
-            let output = start_window(READERS_CASE, window, &scratch.0, "")
-                .output()
-                .expect("the window starts");
-            passed(window, &output);
+            let command = start_window(READERS_CASE, window, &scratch.0, "");
+            passed(window, &crate::restart::bounded(command, READERS_LIMIT));
         }
         return;
     };
@@ -1062,7 +1068,11 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
     let mut record = Record::new(&store);
     record.arm();
     let cut = Duration::from_secs(if raised { 60 } else { 1 });
-    let before = (entries("/proc/self/task"), entries("/proc/self/fd"));
+    let before = (
+        entries("/proc/self/task"),
+        entries("/proc/self/fd"),
+        nonblocking_read_ends(),
+    );
     let (ended, holder) = thread::scope(|scope| {
         let watcher = scope.spawn(|| {
             assert!(
@@ -1083,7 +1093,7 @@ fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_read
                         nonblocking_read_ends(),
                     )
                 };
-                let due = (before.0 + 3, before.1 + 5, 2);
+                let due = (before.0 + 3, before.1 + 5, before.2 + 2);
                 assert!(
                     waited(|| sample() == due),
                     "while the call waits the counts read {:?} where {due:?} are due",
