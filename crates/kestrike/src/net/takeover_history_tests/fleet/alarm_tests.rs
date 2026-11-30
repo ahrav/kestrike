@@ -426,9 +426,12 @@ fn a_scheduled_member_counts_only_with_the_credit_its_scenario_states() {
     }
 }
 
-/// The standby-target witness counts a tick by s5's own exception row. On the seeded standby-target fleet, whose one
-/// cell seeded with no standby is cell 5, a status part whose one `Past` row is another shard's, with a zone-wide
-/// `Past` count of 1, leaves `ReconLog::past_target` at zero, and the same part with s5's row counts one tick.
+/// The standby-target witness counts a tick by s5's own exception row past the target. On the seeded standby-target
+/// fleet, whose one cell seeded with no standby is cell 5, three status parts read in turn. The part whose one row is
+/// another shard's `Past` row, with a zone-wide `Past` count of 1, leaves `ReconLog::past_target` at zero. So does
+/// that part with s5's row added while the row reads `Silent` with its standby `Within` the target, a row
+/// [`ExceptionRow::admits`] gives every shard outside the served class. The part counts one tick once that row's
+/// standby reads `Past`.
 #[test]
 fn the_standby_target_witness_reads_the_exception_row_of_s5() {
     use crate::failover::report::status::{Class, ExceptionRow, Standby, ZonePart};
@@ -441,20 +444,26 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
     assert_eq!(bare, [5]);
     let (s5, other) = (fleet.cells[5].placement, fleet.cells[2].placement);
     assert_eq!(s5.zone, other.zone);
-    let row = |shard| ExceptionRow {
+    let row = |shard, class, standby| ExceptionRow {
         shard,
-        class: Class::Served,
-        standby: Standby::Past,
+        class,
+        standby,
         age_us: 0,
     };
     let mut part = ZonePart::blank(s5.zone);
     part.standby[Standby::Past as usize] = 1;
-    part.rows.push(row(other.shard));
+    part.rows
+        .push(row(other.shard, Class::Served, Standby::Past));
     fleet.count_past_target(&part);
-    assert_eq!(fleet.recon.past_target, 0);
-    part.rows.push(row(s5.shard));
+    assert_eq!(fleet.recon.past_target, 0, "another shard's Past row");
+    assert!(ExceptionRow::admits(Class::Silent, Standby::Within));
+    part.rows
+        .push(row(s5.shard, Class::Silent, Standby::Within));
     fleet.count_past_target(&part);
-    assert_eq!(fleet.recon.past_target, 1);
+    assert_eq!(fleet.recon.past_target, 0, "s5's Within row");
+    part.rows[1].standby = Standby::Past;
+    fleet.count_past_target(&part);
+    assert_eq!(fleet.recon.past_target, 1, "s5's Past row");
 }
 
 /// Every scenario of the fleet on root 1, each run once: a scenario that states its set fires exactly it, holds its
@@ -465,7 +474,8 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
 /// against its set widened by `volume-lost` reads that row missing, and a settle under a census cap of five read
 /// through `Report::alarms` under the clean settle's configuration, whose set is empty, reads its two census rows
 /// extra; the standby-target scenario judged under a catalog without `no-standby-past-target` reads that row
-/// missing; and the quorum loss under `LostProbersCounted` (code 99) reads `quorum-unreachable` missing. A fifth
+/// missing; and the quorum loss under `LostProbersCounted` (code 99) reads `quorum-unreachable` missing, with the
+/// plant counted as planted and the planted run's credit reading the scenario's blocker witness missing. A fifth
 /// control fails the standby-target member by F5: its report with the refusal link of s5's logged blockers dropped
 /// fires its set and holds its outcome and witnesses, and `member` reads "a blocker was recorded with no typed
 /// refusal behind it". The scenarios' names and configuration identities are distinct. The last line counts the
@@ -587,32 +597,37 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
 
 /// The quorum-loss scenario under `LostProbersCounted` (code 99): the zone loop counts the lost H4 among s2's
 /// possible probers, so its status names no `quorum-unreachable` blocker, and the run's records judged against the
-/// scenario's set read that row missing.
+/// scenario's set read that row missing. The plant counts as planted on the run's report, and the run's credit
+/// reads the scenario's blocker witness missing (`hosts::QUORUM_UNREACHABLE`): no fleet verdict and no outcome
+/// check fails ahead of that witness.
 fn quorum_unreachable_control_on(root: u64) {
-    let text = "the fired alarm rows differ from the scenario's expected set";
-    let config = Config::quorum_loss(root).hostile(Plant::LostProbersCounted, 0);
-    let planted = run_shared(&config).expect("a run that ends");
-    let expected = alarms::expected(&Config::quorum_loss(root));
-    let judged = alarms::judged(&planted.alarm_log, &catalog(), expected, true);
-    let at = "missing [\"quorum-unreachable\"] extra []".to_owned();
-    assert_eq!(judged, Verdict::Fail(text, at));
+    let config = Config::quorum_loss(root);
+    let at = planted_set(config, Plant::LostProbersCounted, 0);
+    assert_eq!(at, "missing [\"quorum-unreachable\"] extra []");
+    let plant = config.hostile(Plant::LostProbersCounted, 0);
+    let planted = run_shared(&plant).expect("a run that ends");
+    assert_eq!(
+        planted.credit(),
+        Verdict::Unrun(hosts::QUORUM_UNREACHABLE),
+        "{}",
+        planted.summary()
+    );
 }
 
-/// The quorum-loss scenario fires its stated set, `quorum-unreachable` among it, and holds its outcome and
-/// witnesses on root 1. Its live control, `quorum_unreachable_control_on`, runs in the scheduled alarm case.
+/// The quorum-loss scenario fires its stated set, `quorum-unreachable` among it, and earns its credit, which holds
+/// its outcome and witnesses, on root 1. Control: the same run's records judged under a catalog without
+/// `quorum-unreachable` fail by `ALARM_SET` with that row missing and no row extra. Its live control,
+/// `quorum_unreachable_control_on`, runs in the scheduled alarm case.
 #[test]
 fn the_quorum_loss_scenario_fires_its_set_with_quorum_unreachable() {
-    let report = run_shared(&Config::quorum_loss(1)).expect("a run that ends");
-    assert_eq!(report.alarms(), Verdict::Pass, "{}", report.summary());
-    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
-    assert_eq!(
-        hosts::expected(&report),
-        Verdict::Pass,
-        "{}",
-        report.summary()
-    );
-    let stated = alarms::expected(&Config::quorum_loss(1));
-    assert!(matches!(stated, Expected::Rows(rows) if rows.contains(&"quorum-unreachable")));
+    let config = Config::quorum_loss(1);
+    fires_its_set_with(config, "quorum-unreachable");
+    let report = run_shared(&config).expect("a run that ends");
+    let removed = without("quorum-unreachable");
+    let judged = alarms::judged(&report.alarm_log, &removed, alarms::expected(&config), true);
+    let text = "the fired alarm rows differ from the scenario's expected set";
+    let at = "missing [\"quorum-unreachable\"] extra []".to_owned();
+    assert_eq!(judged, Verdict::Fail(text, at));
 }
 
 /// Judges the records of `config` run under `plant` at cell `at` against the unplanted scenario's expected set, and

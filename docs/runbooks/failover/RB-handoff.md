@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 13 |
+| Revision | 14 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -162,8 +162,10 @@
   id. Until the retry reaches the owner, the entry still reads the first operation's `resumed-<reason>`: that is
   the first resume, not a second one. A second resume halts the gate `resumed-twice`. That halt ends the same way:
   an approved `Abandon` of the action, which releases its retry, then an approved `Resume`. Ending the handoff
-  before its retry needs an approved `Abandon` of the action, whose target proof for a live host reads
-  `TBD - BLOCKS EXECUTION`.
+  before its retry needs an approved `Abandon` of the action too. The target proof of either abandon is
+  [RB-wave](RB-wave.md) step 7's. For a live host that step holds a proof for a resumed action under a `moved`
+  hold and for a retry under a `resumed-twice` halt, each read first from the owner's report of the operation;
+  while the gate reads `held` with `resumed`, the target proof reads `TBD - BLOCKS EXECUTION`.
 - **Retry or reconcile:** none for the operator; the gate retries a resumed handoff once.
 - **Rollback or roll-forward:** a resumed owner serves at its tenure; the gate's retry or an `Abandon` settles the
   action.

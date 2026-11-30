@@ -83,12 +83,11 @@ use crate::failover::standbys::{
     Attach, Entry, Need, Population, Refusal as PopulationRefusal, Slot,
 };
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
-use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending};
+use crate::failover::zone_loop::plan::{Step, Survey, displaced, drained, hold_due, pending};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
@@ -355,12 +354,13 @@ pub(super) struct Tick<'a> {
 }
 
 impl Tick<'_> {
+    /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
+    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`), or
+    /// this call ended its attach of the shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
-        let held = records(self.view, shard).map(|held| &held.active);
-        let entry = self.view.directory.host(host);
-        let retiring = entry.is_some_and(|entry| entry.state != DirectoryState::Active);
-        let unattached = held.is_some_and(|held| held.live(host).is_none());
-        lost(self.view, host) || (retiring && unattached) || self.ended.contains(&(shard, host))
+        let held = records(self.view, shard);
+        let yields = held.is_some_and(|held| drained(self.view, held, host));
+        lost(self.view, host) || yields || self.ended.contains(&(shard, host))
     }
 }
 
