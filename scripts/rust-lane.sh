@@ -1836,6 +1836,11 @@ if row not in platforms:
   deadline "$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS))s" \
     "${STABLE_CARGO[@]}" test -p kestrike --lib --no-run > "$EVIDENCE/fis-build.txt" 2>&1 \
     || fail "the kestrike library tests did not build before the campaign; see fis-build.txt"
+  local left=$((FIS_STEP_SECONDS - 120 - FIS_LEAST_BUDGET_SECONDS - (SECONDS - begun)))
+  [ "$left" -gt 0 ] \
+    || fail "the kestrike library tests took the build's allowance; the fis-controller tool did not build"
+  deadline "${left}s" bash scripts/tool.sh fis-controller --help >> "$EVIDENCE/fis-build.txt" 2>&1 \
+    || fail "the fis-controller tool did not build before the campaign; see fis-build.txt"
   # The step allows FIS_STEP_SECONDS; the campaign receives what the build left, less two minutes for the
   # summary, and refuses a profile set that no longer fits before it starts any episode. As in the hardware
   # lane, the job's whole evidence tree is the artifacts directory each case accepts untracked files under:
@@ -1845,11 +1850,12 @@ if row not in platforms:
   [ "$budget" -ge "$FIS_LEAST_BUDGET_SECONDS" ] \
     || fail "the build left the campaign $budget s of the step's $FIS_STEP_SECONDS s, under the least profile's $FIS_LEAST_BUDGET_SECONDS s"
   trap 'summary "### FIS: interrupted" "$(cat "$EVIDENCE/fis.txt")"; on_signal' TERM INT
-  python3 scripts/fis-controller.py campaign --operator "$KESTRIKE_FIS_OPERATOR" \
+  bash scripts/tool.sh fis-controller campaign --operator "$KESTRIKE_FIS_OPERATOR" \
     --budget-seconds "$budget" --kill-grace-seconds "$FIS_KILL_GRACE_SECONDS" \
     --artifacts "$EVIDENCE" --observer "$EVIDENCE/fis/observer" > "$EVIDENCE/fis.txt" 2>&1 || code=$?
   trap on_signal TERM INT
   summary "### FIS: qualification episodes" "$(cat "$EVIDENCE/fis.txt")"
+  [ "$code" -ne 127 ] || fail "the fis-controller tool did not build for the campaign; see fis.txt"
   [ "$code" -eq 0 ] || fail "a FIS episode was not credited; see fis.txt"
 }
 
