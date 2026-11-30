@@ -702,8 +702,8 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
 }
 
 /// `patterns` treats the first top-level comma in `matches!(...)` and every subsequent token before the
-/// closing `)` as pattern context, including any guard expression. In a `match` arm, `patterns` marks the
-/// pattern and guard before `=>`.
+/// closing `)` as pattern context, including any guard expression. In a match arm, pattern context runs from
+/// the arm's start to its guard's `if`, or to its `=>` when it has no guard.
 fn patterns(tokens: &[&str]) -> Vec<bool> {
     let mut marked = vec![false; tokens.len()];
     for open in (2..tokens.len()).filter(|&at| tokens[at - 2..=at] == ["matches", "!", "("]) {
@@ -719,25 +719,20 @@ fn patterns(tokens: &[&str]) -> Vec<bool> {
         }
     }
     for arrow in (1..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["=", ">"]) {
-        let (mut depth, mut arm, mut braced) = (0, Vec::new(), 0);
-        for at in (0..arrow - 1).rev() {
-            match tokens[at] {
-                "," | "(" | "[" | "{" if depth == 0 => break,
-                "}" if depth == 0 => (depth, braced) = (1, arm.len()),
-                ")" | "]" | "}" => depth += 1,
-                "(" | "[" | "{" => depth -= 1,
+        let arrow = arrow - 1;
+        let (mut depth, mut start, mut end) = (0, arrow, arrow);
+        while start > 0 {
+            match tokens[start - 1] {
+                ")" | "]" => depth += 1,
+                "}" if depth > 0 || matches!(tokens[start], "=" | "if") => depth += 1,
+                "(" | "[" | "{" if depth > 0 => depth -= 1,
+                "(" | "[" | "{" | "}" | "," | ";" => break,
+                "if" if depth == 0 => end = start - 1,
                 _ => {}
             }
-            // A braced group directly after `=>` is the preceding arm's body.
-            if depth == 0 && tokens[at] == "{" && tokens[..at].ends_with(&["=", ">"]) {
-                arm.truncate(braced);
-                break;
-            }
-            arm.push(at);
+            start -= 1;
         }
-        for at in arm {
-            marked[at] = true;
-        }
+        marked[start..end].fill(true);
     }
     marked
 }
@@ -928,20 +923,24 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
             "impl A { fn b(&self) -> bool { matches!(self.v(), V::Refused(R::NoMechanism)) } }",
             vec![],
         ),
+        ("pub enum SupplyRefusal { NoMechanism, Derive(D) }", vec![]),
+        ("pub enum Other { NoMechanism }", vec!["::"]),
         (
-            "impl A { fn b(&self) -> u8 { match self.v() { V::Refused(R::NoMechanism) => 0, V::Accepted(_) => 1 } } }",
+            "impl A { fn b(&self) -> u8 { match self.v() { V::Accepted(m) => m.code(), V::Refused(R::NoMechanism) => 1, V::Refused(R::Derive(r)) => { r.code() } } } }",
             vec![],
         ),
         (
-            "impl A { fn b(&self) -> R { match self.v() { V::Accepted(_) => R::NoMechanism, V::Refused(r) => r } } }",
+            "impl A { fn b(&self) -> V { match self.k() { None => V::Refused(R::NoMechanism), Some(m) => m.judge() } } }",
             vec!["A::b"],
         ),
         (
-            "impl A { fn b(&self) -> R { match self.v() { V::Accepted(_) => { R::NoMechanism } V::Refused(R::NoMechanism) => R::Derive(D) } } }",
+            "impl A { fn b(&self) -> V { match self.k() { None => { V::Refused(R::NoMechanism) } Some(m) => m.judge() } } }",
             vec!["A::b"],
         ),
-        ("pub enum SupplyRefusal { NoMechanism, Derive(D) }", vec![]),
-        ("pub enum Other { NoMechanism }", vec!["::"]),
+        (
+            "impl A { fn b(&self) -> u8 { match self.r() { r if r == R::NoMechanism => 1, _ => 0 } } }",
+            vec!["A::b"],
+        ),
     ] {
         assert_eq!(constructions(text), expected, "{text}");
     }
