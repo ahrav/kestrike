@@ -14,7 +14,7 @@ use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::checkpoint::Checkpoint;
-use crate::storage::volume_fixture::{fenced, pools_with};
+use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, Crc32c, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
@@ -150,15 +150,41 @@ impl Shape {
         roots.ok_or_else(|| "classes: the sequence arena".to_owned())
     }
 
+    pub(crate) fn try_arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
+        let slots = self.concurrency.max(4).checked_add(4);
+        let receive = slots.and_then(|slots| slots.checked_mul(2));
+        let (Some(slots), Some(receive)) = (slots, receive) else {
+            return Err("concurrency: the buffer pools".to_owned());
+        };
+        let pool = |kind, count, buffer_len| PoolSpec {
+            kind,
+            count,
+            buffer_len,
+        };
+        let pools = [
+            pool(PoolKind::ReadResponse, slots, BUFFER_BYTES),
+            pool(PoolKind::ReceiveWrite, receive, BUFFER_BYTES),
+            pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
+            pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+        ];
+        let validated = BufferConfig {
+            hugepage: crate::storage::os::HugepageSize::TwoMiB,
+            nodes: crate::storage::placement::NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
+            pools: &pools,
+        }
+        .validate()
+        .map_err(|error| format!("arena config: {error:?}"))?;
+        BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
+            .map_err(|error| format!("arena: {error:?}"))
+    }
+
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
-        let slots = self.concurrency.max(4) + 4;
-        pools_with(
-            platform,
-            (slots, BUFFER_BYTES),
-            (2 * slots, BUFFER_BYTES),
-            BUFFER_BYTES,
-            2,
-        )
+        self.try_arena(platform)
+            .unwrap_or_else(|error| panic!("{error}"))
     }
 
     pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {

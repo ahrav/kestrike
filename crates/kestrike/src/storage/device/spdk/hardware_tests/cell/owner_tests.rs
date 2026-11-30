@@ -1300,12 +1300,15 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
     rig.halted = true;
     rig.quiesce = Some(QuiesceMode::Reset);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!((cut.what.as_str(), cut.unproven), ("zero 0 false", false));
     assert!(rig.control().is_none(), "the driver is stopped");
     assert_eq!(rig.contained, 0);
+    assert!(store.is_dir(), "a fault keeps the soak store");
     rig.quiesce = Some(QuiesceMode::Unproven);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!(
@@ -1313,6 +1316,7 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
         ("zero 0 false; stop zero table", true)
     );
     assert_eq!(rig.contained, 1);
+    assert!(store.is_dir(), "an unproven stop keeps the soak store");
 }
 
 #[test]
@@ -1801,4 +1805,21 @@ fn a_filled_checkpoint_whose_first_unit_reads_damaged_opens_cold_as_the_fallback
     );
     assert_eq!(missed, [Outcome::Miss]);
     stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_shape_whose_pools_the_arena_refuses_returns_the_refusal() {
+    let wide = Shape {
+        concurrency: u32::MAX,
+        ..shape()
+    };
+    let refused = wide.try_arena(TestPlatform::heap(4096)).err();
+    assert_eq!(refused.as_deref(), Some("concurrency: the buffer pools"));
+    let half = Shape {
+        concurrency: 1 << 31,
+        ..shape()
+    };
+    let refused = half.try_arena(TestPlatform::heap(4096)).err();
+    assert_eq!(refused.as_deref(), Some("concurrency: the buffer pools"));
+    assert!(shape().try_arena(TestPlatform::heap(4096)).is_ok());
 }
