@@ -35,13 +35,13 @@ use super::super::reservation::{ReservationCommand, ReservationLimits, check_rep
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
-use super::checks::{disconnect_outcome, identity_matches, refusal_for};
+use super::checks::{attaches_kind, disconnect_outcome, identity_matches, refusal_for};
 use super::limits::{Limits, LimitsError};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
 use crate::bind::{
-    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, serial_of,
+    AttachAuthority, DEVICE_LOCKS, DeviceLock, Host, NvmeBinding, OwnerLock, serial_of,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
@@ -463,8 +463,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding = mappings.nvme.as_ref().ok_or(SpdkAttachError::Identity)?;
-        // The driver uses EBS-specific identity checks.
-        if binding.kind != DeviceKind::Ebs {
+        if !attaches_kind(binding.kind) {
             return Err(SpdkAttachError::Identity);
         }
         if admitted.is_some_and(|volume| volume != binding.volume) {

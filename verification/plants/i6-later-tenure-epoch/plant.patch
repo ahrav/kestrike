@@ -1,0 +1,11 @@
+diff --git a/crates/kestrike/src/storage/record/predicate.rs b/crates/kestrike/src/storage/record/predicate.rs
+index 7f380acc..c26c2eb0 100644
+--- a/crates/kestrike/src/storage/record/predicate.rs
++++ b/crates/kestrike/src/storage/record/predicate.rs
+@@ -33,5 +33,5 @@ pub(crate) fn accepts(found: (u64, u64, u64), named: (u64, u64, u64), reader: u6
+         && session >> 32 == reader >> 32
+         && session & 1 == 0
+         && epoch != 0
+-        && epoch <= reader & 0xFFFF_FFFF
++        && epoch == reader & 0xFFFF_FFFF
+ }

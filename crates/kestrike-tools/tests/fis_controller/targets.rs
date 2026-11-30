@@ -17,9 +17,9 @@ use kestrike_tools::python::equal;
 use crate::fis_support::calls::Reply;
 use crate::fis_support::clock::Clock;
 use crate::fis_support::plane::Plane;
-use crate::fis_support::rows::{RAISES, SECOND_READER, changed, is, patch, rows, text};
+use crate::fis_support::rows::{RAISES, changed, is, patch, rows, text};
 use crate::fis_support::takeover::takeover_free;
-use crate::fis_support::{Scratch, VOLUME, delivered, member, operator, profiles, tree, value};
+use crate::fis_support::{Scratch, VOLUME, delivered, member, operator, profiles, value};
 
 const START: f64 = 100.0;
 
@@ -327,22 +327,6 @@ fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target()
     }
 }
 
-#[test]
-fn the_second_reader_of_the_record_rows_defines_its_case() {
-    let second = fs::read_to_string(tree().join(SECOND_READER)).expect("the second reader reads");
-    let lines: Vec<&str> = second.lines().map(str::trim_start).collect();
-    for name in [
-        "def record_rows():",
-        r#"return [row for row in rows if (row["fn"], row["case"]) == ("validate", "record")]"#,
-        "def test_the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target(self):",
-    ] {
-        assert!(
-            lines.contains(&name),
-            "{SECOND_READER} holds the line {name}"
-        );
-    }
-}
-
 fn mapped(path: &Path) -> Result<String, String> {
     mapped_volume(Some(path.as_os_str()))
         .map(|volume| volume.to_str().expect("UTF-8").to_owned())
@@ -640,7 +624,7 @@ fn a_region_no_argument_can_carry_is_no_reply_where_a_plain_region_s_limit_is_re
             describe_under(&contract, &clock, Vec::new(), &mut record, &wide, None);
         if refused {
             assert!(
-                matches!(answer, Err(Failure::Refused(_))),
+                matches!(answer, Err(Failure::Overflow(_))),
                 "{point:#x}: {answer:?}"
             );
         } else {
@@ -985,7 +969,7 @@ fn the_target_check_ends_on_a_signal_a_clock_error_or_a_limit_refusal() {
         &wide,
         None,
     );
-    assert!(matches!(answer, Err(Failure::Refused(_))), "{answer:?}");
+    assert!(matches!(answer, Err(Failure::Overflow(_))), "{answer:?}");
     assert_eq!(calls, 0, "a limit past the call's range makes no describe");
 }
 

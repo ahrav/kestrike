@@ -27,8 +27,10 @@ use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryOutcome, VolumeEntry,
+    Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryOutcome, Restart, Resume,
+    VolumeEntry,
 };
+use crate::failover::retire::Stale;
 use crate::failover::rollout::{Bounds, Command, Decision, Reason, State};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
@@ -36,12 +38,14 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, Listing};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::Delivery;
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::MemLog;
 use crate::storage::store::{Client, Key};
 
 use super::actuate::Cell as Actuated;
 use super::directory::{host_key, instance};
-use super::observe::{Fixture, S, START, ZONE, entry, volume};
+use super::observe::{Fixture, S, START, ZONE, entry, error, volume};
+use super::replace::{receipt, warning};
 use super::survey::{designate_all, roomy_fixture, warm};
 
 pub(crate) const SLOT: &str = "an action left flight with no verified evidence and no abandonment";
@@ -1059,31 +1063,36 @@ fn a_resend_waits_one_report_period_and_one_tick_under_a_shorter_deadline() {
 const OLD: [u8; 32] = [0x0D; 32];
 const NEW: [u8; 32] = [0x1E; 32];
 
+/// A `Start` of release 1 toward `NEW` for `color`, with a format set for `OLD` and `NEW`.
+fn start_of(color: Color) -> Command {
+    use crate::failover::rollout::{Authorization, FormatSet, Release, Wave};
+    let current = FormatSet::current();
+    Command::Start {
+        authorization: Authorization {
+            wave: Wave { zone: ZONE, color },
+            target: NEW,
+            until_us: u64::MAX,
+        },
+        release: Release {
+            id: 1,
+            target: NEW,
+            configuration: [0x22; 32],
+            policy: 1,
+            colors: vec![color],
+            formats: vec![(OLD, current), (NEW, current)],
+        },
+    }
+}
+
 impl Zone {
-    /// A `Start` of release 1 toward `NEW` for the owner host's color, with a format set for `OLD` and `NEW`.
+    /// [`start_of`] the owner host's color.
     fn start(&self) -> Command {
-        use crate::failover::rollout::{Authorization, FormatSet, Release, Wave};
         let color = (self.fixture.directory().hosts().iter())
             .find(|entry| entry.host == host(OWNER))
             .unwrap()
             .placement
             .color;
-        let current = FormatSet::current();
-        Command::Start {
-            authorization: Authorization {
-                wave: Wave { zone: ZONE, color },
-                target: NEW,
-                until_us: u64::MAX,
-            },
-            release: Release {
-                id: 1,
-                target: NEW,
-                configuration: [0x22; 32],
-                policy: 1,
-                colors: vec![color],
-                formats: vec![(OLD, current), (NEW, current)],
-            },
-        }
+        start_of(color)
     }
 
     /// The owner restarts in place: its record's `E` rises by one and its host reports the build `NEW`.
@@ -1184,35 +1193,67 @@ fn a_named_standby_without_an_enrolled_pair_admits_no_handoff_until_its_pair_enr
 
 /// One tick of `cell`'s loop over the reports of [`surveyed_with`].
 fn turn(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
-    let survey = surveyed_with(cell, exit);
+    turn_over(cell, exit.map(|exit| (1, exit)))
+}
+
+/// One tick of `cell`'s loop over the reports of [`surveyed_over`].
+fn turn_over(cell: &mut Actuated, exit: Option<(u32, Exit)>) -> Survey {
+    let survey = surveyed_over(cell, exit);
     cell.actuate(&survey);
     cell.enroll_listed();
     cell.now_us += 10 * S;
     survey
 }
 
-/// A survey of `cell`'s loop over reports that follow the shard record: its owner reports a serving entry at the
-/// record's tenure with `exit`, its named standby a standby entry, and every other host no entry.
+/// A survey of `cell`'s loop over the reports of [`surveyed_over`], with `exit` on the owner entry of shard 1.
 fn surveyed_with(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
-    let record = cell.shard(1);
-    let name = record.active;
+    surveyed_over(cell, exit.map(|exit| (1, exit)))
+}
+
+/// A survey of `cell`'s loop over the reports of [`surveyed_as`], with the exit `exit.1` on the owner entry of shard
+/// `exit.0`.
+fn surveyed_over(cell: &mut Actuated, exit: Option<(u32, Exit)>) -> Survey {
+    surveyed_as(cell, |owned| {
+        let exit = exit.filter(|(exiting, _)| *exiting == owned.shard.get());
+        owned.exit = exit.map(|(_, exit)| exit);
+    })
+}
+
+/// A survey of `cell`'s loop over reports that follow the shard records: each host that is not silent reports a
+/// serving entry at the record's tenure for each shard it owns, a standby entry for each shard that names it
+/// standby, and no other entry. Each owner entry passes through `edit` before its host publishes it.
+fn surveyed_as(cell: &mut Actuated, edit: impl Fn(&mut VolumeEntry)) -> Survey {
+    let records: Vec<ShardRecord> = (1..=cell.fixture.shards)
+        .map(|number| cell.shard(number))
+        .collect();
     for number in 1..=cell.fixture.hosts {
-        let entries = if record.owner == host(number) {
-            vec![VolumeEntry {
-                serving: Some(Serving::Serving),
-                served: Some(5),
-                exit,
-                ..entry(name.as_str(), 1, record.generation.get(), record.attempts)
-            }]
-        } else if record.standby == Some(host(number)) {
-            vec![VolumeEntry {
-                shard: record.shard,
-                named: Some(true),
-                ..bare(name.as_str(), RecordedRole::Standby)
-            }]
-        } else {
-            Vec::new()
-        };
+        if cell.silent.contains(&number) {
+            continue;
+        }
+        let mut entries = Vec::new();
+        for record in &records {
+            let (name, shard) = (record.active, record.shard.get());
+            if record.owner == host(number) {
+                let mut owned = VolumeEntry {
+                    serving: Some(Serving::Serving),
+                    served: Some(5),
+                    ..entry(
+                        name.as_str(),
+                        shard,
+                        record.generation.get(),
+                        record.attempts,
+                    )
+                };
+                edit(&mut owned);
+                entries.push(owned);
+            } else if record.standby == Some(host(number)) {
+                entries.push(VolumeEntry {
+                    shard: record.shard,
+                    named: Some(true),
+                    ..bare(name.as_str(), RecordedRole::Standby)
+                });
+            }
+        }
         cell.fixture.publish(number, &entries);
     }
     let directory = Ok(cell.fixture.directory());
@@ -1222,7 +1263,8 @@ fn surveyed_with(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
 /// APART at the loop's survey: the plan a survey returns holds no designation of a host in flight for a shard whose
 /// owner host is in flight too. The loop plans the designation of a host an unreleased row keeps in flight while the
 /// owner's report shows no exit, leaves it out of each survey that reads the owner's exit in progress, and plans it
-/// again once that exit reads exited.
+/// again once that exit reads exited or resumed. The loop reads an exit in progress at every other status: from its
+/// receipt to its wait for a successor, and while it restarts for any reason.
 #[test]
 fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_flight() {
     let mut cell = Actuated::new(6, 1);
@@ -1264,12 +1306,387 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     };
     let alone = surveyed_with(&mut cell, None);
     assert!(designated(&alone), "{:?}", alone.plan.steps);
-    for status in [ExitStatus::Draining, ExitStatus::Withdrawn] {
+    let in_progress = [
+        ExitStatus::Received,
+        ExitStatus::Draining,
+        ExitStatus::Withdrawn,
+        ExitStatus::Waiting,
+        ExitStatus::Restarting(Restart::Deadline),
+        ExitStatus::Restarting(Restart::Refused(Stale::Target)),
+        ExitStatus::Restarting(Restart::Refused(Stale::Volume)),
+        ExitStatus::Restarting(Restart::Planned),
+        ExitStatus::Restarting(Restart::TransferRefused),
+        ExitStatus::Restarting(Restart::TransferUnknown),
+    ];
+    for status in in_progress {
         let paired = surveyed_with(&mut cell, exit(status));
         assert!(!designated(&paired), "{status:?}: {:?}", paired.plan.steps);
     }
-    let exited = surveyed_with(&mut cell, exit(ExitStatus::Exited));
-    assert!(designated(&exited), "{:?}", exited.plan.steps);
+    let ended = [
+        ExitStatus::Exited,
+        ExitStatus::Resumed(Resume::Deadline),
+        ExitStatus::Resumed(Resume::Cut),
+        ExitStatus::Resumed(Resume::Standby),
+        ExitStatus::Resumed(Resume::Store),
+    ];
+    for status in ended {
+        let free = surveyed_with(&mut cell, exit(status));
+        assert!(designated(&free), "{status:?}: {:?}", free.plan.steps);
+    }
+}
+
+/// A zone of six hosts and two shards with a deploy phase open at a cap of two hosts and two transfers. Shard 1 of
+/// host 2 names host 1 standby and shard 2 of host 3 names host 5. Hosts 1 and 5 alone differ from both owners in
+/// color, and host 5 shares host 2's partition, so host 1 is shard 1's one candidate and, once host 5 is lost,
+/// shard 2's.
+fn shared_candidate() -> Actuated {
+    let mut cell = Actuated::new(6, 2);
+    for entry in &mut cell.fixture.listing.as_mut().unwrap().hosts {
+        entry.placement.color = Color(u16::from(matches!(entry.host.get(), 1 | 5)));
+    }
+    for _ in 0..40 {
+        if cell.designated() {
+            break;
+        }
+        turn_over(&mut cell, None);
+    }
+    assert_eq!(
+        (cell.shard(1).standby, cell.shard(2).standby),
+        (Some(host(1)), Some(host(5)))
+    );
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    assert_eq!(
+        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        Some(Ok(()))
+    );
+    for _ in 0..3 {
+        turn_over(&mut cell, None);
+    }
+    cell
+}
+
+/// A `Handoff` of shard `number` at its record's tenure.
+fn handoff_of(cell: &Actuated, number: u32) -> Command {
+    let record = cell.shard(number);
+    Command::Handoff {
+        id: ExitOperation::new([7; 16]).unwrap(),
+        shard: record.shard,
+        generation: record.generation,
+        attempts: record.attempts,
+    }
+}
+
+/// An exit of status `status` on the owner entry of shard 2, under an operation the gate admitted no action for.
+fn exit_of_shard_2(status: ExitStatus) -> Option<(u32, Exit)> {
+    let operation = ExitOperation::new([9; 16]).unwrap();
+    Some((2, Exit { operation, status }))
+}
+
+/// Whether `survey` plans the designation of host 1, the transfer's target, for shard 2.
+fn designates_the_target(survey: &Survey) -> bool {
+    let named = |step: &Step| matches!(*step, Step::Designate { shard, host: named, .. } if shard.get() == 2 && named == host(1));
+    survey.plan.steps.iter().any(named)
+}
+
+/// APART at the loop's survey, for a transfer's target. The gate refuses a transfer onto the standby of another
+/// owner in flight, so a survey plans no designation that names an unreleased transfer's target the standby of such
+/// an owner: the record would then hold the pair the gate refuses. The designation goes ahead for an owner out of
+/// flight, for an owner that reads lost, for a host that is no transfer's target, and for a shard of the
+/// transfer's own host.
+#[test]
+fn a_survey_plans_no_designation_of_an_unreleased_transfer_s_target_for_another_owner_in_flight() {
+    let draining = exit_of_shard_2(ExitStatus::Draining);
+    let mut cell = shared_candidate();
+    cell.lose(5);
+    for _ in 0..40 {
+        if cell.shard(2).standby == Some(host(1)) {
+            break;
+        }
+        turn_over(&mut cell, None);
+    }
+    for _ in 0..3 {
+        turn_over(&mut cell, None);
+    }
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, draining);
+    assert_eq!(
+        cell.zone.deployed().unwrap().decisions,
+        [Decision::Refused(Reason::OwnerInFlight)],
+        "the gate refuses a transfer onto the standby of another owner in flight"
+    );
+
+    let mut cell = shared_candidate();
+    cell.zone.command(handoff_of(&cell, 1)).unwrap();
+    turn_over(&mut cell, None);
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    cell.lose(5);
+    let mut planned = Vec::new();
+    let mut enrolled = 0;
+    for _ in 0..60 {
+        let survey = turn_over(&mut cell, draining);
+        planned.push(designates_the_target(&survey));
+        enrolled += usize::from(cell.volume(2).enrolled(host(1)).is_some());
+        if enrolled == 3 {
+            break;
+        }
+    }
+    assert_eq!(enrolled, 3, "the loop enrolls host 1 for shard 2");
+    let unreleased = cell.zone.deploy.as_ref().unwrap().gate().unreleased();
+    assert_eq!(unreleased.count(), 1, "the transfer stays in flight");
+    assert!(
+        !planned.contains(&true),
+        "a survey designates the transfer's target for an owner in flight: {planned:?}"
+    );
+    assert_eq!(cell.shard(2).standby, Some(host(5)));
+
+    let paired = surveyed_over(&mut cell, draining);
+    let step = |number: u32, host| Step::Designate {
+        shard: crate::net::ownership::Shard::new(number).unwrap(),
+        host,
+        target: crate::failover::retire::Target::of(&cell.shard(number)),
+    };
+    let mut plan = paired.plan.clone();
+    plan.steps = vec![step(2, host(1)), step(2, host(4)), step(1, host(1))];
+    let deploy = cell.zone.deploy.as_ref();
+    crate::failover::zone_loop::deploy::withhold(deploy, &paired.observation, &mut plan);
+    assert_eq!(
+        plan.steps,
+        [step(2, host(4)), step(1, host(1))],
+        "a host that is no transfer's target and a shard of the transfer's own host take their designations"
+    );
+
+    let exited = surveyed_over(&mut cell, exit_of_shard_2(ExitStatus::Exited));
+    assert!(
+        designates_the_target(&exited),
+        "an owner out of flight takes the target: {:?}",
+        exited.plan.steps
+    );
+    let again = surveyed_over(&mut cell, draining);
+    assert!(!designates_the_target(&again), "{:?}", again.plan.steps);
+
+    cell.lose(3);
+    let lost = crate::failover::zone_loop::evidence::HostEvidence::Lost;
+    let reads_lost = |survey: &Survey| {
+        let view = survey.observation.zone.as_ref().unwrap();
+        (view.hosts.iter()).any(|view| view.entry.host == host(3) && view.verdict == lost)
+    };
+    let survey = (0..12)
+        .map(|_| {
+            cell.now_us += 10 * S;
+            surveyed_over(&mut cell, draining)
+        })
+        .find(reads_lost)
+        .expect("the terminated owner reads lost");
+    assert!(
+        designates_the_target(&survey),
+        "a lost owner's shard takes the target: {:?}",
+        survey.plan.steps
+    );
+}
+
+/// A transfer admitted on the tick before its target's designation for another owner in flight would be planned
+/// sends its one request on the next tick. Were that designation written, its tick would hold the send and each
+/// later tick would refuse it `OwnerInFlight` while that owner's exit lasts.
+#[test]
+fn a_transfer_admitted_a_tick_before_its_target_s_withheld_designation_sends_its_request() {
+    let draining = exit_of_shard_2(ExitStatus::Draining);
+    let mut cell = shared_candidate();
+    cell.lose(5);
+    let attaches = |step: &Step| matches!(*step, Step::Attach { shard, .. } if shard.get() == 2);
+    let mut commanded = false;
+    for _ in 0..40 {
+        let survey = surveyed_over(&mut cell, draining);
+        if survey.plan.steps.iter().any(attaches) {
+            cell.zone.command(handoff_of(&cell, 1)).unwrap();
+            commanded = true;
+        }
+        cell.actuate(&survey);
+        cell.enroll_listed();
+        cell.now_us += 10 * S;
+        if commanded {
+            break;
+        }
+    }
+    let admitted = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(admitted.decisions[..], [Decision::Admitted(_)]),
+        "{admitted:?}"
+    );
+    assert!(
+        cell.volume(2).enrolled(host(1)).is_some(),
+        "the target's pair for shard 2 enrolls on the tick of the admission"
+    );
+    let mut sent = Vec::new();
+    let mut states = Vec::new();
+    for _ in 0..3 {
+        turn_over(&mut cell, draining);
+        let outcome = cell.zone.deployed().unwrap();
+        sent.push(cell.fixture.world.requests.len());
+        states.push((outcome.state, outcome.reason));
+    }
+    assert_eq!(
+        sent,
+        [1, 1, 1],
+        "the request leaves on the tick after its admission: {states:?}"
+    );
+    let to: Vec<_> = (cell.fixture.world.requests.iter())
+        .map(|(to, _)| *to)
+        .collect();
+    assert_eq!(to, [host(2)]);
+}
+
+/// The owner of shard `number` restarts in place: the record's `E` rises by one and its host reports the build `NEW`.
+fn restart_in_place(cell: &mut Actuated, number: u32) {
+    let record = cell.shard(number);
+    let mut client = super::actuate::owner(cell.store());
+    let read = client
+        .read::<ShardRecord>(Key::Shard(record.shard))
+        .unwrap();
+    client.bump(&read).unwrap();
+    cell.fixture.digests.insert(record.owner.get(), NEW);
+}
+
+/// The record of shard `number` names a checkpoint of its own tenure, which gives a verified restart its full
+/// evidence.
+fn name_checkpoint(cell: &mut Actuated, number: u32) {
+    let mut client = super::actuate::owner(cell.store());
+    let read = client
+        .read::<ShardRecord>(Key::Shard(cell.shard(number).shard))
+        .unwrap();
+    let record = *read.value();
+    let generation = u32::try_from(record.generation.get()).unwrap();
+    let session = crate::net::ownership::session_of(generation, record.attempts * 2);
+    let checkpoint = Some(crate::failover::records::NamedCheckpoint {
+        session,
+        ..Default::default()
+    });
+    let named = ShardRecord {
+        checkpoint,
+        ..record
+    };
+    client.replace(&read, named).unwrap();
+}
+
+/// APART at the loop's survey, for each way the gate counts an owner in flight. Host 2 owns shards 1 and 5 and is
+/// alone in the wave's color; host 3 hands shard 2 off to host 4. While host 2's restart of shard 1 is unreleased,
+/// and then while the verified restart leaves host 2 in flight by its wave slot alone (shard 5 owes its restart and
+/// waits for the canary's full evidence), `withhold` drops a designation for shard 5 of the transfer's target or of
+/// the transfer's host, and a designation of host 2 for the transfer's shard. It keeps a designation of a host out
+/// of flight and one for a shard whose owner is out of flight. Once both restarts read their evidence, host 2
+/// holds no slot and every designation goes ahead.
+#[test]
+fn a_survey_reads_an_owner_in_flight_by_its_unreleased_action_and_by_its_wave_slot() {
+    let mut cell = Actuated::new(4, 5);
+    for entry in &mut cell.fixture.listing.as_mut().unwrap().hosts {
+        entry.placement.color = Color([1, 2, 0, 1][entry.host.get() as usize - 1]);
+    }
+    for (number, standby) in [(1, 1), (2, 4), (3, 3), (4, 3), (5, 1)] {
+        super::survey::designate_attached(&cell.fixture, number, host(standby));
+    }
+    for number in 1..=4 {
+        cell.fixture.digests.insert(number, OLD);
+    }
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    assert_eq!(
+        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        Some(Ok(()))
+    );
+    for _ in 0..6 {
+        turn_over(&mut cell, None);
+    }
+    cell.zone.command(start_of(Color(2))).unwrap();
+    turn_over(&mut cell, None);
+    let started = cell.zone.deployed().unwrap().clone();
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    assert_eq!(
+        started
+            .admitted
+            .iter()
+            .map(|action| action.shard.0.get())
+            .collect::<Vec<_>>(),
+        [1],
+        "{started:?}"
+    );
+    cell.zone.command(handoff_of(&cell, 2)).unwrap();
+    turn_over(&mut cell, None);
+    let handed = cell.zone.deployed().unwrap().clone();
+    assert!(
+        matches!(handed.decisions[..], [Decision::Admitted(_)]),
+        "{handed:?}"
+    );
+    let unreleased = |cell: &Actuated| -> Vec<u64> {
+        let gate = cell.zone.deploy.as_ref().unwrap().gate();
+        gate.unreleased().map(|action| action.host.get()).collect()
+    };
+    let step = |cell: &Actuated, number: u32, named: u64| Step::Designate {
+        shard: crate::net::ownership::Shard::new(number).unwrap(),
+        host: host(named),
+        target: crate::failover::retire::Target::of(&cell.shard(number)),
+    };
+    let kept = |cell: &mut Actuated| -> Vec<(u32, u64)> {
+        let survey = surveyed_over(cell, None);
+        let mut plan = survey.plan.clone();
+        plan.steps = [(5, 4), (5, 3), (2, 2), (5, 1), (4, 4)]
+            .map(|(number, named)| step(cell, number, named))
+            .to_vec();
+        let deploy = cell.zone.deploy.as_ref();
+        crate::failover::zone_loop::deploy::withhold(deploy, &survey.observation, &mut plan);
+        (plan.steps.iter())
+            .map(|step| match *step {
+                Step::Designate { shard, host, .. } => (shard.get(), host.get()),
+                _ => unreachable!("the plan holds designations alone"),
+            })
+            .collect()
+    };
+    assert_eq!(unreleased(&cell), [2, 3]);
+    assert_eq!(
+        kept(&mut cell),
+        [(5, 1), (4, 4)],
+        "an owner with an unreleased restart"
+    );
+
+    restart_in_place(&mut cell, 1);
+    for _ in 0..3 {
+        turn_over(&mut cell, None);
+    }
+    assert_eq!(unreleased(&cell), [3], "the restart of shard 1 is verified");
+    let waiting = cell.zone.deployed().unwrap();
+    assert_eq!(
+        (waiting.state, waiting.reason),
+        (State::Verifying, Some(Reason::Canary)),
+        "shard 5 owes its restart and waits for the canary's full evidence"
+    );
+    assert_eq!(
+        kept(&mut cell),
+        [(5, 1), (4, 4)],
+        "an owner in flight by its wave slot alone"
+    );
+
+    name_checkpoint(&mut cell, 1);
+    for _ in 0..2 {
+        turn_over(&mut cell, None);
+    }
+    assert_eq!(unreleased(&cell), [3, 2], "shard 5's restart is admitted");
+    restart_in_place(&mut cell, 5);
+    for _ in 0..3 {
+        turn_over(&mut cell, None);
+    }
+    assert_eq!(unreleased(&cell), [3], "the restart of shard 5 is verified");
+    assert_eq!(
+        kept(&mut cell),
+        [(5, 4), (5, 3), (2, 2), (5, 1), (4, 4)],
+        "an owner whose shards hold their evidence is out of flight"
+    );
 }
 
 #[test]
@@ -2161,4 +2578,140 @@ fn a_first_copy_a_hold_delays_takes_what_is_left_of_the_progress_bound() {
         ],
         "a first copy at 50 s has no resend tick inside the bound, which runs from the admission"
     );
+}
+
+/// A zone of four hosts and two shards, each with a named standby, whose open deploy phase holds an unreleased
+/// restart of shard 2 under a started wave, and whose shard 1 then reads its active volume in `error`.
+fn lost_under_a_wave() -> Actuated {
+    let mut cell = Actuated::new(4, 2);
+    for number in 1..=4 {
+        cell.fixture.digests.insert(number, OLD);
+    }
+    for _ in 0..80 {
+        if cell.designated() {
+            break;
+        }
+        turn_over(&mut cell, None);
+    }
+    let gate = StandbyGate::qualified();
+    let bounds = Bounds::new(2, 2, 10 * S, 600 * S, 300 * S, 30 * S, 0).unwrap();
+    let opened = cell.zone.open_deploy(&gate, bounds, deadline(), 100);
+    assert_eq!(opened, Ok(()));
+    assert_eq!(
+        cell.zone.rebuild_deploy(Vec::new(), cell.now_us),
+        Some(Ok(()))
+    );
+    for _ in 0..3 {
+        turn_over(&mut cell, None);
+    }
+    let owner = cell.shard(2).owner;
+    let color = (cell.fixture.directory().hosts().iter())
+        .find(|entry| entry.host == owner)
+        .unwrap()
+        .placement
+        .color;
+    cell.zone.command(start_of(color)).unwrap();
+    turn_over(&mut cell, None);
+    let started = cell.zone.deployed().unwrap();
+    assert_eq!(started.decisions, [Decision::Accepted]);
+    let admitted: Vec<u32> = (started.admitted.iter())
+        .map(|action| action.shard.0.get())
+        .collect();
+    assert_eq!(admitted, [2], "{started:?}");
+    cell.fixture.world.volume(volume(1), error());
+    cell
+}
+
+/// What one tick of [`lost_under_a_wave`]'s loop read and did for shard 1.
+struct HoldTick {
+    /// The survey's state and blocker of shard 1.
+    row: (ShardState, Option<Blocker>),
+    /// Whether the survey's records of shard 1 meet `plan::hold_due`.
+    due: bool,
+    /// Whether shard 1's stored receipt reads held after the tick's actuation; `None` with no receipt.
+    held: Option<bool>,
+    /// The gate's state and reason from the tick's deploy phase.
+    gate: (State, Option<Reason>),
+}
+
+/// One tick of [`lost_under_a_wave`]'s loop. With `retiring`, shard 1's owner entry holds a flip request.
+fn hold_tick(cell: &mut Actuated, retiring: bool) -> HoldTick {
+    let survey = surveyed_as(cell, |owned| {
+        owned.flip = retiring && owned.shard.get() == 1
+    });
+    cell.actuate(&survey);
+    cell.enroll_listed();
+    cell.now_us += 10 * S;
+    let row = &survey.status.shards[0];
+    assert_eq!(row.shard.get(), 1);
+    let records = survey.observation.zone.as_ref().unwrap().shards[0]
+        .records
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    let outcome = cell.zone.deployed().unwrap();
+    HoldTick {
+        row: (row.state, row.blocker),
+        due: crate::failover::zone_loop::plan::hold_due(records),
+        held: receipt(cell, 1).map(|receipt| receipt.held),
+        gate: (outcome.state, outcome.reason),
+    }
+}
+
+/// The loop latches a replacing shard's correlated hold in the actuation, after the survey read the shard
+/// `Replacing` with no blocker, and the deploy phase of that tick reads the same survey. The gate halts
+/// `ReplacementHeld` on that tick, as it does on the tick a loss with no receipt reads held, so the phase admits
+/// and delivers nothing beside the hold it just wrote. A replacing shard whose hold is not due halts nothing.
+#[test]
+fn the_gate_halts_on_the_tick_that_latches_a_replacing_shard_s_correlated_hold() {
+    use crate::failover::loss::Phase;
+    let replacing = (ShardState::Replacing { phase: Phase::Open }, None);
+    let mut cell = lost_under_a_wave();
+    let mut isolated = hold_tick(&mut cell, false);
+    for _ in 0..20 {
+        assert_ne!(isolated.gate.0, State::Halted, "an isolated loss");
+        if isolated.held.is_some() {
+            break;
+        }
+        isolated = hold_tick(&mut cell, false);
+    }
+    assert_eq!(
+        (isolated.row, isolated.due, isolated.held),
+        (replacing, false, Some(false)),
+        "the isolated loss starts an open, unheld receipt"
+    );
+    cell.fixture.world.volume(volume(2), warning());
+    let latched = hold_tick(&mut cell, false);
+    assert_eq!(
+        (latched.row, latched.due, latched.held),
+        (replacing, true, Some(true)),
+        "the survey reads the shard replacing and the actuation latches its hold"
+    );
+    assert_eq!(
+        latched.gate,
+        (State::Halted, Some(Reason::ReplacementHeld)),
+        "the deploy phase of the tick that latched the hold"
+    );
+}
+
+/// A retirement request reads ahead of the loss, so the loop latches no hold for a shard whose owner raised one
+/// while its lost volume stands beside another impaired volume. The gate's view carries the survey's blocker for
+/// it and the gate reads no held replacement.
+#[test]
+fn a_due_hold_on_a_shard_that_requests_retirement_latches_nothing_and_halts_no_gate() {
+    let requested = (
+        ShardState::RetirementRequested,
+        Some(Blocker::RetirementRequested),
+    );
+    let mut cell = lost_under_a_wave();
+    cell.fixture.world.volume(volume(2), warning());
+    let mut due = 0;
+    for _ in 0..6 {
+        let tick = hold_tick(&mut cell, true);
+        assert_eq!((tick.row, tick.held), (requested, None));
+        assert_ne!(tick.gate.0, State::Halted, "{:?}", tick.gate);
+        due += usize::from(tick.due);
+    }
+    assert!(due > 0, "no survey read the correlated loss as a due hold");
 }

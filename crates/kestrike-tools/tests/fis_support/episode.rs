@@ -159,6 +159,10 @@ pub(crate) struct Scene {
     pub(crate) hardware: Option<PathBuf>,
     pub(crate) profiles_sha256: Option<String>,
     pub(crate) handle: Option<Handle>,
+    pub(crate) episode: String,
+    pub(crate) reserves: bool,
+    pub(crate) profiles_bytes: Option<Vec<u8>>,
+    pub(crate) unnamed: bool,
 }
 
 /// What a run recorded: the receipt's section, the error it stopped with, and the episode's state.
@@ -260,6 +264,10 @@ impl Scene {
             hardware: None,
             profiles_sha256: Some(PROFILES_SHA256.to_owned()),
             handle: None,
+            episode: EPISODE.to_owned(),
+            reserves: false,
+            profiles_bytes: None,
+            unnamed: false,
         }
     }
 
@@ -284,18 +292,20 @@ impl Scene {
 
     /// The observer log the lane and the controller append to.
     pub(crate) fn log(&self) -> PathBuf {
-        self.path("observer").join(format!("{EPISODE}.jsonl"))
+        self.path("observer")
+            .join(format!("{}.jsonl", self.episode))
     }
 
     /// The custody marker of the episode.
     pub(crate) fn marker(&self) -> PathBuf {
-        self.path("custody").join(format!("fis-{EPISODE}.json"))
+        self.path("custody")
+            .join(format!("fis-{}.json", self.episode))
     }
 
     /// The mark `fis-<episode>.<suffix>` under the artifacts directory.
     pub(crate) fn mark(&self, suffix: &str) -> PathBuf {
         self.path("artifacts")
-            .join(format!("fis-{EPISODE}.{suffix}"))
+            .join(format!("fis-{}.{suffix}", self.episode))
     }
 
     /// The lane profile of the scene's profile.
@@ -338,7 +348,7 @@ impl Scene {
             "--role",
             "owner",
             "--episode",
-            EPISODE,
+            &self.episode,
             "--observer",
             &observer,
             "--artifacts",
@@ -367,7 +377,7 @@ impl Scene {
                 ("KESTRIKE_FIS_ABANDONED", &abandoned),
                 ("KESTRIKE_FIS_DEADLINE_SECONDS", &deadline),
             ],
-            self.reservation.is_some(),
+            self.reservation.is_some() || self.reserves,
         )
     }
 
@@ -395,8 +405,9 @@ impl Scene {
     /// The lane's event of `kind` and `ordinal`, stamped `monotonic_ns`, as a line of the observer log.
     pub(crate) fn event_stamped(&self, kind: &str, ordinal: u64, monotonic_ns: u64) -> Vec<u8> {
         let lane = self.lane_profile();
+        let episode = &self.episode;
         format!(
-            r#"{{"case": "case", "episode": "{EPISODE}", "host": "h", "kind": "{kind}", "monotonic_ns": {monotonic_ns}, "ordinal": {ordinal}, "profile": "{lane}", "role": "owner", "wall_diagnostic": 1.0}}
+            r#"{{"case": "case", "episode": "{episode}", "host": "h", "kind": "{kind}", "monotonic_ns": {monotonic_ns}, "ordinal": {ordinal}, "profile": "{lane}", "role": "owner", "wall_diagnostic": 1.0}}
 "#
         )
         .into_bytes()
@@ -431,7 +442,7 @@ impl Scene {
         let lane = Text::from(self.lane.as_str());
         let top = tree();
         let invocation = Invocation {
-            episode: EPISODE.as_ref(),
+            episode: self.episode.as_ref(),
             observer: &observer,
             artifacts: &artifacts,
             custody: &custody,

@@ -33,6 +33,9 @@ pub mod json;
 pub mod links;
 #[cfg(target_os = "linux")]
 pub mod measurement_frame;
+#[cfg(target_os = "linux")]
+pub mod natural;
+pub mod normal;
 pub mod orderings;
 pub mod ownership;
 pub mod paths;
@@ -42,7 +45,11 @@ pub mod plants;
 pub mod process;
 pub mod production_text;
 pub mod python;
+#[cfg(target_os = "linux")]
+pub mod recovery_packages;
 pub mod red_green;
+#[cfg(test)]
+mod restart;
 pub mod rust_text;
 pub mod rust_tokens;
 pub mod shell;

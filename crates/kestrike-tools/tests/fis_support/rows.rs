@@ -24,7 +24,6 @@ use super::{tree, value};
 
 pub(crate) const RAISES: &str = "<raises>";
 pub(crate) const ABSENT: &str = "<absent>";
-pub(crate) const SECOND_READER: &str = "scripts/test-fis-controller.py";
 
 /// The groups of the file, each a function and a case, as the cases of `tests/fis_controller/` read
 /// them.

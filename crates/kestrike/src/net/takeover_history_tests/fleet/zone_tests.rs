@@ -343,6 +343,70 @@ fn foreign_pre_read_on(root: u64) {
     );
 }
 
+/// Plant `ForeignPreRead` acts on a returning restart whose incarnation acquires a tenure, of the shard at its
+/// index, and on no other. On a started host-loss fleet under the plant at cell 3, cell 3's restart by its seeded
+/// owner as a returning host reads its pre-read record with another host named owner: `Fleet::restart_by` drops the
+/// acquired tenure and the run is planted. Each other case alters one condition, rises with its tenure or holds as
+/// the unplanted restart does, and leaves the run unplanted: the same restart after a loss that is no return, which
+/// `Fleet::restart_named` and a refusal's rerun start and whose `Restarted` they discard; the returning restart of
+/// cell 3 under the plant at cell 2; and the returning restart whose bump times out, which acquires no tenure.
+#[test]
+fn the_foreign_pre_read_plant_acts_on_a_returning_restart_that_acquires_a_tenure_and_no_other() {
+    use super::volumes::Restarted;
+    use crate::storage::store::sim::Arm;
+    let at = 3;
+    // Cell 3's restart by its seeded owner under the plant at cell `planted`, and whether the run reads planted.
+    let restarted = |planted: u32, returned: bool, timeout: bool| {
+        let config = Config::host_loss(1).hostile(Plant::ForeignPreRead, planted);
+        let _inline = Inline::set();
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.start_hosts();
+        fleet.draws = Some(draws);
+        let member = fleet.cells[at].placement.owner;
+        if timeout {
+            let timeout = Arm::Timeout { commit: false };
+            let mut store = fleet.faults.store.borrow_mut();
+            store.arm_write(member as u32, timeout);
+        }
+        let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+        let pools = [Pools::new(&grounds[0])];
+        let mut slots = Slots {
+            grounds: &grounds,
+            pools: &pools,
+            members: vec![member],
+            used: vec![false],
+        };
+        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let restarted = fleet.restart_by(&mut live, &mut slots, (at, true, returned), member);
+        (
+            restarted.expect("a restart that stops on no wait"),
+            fleet.planted,
+        )
+    };
+    let dropped = restarted(at as u32, true, false);
+    assert!(
+        matches!(dropped, (Restarted::Deposed { check: None, .. }, true)),
+        "a returning restart under the plant drops its acquired tenure"
+    );
+    let no_return = restarted(at as u32, false, false);
+    assert!(
+        matches!(no_return, (Restarted::Rising, false)),
+        "a restart that is no return rises under the plant"
+    );
+    let elsewhere = restarted(2, true, false);
+    assert!(
+        matches!(elsewhere, (Restarted::Rising, false)),
+        "a returning restart rises under the plant at another shard"
+    );
+    let held = restarted(at as u32, true, true);
+    assert!(
+        matches!(held, (Restarted::Held, false)),
+        "a returning restart that acquires no tenure holds as it does unplanted"
+    );
+}
+
 /// When the shard record names another owner, both role-read outcomes of the returning host leave the cell
 /// unblocked. `zones::deposed` accepts the logged check when the role read succeeds and rejects it when the read
 /// fails.
@@ -790,6 +854,7 @@ fn an_outage_reads_an_ended_tenure_of_another_zone_as_changed() {
     let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     fleet.start_hosts();
@@ -821,6 +886,7 @@ fn a_first_admission_is_stamped_with_the_page_counts_at_its_submission() {
     let grounds = Grounds::over(storage_shared(1, fleet.share_on(owner)));
     let pools = Pools::new(&grounds);
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _inline = Inline::set();
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     let shard = fleet.cells[6].placement.shard;
@@ -887,7 +953,8 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
     let apart = "an admission put a shard's owner host and standby host in flight together";
     let hold = "witness wave-held-by-an-unprotected-shard missing";
     let early = "an admitted restart came before the checkpoint of a new tenure it waits for: its zone's first admitted restart, or a restart of an earlier color";
-    let checks: [(&str, &dyn Fn()); 18] = [
+    let retried = "witness wave-canary-retried missing";
+    let checks: [(&str, &dyn Fn()); 20] = [
         ("loss root 2", &|| {
             let second = passing(&Config::zone_loss(2));
             keeps_its_volumes_and_returns_fenced_and_warm(&second);
@@ -923,6 +990,12 @@ fn the_zone_scenarios_pass_on_their_scheduled_roots() {
         }),
         ("wave-apart root 2", &|| {
             super::wave_tests::a_wave_holds_a_host_while_its_partner_exits_outside_the_gate_on(2);
+        }),
+        ("wave-retried root 1", &|| {
+            super::wave_tests::a_wave_retries_a_canary_restart_that_resumed_in_place_and_the_basic_canary_fails_the_order_check_by_name(early, retried)
+        }),
+        ("wave-retried root 2", &|| {
+            super::wave_tests::a_wave_retries_a_canary_restart_that_resumed_in_place_on(2);
         }),
         ("control wave-order root 1", &|| {
             super::wave_tests::a_wave_whose_gate_reads_basic_evidence_as_full_fails_the_order_check_by_name(early)

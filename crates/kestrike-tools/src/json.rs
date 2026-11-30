@@ -1,6 +1,7 @@
 //! A JSON reader that preserves document order, the writers [`text`], [`text_sorted`], [`dump`],
-//! [`line`], [`line_sorted`], [`indented`], [`indented_in_order`], [`indented_by`] and
-//! [`indented_unescaped`], and the [`Integer`] of at most [`MAX_INTEGER_DIGITS`] digits,
+//! [`line`], [`line_sorted`], [`indented`], [`indented_in_order`], [`indented_by`],
+//! [`indented_by_nonfinite`] and [`indented_unescaped`], and the [`Integer`] of at most
+//! [`MAX_INTEGER_DIGITS`] digits,
 //! which adds, steps down by one and sums without passing that bound.
 //!
 //! Beyond strict JSON, [`parse`] takes `NaN`, `Infinity` and `-Infinity` as non-finite floats, reads a float
@@ -11,13 +12,17 @@
 //! The strict read also refuses the three constants and a fractional number whose decimal value is not
 //! the shortest form of a finite double, so each float it reads stands for the decimal the text spells.
 //! The reader refuses nesting past [`MAX_DEPTH`] and an integer
-//! token of more than [`MAX_INTEGER_DIGITS`] digits. The compact writers write non-finite floats as `NaN`,
+//! token of more than [`MAX_INTEGER_DIGITS`] digits. It keeps the containers it has entered on the heap, so
+//! reading a level of nesting costs no call. A value the reader discards, such as the earlier value of a
+//! repeated key or the values read before a refusal, is dropped with calls on each of its levels.
+//! The compact writers write non-finite floats as `NaN`,
 //! `Infinity` and `-Infinity`, which strict JSON readers refuse.
-//! [`indented_in_order`] and [`indented_unescaped`] write non-finite floats as `NaN`, `Infinity` and
-//! `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
+//! [`indented_in_order`], [`indented_by_nonfinite`] and [`indented_unescaped`] write non-finite floats
+//! as `NaN`, `Infinity` and `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::decimal::{nearest_double, spells_shortest};
@@ -32,6 +37,10 @@ pub const MAX_INTEGER_DIGITS: usize = 4300;
 
 /// The reason of the error for nesting past [`MAX_DEPTH`].
 pub const DEPTH_REASON: &str = "nesting deeper than the reader takes";
+
+/// The count of members from which [`parse`] finds a key of an open object through an index of the
+/// keys read so far. Up to it a search of the members costs no more than hashing each key.
+const INDEXED: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
@@ -276,6 +285,12 @@ impl Object {
     pub fn iter(&self) -> impl Iterator<Item = &(Text, Value)> {
         self.0.iter()
     }
+
+    /// The members as owned pairs of key and value, in document order, so a caller moves a member out
+    /// whatever code points its key holds.
+    pub fn into_members(self) -> impl Iterator<Item = (Text, Value)> {
+        self.0.into_iter()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -451,6 +466,82 @@ fn tally(runs: &mut Vec<(Text, usize)>, key: Text) {
     }
 }
 
+/// A container whose closing bracket the reader has yet to read.
+enum Open {
+    Array(Vec<Value>),
+    Object(OpenObject),
+}
+
+/// An open object: the key whose value the reader reads next, the members read so far, and what the
+/// mode's rule for a repeated key holds of them.
+#[derive(Default)]
+struct OpenObject {
+    key: Text,
+    /// The members of a read that returns an object, each key once.
+    members: Object,
+    /// The keys and values in document order, in the read that keeps every member.
+    listed: Vec<Value>,
+    /// The place of each key of `members`, in the read that gives a repeated key its last value, once
+    /// `members` holds [`INDEXED`] of them.
+    places: Option<HashMap<Text, usize>>,
+    /// The first key to repeat an earlier one, in the reads that refuse a repeat.
+    repeated: Option<Text>,
+    /// The keys read up to the first repeat, in the reads that refuse a repeat.
+    keys: HashSet<Text>,
+    /// The runs of keys the unique read returns with a repeat.
+    later: Vec<(Text, usize)>,
+}
+
+impl OpenObject {
+    /// Takes `value` as the member under the key read last, by the mode's rule for a repeated key.
+    fn add(&mut self, mode: Mode, value: Value) {
+        let key = std::mem::take(&mut self.key);
+        if mode == Mode::Members {
+            self.listed.extend([Value::String(key), value]);
+        } else if mode == Mode::Keep {
+            self.keep(key, value);
+        } else if self.repeated.is_none() {
+            // The strict read drops the members after the first repeat; the unique read drops their
+            // values and tallies their keys for the refusal.
+            if self.keys.insert(key.clone()) {
+                self.members.0.push((key, value));
+            } else {
+                if mode == Mode::Unique {
+                    for (key, _) in self.members.0.drain(..) {
+                        tally(&mut self.later, key);
+                    }
+                    tally(&mut self.later, key.clone());
+                }
+                self.repeated = Some(key);
+            }
+        } else if mode == Mode::Unique {
+            tally(&mut self.later, key);
+        }
+    }
+
+    /// Gives `key` the `value`: a key the object holds takes it at its place, and a new key is appended.
+    /// From [`INDEXED`] members on, `places` holds every key of the object and finds the place, so
+    /// the read of an object takes time linear in its members.
+    fn keep(&mut self, key: Text, value: Value) {
+        if self.members.len() < INDEXED {
+            self.members.insert(key, value);
+            return;
+        }
+        let members = &mut self.members.0;
+        let places = self.places.get_or_insert_with(|| {
+            let places = members.iter().enumerate();
+            places.map(|(at, (key, _))| (key.clone(), at)).collect()
+        });
+        match places.entry(key) {
+            Entry::Occupied(place) => members[*place.get()].1 = value,
+            Entry::Vacant(place) => {
+                members.push((place.key().clone(), value));
+                place.insert(members.len() - 1);
+            }
+        }
+    }
+}
+
 struct Reader<'a> {
     text: &'a [u8],
     at: usize,
@@ -481,7 +572,7 @@ impl<'a> Reader<'a> {
 
     fn document(&mut self) -> Result<Value, StrictError> {
         self.space();
-        let value = self.value(0)?;
+        let value = self.value()?;
         self.space();
         if self.at != self.text.len() {
             return Err(self.error("text after the value"));
@@ -523,10 +614,81 @@ impl<'a> Reader<'a> {
         self.at - start
     }
 
-    fn value(&mut self, depth: usize) -> Result<Value, StrictError> {
+    /// Reads one value. The containers the reader has entered and not left stand in `open`, the
+    /// innermost last, so the nesting of a value is the length of `open` and reading a level costs no
+    /// call. Dropping a finished value does: the earlier value of a repeated key, a member the unique
+    /// or the strict read discards, and the values held when a refusal returns are dropped with calls
+    /// on each of their levels.
+    fn value(&mut self) -> Result<Value, StrictError> {
+        let mut open: Vec<Open> = Vec::new();
+        loop {
+            let mut value = match self.peek() {
+                Some(b'{') => {
+                    self.nest(open.len())?;
+                    if self.peek() != Some(b'}') {
+                        let key = self.key()?;
+                        open.push(Open::Object(OpenObject {
+                            key,
+                            ..OpenObject::default()
+                        }));
+                        continue;
+                    }
+                    self.at += 1;
+                    self.closed(Object::new(), Vec::new())
+                }
+                Some(b'[') => {
+                    self.nest(open.len())?;
+                    if self.peek() != Some(b']') {
+                        open.push(Open::Array(Vec::new()));
+                        continue;
+                    }
+                    self.at += 1;
+                    Value::Array(Vec::new())
+                }
+                _ => self.scalar()?,
+            };
+            // `value` is whole. It joins the innermost open container, and a container that closes
+            // behind it is the next whole value.
+            loop {
+                let Some(innermost) = open.last_mut() else {
+                    return Ok(value);
+                };
+                let (close, reason) = match innermost {
+                    Open::Array(items) => {
+                        items.push(value);
+                        (b']', "expected ',' or ']'")
+                    }
+                    Open::Object(object) => {
+                        object.add(self.mode, value);
+                        (b'}', "expected ',' or '}'")
+                    }
+                };
+                self.space();
+                if !self.separator(close, reason)? {
+                    if let Open::Object(object) = innermost {
+                        object.key = self.key()?;
+                    }
+                    break;
+                }
+                value = match open.pop() {
+                    Some(Open::Array(items)) => Value::Array(items),
+                    Some(Open::Object(object)) => {
+                        // The parser defers the first duplicate-key error until the object closes.
+                        if let Some(name) = object.repeated {
+                            return Err(StrictError::Repeated(name, object.later));
+                        }
+                        self.closed(object.members, object.listed)
+                    }
+                    None => unreachable!("the container that took the value is still open"),
+                };
+            }
+        }
+    }
+
+    /// Reads a value that is no array and no object where it stands.
+    #[inline]
+    fn scalar(&mut self) -> Result<Value, StrictError> {
         match self.peek() {
-            Some(b'{') => self.object(depth + 1),
-            Some(b'[') => self.array(depth + 1),
             Some(b'"') => Ok(Value::String(self.string()?)),
             _ if self.literal(b"null") => Ok(Value::Null),
             _ if self.literal(b"true") => Ok(Value::Bool(true)),
@@ -546,8 +708,10 @@ impl<'a> Reader<'a> {
         Ok(Value::Float(value))
     }
 
+    /// Enters a container at its opening bracket, inside `depth` open ones, and skips the white space
+    /// after the bracket; a container that would be level `MAX_DEPTH + 1` is refused at its bracket.
     fn nest(&mut self, depth: usize) -> Result<(), StrictError> {
-        if depth > MAX_DEPTH {
+        if depth >= MAX_DEPTH {
             return Err(self.error(DEPTH_REASON));
         }
         self.at += 1;
@@ -571,84 +735,29 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn object(&mut self, depth: usize) -> Result<Value, StrictError> {
-        self.nest(depth)?;
-        let mut object = Object::new();
-        let mut members = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.at += 1;
-            return Ok(self.closed(object, members));
+    /// Reads a key, the `:` behind it and the white space on both sides of the `:`.
+    #[inline]
+    fn key(&mut self) -> Result<Text, StrictError> {
+        if self.peek() != Some(b'"') {
+            return Err(self.error("expected a key"));
         }
-        let mut repeated = None;
-        let mut keys = HashSet::new();
-        let mut later = Vec::new();
-        loop {
-            if self.peek() != Some(b'"') {
-                return Err(self.error("expected a key"));
-            }
-            let key = self.string()?;
-            self.space();
-            if self.peek() != Some(b':') {
-                return Err(self.error("expected ':'"));
-            }
-            self.at += 1;
-            self.space();
-            let value = self.value(depth)?;
-            if self.mode == Mode::Members {
-                members.extend([Value::String(key), value]);
-            } else if self.mode == Mode::Keep {
-                object.insert(key, value);
-            } else if repeated.is_none() {
-                // The parser defers the first duplicate-key error until the object closes. The strict
-                // read drops the members after it; the unique read drops their values and tallies
-                // their keys for the refusal.
-                if keys.insert(key.clone()) {
-                    object.0.push((key, value));
-                } else {
-                    if self.mode == Mode::Unique {
-                        for (key, _) in object.0.drain(..) {
-                            tally(&mut later, key);
-                        }
-                        tally(&mut later, key.clone());
-                    }
-                    repeated = Some(key);
-                }
-            } else if self.mode == Mode::Unique {
-                tally(&mut later, key);
-            }
-            self.space();
-            if self.separator(b'}', "expected ',' or '}'")? {
-                if let Some(name) = repeated {
-                    return Err(StrictError::Repeated(name, later));
-                }
-                return Ok(self.closed(object, members));
-            }
+        let key = self.string()?;
+        self.space();
+        if self.peek() != Some(b':') {
+            return Err(self.error("expected ':'"));
         }
+        self.at += 1;
+        self.space();
+        Ok(key)
     }
 
     /// `closed` is the value of a read object: the array of its keys and values when the read keeps every
     /// member, else the object.
-    fn closed(&self, object: Object, members: Vec<Value>) -> Value {
+    fn closed(&self, members: Object, listed: Vec<Value>) -> Value {
         if self.mode == Mode::Members {
-            Value::Array(members)
+            Value::Array(listed)
         } else {
-            Value::Object(object)
-        }
-    }
-
-    fn array(&mut self, depth: usize) -> Result<Value, StrictError> {
-        self.nest(depth)?;
-        let mut items = Vec::new();
-        if self.peek() == Some(b']') {
-            self.at += 1;
-            return Ok(Value::Array(items));
-        }
-        loop {
-            items.push(self.value(depth)?);
-            self.space();
-            if self.separator(b']', "expected ',' or ']'")? {
-                return Ok(Value::Array(items));
-            }
+            Value::Object(members)
         }
     }
 
@@ -876,6 +985,12 @@ pub fn indented_by(value: &Value, width: u8) -> Result<String, NonFinite> {
     Ok(reindented(&indented(value)?, width))
 }
 
+/// `indented_by_nonfinite` uses the layout of [`indented_by`] and writes a non-finite float as `NaN`,
+/// `Infinity` or `-Infinity`, as Python's `json.dumps(value, indent=width, sort_keys=True)` writes it.
+pub fn indented_by_nonfinite(value: &Value, width: u8) -> String {
+    reindented(&written(value, Layout::SORTED_NONFINITE), width)
+}
+
 /// The input uses two spaces per nesting level. JSON strings escape line breaks, so leading spaces on
 /// each line belong to the indentation.
 fn reindented(two: &str, width: u8) -> String {
@@ -1008,6 +1123,10 @@ impl Layout {
         ascii: false,
         ..Self::SORTED
     };
+    const SORTED_NONFINITE: Self = Self {
+        finite_only: false,
+        ..Self::SORTED
+    };
     const IN_ORDER: Self = Self {
         depth: Some(0),
         spaced: false,
@@ -1123,4 +1242,4 @@ fn write_string(text: &Text, out: &mut String, ascii: bool) {
 
 #[cfg(test)]
 #[path = "json_tests.rs"]
-mod tests;
+pub(crate) mod tests;
