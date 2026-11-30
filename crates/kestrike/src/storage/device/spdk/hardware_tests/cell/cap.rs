@@ -2,13 +2,15 @@
 
 use crate::storage::{
     AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
-    IO_UNIT, QuiesceStatus, ReportError, ReservationCommand, ReservationLimits, SubmitRefusal,
+    IO_UNIT, QuiesceStatus, RefusalReason, ReportError, ReservationCommand, ReservationLimits,
+    SubmitRefusal,
 };
 
 #[derive(Debug)]
 pub(crate) struct Capped<D> {
     disk: D,
     bytes: u64,
+    stopped: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,12 +28,29 @@ impl<D: Disk> Capped<D> {
         if bytes > capacity {
             return Err((CapRefusal::PastDevice { bytes, capacity }, disk));
         }
-        Ok(Self { disk, bytes })
+        Ok(Self {
+            disk,
+            bytes,
+            stopped: false,
+        })
+    }
+
+    fn admit(&self, device: DeviceRange) -> Result<(), SubmitRefusal> {
+        let end = device.start().checked_add(u64::from(device.byte_len()));
+        if end.is_some_and(|end| end <= self.bytes) {
+            return Ok(());
+        }
+        let reason = if self.stopped {
+            RefusalReason::DeviceGone
+        } else {
+            RefusalReason::InvalidRange
+        };
+        Err(SubmitRefusal { reason, code: None })
     }
 }
 
-// SAFETY: every method forwards to the inner driver, whose contract holds each call; the reported capacity is at
-// most the inner driver's, so every range the table admits lies inside the inner device.
+// SAFETY: `Capped<D>` forwards every method to the inner driver, whose contract covers each call; a forwarded read or
+// write ends at or below the reported capacity, which is at most the inner driver's.
 unsafe impl<D: Disk> Disk for Capped<D> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -46,6 +65,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        self.admit(device)?;
         // SAFETY: the caller holds the read's contract, which the inner driver states.
         unsafe { self.disk.submit_read(token, device, memory) }
     }
@@ -56,6 +76,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        self.admit(device)?;
         // SAFETY: the caller holds the write's contract, which the inner driver states.
         unsafe { self.disk.submit_write(token, device, memory) }
     }
@@ -87,7 +108,9 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
-        self.disk.quiesce()
+        let status = self.disk.quiesce();
+        self.stopped |= status == QuiesceStatus::Stopped;
+        status
     }
 
     fn service(&mut self) {

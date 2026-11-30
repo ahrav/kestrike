@@ -77,6 +77,21 @@ impl Shape {
         })
     }
 
+    fn payload(&self, layout: &Layout) -> Result<usize, String> {
+        if !self.bytes.is_multiple_of(IO_UNIT as u64) {
+            return Err("bytes: off the unit".to_owned());
+        }
+        let bytes = usize::try_from(self.bytes).map_err(|_| "bytes: past usize")?;
+        let prefix = usize::try_from(layout.units)
+            .ok()
+            .and_then(|units| units.checked_mul(IO_UNIT));
+        let payload = prefix
+            .and_then(|prefix| bytes.checked_sub(prefix))
+            .filter(|&payload| payload > 0)
+            .ok_or("bytes: the metadata prefix fills the volume")?;
+        Ok(payload)
+    }
+
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         let slots = self.concurrency.max(4) + 4;
         pools_with(platform, (slots, BUFFER), (2 * slots, BUFFER), BUFFER, 2)
@@ -84,11 +99,7 @@ impl Shape {
 
     pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
         let layout = self.layout()?;
-        let bytes = usize::try_from(self.bytes).map_err(|_| "bytes: past usize")?;
-        let payload = bytes
-            .checked_sub(layout.units as usize * IO_UNIT)
-            .filter(|&payload| payload > 0)
-            .ok_or("bytes: the metadata prefix fills the volume")?;
+        let payload = self.payload(&layout)?;
         let largest = self.largest()?;
         let slots = usize::try_from(self.keys).map_err(|_| "keys: past usize")? + 1;
         let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
@@ -423,11 +434,17 @@ fn standing<'a, R: CellRig<'a>>(
     rig: &R,
     dir: &Path,
 ) -> Result<Option<Result<OwnerFile, &'static str>>, Refused> {
-    let text = state::read(dir, state::OWNER).map_err(|_| Refused::new("owner-file"))?;
-    Ok(text.map(|text| match OwnerFile::parse(&text) {
-        Some(file) if file.serial == rig.serial() => Ok(file),
-        Some(_) => Err("Serial"),
-        None => Err("OwnerFile"),
+    let bytes = state::read_bounded(dir, state::OWNER, state::OWNER_LIMIT)
+        .map_err(|_| Refused::new("owner-file"))?;
+    Ok(bytes.map(|bytes| {
+        let text = (bytes.len() <= state::OWNER_LIMIT)
+            .then(|| std::str::from_utf8(&bytes).ok())
+            .flatten();
+        match text.and_then(OwnerFile::parse) {
+            Some(file) if file.serial == rig.serial() => Ok(file),
+            Some(_) => Err("Serial"),
+            None => Err("OwnerFile"),
+        }
     }))
 }
 
@@ -576,7 +593,11 @@ fn checkpoint<'a, R: CellRig<'a>>(
             entries: entries.len(),
         },
     };
-    state::publish(dir, state::OWNER, file.line().as_bytes()).map_err(failed)?;
+    let line = file.line();
+    if line.len() > state::OWNER_LIMIT {
+        return Err(Cut::new(format!("owner-file {} bytes", line.len())));
+    }
+    state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
 }
 
@@ -591,8 +612,9 @@ pub(crate) fn stop<'a, R: CellRig<'a>>(
 pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -> Result<(), Cut> {
     use crate::storage::{CommandTable, DeviceRange, PoolKind, Terminal};
     let failed = |what: &str, error: std::io::Error| Cut::new(format!("{what} {:?}", error.kind()));
-    state::remove(dir, state::OWNER).map_err(|error| failed("owner-file", error))?;
     let layout = shape.layout().map_err(Cut::new)?;
+    shape.payload(&layout).map_err(Cut::new)?;
+    state::remove(dir, state::OWNER).map_err(|error| failed("owner-file", error))?;
     let disk = rig.driver().map_err(|refused| Cut::new(refused.code))?;
     let arena = rig.arena();
     let mut table = match CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX)) {
