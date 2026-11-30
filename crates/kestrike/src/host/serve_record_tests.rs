@@ -348,17 +348,28 @@ fn from_live_a_read_gap_past_the_window_or_a_failed_read_stops_admission_and_a_n
         let sent_at = renewal.sent_at().expect("the naming read");
         assert_eq!(window_start(&owner, &world), Some(sent_at));
         assert_eq!(owner.authority_report().refusal, None, "admission resumes");
-        advance(&mut owner, &world, STEP);
+        world.clock.set(world.now() + STEP);
         world.timed.outage.set((world.now(), u64::MAX));
         assert_eq!(
             renewal.read(&mut owner, world.now()),
             Err(StoreError::Unavailable)
         );
+        let failed = renewal.sent_at().expect("the failed read");
+        assert!(
+            failed > sent_at,
+            "premise: the failed read takes its own sample"
+        );
         assert_eq!(
-            owner.authority_report().refusal,
-            expired(),
+            failed,
+            world.serving(),
+            "the send time is a fresh serving sample"
+        );
+        assert_eq!(
+            owner.serving_window(),
+            (Some(sent_at), Some(failed), Some(failed)),
             "a failed read closes the window at its own sent_at"
         );
+        assert_eq!(owner.authority_report().refusal, expired());
         assert_eq!(owner.authority_state(), State::Serving);
     });
 }
@@ -800,7 +811,7 @@ fn the_owner_poll_of_a_record_basis_tenure_answers_from_the_records_and_never_co
                 Some(&shard),
                 &retired,
                 &listed,
-                |verdict| matches!(verdict, Verdict::Retire(_) | Verdict::Deposed),
+                |verdict| matches!(verdict, Verdict::Retire(_)),
                 "a retired volume record",
             ),
         ];
@@ -840,6 +851,14 @@ fn a_read_on_a_report_basis_volume_sends_nothing_and_keeps_its_window() {
         "premise"
     );
     let before = attached.serving_window();
+    assert!(
+        before.0.is_some() && before.1.is_some(),
+        "premise: an open Report-basis window {before:?}"
+    );
+    assert!(matches!(
+        attached.authority_state(),
+        State::Recovering | State::Serving
+    ));
     let store = Shared::new();
     let mut client = Client::open(store.clone(), MemLog::default()).expect("a client");
     let mut renewal = Renewal::new(&mut client, volume());
