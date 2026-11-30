@@ -778,7 +778,9 @@ fn the_owner_poll_of_a_record_basis_tenure_answers_from_the_records_and_never_co
             ..record.value().clone()
         };
         let none: [String; 0] = [];
-        let cases: [PollCase<'_>; 5] = [
+        let mut ended = record.value().clone();
+        ended.events[0].kind = crate::failover::records::EventKind::Ended;
+        let cases: [PollCase<'_>; 6] = [
             (
                 Some(&shard),
                 record.value(),
@@ -813,6 +815,13 @@ fn the_owner_poll_of_a_record_basis_tenure_answers_from_the_records_and_never_co
                 &listed,
                 |verdict| matches!(verdict, Verdict::Retire(_)),
                 "a retired volume record",
+            ),
+            (
+                Some(&shard),
+                &ended,
+                &listed,
+                |verdict| *verdict == Verdict::Withdraw,
+                "an ended own attach entry",
             ),
         ];
         for (shard, volume, listed, expected, case) in cases {
