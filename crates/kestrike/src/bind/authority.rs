@@ -15,7 +15,8 @@ use std::path::Path;
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {
     pub(crate) record: LocalRecord,
-    /// The reach `OwnerLock` derives for admission from the device kind and PCI identity in the locked mappings file.
+    /// The reach derived from the device kind and PCI identity in the locked mappings file the connect is checked
+    /// against: the admission's for an attach, the restart's own read for a restart.
     pub(crate) reach: Reach,
 }
 impl AttachAuthority {
