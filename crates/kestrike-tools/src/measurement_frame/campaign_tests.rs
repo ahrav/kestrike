@@ -12,8 +12,10 @@ use std::sync::LazyLock;
 use super::*;
 use crate::json;
 use crate::measurement_frame::edits_support::string;
+use crate::measurement_frame::numbers_support::word;
 use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::Scratch;
+use crate::plants::files::strerror;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("recorded_campaign.json"))
@@ -32,10 +34,6 @@ fn recorded(name: &str) -> &'static Value {
 
 fn rows(name: &str) -> &'static [Value] {
     items(recorded(name))
-}
-
-fn word(value: &Value) -> &str {
-    string(value).to_str().expect("a text of scalar values")
 }
 
 fn labelled(section: &str, label: &str) -> &'static [Value] {
@@ -131,7 +129,8 @@ fn copied(list: &mut Value, op: &Object) {
 
 #[test]
 fn each_recorded_list_of_parts_gives_the_recorded_campaign_id() {
-    let (mut with, mut without, mut faults) = (0, 0, 0);
+    let (mut with, mut without) = (0, 0);
+    let mut faults = Vec::new();
     for row in rows("campaign_id") {
         let [digests, commit, patch, baseline, expected] = items(row) else {
             panic!("a row of the parts and the id, not {row:?}");
@@ -168,15 +167,16 @@ fn each_recorded_list_of_parts_gives_the_recorded_campaign_id() {
                 );
                 let fault = found.expect_err("a part with a lone surrogate is a fault");
                 assert_eq!(fault.kind(), Kind::Fault, "{fault}");
-                faults += 1;
+                faults.push(fault.sentence().to_string());
             }
             other => panic!("an id or a raise, not {other:?}"),
         }
     }
-    assert!(
-        with >= 2 && without >= 4 && faults == 2,
-        "{with} {without} {faults}"
-    );
+    assert!(with >= 2 && without >= 4, "{with} {without}");
+    let lone = |part: &str| {
+        format!("the campaign id's part '{part}' holds a lone surrogate, which has no UTF-8 form")
+    };
+    assert_eq!(faults, [lone("\\ud800"), lone("\\udcff")]);
 }
 
 #[test]
@@ -206,6 +206,20 @@ fn first_keys(edits: &Value) -> Vec<Option<&str>> {
         .iter()
         .map(|edit| items(&items(edit)[0]).first().map(word))
         .collect()
+}
+
+fn single(edits: &Value) -> Option<(&[Value], &Object)> {
+    match items(edits) {
+        [edit] => match items(edit) {
+            [path, op] => Some((items(path), members(op))),
+            _ => panic!("an edit of a path and an operation, not {edit:?}"),
+        },
+        _ => None,
+    }
+}
+
+fn drops_a_key(edits: &Value) -> bool {
+    single(edits).is_some_and(|(path, op)| path.len() == 1 && op.get("drop").is_some())
 }
 
 /// `shaped` runs each recorded edit that `select` takes against the library, asserts the recorded
@@ -253,9 +267,7 @@ fn each_way_alone(key: &str) {
         if alone(&row[0]) && row[1] != Value::Null {
             assert!(word(&row[1]).starts_with(&named), "{row:?}");
         }
-        let dropped = matches!(items(&row[0]), [edit] if items(&items(edit)[0]).len() == 1
-            && members(&items(edit)[1]).get("drop").is_some());
-        if alone(&row[0]) && row[1] == Value::Null && !dropped {
+        if alone(&row[0]) && row[1] == Value::Null && !drops_a_key(&row[0]) {
             kept += 1;
         }
     }
@@ -273,12 +285,7 @@ fn the_shape_table_tests_each_campaign_key_once() {
 fn the_campaign_of_all_sixteen_keys_is_taken_and_each_key_may_be_absent() {
     let base = recorded("campaign");
     assert_eq!(members(base).len(), CAMPAIGN_KEYS.len());
-    assert_eq!(check_shape(base), Ok(()));
-    let dropped = |edits: &Value| {
-        matches!(items(edits), [edit] if members(&items(edit)[1]).get("drop").is_some()
-            && items(&items(edit)[0]).len() == 1)
-    };
-    assert_eq!(shaped(dropped), (CAMPAIGN_KEYS.len(), 0));
+    assert_eq!(shaped(drops_a_key), (CAMPAIGN_KEYS.len(), 0));
     assert_eq!(shaped(|edits| items(edits).is_empty()), (1, 0));
 }
 
@@ -292,8 +299,10 @@ fn each_way_a_pin_fails_refuses_it_alone_and_null_passes() {
     for kind in KINDS {
         each_way_alone(kind);
         let nulled = rows("check_shape").iter().map(items).find(|row| {
-            first_keys(&row[0]) == [Some(kind)]
-                && members(&items(&items(&row[0])[0])[1]).get("set") == Some(&Value::Null)
+            single(&row[0]).is_some_and(|(path, op)| {
+                matches!(path, [Value::String(key)] if *key == kind)
+                    && op.get("set") == Some(&Value::Null)
+            })
         });
         assert_eq!(nulled.map(|row| &row[1]), Some(&Value::Null), "{kind}");
     }
@@ -400,7 +409,6 @@ fn labelled_shape(keys: &[&str]) -> &'static str {
 
 #[test]
 fn lists_at_their_bounds_are_taken_and_one_past_is_refused() {
-    let base = recorded("campaign");
     for (key, numbered) in [
         ("blocks", &[][..]),
         ("cells", &[]),
@@ -410,17 +418,8 @@ fn lists_at_their_bounds_are_taken_and_one_past_is_refused() {
             let edits =
                 format!(r#"[[["{key}"], {{"copies": {count}, "numbered": {numbered:?}}}]]"#);
             let edits = json::parse(&edits).expect("the edit is JSON");
-            let recorded_row = rows("check_shape")
-                .iter()
-                .map(items)
-                .find(|row| row[0] == edits)
-                .unwrap_or_else(|| panic!("a row copies {key} {count} times"));
-            assert_eq!(recorded_row[1] == Value::Null, taken, "{key} {count}");
-            assert_eq!(
-                check_shape(&edited(base, &edits)).is_ok(),
-                taken,
-                "{key} {count}"
-            );
+            let expected = if taken { (1, 0) } else { (0, 1) };
+            assert_eq!(shaped(|row| *row == edits), expected, "{key} {count}");
         }
     }
     let positions = |count: u32| {
@@ -429,8 +428,7 @@ fn lists_at_their_bounds_are_taken_and_one_past_is_refused() {
         ))
         .expect("the edit is JSON")
     };
-    assert_eq!(check_shape(&edited(base, &positions(4))), Ok(()));
-    assert!(check_shape(&edited(base, &positions(5))).is_err());
+    assert_eq!(shaped(|edits| *edits == positions(4)), (1, 0));
     assert_eq!(shaped(|edits| *edits == positions(5)), (0, 1));
 }
 
@@ -453,16 +451,19 @@ fn placed(value: &Value, place: &Text) -> Value {
     map_texts(value, &|text| text.replace(&Text::from("<dir>"), place))
 }
 
-/// `normalized` replaces `place` with `<dir>` in each text and truncates it after the first
-/// `is unreadable: `, where the system's reason follows.
-fn normalized(value: &Value, place: &Text) -> Value {
+/// `cut` ends each text after its first `is unreadable: `, where the system's reason follows.
+fn cut(value: &Value) -> Value {
+    let marker: Vec<u32> = "is unreadable: ".chars().map(u32::from).collect();
     map_texts(value, &|text| {
-        let shown = text.replace(place, &Text::from("<dir>")).to_string();
-        let marker = "is unreadable: ";
-        Text::from(match shown.find(marker) {
-            Some(at) => &shown[..at + marker.len()],
-            None => shown.as_str(),
-        })
+        let codes: Vec<u32> = text.code_points().collect();
+        match codes
+            .windows(marker.len())
+            .position(|codes| codes == marker)
+        {
+            Some(at) => Text::from_code_points(codes[..at + marker.len()].iter().copied())
+                .expect("the code points of a text"),
+            None => text.clone(),
+        }
     })
 }
 
@@ -507,20 +508,17 @@ impl Outcomes {
         admit_hosts(&hosts, family)
     }
 
-    /// `check` compares the normalized admissions where `expected` holds `admitted`, and otherwise
-    /// requires a [`Kind::Fault`] error.
+    /// `check` compares the admissions with the recorded ones, the scratch path written in place of
+    /// `<dir>`.
     fn check(&self, found: &Result<Object, Refusal>, expected: &Value) {
-        let expected = members(expected);
-        if let Some(admitted) = expected.get("admitted") {
-            let found = found.as_ref().expect("the hosts are admitted or refused");
-            assert_eq!(
-                normalized(&Value::Object(found.clone()), &self.place),
-                normalized(admitted, &self.place)
-            );
-        } else {
-            let fault = found.as_ref().expect_err("the hosts fault");
-            assert_eq!(fault.kind(), Kind::Fault, "{fault}");
-        }
+        let admitted = members(expected)
+            .get("admitted")
+            .expect("the recorded admissions");
+        let found = found.as_ref().expect("the hosts are admitted or refused");
+        assert_eq!(
+            cut(&Value::Object(found.clone())),
+            cut(&placed(admitted, &self.place))
+        );
     }
 }
 
@@ -621,6 +619,28 @@ fn more_jobs_than_cores_gives_the_second_reason_alone() {
         &["host h2 runs more jobs than its physical cores"],
     );
     admitted("jobs at cores");
+    h2_alone(
+        "jobs 100 above cores 16",
+        &["host h2 runs more jobs than its physical cores"],
+    );
+    admitted("jobs 9 under cores 16");
+}
+
+#[test]
+fn a_hosts_own_reasons_stand_in_the_order_jobs_family_outcome() {
+    let found = reasons("three reasons of its own");
+    let (id, reasons) = &found[1];
+    assert_eq!(id, "h2");
+    let starts = [
+        "host h2 declares no positive jobs and physical_cores",
+        "host h2's CPU family g4 is not the header's g3",
+        "host h2 outcome file '",
+        "reference host h1 is not admitted on its own",
+    ];
+    assert_eq!(reasons.len(), starts.len(), "{reasons:?}");
+    for (reason, start) in reasons.iter().zip(starts) {
+        assert!(reason.starts_with(start), "{reason}");
+    }
 }
 
 #[test]
@@ -630,6 +650,8 @@ fn a_declared_family_other_than_the_hosts_gives_each_host_the_family_reason() {
         ("family a number", "7"),
         ("family in another case", "G4"),
         ("family a list", "['g4']"),
+        ("family empty", ""),
+        ("family false", "False"),
     ] {
         for (id, reasons) in reasons(label) {
             let own = format!("host {id}'s CPU family g4 is not the header's {written}");
@@ -661,6 +683,14 @@ fn an_outcome_that_does_not_resolve_gives_its_problem_and_then_a_differing_diges
         ("outcome missing", "host h2 outcome file '"),
         ("outcome a directory", "host h2 outcome file '"),
         ("outcome digest off by one digit", "host h2 outcome file '"),
+        (
+            "outcome b under the reference's digest",
+            "host h2 outcome file '",
+        ),
+        (
+            "outcome missing under the reference's digest",
+            "host h2 outcome file '",
+        ),
     ] {
         h2_alone(label, &[problem, differs]);
     }
@@ -766,6 +796,22 @@ fn a_later_host_with_an_earlier_id_replaces_its_entry_in_place() {
         reasons("an id twice, no reference"),
         [("h1".to_owned(), vec![count.clone(), count])]
     );
+    assert_eq!(
+        reasons("the reference twice, the earlier with a reason"),
+        [("h1".to_owned(), Vec::new())]
+    );
+    let reference = "reference host h1 is not admitted on its own".to_owned();
+    assert_eq!(
+        reasons("the reference twice, the later with a reason"),
+        [(
+            "h1".to_owned(),
+            vec![
+                "host h1 declares no positive jobs and physical_cores".to_owned(),
+                reference.clone(),
+                reference
+            ]
+        )]
+    );
     let across = reasons("an id twice across families");
     assert_eq!(
         across,
@@ -793,9 +839,10 @@ fn a_later_host_with_an_earlier_id_replaces_its_entry_in_place() {
     }
 }
 
-/// `Opens` reads the inotify queue of one directory, which records each open and each close of a
-/// file read there. The close between two sequential opens of one file keeps the queue from merging
-/// them.
+/// `Opens` watches one directory for `IN_OPEN`, `IN_ACCESS` and `IN_CLOSE_NOWRITE` events. The queue
+/// merges an event into an identical event queued just before it, so an `IN_ACCESS` between two opens
+/// of one file keeps the two opens apart, also where a forked child holds the file open after the
+/// reader closes its descriptor.
 struct Opens(File);
 
 impl Opens {
@@ -808,7 +855,7 @@ impl Opens {
         assert!(queue >= 0, "inotify_init1: {}", io::Error::last_os_error());
         // SAFETY: `queue` is the open descriptor that `inotify_init1` returned, owned here alone.
         let queue = unsafe { OwnedFd::from_raw_fd(queue) };
-        let events = libc::IN_OPEN | libc::IN_CLOSE_NOWRITE;
+        let events = libc::IN_OPEN | libc::IN_ACCESS | libc::IN_CLOSE_NOWRITE;
         // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
         let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
         assert!(
@@ -877,15 +924,32 @@ fn each_outcome_file_is_opened_once_in_list_order() {
         ["a", "a", "b", "b"]
     );
     assert_eq!(opened_by("outcome absent"), ["a"]);
+    assert_eq!(opened_by("outcome without a digest"), ["a"]);
 }
 
 #[test]
 fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
     assert_eq!(opened_by("a reference alone"), ["a"]);
     let off_shape = rows("admit_hosts_off_shape");
-    assert_eq!(off_shape.len(), 14);
+    let faults = [
+        (0, "is no object"),
+        (1, "is no object"),
+        (0, "holds no text under id"),
+        (0, "holds no text under id"),
+        (0, "holds no text under instance"),
+        (0, "holds no text under instance"),
+        (0, "holds no text under cpu_family"),
+        (0, "holds no text under cpu_family"),
+        (0, "holds no text under clock"),
+        (0, "holds no text under clock"),
+        (0, "holds no boolean under reference"),
+        (0, "holds no boolean under reference"),
+        (0, "holds no boolean under reference"),
+        (1, "holds no boolean under reference"),
+    ];
+    assert_eq!(off_shape.len(), faults.len());
     let mut carried = 0;
-    for row in off_shape {
+    for (row, (at, what)) in off_shape.iter().zip(faults) {
         let [hosts, family, script] = items(row) else {
             panic!("a row of hosts, a family and the script's outcome, not {row:?}");
         };
@@ -898,21 +962,16 @@ fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
             .admit(hosts, family)
             .expect_err("a host off the shape is a fault");
         assert_eq!(fault.kind(), Kind::Fault, "{fault}");
+        assert_eq!(
+            fault.sentence().to_string(),
+            format!("the campaign's host at index {at} {what}"),
+            "{row:?}"
+        );
         assert_eq!(opens.opened(), Vec::<String>::new(), "{row:?}");
     }
     assert_eq!(
         carried, 7,
         "the rows on which the script carries a value on"
-    );
-    let [hosts, family, _] = items(&off_shape[1]) else {
-        panic!("a row of hosts, a family and the script's outcome");
-    };
-    let fault = Outcomes::new()
-        .admit(hosts, family)
-        .expect_err("a host that is no object is a fault");
-    assert_eq!(
-        fault.sentence().to_string(),
-        "the campaign's host at index 1 is no object"
     );
 }
 
@@ -932,7 +991,14 @@ fn a_fault_of_an_outcome_files_read_is_passed_on() {
     let fault = outcomes
         .admit(hosts, family)
         .expect_err("the read's fault is passed on");
-    assert_eq!(fault.kind(), Kind::Fault, "{fault}");
+    let eio = strerror(&io::Error::from_raw_os_error(libc::EIO));
+    assert_eq!(
+        fault,
+        Refusal::fault(text!(
+            "host h2 outcome file '/proc/self/mem' cannot be read: ",
+            eio
+        ))
+    );
     admitted("admitted");
 }
 
@@ -950,7 +1016,10 @@ fn registered(edits: &Value, table: &Value) -> (Result<Vec<Text>, Refusal>, Read
             Value::String(path.clone()),
         ]));
         let op = members(table.get_text(path).expect("the table names the path"));
-        if let Some(bytes) = op.get("bytes") {
+        if let Some(octets) = op.get("octets") {
+            let octet = |value: &Value| u8::try_from(index(value)).expect("an octet");
+            Ok(Some(items(octets).iter().map(octet).collect()))
+        } else if let Some(bytes) = op.get("bytes") {
             Ok(Some(word(bytes).as_bytes().to_vec()))
         } else if op.get("absent").is_some() {
             Ok(None)
@@ -1043,6 +1112,8 @@ fn an_absent_or_changed_blob_gives_its_kinds_reason_alone() {
         ("policy empty", &["policy"]),
         ("frame absent, policy changed", &["frame", "policy"]),
         ("all absent", &KINDS),
+        ("policy pinned empty, absent", &["policy"]),
+        ("frame of a byte outside UTF-8, pinned replaced", &["frame"]),
     ] {
         let reasons = outcome(label).expect("the reasons");
         assert_eq!(reasons.len(), kinds.len(), "{label}");
@@ -1053,10 +1124,13 @@ fn an_absent_or_changed_blob_gives_its_kinds_reason_alone() {
             );
         }
     }
-    assert_eq!(
-        outcome("all held").expect("the reasons"),
-        Vec::<String>::new()
-    );
+    for label in [
+        "all held",
+        "policy pinned empty, held empty",
+        "frame of a byte outside UTF-8, pinned raw",
+    ] {
+        assert_eq!(outcome(label).expect("the reasons"), Vec::<String>::new());
+    }
 }
 
 #[test]
@@ -1068,11 +1142,9 @@ fn the_three_reads_are_asked_in_the_order_of_kinds_at_the_campaigns_commit() {
             "89abcdef0123456789abcdef0123456789abcdef",
         ),
     ] {
-        let [_, edits, table, ..] = labelled("registration", label) else {
+        let [_, _, _, _, reads] = labelled("registration", label) else {
             panic!("a labelled row");
         };
-        let (found, reads) = registered(edits, table);
-        assert_eq!(found, Ok(Vec::new()), "{label}");
         let expected: Reads = KINDS
             .iter()
             .map(|kind| {
@@ -1080,8 +1152,8 @@ fn the_three_reads_are_asked_in_the_order_of_kinds_at_the_campaigns_commit() {
                 json::parse(&format!(r#"["{commit}", "{path}"]"#)).expect("a read is JSON")
             })
             .collect();
-        assert_eq!(reads, expected, "{label}");
-        outcome(label).expect("the reasons");
+        assert_eq!(*items(reads), expected, "{label}");
+        assert_eq!(outcome(label), Ok(Vec::new()), "{label}");
     }
 }
 
@@ -1112,9 +1184,26 @@ fn a_version_in_a_reason_is_written_in_decimal() {
 #[test]
 fn a_campaign_off_the_shape_is_a_fault() {
     let off_shape = rows("registration_off_shape");
-    assert_eq!(off_shape.len(), 12);
+    let commitless = "the campaign's revision holds no text commit";
+    let pinless =
+        |kind: &str| format!("the campaign's {kind} holds no integer version and text sha256");
+    let faults = [
+        commitless.to_owned(),
+        commitless.to_owned(),
+        commitless.to_owned(),
+        commitless.to_owned(),
+        pinless("frame"),
+        String::new(),
+        pinless("frame"),
+        pinless("policy"),
+        pinless("policy"),
+        pinless("policy"),
+        pinless("statistics"),
+        pinless("statistics"),
+    ];
+    assert_eq!(off_shape.len(), faults.len());
     let mut carried = 0;
-    for row in off_shape {
+    for (row, sentence) in off_shape.iter().zip(faults) {
         let [edits, table, script, _] = items(row) else {
             panic!("a row of edits, a table, the script's outcome and its reads, not {row:?}");
         };
@@ -1135,20 +1224,11 @@ fn a_campaign_off_the_shape_is_a_fault() {
         }
         let fault = found.expect_err("a campaign off the shape is a fault");
         assert_eq!(fault.kind(), Kind::Fault, "{row:?}: {fault}");
+        assert_eq!(fault.sentence().to_string(), sentence, "{row:?}");
         let commitless = first_keys(edits) == [Some("revision")];
         assert_eq!(reads.len(), if commitless { 0 } else { 3 }, "{row:?}");
     }
     assert_eq!(carried, 4, "the rows on which the script gives reasons");
-    let [edits, table, ..] = items(&off_shape[1]) else {
-        panic!("a row of edits and a table");
-    };
-    let fault = registered(edits, table)
-        .0
-        .expect_err("a revision of 5 is a fault");
-    assert_eq!(
-        fault.sentence().to_string(),
-        "the campaign's revision holds no text commit"
-    );
     assert_eq!(
         outcome("all held").expect("the reasons"),
         Vec::<String>::new()

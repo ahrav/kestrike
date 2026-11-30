@@ -2,8 +2,7 @@
 //! at its commit.
 //!
 //! [`admit_hosts`] reads the outcome file each host names, and [`registration`] reads blobs through the
-//! caller's `held`. The checks read each [`Object`] as a set of keys, so each object they are given
-//! must hold each key once.
+//! caller's `held`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -34,25 +33,20 @@ pub fn campaign_id(
     patch: &Text,
     baseline: Option<[&Text; 2]>,
 ) -> Result<Text, Refusal> {
-    let mut joined = String::new();
-    let parts = digests
-        .into_iter()
-        .chain([commit, patch])
-        .chain(baseline.into_iter().flatten());
-    for (at, part) in parts.enumerate() {
-        let Some(part) = part.to_str() else {
-            return Err(Refusal::fault(text!(
-                "the campaign id's part ",
-                part.repr(),
-                " holds a lone surrogate, which has no UTF-8 form"
-            )));
-        };
-        if at > 0 {
-            joined.push('/');
-        }
-        joined.push_str(part);
+    let parts = move || {
+        digests
+            .into_iter()
+            .chain([commit, patch])
+            .chain(baseline.into_iter().flatten())
+    };
+    if let Some(part) = parts().find(|part| part.to_str().is_none()) {
+        return Err(Refusal::fault(text!(
+            "the campaign id's part ",
+            part.repr(),
+            " holds a lone surrogate, which has no UTF-8 form"
+        )));
     }
-    let mut id = hexdigest(joined.as_bytes());
+    let mut id = hexdigest(Text::join("/", parts()).as_bytes());
     id.truncate(16);
     Ok(text!("measure-", id))
 }
@@ -295,8 +289,6 @@ fn distinct(hosts: &[Value], key: &str) -> bool {
     })
 }
 
-static NULL: Value = Value::Null;
-
 struct Host<'a> {
     id: &'a Text,
     instance: &'a Text,
@@ -363,7 +355,8 @@ struct Entry<'h, 'a> {
 /// reason per host, from the first pass's reasons and digests: a CPU family with other than one
 /// reference host, a reference host with a reason of its own, or an outcome digest other than the
 /// reference's. Each host's outcome file receives one read, in list order. A later host with an
-/// earlier host's `id` replaces that host's entry and digest at the entry's position.
+/// earlier host's `id` replaces that host's entry and digest at the entry's position. `admitted` is
+/// true for a host with no reason after the second pass.
 ///
 /// # Errors
 ///
@@ -398,30 +391,27 @@ pub fn admit_hosts(hosts: &[Value], family: &Value) -> Result<Object, Refusal> {
         .iter()
         .map(|entry| entry.reasons.is_empty())
         .collect();
-    let mut references: BTreeMap<&Text, Vec<(usize, &Text)>> = BTreeMap::new();
+    let mut references: BTreeMap<&Text, Vec<usize>> = BTreeMap::new();
     for (host, &at) in hosts.iter().zip(&place_of) {
         if host.reference {
-            references
-                .entry(host.cpu_family)
-                .or_default()
-                .push((at, host.id));
+            references.entry(host.cpu_family).or_default().push(at);
         }
     }
     for (host, &at) in hosts.iter().zip(&place_of) {
         let found = references
             .get(host.cpu_family)
             .map_or(&[][..], Vec::as_slice);
-        let reason = match found {
-            [(first, reference)] if !alone[*first] => Some(text!(
+        let reason = match *found {
+            [first] if !alone[first] => Some(text!(
                 "reference host ",
-                reference,
+                entries[first].host.id,
                 " is not admitted on its own"
             )),
-            [(first, reference)] if entries[at].digest != entries[*first].digest => Some(text!(
+            [first] if entries[at].digest != entries[first].digest => Some(text!(
                 "host ",
                 host.id,
                 "'s outcome digest differs from reference host ",
-                reference,
+                entries[first].host.id,
                 "'s"
             )),
             [_] => None,
@@ -477,10 +467,10 @@ fn own_reasons<'a>(
             str_of(family)
         ));
     }
-    let outcome = host.members.get("outcome").unwrap_or(&NULL);
+    let outcome = host.members.get("outcome").unwrap_or(&Value::Null);
     let what = text!("host ", host.id, " outcome file");
     let digest = match evidence_problem(outcome, &what)? {
-        Ok(_) => sha256_of(outcome),
+        Ok(_) => text_at(outcome, "sha256"),
         Err(problem) => {
             reasons.push(problem);
             None
@@ -501,10 +491,6 @@ fn text_at<'a>(value: &'a Value, key: &str) -> Option<&'a Text> {
         Some(Value::String(text)) => Some(text),
         _ => None,
     }
-}
-
-fn sha256_of(reference: &Value) -> Option<&Text> {
-    text_at(reference, "sha256")
 }
 
 fn admissions(entries: Vec<Entry<'_, '_>>) -> Object {
@@ -530,7 +516,8 @@ fn admissions(entries: Vec<Entry<'_, '_>>) -> Object {
 /// campaign's pin; an empty list means the commit holds all three. `held` returns the blob at a
 /// commit and a repository path, `None` where the commit lacks the path. `registration` asks it for
 /// `verification/measurement/<kind>.json` at `revision.commit`, for each kind in the order of
-/// [`KINDS`], and compares the digests after the three reads.
+/// [`KINDS`], and compares the digests after the three reads. `held` keeps the bound on a blob's size,
+/// and `registration` hashes each blob before its next read.
 ///
 /// # Errors
 ///
@@ -547,10 +534,10 @@ pub fn registration(
             "the campaign's revision holds no text commit",
         )));
     };
-    let mut blobs = Vec::with_capacity(KINDS.len());
+    let mut digests = Vec::with_capacity(KINDS.len());
     for kind in KINDS {
         match held(commit, &text!(RECORDS_PATH, "/", kind, ".json")) {
-            Ok(blob) => blobs.push(blob),
+            Ok(blob) => digests.push(blob.map(|data| hexdigest(&data))),
             Err(refusal) if refusal.kind() == Kind::Refused => {
                 return Ok(vec![text!(
                     refusal.sentence(),
@@ -561,7 +548,7 @@ pub fn registration(
         }
     }
     let mut reasons = Vec::new();
-    for (kind, blob) in KINDS.into_iter().zip(blobs) {
+    for (kind, found) in KINDS.into_iter().zip(digests) {
         let Some((version, sha256)) = pin_of(campaign, kind) else {
             return Err(Refusal::fault(text!(
                 "the campaign's ",
@@ -569,7 +556,7 @@ pub fn registration(
                 " holds no integer version and text sha256"
             )));
         };
-        if blob.is_none_or(|data| *sha256 != hexdigest(&data).as_str()) {
+        if found.is_none_or(|found| *sha256 != found.as_str()) {
             reasons.push(text!(
                 "commit ",
                 commit,
