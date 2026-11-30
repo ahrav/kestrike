@@ -19,6 +19,7 @@ use sys::{
     spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS as EXCLUSIVE_ACCESS,
 };
 
+use super::super::acceptance::{AcceptedIdentity, DeviceAcceptance, Supply, mechanism};
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
     SubmitRefusal,
@@ -35,14 +36,14 @@ use super::super::reservation::{ReservationCommand, ReservationLimits, check_rep
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
-use super::checks::{disconnect_outcome, identity_matches, refusal_for};
+use super::checks::{
+    RecordedIdentity, disconnect_outcome, identity_matches, recorded_identity, refusal_for,
+};
 use super::limits::{Limits, LimitsError};
 use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
-use crate::bind::{
-    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, serial_of,
-};
+use crate::bind::{AttachAuthority, DEVICE_LOCKS, DeviceLock, Host, NvmeBinding, OwnerLock};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
@@ -101,7 +102,7 @@ impl SpdkConfig {
 /// marked attached, so no later driver in the process reaches it, and the
 /// registration keeps a lease for it that nothing returns, so neither the
 /// registration's undo nor the environment's finish runs under it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpdkAttachError {
     /// A timeout threshold or the depth is zero.
     Config,
@@ -120,8 +121,7 @@ pub enum SpdkAttachError {
     DeviceLock(std::io::ErrorKind),
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
-    /// Attachment requires a recorded `ebs` volume and a live controller whose serial, model, PCI identity and namespace match the record.
-    Identity,
+    Identity(IdentityPart),
     Limits(LimitsError),
     /// The live geometry differs from the recorded geometry.
     Geometry,
@@ -135,6 +135,29 @@ pub enum SpdkAttachError {
     HostIdUnconfirmed(HostIdFailure),
     /// Attachment requires the recorded address's driver link to resolve to `vfio-pci`.
     KernelBinding,
+    /// A recorded [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) stops attachment before Get Features and qpair creation.
+    Unsupplied(Box<DeviceAcceptance>),
+}
+
+/// Each `read` field holds the observed value for the failed check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdentityPart {
+    /// The mappings file records no NVMe device.
+    Record,
+    /// The identity table has no row for the recorded kind and PCI pair.
+    Row,
+    /// The row's serial is the volume ID, and the recorded serial differs from the volume's `vol` form.
+    SerialRule,
+    /// SPDK returned no controller Identify data.
+    Controller,
+    /// The controller holds no namespace of the recorded ID.
+    Namespace,
+    /// `read` is `None` when the field fails to decode as text.
+    Serial { read: Option<String> },
+    /// `read` is `None` when the field fails to decode as text.
+    Model { read: Option<String> },
+    /// `read` is `None` when SPDK reports no PCI pair.
+    Pci { read: Option<(u16, u16)> },
 }
 
 /// Why the attach-time Get Features left the host identifier unconfirmed.
@@ -283,6 +306,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     event: Option<ControllerEvent>,
     /// The attached device and the Identify data copied during attach.
     facts: AttachFacts,
+    /// The record the attach formed from `facts`.
+    acceptance: DeviceAcceptance,
     /// The device lock of `address`, held from attach until a successful detach or the driver's drop.
     device: Option<DeviceLock>,
     /// A pause the next quiesce takes after the disable started and before it reads the registers.
@@ -431,6 +456,11 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Ok(disk)
     }
 
+    /// The record the attach formed, with a mechanism for every supply.
+    pub fn acceptance(&self) -> &DeviceAcceptance {
+        &self.acceptance
+    }
+
     #[cfg(test)]
     pub(crate) fn attach_qualification(
         host: &Host,
@@ -462,15 +492,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
-        let binding = mappings.nvme.as_ref().ok_or(SpdkAttachError::Identity)?;
-        // The driver uses EBS-specific identity checks.
-        if binding.kind != DeviceKind::Ebs {
-            return Err(SpdkAttachError::Identity);
-        }
+        let binding =
+            (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
         if admitted.is_some_and(|volume| volume != binding.volume) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
-        let serial = serial_of(&binding.volume).ok_or(SpdkAttachError::Identity)?;
+        let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;
         if host.driver(&binding.bdf).as_deref() != Some(crate::bind::VFIO) {
             return Err(SpdkAttachError::KernelBinding);
         }
@@ -504,7 +531,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             Self::configured(
                 ctrlr,
                 binding,
-                &serial,
+                &expected,
                 config,
                 reservation_limits,
                 own,
@@ -522,7 +549,8 @@ struct Configured {
     limits: Limits,
     qpair: NonNull<sys::spdk_nvme_qpair>,
     slots: Slots,
-    identify: IdentifySnapshot,
+    facts: AttachFacts,
+    acceptance: DeviceAcceptance,
 }
 
 impl<'l, N: Native> SpdkDisk<'l, N> {
@@ -545,7 +573,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     pub(super) unsafe fn configured(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         binding: &NvmeBinding,
-        serial: &str,
+        expected: &RecordedIdentity,
         config: SpdkConfig,
         reservation_limits: ReservationLimits,
         own: Pair,
@@ -558,7 +586,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             Self::configure(
                 ctrlr,
                 binding,
-                serial,
+                expected,
                 config,
                 reservation_limits,
                 own.exhid,
@@ -610,15 +638,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             stop: None,
             event: None,
             device: None,
-            facts: AttachFacts {
-                identity: AttachedIdentity {
-                    serial: serial.to_owned(),
-                    nsid: binding.nsid,
-                    sector_size: binding.sector_size,
-                    capacity: binding.capacity,
-                },
-                identify: configured.identify,
-            },
+            facts: configured.facts,
+            acceptance: configured.acceptance,
             #[cfg(test)]
             stall: None,
             _lock: PhantomData,
@@ -627,10 +648,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         })
     }
 
-    /// Re-identifies the connected controller and its namespace, copies both
-    /// Identify structures, derives the limits, allocates the I/O qpair and
-    /// registers the timeout callback. The copy precedes every later native
-    /// call, so the snapshot holds the data the identity check read.
+    /// `expected` supplies the controller identity and `binding` the namespace ID and geometry.
+    /// `IdentifyRaw::capture` copies controller data from the same Identify structure that `identity_matches`
+    /// reads, and the acceptance record uses that copy. A record that holds [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) ends the
+    /// configuration before `configure` confirms the host ID or allocates a qpair. The CTRATT and reservation share
+    /// checks refuse only on a kind with an ownership mechanism; `DeviceAcceptance::form` receives `share_fits` on
+    /// every kind.
     ///
     /// # Safety
     ///
@@ -640,28 +663,28 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     unsafe fn configure(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         binding: &NvmeBinding,
-        serial: &str,
+        expected: &RecordedIdentity,
         config: SpdkConfig,
         reservation_limits: ReservationLimits,
         exhid: Exhid,
         request: NonNull<AdminRequest<16>>,
     ) -> Result<Configured, SpdkAttachError> {
+        use SpdkAttachError::Identity;
         // SAFETY: the controller's identity data and namespace live as long as it stays attached, and no admin completion runs in this block, so nothing writes either structure during the copy.
         let (matched, ns, raw) = unsafe {
             let data = N::controller_data(ctrlr.as_ptr());
-            let identity = data.as_ref().ok_or(SpdkAttachError::Identity)?;
+            let identity = data.as_ref().ok_or(Identity(IdentityPart::Controller))?;
             let pci = N::pci_ids(ctrlr.as_ptr());
             let ns = NonNull::new(N::namespace(ctrlr.as_ptr(), binding.nsid))
-                .ok_or(SpdkAttachError::Identity)?;
-            let matched = identity_matches(&identity.sn, &identity.mn, pci, serial);
+                .ok_or(Identity(IdentityPart::Namespace))?;
+            let matched = identity_matches(&identity.sn, &identity.mn, pci, expected);
             let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), binding.nsid);
             (matched, ns, raw)
         };
-        if !matched {
-            return Err(SpdkAttachError::Identity);
-        }
+        matched.map_err(Identity)?;
         let raw = raw.ok_or(SpdkAttachError::Capture)?;
-        if raw.ctratt() & 1 == 0 {
+        let reserves = mechanism(expected.kind, Supply::Ownership).is_some();
+        if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
         let mut qopts = sys::spdk_nvme_io_qpair_opts::default();
@@ -670,9 +693,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         let limits = facts
             .limits(config.queue_depth)
             .map_err(SpdkAttachError::Limits)?;
-        if reservation_limits.commands() >= limits.depth
-            || reservation_limits.report_bytes() > limits.transfer
-        {
+        let share_fits = reservation_limits.commands() < limits.depth
+            && reservation_limits.report_bytes() <= limits.transfer;
+        if reserves && !share_fits {
             return Err(SpdkAttachError::ReservationLimits);
         }
         let capacity = facts.sectors.checked_mul(u64::from(facts.sector_size));
@@ -687,6 +710,28 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 command: limits.transfer,
             },
         );
+        let facts = AttachFacts {
+            identity: AttachedIdentity {
+                serial: expected.serial.clone(),
+                nsid: binding.nsid,
+                sector_size: binding.sector_size,
+                capacity: binding.capacity,
+            },
+            identify,
+        };
+        let accepted = AcceptedIdentity {
+            address: binding.bdf.clone(),
+            serial: expected.serial.clone(),
+            model: expected.model.to_owned(),
+            pci: expected.pci,
+            nsid: binding.nsid,
+            sector_size: binding.sector_size,
+            capacity: binding.capacity,
+        };
+        let acceptance = DeviceAcceptance::form(expected.kind, accepted, &facts, share_fits);
+        if acceptance.unsupplied() {
+            return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
+        }
         // SAFETY: the caller's contract; with no qpair allocated, the confirmation's callback is the only
         // application callback its admin polls run.
         unsafe {
@@ -721,7 +766,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             limits,
             qpair,
             slots,
-            identify,
+            facts,
+            acceptance,
         })
     }
 }
@@ -869,6 +915,40 @@ impl<N: Native> SpdkDisk<'_, N> {
             attached().insert(address.to_owned()),
             "{address} is already attached"
         );
+        let facts = AttachFacts {
+            identity: AttachedIdentity {
+                serial: "vol0".to_owned(),
+                nsid: 1,
+                sector_size: limits.sector_size,
+                capacity: limits.capacity,
+            },
+            identify: IdentifySnapshot::new(
+                IdentifyRaw::from_parts(
+                    1,
+                    Box::new([0; IDENTIFY_LEN]),
+                    Box::new([0; IDENTIFY_LEN]),
+                ),
+                TransferLimits {
+                    namespace_max: limits.transfer,
+                    boundary: 0,
+                    command: limits.transfer,
+                },
+            ),
+        };
+        let acceptance = DeviceAcceptance::form(
+            crate::bind::DeviceKind::Ebs,
+            AcceptedIdentity {
+                address: address.to_owned(),
+                serial: facts.identity.serial.clone(),
+                model: String::new(),
+                pci: (0, 0),
+                nsid: 1,
+                sector_size: limits.sector_size,
+                capacity: limits.capacity,
+            },
+            &facts,
+            true,
+        );
         Self {
             authority: None,
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
@@ -897,26 +977,8 @@ impl<N: Native> SpdkDisk<'_, N> {
             stop: None,
             event: None,
             device: None,
-            facts: AttachFacts {
-                identity: AttachedIdentity {
-                    serial: "vol0".to_owned(),
-                    nsid: 1,
-                    sector_size: limits.sector_size,
-                    capacity: limits.capacity,
-                },
-                identify: IdentifySnapshot::new(
-                    IdentifyRaw::from_parts(
-                        1,
-                        Box::new([0; IDENTIFY_LEN]),
-                        Box::new([0; IDENTIFY_LEN]),
-                    ),
-                    TransferLimits {
-                        namespace_max: limits.transfer,
-                        boundary: 0,
-                        command: limits.transfer,
-                    },
-                ),
-            },
+            facts,
+            acceptance,
             stall: None,
             _lock: PhantomData,
             _owner_thread: PhantomData,

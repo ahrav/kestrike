@@ -2,7 +2,7 @@
 
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::certify::disable_proven;
-use super::checks::{disconnect_outcome, identity_matches, refusal_for};
+use super::checks::{RecordedIdentity, disconnect_outcome, identity_matches, refusal_for};
 use super::disk::SpdkConfig;
 
 fn field<const N: usize>(text: &str, pad: u8) -> [i8; N] {
@@ -15,39 +15,72 @@ fn field<const N: usize>(text: &str, pad: u8) -> [i8; N] {
 
 const PCI: Option<(u16, u16)> = Some((0x1d0f, 0x8061));
 
+fn recorded(serial: &str) -> RecordedIdentity {
+    RecordedIdentity {
+        kind: crate::bind::DeviceKind::Ebs,
+        serial: serial.to_owned(),
+        model: "Amazon Elastic Block Store",
+        pci: (0x1d0f, 0x8061),
+    }
+}
+
 #[test]
 fn identity_needs_the_serial_model_and_pci_identity_of_the_recorded_volume() {
     let model = field::<40>("Amazon Elastic Block Store", b' ');
     for serial in [field::<20>("vol0abc", b' '), field::<20>("vol0abc", 0)] {
         assert!(
-            identity_matches(&serial, &model, PCI, "vol0abc"),
+            identity_matches(&serial, &model, PCI, &recorded("vol0abc")).is_ok(),
             "space or NUL padding"
         );
     }
     let serial = field::<20>("vol0abc", b' ');
     assert!(
-        !identity_matches(&field::<20>("vol0abd", b' '), &model, PCI, "vol0abc"),
+        identity_matches(
+            &field::<20>("vol0abd", b' '),
+            &model,
+            PCI,
+            &recorded("vol0abc")
+        )
+        .is_err(),
         "a reused BDF with another volume"
     );
-    assert!(!identity_matches(
-        &serial,
-        &field::<40>("Amazon EC2 NVMe Instance Storage", b' '),
-        PCI,
-        "vol0abc"
-    ));
-    assert!(!identity_matches(
-        &serial,
-        &model,
-        Some((0x1d0f, 0xcd00)),
-        "vol0abc"
-    ));
-    assert!(!identity_matches(&serial, &model, None, "vol0abc"));
     assert!(
-        !identity_matches(&field::<20>(" vol0abc", b' '), &model, PCI, "vol0abc"),
+        identity_matches(
+            &serial,
+            &field::<40>("Amazon EC2 NVMe Instance Storage", b' '),
+            PCI,
+            &recorded("vol0abc")
+        )
+        .is_err()
+    );
+    assert!(
+        identity_matches(
+            &serial,
+            &model,
+            Some((0x1d0f, 0xcd00)),
+            &recorded("vol0abc")
+        )
+        .is_err()
+    );
+    assert!(identity_matches(&serial, &model, None, &recorded("vol0abc")).is_err());
+    assert!(
+        identity_matches(
+            &field::<20>(" vol0abc", b' '),
+            &model,
+            PCI,
+            &recorded("vol0abc")
+        )
+        .is_err(),
         "a leading space is part of the reported serial"
     );
     assert!(
-        !identity_matches(&field::<20>("vol0abc\0x", 0), &model, PCI, "vol0abc"),
+        identity_matches(
+            &field::<20>("vol0abc\0x", 0),
+            &model,
+            PCI,
+            &recorded("vol0abc")
+        )
+        .is_err(),
         "a byte after an interior NUL is part of the reported serial"
     );
 }

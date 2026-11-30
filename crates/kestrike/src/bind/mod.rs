@@ -144,6 +144,8 @@ mod identity;
 mod identity_tests;
 mod kind;
 #[cfg(test)]
+mod kind_guard_tests;
+#[cfg(test)]
 mod kind_tests;
 mod lock;
 #[cfg(test)]
@@ -232,8 +234,8 @@ pub use binder::{
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use host::serial_of;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_volume_id};
-pub(crate) use identity::ControllerIdentity;
 pub use identity::{Controller, IdentityError};
+pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OwnerLock};

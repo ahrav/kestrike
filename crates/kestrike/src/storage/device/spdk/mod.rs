@@ -101,7 +101,7 @@ mod stop_tests;
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
-pub use disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
+pub use disk::{HostIdFailure, IdentityPart, SpdkAttachError, SpdkConfig, SpdkDisk};
 pub use limits::LimitsError;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]

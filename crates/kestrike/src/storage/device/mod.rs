@@ -41,6 +41,9 @@
 //! - An [`IdentifySnapshot`] owns the Identify bytes a driver captured at attach and decodes them only through [`IdentifyFacts::decode`]; [`completion_is_durable`] admits the `completion-without-volatile-cache` profile only for whole, decodable evidence that matches the attached device and reports no volatile write cache, and [`PersistenceProfile::derive`] builds that profile from the [`AttachFacts`] the driver returned.
 //! - [`SpdkDisk`] is the production [`Disk`]: the SPDK NVMe poll-mode driver with one I/O qpair on the EBS controller bound to `vfio-pci`; its `spdk` module states the driver's invariants.
 
+mod acceptance;
+#[cfg(test)]
+mod acceptance_tests;
 mod area;
 #[cfg(kani)]
 mod area_kani;
@@ -138,6 +141,10 @@ mod table_tests;
 mod table_unaligned_tests;
 mod torn_write;
 
+pub use acceptance::{
+    AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
+    Observation, OwnershipReading, Supply, SupplyRefusal, SupplySlot, SupplyVerdict, mechanism,
+};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -184,7 +191,7 @@ pub use reservation::{
 pub use spdk::CanaryError;
 pub use spdk::connect;
 pub use spdk::{
-    EbsStatistics, HostIdFailure, LatencyBin, LatencyHistogram, LimitsError, Reading,
+    EbsStatistics, HostIdFailure, IdentityPart, LatencyBin, LatencyHistogram, LimitsError, Reading,
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
 };
 pub(crate) use spdk::{Native, Spdk};
