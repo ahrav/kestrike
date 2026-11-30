@@ -40,9 +40,9 @@ pub fn identity_values(key: &Text) -> Object {
 /// stage of that name, else its field.
 ///
 /// `cells` maps a cell key, the text of its [`IDENTITY`] values, to its judged entry. Each entry in
-/// order fills the row of its key's `evidence` and `class` whose name is its key's `field`, a slash
-/// and its `stratum`, if that row exists. A field containing a slash can therefore fill a row of
-/// another name. A row that reads `unrun` takes the entry's verdict and a row with any other value
+/// order fills the row of its key's `evidence` and `class` whose name its key's `field` and
+/// `stratum` join to with a slash, if that row exists. A row that reads `unrun` takes the entry's
+/// verdict and a row with any other value
 /// takes [`worst`] of the two. Dropping parsed key values in `columns` can overflow a small thread
 /// stack when a key nests near [`json::MAX_DEPTH`] levels.
 ///
