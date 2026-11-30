@@ -1,10 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use super::{parse_samples, per_request, summarize};
+use super::{GRANTS, parse_samples, per_request, summarize};
 use crate::decimal::Decimal;
 use crate::hit_gate::{Kind, QUANTILES, Refusal, Sample, microseconds};
 use crate::json::{self, Integer, Object, Value};
+use crate::measurement_frame::edits_support::apply;
+use crate::measurement_frame::numbers_support::word as text_of;
 use crate::measurement_frame::records_support::committed;
 use crate::measurement_frame::samples_support::{qualification, samples_file};
 use crate::measurement_frame::test_support::{items, members};
@@ -27,6 +29,13 @@ const STATED: [&str; 4] = [
     "a routed hit of records that are a text",
     "an edge naming a member that is a text",
     "a tail threshold that is a text",
+];
+
+/// The rows where the script writes U+0378 inside a list as `\u0378`, and the library writes U+0378
+/// literally.
+const ESCAPED: [&str; 2] = [
+    "the protocol's count as a list of an unassigned code point",
+    "a routed hit of a size that is a list of an unassigned code point",
 ];
 
 fn rows(name: &str) -> &'static [Value] {
@@ -60,13 +69,6 @@ fn count(value: &Value) -> u64 {
     }
 }
 
-fn text_of(value: &Value) -> &str {
-    match value {
-        Value::String(text) => text.to_str().expect("a text of scalar values"),
-        other => panic!("a text, not {other:?}"),
-    }
-}
-
 fn double(value: &Value) -> f64 {
     match text_of(value) {
         "nan" => f64::NAN,
@@ -74,16 +76,27 @@ fn double(value: &Value) -> f64 {
     }
 }
 
+/// The members of a summary entry that the recorded document writes as the bits of a double.
+const DOUBLES: [&str; 4] = ["threshold_ms", "rate", "low", "high"];
+
 /// `as_recorded` writes each float of `value` as the 16 hexadecimal digits of its bits, and every NaN
-/// as `nan`, the form of the recorded document.
+/// as `nan`, the form of the recorded document. It panics where an object holding `exceedances` holds
+/// a member named in [`DOUBLES`] with a non-float value.
 fn as_recorded(value: Value) -> Value {
     match value {
         Value::Float(float) if float.is_nan() => word("nan"),
         Value::Float(float) => word(&format!("{:016x}", float.to_bits())),
         Value::Array(values) => Value::Array(values.into_iter().map(as_recorded).collect()),
         Value::Object(object) => {
+            let edge = object.get("exceedances").is_some();
             let mut out = Object::new();
             for (key, value) in object.iter() {
+                assert!(
+                    !edge
+                        || !DOUBLES.iter().any(|name| *key == *name)
+                        || matches!(value, Value::Float(_)),
+                    "{key} is a float, not {value:?}"
+                );
                 out.insert(key.clone(), as_recorded(value.clone()));
             }
             Value::Object(out)
@@ -96,41 +109,9 @@ fn policy() -> &'static Value {
     committed().0.get(RecordKind::Policy).document()
 }
 
-fn child<'a>(node: &'a mut Value, key: &Value) -> &'a mut Value {
-    match (node, key) {
-        (Value::Object(object), Value::String(key)) => object
-            .get_mut(key.to_str().expect("a key of scalar values"))
-            .unwrap_or_else(|| panic!("the document holds {key:?}")),
-        (Value::Array(items), Value::Integer(at)) => {
-            &mut items[usize::try_from(count(&Value::Integer(at.clone()))).expect("an index")]
-        }
-        (node, key) => panic!("{key:?} names no member of {node:?}"),
-    }
-}
-
 fn edited(document: &Value, edits: &Value) -> Value {
     let mut document = document.clone();
-    for edit in items(edits) {
-        let [path, value] = items(edit) else {
-            panic!("an edit of a path and a value, not {edit:?}");
-        };
-        let (last, parents) = items(path).split_last().expect("a path of one key or more");
-        let mut node = &mut document;
-        for key in parents {
-            node = child(node, key);
-        }
-        let delete =
-            matches!(value, Value::Object(o) if o.get("delete") == Some(&Value::Bool(true)));
-        match (node, last) {
-            (Value::Object(object), Value::String(key)) if delete => {
-                object.remove(key.to_str().expect("a key of scalar values"));
-            }
-            (Value::Object(object), Value::String(key)) => {
-                object.insert(key.clone(), value.clone())
-            }
-            (node, key) => *child(node, key) = value.clone(),
-        }
-    }
+    apply(&mut document, edits);
     document
 }
 
@@ -474,7 +455,7 @@ fn each_recorded_summary_gives_the_recorded_bits() {
 fn each_recorded_case_gives_the_recorded_outcome() {
     for row in rows("cases") {
         let name = text_of(members(row).get("name").expect("a named case"));
-        if !STATED.contains(&name) {
+        if !STATED.contains(&name) && !ESCAPED.contains(&name) {
             let _ = checked(name);
         }
     }
@@ -511,6 +492,10 @@ fn protocol_requests_take_the_count_of_samples_as_an_integer_or_a_float_and_refu
     assert_eq!(
         refused("one request past the protocol's count"),
         "the samples file holds another line count than a header and the protocol's 9 requests, at most 4194304"
+    );
+    assert_eq!(
+        refused("the protocol's count of requests as a text"),
+        "the samples file holds another line count than a header and the protocol's ten requests, at most 4194304"
     );
 }
 
@@ -566,6 +551,7 @@ fn a_header_previous_is_none_or_a_digest() {
     taken(GOOD);
     taken("a header previous digest");
     assert_eq!(refused("a header previous of another text"), HEADER);
+    assert_eq!(refused("a header previous of a 64-digit integer"), HEADER);
 }
 
 #[test]
@@ -644,6 +630,11 @@ fn a_qualification_without_protocol_requests_is_a_fault_ahead_of_the_line_count(
         "the qualification holds no protocol.requests"
     );
     assert_eq!(refused("no final line feed"), LINES);
+    assert_eq!(
+        fault("a qualification without protocol requests over a taken file"),
+        "the qualification holds no protocol.requests"
+    );
+    taken(GOOD);
 }
 
 #[test]
@@ -658,6 +649,11 @@ fn an_unknown_workload_is_a_fault_behind_the_line_count_and_the_headers_parse() 
         refused("an unknown workload behind the header's parse")
             .starts_with("the samples header is not JSON: ")
     );
+    assert_eq!(
+        fault("a qualification without the file's workload"),
+        "the qualification holds no workload request-weighted"
+    );
+    taken(GOOD);
 }
 
 #[test]
@@ -699,6 +695,21 @@ fn records_without_a_length_are_a_fault_at_the_first_sample_that_reaches_the_rec
             .starts_with("a sample is not JSON: ")
     );
     taken("records without a length under a header alone");
+    assert_eq!(
+        refused("records without a length and a sample time as a float"),
+        SHAPE
+    );
+    for name in [
+        "records without a length and a sample record as a float",
+        "records without a length and a sample stratum outside the strata",
+        "records without a length and a sample end before admitted",
+    ] {
+        assert_eq!(
+            fault(name),
+            "the qualification's workload request-weighted holds records that have no length: 5",
+            "{name}"
+        );
+    }
 }
 
 fn stated(name: &str) -> String {
@@ -810,4 +821,232 @@ fn h_names_its_routed_errors_and_the_tail_every_error() {
     let residual = taken("residual errors");
     assert_eq!(reasons(&residual, H), Value::Array(Vec::new()));
     assert_eq!(reasons(&residual, TAIL), Value::Array(vec![sentence]));
+}
+
+#[test]
+fn the_line_count_is_refused_ahead_of_the_headers_parse_and_the_header_ahead_of_the_samples() {
+    assert_eq!(
+        refused("a first line that is no JSON without a final line feed"),
+        LINES
+    );
+    assert_eq!(refused("no bytes"), LINES);
+    assert_eq!(
+        refused("2^22 + 2 line feeds behind a first line that is no JSON"),
+        LINES
+    );
+    assert!(
+        refused("2^22 + 1 line feeds behind a first line that is no JSON")
+            .starts_with("the samples header is not JSON: ")
+    );
+    assert_eq!(
+        refused("a header key more before a sample line that is no JSON"),
+        HEADER
+    );
+    assert!(refused("a sample line that is no JSON").starts_with("a sample is not JSON: "));
+}
+
+#[test]
+fn per_request_faults_in_the_order_it_reads_its_inputs() {
+    assert_eq!(
+        fault("a routed hit of an empty record under a policy without h.edge"),
+        "the samples header's record 0 of workload request-weighted holds no size"
+    );
+    assert_eq!(
+        fault("a policy without h.edge"),
+        "the policy holds no h.edge object"
+    );
+    assert_eq!(
+        fault("a ceiling past the largest double under a policy without request_tail_edge_ms"),
+        "the edge threshold of p90 has no double in milliseconds"
+    );
+    assert_eq!(
+        fault("a policy without request_tail_edge_ms"),
+        "the policy holds no request_tail_edge_ms object"
+    );
+}
+
+fn h_summary(fields: &Value) -> &Object {
+    members(&items(members(fields).get(H).expect("the reader field H"))[0])
+}
+
+fn sizes(fields: &Value) -> Vec<String> {
+    members(h_summary(fields).get("sizes").expect("the sizes"))
+        .iter()
+        .map(|(key, _)| key.to_string())
+        .collect()
+}
+
+#[test]
+fn a_header_equal_to_the_workload_as_numbers_is_taken_and_keys_its_sizes_by_its_own_numbers() {
+    let fields = taken("a header of records and weights equal as numbers");
+    assert_eq!(sizes(&fields), ["15743", "241011", "8076", "8192.0"]);
+    taken("a header requests other than its count of samples");
+    assert_eq!(sizes(&taken(TEN_HITS)), ["15743", "241011", "8076", "8192"]);
+}
+
+#[test]
+fn h_routes_by_the_headers_source_and_keys_records_of_one_size_together() {
+    let fields = taken("routed hits of distinct send, attempt and admission times");
+    let h = h_summary(&fields);
+    assert_eq!(
+        members(h.get("strata").expect("the strata")).get("hit"),
+        Some(&number(100))
+    );
+    assert_eq!(
+        members(h.get("residual").expect("the residual")).get("hit"),
+        Some(&number(15))
+    );
+    assert_eq!(sizes(&fields), ["15743", "241011", "8076", "8192"]);
+    let fields = taken("routed hits of two records of one size");
+    assert_eq!(sizes(&fields), ["15743", "241011", "8192"]);
+    let joined = entry(
+        members(h_summary(&fields).get("sizes").expect("the sizes")),
+        "8192",
+    );
+    assert_eq!(joined.get("requests"), Some(&number(50)));
+}
+
+fn renamed(value: Value, from: &str, to: &str) -> Value {
+    match value {
+        Value::Array(values) => Value::Array(
+            values
+                .into_iter()
+                .map(|value| renamed(value, from, to))
+                .collect(),
+        ),
+        Value::Object(object) => {
+            let mut out = Object::new();
+            for (key, value) in object.iter() {
+                let key = if *key == from {
+                    Text::from(to)
+                } else {
+                    key.clone()
+                };
+                out.insert(key, renamed(value.clone(), from, to));
+            }
+            Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+#[test]
+fn a_code_point_unicode_13_leaves_unassigned_inside_a_list_stands_unescaped() {
+    let row = case(ESCAPED[0]);
+    let outcome = members(row.get("outcome").expect("the case holds an outcome"));
+    let recorded = text_of(outcome.get("refused").expect("the script refuses the case"));
+    let sentence = match run(row) {
+        Err(refusal) if refusal.kind() == Kind::Refused => refusal.sentence().to_string(),
+        other => panic!("{} is refused, not {other:?}", ESCAPED[0]),
+    };
+    assert_ne!(sentence, recorded);
+    assert_eq!(sentence, recorded.replace("\\u0378", "\u{378}"));
+    let row = case(ESCAPED[1]);
+    let outcome = members(row.get("outcome").expect("the case holds an outcome"));
+    let recorded = outcome.get("value").expect("the script takes the case");
+    let observed = run(row).expect("the library takes the case");
+    assert_ne!(&observed, recorded);
+    assert_eq!(&renamed(observed, "['\u{378}']", "['\\u0378']"), recorded);
+}
+
+#[test]
+fn samples_file_writes_the_bytes_of_the_scripts_samples_file() {
+    let recorded = |name: &str| text_of(case(name).get("data").expect("the case holds its bytes"));
+    let file = samples_file(&[700; 10], "hit", "request-weighted", 0, &[]);
+    assert_eq!(String::from_utf8(file).expect("UTF-8"), recorded(GOOD));
+    let file = samples_file(&[], "hit", "request-weighted", 0, &[]);
+    assert_eq!(
+        String::from_utf8(file).expect("UTF-8"),
+        recorded("a header alone")
+    );
+}
+
+#[test]
+fn the_recorded_document_holds_every_row_the_recorder_writes() {
+    assert_eq!(rows("summarize").len(), 57);
+    assert_eq!(rows("cases").len(), 112);
+    let mut counts = BTreeMap::new();
+    for row in rows("summarize") {
+        if let n @ Value::Integer(_) = &items(row)[0] {
+            *counts.entry(count(n)).or_insert(0) += 1;
+        }
+    }
+    assert_eq!(
+        counts,
+        BTreeMap::from([(0, 9), (9, 9), (10, 9), (999, 9), (1000, 9), (10_000, 9)])
+    );
+    let rich: BTreeSet<&str> = rows("cases")
+        .iter()
+        .map(|row| text_of(members(row).get("name").expect("a named case")))
+        .filter(|name| name.starts_with("every stratum"))
+        .collect();
+    assert_eq!(rich.len(), 5);
+}
+
+#[test]
+#[should_panic(expected = "rate is a float")]
+fn a_recorded_double_is_met_by_a_float_alone() {
+    let mut entry = Object::new();
+    entry.insert("exceedances", number(1));
+    entry.insert("rate", word("3fe0000000000000"));
+    as_recorded(Value::Object(entry));
+}
+
+fn granting<R>(grants: usize, call: impl FnOnce() -> R) -> R {
+    GRANTS.with(|cell| cell.set(Some(grants)));
+    let result = call();
+    GRANTS.with(|cell| cell.set(None));
+    result
+}
+
+fn refusal(result: Result<Value, Refusal>) -> (Kind, String) {
+    match result {
+        Err(refusal) => (refusal.kind(), refusal.sentence().to_string()),
+        Ok(value) => panic!("a refusal, not {value:?}"),
+    }
+}
+
+#[test]
+fn a_refused_reservation_of_the_samples_is_a_fault_behind_every_refusal_of_the_lines() {
+    let at = |name: &str, grants| refusal(granting(grants, || run(case(name))));
+    assert_eq!(
+        at(GOOD, 0),
+        (
+            Kind::Fault,
+            "the samples of the file do not fit in memory".to_owned()
+        )
+    );
+    let (kind, sentence) = at("a sample line that is no JSON", 0);
+    assert_eq!(kind, Kind::Refused);
+    assert!(sentence.starts_with("a sample is not JSON: "), "{sentence}");
+    assert_eq!(
+        at("a malformed sample before a sample", 0),
+        (Kind::Refused, SHAPE.to_owned())
+    );
+    taken(GOOD);
+}
+
+#[test]
+fn each_refused_reservation_of_per_request_is_a_fault_that_names_its_list() {
+    let data = samples_file(&[700], "hit", "request-weighted", 0, &[]);
+    let call = || {
+        per_request(&data, &request_weighted(), policy(), qualification(), 2.0)
+            .map(|fields| as_recorded(self::fields(fields)))
+    };
+    for (grants, list) in [
+        (0, "the samples of the file"),
+        (1, "the latencies of a stratum"),
+        (5, "the hit latencies of a record size"),
+        (6, "the routed hit latencies"),
+    ] {
+        assert_eq!(
+            refusal(granting(grants, call)),
+            (Kind::Fault, format!("{list} do not fit in memory")),
+            "{grants}"
+        );
+    }
+    assert_eq!(
+        granting(7, call).expect("both reader fields"),
+        call().expect("both reader fields")
+    );
 }

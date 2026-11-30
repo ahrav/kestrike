@@ -26,6 +26,11 @@ const NO_THRESHOLD: &str = "the policy declares no edge threshold for this quant
 /// count over the count of values, and `low` and `high`, the edges of [`wilson`] at `z`. An `edge`
 /// entry without a threshold adds `reason`.
 ///
+/// # Panics
+///
+/// In a build with debug assertions, [`quantile`] panics on `values` out of ascending order, so
+/// `summarize` does where an entry is of the `quantile` kind.
+///
 /// # Errors
 ///
 /// `summarize` propagates a fault of [`wilson`], and returns a fault where [`ms`] gives no `f64` for an
@@ -226,10 +231,10 @@ fn checked_samples(
 ) -> Result<Vec<Sample>, Refusal> {
     let what = Text::from("a sample");
     let mut samples = Vec::new();
-    reserve(&mut samples, count, "the samples of the file")?;
+    let unreserved = reserve(&mut samples, count, "the samples of the file").err();
     let length = python::len(records);
-    // The first sample-validation failure takes effect only if every line parses, so a later line that
-    // is no JSON refuses the file with the parse's sentence.
+    // The first sample-validation failure, then a refused reservation, takes effect only if every line
+    // parses, so a later line that is no JSON refuses the file with the parse's sentence.
     let mut failed = None;
     for line in body.split_inclusive(|&byte| byte == b'\n') {
         let value = parse(line.strip_suffix(b"\n").unwrap_or(line), &what)?;
@@ -237,7 +242,8 @@ fn checked_samples(
             continue;
         }
         match typed(&value, records, length, workload) {
-            Ok(Some(sample)) => samples.push(sample),
+            Ok(Some(sample)) if unreserved.is_none() => samples.push(sample),
+            Ok(Some(_)) => {}
             Ok(None) => {
                 failed = Some(Refusal::refused(Text::from(
                     "a sample is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]",
@@ -246,7 +252,7 @@ fn checked_samples(
             Err(fault) => failed = Some(fault),
         }
     }
-    failed.map_or(Ok(samples), Err)
+    failed.or(unreserved).map_or(Ok(samples), Err)
 }
 
 fn typed(
@@ -339,9 +345,13 @@ pub fn per_request(
     }
     let mut routed = [0_usize; STRATA.len()];
     let mut residual = [0_usize; STRATA.len()];
-    let mut sizes: BTreeMap<Text, Vec<u64>> = BTreeMap::new();
-    for sample in &samples {
-        let (stratum, latency) = (sample.stratum(), latency_us(sample));
+    // `sizes` maps each size text to an index of `lists`, and `known` maps each record to the index of
+    // its size, so `size` reads a record's size at the record's first routed hit.
+    let mut sizes: BTreeMap<Text, usize> = BTreeMap::new();
+    let mut lists: Vec<Vec<u64>> = Vec::new();
+    let mut known: BTreeMap<u64, usize> = BTreeMap::new();
+    for sample in samples {
+        let (stratum, latency) = (sample.stratum(), latency_us(&sample));
         buckets[stratum as usize].push(latency);
         if sample.source() != source {
             residual[stratum as usize] += 1;
@@ -349,14 +359,25 @@ pub fn per_request(
         }
         routed[stratum as usize] += 1;
         if stratum == Stratum::Hit {
-            let size = sizes
-                .entry(size(records, sample.record(), workload)?)
-                .or_default();
-            reserve(size, 1, "the hit latencies of a record size")?;
-            size.push(latency);
+            let at = match known.get(&sample.record()) {
+                Some(&at) => at,
+                None => {
+                    let next = sizes.len();
+                    let at = *sizes
+                        .entry(size(records, sample.record(), workload)?)
+                        .or_insert(next);
+                    if at == lists.len() {
+                        lists.push(Vec::new());
+                    }
+                    known.insert(sample.record(), at);
+                    at
+                }
+            };
+            reserve(&mut lists[at], 1, "the hit latencies of a record size")?;
+            lists[at].push(latency);
         }
     }
-    for values in buckets.iter_mut().chain(sizes.values_mut()) {
+    for values in buckets.iter_mut().chain(lists.iter_mut()) {
         values.sort_unstable();
     }
     let edge = edge_limits(policy, spec, workload)?;
@@ -366,23 +387,23 @@ pub fn per_request(
         routed[Stratum::Hit as usize],
         "the routed hit latencies",
     )?;
-    hits.extend(sizes.values().flatten());
+    hits.extend(lists.iter().flatten());
     hits.sort_unstable();
     let mut h = Object::new();
     h.insert("strata", by_stratum(routed));
     h.insert("residual", by_stratum(residual));
     h.insert("hits", Value::Object(summarize(&hits, z, Some(&edge))?));
     let mut by_size = Object::new();
-    for (size, values) in &sizes {
+    for (size, &at) in &sizes {
         by_size.insert(
             size.clone(),
-            Value::Object(summarize(values, z, Some(&edge))?),
+            Value::Object(summarize(&lists[at], z, Some(&edge))?),
         );
     }
     h.insert("sizes", Value::Object(by_size));
     let limits = tail_limits(policy)?;
     let mut tail = Object::new();
-    tail.insert("strata", by_stratum(buckets.each_ref().map(Vec::len)));
+    tail.insert("strata", by_stratum(strata));
     tail.insert("routed", by_stratum(routed));
     tail.insert("residual", by_stratum(residual));
     let mut tails = Object::new();
@@ -393,7 +414,7 @@ pub fn per_request(
     let errors = Stratum::Error as usize;
     Ok(BTreeMap::from([
         (H, (h, reason(routed[errors]))),
-        (TAIL, (tail, reason(buckets[errors].len()))),
+        (TAIL, (tail, reason(strata[errors]))),
     ]))
 }
 
@@ -500,10 +521,33 @@ fn reason(errors: usize) -> Vec<Text> {
     )]
 }
 
+#[cfg(test)]
+thread_local! {
+    static GRANTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// `granted` holds outside tests, and in them while [`GRANTS`] holds `None` or a count above 0, which
+/// it lowers by one.
+fn granted() -> bool {
+    #[cfg(test)]
+    return GRANTS.with(|grants| match grants.get() {
+        Some(0) => false,
+        Some(left) => {
+            grants.set(Some(left - 1));
+            true
+        }
+        None => true,
+    });
+    #[cfg(not(test))]
+    true
+}
+
 fn reserve<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
-    values
-        .try_reserve(count)
-        .map_err(|_| Refusal::fault(text!(what, " do not fit in memory")))
+    if granted() && values.try_reserve(count).is_ok() {
+        Ok(())
+    } else {
+        Err(Refusal::fault(text!(what, " do not fit in memory")))
+    }
 }
 
 fn whole(value: &Value) -> Option<u64> {
