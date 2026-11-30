@@ -12,7 +12,7 @@ use crate::measurement_frame::power::{exceedance, pilot_floor, sign_power};
 use crate::measurement_frame::power_support::count;
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{
-    COLD, FAMILY, PASS, REGRESSION, RETAINED, SETS, UNDECIDED, WARM_ONLY, order_rank,
+    COLD, FAMILY, MAX_CELLS, PASS, REGRESSION, RETAINED, SETS, UNDECIDED, WARM_ONLY, order_rank,
 };
 use crate::text::Text;
 
@@ -552,6 +552,28 @@ fn pilot_contrasts_without_an_arm_a_value_set_no_tolerance() {
     assert_eq!(
         reasons(&found),
         ["no exact pilot arm A value sets the tolerance"]
+    );
+}
+
+#[test]
+fn a_horizon_above_max_cells_is_a_fault_and_one_at_it_gives_its_entry() {
+    let blocks = Blocks::new(13);
+    let at = blocks
+        .entry(LOWER, &effect_row("s"), MAX_CELLS, tail())
+        .expect("a horizon of MAX_CELLS");
+    assert_eq!(
+        reasons(&at),
+        ["s holds 13 held-out blocks, not the fixed horizon's 4096"]
+    );
+    let above = blocks
+        .entry(LOWER, &effect_row("s"), MAX_CELLS + 1, tail())
+        .expect_err("a horizon above MAX_CELLS");
+    assert_eq!(
+        (above.kind(), above.sentence().to_string()),
+        (
+            Kind::Fault,
+            "the horizon block count 4097 is above 4096".to_owned()
+        )
     );
 }
 

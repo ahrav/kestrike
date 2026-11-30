@@ -28,9 +28,8 @@ pub type Sets<'a> = [Vec<(&'a Value, bool)>; 3];
 /// The stratum-wide arguments of [`member_bound`].
 #[derive(Clone, Copy, Debug)]
 pub struct Stratum<'a> {
-    /// The statistics' horizon block count: null or a whole number below 2^64. The rank scan of the
-    /// planning power runs once for each count up to it, and the statistics check holds it to at most
-    /// [`MAX_CELLS`].
+    /// The statistics' horizon block count: null or a whole number from 0 to [`MAX_CELLS`]. The rank scan
+    /// of the planning power runs once for each count up to it.
     pub horizon: &'a Value,
     /// The count of every held-out block of the stratum, those left out of [`Sets`] as unusable
     /// included.
@@ -185,7 +184,8 @@ pub fn inputs(member: &Text, policy: &Value) -> Result<Vec<Text>, Refusal> {
     Ok(reasons)
 }
 
-/// A horizon of null is `None`; a fault for any value other than null and a whole number below 2^64.
+/// A horizon of null is `None`; a fault for any value other than null and a whole number from 0 to
+/// [`MAX_CELLS`], since the rank scan of the planning power runs once for each count up to the horizon.
 fn horizon_of(horizon: &Value) -> Result<Option<u64>, Refusal> {
     let refused = || {
         fault(text!(
@@ -194,11 +194,20 @@ fn horizon_of(horizon: &Value) -> Result<Option<u64>, Refusal> {
             " is no whole number below 2^64"
         ))
     };
-    match horizon {
-        Value::Null => Ok(None),
-        Value::Integer(count) => count.to_string().parse().map(Some).map_err(|_| refused()),
-        _ => Err(refused()),
+    let count: u64 = match horizon {
+        Value::Null => return Ok(None),
+        Value::Integer(count) => count.to_string().parse().map_err(|_| refused())?,
+        _ => return Err(refused()),
+    };
+    if count > MAX_CELLS {
+        return Err(fault(text!(
+            "the horizon block count ",
+            count.to_string(),
+            " is above ",
+            MAX_CELLS.to_string()
+        )));
     }
+    Ok(Some(count))
 }
 
 fn power_of(value: &Value) -> Result<f64, Refusal> {
@@ -231,7 +240,8 @@ fn interval(bound: [Option<f64>; 2]) -> Value {
 /// # Errors
 ///
 /// A fault where a member the steps read is missing or of another shape, where `stratum.horizon` is
-/// neither null nor a whole number below 2^64, where `stratum.power` is no number or boolean at the call
+/// neither null nor a whole number from 0 to [`MAX_CELLS`], where `stratum.power` is no number or boolean
+/// at the call
 /// of [`pilot_floor`], which follows a tolerance and two pilot contrasts, and each fault of a function it
 /// calls.
 pub fn member_bound(
