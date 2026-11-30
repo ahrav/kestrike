@@ -26,6 +26,7 @@ use crate::storage::owner_fixture::TestPlatform;
 const KERNEL_DRIVER: &str = "nvme";
 const BLOCK: usize = 4096;
 const NODE_POLL: Duration = Duration::from_millis(50);
+/// The number of opens in one measure.
 const OPENS: usize = 3;
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: u64 = 4096;
@@ -279,6 +280,7 @@ fn tenures(
     tape: &Tape,
 ) -> Result<(Ran, Stopped), String> {
     let (mut lock, env) = bound(&inputs.state, serial).map_err(|refused| refused.code)?;
+    // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
     let authorities = authorities(&mut lock, 2 * OPENS);
     let arena = match arena(&plan.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
@@ -305,6 +307,7 @@ fn tenures(
     drop(rig);
     drop(guard);
     if !idle {
+        // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
         std::mem::forget((env, arena));
         return Ok((
             ran,

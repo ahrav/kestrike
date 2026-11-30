@@ -1,6 +1,7 @@
 //! The SPDK rig of the cell commands: each driver start and stop step returns its refusal as a value.
 
 use std::collections::VecDeque;
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Arc;
@@ -22,6 +23,11 @@ use crate::storage::{
 const DEPTH: u16 = 8;
 const HUGEPAGES: &str = "/dev/hugepages";
 const TEARDOWN: Duration = Duration::from_secs(30);
+
+fn noted(step: &str, detail: &dyn std::fmt::Debug) {
+    let mut err = std::io::stderr().lock();
+    let _ = writeln!(err, "measure: {step}: {detail:?}").and_then(|()| err.flush());
+}
 
 pub(crate) fn no_iommu_allowed() -> bool {
     std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1")
@@ -60,6 +66,7 @@ pub(crate) fn admitted_volume(
     }
 }
 
+/// Takes the owner lock, admits the mapped volume of this boot whose serial is `serial`, and starts the environment with that volume's address alone allowed.
 pub(crate) fn bound(state: &Path, serial: &str) -> Result<(OwnerLock, Environment), Refused> {
     let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
     let (instance, boot) = Host::system()
@@ -90,9 +97,11 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
         .map_err(|error| format!("watchdog {:?}", error.kind()))?;
     env.finish(&watchdog)
         .map(drop)
+        .inspect_err(|error| noted("environment", error))
         .map_err(|_| "the environment stayed unfinished".to_owned())
 }
 
+/// Draws `count` fixture authorities in session order; a draw the store refuses unwinds inside `tenure_authority` and reads `Refused` with the code `store`.
 pub(crate) fn authorities(
     lock: &mut OwnerLock,
     count: usize,
@@ -105,17 +114,27 @@ pub(crate) fn authorities(
         .collect()
 }
 
+/// Ends the environment, then releases the arena.
 pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
     let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable))
         .map_err(|error| format!("watchdog {:?}", error.kind()))?;
     env.finish(&watchdog)
+        .inspect_err(|error| noted("environment", error))
         .map_err(|_| "the environment stayed unfinished".to_owned())?;
     match arena.release() {
         Ok(crate::storage::Released::Complete) => Ok(()),
-        _ => Err("the arena stayed held".to_owned()),
+        Ok(partial) => {
+            noted("arena", &partial);
+            Err("the arena stayed held".to_owned())
+        }
+        Err(blocked) => {
+            noted("arena", &blocked);
+            Err("the arena stayed held".to_owned())
+        }
     }
 }
 
+/// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
 pub(crate) struct Spdk<'a, 'l> {
     pub(crate) lock: &'l OwnerLock,
     pub(crate) env: &'a Environment,
@@ -146,11 +165,13 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let stopped = disk.stop_proof().ok_or_else(|| Cut::new("stop-proof"))?;
         registration
             .device_stopped(stopped)
+            .inspect_err(|error| noted("device-stopped", error))
             .map_err(|_| Cut::new("device-stopped"))?;
         let watchdog =
             Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).map_err(|_| Cut::new("watchdog"))?;
         let undone = registration
             .unregister(&watchdog)
+            .inspect_err(|retained| noted("unregister", &retained.error))
             .map_err(|_| Cut::new("unregister"))?;
         disk.detach(&undone)
             .then_some(())
@@ -169,6 +190,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
                 .map_err(|_| Refused::new("pair"))?,
         };
         let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
+            .inspect_err(|error| noted("register", error))
             .map_err(|_| Refused::new("registration"))?;
         let host = Host::system();
         let attached = SpdkDisk::attach_qualification(
@@ -182,22 +204,35 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let mut disk = match attached {
             Ok(disk) => disk,
             Err(error) => {
+                noted("attach", &error);
                 let undone = (Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).ok())
                     .and_then(|watchdog| registration.unregister(&watchdog).ok());
                 self.unstopped |= undone.is_none();
                 return Err(Refused::new(variant(&error)));
             }
         };
-        let ready = (registration.map().map_err(|_| "registration"))
-            .and_then(|()| registration.verify().map_err(|_| "registration"))
-            .and_then(|_| {
+        let mapped = (registration.map())
+            .inspect_err(|error| noted("map", error))
+            .map_err(|_| "registration");
+        let ready = mapped
+            .and_then(|()| {
+                (registration.verify())
+                    .inspect_err(|error| noted("verify", error))
+                    .map_err(|_| "registration")
+            })
+            .and_then(|report| {
+                noted("startup", &report);
                 disk.enable_reservations(&registration)
+                    .inspect_err(|error| noted("reservations", error))
                     .map_err(|_| "reservations")
             })
             .and_then(|()| {
-                let canary = (self.arena.acquire(PoolKind::ReadResponse)).map_err(|_| "canary")?;
+                let canary = (self.arena.acquire(PoolKind::ReadResponse))
+                    .inspect_err(|error| noted("canary", error))
+                    .map_err(|_| "canary")?;
                 disk.canary(&registration, canary, Duration::from_secs(5))
                     .map(drop)
+                    .inspect_err(|error| noted("canary", error))
                     .map_err(|_| "canary")
             });
         self.registration = Some(registration);
