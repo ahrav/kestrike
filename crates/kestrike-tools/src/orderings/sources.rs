@@ -941,6 +941,7 @@ pub fn module_file(
     let mut names = names.as_slice();
     let mut home = CRATE.to_owned();
     let mut path = under(&home, "mod.rs");
+    let mut by_path = false;
     loop {
         let Some(text) = text_at(&path)? else {
             return Ok(None);
@@ -950,9 +951,9 @@ pub fn module_file(
         }
         let declared = modules(root, &path, &home, &text, false, true)
             .map_err(|refusal| no_rust(&path, &refusal))?;
-        let mut pathed = declared.moved;
+        let mut pathed = declared.moved && !by_path;
         let mut prefix: Vec<&str> = Vec::new();
-        let (chosen, next) = loop {
+        let (chosen, next, moved_here) = loop {
             let Some((&first, rest)) = names.split_first() else {
                 return Ok(Some((path, text)));
             };
@@ -1047,10 +1048,11 @@ pub fn module_file(
             } else {
                 directory(&chosen)
             };
-            break (chosen, next);
+            break (chosen, next, !spellings.is_empty());
         };
         home = next;
         path = chosen;
+        by_path = moved_here;
     }
 }
 
@@ -1759,9 +1761,7 @@ impl Classifier<'_> {
             let anywhere = self.parse(module, &child, false);
             let loaded = [anywhere.holds(file, false), anywhere.holds(file, true)];
             if self.scope.unread.contains(module.as_str()) {
-                if home {
-                    found[0] = first(found[0], Some(Standing::Unreadable));
-                }
+                found[0] = first(found[0], Some(Standing::Unreadable));
                 continue;
             }
             for attribute in [false, true] {
