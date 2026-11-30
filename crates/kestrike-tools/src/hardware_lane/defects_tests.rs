@@ -136,7 +136,17 @@ fn texts(items: &[Text]) -> Value {
 fn assert_fault(fault: &Text, class: &Text, row: &Object) {
     let fault = fault.to_string();
     match class.to_string().as_str() {
-        "KeyError" => assert!(fault.contains(" holds no `"), "{row:?}: {fault}"),
+        "KeyError" => {
+            let key = match row.get("key") {
+                Some(Value::String(key)) => key.to_string(),
+                Some(Value::Integer(index)) => index.to_string(),
+                other => panic!("a KeyError row records its key, not {other:?}"),
+            };
+            assert!(
+                fault.ends_with(&format!(" holds no `{key}`")),
+                "{row:?}: {fault}"
+            );
+        }
         "ValueError" => assert!(fault.contains("digits"), "{row:?}: {fault}"),
         _ => assert!(
             fault.contains(" stand") && !fault.contains(" holds no `"),
@@ -184,7 +194,7 @@ fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
             _ => panic!("{row:?} gives {result:?}"),
         }
     }
-    assert_eq!((returned, raised), (110, 59));
+    assert_eq!((returned, raised), (154, 62));
 }
 
 #[test]
@@ -555,6 +565,85 @@ fn a_killed_role_adds_the_grace_to_the_limit() {
     assert_eq!(defects("killed", &seconds("37.55")), Vec::<String>::new());
 }
 
+/// `seconds` of 5.15 is within a deadline of 0.1 only where the limit sums `(0.1 + 0.05) + 5.0`, since
+/// `0.1 + (0.05 + 5.0)` is the double below it; in a role that holds `kill` the grace of 0.2 comes last.
+#[test]
+fn the_limit_sums_deadline_poll_observer_and_grace_in_that_order() {
+    let edits = |base: &str, deadline: &str, seconds: &str| {
+        let grace = if base == "killed" {
+            r#", [["role", "cases", 0, "grace"], 0.2]"#
+        } else {
+            ""
+        };
+        format!(
+            r#"[[["role", "cases", 0, "deadline"], {deadline}]{grace},
+                [["section", "cases", 0, "seconds"], {seconds}]]"#
+        )
+    };
+    assert_eq!(
+        defects("pair", &edits("pair", "0.1", "5.15")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        alone("pair", &edits("pair", "0.1", "5.150000000000001")),
+        format!("{A} records no duration within its 0.1 s deadline: 5.150000000000001")
+    );
+    assert_eq!(
+        defects("killed", &edits("killed", "0.1", "5.3500000000000005")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        alone("killed", &edits("killed", "0.1", "5.350000000000001")),
+        format!("{K} records no duration within its 0.1 s deadline: 5.350000000000001")
+    );
+}
+
+/// An integer `seconds` meets the limit by exact value: 2**53 + 5 rounds to the limit 2**53 + 4 as a
+/// double, but its exact integer value exceeds the limit.
+#[test]
+fn an_integer_duration_meets_the_limit_by_exact_value() {
+    let edits = |deadline: &str, seconds: &str| {
+        format!(
+            r#"[[["role", "cases", 0, "deadline"], {deadline}],
+                [["section", "cases", 0, "seconds"], {seconds}]]"#
+        )
+    };
+    let deadline = "9007199254740992";
+    assert_eq!(
+        defects("pair", &edits(deadline, "9007199254740996")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        alone("pair", &edits(deadline, "9007199254740997")),
+        format!("{A} records no duration within its {deadline} s deadline: 9007199254740997")
+    );
+    assert_eq!(
+        defects("pair", &edits("true", "6.05")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        alone("pair", &edits("true", "6.06")),
+        format!("{A} records no duration within its True s deadline: 6.06")
+    );
+}
+
+/// The checker reads `summary` items only when `exit` is 0 and `executed` equals `expected`, so a
+/// summary item that faults when read yields the exit's sentence where either differs.
+#[test]
+fn the_summary_is_read_behind_the_exit_and_the_count() {
+    for (member, value, exit) in [("executed", "2", "0"), ("exit", "1", "1")] {
+        let edits = format!(
+            r#"[[["section", "cases", 0, "{member}"], {value}],
+                [["section", "cases", 0, "summary"], [5]]]"#
+        );
+        assert_eq!(alone("pair", &edits), format!("{A} exited {exit} with [5]"));
+    }
+    assert_eq!(
+        fault("pair", r#"[[["section", "cases", 0, "summary"], [5]]]"#),
+        "the recorded `summary` item: an integer stands where a string is read"
+    );
+}
+
 #[test]
 fn a_case_closed_on_a_sigterm_is_the_defect() {
     assert_eq!(
@@ -835,11 +924,11 @@ fn a_summary_item_that_is_no_text_or_a_count_past_the_bound_is_a_fault() {
     );
 }
 
-fn sites(base: &str, faulting: &[&str], passing: &[&str]) {
-    for edits in faulting {
+fn sites(base: &str, faulting: &[(&str, &str)], passing: &[&str]) {
+    for (edits, at) in faulting {
         let found = fault(base, edits);
         assert!(
-            found.contains(" stand") || found.contains(" holds no `"),
+            found.starts_with(at) && !found.contains("Error"),
             "{edits}: {found}"
         );
     }
@@ -853,14 +942,38 @@ fn platforms_that_cannot_be_read_for_the_row_are_a_fault() {
     sites(
         "pair",
         &[
-            r#"[[["platforms"], 5]]"#,
-            r#"[[["platforms"], null]]"#,
-            r#"[[["platforms"], "rq"]]"#,
-            r#"[[["platforms"], ["r"]]]"#,
-            r#"[[["platforms"], "abc"], [["section", "platform"]]]"#,
-            r#"[[["platforms"], [null]], [["section", "platform"]]]"#,
-            r#"[[["platforms", "r"], 5]]"#,
-            r#"[[["platforms", "r"], []]]"#,
+            (
+                r#"[[["platforms"], 5]]"#,
+                "the manifest's `platforms`: an integer",
+            ),
+            (
+                r#"[[["platforms"], null]]"#,
+                "the manifest's `platforms`: null",
+            ),
+            (
+                r#"[[["platforms"], "rq"]]"#,
+                "the manifest's `platforms`: a string",
+            ),
+            (
+                r#"[[["platforms"], ["r"]]]"#,
+                "the manifest's `platforms`: an array",
+            ),
+            (
+                r#"[[["platforms"], "abc"], [["section", "platform"]]]"#,
+                "the receipt's `platform.row`: null",
+            ),
+            (
+                r#"[[["platforms"], [null]], [["section", "platform"]]]"#,
+                "the manifest's `platforms`: an array",
+            ),
+            (
+                r#"[[["platforms", "r"], 5]]"#,
+                "the manifest's platform row: an integer",
+            ),
+            (
+                r#"[[["platforms", "r"], []]]"#,
+                "the manifest's platform row: an array",
+            ),
         ],
         &[
             r#"[[["platforms"], {}]]"#,
@@ -876,9 +989,18 @@ fn a_truthy_executable_that_is_no_object_is_a_fault() {
     sites(
         "pair",
         &[
-            r#"[[["section", "executable"], ["x"]]]"#,
-            r#"[[["section", "executable"], "x"]]"#,
-            r#"[[["section", "executable"], 5]]"#,
+            (
+                r#"[[["section", "executable"], ["x"]]]"#,
+                "the receipt's `executable`: an array",
+            ),
+            (
+                r#"[[["section", "executable"], "x"]]"#,
+                "the receipt's `executable`: a string",
+            ),
+            (
+                r#"[[["section", "executable"], 5]]"#,
+                "the receipt's `executable`: an integer",
+            ),
         ],
         &[
             r#"[[["section", "executable"], null]]"#,
@@ -893,14 +1015,38 @@ fn recorded_cases_that_cannot_be_read_are_a_fault() {
     sites(
         "pair",
         &[
-            r#"[[["section", "cases"], 5]]"#,
-            r#"[[["section", "cases"], null]]"#,
-            r#"[[["section", "cases"], "ab"]]"#,
-            r#"[[["section", "cases"], {"a": 1}]]"#,
-            r#"[[["section", "cases", 0], 5]]"#,
-            r#"[[["section", "cases", 0, "inputs"], ["KESTRIKE_MAPPINGS"]]]"#,
-            r#"[[["section", "cases", 0, "inputs"], "x"]]"#,
-            r#"[[["section", "cases", 0, "inputs"], true]]"#,
+            (
+                r#"[[["section", "cases"], 5]]"#,
+                "the receipt's `cases`: an integer",
+            ),
+            (
+                r#"[[["section", "cases"], null]]"#,
+                "the receipt's `cases`: null",
+            ),
+            (
+                r#"[[["section", "cases"], "ab"]]"#,
+                "a recorded case: a string",
+            ),
+            (
+                r#"[[["section", "cases"], {"a": 1}]]"#,
+                "the receipt's `cases` holds no `0`",
+            ),
+            (
+                r#"[[["section", "cases", 0], 5]]"#,
+                "a recorded case: an integer",
+            ),
+            (
+                r#"[[["section", "cases", 0, "inputs"], ["KESTRIKE_MAPPINGS"]]]"#,
+                "a recorded case's `inputs`: an array",
+            ),
+            (
+                r#"[[["section", "cases", 0, "inputs"], "x"]]"#,
+                "a recorded case's `inputs`: a string",
+            ),
+            (
+                r#"[[["section", "cases", 0, "inputs"], true]]"#,
+                "a recorded case's `inputs`: a boolean",
+            ),
         ],
         &[
             r#"[[["section", "cases"], ""]]"#,
@@ -918,11 +1064,23 @@ fn declared_cases_that_cannot_be_read_are_a_fault() {
     sites(
         "pair",
         &[
-            r#"[[["role", "cases"]]]"#,
-            r#"[[["role", "cases"], 5]]"#,
-            r#"[[["role", "cases"], ["x"]]]"#,
-            r#"[[["role", "cases"], {"a": {}}]]"#,
-            r#"[[["role", "cases", 0, "id"]]]"#,
+            (r#"[[["role", "cases"]]]"#, "the role holds no `cases`"),
+            (
+                r#"[[["role", "cases"], 5]]"#,
+                "the role's `cases`: an integer",
+            ),
+            (
+                r#"[[["role", "cases"], ["x"]]]"#,
+                "a declared case: a string",
+            ),
+            (
+                r#"[[["role", "cases"], {"a": {}}]]"#,
+                "a declared case: a string",
+            ),
+            (
+                r#"[[["role", "cases", 0, "id"]]]"#,
+                "the declared case holds no `id`",
+            ),
         ],
         &[
             r#"[[["role", "cases"], []]]"#,
@@ -937,10 +1095,22 @@ fn declared_inputs_that_cannot_be_read_are_a_fault() {
     sites(
         "pair",
         &[
-            r#"[[["role", "cases", 0, "inputs"]]]"#,
-            r#"[[["role", "cases", 0, "inputs"], 5]]"#,
-            r#"[[["role", "cases", 0, "inputs"], [["KESTRIKE_MAPPINGS"]]]]"#,
-            r#"[[["role", "cases", 0, "inputs"], [{"a": 1}]]]"#,
+            (
+                r#"[[["role", "cases", 0, "inputs"]]]"#,
+                "the declared case holds no `inputs`",
+            ),
+            (
+                r#"[[["role", "cases", 0, "inputs"], 5]]"#,
+                "the declared case's `inputs`: an integer",
+            ),
+            (
+                r#"[[["role", "cases", 0, "inputs"], [["KESTRIKE_MAPPINGS"]]]]"#,
+                "the declared case's `inputs`: an array",
+            ),
+            (
+                r#"[[["role", "cases", 0, "inputs"], [{"a": 1}]]]"#,
+                "the declared case's `inputs`: an object",
+            ),
         ],
         &[
             r#"[[["role", "cases", 0, "inputs"], "KESTRIKE_MAPPINGS"]]"#,
@@ -956,14 +1126,19 @@ fn a_deadline_or_grace_that_is_no_number_is_a_fault() {
     let huge = format!("1{}", "0".repeat(400));
     let large = format!("1{}", "0".repeat(300));
     let deadline = |value: &str| format!(r#"[[["role", "cases", 0, "deadline"], {value}]]"#);
+    let at = "the declared case's `deadline`: ";
+    let named = |kind: &str| format!("{at}{kind}");
     sites(
         "pair",
         &[
-            r#"[[["role", "cases", 0, "deadline"]]]"#,
-            &deadline("\"20\""),
-            &deadline("null"),
-            &deadline("[]"),
-            &deadline(&huge),
+            (
+                r#"[[["role", "cases", 0, "deadline"]]]"#,
+                "the declared case holds no `deadline`",
+            ),
+            (&deadline("\"20\""), &named("a string")),
+            (&deadline("null"), &named("null")),
+            (&deadline("[]"), &named("an array")),
+            (&deadline(&huge), &named("an integer too large for a float")),
         ],
         &[&deadline("true"), &deadline("20.0"), &deadline(&large)],
     );
@@ -972,20 +1147,31 @@ fn a_deadline_or_grace_that_is_no_number_is_a_fault() {
     sites(
         "killed",
         &[
-            r#"[[["role", "cases", 0, "grace"]]]"#,
-            &grace("\"1\""),
-            &grace("null"),
+            (
+                r#"[[["role", "cases", 0, "grace"]]]"#,
+                "the declared case holds no `grace`",
+            ),
+            (&grace("\"1\""), "the declared case's `grace`: a string"),
+            (&grace("null"), "the declared case's `grace`: null"),
         ],
         &[&grace("true"), &grace("0")],
     );
     assert_eq!(defects("pair", &grace("\"x\"")), Vec::<String>::new());
+    let killed = r#"[[["role", "kill"], {}], [["role", "cases", 0, "grace"], "x"]]"#;
+    assert_eq!(
+        fault("pair", killed),
+        "the declared case's `grace`: a string stands where a number is added"
+    );
 }
 
 #[test]
 fn an_absent_expected_behind_an_exit_of_zero_is_a_fault() {
     sites(
         "pair",
-        &[r#"[[["role", "cases", 0, "expected"]]]"#],
+        &[(
+            r#"[[["role", "cases", 0, "expected"]]]"#,
+            "the declared case holds no `expected`",
+        )],
         &[r#"[[["role", "cases", 0, "expected"]], [["section", "cases", 0, "exit"], 1]]"#],
     );
 }
@@ -995,10 +1181,22 @@ fn witnesses_beside_an_object_of_counts_that_cannot_be_read_are_a_fault() {
     sites(
         "pair",
         &[
-            r#"[[["role", "cases", 0, "witnesses"]]]"#,
-            r#"[[["role", "cases", 0, "witnesses"], 5]]"#,
-            r#"[[["role", "cases", 0, "witnesses"], [["bound"]]]]"#,
-            r#"[[["role", "cases", 0, "witnesses"], [{"a": 1}]]]"#,
+            (
+                r#"[[["role", "cases", 0, "witnesses"]]]"#,
+                "the declared case holds no `witnesses`",
+            ),
+            (
+                r#"[[["role", "cases", 0, "witnesses"], 5]]"#,
+                "the declared case's `witnesses`: an integer",
+            ),
+            (
+                r#"[[["role", "cases", 0, "witnesses"], [["bound"]]]]"#,
+                "the declared case's `witnesses`: an array",
+            ),
+            (
+                r#"[[["role", "cases", 0, "witnesses"], [{"a": 1}]]]"#,
+                "the declared case's `witnesses`: an object",
+            ),
         ],
         &[
             r#"[[["role", "cases", 0, "witnesses"], "bound"]]"#,
@@ -1012,19 +1210,40 @@ fn witnesses_beside_an_object_of_counts_that_cannot_be_read_are_a_fault() {
 fn a_fault_of_a_rule_the_pass_calls_is_the_result() {
     sites(
         "killed",
-        &[r#"[[["role", "env"], []]]"#, r#"[[["role", "env"], null]]"#],
+        &[
+            (r#"[[["role", "env"], []]]"#, "the role's `env`: an array"),
+            (r#"[[["role", "env"], null]]"#, "the role's `env`: null"),
+        ],
         &[r#"[[["role", "env"]]]"#],
     );
     sites(
         "pair",
         &[
-            r#"[[["section", "cases", 0, "inputs"], {}],
-                [["section", "cases", 0, "mappings"], {"sha256": "x"}]]"#,
-            r#"[[["section", "cases", 0, "inputs"], {"KESTRIKE_RELEASE_STATE_DIR": 5}]]"#,
-            r#"[[["platforms", "r", "supported"], false], [["platforms", "r", "envelope"], 5]]"#,
-            r#"[[["platforms", "r", "supported"]]]"#,
-            r#"[[["platforms", "r", "machine"]]]"#,
-            r#"[[["section", "cases", 0, "summary"], [5]]]"#,
+            (
+                r#"[[["section", "cases", 0, "inputs"], {}],
+                    [["section", "cases", 0, "mappings"], {"sha256": "x"}]]"#,
+                "the recorded mappings holds no `path`",
+            ),
+            (
+                r#"[[["section", "cases", 0, "inputs"], {"KESTRIKE_RELEASE_STATE_DIR": 5}]]"#,
+                "the input `KESTRIKE_RELEASE_STATE_DIR`: an integer",
+            ),
+            (
+                r#"[[["platforms", "r", "supported"], false], [["platforms", "r", "envelope"], 5]]"#,
+                "the platform row's `envelope`: an integer",
+            ),
+            (
+                r#"[[["platforms", "r", "supported"]]]"#,
+                "the platform row holds no `supported`",
+            ),
+            (
+                r#"[[["platforms", "r", "machine"]]]"#,
+                "the platform row holds no `machine`",
+            ),
+            (
+                r#"[[["section", "cases", 0, "summary"], [5]]]"#,
+                "the recorded `summary` item: an integer",
+            ),
         ],
         &[
             r#"[[["section", "cases", 0, "inputs"], {}],

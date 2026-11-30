@@ -54,7 +54,8 @@ static NO_CASES: Value = Value::Array(Vec::new());
 /// a truthy `executable` that is no object; recorded `cases` that do not iterate, or a nonempty string
 /// or object read at a declared case's index; a recorded case that is no object read at that index, or
 /// whose truthy `inputs` is no object; the role's `cases` absent, not iterable or holding a value that
-/// is no object; a declared case's `inputs` absent, not iterable or holding an array or an object; a
+/// is no object; a declared case without `id`, or with `inputs` absent, not iterable or holding an
+/// array or an object; a
 /// `deadline` or `grace` absent, of no numeric kind, or an integer past a double's range; an absent
 /// `expected` behind an `exit` of 0 and an absent or unreadable `witnesses` beside an object of counts;
 /// and each fault of a rule the pass calls, [`passing_summary`] among them.
@@ -127,7 +128,7 @@ pub fn recorded_defects(
     let declared = shape::items(cases).map_err(|fault| shaped("the role's `cases`", &fault))?;
     let recorded =
         shape::count(entries).map_err(|fault| shaped("the receipt's `cases`", &fault))?;
-    let receipt = Receipt {
+    let context = Context {
         name,
         row,
         role,
@@ -142,7 +143,7 @@ pub fn recorded_defects(
         let case = case
             .object()
             .map_err(|fault| shaped("a declared case", &fault))?;
-        receipt.case_defects(case, entry, &mut defects)?;
+        context.case_defects(case, entry, &mut defects)?;
     }
     Ok(defects)
 }
@@ -258,12 +259,13 @@ fn iterate<'a>(value: &'a Value, at: &str) -> Result<Cow<'a, [Value]>, Text> {
 
 /// `hashed` faults where Python's `hash(value)` raises, for an array or an object.
 fn hashed(value: &Value, at: &str) -> Result<(), Text> {
-    shape::distinct([Some(value)])
-        .map(drop)
-        .map_err(|fault| shaped(at, &fault))
+    match value {
+        Value::Array(_) | Value::Object(_) => Err(shaped(at, &Fault::Hashed(shape::kind(value)))),
+        _ => Ok(()),
+    }
 }
 
-struct Receipt<'a> {
+struct Context<'a> {
     name: &'a Text,
     row: &'a Object,
     role: &'a Object,
@@ -271,13 +273,15 @@ struct Receipt<'a> {
     path: &'a Value,
 }
 
-impl Receipt<'_> {
+impl Context<'_> {
     fn case_defects(
         &self,
         case: &Object,
         entry: &Object,
         defects: &mut Vec<Text>,
     ) -> Result<(), Text> {
+        // `case_arguments` also requires `id`, so reading `id` here preserves the missing-field
+        // failure.
         let id = str_of(member(case, "the declared case", "id")?);
         let mut say = |sentence: Text| defects.push(text!(id, " ", sentence));
         let read = |key: &str| keyed(Some(entry), key);
@@ -359,13 +363,7 @@ impl Receipt<'_> {
             ));
         }
         let holds = |name: &str| shape::contains(names, name).map_err(|fault| shaped(at, &fault));
-        let mut path = false;
-        for name in PATH_INPUTS {
-            if holds(name)? {
-                path = true;
-                break;
-            }
-        }
+        let path = holds(PATH_INPUTS[0])? || holds(PATH_INPUTS[1])?;
         if path && !mappings_identity(entry)? {
             say(text!(
                 "records no mappings identity for the mappings file its inputs name"
