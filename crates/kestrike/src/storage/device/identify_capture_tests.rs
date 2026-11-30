@@ -15,8 +15,10 @@ use crate::storage::recovery::{Area, AreaRefusal, TileRefusal};
 struct Captured {
     model: &'static str,
     vwc: u8,
+    awun: u16,
     awupf: u16,
     nsfeat: u8,
+    nawun: u16,
     nawupf: u16,
     nabo: u16,
     nabspf: u16,
@@ -50,9 +52,11 @@ fn assert_holds(fields: Fields, captured: &Captured) {
     assert_eq!(decoded.serial, fields.serial);
     assert_eq!(c[525], captured.vwc, "VWC");
     assert_eq!(decoded.volatile_write_cache.present, captured.vwc & 1 == 1);
+    assert_eq!(decoded.awun, captured.awun, "AWUN");
     assert_eq!(decoded.awupf, captured.awupf, "AWUPF");
     assert_eq!(n[24], captured.nsfeat, "NSFEAT");
     assert_eq!(decoded.atomics.applies, captured.nsfeat & 2 != 0);
+    assert_eq!(decoded.atomics.nawun, captured.nawun, "NAWUN");
     assert_eq!(decoded.atomics.nawupf, captured.nawupf, "NAWUPF");
     assert_eq!(decoded.atomics.nabo, captured.nabo, "NABO");
     assert_eq!(decoded.atomics.nabspf, captured.nabspf, "NABSPF");
@@ -78,7 +82,7 @@ fn assert_holds(fields: Fields, captured: &Captured) {
 type Change = (&'static str, fn(&mut Fields));
 
 /// Each entry varies a single field that the builder writes to the Identify pages.
-const CHANGES: [Change; 14] = [
+const CHANGES: [Change; 16] = [
     ("vid", |f| f.vid ^= 1),
     ("serial", |f| f.serial = "AWS0000000000000000F"),
     ("model", |f| f.model = "Amazon EC2 NVMe"),
@@ -86,10 +90,18 @@ const CHANGES: [Change; 14] = [
     ("ctratt", |f| f.ctratt ^= 1),
     ("oncs", |f| f.oncs ^= 1),
     ("vwc", |f| f.vwc ^= 1),
-    ("awupf", |f| f.awupf ^= 1),
+    ("awun", |f| f.awun += 1),
+    ("awupf", |f| {
+        f.awupf ^= 1;
+        f.awun = f.awun.max(f.awupf);
+    }),
     ("nsfeat", |f| f.nsfeat ^= 1),
     ("lbads", |f| f.lbads = 12),
-    ("nawupf", |f| f.nawupf ^= 1),
+    ("nawun", |f| f.nawun += 1),
+    ("nawupf", |f| {
+        f.nawupf ^= 1;
+        f.nawun = f.nawun.max(f.nawupf);
+    }),
     ("nabo", |f| f.nabo ^= 1),
     ("nabspf", |f| f.nabspf ^= 1),
     ("vendor", |f| {
@@ -128,8 +140,10 @@ fn the_nvme_cd01_fixture_holds_its_capture_under_its_recorded_digest() {
         &Captured {
             model: "Amazon EC2 NVMe Instance Storage",
             vwc: 0,
+            awun: 0,
             awupf: 0,
             nsfeat: 0,
+            nawun: 0,
             nawupf: 0,
             nabo: 0,
             nabspf: 0,
@@ -154,8 +168,10 @@ fn the_hdd_cd02_fixture_holds_its_capture_under_its_recorded_digest() {
         &Captured {
             model: "Amazon EC2 NVMe Instance Storage",
             vwc: 1,
+            awun: 0,
             awupf: 0,
             nsfeat: 0,
+            nawun: 0,
             nawupf: 0,
             nabo: 0,
             nabspf: 0,
@@ -180,8 +196,10 @@ fn the_hdd_8061_fixture_holds_its_capture_under_its_recorded_digest() {
         &Captured {
             model: "Amazon Elastic Block Store",
             vwc: 0,
+            awun: 0,
             awupf: 0,
             nsfeat: 0x12,
+            nawun: 31,
             nawupf: 31,
             nabo: 0,
             nabspf: 31,
@@ -195,7 +213,7 @@ fn the_hdd_8061_fixture_holds_its_capture_under_its_recorded_digest() {
     assert_eq!(HDD_8061.vendor, EBS.vendor, "the vendor unit premise");
     assert_digest(
         HDD_8061,
-        "ba7cd129ddcf20f25cba76b5903171da3e2746f592a5ee47b37549f4048dbc08",
+        "5f342a8fcc482cdc01cd256350f3de12763b7a81feb25a411a52b560a1c39ae9",
     );
 }
 

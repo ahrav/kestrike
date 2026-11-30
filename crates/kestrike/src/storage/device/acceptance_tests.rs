@@ -423,6 +423,7 @@ fn the_s2_floor_alone_leaves_a_full_local_row_unsupplied() {
     let accepted = row.map(|mechanism| SupplyVerdict::Accepted(mechanism.unwrap()));
     let below = facts(NVME_CD01);
     let at_floor = facts(Fields {
+        awun: 7,
         awupf: 7,
         ..NVME_CD01
     });
@@ -467,6 +468,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
         (
             "eight blocks: 4 KiB",
             facts(Fields {
+                awun: 7,
                 awupf: 7,
                 ..NVME_CD01
             }),
@@ -494,6 +496,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
         (
             "four blocks: 2 KiB",
             facts(Fields {
+                awun: 3,
                 awupf: 3,
                 ..NVME_CD01
             }),
@@ -515,6 +518,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
         (
             "64 blocks: 32 KiB",
             facts(Fields {
+                awun: 63,
                 awupf: 63,
                 ..NVME_CD01
             }),

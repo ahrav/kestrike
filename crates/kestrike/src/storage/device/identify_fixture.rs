@@ -30,9 +30,11 @@ pub(crate) struct Fields {
     /// ONCS, at controller bytes 520 and 521.
     pub(crate) oncs: u16,
     pub(crate) vwc: u8,
+    pub(crate) awun: u16,
     pub(crate) awupf: u16,
     pub(crate) nsfeat: u8,
     pub(crate) lbads: u8,
+    pub(crate) nawun: u16,
     pub(crate) nawupf: u16,
     pub(crate) nabo: u16,
     pub(crate) nabspf: u16,
@@ -52,9 +54,11 @@ pub(crate) const EBS: Fields = Fields {
     ctratt: 0,
     oncs: 0,
     vwc: 0,
+    awun: 0,
     awupf: 0,
     nsfeat: 0x12,
     lbads: 9,
+    nawun: 0,
     nawupf: 31,
     nabo: 0,
     nabspf: 31,
@@ -83,9 +87,11 @@ pub(crate) const NVME_CD01: Fields = Fields {
     ctratt: 0,
     oncs: 0x4,
     vwc: 0,
+    awun: 0,
     awupf: 0,
     nsfeat: 0,
     lbads: 9,
+    nawun: 0,
     nawupf: 0,
     nabo: 0,
     nabspf: 0,
@@ -106,9 +112,11 @@ pub(crate) const HDD_CD02: Fields = Fields {
     ctratt: 0,
     oncs: 0,
     vwc: 1,
+    awun: 0,
     awupf: 0,
     nsfeat: 0,
     lbads: 9,
+    nawun: 0,
     nawupf: 0,
     nabo: 0,
     nabspf: 0,
@@ -130,9 +138,11 @@ pub(crate) const HDD_8061: Fields = Fields {
     ctratt: 0,
     oncs: 0,
     vwc: 0,
+    awun: 0,
     awupf: 0,
     nsfeat: 0x12,
     lbads: 9,
+    nawun: 31,
     nawupf: 31,
     nabo: 0,
     nabspf: 31,
@@ -178,6 +188,7 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
     put(&mut c, 96, &fields.ctratt.to_le_bytes());
     put(&mut c, 520, &fields.oncs.to_le_bytes());
     c[525] = fields.vwc;
+    put(&mut c, 526, &fields.awun.to_le_bytes());
     put(&mut c, 528, &fields.awupf.to_le_bytes());
     let sector_size = 1u32 << fields.lbads;
     let sectors = sectors * 512 / u64::from(sector_size);
@@ -185,6 +196,7 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
     put(&mut n, 0, &sectors.to_le_bytes());
     put(&mut n, 8, &sectors.to_le_bytes());
     n[24] = fields.nsfeat;
+    put(&mut n, 34, &fields.nawun.to_le_bytes());
     put(&mut n, 36, &fields.nawupf.to_le_bytes());
     put(&mut n, 42, &fields.nabo.to_le_bytes());
     put(&mut n, 44, &fields.nabspf.to_le_bytes());
