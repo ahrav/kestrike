@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::binder::{BindError, BindRequest, Binder, mappings_path};
-use super::binder_tests::{ALLOWLISTED, new_binder, observed, untouched};
+use super::binder_tests::{ALLOWLISTED, GUEST, guest_fixture, new_binder, observed, untouched};
 use super::fixture::{BDF, FakeKernel, Fixture, VOLUME};
 use super::identity::IdentityError;
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
@@ -153,6 +153,29 @@ fn edit_record(fixture: &Fixture, text: &str, from: &str, to: &str) {
 }
 
 #[test]
+fn a_test_host_s_identity_stands_in_each_row_that_names_the_ebs_identity() {
+    let guest = guest_fixture();
+    let ebs = Fixture::new(4096);
+    let host = |fixture: &Fixture| fixture.host.clone().expecting(GUEST);
+    let mut wrong = Vec::new();
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        let device = request(kind, None);
+        let admitted = host(&guest)
+            .resolve(&device)
+            .map(|found| (found.kind, found.pci));
+        let refused = host(&ebs).resolve(&device);
+        let model = IdentityError::KindModel {
+            kind,
+            read: Some(EBS_MODEL.to_owned()),
+        };
+        if admitted != Ok((kind, GUEST.pci)) || refused != Err(model) {
+            wrong.push(format!("{kind}: {admitted:?} {refused:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
 fn release_restores_a_record_of_each_kind_whose_live_pair_the_table_admits() {
     let mut wrong = Vec::new();
     for (case, fixture, device, _, _) in admitted() {
@@ -300,6 +323,25 @@ fn a_stated_serial_is_the_only_lookup_key() {
 }
 
 #[test]
+fn a_stated_serial_finds_only_the_controller_whose_serial_equals_it_byte_for_byte() {
+    let lowered = STATED.to_ascii_lowercase();
+    let longer = format!("{STATED}0");
+    let mut wrong = Vec::new();
+    for stated in [
+        lowered.as_str(),
+        &STATED[..STATED.len() - 1],
+        longer.as_str(),
+    ] {
+        let fixture = retyped(INSTANCE_MODEL, 0xcd01, STATED);
+        let outcome = refused(&fixture, request(DeviceKind::Nvme, Some(stated)));
+        if outcome != (Err(IdentityError::NotFound), true) || !is_serial(stated) {
+            wrong.push(format!("{stated:?}: {outcome:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
 fn resolution_answers_the_earlier_refusal_of_two() {
     let ebs_on_cd00 = retyped(EBS_MODEL, 0xcd00, STATED);
     let instance_on_cd00 = retyped(INSTANCE_MODEL, 0xcd00, VOLUME_SERIAL);
@@ -307,6 +349,16 @@ fn resolution_answers_the_earlier_refusal_of_two() {
     fs::remove_file(unlinked.host.sys.join("class/nvme/nvme1/device")).unwrap();
     let bad_size = retyped(EBS_MODEL, 0x8061, STATED);
     bad_size.file("sys/class/nvme/nvme1/nvme1n1/size", "x\n");
+    let two_namespaces = retyped(EBS_MODEL, 0x8061, STATED);
+    fs::create_dir_all(two_namespaces.host.sys.join("class/nvme/nvme1/nvme1n2")).unwrap();
+    let no_namespace = retyped(INSTANCE_MODEL, 0xcd01, VOLUME_SERIAL);
+    fs::remove_dir_all(no_namespace.host.sys.join("class/nvme/nvme1/nvme1n1")).unwrap();
+    let no_mounts = retyped(INSTANCE_MODEL, 0xcd01, STATED);
+    fs::remove_file(no_mounts.host.proc.join("self/mounts")).unwrap();
+    let without_mounts = [STATED, "AWS 1"].map(|serial| {
+        let device = request(DeviceKind::Nvme, Some(serial));
+        no_mounts.host.resolve(&device).map(|found| found.bdf)
+    });
     let wrong = refusals(vec![
         (
             ebs_on_cd00,
@@ -336,7 +388,28 @@ fn resolution_answers_the_earlier_refusal_of_two() {
                 kind: DeviceKind::Ebs,
             },
         ),
+        (
+            two_namespaces,
+            request(DeviceKind::Ebs, Some(STATED)),
+            IdentityError::SerialStated {
+                kind: DeviceKind::Ebs,
+            },
+        ),
+        (
+            no_namespace,
+            request(DeviceKind::Nvme, None),
+            IdentityError::SerialMissing {
+                kind: DeviceKind::Nvme,
+            },
+        ),
     ]);
+    assert_eq!(
+        without_mounts,
+        [
+            Err(IdentityError::Unverifiable("mounts")),
+            Err(IdentityError::SerialGrammar)
+        ]
+    );
     assert_eq!(wrong, Vec::<String>::new());
 }
 
