@@ -35,8 +35,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use kestrike::soak::{
-    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, device_acceptance, names_mappings, open_receipt,
-    soak_bound,
+    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, device_acceptance, exit_status,
+    names_mappings, open_receipt, soak_bound,
 };
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
@@ -50,7 +50,7 @@ fn number(name: &str, default: u64) -> Option<u64> {
 }
 
 fn allow_no_iommu() -> bool {
-    std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1")
+    allows_no_iommu(std::env::var("KESTRIKE_ALLOW_NO_IOMMU"))
 }
 
 fn complain(line: impl std::fmt::Display) {
@@ -64,13 +64,11 @@ fn acceptance() -> ExitCode {
         complain(ACCEPTANCE_USAGE);
         return ExitCode::from(2);
     };
-    match device_acceptance(mappings.as_ref(), allow_no_iommu()) {
-        Ok(judged) => ExitCode::from(judged.status()),
-        Err(error) => {
-            complain(format_args!("kestrike-soak: {error}"));
-            ExitCode::from(2)
-        }
+    let (status, error) = exit_status(device_acceptance(mappings.as_ref(), allow_no_iommu()));
+    if let Some(error) = error {
+        complain(error);
     }
+    ExitCode::from(status)
 }
 
 fn main() -> ExitCode {

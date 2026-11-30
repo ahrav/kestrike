@@ -29,6 +29,10 @@ pub const SMOKE_BOUND: BoundConfig = BoundConfig {
     allow_no_iommu: false,
 };
 
+pub fn allows_no_iommu(value: Result<String, std::env::VarError>) -> bool {
+    value.is_ok_and(|value| value == "1")
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BoundConfig {
     /// Bytes of the volume the storage occupies, from its start.

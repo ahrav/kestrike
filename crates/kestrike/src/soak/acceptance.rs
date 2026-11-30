@@ -37,6 +37,15 @@ impl Judged {
     }
 }
 
+/// For a judgment from [`device_acceptance`], `exit_status` returns `Judged::status`. For an error it returns 2 and
+/// the line for standard error.
+pub fn exit_status(outcome: Result<Judged, String>) -> (u8, Option<String>) {
+    match outcome {
+        Ok(judged) => (judged.status(), None),
+        Err(error) => (2, Some(format!("kestrike-soak: {error}"))),
+    }
+}
+
 pub(super) struct Stepped {
     pub(super) judged: Judged,
     pub(super) watchdog: Option<Watchdog>,

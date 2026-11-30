@@ -1025,3 +1025,45 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_directory_others_can_write()
         std::fs::remove_dir(dir).unwrap();
     }
 }
+
+#[test]
+fn the_exit_status_is_0_accepted_1_refused_and_2_with_its_line_for_an_error() {
+    use super::acceptance::exit_status;
+    assert_eq!(exit_status(Ok(Judged::Accepted)), (0, None));
+    assert_eq!(exit_status(Ok(Judged::Refused)), (1, None));
+    assert_eq!(
+        exit_status(Err("owner lock: held".to_owned())),
+        (2, Some("kestrike-soak: owner lock: held".to_owned()))
+    );
+}
+
+#[test]
+fn the_no_iommu_input_reads_set_only_as_1() {
+    use std::env::VarError;
+
+    use super::bound::allows_no_iommu;
+    assert!(allows_no_iommu(Ok("1".to_owned())));
+    for value in ["", "0", "true", "1 ", " 1", "11"] {
+        assert!(!allows_no_iommu(Ok(value.to_owned())), "{value:?}");
+    }
+    assert!(!allows_no_iommu(Err(VarError::NotPresent)));
+    assert!(!allows_no_iommu(Err(VarError::NotUnicode("1".into()))));
+}
+
+#[test]
+fn the_mode_s_reservation_limits_are_two_registrants_and_two_commands() {
+    let limits = limits().unwrap();
+    assert_eq!(
+        (
+            limits.registrants(),
+            limits.commands(),
+            limits.report_timeout(),
+            limits.preempt_timeout()
+        ),
+        (2, 2, 10, 10)
+    );
+    assert_eq!(
+        limits,
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap()
+    );
+}
