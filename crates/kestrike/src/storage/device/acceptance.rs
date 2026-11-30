@@ -368,12 +368,13 @@ impl DeviceAcceptance {
             atomic_floor(kind).is_some_and(|floor| unit_bytes < floor)
         });
         let refusal = derived.err();
-        let verdict = |supply: Supply| match row[supply.index()] {
-            None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
-            Some(Mechanism::IdentifyAtomicUnit) if below_floor => {
-                SupplyVerdict::Refused(SupplyRefusal::NoMechanism)
+        let verdict = |supply: Supply| {
+            let mechanism = row[supply.index()]
+                .filter(|&mechanism| !(below_floor && mechanism == Mechanism::IdentifyAtomicUnit));
+            match mechanism {
+                None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
+                Some(mechanism) => mechanism.judge(refusal),
             }
-            Some(mechanism) => mechanism.judge(refusal),
         };
         let decoded = facts.identify.decoded();
         Self {

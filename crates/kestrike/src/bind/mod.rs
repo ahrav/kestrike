@@ -145,7 +145,7 @@ mod identity;
 mod identity_tests;
 mod kind;
 #[cfg(test)]
-mod kind_guard_tests;
+pub(crate) mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
 mod lock;

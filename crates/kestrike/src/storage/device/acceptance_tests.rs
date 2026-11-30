@@ -8,6 +8,8 @@ use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnaps
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
+use crate::bind::kind_guard_tests::{test_source, workspace};
+use crate::oracle::guard_tests::tokens;
 
 const KINDS: [DeviceKind; 3] = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
 
@@ -699,6 +701,69 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
     }
 }
 
+/// `patterns` treats the first top-level comma in `matches!(...)` and every subsequent token before the
+/// closing `)` as pattern context, including any guard expression. In a `match` arm, `patterns` marks the
+/// pattern and guard before `=>`.
+fn patterns(tokens: &[&str]) -> Vec<bool> {
+    let mut marked = vec![false; tokens.len()];
+    for open in (2..tokens.len()).filter(|&at| tokens[at - 2..=at] == ["matches", "!", "("]) {
+        let (mut depth, mut pattern) = (1, false);
+        for at in open + 1..tokens.len() {
+            depth += i32::from(matches!(tokens[at], "(" | "[" | "{"));
+            depth -= i32::from(matches!(tokens[at], ")" | "]" | "}"));
+            if depth == 0 {
+                break;
+            }
+            pattern |= depth == 1 && tokens[at] == ",";
+            marked[at] |= pattern;
+        }
+    }
+    for arrow in (1..tokens.len()).filter(|&at| tokens[at - 1..=at] == ["=", ">"]) {
+        let (mut depth, mut arm, mut braced) = (0, Vec::new(), 0);
+        for at in (0..arrow - 1).rev() {
+            match tokens[at] {
+                "," | "(" | "[" | "{" if depth == 0 => break,
+                "}" if depth == 0 => (depth, braced) = (1, arm.len()),
+                ")" | "]" | "}" => depth += 1,
+                "(" | "[" | "{" => depth -= 1,
+                _ => {}
+            }
+            // A braced group directly after `=>` is the preceding arm's body.
+            if depth == 0 && tokens[at] == "{" && tokens[..at].ends_with(&["=", ">"]) {
+                arm.truncate(braced);
+                break;
+            }
+            arm.push(at);
+        }
+        for at in arm {
+            marked[at] = true;
+        }
+    }
+    marked
+}
+
+/// `constructions` names each `NoMechanism` token of `text` as `Type::function`, from the nearest `impl` and
+/// `fn` above it. It skips pattern context and the variant's declaration at the head of `enum SupplyRefusal`.
+fn constructions(text: &str) -> Vec<String> {
+    let tokens = tokens(text);
+    let pattern = patterns(&tokens);
+    let (mut owner, mut function) = ("", "");
+    let mut sites = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        match *token {
+            "impl" => owner = tokens.get(at + 1).copied().unwrap_or_default(),
+            "fn" => function = tokens.get(at + 1).copied().unwrap_or_default(),
+            "NoMechanism"
+                if !pattern[at] && !tokens[..at].ends_with(&["enum", "SupplyRefusal", "{"]) =>
+            {
+                sites.push(format!("{owner}::{function}"));
+            }
+            _ => {}
+        }
+    }
+    sites
+}
+
 #[test]
 fn a_refused_ebs_record_writes_each_derive_refusal_and_each_undecodable_reading() {
     let identity = "address=0000:00:1f.0 kind=ebs serial=vol0123456789abcdef0 nsid=1";
@@ -850,6 +915,52 @@ fn every_atomic_unit_source_writes_its_own_word() {
 
 #[test]
 fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism() {
+    for (text, expected) in [
+        (
+            "impl A { fn b(&self) -> bool { self.v().contains(&R::NoMechanism) } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> bool { matches!(R::NoMechanism, R::Derive(_)) } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> bool { matches!(self.v(), V::Refused(R::NoMechanism)) } }",
+            vec![],
+        ),
+        (
+            "impl A { fn b(&self) -> u8 { match self.v() { V::Refused(R::NoMechanism) => 0, V::Accepted(_) => 1 } } }",
+            vec![],
+        ),
+        (
+            "impl A { fn b(&self) -> R { match self.v() { V::Accepted(_) => R::NoMechanism, V::Refused(r) => r } } }",
+            vec!["A::b"],
+        ),
+        (
+            "impl A { fn b(&self) -> R { match self.v() { V::Accepted(_) => { R::NoMechanism } V::Refused(R::NoMechanism) => R::Derive(D) } } }",
+            vec!["A::b"],
+        ),
+        ("pub enum SupplyRefusal { NoMechanism, Derive(D) }", vec![]),
+        ("pub enum Other { NoMechanism }", vec!["::"]),
+    ] {
+        assert_eq!(constructions(text), expected, "{text}");
+    }
+    let sites: Vec<(&str, String)> = workspace()
+        .iter()
+        .filter(|(path, text)| !test_source(path) && text.contains("NoMechanism"))
+        .flat_map(|(path, text)| {
+            constructions(text)
+                .into_iter()
+                .map(move |site| (path.as_str(), site))
+        })
+        .collect();
+    assert_eq!(
+        sites,
+        [(
+            "crates/kestrike/src/storage/device/acceptance.rs",
+            "DeviceAcceptance::judged".to_owned()
+        )]
+    );
     let register = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../verification/reach/storage.json");
     let register = std::fs::read_to_string(register).unwrap();

@@ -407,8 +407,21 @@ unsafe impl Native for Spdk {
         // SAFETY: the caller meets the SPDK functions' requirements, and `opts` is sized.
         unsafe {
             sys::spdk_nvme_ctrlr_get_default_io_qpair_opts(ctrlr, opts, size_of_val(opts));
+            if !sys::spdk_nvme_ns_is_active(ns) {
+                // For an inactive namespace, zeroes stand in for unqueried namespace properties; `max_queue_size` still comes from the controller.
+                return NamespaceFacts {
+                    active: false,
+                    sector_size: 0,
+                    sectors: 0,
+                    metadata_size: 0,
+                    protection_type: 0,
+                    max_transfer: 0,
+                    boundary: 0,
+                    max_queue_size: opts.io_queue_size,
+                };
+            }
             NamespaceFacts {
-                active: sys::spdk_nvme_ns_is_active(ns),
+                active: true,
                 sector_size: sys::spdk_nvme_ns_get_sector_size(ns),
                 sectors: sys::spdk_nvme_ns_get_num_sectors(ns),
                 metadata_size: sys::spdk_nvme_ns_get_md_size(ns),
