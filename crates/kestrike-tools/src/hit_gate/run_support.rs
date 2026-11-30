@@ -1,9 +1,14 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use super::campaign::tests::numbers;
-use super::draw;
-use super::test_support::{BUILD, CELL, MAIN, RATE, REQUESTS, SEED, document, filled};
+use super::safety::tests::SAFETY;
+use super::test_support::{
+    BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled, ids,
+};
+use super::{Counts, ObligationIds, Refusal, draw, judge, schedule};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::python;
@@ -479,4 +484,142 @@ pub(crate) fn assert_prefix(
         .expect("the gate's sentence holds the split");
     assert_eq!(found_head, gate_head, "{name}");
     assert_eq!(found, own, "{name}");
+}
+
+pub(crate) static IDS: LazyLock<ObligationIds> = LazyLock::new(ids);
+
+pub(crate) static WEIGHTS: LazyLock<Vec<u64>> =
+    LazyLock::new(|| weights(at(&document(), "qualification")));
+
+pub(crate) type Bodies = Mutex<HashMap<(u64, u64), Arc<String>>>;
+
+pub(crate) static BODIES: LazyLock<Bodies> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(crate) const JUDGE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+pub(crate) fn rows(latency: u64, shift: u64) -> Arc<String> {
+    let mut bodies = BODIES
+        .lock()
+        .expect("the bodies' lock is held by no panicked case");
+    bodies
+        .entry((latency, shift))
+        .or_insert_with(|| Arc::new(body(&WEIGHTS, latency, shift)))
+        .clone()
+}
+
+pub(crate) fn judged_by(arranged: &Arranged, campaign: &Value) -> Result<Value, Refusal> {
+    judge(
+        &arranged.document,
+        &Text::from(DIGEST),
+        &IDS,
+        campaign,
+        &stand_in,
+        None,
+        &Text::from(JUDGE),
+    )
+}
+
+pub(crate) fn receipt_of(arranged: &Arranged, campaign: &Value) -> Value {
+    judged_by(arranged, campaign)
+        .unwrap_or_else(|refusal| panic!("the judgment refused: {refusal}"))
+}
+
+pub(crate) fn q_of(arranged: &Arranged) -> &Object {
+    as_object(arranged.q())
+}
+
+pub(crate) fn counts(q: &Object) -> Counts {
+    let count = |key: &str| {
+        let Some(Value::Integer(count)) =
+            as_object(&q.get("protocol").cloned().expect("a protocol"))
+                .get(key)
+                .cloned()
+        else {
+            panic!("the protocol counts {key}");
+        };
+        count.to_string().parse().expect("a u32 count")
+    };
+    Counts {
+        null_blocks: count("null_blocks"),
+        blocks: count("blocks"),
+        repeats: count("repeats"),
+    }
+}
+
+pub(crate) fn positions(arranged: &Arranged) -> Vec<crate::hit_gate::Position> {
+    let share = Text::from(CELL.2.to_string());
+    let cell = [&Text::from(CELL.0), &Text::from(CELL.1), &share];
+    schedule(&Text::from(SEED.to_string()), cell, counts(q_of(arranged))).expect("a UTF-8 key")
+}
+
+pub(crate) fn episode(arranged: &Arranged, campaign: &str, coordinates: [u64; 3]) -> String {
+    let template = as_text(at(at(arranged.q(), "interface"), "run_identity")).to_owned();
+    let [block, slot, repeat] = coordinates.map(|value| value.to_string());
+    let share = CELL.2.to_string();
+    let fields = [
+        ("campaign", campaign),
+        ("workload", CELL.0),
+        ("phase", CELL.1),
+        ("permille", share.as_str()),
+        ("block", block.as_str()),
+        ("slot", slot.as_str()),
+        ("repeat", repeat.as_str()),
+    ];
+    fields.iter().fold(template, |id, (name, value)| {
+        id.replace(&format!("{{{name}}}"), value)
+    })
+}
+
+pub(crate) type Replace<'a> = &'a dyn Fn(&Arranged, usize, Value) -> Option<String>;
+
+pub(crate) fn campaign_with(
+    arranged: &Arranged,
+    b_us: u64,
+    unchained: Option<usize>,
+    replaced: Option<Replace<'_>>,
+) -> Value {
+    let mut runs = Vec::new();
+    let mut previous = text("none");
+    for (index, position) in positions(arranged).into_iter().enumerate() {
+        let main = position.null || position.arm == crate::hit_gate::Arm::A;
+        let written = replaced.and_then(|replace| replace(arranged, index, previous.clone()));
+        let written = written.unwrap_or_else(|| {
+            let latency = if main { 200 } else { b_us };
+            let named = if unchained == Some(index) {
+                text("none")
+            } else {
+                previous.clone()
+            };
+            let shift = u64::try_from(index).expect("an index fits a u64");
+            arranged.samples_text(latency, named, Some(&rows(latency, shift)), &[])
+        });
+        let coordinates = [
+            position.block,
+            u64::from(position.slot),
+            u64::from(position.repeat),
+        ];
+        let id = episode(arranged, CAMPAIGN, coordinates);
+        let revision = if main { MAIN } else { CANDIDATE };
+        let mut run = arranged.write_run(&id, revision, &written, REQUESTS, 1);
+        for (key, value) in ["block", "slot", "repeat"].into_iter().zip(coordinates) {
+            run.insert(key, integer_value(value));
+        }
+        runs.push(Value::Object(run));
+        previous = text(&python::hexdigest(written.as_bytes()));
+    }
+    campaign_of(runs)
+}
+
+pub(crate) fn campaign_of(runs: Vec<Value>) -> Value {
+    let mut campaign = Object::new();
+    campaign.insert("campaign", text(CAMPAIGN));
+    campaign.insert("main", text(MAIN));
+    campaign.insert("candidate", text(CANDIDATE));
+    campaign.insert("safety", SAFETY.clone());
+    campaign.insert("runs", Value::Array(runs));
+    Value::Object(campaign)
+}
+
+pub(crate) fn campaign(arranged: &Arranged) -> Value {
+    campaign_with(arranged, 200, None, None)
 }
