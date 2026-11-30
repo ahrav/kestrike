@@ -586,29 +586,23 @@ fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge
     let tool = fx.start(&Fixture::input(&[(&head, &base)]));
     let judge = Judge::published(&fx.logged(".judge"));
     let pid = judge.pid;
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the judge's record reads");
-    let group: libc::pid_t = stat
-        .rsplit_once(')')
-        .and_then(|(_, fields)| fields.split_whitespace().nth(2))
-        .and_then(|field| field.parse().ok())
-        .expect("the record names the judge's process group");
-    assert_ne!(group, pid, "the judge stays in the row's process group");
-    let parent = |of: libc::pid_t| -> u32 {
-        fs::read_to_string(format!("/proc/{of}/stat"))
-            .ok()
-            .and_then(|stat| {
-                stat.rsplit_once(')')
-                    .and_then(|(_, fields)| fields.split_whitespace().nth(1))
-                    .and_then(|field| field.parse().ok())
-            })
-            .expect("the record names its parent")
+    let record = |of: libc::pid_t| {
+        crate::process_support::Stat::read(of)
+            .expect("the record reads")
+            .expect("the process stands")
     };
+    let group = record(pid).group;
+    assert_ne!(group, pid, "the judge stays in the row's process group");
     assert_eq!(
-        parent(pid),
-        u32::try_from(group).expect("a process id is positive"),
+        record(pid).parent,
+        group,
         "the judge's parent is the row that leads the group"
     );
-    assert_eq!(parent(group), tool.id(), "the row's parent is the hook");
+    assert_eq!(
+        u32::try_from(record(group).parent).ok(),
+        Some(tool.id()),
+        "the row's parent is the hook"
+    );
     super::push::signal(tool.id(), libc::SIGTERM);
     let run = super::push::finished(tool);
     assert_eq!(run.code, Some(143), "{}", run.stderr);

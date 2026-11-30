@@ -45,7 +45,7 @@ fn a_umask_that_withholds_the_owner_s_read_bit_leaves_an_accepted_tree_at_exit_0
     let tree = Tree::new(&format!(
         "umask 022\nread -r stat < /proc/$$/stat\n\
          printf '%s\\n' \"$stat\" > \"$MARK.tmp\" && /bin/mv \"$MARK.tmp\" \"$MARK\"\ni=0\n\
-         while [ ! -e \"$MARK.go\" ] && [ $i -lt 1200 ]; do /bin/sleep 0.05; i=$((i + 1)); done\n{COPY}"
+         while [ ! -e \"$MARK.go\" ] && [ $i -lt 10000000 ]; do i=$((i + 1)); done\n{COPY}"
     ));
     let mut command = tree.command();
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `umask`, which takes

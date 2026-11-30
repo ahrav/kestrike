@@ -735,6 +735,12 @@ impl Tool {
     pub fn id(&self) -> u32 {
         self.0.as_ref().expect("the tool is held").id()
     }
+
+    /// `pinned` is a pidfd of the tool, which this value holds unreaped.
+    #[cfg(target_os = "linux")]
+    pub fn pinned(&self) -> crate::process_support::Pinned {
+        crate::process_support::Pinned::child(self.0.as_ref().expect("the tool is held"))
+    }
 }
 
 impl From<Child> for Tool {
@@ -869,7 +875,7 @@ pub fn process_id(path: &Path) -> libc::pid_t {
 
 /// `subreaper` marks the test process a subreaper. When the test process is the nearest living subreaper
 /// ancestor, it adopts a check's child that outlives its leader, and [`group_alive`] can reap it.
-fn subreaper() {
+pub fn subreaper() {
     static SET: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     SET.get_or_init(|| {
         #[cfg(target_os = "linux")]
