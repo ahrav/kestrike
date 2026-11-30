@@ -45,6 +45,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::check_guard::KEYWORDS;
 use super::sites::{Members, direct_entries, ident, in_production, line_of, opener};
 use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
 use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
@@ -403,16 +404,15 @@ enum Reach {
     Arguments,
 }
 
-/// One macro invocation that starts an item of a module.
-struct Invocation {
-    /// True where its path stands on [`CLEARED`] and its tokens hold no `mod`.
-    cleared: bool,
-    /// Each name its tokens hold directly behind `mod`, at any depth, and whether a brace group
-    /// follows the name in which every `mod` stands before a name and a brace group.
-    modules: Vec<(String, bool)>,
-}
+/// The names one macro invocation holds directly behind `mod`, at any depth. A name's flag is true
+/// where a brace group follows it in which every `mod` stands before a name and a brace group, and
+/// every `mod` of the invocation stands before a name.
+type Forms = Vec<(String, bool)>;
 
-/// The macro paths, each written out in full, whose invocation declares no module.
+/// The macro paths whose invocation declares no module, each compared with an invocation's path as
+/// its tokens spell it. An entry opens with `::` and a crate's name, and the lookup takes that name
+/// for the crate the toolchain ships: under a root's `extern crate .. as core` or a dependency
+/// renamed to `core`, `::core::compile_error` still matches by its spelling.
 const CLEARED: [&str; 1] = ["::core::compile_error"];
 
 /// The declarations, macros and path attributes of one module file's tokens.
@@ -427,9 +427,10 @@ struct Declarations {
     attributes: usize,
     /// The groups whose direct entries hold an inner path attribute; `None` stands for the top.
     inner: BTreeSet<Option<usize>>,
-    /// Under each module's inline prefix, joined by `::` and empty for the top, the macro
-    /// invocations that start an item of that module.
-    invocations: BTreeMap<String, Vec<Invocation>>,
+    /// Under each module's inline prefix, joined by `::` and empty for the top, the forms of each
+    /// opaque macro invocation that starts an item of that module. An invocation is opaque unless
+    /// its path stands on [`CLEARED`] and its tokens hold no `mod`.
+    opaque: BTreeMap<String, Vec<Forms>>,
 }
 
 fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
@@ -467,9 +468,12 @@ fn macro_tokens(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<us
 /// The path of the macro invocation whose name stands at `at` in `items`, where the invocation
 /// starts an item: the path opens `items` or stands behind a `;`, a group or a doc comment. The path
 /// runs through the `::`-joined names ending at `at` and includes any `::` or `$` that stands
-/// directly before the first of them.
+/// directly before the first of them. An unraw name of [`KEYWORDS`] at `at` names no macro.
 fn item_path(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<String> {
     let entry = |at: usize| items[at].1;
+    if KEYWORDS.iter().any(|word| keyword(source, entry(at), word)) {
+        return None;
+    }
     let mut start = at;
     while start >= 2
         && sign(source, entry(start - 1), "::")
@@ -757,23 +761,22 @@ fn declarations(
                             .filter(|&&index| named(index).and_then(|(_, body)| body).is_none())
                             .map(|&index| entries[index].range().start)
                             .collect();
-                        let modules = mods
+                        let unnamed = mods.iter().any(|&index| named(index).is_none());
+                        let forms: Forms = mods
                             .iter()
                             .filter_map(|&index| {
                                 let (name, body) = named(index)?;
-                                let inline = body.is_some_and(|body| {
-                                    let next = loose.partition_point(|&at| at < body.start);
-                                    loose.get(next).is_none_or(|&at| at >= body.end)
+                                let braced = body.is_some_and(|body| {
+                                    let next = loose.partition_point(|&start| start < body.start);
+                                    loose.get(next).is_none_or(|&start| start >= body.end)
                                 });
-                                Some((name.to_owned(), inline))
+                                Some((name.to_owned(), braced && !unnamed))
                             })
                             .collect();
-                        let invocation = Invocation {
-                            cleared: mods.is_empty() && CLEARED.contains(&path.as_str()),
-                            modules,
-                        };
-                        let module = found.invocations.entry(prefix.join("::")).or_default();
-                        module.push(invocation);
+                        if !mods.is_empty() || !CLEARED.contains(&path.as_str()) {
+                            let module = found.opaque.entry(prefix.join("::")).or_default();
+                            module.push(forms);
+                        }
                     }
                     let marked = inside.iter().any(|&index| {
                         let entry = &entries[index];
@@ -854,7 +857,7 @@ struct Modules {
     undecided: BTreeSet<String>,
     names: BTreeSet<String>,
     moved: bool,
-    invocations: BTreeMap<String, Vec<Invocation>>,
+    opaque: BTreeMap<String, Vec<Forms>>,
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
@@ -1021,7 +1024,7 @@ fn modules(
             "{module} holds a path attribute the scope rule cannot read"
         )));
     }
-    found.invocations = read.invocations;
+    found.opaque = read.opaque;
     Ok(found)
 }
 
@@ -1047,6 +1050,25 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
         .map_or_else(|refusal| refused(module, &refusal), |found| found.loads)
 }
 
+/// The module file that holds loom test `test`, with its text, or `None` where the tokens of the
+/// module files on the test's path leave that file undecided.
+///
+/// The walk starts at the crate's `mod.rs` and seeks each module of the test's path among the items
+/// at file scope or in the current inline module. The walk follows a unique match when the
+/// containing module has no opaque macro invocations among its items. A module that nothing
+/// declares under an entered inline module ends the walk in the enclosing file when the inline
+/// module has no opaque invocation, or when the undeclared module is last in the path and the one
+/// opaque invocation contains `mod`, the undeclared module's name and a brace group, and every
+/// occurrence of that name in the invocation has that form. All other combinations of matching
+/// declarations and opaque invocations yield `None`. The walk uses tokens as written, including
+/// `cfg` attributes and macro invocations. The walk returns a newly reached file before reading its
+/// declarations if the path is exhausted on entry.
+///
+/// # Errors
+///
+/// [`Unread::Outside`] when the walk cannot establish that a path or a path attribute's target stays
+/// within the checkout, and [`Unread::NoRust`] when the token reader refuses a module file whose
+/// declarations the walk reads.
 pub fn module_file(
     test: &str,
     root: &Path,
@@ -1109,9 +1131,10 @@ pub fn module_file(
             for (_, place) in spellings {
                 places.insert(place.clone().map_err(Unread::Outside)?);
             }
+            let sought = folded(first);
             let alike = |name: &str| {
                 !name.contains("::")
-                    && (folded(name) == folded(first) || (!name.is_ascii() && !first.is_ascii()))
+                    && (folded(name) == sought || (!name.is_ascii() && !first.is_ascii()))
             };
             let spelled_otherwise = declared
                 .names
@@ -1132,27 +1155,23 @@ pub fn module_file(
                 return Ok(None);
             }
             let bare = declared.bare.contains(&key);
-            let invocations = declared
-                .invocations
+            let opaque = declared
+                .opaque
                 .get(&prefix.join("::"))
                 .map_or(&[][..], Vec::as_slice);
-            let opaque = invocations
-                .iter()
-                .filter(|invocation| !invocation.cleared)
-                .count();
-            let forms = || {
-                invocations
-                    .iter()
-                    .flat_map(|invocation| &invocation.modules)
-                    .filter(|(name, _)| alike(name))
+            let emitted = || {
+                let [forms] = opaque else {
+                    return false;
+                };
+                rest.is_empty()
+                    && forms.iter().any(|(name, _)| folded(name) == sought)
+                    && forms.iter().all(|(name, braced)| *braced || !alike(name))
             };
-            let emitted =
-                opaque == 1 && forms().next().is_some() && forms().all(|(_, inline)| *inline);
             match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
-                0 if !prefix.is_empty() && (opaque == 0 || emitted) => {
+                0 if !prefix.is_empty() && (opaque.is_empty() || emitted()) => {
                     return Ok(Some((path, text)));
                 }
-                1 if opaque == 0 => {}
+                1 if opaque.is_empty() => {}
                 _ => return Ok(None),
             }
             names = rest;

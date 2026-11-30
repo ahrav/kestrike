@@ -23,7 +23,7 @@ const STEPS: &str = "crates/kestrike/src/storage/credit_steps.rs";
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
 const PACKAGE: &str = "verification/genmc/packages/kernels";
 const FILL_MODEL: &str = "storage::fill_model::two_owners_on_one_key_and_a_servicer";
-const ROUTE_MODEL: &str =
+pub(crate) const ROUTE_MODEL: &str =
     "net::client::route::route_model::a_read_racing_a_rebind_takes_one_binding_whole";
 pub(crate) const CLIENT: &str = "crates/kestrike/src/net/client.rs";
 const GRACE_MODEL: &str =
@@ -177,7 +177,6 @@ fn scope_messages(root: &Path, plants: Vec<(&str, Plant)>) -> Vec<String> {
 fn a_loom_model_source_follows_inline_and_path_declared_modules() {
     let readiness = "crates/kestrike/src/storage/readiness.rs";
     let authority = "storage::readiness::authority_model::withdrawal_and_serving_publication_preserve_both_word_fields";
-    let route = "net::client::route::route_model::a_read_racing_a_rebind_takes_one_binding_whole";
     let live = "crates/kestrike/src/storage/fill_model_v2.rs";
     let stale = "crates/kestrike/src/storage/fill_model_stale.rs";
     let stale_live =
@@ -219,13 +218,13 @@ fn a_loom_model_source_follows_inline_and_path_declared_modules() {
         (
             "a path declaration below a macro invocation among a module file's items",
             vec![],
-            route,
+            ROUTE_MODEL,
             None,
         ),
         (
             "a path declaration",
             vec![(CLIENT, client_without_invocation())],
-            route,
+            ROUTE_MODEL,
             Some(committed("crates/kestrike/src/net/client/route_model.rs")),
         ),
         (
@@ -1781,8 +1780,8 @@ fn a_text_that_opens_with_a_literal_holds_no_message() {
 }
 
 /// A module that a path attribute loads declares its children from its own file's directory.
-/// [`CLIENT`] holds a macro invocation among its items, so the child has no model source until a
-/// plant takes the invocation out.
+/// [`CLIENT`] holds `thread_local!`, an opaque macro invocation, among its items, so the child has
+/// no model source until a plant takes the invocation out.
 #[test]
 fn a_child_of_a_path_declared_module_loads_beside_its_file() {
     let route = "crates/kestrike/src/net/client/route_model.rs";
@@ -3287,8 +3286,8 @@ fn the_check_messages_and_the_check_line_read_one_text_of_a_kernel() {
 
 /// The model source's path is the file its test path reaches: the parent that opens an inline module,
 /// a path declaration's target, a bare declaration's file, and a moved declaration's new target.
-/// The path declaration's test has no model source while [`CLIENT`] holds a macro invocation among
-/// its items.
+/// The path declaration's test has no model source while [`CLIENT`] holds `thread_local!`, an opaque
+/// macro invocation, among its items.
 #[test]
 fn a_model_source_names_the_file_it_reaches() {
     assert_eq!(module_file(ROUTE_MODEL, &reader(vec![])), None);
@@ -5159,7 +5158,7 @@ fn the_lookup_counts_each_place_of_a_module() {
 #[test]
 fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
     let model = "crates/kestrike/src/model.rs";
-    let rows: [(&str, &str, bool); 26] = [
+    let rows: [(&str, &str, bool); 34] = [
         ("a macro another file defines", "emit!();", false),
         ("an include", "include!(\"decls.rs\");", false),
         (
@@ -5198,6 +5197,7 @@ fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
             false,
         ),
         ("a path of two names", "a::emit!();", false),
+        ("a path of three names", "a::b::emit!();", false),
         ("a path from the crate root", "::a::emit!();", false),
         ("a path behind `$crate`", "$crate::emit!();", false),
         (
@@ -5236,14 +5236,48 @@ fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
             false,
         ),
         (
-            "the cleared path",
-            "#[cfg(all(target_arch = \"aarch64\", not(target_feature = \"lse\")))]\n\
-             ::core::compile_error!(\n    \"the lse target feature is required\"\n);",
+            "the cleared path with `mod` inside two groups of its tokens",
+            "::core::compile_error!({ (mod) });",
+            false,
+        ),
+        (
+            "the cleared path with `mod` in a string literal",
+            "::core::compile_error!(\"mod\");",
+            true,
+        ),
+        (
+            "a raw keyword as a macro's name",
+            "#[cfg(any())]\nr#impl! {}",
+            false,
+        ),
+        (
+            "a keyword before `!` and a brace group behind an attribute",
+            "#[cfg(any())]\nimpl ! {}",
+            true,
+        ),
+        (
+            "a keyword before `!` and a brace group behind a parenthesis group",
+            "impl Fn(u8) for ! {}",
             true,
         ),
         (
             "an invocation in a constant's initializer",
             "macro_rules! emit { () => { { mod model {} } }; }\nconst MADE: () = emit!();",
+            true,
+        ),
+        (
+            "an invocation in a constant's initializer that holds the module's name",
+            "const MADE: () = emit! { mod model {} };",
+            true,
+        ),
+        (
+            "a shadowed definition that nothing invokes",
+            "macro_rules! emit { () => { mod model {} }; }\nmacro_rules! emit { () => {}; }",
+            true,
+        ),
+        (
+            "a definition inside a function that nothing invokes",
+            "fn f() { macro_rules! emit { () => { mod model {} }; } }",
             true,
         ),
         (
@@ -5285,16 +5319,20 @@ fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
 
 /// The lookup reads the item invocations of the one module it stands in, a file's top or an entered
 /// inline module. A name that nothing declares under an inline module ends the walk in the enclosing
-/// file where every item invocation of that module is cleared, or where the one opaque invocation
-/// holds `mod`, the name and a brace group in which each `mod` stands before a name and a brace group.
+/// file where every item invocation of that module is cleared, or where the name is the last module
+/// of the path and the one opaque invocation holds `mod`, the name and a brace group in which each
+/// `mod` stands before a name and a brace group, holds a name directly behind each of its `mod`s,
+/// and holds each name like the sought one in that brace form alone.
 #[test]
 fn the_lookup_reads_the_item_invocations_of_the_module_it_stands_in() {
     let child = "crates/kestrike/src/m.rs";
     let below = "crates/kestrike/src/m/model.rs";
     let nested = "crates/kestrike/src/g/model.rs";
+    let deep = "crates/kestrike/src/a/g/model.rs";
     let storage = "crates/kestrike/src/storage.rs";
     let found = |path: &str| Ok(Some(path.to_owned()));
     let inline = |tree: &'static str| vec![(TREE, tree), (nested, "")];
+    let two_deep = |tree: &'static str| vec![(TREE, tree), (deep, "")];
     type Row<'r> = (&'r str, Files, &'r str, Result<Option<String>, String>);
     let rows: Vec<Row<'_>> = vec![
         (
@@ -5455,6 +5493,121 @@ fn the_lookup_reads_the_item_invocations_of_the_module_it_stands_in() {
             "a brace body outside ASCII beside an ASCII name in the file form",
             inline("mod g { m! { mod \u{e9} {} mod x; } }\n"),
             "g::\u{e9}::t",
+            found(TREE),
+        ),
+        (
+            "a macro of the parent file that the child leaves uninvoked",
+            vec![
+                (
+                    TREE,
+                    "macro_rules! emit { () => { mod model {} }; }\nmod m;\n",
+                ),
+                (child, "mod model;\n"),
+                (below, ""),
+            ],
+            "m::model::t",
+            found(below),
+        ),
+        (
+            "an invocation two inline modules down, in the module asked",
+            two_deep("mod a { mod g { emit!(); mod model; } }\n"),
+            "a::g::model::t",
+            Ok(None),
+        ),
+        (
+            "an invocation in a module of the same name under another parent",
+            two_deep("mod b { mod g { emit!(); } }\nmod a { mod g { mod model; } }\n"),
+            "a::g::model::t",
+            found(deep),
+        ),
+        (
+            "an invocation in a second body of the inline module asked",
+            inline("#[cfg(a)]\nmod g { emit!(); }\n#[cfg(not(a))]\nmod g { mod model; }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "an undeclared name beside an invocation in a constant's initializer that holds its file form",
+            inline("mod g { const MADE: () = emit! { mod model; }; }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "an undeclared name under an inline module beside a definition that holds `mod`",
+            inline("macro_rules! d { () => { mod model; }; }\nmod g { fn f() {} }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body of another name alone",
+            inline("mod g { m! { mod other {} } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a parenthesis group behind the name",
+            inline("mod g { m! { mod model () } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a square group behind the name",
+            inline("mod g { m! { mod model [] } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "`mod` in a group of its own before the name and a brace group",
+            inline("mod g { m! { (mod) model {} } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "`mod` and the name in a group of their own before a brace group",
+            inline("mod g { m! { (mod model) {} } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "another name's file form ahead of the brace body",
+            inline("mod g { m! { mod other; mod model {} } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body beside `mod` and the name handed apart",
+            inline("mod g { m! { mod model {} mod, model } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside a module named by a metavariable",
+            inline("mod g { m! { mod model {} mod $n; } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a module sought below a brace body that holds an invocation",
+            inline("mod g { m! { mod model { declare!(deep); } } }\n"),
+            "g::model::deep::t",
+            Ok(None),
+        ),
+        (
+            "a module sought below a brace body that holds it inline",
+            inline("mod g { m! { mod model { mod inner {} } } }\n"),
+            "g::model::inner::t",
+            Ok(None),
+        ),
+        (
+            "a brace body of another name outside ASCII",
+            inline("mod g { m! { mod \u{fc} {} } }\n"),
+            "g::\u{e9}::t",
+            Ok(None),
+        ),
+        (
+            "a brace body of the sought name outside ASCII",
+            inline("mod g { m! { mod \u{fc} {} } }\n"),
+            "g::\u{fc}::t",
             found(TREE),
         ),
     ];

@@ -9,8 +9,8 @@ use crate::json::{self, Object, Text, Value};
 use crate::orderings::sites::tests::read_sites;
 use crate::orderings::sites::{EXTERNAL, Pin};
 use crate::orderings::sources::tests::{
-    CLIENT, Plant, client_without_invocation, committed, diagnostics, loom_site, module_source,
-    package_of, planted as source, planted_package, reader, root_of, text, top,
+    CLIENT, Plant, ROUTE_MODEL, client_without_invocation, committed, diagnostics, loom_site,
+    module_source, package_of, planted as source, planted_package, reader, root_of, text, top,
 };
 use crate::orderings::sources::{c_literals, kernel_texts};
 use crate::python::repr;
@@ -2906,33 +2906,34 @@ fn a_loom_test_whose_model_source_cannot_be_read_is_refused() {
 /// nothing; a path declaration moves the source, and the check then reads the moved one; no source
 /// stands for an undeclared module, a dropped declaration, one in an unexpanded macro, or one a parent
 /// declares by a path attribute beside a bare or an inline declaration, which the check refuses by test.
-/// A macro invocation among a module file's items leaves each module sought there without a source,
-/// and a definition that nothing invokes there leaves the lookup as it is.
+/// An opaque macro invocation among a module file's items leaves each module declared there without
+/// a source, and a definition that nothing invokes there leaves the lookup as it is.
 #[test]
 fn a_loom_model_source_follows_inline_and_path_declared_modules() {
     let readiness = "crates/kestrike/src/storage/readiness.rs";
     let fill_model = "crates/kestrike/src/storage/fill_model.rs";
     let authority = "storage::readiness::authority_model::withdrawal_and_serving_publication_preserve_both_word_fields";
-    let route = "net::client::route::route_model::a_read_racing_a_rebind_takes_one_binding_whole";
     let cases = [
         (authority, readiness),
-        (route, "crates/kestrike/src/net/client/route_model.rs"),
         (
             "storage::fill_model::two_owners_on_one_key_and_a_servicer",
             fill_model,
         ),
     ];
     let committed_read = reader(vec![]);
-    let cleared_read = reader(vec![(CLIENT, client_without_invocation())]);
     for (test, path) in cases {
         assert_eq!(
-            module_source(test, &cleared_read),
+            module_source(test, &committed_read),
             Some(committed(path)),
             "{test}"
         );
-        let invoked = (test != route).then(|| committed(path));
-        assert_eq!(module_source(test, &committed_read), invoked, "{test}");
     }
+    assert_eq!(module_source(ROUTE_MODEL, &committed_read), None);
+    let cleared_read = reader(vec![(CLIENT, client_without_invocation())]);
+    assert_eq!(
+        module_source(ROUTE_MODEL, &cleared_read),
+        Some(committed("crates/kestrike/src/net/client/route_model.rs"))
+    );
     assert_eq!(module_source("undeclared::a_test", &committed_read), None);
     let decoyed = format!(
         "/*\n#[path = \"decoy.rs\"]\nmod authority_model;\n*/\n{}",

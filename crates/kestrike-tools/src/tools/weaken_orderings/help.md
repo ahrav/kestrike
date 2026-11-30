@@ -152,10 +152,12 @@ module's items: the file's top and the bodies of the inline modules that
 stand there. An inline module keeps the walk in its file, and its children
 load from the directory its name adds; a file ends the inline prefix. A
 macro invocation that starts an item of the module the walk stands in,
-the file's top or the body of an entered inline module, is opaque: it may
-declare a module that the file's tokens do not show. An invocation is a
-name, `!` and a group, whatever path names it (`a!`, `a::b!`,
-`::core::a!`, `$crate::a!`), and it starts an item where its path opens
+the file's top or the body of an entered inline module, is opaque unless
+it is cleared as below: an opaque invocation may declare a module that
+the file's tokens do not show. An invocation is a name, `!` and a group,
+whatever path names it (`a!`, `a::b!`, `::core::a!`, `$crate::a!`),
+where the name is raw or no strict or reserved keyword of edition 2024
+nor `_`. It starts an item where its path opens
 the module's entries or stands behind a `;`, a group of any bracket or a
 doc comment, so behind an outer attribute it starts an item. Behind any
 other token it stands inside an item, as in `const X: T = m!();`,
@@ -170,20 +172,26 @@ the file among them. A module counted once is followed only where every
 item invocation of the module the walk stands in is cleared. A module
 that nothing declares directly inside an entered inline module ends the
 walk in the file it stands in where every item invocation of that inline
-module is cleared, or where one alone is opaque and its own tokens hold,
-at any depth, `mod`, the module's name and directly a brace group in
-which every `mod` stands before a name and a brace group, and hold `mod`
-and that name in no other form. A name the tokens hold stands for a
-module of that name, of a name equal to it once U+212A reads as `K`, and
-of any name outside ASCII where it is one. Three things the lookup does
-not decide: it evaluates no `cfg`, so an invocation counts under any
-condition; it takes an invocation whose tokens hold `mod name { .. }` to
-emit that inline module; and it reads no attribute or derive macro on an
-item. The lookup gives no model source
+module is cleared. Where one item invocation alone is opaque, it ends the
+walk there under four conditions: the module is the last of the test's
+path; the invocation's own tokens hold, at any depth, `mod`, a name equal
+to the module's once U+212A reads as `K`, and directly a brace group in
+which every `mod` stands before a name and a brace group; a name stands
+directly behind every `mod` among the invocation's tokens; and each
+`mod` there before a like name has that brace form, a like name being
+one equal to the module's once U+212A reads as `K`, or any name outside
+ASCII where the module's is one. The cleared path is compared as written, so
+the lookup takes `::core` for the standard crate, under a root's
+`extern crate .. as core` and a dependency renamed to `core` alike. An
+invocation counts under any `cfg`, which the lookup leaves unevaluated.
+An invocation whose tokens hold `mod name { .. }` in the form above is
+taken to emit that inline module. Attribute and derive macros on an item
+are left unread. The lookup gives no model source
 for a module counted once beside an opaque item invocation of the module
 the walk stands in, for one nothing declares under an inline module
 beside opaque item invocations other than the one above,
-for a module counted other than once, for one whose path attribute holds
+for a module counted more than once, for one nothing declares at a
+file's top, for one whose path attribute holds
 an escape, for one with a direct path attribute whose value is other than
 one unsuffixed string literal, for one whose first direct path attribute
 follows a `cfg_attr` path to another target, for one whose declarations
