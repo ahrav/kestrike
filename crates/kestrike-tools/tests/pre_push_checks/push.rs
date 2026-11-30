@@ -550,22 +550,26 @@ impl Fixture {
     }
 
     /// `targets` lists the target directories the stand-in `cargo` was given, one for each of its runs.
+    #[cfg(target_os = "linux")]
     pub fn targets(&self) -> Vec<String> {
         self.lines(".target")
     }
 
     /// `builds` lists the build directory, the rustc cache setting and the lock's state the stand-in
     /// `cargo` logged, one line for each of its runs.
+    #[cfg(target_os = "linux")]
     pub fn builds(&self) -> Vec<String> {
         self.lines(".build")
     }
 
     /// `cargo_args` lists the stand-in `cargo`'s argument counts and arguments, a line each.
+    #[cfg(target_os = "linux")]
     pub fn cargo_args(&self) -> Vec<String> {
         self.lines(".args")
     }
 
     /// `cargo_dirs` lists the physical working directories of the stand-in `cargo`'s runs.
+    #[cfg(target_os = "linux")]
     pub fn cargo_dirs(&self) -> Vec<String> {
         self.lines(".cwd")
     }

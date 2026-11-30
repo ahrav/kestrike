@@ -1719,6 +1719,57 @@ fn an_abandon_of_a_replaced_action_abandons_its_retry() {
     assert_eq!(gate.unreleased().count(), 0);
 }
 
+/// A retry that resumed in place stays unreleased under its `ResumedTwice` halt, so a `Resume` latches the halt again
+/// and a `Rollback` of another release id is refused until an `Abandon` releases the retry.
+#[test]
+fn a_retry_that_resumed_in_place_refuses_a_rollback_of_another_release_until_it_is_abandoned() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(100);
+    let retry = tick(&mut gate, &mut world, Vec::new()).admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(retry.id, resumed());
+    let halted = Some(Reason::ResumedTwice);
+    let latched = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!((latched.state, latched.reason), (State::Halted, halted));
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (resumed.state, resumed.reason, gate.halt()),
+        (State::Halted, halted, halted)
+    );
+    world.later(1);
+    let rollback = Command::Rollback {
+        release: release(2, OLD),
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: OLD,
+            until_us: u64::MAX,
+        },
+    };
+    let busy = tick(&mut gate, &mut world, vec![rollback.clone()]);
+    assert_eq!(busy.decisions, [Decision::Refused(Reason::Busy)]);
+    assert_eq!((busy.state, busy.reason), (State::Halted, halted));
+    let ids: Vec<_> = gate.unreleased().map(|action| action.id).collect();
+    assert_eq!(ids, [retry.id]);
+    world.later(1);
+    let commands = vec![Command::Abandon { id: retry.id }, rollback];
+    let cleared = tick(&mut gate, &mut world, commands);
+    assert_eq!(cleared.decisions, [Decision::Accepted, Decision::Accepted]);
+    assert_eq!(gate.halt(), None);
+    let releases: Vec<_> = cleared.admitted.iter().map(Action::release).collect();
+    assert_eq!(releases, [Some(2)]);
+}
+
 #[test]
 fn a_canary_whose_shard_moved_before_full_evidence_holds_the_wave_as_moved() {
     let mut world = solo();
@@ -2195,8 +2246,9 @@ fn a_replayed_start_under_a_latched_halt_answers_its_first_decision_and_keeps_th
     assert_eq!(other.decisions, [Decision::Refused(Reason::Halted)]);
 }
 
-#[test]
-fn a_rebuilt_gate_that_holds_an_action_and_its_retry_admits_no_second_retry() {
+/// A solo world whose first admitted restart resumed in place and, once its backoff passed, took its retry: the
+/// world, the action and the retry.
+fn retried() -> (World, Action, Action) {
     let mut world = solo();
     let mut first = gate();
     let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
@@ -2205,9 +2257,14 @@ fn a_rebuilt_gate_that_holds_an_action_and_its_retry_admits_no_second_retry() {
     world.entry(1).exit = exit(action.id, resumed());
     tick(&mut first, &mut world, Vec::new());
     world.later(100);
-    let retried = tick(&mut first, &mut world, Vec::new());
-    let retry = retried.admitted[0];
-    assert_eq!(retry.retry, 1);
+    let retry = tick(&mut first, &mut world, Vec::new()).admitted[0];
+    assert_eq!((retry.retry, retry.shard.0), (1, shard(1)));
+    (world, action, retry)
+}
+
+#[test]
+fn a_rebuilt_gate_that_holds_an_action_and_its_retry_admits_no_second_retry() {
+    let (world, action, retry) = retried();
     for log in [[action, retry], [retry, action]] {
         let mut world = world.clone();
         let mut restarted = Gate::new(bounds());
@@ -2240,46 +2297,111 @@ fn a_rebuilt_gate_that_holds_an_action_and_its_retry_admits_no_second_retry() {
     }
 }
 
-/// A logged row under an action's retry identity that names another shard is no retry of that action. The rebuilt
-/// gate keeps the action unreleased beside the row, and once the action has resumed and its backoff has passed, the
-/// gate holds `Resumed` and admits no retry under the identity the row holds.
+/// A logged row under an action's retry identity that names another shard is no retry of that action. In either log
+/// order the rebuilt gate keeps the action unreleased beside the row, and once the action has resumed and its
+/// backoff has passed, the gate holds `Resumed` and admits no retry under the identity the row holds.
 #[test]
 fn a_rebuilt_row_under_a_retry_identity_that_names_another_shard_replaces_nothing_and_takes_the_retry_s_place()
  {
-    let mut world = solo();
-    let mut first = gate();
-    let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
-    let action = admitted.admitted[0];
-    world.later(1);
-    world.entry(1).exit = exit(action.id, resumed());
-    tick(&mut first, &mut world, Vec::new());
-    world.later(100);
-    let retry = tick(&mut first, &mut world, Vec::new()).admitted[0];
-    assert_eq!((retry.retry, retry.shard.0), (1, shard(1)));
+    let (world, action, retry) = retried();
     let other = &world.records[&shard(5)];
     assert_eq!(other.owner, action.host);
     let row = Action {
         shard: (other.shard, other.generation, other.attempts),
         ..retry
     };
-    let mut restarted = Gate::new(bounds());
-    restarted.rebuild([action, row], world.now_us).unwrap();
-    let unreleased = |gate: &Gate| -> Vec<_> {
-        let ids = gate.unreleased().map(|action| (action.id, action.shard.0));
-        ids.collect()
+    for log in [[action, row], [row, action]] {
+        let mut world = world.clone();
+        let mut restarted = Gate::new(bounds());
+        restarted.rebuild(log, world.now_us).unwrap();
+        let unreleased = |gate: &Gate| -> Vec<_> {
+            let ids = gate.unreleased().map(|action| (action.id, action.shard.0));
+            ids.collect()
+        };
+        let both = log.map(|logged| (logged.id, logged.shard.0));
+        assert_eq!(unreleased(&restarted), both, "the row replaces no action");
+        world.later(1);
+        tick(&mut restarted, &mut world, vec![start(A, release(1, NEW))]);
+        world.later(100);
+        let held = tick(&mut restarted, &mut world, Vec::new());
+        assert_eq!(
+            (held.state, held.reason, held.admitted.len()),
+            (State::Held, Some(Reason::Resumed), 0),
+            "the resumed action takes no retry under an identity the gate holds"
+        );
+        assert_eq!(unreleased(&restarted), both);
+    }
+}
+
+/// A logged row under an action's retry identity is that action's retry only with a retry count of 1 and the
+/// action's kind. With a row of count 2, and with a transfer of the restarted shard, the rebuilt gate keeps the
+/// action unreleased beside the row in either log order, and once the action's backoff has passed it holds
+/// `Resumed` and admits no retry under the identity the row holds.
+#[test]
+fn a_rebuilt_row_under_a_retry_identity_with_another_retry_count_or_kind_replaces_nothing() {
+    let (world, action, retry) = retried();
+    let target = world.records[&shard(1)].standby.unwrap();
+    assert_ne!(target, action.host);
+    let second = Action { retry: 2, ..retry };
+    let transfer = Action {
+        kind: ActionKind::Transfer { target },
+        ..retry
     };
-    let both = [(action.id, shard(1)), (row.id, shard(5))];
-    assert_eq!(unreleased(&restarted), both, "the row replaces no action");
-    world.later(1);
-    tick(&mut restarted, &mut world, vec![start(A, release(1, NEW))]);
-    world.later(100);
-    let held = tick(&mut restarted, &mut world, Vec::new());
-    assert_eq!(
-        (held.state, held.reason, held.admitted.len()),
-        (State::Held, Some(Reason::Resumed), 0),
-        "the resumed action takes no retry under an identity the gate holds"
-    );
-    assert_eq!(unreleased(&restarted), both);
+    for row in [second, transfer] {
+        for log in [[action, row], [row, action]] {
+            let mut world = world.clone();
+            let mut restarted = Gate::new(bounds());
+            assert_eq!(restarted.rebuild(log, world.now_us), Ok(()), "{row:?}");
+            let unreleased =
+                |gate: &Gate| -> Vec<_> { gate.unreleased().map(|action| action.id).collect() };
+            let both = log.map(|logged| logged.id);
+            assert_eq!(unreleased(&restarted), both, "{row:?} replaces no action");
+            world.later(1);
+            tick(&mut restarted, &mut world, vec![start(A, release(1, NEW))]);
+            world.later(100);
+            let held = tick(&mut restarted, &mut world, Vec::new());
+            assert_eq!(
+                (held.state, held.reason, held.admitted.len()),
+                (State::Held, Some(Reason::Resumed), 0),
+                "the resumed action takes no retry under the identity of {row:?}"
+            );
+            assert_eq!(unreleased(&restarted), both);
+        }
+    }
+}
+
+/// A logged row under an action's retry identity is that action's retry only on the action's host. Beside the
+/// action, in either log order, the rebuild refuses a row on another host: the two rows give the shard different
+/// predecessors. Restored alone and then abandoned, that row leaves a later log of the action unreleased, where the
+/// action's own abandoned retry replaces it.
+#[test]
+fn a_rebuilt_row_under_a_retry_identity_on_another_host_is_refused_beside_its_action_and_replaces_nothing_once_abandoned()
+ {
+    let (world, action, retry) = retried();
+    let elsewhere = Action {
+        host: host(2),
+        ..retry
+    };
+    for log in [[action, elsewhere], [elsewhere, action]] {
+        let mut restarted = Gate::new(bounds());
+        assert_eq!(
+            restarted.rebuild(log, world.now_us),
+            Err(RebuildError::Predecessor(shard(1)))
+        );
+    }
+    for (row, kept) in [(retry, vec![]), (elsewhere, vec![action.id])] {
+        let mut world = world.clone();
+        let mut restarted = Gate::new(bounds());
+        assert_eq!(restarted.rebuild([row], world.now_us), Ok(()));
+        world.later(1);
+        let abandon = Command::Abandon { id: row.id };
+        let abandoned = tick(&mut restarted, &mut world, vec![abandon]);
+        assert_eq!(abandoned.decisions, [Decision::Accepted]);
+        assert_eq!(restarted.unreleased().count(), 0);
+        assert_eq!(restarted.rebuild([action], world.now_us), Ok(()));
+        let unreleased: Vec<_> = restarted.unreleased().map(|action| action.id).collect();
+        assert_eq!(unreleased, kept, "after the abandoned {row:?}");
+    }
 }
 
 #[test]
@@ -2535,6 +2657,45 @@ fn the_transfer_count_charges_each_reported_exit_once_and_no_exit_of_an_abandone
     let observation = world.observation();
     let flight = gate.flight(&observation);
     assert_eq!((flight.hosts, flight.transfers), (vec![host(1)], 0));
+}
+
+/// An abandon takes its action's host out of flight in the tick that takes it when the host holds no verified action
+/// of the installed release, although the host still owns shards with no evidence, and it takes the owner of an
+/// abandoned transfer out likewise. A reported exit in progress counts such a host again.
+#[test]
+fn an_abandoned_first_action_takes_its_host_out_of_flight_until_its_report_shows_an_exit() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let id = first.admitted[0].id;
+    let observation = world.observation();
+    assert_eq!(gate.flight(&observation).hosts, [host(1)]);
+    world.later(20);
+    let abandoned = tick(&mut gate, &mut world, vec![Command::Abandon { id }]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    let observation = world.observation();
+    assert_eq!(
+        gate.flight(&observation).hosts,
+        [],
+        "host 1 owns shards 1 and 5 with no evidence of the release and holds no slot"
+    );
+    world.entry(1).exit = exit(id, ExitStatus::Draining);
+    let observation = world.observation();
+    assert_eq!(gate.flight(&observation).hosts, [host(1)]);
+    let mut world = World::new();
+    let mut gate = super::gate();
+    let command = handoff(&world, 1, 7);
+    tick(&mut gate, &mut world, vec![command]);
+    let observation = world.observation();
+    let flight = gate.flight(&observation);
+    assert_eq!((flight.hosts, flight.transfers), (vec![host(1)], 1));
+    world.later(1);
+    let commands = vec![Command::Abandon { id: operation(7) }];
+    tick(&mut gate, &mut world, commands);
+    let observation = world.observation();
+    let flight = gate.flight(&observation);
+    assert_eq!((flight.hosts, flight.transfers), (vec![], 0));
 }
 
 #[test]

@@ -376,7 +376,17 @@ impl Registry {
     }
 
     /// The Report commands the host double issuing as `issuer` submitted, answered or still pending.
+    ///
+    /// # Panics
+    ///
+    /// When `log` and `issuers` differ in length: the tally pairs the two index for index, and a command logged with
+    /// no issuer pairs each later command with the issuer of the command after it.
     pub(crate) fn reports_by(&self, issuer: Pair) -> usize {
+        assert_eq!(
+            self.log.len(),
+            self.issuers.len(),
+            "each logged command has its issuer"
+        );
         let logged = self.log.iter().zip(&self.issuers);
         (logged.filter(|(command, by)| command.is_report() && **by == issuer)).count()
     }
@@ -624,4 +634,14 @@ unsafe impl Disk for Reserving {
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.inner.attach_facts()
     }
+}
+
+/// The Report tally by issuing pair refuses a table that logged a command with no issuer: counted over that table,
+/// each later command would pair with the issuer of the command after it.
+#[test]
+#[should_panic(expected = "each logged command has its issuer")]
+fn a_report_tally_by_issuer_refuses_a_command_logged_with_no_issuer() {
+    let mut table = Registry::default();
+    table.log.push(ReservationCommand::Report { not_before: 0 });
+    let _ = table.reports_by(own());
 }

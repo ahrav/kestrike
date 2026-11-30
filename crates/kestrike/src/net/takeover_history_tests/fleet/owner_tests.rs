@@ -110,7 +110,8 @@ fn a_rise_that_becomes_active_in_the_sweep_of_a_rise_behind_it_is_accounted_in_t
 
 /// `overlapped` counts a takeover load that starts while its member has another takeover load in progress, by the
 /// member that started each rise. The first case counts one overlap, and each later case alters it and counts none;
-/// all but the second member's load of the listed load's cell alter one condition.
+/// all but two alter one condition: the second member's load of the listed load's cell, and the case where member 5
+/// holds the listed load's cell and takes another, which refuses a load matched by its cell's holder alone.
 #[test]
 fn a_takeover_load_lends_an_overlap_only_while_it_is_in_progress_on_its_member() {
     let config = Config::host_loss(1);
@@ -151,6 +152,16 @@ fn a_takeover_load_lends_an_overlap_only_while_it_is_in_progress_on_its_member()
         queued(&[(0, 3, take(3)), (0, 5, take(5)), (1, 3, take(3))], false),
         0,
         "a load of a cell another member has since taken"
+    );
+    // Member 5 holds cell 0 by a restart while member 3's takeover load of it is listed, and then takes cell 1: the
+    // listed takeover load is one member 3 started, whoever holds its cell now.
+    assert_eq!(
+        queued(
+            &[(0, 3, take(3)), (0, 5, restart(5)), (1, 5, take(5))],
+            false
+        ),
+        0,
+        "a load another member started on a cell the member now holds"
     );
     assert_eq!(
         queued(&[(0, 3, take(3)), (1, 3, restart(3))], false),
