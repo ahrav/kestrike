@@ -235,7 +235,7 @@ pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use host::serial_of;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_volume_id};
 pub use identity::{Controller, IdentityError};
-pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule};
+pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule, format_pci};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OwnerLock};

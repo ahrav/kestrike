@@ -353,3 +353,30 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
         ]
     );
 }
+
+#[test]
+fn a_refused_ebs_record_writes_each_derive_refusal_and_each_undecodable_reading() {
+    let identity = "address=0000:00:1f.0 kind=ebs serial=vol0123456789abcdef0 nsid=1";
+    let cached = form(DeviceKind::Ebs, Fields { vwc: 1, ..EBS });
+    let expected = [
+        identity,
+        "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
+        "S1 derive refusal=Ineligible(VolatileWriteCache) volatile_write_cache=true",
+        "S2 derive refusal=Ineligible(VolatileWriteCache) sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+        "S3 nvme-reservations extended_host_id=false reservations=false share_fits=true",
+        "S4 control-plane-listing reading=nothing-at-attach",
+        "verdict=refused",
+    ];
+    assert_eq!(cached.to_string(), expected.join("\n"));
+    let malformed = form(DeviceKind::Ebs, Fields { lbads: 8, ..EBS });
+    let refusal = "derive refusal=Ineligible(Malformed(SectorSize(8)))";
+    let slots = [
+        format!("S1 {refusal} undecodable=SectorSize(8)"),
+        format!("S2 {refusal} undecodable=SectorSize(8)"),
+        "S3 nvme-reservations undecodable=SectorSize(8)".to_owned(),
+        "S4 control-plane-listing reading=nothing-at-attach".to_owned(),
+        "verdict=refused".to_owned(),
+    ];
+    let text = malformed.to_string();
+    assert_eq!(text.lines().skip(2).collect::<Vec<_>>(), slots, "{text}");
+}

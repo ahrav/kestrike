@@ -1138,7 +1138,7 @@ pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism,
-    Observation, OwnershipReading, Supply, SupplyRefusal, SupplySlot, SupplyVerdict,
+    Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot, SupplyVerdict,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{

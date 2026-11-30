@@ -735,6 +735,23 @@ fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_test
     setup
 }
 
+pub(crate) fn recorded_attach(
+    row: usize,
+    live_serial: Option<&'static str>,
+    bdf: &str,
+) -> crate::bind::authority_tests::Setup {
+    let recorded = RECORDED[row];
+    let setup = recorded_setup(&recorded, bdf);
+    let live = Recorded {
+        serial: live_serial.unwrap_or(recorded.serial),
+        ..recorded
+    };
+    SCRIPT.take();
+    script_recorded(bdf, &live, super::super::identify_fixture::SECTORS);
+    assert!(attached().remove(bdf));
+    setup
+}
+
 /// `unit` comes from the derived profile.
 fn readings(
     recorded: &Recorded,
@@ -805,7 +822,7 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
                 limits,
             )
         } else {
-            SpdkDisk::<Scripted>::attach_qualification(
+            SpdkDisk::<Scripted>::attach_without_authority(
                 &host,
                 &setup.lock,
                 &mut registration,
@@ -912,7 +929,7 @@ fn a_record_without_a_table_row_or_against_the_volume_id_serial_rule_is_refused_
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         SCRIPT.take();
-        let refused = SpdkDisk::<Scripted>::attach_qualification(
+        let refused = SpdkDisk::<Scripted>::attach_without_authority(
             setup.host(),
             &setup.lock,
             &mut registration,
@@ -1130,7 +1147,7 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     SCRIPT.take();
-    let refused = SpdkDisk::<Scripted>::attach_qualification(
+    let refused = SpdkDisk::<Scripted>::attach_without_authority(
         &host,
         &setup.lock,
         &mut registration,
@@ -1500,7 +1517,7 @@ fn an_ebs_record_whose_pci_pair_or_serial_contradicts_the_ebs_row_is_refused_bef
         SCRIPT.take();
         script_recorded(&bdf, &ebs, super::super::identify_fixture::SECTORS);
         assert!(attached().remove(&bdf));
-        let refused = SpdkDisk::<Scripted>::attach_qualification(
+        let refused = SpdkDisk::<Scripted>::attach_without_authority(
             setup.host(),
             &setup.lock,
             &mut registration,
@@ -1519,4 +1536,116 @@ fn an_ebs_record_whose_pci_pair_or_serial_contradicts_the_ebs_row_is_refused_bef
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
+    use super::disk::HostIdFailure;
+    use crate::failover::admission::AdmissionError;
+    let record = unsupplied_record();
+    let cases = [
+        (SpdkAttachError::Config, "config".to_owned()),
+        (
+            SpdkAttachError::Authority(AdmissionError::Binding),
+            "authority error=Binding".to_owned(),
+        ),
+        (
+            SpdkAttachError::ExtendedReportUnsupported,
+            "extended-report-unsupported".to_owned(),
+        ),
+        (
+            SpdkAttachError::ReservationLimits,
+            "reservation-limits".to_owned(),
+        ),
+        (SpdkAttachError::Mappings, "mappings".to_owned()),
+        (SpdkAttachError::Stale, "stale".to_owned()),
+        (
+            SpdkAttachError::AlreadyAttached,
+            "already-attached".to_owned(),
+        ),
+        (
+            SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock),
+            "device-lock error=WouldBlock".to_owned(),
+        ),
+        (SpdkAttachError::Connect, "connect".to_owned()),
+        (
+            SpdkAttachError::Identity(IdentityPart::Record),
+            "identity part=record".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Row),
+            "identity part=row".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::SerialRule),
+            "identity part=serial-rule".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Controller),
+            "identity part=controller".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Namespace),
+            "identity part=namespace".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Serial {
+                read: Some("AWS 1".to_owned()),
+            }),
+            "identity part=serial read=\"AWS 1\"".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Serial { read: None }),
+            "identity part=serial read=unreadable".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Model {
+                read: Some(INSTANCE_MODEL.to_owned()),
+            }),
+            format!("identity part=model read={INSTANCE_MODEL:?}"),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Model { read: None }),
+            "identity part=model read=unreadable".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Pci {
+                read: Some((0x1d0f, 0xcd00)),
+            }),
+            "identity part=pci read=1d0f:cd00".to_owned(),
+        ),
+        (
+            SpdkAttachError::Identity(IdentityPart::Pci { read: None }),
+            "identity part=pci read=unreadable".to_owned(),
+        ),
+        (
+            SpdkAttachError::Limits(LimitsError::SectorSize(3)),
+            "limits error=SectorSize(3)".to_owned(),
+        ),
+        (SpdkAttachError::Geometry, "geometry".to_owned()),
+        (SpdkAttachError::Capture, "capture".to_owned()),
+        (SpdkAttachError::Qpair, "qpair".to_owned()),
+        (
+            SpdkAttachError::HostIdMismatch,
+            "host-id-mismatch".to_owned(),
+        ),
+        (
+            SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Poll(-5)),
+            "host-id-unconfirmed failure=Poll(-5)".to_owned(),
+        ),
+        (SpdkAttachError::KernelBinding, "kernel-binding".to_owned()),
+        (
+            SpdkAttachError::Unsupplied(Box::new(record.clone())),
+            format!("unsupplied\n{record}"),
+        ),
+    ];
+    for (error, text) in cases {
+        assert_eq!(error.to_string(), text, "{error:?}");
+    }
+    assert!(
+        record
+            .to_string()
+            .starts_with("address=0000:ab:1c.0 kind=nvme serial=AWS1F2E3D4C5B6A7980 nsid=1\n"),
+        "{record}"
+    );
 }

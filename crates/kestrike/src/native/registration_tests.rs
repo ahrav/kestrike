@@ -447,6 +447,15 @@ pub(crate) fn registered<'a>(
     register(env, arena, &Fake::iommu(), IOMMU).unwrap()
 }
 
+pub(crate) fn registered_counted<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (ArenaRegistration<'a>, impl Fn() -> usize) {
+    let fake = Fake::iommu();
+    let registration = register(env, arena, &fake, IOMMU).unwrap();
+    (registration, move || fake.0.borrow().maps.len())
+}
+
 /// A registration of `arena` over an IOMMU fake whose DPDK translation of
 /// the first page is wrong, so its [`verify`](ArenaRegistration::verify)
 /// fails; it is registered and unmapped.

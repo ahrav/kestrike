@@ -32,9 +32,12 @@
 //! Field names follow the NVM Express Base and NVM Command Set
 //! specifications (<https://nvmexpress.org/specifications/>).
 
+use std::fmt;
+
 use super::identify::{AttachFacts, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, format_pci};
+use crate::failover::evidence::Pair;
 
 /// The four supplies, in the order S1 to S4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +79,17 @@ pub enum Mechanism {
     ControlPlaneListing,
 }
 
+impl Mechanism {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::CompletionWithoutVolatileCache => "completion-without-volatile-cache",
+            Self::IdentifyAtomicUnit => "identify-atomic-unit",
+            Self::NvmeReservations => "nvme-reservations",
+            Self::ControlPlaneListing => "control-plane-listing",
+        }
+    }
+}
+
 /// Why a supply is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupplyRefusal {
@@ -90,6 +104,18 @@ pub enum SupplyRefusal {
 pub enum SupplyVerdict {
     Accepted(Mechanism),
     Refused(SupplyRefusal),
+}
+
+impl fmt::Display for SupplyVerdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Accepted(mechanism) => f.write_str(mechanism.code()),
+            Self::Refused(SupplyRefusal::NoMechanism) => f.write_str("no-mechanism"),
+            Self::Refused(SupplyRefusal::Derive(refusal)) => {
+                write!(f, "derive refusal={refusal:?}")
+            }
+        }
+    }
 }
 
 /// A reading of the Identify snapshot, or why the snapshot does not decode.
@@ -330,5 +356,140 @@ impl DeviceAcceptance {
     pub fn unsupplied(&self) -> bool {
         self.verdicts()
             .contains(&SupplyVerdict::Refused(SupplyRefusal::NoMechanism))
+    }
+
+    pub fn accepted(&self) -> bool {
+        (self.verdicts().iter()).all(|verdict| matches!(verdict, SupplyVerdict::Accepted(_)))
+    }
+
+    pub fn report<'r>(&'r self, provenance: Provenance<'r>) -> Report<'r> {
+        Report {
+            record: self,
+            provenance: Some(provenance),
+        }
+    }
+}
+
+/// `instance` and `boot` identify the mappings file the attach read; `own`
+/// is the pair the controller used to connect.
+#[derive(Debug, Clone, Copy)]
+pub struct Provenance<'r> {
+    pub instance: &'r str,
+    pub boot: &'r str,
+    pub own: Pair,
+}
+
+pub struct Report<'r> {
+    record: &'r DeviceAcceptance,
+    provenance: Option<Provenance<'r>>,
+}
+
+impl fmt::Display for DeviceAcceptance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Report {
+            record: self,
+            provenance: None,
+        }
+        .fmt(f)
+    }
+}
+
+impl fmt::Display for Report<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let record = self.record;
+        let identity = &record.identity;
+        if let Some(provenance) = self.provenance {
+            write!(
+                f,
+                "instance={} boot={} ",
+                provenance.instance, provenance.boot
+            )?;
+        }
+        writeln!(
+            f,
+            "address={} kind={} serial={} nsid={}",
+            identity.address, record.kind, identity.serial, identity.nsid
+        )?;
+        writeln!(
+            f,
+            "model={:?} pci={} sector_size={} capacity={}",
+            identity.model,
+            format_pci(identity.pci),
+            identity.sector_size,
+            identity.capacity
+        )?;
+        if let Some(Provenance { own, .. }) = self.provenance {
+            f.write_str("host_id=")?;
+            for byte in own.exhid.bytes() {
+                write!(f, "{byte:02x}")?;
+            }
+            writeln!(f, " key={:016x}", own.key.encode())?;
+        }
+        let slot = |f: &mut fmt::Formatter<'_>, name, verdict, reading: &dyn fmt::Display| {
+            writeln!(f, "{name} {verdict} {reading}")
+        };
+        slot(f, "S1", record.durable.verdict, &record.durable.reading)?;
+        slot(f, "S2", record.atomic.verdict, &record.atomic.reading)?;
+        slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        slot(f, "S4", record.loss.verdict, &record.loss.reading)?;
+        let verdict = if record.accepted() {
+            "accepted"
+        } else {
+            "refused"
+        };
+        write!(f, "verdict={verdict}")
+    }
+}
+
+impl<T: fmt::Display> fmt::Display for Observation<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(reading) => reading.fmt(f),
+            Self::Undecodable(malformed) => write!(f, "undecodable={malformed:?}"),
+        }
+    }
+}
+
+impl fmt::Display for CacheReading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "volatile_write_cache={}", self.volatile_write_cache)
+    }
+}
+
+impl fmt::Display for AtomicReading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "sector_size={} awupf={} nawupf={} namespace_atomics={} unit=",
+            self.sector_size, self.awupf, self.nawupf, self.namespace_atomics
+        )?;
+        let Some((unit, source)) = self.unit else {
+            return f.write_str("none");
+        };
+        let source = match source {
+            UnitSource::OneBlock => "one-block",
+            UnitSource::Standard => "standard",
+            UnitSource::Vendor => "vendor",
+            UnitSource::Both => "both",
+        };
+        write!(f, "{unit} unit_source={source}")
+    }
+}
+
+impl fmt::Display for OwnershipReading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "extended_host_id={} reservations={} share_fits={}",
+            self.extended_host_id, self.reservations, self.share_fits
+        )
+    }
+}
+
+impl fmt::Display for LossReading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NothingAtAttach => f.write_str("reading=nothing-at-attach"),
+        }
     }
 }

@@ -1,0 +1,240 @@
+use std::ptr::NonNull;
+
+use super::SMOKE;
+use super::acceptance::{Judged, attach, drawn, limits, step};
+use crate::entropy::EntropyError;
+use crate::failover::evidence::Pair;
+use crate::failover::identity::{Exhid, Key};
+use crate::native::{Environment, registration_tests};
+use crate::storage::device::connect::stop;
+use crate::storage::device::{Call, Scripted, calls, recorded_attach};
+use crate::storage::{
+    CommandToken, DeviceRange, Disk, DmaRange, Provenance, RefusalReason, ReservationCommand,
+};
+
+/// The scripted controller's Get Features reads back this host identifier.
+fn own() -> Pair {
+    Pair {
+        exhid: Exhid::new(*b"persisted-exhid!").unwrap(),
+        key: Key::decode(1 << 32 | 1).unwrap(),
+    }
+}
+
+struct Ran {
+    out: String,
+    first_line: String,
+    judged: Judged,
+    stopped: bool,
+    calls: Vec<Call>,
+    maps: usize,
+}
+
+fn run(row: usize, live_serial: Option<&'static str>, bdf: &str) -> Ran {
+    let setup = recorded_attach(row, live_serial, bdf);
+    let mappings = setup.lock.mappings().unwrap();
+    let nvme = mappings.nvme.clone().unwrap();
+    let first_line = format!(
+        "instance={} boot={} address={} kind={} serial={} nsid={}",
+        mappings.instance, mappings.boot, nvme.bdf, nvme.kind, nvme.serial, nvme.nsid
+    );
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let (registration, maps) = registration_tests::registered_counted(&env, &arena);
+    let provenance = Provenance {
+        instance: &mappings.instance,
+        boot: &mappings.boot,
+        own: own(),
+    };
+    let mut out = Vec::new();
+    let (judged, watchdog) = step::<Scripted>(
+        setup.host(),
+        &setup.lock,
+        registration,
+        provenance,
+        limits().unwrap(),
+        &mut out,
+    )
+    .unwrap();
+    Ran {
+        out: String::from_utf8(out).unwrap(),
+        first_line,
+        judged,
+        stopped: watchdog.is_some(),
+        calls: calls(),
+        maps: maps(),
+    }
+}
+
+const COMMANDS: [Call; 4] = [Call::Submit, Call::Register, Call::Report, Call::Acquire];
+
+const INSTANCE: &str = "instance=i-0123456789abcdef0 boot=6f2a9a1c-0000-4000-8000-000000000001";
+
+const PAIR: &str = "host_id=7065727369737465642d657868696421 key=0000000100000001";
+
+#[test]
+fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver() {
+    let ran = run(0, None, "0000:ab:1a.0");
+    let expected = [
+        &format!("{INSTANCE} address=0000:ab:1a.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
+        "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
+        PAIR,
+        "S1 completion-without-volatile-cache volatile_write_cache=false",
+        "S2 identify-atomic-unit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+        "S3 nvme-reservations extended_host_id=true reservations=true share_fits=true",
+        "S4 control-plane-listing reading=nothing-at-attach",
+        "verdict=accepted",
+        "",
+    ]
+    .join("\n");
+    assert_eq!(ran.out, expected);
+    assert_eq!(ran.out.lines().next(), Some(ran.first_line.as_str()));
+    assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
+    let at = |call| ran.calls.iter().position(|&c| c == call);
+    assert!(at(Call::Registers) < at(Call::Free), "{:?}", ran.calls);
+    assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+    assert!(
+        !COMMANDS.iter().any(|call| ran.calls.contains(call)),
+        "{:?}",
+        ran.calls
+    );
+    assert_eq!(ran.maps, 0, "the registration is never mapped");
+}
+
+#[test]
+fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
+    let instance_model = "model=\"Amazon EC2 NVMe Instance Storage\" sector_size=512";
+    let cases = [
+        (
+            1,
+            "kind=nvme serial=AWS1F2E3D4C5B6A7980",
+            instance_model.replace(" sector_size", " pci=1d0f:cd01 sector_size"),
+            "volatile_write_cache=false",
+            "awupf=0 nawupf=0 namespace_atomics=false",
+            "extended_host_id=false reservations=false",
+        ),
+        (
+            2,
+            "kind=hdd serial=AWS1F2E3D4C5B6A7980",
+            instance_model.replace(" sector_size", " pci=1d0f:cd02 sector_size"),
+            "volatile_write_cache=true",
+            "awupf=0 nawupf=0 namespace_atomics=false",
+            "extended_host_id=false reservations=false",
+        ),
+        (
+            3,
+            "kind=hdd serial=vol0123456789abcdef0",
+            "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512".to_owned(),
+            "volatile_write_cache=false",
+            "awupf=0 nawupf=31 namespace_atomics=true",
+            "extended_host_id=true reservations=true",
+        ),
+    ];
+    for (row, kind, model, cache, atomics, ownership) in cases {
+        let bdf = format!("0000:ab:1b.{row}");
+        let ran = run(row, None, &bdf);
+        let expected = [
+            format!("{INSTANCE} address={bdf} {kind} nsid=1"),
+            format!("{model} capacity=68719476736"),
+            PAIR.to_owned(),
+            format!("S1 no-mechanism {cache}"),
+            format!("S2 no-mechanism sector_size=512 {atomics} unit=none"),
+            format!("S3 no-mechanism {ownership} share_fits=true"),
+            "S4 no-mechanism reading=nothing-at-attach".to_owned(),
+            "verdict=refused".to_owned(),
+            String::new(),
+        ]
+        .join("\n");
+        assert_eq!(ran.out, expected, "row {row}");
+        assert_eq!(ran.out.lines().next(), Some(ran.first_line.as_str()));
+        assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
+        assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+        let mut unissued = [Call::GetFeature, Call::AllocQpair]
+            .into_iter()
+            .chain(COMMANDS);
+        assert!(
+            !unissued.any(|call| ran.calls.contains(&call)),
+            "{:?}",
+            ran.calls
+        );
+        assert_eq!(ran.maps, 0, "row {row}: the registration is never mapped");
+    }
+}
+
+#[test]
+fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() {
+    let ran = run(0, Some("vol0fedcba9876543210"), "0000:ab:1c.0");
+    assert_eq!(
+        ran.out,
+        "kestrike-soak: attach: identity part=serial read=\"vol0fedcba9876543210\"\n"
+    );
+    assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
+    assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+    assert!(
+        !COMMANDS.iter().any(|call| ran.calls.contains(call)),
+        "{:?}",
+        ran.calls
+    );
+}
+
+#[test]
+fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_not_verified() {
+    let bdf = "0000:ab:1c.1";
+    let setup = recorded_attach(0, None, bdf);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let (mut registration, maps) = registration_tests::registered_counted(&env, &arena);
+    let limits = limits().unwrap();
+    let mut disk =
+        attach::<Scripted>(setup.host(), &setup.lock, &mut registration, own(), limits).unwrap();
+    let attached = calls();
+    let mut page = [0u8; 4096];
+    let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
+    let device = DeviceRange::new(0, 4096).unwrap();
+    // SAFETY: the driver refuses the read and the write before the scripted native layer can access `memory`.
+    let (read, write) = unsafe {
+        (
+            disk.submit_read(CommandToken::from_raw(0), device, memory),
+            disk.submit_write(CommandToken::from_raw(1), device, memory),
+        )
+    };
+    let register = ReservationCommand::Register { new: own().key };
+    let mut payload = [0u8; 16];
+    register.encode(&mut payload);
+    let key = DmaRange::new(NonNull::from(&mut payload).cast(), 0, 16);
+    // SAFETY: the driver refuses `register` before the scripted native layer can access `key`.
+    let reserve = unsafe { disk.submit_reservation(CommandToken::from_raw(2), register, key) };
+    let reasons = [read, write, reserve].map(|refused| refused.map_err(|refusal| refusal.reason));
+    assert_eq!(reasons, [Err(RefusalReason::NotVerified); 3]);
+    assert_eq!(
+        calls(),
+        attached,
+        "no refused command reached the native layer"
+    );
+    stop(disk, registration, SMOKE.patience).unwrap();
+    assert_eq!(calls().last(), Some(&Call::Detach));
+    assert!(!COMMANDS.iter().any(|call| calls().contains(call)));
+    assert_eq!(maps(), 0, "the registration is never mapped");
+}
+
+#[test]
+fn the_host_identifier_is_redrawn_while_zero_and_a_failed_draw_refuses() {
+    let mut draws = 0;
+    let pair = drawn(|bytes| {
+        draws += 1;
+        bytes[15] = u8::from(draws == 3);
+        Ok(())
+    })
+    .unwrap();
+    let mut expected = [0; 16];
+    expected[15] = 1;
+    assert_eq!(
+        (draws, pair.exhid.bytes(), pair.key),
+        (3, expected, own().key)
+    );
+    assert_eq!(
+        drawn(|_| Ok(())),
+        Err("host identifier: 4 draws read zero".to_owned())
+    );
+    assert_eq!(
+        drawn(|_| Err(EntropyError::Unavailable { code: 38 })),
+        Err("host identifier: Unavailable { code: 38 }".to_owned())
+    );
+}

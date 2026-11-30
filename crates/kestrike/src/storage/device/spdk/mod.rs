@@ -99,12 +99,16 @@ mod stop_register_tests;
 #[cfg(test)]
 mod stop_tests;
 
+#[cfg(test)]
+pub(crate) use attach_tests::recorded_attach;
 pub use checks::IdentityPart;
 #[cfg(test)]
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
 pub use disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
+#[cfg(test)]
+pub(crate) use disk_tests::{Call, Scripted, calls};
 pub use limits::LimitsError;
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
