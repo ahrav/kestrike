@@ -994,8 +994,8 @@ controller's seal of the collections and the marks, written by its `seal`
 once the run window has ended; the judge refuses a collected file,
 `coverage.json` or a mark whose bytes differ from the digest it names, a file
 it names that is missing, and a mark it does not name, except a
-`restoration.json` that ends no observation (dated at or after the run
-window's end plus `clock_error_seconds`), which `restore` may write after the
+`restoration.json` dated at or after the run window's end plus
+`clock_error_seconds`, which `restore` may write after the
 seal. An evidence directory without it is refused (exit 2). `origin.jsonl`, `provider.jsonl` and `blockers.jsonl` hold
 the observations `origin`, `provider` and `re-enrollment`; a `simulation`
 package names those its world lacks under `outside`, their files stand
@@ -1130,9 +1130,9 @@ stands in DIR, which the judge names by its last component and opens following n
                              window's end and each `coverage.json` span's `to`, `files` {file: sha256} for
                              `coverage.json`, each file `coverage.json` names and each other mark under `injection/`
                              that stood when the seal was written, the SHA-256 of its bytes. A named file that is
-                             missing, a mark it does not name (a `restoration.json` that ends no observation
-                             excepted) and a file whose bytes differ from its digest are refused, collected files
-                             before the marks and `coverage.json`. Required.
+                             missing, a mark it does not name (a `restoration.json` dated at or after the run window's
+                             end plus `clock_error_seconds` excepted) and a file whose bytes differ from its digest are
+                             refused, collected files before the marks and `coverage.json`. Required.
   records/<shard>.jsonl     one per package shard: each committed version of the shard record over both windows, in
                              commit order (times never decrease): {time, owner, standby, generation, volume, attempts}.
   records/receipts.jsonl    each replacement receipt: {time, shard, principal}.
@@ -1188,8 +1188,8 @@ span `coverage.json` names when the controller sealed it, that the run ran `revi
 `reviewed_sha256` names the operator's record. The seal binds each collected file, `coverage.json` and each mark that stood to the bytes the
 controller read after the run window's end: a row removed from a collection after the seal, with its count lowered to
 match, a span widened after it, or an abort or restoration mark removed, added or changed after it, changes what the
-seal names, and the judge refuses it. A restoration that ends no observation, dated at or after the run window's end
-plus `clock_error_seconds`, may stand unsealed. The seal itself is a file
+seal names, and the judge refuses it. A restoration dated at or after the run window's end plus
+`clock_error_seconds` may stand unsealed. The seal itself is a file
 of DIR, checked for shape: a seal removed and written again over changed files, by the controller or another writer,
 reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
 The inputs file of `readiness.py judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
@@ -1369,7 +1369,8 @@ window starts; a run window that is not a whole number of origin intervals, from
 MAX_INTERVALS; an owned shard with no witness key, or, with the reach met, a witness key of a shard the target did not
 own; a coverage entry missing, extra, backwards, with another line count or spanning past the seal's time; a seal
 missing, dated before the run window's end, leaving out `coverage.json`, a collected file or a mark that stands (a
-restoration that ends no observation excepted), naming a file that is missing or one outside them, or naming
+restoration dated at or after the run window's end plus `clock_error_seconds` excepted), naming a file that is missing
+or one outside them, or naming
 a digest other than its file's; a `hosts`, `shards` or `witness` list longer than its FLEET_BOUNDS bound, or
 a FLEET_BOUNDS file that cannot be read, is not UTF-8 or declares its constant other than once as `pub const NAME:
 usize = N;` (a CRLF read as LF) or as a value past a 64-bit `usize`; a `simulation`
