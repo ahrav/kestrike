@@ -22,7 +22,7 @@ use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -933,9 +933,20 @@ impl Readers {
     }
 }
 
+/// `taken` moves a reader's result from `slot` into `held`, once, and returns whether `held` holds one.
+/// It waits for no lock: a slot whose lock the reader holds for its store is looked at again on the next
+/// turn. An empty slot whose last handle is this thread's gives the error of a reader that ended without
+/// a result.
+///
+/// Invariant: a count of 1 is read only behind the reader's store. The reader stores its result under
+/// the slot's lock, frees the lock and then drops its handle, and the drop decrements the count with
+/// `Release`. `Arc::strong_count` loads the count with `Relaxed`, so the `Acquire` fence behind that load
+/// orders a decrement the load saw, and the store and the unlock that precede it in the reader, ahead of
+/// the attempt at the lock: the attempt then finds the lock free and the result in the slot.
 fn taken(held: &mut Option<io::Result<Drained>>, slot: &Slot) -> bool {
     if held.is_none() {
         let ended = Arc::strong_count(slot) == 1;
+        fence(Ordering::Acquire);
         let stored = match slot.try_lock() {
             Ok(mut stored) => stored.take(),
             Err(TryLockError::Poisoned(stored)) => stored.into_inner().take(),
