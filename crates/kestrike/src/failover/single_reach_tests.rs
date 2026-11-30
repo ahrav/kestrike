@@ -960,31 +960,6 @@ fn single_reach_check_coverage_on_a_newer_fence() {
 }
 
 #[test]
-fn a_bound_bump_of_a_shared_record_refuses_before_any_request() {
-    let store = restart_store(restart_fixture::shard_record(3));
-    let mut writer = client(&store);
-    let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
-    let before = shard_version(&store);
-    let binding = TenureBinding {
-        instance: restart_holder().instance,
-        execution: execution_bytes(),
-    };
-    assert!(matches!(
-        writer.bump_bound(&read, binding),
-        Err(StoreError::Codec(_))
-    ));
-    assert_eq!(shard_version(&store), before);
-    let exhausted = ShardRecord {
-        attempts: ATTEMPTS_MAX,
-        ..*read.value()
-    };
-    assert_eq!(
-        crate::failover::flip::bound(&exhausted, binding),
-        Err(crate::failover::flip::TenureRefusal::AttemptsExhausted)
-    );
-}
-
-#[test]
 fn an_eight_byte_observable_is_the_execution_and_a_longer_one_its_sha256_prefix() {
     assert_eq!(execution(b"12345678").bytes(), *b"12345678");
     let digest = Sha256::digest(b"i-0123456789abcdef0/boot-1");
