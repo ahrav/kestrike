@@ -687,10 +687,10 @@ fn a_span_leaves_out_the_preparation_ahead_of_its_start_and_the_settling_behind_
     assert_eq!(
         read,
         [
-            (Op::Fill, Outcome::Acked, 1_500, 1_800),
+            (Op::Fill, Outcome::Acked, 1_500, 2_100),
             (Op::Get, Outcome::Hit, 2_100, 2_400),
             (Op::Get, Outcome::Miss, 2_700, 3_000),
-            (Op::Fill, Outcome::Acked, 3_800, 4_100),
+            (Op::Fill, Outcome::Acked, 3_800, 4_400),
         ]
     );
     let tied = samples[..3].iter();
@@ -718,4 +718,34 @@ fn a_cycle_shorter_than_the_barren_second_ends_at_its_instant_with_its_refused_r
         assert_eq!(sample.outcome, Outcome::Refused);
         assert!(sample.start_us < 501_000);
     }
+}
+
+#[test]
+fn a_get_and_a_fill_that_end_at_one_poll_carry_the_poll_s_and_the_settling_s_readings() {
+    let rows = [row(None, Op::Fill, 1), row(None, Op::Get, 2)];
+    let mut ops = Scripted::new(3, &[2]);
+    (ops.step_us, ops.prepare_us, ops.settle_us) = (100, 500, 300);
+    ops.now.set(1_000);
+    let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+    let mut clock = || Some(now.get());
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&rows, &CLASSES),
+        Mode::Closed,
+        bounds(2),
+        &mut kept(&mut samples),
+    );
+    assert_eq!(ended.map_err(|cut| cut.what), Ok(2_400));
+    let mut read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.op, sample.outcome, sample.start_us, sample.end_us))
+        .collect();
+    read.sort_by_key(|&(_, _, _, end_us)| end_us);
+    assert_eq!(
+        read,
+        [
+            (Op::Get, Outcome::Hit, 1_500, 1_800),
+            (Op::Fill, Outcome::Acked, 1_500, 2_400),
+        ]
+    );
 }

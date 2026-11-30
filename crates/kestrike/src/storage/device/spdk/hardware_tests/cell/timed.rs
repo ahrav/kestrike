@@ -72,7 +72,7 @@ fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
 
 const BARREN_US: u64 = 1_000_000;
 
-/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the clock reading at which it found all three exhausted. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare` and `end_us` between `Ops::poll` and `Ops::settle`.
+/// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the clock reading at which it found all three exhausted. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut. The loop reads `start_us` after `Ops::prepare`. A get's `end_us` is the reading between `Ops::poll` and `Ops::settle`; a fill's or an invalidation's `end_us` is the reading after `Ops::settle`.
 pub(crate) fn run(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
@@ -203,14 +203,28 @@ pub(crate) fn run(
             return Err(Cut::new(bounds.cut));
         }
         ops.poll();
-        let end_us = now()?;
+        let polled_us = now()?;
         ops.settle(&mut ended);
+        let read = |id: u64| {
+            flights
+                .iter()
+                .any(|flight| flight.id == id && flight.request.op == Op::Get)
+        };
+        let end_us = match ended.iter().all(|&(id, _)| read(id)) {
+            true => polled_us,
+            false => now()?,
+        };
         let mut unfilled = None;
         for (id, outcome) in ended.drain(..) {
             let Some(at) = flights.iter().position(|flight| flight.id == id) else {
                 return Err(Cut::new("an unknown operation ended"));
             };
-            let cut = finish(flights.swap_remove(at), outcome, end_us, &mut answers)?;
+            let flight = flights.swap_remove(at);
+            let ended_us = match flight.request.op {
+                Op::Get => polled_us,
+                Op::Fill | Op::Invalidate => end_us,
+            };
+            let cut = finish(flight, outcome, ended_us, &mut answers)?;
             unfilled = unfilled.or(cut);
         }
         if end_us >= bounds.cut_us {
