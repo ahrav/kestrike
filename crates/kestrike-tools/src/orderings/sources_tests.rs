@@ -4944,14 +4944,18 @@ fn the_lookup_counts_each_place_of_a_module() {
     let (found, asked) = emitted("other");
     assert_eq!(found, Ok(Some(model.to_owned())));
     assert!(asked.iter().any(|path| path == model), "{asked:?}");
+    let (_scratch, root, crate_dir) = scratch_crate("sources-climbing");
+    fs::create_dir(crate_dir.join("group")).expect("the directory is made");
+    written(&root, &[("model.rs", "")]);
     let climbing = |steps: usize| {
         let target = format!("{}model.rs", "../".repeat(steps));
         let declared = format!("mod group {{ #[path = \"{target}\"] mod model; }}\n");
-        let (found, asked) = recorded(
-            vec![(TREE, declared.leak()), ("model.rs", "")],
-            "group::model::t",
-        );
-        (target, found, asked)
+        written(&crate_dir, &[("mod.rs", &declared)]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let found = super::module_file("group::model::t", &root, &spying(&root, &asked))
+            .map(|found| found.map(|(path, _)| path))
+            .map_err(|unread| unread.to_string());
+        (target, found, asked.take())
     };
     let (target, found, asked) = climbing(4);
     let inside = format!("crates/kestrike/src/group/{target}");
