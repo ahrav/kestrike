@@ -383,29 +383,65 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
 }
 
 #[test]
+fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its_arguments() {
+    use kestrike_tools::tools::measure_tape::{admit, supported};
+    use std::ffi::OsString;
+    for (os, arch, admitted) in [
+        ("linux", "x86_64", true),
+        ("linux", "aarch64", true),
+        ("macos", "aarch64", false),
+        ("linux", "mips64", false),
+        ("linux", "riscv64", false),
+        ("windows", "x86_64", false),
+    ] {
+        assert_eq!(supported(os, arch), admitted, "{os} on {arch}");
+    }
+    let target = Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned());
+    let none: [OsString; 0] = [];
+    assert_eq!(admit("macos", "aarch64", &none), target);
+    assert_eq!(admit("linux", "riscv64", &none), target);
+    let usage = Err("the word is missing".to_owned());
+    assert_eq!(admit("linux", "aarch64", &none), usage);
+    let args = ["tape", "--workload", "w.json", "--seed", "6"].map(OsString::from);
+    let read = Ok((PathBuf::from("w.json"), Some(6)));
+    assert_eq!(admit("linux", "x86_64", &args), read);
+    assert_eq!(admit("macos", "x86_64", &args), target);
+}
+
+const OPEN: &str = "KESTRIKE_MEASURE_OPEN";
+
+#[test]
+fn a_started_child_opens_the_path_its_variable_names() {
+    let Some(path) = std::env::var_os(OPEN) else {
+        return;
+    };
+    match kestrike_tools::tools::measure_tape::open_regular(Path::new(&path)) {
+        Ok(_) => println!("opened"),
+        Err(error) => println!("refused: {error}"),
+    }
+}
+
+#[test]
 fn the_open_of_a_fifo_with_no_writer_returns_a_refusal_within_five_seconds() {
-    use std::os::unix::fs::OpenOptionsExt;
     let scratch = scratch();
     let fifo = fifo(&scratch, "open.fifo");
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let path = fifo.clone();
-    let opener = std::thread::spawn(move || {
-        let opened = kestrike_tools::tools::measure_tape::open_regular(&path);
-        let _ = sender.send(opened.map(drop).map_err(|error| error.to_string()));
-    });
-    let outcome = receiver.recv_timeout(std::time::Duration::from_secs(5));
-    if outcome.is_err() {
-        let mut writer = fs::OpenOptions::new();
-        let _ = writer
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(&fifo);
-    }
-    opener.join().expect("the opener ends");
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    let case = "measure::a_started_child_opens_the_path_its_variable_names";
+    command
+        .args(["--exact", case, "--nocapture", "--test-threads", "1"])
+        .env(OPEN, &fifo);
+    let limit = std::time::Duration::from_secs(5);
+    let started = std::panic::AssertUnwindSafe(|| crate::restart::bounded(command, limit));
+    let ended = std::panic::catch_unwind(started);
     fs::remove_file(&fifo).expect("the fifo is removed");
     fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    let refusal = "the path names no regular file".to_owned();
-    assert_eq!(outcome, Ok(Err(refusal)), "the open blocks on the fifo");
+    let output = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{}: {shown}", output.status);
+    assert!(
+        shown.contains("refused: the opened file is no regular file"),
+        "{shown}"
+    );
 }
 
 #[test]

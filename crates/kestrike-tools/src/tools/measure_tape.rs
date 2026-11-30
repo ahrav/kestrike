@@ -34,15 +34,7 @@ const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N";
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
-    let targets = ["x86_64", "aarch64"];
-    if std::env::consts::OS != "linux" || !targets.contains(&std::env::consts::ARCH) {
-        let _ = writeln!(
-            err,
-            "{NAME}: the tool runs on Linux for x86-64 and aarch64 alone"
-        );
-        return 2;
-    }
-    let (path, seed) = match arguments(args) {
+    let (path, seed) = match admit(std::env::consts::OS, std::env::consts::ARCH, args) {
         Ok(found) => found,
         Err(reason) => {
             let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
@@ -51,7 +43,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     };
     let mut bytes = Vec::new();
     let read = fs::metadata(&path)
-        .and_then(regular)
+        .and_then(|meta| regular(meta, "the path names no regular file"))
         .and_then(|()| open_regular(&path))
         .and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes));
     let workload = match read {
@@ -89,10 +81,10 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     }
 }
 
-fn regular(meta: fs::Metadata) -> io::Result<()> {
+fn regular(meta: fs::Metadata, refusal: &'static str) -> io::Result<()> {
     match meta.is_file() {
         true => Ok(()),
-        false => Err(io::Error::other("the path names no regular file")),
+        false => Err(io::Error::other(refusal)),
     }
 }
 
@@ -101,7 +93,21 @@ pub fn open_regular(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     let flags = O_NONBLOCK | O_NOCTTY;
     let file = options.read(true).custom_flags(flags).open(path)?;
-    file.metadata().and_then(regular).map(|()| file)
+    let opened = file.metadata();
+    opened
+        .and_then(|meta| regular(meta, "the opened file is no regular file"))
+        .map(|()| file)
+}
+
+pub fn supported(os: &str, arch: &str) -> bool {
+    os == "linux" && matches!(arch, "x86_64" | "aarch64")
+}
+
+pub fn admit(os: &str, arch: &str, args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
+    match supported(os, arch) {
+        true => arguments(args),
+        false => Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned()),
+    }
 }
 
 fn arguments(args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
