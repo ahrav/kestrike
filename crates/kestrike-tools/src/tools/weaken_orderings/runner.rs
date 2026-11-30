@@ -734,7 +734,18 @@ impl Runner<'_> {
 /// A failure that is no text, where `text` holds a message literal, fails with the tool's sentence
 /// that the failure is no text.
 fn site_of(path: &str, text: &str, failure: &Value) -> Result<Option<(String, usize)>, Halt> {
-    let sites = diagnostic_sites(text);
+    let sites = diagnostic_sites(text).map_err(|refusal| {
+        Halt::stop(
+            2,
+            text!(
+                path,
+                ":",
+                refusal.line(),
+                ": ",
+                refusal.reason().to_string()
+            ),
+        )
+    })?;
     let failure = match failure {
         Value::String(failure) => failure.to_str(),
         _ if sites.is_empty() => return Ok(None),

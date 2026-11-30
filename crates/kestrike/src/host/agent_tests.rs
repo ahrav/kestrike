@@ -3611,6 +3611,48 @@ fn a_waiting_status_leaves_the_owner_baseline_so_a_replay_adds_nothing() {
     );
 }
 
+/// A `Standby` status counts no tenure's progress, with a tenure or without one: an owner status at a tenure, then
+/// a `Standby` status of the same volume and incarnation that names a later tenure and counts of its own, then a
+/// replay of the owner status and an owner sample of higher counts add the owner's counts once. The `Standby`
+/// status leaves the baseline at the owner's tenure, so the agent takes both owner statuses.
+#[test]
+fn a_waiting_status_with_a_tenure_adds_no_progress_and_leaves_the_owner_baseline() {
+    let records = [record(1, OWN, Some(11))];
+    let owner = status(1, Phase::Serving);
+    let mut agent = synced(&records, &[owner]);
+    let (generation, epoch) = owner.tenure.unwrap();
+    let later = ShardGeneration::new(generation.get() + 1).unwrap();
+    let waiting = Status {
+        tenure: Some((later, epoch)),
+        io: 7,
+        completions: 3,
+        ..waiting_status(1)
+    };
+    assert_eq!(waiting.run(), owner.run(), "one incarnation");
+    let advanced = Status {
+        io: owner.io + 50,
+        completions: owner.completions + 5,
+        ..owner
+    };
+    for (now, statuses) in [(1, vec![waiting]), (2, vec![owner]), (3, vec![advanced])] {
+        agent.turn(
+            now,
+            Inputs {
+                statuses: &statuses,
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+    }
+    let out = at(&mut agent, H, &[]);
+    let (header, _) = beat_to(&out, 11);
+    assert_eq!(
+        (header.io, header.completions),
+        (advanced.io, advanced.completions),
+        "the owner's counts, once"
+    );
+}
+
 /// A waiting status's entry for a role this host owns produces no owner entry: the producer gauge counts the owned
 /// role missing.
 #[test]

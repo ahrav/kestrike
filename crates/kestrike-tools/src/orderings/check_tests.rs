@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 use super::{CATALOG, UNMODELED, check, family_kernel, row_entries};
 use crate::genmc::package_sources;
 use crate::json::{self, Object, Text, Value};
+use crate::orderings::sites::tests::read_sites;
 use crate::orderings::sites::{EXTERNAL, Pin};
 use crate::orderings::sources::tests::{
-    Plant, committed, loom_site, module_source, package_of, planted as source, planted_package,
-    reader, root_of, text, top,
+    Plant, committed, diagnostics, loom_site, module_source, package_of, planted as source,
+    planted_package, reader, root_of, text, top,
 };
-use crate::orderings::sources::{c_literals, diagnostics, kernel_texts};
+use crate::orderings::sources::{c_literals, kernel_texts};
 use crate::python::repr;
 
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
@@ -706,7 +707,6 @@ fn a_hidden_spelling_of_an_ordering_is_refused() {
         "type O<'a> = Ordering;\nfn peek(s: &AtomicU64) -> u64 { s.load(O::SeqCst) }",
         "fn peek(s: &AtomicU64) -> u64 { s.load(<Ordering>::Acquire) }",
         "fn peek(s: &AtomicU64) -> u64 { s.load(<std::sync::atomic::Ordering>::Acquire) }",
-        "fn peek(s: &AtomicU64) -> u64 { s.load(Ordering::r#Acquire) }",
         "macro_rules! o { ($t:ident) => { $t::SeqCst }; }",
         "fn peek<W: FillWord>() { let f = W::acquire_fence; f(); }",
         "fn peek<W: FillWord>() { (W::acquire_fence)(); }",
@@ -722,6 +722,78 @@ fn a_hidden_spelling_of_an_ordering_is_refused() {
             "hides",
         );
     }
+    let raw = "fn peek(s: &AtomicU64) -> u64 { s.load(Ordering::r#Acquire) }";
+    refused(
+        with_source(FILL, ANCHOR, &format!("{raw}\n{ANCHOR}")),
+        "unrowed site",
+        "Ordering::r#Acquire lies in no row's find",
+    );
+}
+
+#[test]
+fn two_model_files_of_one_text_that_is_no_rust_are_each_refused() {
+    let fill = "crates/kestrike/src/storage/fill_model.rs";
+    let scan = "crates/kestrike/src/index/scan_model.rs";
+    let model = "fn planted() {\u{a0}}\n";
+    let reason = crate::rust_tokens::read(model)
+        .expect_err("U+00A0 is no white space")
+        .reason()
+        .to_string();
+    let need = with(
+        DEPARTED,
+        &[(
+            "tests",
+            names(&[
+                "storage::fill_model::two_owners_on_one_key_and_a_servicer",
+                "index::scan_model::readers_never_copy_a_pair_reserved_after_a_removal_freed_it",
+            ]),
+        )],
+    );
+    let mut plants = with_catalog(|catalog| {
+        rows(catalog).retain(|row| *get(row, "id") == string("fill-observe"));
+        needing(catalog, "fill-observe", list(&[need]));
+    });
+    plants.push((fill, text(model.to_owned())));
+    plants.push((scan, text(model.to_owned())));
+    let (report, code) = checked(plants);
+    assert_eq!(code, 1, "{report:?}");
+    let mut listed = messages_of(&report, "scope file");
+    listed.sort();
+    assert_eq!(
+        listed,
+        [format!("{scan}:1: {reason}"), format!("{fill}:1: {reason}")]
+    );
+    assert_eq!(messages_of(&report, "reference"), Vec::<String>::new());
+}
+
+#[test]
+fn a_scoped_file_that_is_no_rust_is_refused_once() {
+    let line = committed(FILL)
+        .split(ANCHOR)
+        .next()
+        .expect("the anchor stands")
+        .matches('\n')
+        .count()
+        + 1;
+    let planted = source(FILL, ANCHOR, &format!("fn stray() {{}}\u{a0}{ANCHOR}"));
+    let refusal = crate::rust_tokens::read(&planted).expect_err("U+00A0 is no white space");
+    assert_eq!(refusal.line(), line);
+    let sentence = format!("{FILL}:{line}: {}", refusal.reason());
+    let report = refused(vec![(FILL, text(planted.clone()))], "scope file", &sentence);
+    assert_eq!(
+        member(&report, "refusals"),
+        &Value::Array(vec![{
+            let mut entry = Object::new();
+            entry.insert("refusal", string("scope file"));
+            entry.insert("message", string(&sentence));
+            Value::Object(entry)
+        }])
+    );
+    accepted(with_source(
+        FILL,
+        ANCHOR,
+        &format!("fn stray() {{}} {ANCHOR}"),
+    ));
 }
 
 #[test]
@@ -4396,25 +4468,28 @@ fn a_find_across_a_blanked_test_only_statement_is_refused() {
     }
 }
 
+#[test]
+fn a_row_on_a_raw_ordering_replaces_its_whole_path() {
+    let find = "s.load(r#Ordering::r#Acquire)";
+    let planted = |replace: &str| {
+        let function = format!("fn extra(s: &AtomicU64) -> u64 {{\n    {find}\n}}");
+        let fields = [
+            ("op", string("load")),
+            ("find", string(find)),
+            ("replace", string(replace)),
+        ];
+        with_extra(&function, vec![planted_row(&fields)])
+    };
+    accepted(planted("s.load(Ordering::Relaxed)"));
+    refused(
+        planted("s.load(r#Ordering::r#Relaxed)"),
+        "step",
+        "planted: its replace is not its find after one ",
+    );
+}
+
 /// A site as a case expects it: its line, its text and its op.
 type Read<'r> = (usize, &'r str, &'r str);
-
-/// The sites, as (line, text, op), and the defects of the scoped file at `path` holding `text`.
-fn read_sites(path: &str, text: &str) -> (Vec<(usize, String, &'static str)>, Vec<String>) {
-    let reading = crate::orderings::sites::read(path, text, EXTERNAL);
-    let found = reading
-        .sites()
-        .iter()
-        .map(|site| {
-            (
-                crate::orderings::sites::line_of(text, site.start()),
-                text[site.start()..site.end()].to_owned(),
-                site.op_name(),
-            )
-        })
-        .collect();
-    (found, reading.defects().to_vec())
-}
 
 /// In `return ::std::sync::atomic::fence(..);` the fence site starts at `::`. A row whose replace
 /// deletes the `return` is refused as no fence step, with exit 1 and no credit; the row whose replace
@@ -4584,11 +4659,14 @@ fn a_fence_row_that_deletes_a_return_before_a_rooted_fence_is_refused() {
         messages_of(&report, "step"),
         ["planted: its replace is not its find after one fence step"]
     );
-    for before in ["probe!(< limit =>", "let wide = 1 << 3; let more = { 2 } >"] {
+    for (before, after) in [
+        ("probe!(< limit =>", ");"),
+        ("let wide = 1 << 3; let more = { 2 } >", " ;"),
+    ] {
         assert_eq!(
             read_sites(
                 FILL,
-                &format!("fn extra() {{\n    {before} {rooted});\n}}\n")
+                &format!("fn extra() {{\n    {before} {rooted}{after}\n}}\n")
             ),
             (vec![(2, rooted.to_owned(), "fence")], Vec::new()),
             "{before}"
@@ -4806,6 +4884,12 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             "{last:?}"
         );
     }
+    let firsts = [
+        "Ordering::Release",
+        "Ordering::Release.keep::<u8, u16>()",
+        "Ordering::Release | <() as Mode<u8, u16>>::TAG",
+        "Ordering::Release as <() as Pick<u8, u16>>::Value",
+    ];
     for later in [
         "(v)",
         "()",
@@ -4814,15 +4898,9 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         "b'a'",
         "'a'",
         "v,",
-        "\u{a0}",
         "\"probe\"",
     ] {
-        for first in [
-            "Ordering::Release",
-            "Ordering::Release.keep::<u8, u16>()",
-            "Ordering::Release | <() as Mode<u8, u16>>::TAG",
-            "Ordering::Release as <() as Pick<u8, u16>>::Value",
-        ] {
+        for first in firsts {
             let text = format!("fn f(x: &A, v: u64) {{\n    x.store({first}, {later});\n}}\n");
             assert_eq!(
                 read_sites(FILL, &text),
@@ -4836,6 +4914,24 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
                 "{first}, {later}"
             );
         }
+    }
+    for first in firsts {
+        let text = format!("fn f(x: &A, v: u64) {{\n    x.store({first}, \u{a0});\n}}\n");
+        let reading = crate::orderings::sites::read(FILL, &text, EXTERNAL);
+        assert_eq!(
+            reading.refusal(),
+            crate::rust_tokens::read(&text).err().as_ref(),
+            "{first}"
+        );
+        assert_eq!(
+            (
+                reading.sites().len(),
+                reading.defects().len(),
+                reading.refusal().map(|refusal| refusal.line())
+            ),
+            (0, 0, Some(2)),
+            "{first}"
+        );
     }
     let compared = "fn f(x: &A) {\n    x.store(Ordering::Release == o && w < v, v > ::e);\n}\n";
     assert_eq!(
@@ -5266,11 +5362,6 @@ fn a_package_that_names_no_directory_is_unreadable() {
     }
 }
 
-/// An assertion's operand is no message literal: an unrun need whose failure is the operand of
-/// `assert!` is refused, with exit 1 and no credit. With the two literals swapped, the failure is the
-/// message and is accepted. A failure in one message and one operand is accepted, and `loom_site`
-/// returns the message's line. A literal after a `<`, a `>` or a `|` of the assertion's own depth reads
-/// as a message; behind a `|` inside a nested bracket it is an operand.
 #[test]
 fn an_assertion_operand_is_no_message_literal() {
     let model = "crates/kestrike/src/storage/fill_model.rs";
@@ -5282,28 +5373,46 @@ fn an_assertion_operand_is_no_message_literal() {
         });
         let planted = format!("{}{probe}", committed(model));
         let line = planted.lines().count() - 1;
-        plants.push((model, text(planted)));
-        (plants, line)
+        plants.push((model, text(planted.clone())));
+        (plants, line, planted)
     };
     let failure = "planted operand";
     let operand = "fill-observe: the failure 'planted operand' is no message literal of a model \
                    source of its tests";
     for assertion in [
         "assert!(state == \"planted operand\", \"planted message\");",
-        "assert!\u{1f}(state == \"planted operand\", \"planted message\");",
         "assert!((state.len() | 1) == \"planted operand\".len());",
         "assert!((state.len() < 1) == \"planted operand\".is_empty());",
+        "assert!(pick::<u8>() == \"planted operand\");",
+        "assert!(state > \"planted operand\");",
+        "assert!(state.chars().all(|c| \"planted operand\".contains(c)));",
+        "assert!(pick::<u8, u8>() == \"planted operand\");",
+        "assert!(state.len() | 1 == \"planted operand\".len());",
     ] {
         let report = refused(planted(assertion, failure).0, "reference", operand);
         assert_eq!(messages_of(&report, "reference"), [operand], "{assertion}");
     }
-    accepted(
-        planted(
-            "assert!\u{1f}(state == \"planted message\", \"planted operand\");",
-            failure,
-        )
-        .0,
-    );
+    for assertion in [
+        "assert!\u{1f}(state == \"planted operand\", \"planted message\");",
+        "assert!\u{1f}(state == \"planted message\", \"planted operand\");",
+    ] {
+        let (plants, line, planted) = planted(assertion, failure);
+        let refusal = crate::rust_tokens::read(&planted).expect_err("U+001F is no token");
+        assert_eq!(refusal.line(), line, "{assertion}");
+        let reason = refusal.reason();
+        let sentence = format!("{model}:{line}: {reason}");
+        let report = refused(plants, "scope file", &sentence);
+        assert_eq!(
+            messages_of(&report, "scope file"),
+            [sentence.as_str()],
+            "{assertion}"
+        );
+        assert_eq!(
+            messages_of(&report, "reference"),
+            Vec::<String>::new(),
+            "{assertion}"
+        );
+    }
     accepted(
         planted(
             "assert!(state == \"planted message\", \"planted operand\");",
@@ -5311,7 +5420,7 @@ fn an_assertion_operand_is_no_message_literal() {
         )
         .0,
     );
-    let (plants, line) = planted(
+    let (plants, line, _) = planted(
         "assert!(state == \"planted twice\", \"planted twice\");",
         "planted twice",
     );
@@ -5322,18 +5431,6 @@ fn an_assertion_operand_is_no_message_literal() {
         loom_site(test, "planted twice", &read),
         Some((model.to_owned(), line))
     );
-    for assertion in [
-        "assert!(pick::<u8>() == \"planted operand\");",
-        "assert!(state > \"planted operand\");",
-        "assert!(state.chars().all(|c| \"planted operand\".contains(c)));",
-        "assert!(pick::<u8, u8>() == \"planted operand\");",
-    ] {
-        let expected = !assertion.contains("all(");
-        let (report, code) = checked(planted(assertion, failure).0);
-        assert_eq!(code == 0, expected, "{assertion}: {report:?}");
-    }
-    let pipe = "assert!(state.len() | 1 == \"planted operand\".len());";
-    accepted(planted(pipe, failure).0);
 }
 
 /// A scope header that normalizes to empty text resolves to no body: the committed scope with empty
@@ -5371,7 +5468,11 @@ fn an_empty_scope_header_resolves_to_no_body() {
         vec![(super::GENMC, text(declared))]
     };
     accepted(bound("[]"));
-    refused(bound(r#"["/* */"]"#), "enclosing item", "row-detach: ");
+    let report = refused(bound(r#"["/* */"]"#), "enclosing item", "row-detach: ");
+    assert_eq!(
+        messages_of(&report, "enclosing item"),
+        ["row-detach: /* */ resolves to 0 bodies, or its body lacks the find"]
+    );
     sentence(
         planted(r#"["", "fn unpin"]"#),
         "enclosing item",

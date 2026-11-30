@@ -19,6 +19,7 @@
 pub(crate) mod calls;
 pub(crate) mod case;
 pub(crate) mod clock;
+pub(crate) mod close_out;
 pub(crate) mod deletion;
 pub(crate) mod ending;
 pub(crate) mod episode;

@@ -20,8 +20,8 @@
 //! compiler opens the target.
 //! Paths sort component by component, and the include defects by their file's path as text. A
 //! refusal is the catalog check's `scope file` refusal with its sentence, in the order the rules meet it; the classification gives each
-//! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share, and
-//! each window before a bracket spans 40 code points of the source. A word edge of a pattern stands
+//! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share. A
+//! word edge of a pattern stands
 //! where [`is_word`] holds on one side only, a letter, a number or `_` of any script.
 //!
 //! Each function trusts the directories its caller names, the kernel package, the checkout root and
@@ -45,8 +45,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::sites::{GAP, in_production, line_of, opener};
-use crate::classes::{SPACE, WORD, bounded_iter, captures_bounded, compiled, is_word};
+use super::sites::{Members, direct_entries, ident, in_production, line_of, opener};
+use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
 use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
 use crate::json::{Text, Value};
 use crate::paths::{
@@ -54,9 +54,9 @@ use crate::paths::{
     single, within,
 };
 use crate::production_text::blanked;
-use crate::rust_text::{Lexeme, back, blank, code, lexemes};
+use crate::rust_text::{Lexeme, blank, code, lexemes};
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, LiteralKind, Tokens};
-use crate::text::{is_space, newlines};
+use crate::text::newlines;
 
 /// The crate whose module tree holds the model sources and the included production files.
 const CRATE: &str = "crates/kestrike/src";
@@ -261,13 +261,6 @@ static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
 
 pub(super) static INCLUDE: LazyLock<Regex> = LazyLock::new(|| compiled("include"));
 
-/// An assertion, a panic or an `expect` named at the end of a window before its bracket.
-static DIAGNOSTIC: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"(?:(?:assert|assert_eq|assert_ne|debug_assert|debug_assert_eq|debug_assert_ne|panic|unreachable)!|\.{GAP}*expect){GAP}*\z"
-    ))
-});
-
 /// The name of the macro whose last argument is a kernel's message.
 const CHECK: &str = "check";
 
@@ -279,9 +272,6 @@ const LEXER_SPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{200e}\u{200f}\u{2028}\u{202
 /// [`LEXER_SPACE`], with at most one comma in it, and then a closing bracket.
 static LAST_ARGUMENT: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A[{LEXER_SPACE}]*(?:,[{LEXER_SPACE}]*)?[)\]}}]")));
-
-/// The code points of the source in each window before a bracket.
-const WINDOW: usize = 40;
 
 /// The `(start, end)` of each path attribute of `text` in order, each search resuming at the end of the
 /// last: `#[path` or `#![path` with no word character after `path`, or `#[cfg_attr(` with a `path` that
@@ -428,14 +418,6 @@ struct Declarations {
     in_macros: BTreeSet<String>,
 }
 
-/// The name an identifier spells with `r#` dropped, `None` for any other kind of entry.
-fn ident<'s>(source: &'s str, entry: &Entry) -> Option<&'s str> {
-    match entry.kind() {
-        Token::Ident { raw } => Some(&source[entry.range()][if *raw { 2 } else { 0 }..]),
-        _ => None,
-    }
-}
-
 fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
     matches!(entry.kind(), Token::Ident { raw: false }) && source[entry.range()] == *word
 }
@@ -449,10 +431,6 @@ fn bracket(entry: &Entry) -> Option<Bracket> {
         Token::Group { bracket, .. } => Some(*bracket),
         _ => None,
     }
-}
-
-fn direct(tokens: &Tokens, group: Option<usize>) -> Vec<(usize, &Entry)> {
-    tokens.direct_entries(group).into_iter().flatten().collect()
 }
 
 /// The index in `items` of a macro's token group where a macro starts at `at`: the group behind a
@@ -472,7 +450,7 @@ fn macro_tokens(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<us
 /// it is `cfg_attr` and its parenthesis group holds `path` directly before `=` at any depth outside a
 /// macro's tokens.
 fn names_path(source: &str, tokens: &Tokens, group: usize) -> bool {
-    let held = direct(tokens, Some(group));
+    let held = direct_entries(tokens, Some(group));
     match held.as_slice() {
         [(_, first), ..] if ident(source, first) == Some("path") => true,
         [(_, first), (list, second), ..]
@@ -481,7 +459,7 @@ fn names_path(source: &str, tokens: &Tokens, group: usize) -> bool {
         {
             let mut groups = vec![*list];
             while let Some(group) = groups.pop() {
-                let items = direct(tokens, Some(group));
+                let items = direct_entries(tokens, Some(group));
                 let hidden: BTreeSet<usize> = (0..items.len())
                     .filter_map(|at| macro_tokens(source, &items, at))
                     .collect();
@@ -535,7 +513,7 @@ fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<
         cooked,
         target: source[content].to_owned(),
     };
-    let held = direct(tokens, Some(group));
+    let held = direct_entries(tokens, Some(group));
     if let Some(value) = path_value(source, &held) {
         return vec![attribute(true, value)];
     }
@@ -550,7 +528,7 @@ fn held_paths(source: &str, tokens: &Tokens, hash: &Entry, group: usize) -> Vec<
     };
     let mut values = Vec::new();
     while let Some(list) = lists.pop() {
-        let held = direct(tokens, Some(list));
+        let held = direct_entries(tokens, Some(list));
         let Some(comma) = held.iter().position(|(_, entry)| sign(source, entry, ",")) else {
             continue;
         };
@@ -615,7 +593,7 @@ fn declaration_at(
         }
     }
     let malformed = attributes.iter().any(|&(_, group)| {
-        let held = direct(tokens, Some(group));
+        let held = direct_entries(tokens, Some(group));
         held.first()
             .is_some_and(|(_, name)| ident(source, name) == Some("path"))
             && path_value(source, &held).is_none()
@@ -683,7 +661,7 @@ fn declarations(
     let mut groups: Vec<(Option<usize>, Vec<String>, Reach)> =
         vec![(None, Vec::new(), Reach::Items)];
     while let Some((group, prefix, reach)) = groups.pop() {
-        let mut items = direct(&tokens, group);
+        let mut items = direct_entries(&tokens, group);
         items.retain(|(_, entry)| live(entry));
         let mut hidden = BTreeSet::new();
         let mut bodies = BTreeMap::new();
@@ -1104,80 +1082,86 @@ pub fn module_source(test: &str, root: &Path, read: Reader<'_>) -> Result<Option
 }
 
 /// The contents of the string literals of `text` passed to an assertion, a panic or an `expect`.
-pub fn diagnostics(text: &str) -> Vec<String> {
-    diagnostic_sites(text)
+pub fn diagnostics(text: &str) -> Result<Vec<String>, rust_tokens::Refusal> {
+    Ok(diagnostic_sites(text)?
         .into_iter()
         .map(|(content, _)| content)
-        .collect()
+        .collect())
 }
 
-/// The count of commas of its bracket before the message argument of the macro or method `name`, as
-/// [`DIAGNOSTIC`] names it from its first letter on: 1 for `assert!` and `debug_assert!`, 2 for their `_eq` and `_ne` forms, and
-/// 0 for `panic!`, `unreachable!` and `expect` (Rust standard library, the macros' and
-/// `Option::expect`'s documentation).
-fn message_commas(name: &str) -> usize {
-    match name.trim_end_matches(|c: char| {
-        matches!(c, '!' | '\u{200e}' | '\u{200f}') || is_space(u32::from(c))
-    }) {
-        "assert" | "debug_assert" => 1,
-        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
-        _ => 0,
+fn message_commas(name: &str) -> Option<usize> {
+    match name {
+        "assert" | "debug_assert" => Some(1),
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
+        "panic" | "unreachable" => Some(0),
+        _ => None,
     }
 }
 
-/// Whether the string literal at `start` of `view`, whose innermost open bracket is the one at
-/// `index`, stands at the argument after `commas` commas of that bracket, or after a `<`, a `>` or a
-/// `|` of the bracket's own depth, where generic arguments or closure parameters can hold commas.
-fn at_message(view: &str, index: usize, start: usize, commas: usize) -> bool {
-    let (mut depth, mut counted, mut angled) = (0_usize, 0_usize, false);
-    for byte in view.as_bytes()[index + 1..start].iter().copied() {
-        match byte {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => counted += 1,
-            b'<' | b'>' | b'|' if depth == 0 => angled = true,
-            _ => {}
-        }
-    }
-    angled || counted == commas
-}
-
-/// (content, line) of each string literal of `text` whose innermost open bracket follows, within 40
-/// code points, the name of an assertion macro, `panic!`, `unreachable!` or an `expect` method, and that
-/// stands at that macro's or method's message argument as [`at_message`] reads it; the line is that of
-/// the macro or method name, where a panic it raises reports its location.
-pub fn diagnostic_sites(text: &str) -> Vec<(String, usize)> {
-    let view = code(text);
+pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens::Refusal> {
+    let tokens = rust_tokens::read(text)?;
+    let groups = tokens
+        .entries()
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| matches!(entry.kind(), Token::Group { .. }))
+        .map(|(index, _)| Some(index));
     let mut found = Vec::new();
-    for (kind, start, end) in lexemes(text) {
-        if kind != Lexeme::String {
-            continue;
+    for holder in std::iter::once(None).chain(groups) {
+        let around = Members::new(text, direct_entries(&tokens, holder));
+        for at in 0..around.len() {
+            let Some(Token::Group { bracket, .. }) = around.entry(at).map(|entry| entry.kind())
+            else {
+                continue;
+            };
+            let named = match at.checked_sub(1).and_then(|before| around.sign(before)) {
+                Some("!") => at
+                    .checked_sub(2)
+                    .filter(|&name| {
+                        name.checked_sub(1).and_then(|dollar| around.sign(dollar)) != Some("$")
+                    })
+                    .and_then(|name| Some((name, message_commas(around.ident(name)?)?))),
+                _ if *bracket == Bracket::Parenthesis
+                    && around.ident(at.wrapping_sub(1)) == Some("expect") =>
+                {
+                    at.checked_sub(2)
+                        .filter(|&dot| around.sign(dot) == Some("."))
+                        .map(|dot| (dot + 1, 0))
+                }
+                _ => None,
+            };
+            let (Some((name, commas)), Some(group)) = (named, around.index(at)) else {
+                continue;
+            };
+            let members = Members::new(text, direct_entries(&tokens, Some(group)));
+            let (arguments, _) = members.split();
+            let message = arguments
+                .get(commas)
+                .filter(|argument| argument.len() == 1)
+                .and_then(|argument| members.entry(argument.start));
+            let content = match message.map(Entry::kind) {
+                Some(Token::Literal {
+                    kind:
+                        LiteralKind::Str
+                        | LiteralKind::RawStr
+                        | LiteralKind::ByteStr
+                        | LiteralKind::RawByteStr
+                        | LiteralKind::CStr
+                        | LiteralKind::RawCStr,
+                    content: Some(content),
+                }) => content.clone(),
+                _ => continue,
+            };
+            if let Some(entry) = around.entry(name) {
+                found.push((content.start, text[content].to_owned(), entry.line()));
+            }
         }
-        let Some(index) = opener(&view, start) else {
-            continue;
-        };
-        let window = back(text, index, WINDOW);
-        let Some(named) = captures_bounded(&DIAGNOSTIC, &view[window..index], 0) else {
-            continue;
-        };
-        let name = named.get_match().as_str();
-        let leading = name.len()
-            - name
-                .trim_start_matches(['.', ' ', '\t', '\n', '\u{200e}', '\u{200f}'])
-                .len();
-        if !at_message(&view, index, start, message_commas(&name[leading..])) {
-            continue;
-        }
-        let macro_at = window + named.get_match().start() + leading;
-        let lexeme = &text[start..end];
-        let open = lexeme.find('"').expect("a string lexeme holds a quote");
-        let close = lexeme.rfind('"').expect("a string lexeme holds a quote");
-        found.push((
-            lexeme[open + 1..close.max(open + 1)].to_owned(),
-            line_of(text, macro_at),
-        ));
     }
-    found
+    found.sort_by_key(|&(start, ..)| start);
+    Ok(found
+        .into_iter()
+        .map(|(_, content, line)| (content, line))
+        .collect())
 }
 
 /// (path, line) of the one assertion, panic or `expect` in the model source of loom test `test` whose
@@ -1196,7 +1180,12 @@ pub fn loom_site(
     let Some((path, text)) = module_file(test, root, read)? else {
         return Ok(None);
     };
-    let lines: Vec<usize> = diagnostic_sites(&text)
+    let sites = diagnostic_sites(&text).map_err(|refusal| Unread::NoRust {
+        file: path.clone(),
+        line: refusal.line(),
+        reason: refusal.reason().to_string(),
+    })?;
+    let lines: Vec<usize> = sites
         .into_iter()
         .filter(|(content, _)| content.contains(failure))
         .map(|(_, line)| line)

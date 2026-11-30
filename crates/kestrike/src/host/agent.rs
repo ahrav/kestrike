@@ -69,7 +69,8 @@
 //!   shard. A waiting process's `Standby` status carries no tenure, and the agent seals its entry when the status
 //!   and the entry hold no tenure and the entry names the status's volume and shard with no serving state and the
 //!   role `Standby` or `Unrecorded`; such an entry counts toward no owned role in the producer-missing gauge, and a
-//!   `Standby` status gives no heartbeat entry. The producer-missing gauge counts the owned roles of the last
+//!   `Standby` status gives no heartbeat entry, no progress credit and no baseline, whatever tenure it names. The
+//!   producer-missing gauge counts the owned roles of the last
 //!   accepted sync with no sealed entry of a phase other than `Standby`, and reads unavailable before the first
 //!   accepted sync. A seal the writer refuses reports its [`SealError`] in
 //!   [`Outputs::seal_refused`], and the next turn tries again. [`Outputs::deliver`] hands the sealed bytes to a [`ReportSink`]
@@ -817,9 +818,10 @@ impl Agent {
                 None => self.newest.push((status.volume, status.incarnation)),
             }
             self.latch(status);
-            // A status without a tenure counts no tenure's progress, so it leaves the baseline and the totals to the
-            // last tenure's status: a replay of that status then reads as the same sample.
-            let tenured = status.tenure.is_some();
+            // A status without a tenure and a `Standby` status count no tenure's progress, so each leaves the
+            // baseline and the totals to the last tenure's status: a replay of that status then reads as the same
+            // sample.
+            let tenured = status.tenure.is_some() && status.phase != Phase::Standby;
             let (io, completions) = same.map_or((0, 0), |last| (last.io, last.completions));
             if tenured {
                 self.progress.0 = (self.progress.0).saturating_add(status.io - io);

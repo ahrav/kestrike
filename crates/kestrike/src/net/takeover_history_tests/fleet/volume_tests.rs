@@ -129,10 +129,12 @@ fn an_impaired_volume_is_retained_through_one_takeover_that_holds_and_the_succes
     assert_eq!(report.recon.designations, []);
     assert_eq!(carried(&report, S3), Some(Blocker::VolumeImpaired));
     let (_, held) = held_by_both(&report);
+    // The scenario's second episode is the impairment.
+    let impaired = report.hosts.fired[1].expect("the impairment fired");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::VolumeImpaired, _, None)]),
-        "{runs:?}"
+        matches!(runs[..], [(Blocker::VolumeImpaired, from, None)] if (impaired..=first_row_by(impaired)).contains(&from)),
+        "{runs:?} after {impaired}"
     );
     assert_eq!(entered(&report, S3), [Blocker::VolumeImpaired]);
     assert_eq!(moves(&report, S3), 1);
@@ -206,6 +208,13 @@ fn no_standby_while_held(report: &Report, recovered: u64) {
     assert!(early.is_empty(), "{early:?}");
 }
 
+/// The latest round at which the status rows first name a blocker whose cause the loop reads from round `cause` on:
+/// one tick after the later of `cause` and the end of the loop's warm-up. The warm-up lasts two report periods from
+/// the loop's first tick, at the hosts' start, and its rows enter no run.
+fn first_row_by(cause: u64) -> u64 {
+    cause.max(2 * hosts::REPORT_ROUNDS) + super::reconcile::TICK_ROUNDS
+}
+
 /// `shard`'s runs of one blocker in the loop's status rows: the blocker, the round of its first row and the round of
 /// the first row that named another or none.
 fn runs(report: &Report, shard: u32) -> Vec<(Blocker, u64, Option<u64>)> {
@@ -272,8 +281,8 @@ fn a_stall_the_control_plane_reports_healthy_moves_the_shard_once_holds_and_reco
     let (freed, _) = *freed.expect("a report of H0 sealed after its recovery");
     let runs = runs(&report, S3);
     assert!(
-        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if first <= from && from < recovered && to == freed),
-        "{runs:?}"
+        matches!(runs[..], [(Blocker::DeviceFailureHold, from, Some(to))] if (first..=first_row_by(first)).contains(&from) && from < recovered && to == freed),
+        "{runs:?} after {first}"
     );
     let settled = &report.evidence.settled[FAULTED];
     assert!(settled.served && settled.blocker.is_none(), "{settled:?}");
@@ -1266,7 +1275,7 @@ fn the_volume_scenarios_pass_on_their_scheduled_roots_and_every_crash_cell() {
             replays_and_refuses_a_short_tape(&Config::correlated(1))
         }),
         ("held-race-rerun-first root 1", &|| {
-            a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(true);
+            a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(true)
         }),
     ];
     for (name, check) in checks {
@@ -1324,17 +1333,19 @@ fn s3_nominated(fleet: &Fleet<'_>) -> bool {
 /// order. Takeover first: H0's compare-and-swap commits at the record version the witness names, H0 serves s3, and H3's
 /// rerun finds the record naming another owner and runs no restart. Rerun first: H3's restart bumps `E` and serves s3,
 /// and H0's takeover finds the record past the witness's target and writes nothing. Each order commits exactly one
-/// owner change or bump over the version both read. The fast tier runs the takeover-first order; the scheduled case
-/// runs the rerun-first order.
+/// owner change or bump over the version both read. In either order every exit the serving duties name is one the
+/// scenario scripts, and every verdict the stall scenario judges passes. The stall clears in the round of the race,
+/// so each order stops short of the stall scenario's credit, and its credit names the first situation it lacks: the
+/// device-failure hold with the takeover first, where H0 takes s3 over on a device that completes its commands, and
+/// the stalled shard's takeover with the rerun first, where H3 keeps s3. Each order runs its control: the loser's
+/// write committed beside the winner's at the version both read, one more owner at the winner's attempt, fails the
+/// one-owner rule by name. The fast tier runs the takeover-first order; the scheduled case runs the rerun-first
+/// order.
 #[test]
 fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_to_one_winner_in_either_order() {
-    let report = a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(false);
-    // Control: the loser's write committed beside the winner's at the version both read, one more owner at the
-    // winner's attempt, fails the one-owner rule by name.
-    let twice = loser_beside_winner(&report, H3);
     let two = "two hosts own one attempt of a shard";
     assert_eq!(two, oracles::TWO_OWNERS);
-    assert_eq!(twice.rule(), Some(two));
+    a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(false);
 }
 
 /// The one-owner verdict over `report`'s histories with s3's last version repeated under `loser` as owner.
@@ -1352,8 +1363,9 @@ fn loser_beside_winner(report: &Report, loser: u64) -> Verdict {
     oracles::one_owner(&histories, &report.evidence.activations)
 }
 
-/// The checks of the test above with the held process's rerun ordered first (`rerun_first`) or second.
-pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_first: bool) -> Report {
+/// The checks of the test above with the held process's rerun ordered first (`rerun_first`) or second, and the
+/// order's control.
+pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_first: bool) {
     let mut script = Scenario::Stall.episodes(false);
     script.push(super::faults::Episode {
         trigger: super::faults::Trigger::When(s3_nominated),
@@ -1425,11 +1437,11 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
             .filter(|pair| (pair[0].owner, pair[0].attempts) != (pair[1].owner, pair[1].attempts))
             .map(|pair| (pair[1].owner.get(), pair[1].attempts))
             .collect();
-        let held = first.attempts + 1;
+        let booted = first.attempts + 1;
         assert_eq!(
             changes,
-            [(H3, held), (winner, held + 1)],
-            "rerun first {rerun_first}: H3's held bump, then the winner's write"
+            [(H3, booted), (winner, booted + 1)],
+            "rerun first {rerun_first}: H3's boot bump, then the winner's write"
         );
         assert_eq!(
             recoveries.len(),
@@ -1444,11 +1456,32 @@ pub(super) fn a_held_owner_s_rerun_and_its_standby_s_takeover_race_on(rerun_firs
             "rerun first {rerun_first}: host {H3}"
         );
         assert_eq!(
-            report.verdicts.one_owner,
-            Verdict::Pass,
+            hosts::unscripted_exit(&report),
+            None,
             "rerun first {rerun_first}"
         );
-        report
+        // The stall scenario's credit judges every verdict but the census cap, which reads pass or unrun here.
+        for (name, verdict) in report.verdicts.named() {
+            match report.config.scenario.judges(name) {
+                true => assert_eq!(verdict, &Verdict::Pass, "rerun first {rerun_first}: {name}"),
+                false => assert_eq!(verdict.rule(), None, "rerun first {rerun_first}: {name}"),
+            }
+        }
+        let missing = match rerun_first {
+            false => hosts::DEVICE_HOLD,
+            true => hosts::STALLED_TAKEOVER,
+        };
+        assert_eq!(
+            report.credit(),
+            Verdict::Unrun(missing),
+            "rerun first {rerun_first}: {}",
+            report.summary()
+        );
+        assert_eq!(
+            loser_beside_winner(&report, loser).rule(),
+            Some(oracles::TWO_OWNERS),
+            "rerun first {rerun_first}"
+        );
     }
 }
 

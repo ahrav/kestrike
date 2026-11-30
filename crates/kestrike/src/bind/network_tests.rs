@@ -108,11 +108,11 @@ fn every_namespace() -> Duration {
 /// each command it plants, the IPv6 address table line it plants beside
 /// the device's link-local address, which every case's table holds, and
 /// the detail its refusal names.
-struct Attribute {
-    name: &'static str,
-    outputs: &'static [(&'static str, &'static str)],
-    inet6: Option<&'static str>,
-    detail: &'static str,
+pub(super) struct Attribute {
+    pub(super) name: &'static str,
+    pub(super) outputs: &'static [(&'static str, &'static str)],
+    pub(super) inet6: Option<&'static str>,
+    pub(super) detail: &'static str,
 }
 
 const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
@@ -124,9 +124,9 @@ const SHOW_RULE6: &str = "ip -6 -o rule show";
 const MAIN_ROUTE: &str = "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n";
 const DEFAULT_RULES: &str =
     "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
-const LINK_LOCAL: &str = "fe800000000000000000000000000005 03 40 20 80     ens6\n";
+pub(super) const LINK_LOCAL: &str = "fe800000000000000000000000000005 03 40 20 80     ens6\n";
 
-const ATTRIBUTES: [Attribute; 13] = [
+pub(super) const ATTRIBUTES: [Attribute; 13] = [
     Attribute {
         name: "scope",
         outputs: &[(
