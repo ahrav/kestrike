@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use super::record::{Interrupted, Record, SLICE, left_at};
 use crate::environ;
-use crate::links::nonblocking;
 use crate::process::refuse_ignored_sigchld;
 use crate::python::returncode;
 use crate::text::{newlines, strip_str};
@@ -533,6 +532,24 @@ fn readable(stream: BorrowedFd<'_>, cancelled: BorrowedFd<'_>) -> io::Result<boo
             return Err(error);
         }
     }
+}
+
+/// `nonblocking` sets `O_NONBLOCK` on the open file description of `fd`, this call's read end of a
+/// pipe, and keeps the description's other flags. The child's write end is another description and
+/// stays blocking.
+fn nonblocking(fd: BorrowedFd<'_>) -> io::Result<()> {
+    let fd = fd.as_raw_fd();
+    // SAFETY: The `BorrowedFd` keeps the descriptor open during `fcntl`, and `F_GETFL` accesses no
+    // caller memory.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fcntl` with `F_SETFL` takes the same descriptor and an integer.
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn decoded(joined: thread::Result<io::Result<Vec<u8>>>) -> io::Result<String> {
