@@ -1,5 +1,7 @@
 //! The rules over the warm-recovery measurement records.
 
+mod bound;
+mod calibration;
 pub(crate) mod child;
 mod comparison;
 #[cfg(test)]
@@ -34,6 +36,11 @@ mod values;
 mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
+pub use bound::{
+    Control, Sets, Stratum, aa_control, bound_entries, decide, inputs, member_bound, member_keys,
+    outcome_keys, timed,
+};
+pub use calibration::{RESERVATION, calibrate};
 pub use comparison::check_comparison;
 pub use floors::floor_kind;
 pub use gates::parent_gates;
