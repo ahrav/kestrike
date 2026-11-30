@@ -1,4 +1,5 @@
-use crate::json::{Integer, Text, Value, parse};
+use crate::json::tests::{SHAPES, Shape, nested, on_small_stack};
+use crate::json::{Integer, MAX_DEPTH, Text, Value, parse};
 use crate::python::{self, int, repr, repr_float, round, str_of, truthy};
 
 #[test]
@@ -683,5 +684,133 @@ fn the_digit_and_word_classes_leave_out_each_range_of_later_digits_to_its_ends()
     ] {
         assert_eq!(digit.is_match(&c.to_string()), in_digit, "{c}");
         assert_eq!(word.is_match(&c.to_string()), in_word, "{c}");
+    }
+}
+
+/// Two values of `MAX_DEPTH` levels compare on a thread of `SMALL_STACK` bytes, in arrays, in objects
+/// and in the two in turn: two of the same text are equal and the same, and two that differ at the
+/// innermost level are neither, in either order. Arrays that differ at the innermost level order by
+/// that level.
+#[test]
+fn values_at_the_reader_s_limit_compare_on_a_small_stack() {
+    for shape in SHAPES {
+        let value = |inner: &str| parse(&nested(shape, MAX_DEPTH, inner)).expect("it parses");
+        let (left, right, other) = (value("1"), value("1"), value("2"));
+        let found = on_small_stack(|| {
+            [
+                python::equal(&left, &right),
+                python::same(&left, &right),
+                python::equal(&left, &other),
+                python::same(&left, &other),
+                python::equal(&other, &left),
+                python::same(&other, &left),
+            ]
+        });
+        assert_eq!(found, [true, true, false, false, false, false], "{shape:?}");
+        let (nan, again) = (value("NaN"), value("NaN"));
+        let found = on_small_stack(|| [python::equal(&nan, &again), python::same(&nan, &again)]);
+        assert_eq!(found, [true, true], "a NaN innermost in {shape:?}");
+        let ordered = on_small_stack(|| {
+            [
+                python::less(&left, &other),
+                python::less(&other, &left),
+                python::less(&left, &right),
+            ]
+        });
+        let orders = match shape {
+            Shape::Arrays => [Some(true), Some(false), Some(false)],
+            Shape::Objects | Shape::Alternating => [None; 3],
+        };
+        assert_eq!(ordered, orders, "{shape:?}");
+    }
+}
+
+/// Each row holds two texts, then `equal` and `same` of their values, which hold in either order.
+/// The rows nest a difference behind members that are the same: after a nested array or object that
+/// closes, in a later key of an object whose keys stand in another order, and in a length that
+/// differs at the second level.
+#[test]
+fn equal_and_same_compare_nested_members_in_order() {
+    #[rustfmt::skip]
+    let rows: &[(&str, &str, bool, bool)] = &[
+        (r#"[NaN]"#, r#"[NaN]"#, true, true),
+        (r#"NaN"#, r#"NaN"#, false, true),
+        (r#"[[1, NaN], 2]"#, r#"[[1, NaN], 2]"#, true, true),
+        (r#"[[1, NaN], 2]"#, r#"[[1, NaN], 3]"#, false, false),
+        (r#"{"a": [NaN], "b": NaN}"#, r#"{"b": NaN, "a": [NaN]}"#, true, true),
+        (r#"[NaN, 1]"#, r#"[1, NaN]"#, false, false),
+        (r#"[[NaN]]"#, r#"[[0.0]]"#, false, false),
+        (r#"[1, {"a": 2}]"#, r#"[1.0, {"a": 2.0}]"#, true, true),
+        (r#"[[true], {"a": [0]}]"#, r#"[[1.0], {"a": [false]}]"#, true, true),
+        (r#"[9007199254740993]"#, r#"[9007199254740992.0]"#, false, false),
+        (r#"{"a": [1, 2], "b": {"c": null}}"#, r#"{"b": {"c": null}, "a": [1, 2]}"#, true, true),
+        (r#"{"a": {"x": 1, "y": 2}, "b": 3}"#, r#"{"b": 3, "a": {"y": 2, "x": 1}}"#, true, true),
+        (r#"{"a": {"x": 1, "y": 2}, "b": 3}"#, r#"{"b": 4, "a": {"y": 2, "x": 1}}"#, false, false),
+        (r#"{"a": {"x": 1}, "b": 3}"#, r#"{"a": {"x": 1}, "c": 3}"#, false, false),
+        (r#"[{"a": 1}]"#, r#"[["a", 1]]"#, false, false),
+        (r#"{}"#, r#"[]"#, false, false),
+        (r#"[[], {}]"#, r#"[{}, []]"#, false, false),
+        (r#"{"a": {}}"#, r#"{"a": []}"#, false, false),
+        (r#"[1, [2, 3]]"#, r#"[1, [2, 3], 4]"#, false, false),
+        (r#"[[1, 2]]"#, r#"[[1, 2, 3]]"#, false, false),
+        (r#"[[1, 2], 3]"#, r#"[[1, 2]]"#, false, false),
+        (r#"[[[]]]"#, r#"[[[], []]]"#, false, false),
+        (r#"[[1, 2], 3]"#, r#"[[1, 2], 4]"#, false, false),
+        (r#"[[1, 2], [3]]"#, r#"[[1, 2], [4]]"#, false, false),
+        (r#"[{"a": [1]}, 2]"#, r#"[{"a": [1]}, 3]"#, false, false),
+        (r#"[{"a": [1]}, {"b": [2, [3]]}]"#, r#"[{"a": [1]}, {"b": [2, [3]]}]"#, true, true),
+        (r#"[{"a": [1]}, {"b": [2, [3]]}]"#, r#"[{"a": [1]}, {"b": [2, [4]]}]"#, false, false),
+        (r#"{"a": [[1], [2]], "b": "x"}"#, r#"{"a": [[1], [2]], "b": "y"}"#, false, false),
+        (r#"[[["x"]], null]"#, r#"[[["x"]], null]"#, true, true),
+        (r#"[[[null]]]"#, r#"[[[false]]]"#, false, false),
+        (r#"[[[]], [{}]]"#, r#"[[[]], [{}]]"#, true, true),
+        (r#"{"a": {"b": {"c": [1, {"d": NaN}]}}}"#, r#"{"a": {"b": {"c": [true, {"d": NaN}]}}}"#, true, true),
+        (r#"{"a": 1, "b": [2]}"#, r#"{"a": 1, "b": [2], "c": 3}"#, false, false),
+    ];
+    for &(left, right, equal, same) in rows {
+        let (left_value, right_value) = (parse(left).expect("JSON"), parse(right).expect("JSON"));
+        let found = [
+            python::equal(&left_value, &right_value),
+            python::equal(&right_value, &left_value),
+            python::same(&left_value, &right_value),
+            python::same(&right_value, &left_value),
+        ];
+        assert_eq!(found, [equal, equal, same, same], "{left} and {right}");
+    }
+}
+
+/// Each row is `json.loads(left) < json.loads(right)` for arrays nested in arrays: the order is that
+/// of the first pair of members that differ, at whatever level it stands, `None` where that pair has
+/// no order.
+#[test]
+fn less_orders_nested_arrays_by_their_first_members_that_differ() {
+    #[rustfmt::skip]
+    let rows: &[(&str, &str, Option<bool>)] = &[
+        (r#"[[1], 2]"#, r#"[[1], 3]"#, Some(true)),
+        (r#"[[1], 3]"#, r#"[[1], 2]"#, Some(false)),
+        (r#"[[[1, 2]]]"#, r#"[[[1, 3]]]"#, Some(true)),
+        (r#"[[[1, 3]]]"#, r#"[[[1, 2]]]"#, Some(false)),
+        (r#"[[1, [2]]]"#, r#"[[1, [2, 0]]]"#, Some(true)),
+        (r#"[[1, [2, 0]]]"#, r#"[[1, [2]]]"#, Some(false)),
+        (r#"[[[]]]"#, r#"[[[]]]"#, Some(false)),
+        (r#"[[[NaN]]]"#, r#"[[[NaN]]]"#, Some(false)),
+        (r#"[[[1, "a"]]]"#, r#"[[[1, 2]]]"#, None),
+        (r#"[[[1]]]"#, r#"[[1]]"#, None),
+        (r#"[[{"a": 1}, [1]]]"#, r#"[[{"a": 1.0}, [2]]]"#, Some(true)),
+        (r#"[[{"a": 1}]]"#, r#"[[{"a": 2}]]"#, None),
+        (r#"[[1.0, [true]], 0]"#, r#"[[1, [1]], false]"#, Some(false)),
+        (r#"[[], [1]]"#, r#"[[], [1], 0]"#, Some(true)),
+        (r#"[["a", ["b"]]]"#, r#"[["a", ["c"]]]"#, Some(true)),
+        (r#"[[null]]"#, r#"[[null]]"#, Some(false)),
+        (r#"[[null, 1]]"#, r#"[[null, 2]]"#, Some(true)),
+        (r#"[[NaN, 1]]"#, r#"[[1, NaN]]"#, Some(false)),
+    ];
+    for &(left, right, less) in rows {
+        let (left_value, right_value) = (parse(left).expect("JSON"), parse(right).expect("JSON"));
+        assert_eq!(
+            python::less(&left_value, &right_value),
+            less,
+            "{left} < {right}"
+        );
     }
 }
