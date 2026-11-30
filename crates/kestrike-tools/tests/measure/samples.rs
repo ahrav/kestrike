@@ -70,7 +70,13 @@ fn lines(text: &str) -> Result<Vec<Value>, String> {
         return Err("the last line has no line feed".to_owned());
     }
     let read = |(at, line): (usize, &str)| {
-        parse(line.as_bytes()).map_err(|fault| format!("line {}: {fault}", at + 1))
+        let number = at + 1;
+        if line.trim() != line {
+            return Err(format!(
+                "line {number}: white space stands at the line's start or end"
+            ));
+        }
+        parse(line.as_bytes()).map_err(|fault| format!("line {number}: {fault}"))
     };
     text[..text.len() - 1]
         .split('\n')
@@ -540,6 +546,8 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
     (&[(LOAD_END, "{\"phase\":\"load\",\"end_us\":5003600}\n[5003610,5003610,5003620,\"fill\",0,1048576,\"acked\"]\n")], "line 12: a row stands outside a phase"),
     (&[(LOAD_END, "{\"phase\":\"steady\",\"end_us\":5003600}\n")], "line 11: names steady while load is open"),
     (&[(LOAD_END, "{\"phase\":\"load\",\"end_us\":5003600,\"begin_us\":5000000}\n")], "line 11: the keys are"),
+    (&[(LOAD_END, "{\"phase\":\"load\",\"end_us\":5003600} \n")], "line 11: white space stands at the line's start or end"),
+    (&[(LOAD_END, "{\"phase\":\"load\",\"end_us\":5003600}\n\t")], "line 12: white space stands at the line's start or end"),
     (&[(REFILL_END, r#"{"phase":"refill","end_us":12410000}"#)], "the last line has no line feed"),
     (&[(r#""begin_us":5000000}"#, r#""begin_us":5000000,"note":1}"#)], "line 2: the keys are"),
     (&[(r#""begin_us":6000000}"#, r#""begin_us":6000000,"command_us":6000000}"#)], "line 12: the keys are"),
@@ -606,6 +614,8 @@ fn each_fault_planted_in_the_golden_samples_file_fails_its_own_check() {
     let four = golden.split_once(REFILL_BEGIN).expect("a refill phase").0;
     let fault = "the file holds 4 of the five phases".to_owned();
     assert_eq!(checked(four), Err(fault));
+    let fault = "line 1: white space stands at the line's start or end".to_owned();
+    assert_eq!(checked(&golden.replace('\n', "\r\n")), Err(fault));
 }
 
 fn retimed(
