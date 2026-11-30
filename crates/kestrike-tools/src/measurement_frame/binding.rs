@@ -62,7 +62,7 @@ impl<V> Keyed<V> {
         self.order[at].1.take()
     }
 
-    fn into_values(self) -> impl Iterator<Item = (Text, V)> {
+    fn into_entries(self) -> impl Iterator<Item = (Text, V)> {
         self.order
             .into_iter()
             .filter_map(|(key, value)| Some((key, value?)))
@@ -408,7 +408,7 @@ fn unshared(
     mut bound: Keyed<Value>,
     reasons: &mut Vec<Text>,
 ) -> Object {
-    for (digest, mut runs) in carriers.into_values() {
+    for (digest, mut runs) in carriers.into_entries() {
         if runs.len() > 1 && bound.take(&digest).is_some() {
             runs.sort();
             reasons.push(text!(
@@ -421,7 +421,7 @@ fn unshared(
         }
     }
     let mut out = Object::new();
-    for (digest, entry) in bound.into_values() {
+    for (digest, entry) in bound.into_entries() {
         out.insert(digest, entry);
     }
     out
@@ -474,7 +474,7 @@ fn held(
         let what = text!("role ", role, " of hit-gate cell ", key);
         let instance = member(object_of(value, &what)?, "instance", &what)?;
         let found = match instance {
-            // For a shared instance, the last host determines admission.
+            // For a shared instance, the last host gives the admission, name and clock.
             Value::String(instance) => hosts.iter().rev().find(|host| host.instance == instance),
             Value::Array(_) | Value::Object(_) => {
                 return Err(Refusal::fault(text!(

@@ -1202,9 +1202,16 @@ fn shared_digests_follow_the_host_reasons_in_first_seen_order() {
 #[test]
 fn a_shared_digest_of_an_unadmitted_cell_unbinds_another_cells_run() {
     let (result, bound) = outcome("unadmitted other shares");
-    assert_eq!(reasons(&result).len(), 2);
-    assert_eq!(bound.len(), 3);
-    assert_eq!(outcome("other cell fresh").1.len(), 8);
+    let (admitted_result, admitted_bound) = outcome("2090 in order");
+    let shared = reasons(&admitted_result);
+    assert_eq!(
+        reasons(&result),
+        [
+            admission_reason("owner", "i-stranger").replace(CELL, OTHER),
+            shared[0].clone()
+        ]
+    );
+    assert_eq!((bound.len(), admitted_bound.len()), (3, 6));
 }
 
 #[test]
