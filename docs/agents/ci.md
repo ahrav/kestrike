@@ -886,9 +886,21 @@ naming both verdicts. The launcher builds the tool for that rerun alone, from
 the checkout's sources, in the directory DIR inside the rerun's own, as
 [a fresh build](tools.md#a-fresh-build) states, so the rerun runs the judge of
 the checked checkout and no binary an earlier build left; a cold build counts
-in the rerun's time. The rerun reads its child's wait status itself: a status
+in the rerun's time. The rerun starts that child without `BASH_ENV` and
+without `SHELLOPTS`, so the shell that runs the launcher reads no startup file
+and writes no trace of its commands to the standard error the refusal is read
+from. The rerun reads its
+child's wait status itself: a status
 that another handler took or the process discarded leaves the record
-unconfirmed. Either seal refusal reads MISSING; a record that differs
+unconfirmed. It admits the tool's record only at the exit the record's verdict
+gives, 0 for `HELD` and 1 for any other verdict; a record at the other exit
+leaves the record unconfirmed with
+`the game-day judge's exit <code> contradicts its record's verdict <verdict>`.
+At exit 2 it passes on the tool's refusal from the first line of standard error
+that starts with `gameday-judge: ` to the end: a name the refusal quotes can
+hold a line feed, and the one line the tool writes ahead of that line is the
+usage line of a refused command line, which quotes no name, so no name moves
+the place where the refusal starts. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
 otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads
@@ -956,9 +968,13 @@ in a clone may resolve dependencies, as `docs/agents/tools.md` states. It create
 Exit 2 acknowledges no record of this run, and an entry at FILE after it is
 no judged record: one that stood before the run, one another writer made
 during it (the message says it appeared), or this run's record whose removal
-after a failed directory sync is not known to be durable (the message says it
-may stand). These statements assume a local file system with POSIX file and
-directory sync. A staging run, the
+after a failed directory sync is not known to be durable, or whose link
+returned an error behind which the tool could not compare FILE's name with the
+file it wrote (in both
+the message says it may stand). These statements assume a local file system
+with POSIX file and directory sync: the look behind a link error tells files
+apart by device and inode number and reads an absent name as the
+directory serves it. A staging run, the
 simulated rehearsal and the stop controller write the one layout below; every
 file is a regular file of at most 64 MiB holding JSON or JSON lines with
 exactly the keys listed, and a time is seconds on the clock `package.json`
@@ -994,8 +1010,8 @@ controller's seal of the collections and the marks, written by its `seal`
 once the run window has ended; the judge refuses a collected file,
 `coverage.json` or a mark whose bytes differ from the digest it names, a file
 it names that is missing, and a mark it does not name, except a
-`restoration.json` that ends no observation (dated at or after the run
-window's end plus `clock_error_seconds`), which `restore` may write after the
+`restoration.json` dated at or after the run window's end plus
+`clock_error_seconds`, which `restore` may write after the
 seal. An evidence directory without it is refused (exit 2). `origin.jsonl`, `provider.jsonl` and `blockers.jsonl` hold
 the observations `origin`, `provider` and `re-enrollment`; a `simulation`
 package names those its world lacks under `outside`, their files stand
@@ -1038,12 +1054,26 @@ the launcher for the cases of the readiness rerun.
 A refused command line exits 2 with the usage line and
 `gameday-judge: error: <words>`, and a host other than Linux exits 2 with
 `gameday-judge: error: the judge needs Linux`; neither writes a record.
-Every other exit 2 writes its reason as one line `gameday-judge: <reason>`, which ends in
-`; no record written` except where this run's record was linked at FILE, the
-directory sync failed and the record's removal is not known to be durable.
+Every other exit 2 writes its reason as `gameday-judge: <reason>` and a line
+feed; the reason spans more than one line where it quotes a name that holds a
+line feed. The reason ends in `; no record written` except in two cases, in
+each of which this run's record may stand at FILE: the record was linked at
+FILE, the directory sync failed and the record's removal is not known to be
+durable; or the link to FILE's name returned an error and the tool could not
+compare FILE's name with the file it wrote, so the link's outcome is not known.
 The tool publishes the record as a new file of a random name in FILE's
 directory, synced, then linked to FILE's name, which fails where an entry
-stands there, and the directory synced. Three arguments serve
+stands there, and the directory synced. Behind an error of that link the tool
+reads FILE's name once in the directory it holds open, with no link followed,
+and compares it with the device and inode number of the file it wrote, which
+it keeps open through that read, so the number stays that file's:
+where they are equal the link was made and the publication goes on; where
+FILE's name is absent the run ends with the error's line, which for the error
+"the name exists" is the line of an entry that appeared; where another file
+stands there it is left as it stands, and the run ends with the line of an
+entry that appeared. The look tells files apart by device and inode number, so
+on a network file system whose client folds inode numbers or serves a name
+from its cache it can read another writer's file as this run's record. Three arguments serve
 `scripts/readiness.py`, which starts the tool for its rerun, and change
 nothing of the judgment: `--catalog CATALOG`
 and `--profiles PROFILES` name the game-day catalog and the fault-injection
@@ -1130,9 +1160,9 @@ stands in DIR, which the judge names by its last component and opens following n
                              window's end and each `coverage.json` span's `to`, `files` {file: sha256} for
                              `coverage.json`, each file `coverage.json` names and each other mark under `injection/`
                              that stood when the seal was written, the SHA-256 of its bytes. A named file that is
-                             missing, a mark it does not name (a `restoration.json` that ends no observation
-                             excepted) and a file whose bytes differ from its digest are refused, collected files
-                             before the marks and `coverage.json`. Required.
+                             missing, a mark it does not name (a `restoration.json` dated at or after the run window's
+                             end plus `clock_error_seconds` excepted) and a file whose bytes differ from its digest are
+                             refused, collected files before the marks and `coverage.json`. Required.
   records/<shard>.jsonl     one per package shard: each committed version of the shard record over both windows, in
                              commit order (times never decrease): {time, owner, standby, generation, volume, attempts}.
   records/receipts.jsonl    each replacement receipt: {time, shard, principal}.
@@ -1188,8 +1218,8 @@ span `coverage.json` names when the controller sealed it, that the run ran `revi
 `reviewed_sha256` names the operator's record. The seal binds each collected file, `coverage.json` and each mark that stood to the bytes the
 controller read after the run window's end: a row removed from a collection after the seal, with its count lowered to
 match, a span widened after it, or an abort or restoration mark removed, added or changed after it, changes what the
-seal names, and the judge refuses it. A restoration that ends no observation, dated at or after the run window's end
-plus `clock_error_seconds`, may stand unsealed. The seal itself is a file
+seal names, and the judge refuses it. A restoration dated at or after the run window's end plus
+`clock_error_seconds` may stand unsealed. The seal itself is a file
 of DIR, checked for shape: a seal removed and written again over changed files, by the controller or another writer,
 reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
 The inputs file of `readiness.py judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
@@ -1369,7 +1399,8 @@ window starts; a run window that is not a whole number of origin intervals, from
 MAX_INTERVALS; an owned shard with no witness key, or, with the reach met, a witness key of a shard the target did not
 own; a coverage entry missing, extra, backwards, with another line count or spanning past the seal's time; a seal
 missing, dated before the run window's end, leaving out `coverage.json`, a collected file or a mark that stands (a
-restoration that ends no observation excepted), naming a file that is missing or one outside them, or naming
+restoration dated at or after the run window's end plus `clock_error_seconds` excepted), naming a file that is missing
+or one outside them, or naming
 a digest other than its file's; a `hosts`, `shards` or `witness` list longer than its FLEET_BOUNDS bound, or
 a FLEET_BOUNDS file that cannot be read, is not UTF-8 or declares its constant other than once as `pub const NAME:
 usize = N;` (a CRLF read as LF) or as a value past a 64-bit `usize`; a `simulation`
@@ -1380,7 +1411,12 @@ directory lies inside DIR; and a failed write. The record's directory is opened 
 the kernel resolves the path given (a missing or non-directory component before `..` is refused), and every check and
 entry acts on that descriptor: the containment check on the directory it names, then a new file created there with
 the mode an ordinary create gets (the umask or the directory's default ACL), synced, linked to FILE's name (which fails
-if an entry appeared there) and the directory synced. When that sync fails the record is removed and the directory
+if an entry appeared there) and the directory synced. Behind an error of that link the judge reads FILE's name once on
+the descriptor, with no link followed, and compares it with the device and inode number of the file it wrote, which it
+keeps open through that read: the same file is a link that was made, and the publication goes on to the directory sync;
+an absent name ends with the error's line, which for the error "the name exists" is the line of an entry that appeared;
+another file is left as it stands, with the line of an entry that appeared; a read that fails exits 2 naming the record
+that may stand. When that sync fails the record is removed and the directory
 synced again; when the removal or that sync fails too, the judge exits 2 naming the record that may stand, which is no
 judged record. A failed close of the directory after these steps leaves the outcome, and a standard error that cannot
 be written leaves exit 2. The descriptor keeps the record in the directory that was checked; it does not stop another
@@ -1905,12 +1941,32 @@ require:
   `mkdir` of mode 0700, stopping where the name holds another entry. It
   refuses a scratch parent that belongs to another account than the effective
   user and root, and one that group or others can write without the sticky
-  bit, since such a user can rename the parent's entries. It holds the scratch
+  bit, since such a user can rename the parent's entries. It checks the
+  scratch parent itself and no directory above it. Another user can replace
+  the parent where that user owns a directory above it, where a directory
+  above it gives that user write access without the sticky bit, or where that
+  user owns a link on the parent's path, so name a scratch parent whose path
+  only the starter and root can replace. It holds the scratch
   tree it made open and requires a directory of the effective user with no
   group or other bit there, so the scratch parent must create directories that
   report that user and the mode 0700 the replay asks for: an NFS export that
   squashes root, a FAT or CIFS mount with a fixed owner and a mount with a
-  fixed mode are refused. The hook starts the image
+  fixed mode are refused. Where the fresh tree cannot be opened, the replay
+  tries to remove it by its name with `rmdir`, which takes an empty directory
+  alone, and only where the name holds a directory of the effective user with
+  group and other bits clear; it has no open directory to compare that name
+  with. Before the first judge starts it copies `chaos/` into the tree by the
+  tree's name. From then on it makes a receipt's directories and starts the
+  judge in the open directory, and it opens the judge's receipt by a lookup
+  that starts at the open directory and follows a link the judge left in the
+  tree. Two later steps act by the scratch tree's name after a comparison of
+  that name with the open directory: making a removed scratch tree again,
+  and removing the scratch tree when the replay ends. The comparison and the
+  step are two calls: between them a process that a judge left running can
+  remove the tree, and in a sticky shared parent another user can then take
+  its name. The replay holds a tree made again only when the effective user
+  owns it with group and other bits clear, and the removal then acts on the
+  other user's entry as far as the starter's permissions reach. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
   top, so the pushing checkout's build judges the tip's tree, whose receipts,
   runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the

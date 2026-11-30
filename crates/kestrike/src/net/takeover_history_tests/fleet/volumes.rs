@@ -387,6 +387,8 @@ impl Fleet<'_> {
         let (pair, local) = self.cells[at]
             .local_of(member)
             .expect("the holder's local record");
+        // A park that ended in a turn of the drains above frees its slot before this incarnation takes one.
+        self.free_unparked(slots);
         let ground = slots.take(member);
         let mut client = self.client(member);
         let mut local = super::owners::OwnerLocal(local);
@@ -617,7 +619,7 @@ impl Fleet<'_> {
         }
         // A parked process is the owner's running process for the shard: it starts no second incarnation, and its
         // own view periods end the park.
-        if self.parked(at, member) {
+        if self.parked_on(at).contains(&member) {
             return Ok(());
         }
         self.restart_by(live, slots, (at, true, false), member)
@@ -675,6 +677,13 @@ impl Fleet<'_> {
         slots: &mut Slots<'w>,
         (at, member, after_loss): (usize, usize, bool),
     ) -> Result<(), Stopped> {
+        // The host loop freed the slot of every park that ended before this call, so a park's own rerun finds the
+        // slot its park held.
+        assert!(
+            self.unparked.is_empty(),
+            "a rerun reads its host's slots with an ended park's slot still taken: {:?}",
+            self.unparked
+        );
         let returning = self.returning.remove(&(at, member));
         let ended = self.rerun_starts.remove(&(at, member));
         self.recurred.remove(&(at, member));
@@ -746,6 +755,11 @@ impl Fleet<'_> {
     /// queue the next incarnation under either record ([`Fleet::queue_rerun`]). A tenure it acquires rises
     /// ([`Restarted::Rising`]) with `after_loss` and `returned`, a returning host's restart, carried to its
     /// accounting.
+    ///
+    /// # Panics
+    ///
+    /// When an incarnation whose role read returned `Role::Fresh` parks: a park's view periods wait in the restart
+    /// role alone.
     pub(super) fn restart_by<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -761,6 +775,12 @@ impl Fleet<'_> {
         let (pair, local) = cell.local_of(member).expect("the owner's local record");
         let mut before = self.record_now(at);
         let from = self.cells[at].world.reservation.borrow().log.len();
+        // No turn runs between the host loop's last freeing of ended parks' slots and this take.
+        assert!(
+            self.unparked.is_empty(),
+            "a restart takes a slot with an ended park's slot still taken: {:?}",
+            self.unparked
+        );
         let ground = slots.take(member);
         let start = self.restart_start((at, member), false);
         let mut client = self.owner_client(member, at);
@@ -769,7 +789,7 @@ impl Fleet<'_> {
         let mut refusals = Refusals::default();
         let sources = (&mut local, &mut plane, &mut refusals);
         let cell = (&self.cells[at], of, pair);
-        let (incarnation, named) =
+        let (incarnation, role, named) =
             super::owners::incarnate_read(cell, self.round, ground.0, &mut client, sources);
         drop(client);
         // The mutant logs an activation at the tenure the role read named for this host as owner, the tenure the
@@ -800,7 +820,7 @@ impl Fleet<'_> {
             None => closed,
         };
         let acquired = matches!(incarnation, super::owners::Incarnation::Tenure(..));
-        if acquired && after_loss && self.config.planted_at(super::Plant::ForeignPreRead, at) {
+        if acquired && returned && self.config.planted_at(super::Plant::ForeignPreRead, at) {
             let other = (self.topology.members.iter()).find(|other| other.host != of.host);
             before.owner = other.expect("another host").host;
             self.planted = true;
@@ -849,7 +869,19 @@ impl Fleet<'_> {
                     self.planted = true;
                 }
                 match parks {
-                    true => self.park(slots, (at, member, from), ground.0, &exit),
+                    true => {
+                        // Every view period of a park waits in the restart role (`Fleet::park_periods`), and
+                        // `host::wait` holds a park in the role it began in: a park that began in the fresh role
+                        // stays while its reads return that role and ends at a read of the restart role, and a
+                        // wait in the restart role does the reverse.
+                        assert_ne!(
+                            role,
+                            Some(crate::host::Role::Fresh),
+                            "a park began in the fresh role at {exit:?}, and its view periods wait in the restart \
+                             role"
+                        );
+                        self.park(slots, (at, member, from), ground.0, &exit);
+                    }
                     false => slots.put_back(member, ground.0),
                 }
                 self.end_wait(at, member);
@@ -1027,6 +1059,11 @@ impl Fleet<'_> {
     /// ([`Fleet::held`]), and its rerun is the activation's retry. A retry after a failed role read, an exit that
     /// names a rerun or a hold keeps the installed media, reservation table and local record; a retry that follows
     /// the activation's bump reads the restart role, and its tenure attaches cold as the activation's would.
+    ///
+    /// # Panics
+    ///
+    /// When a park of the cell stands: the activation ends no park, and a park's view periods wait on the cell's
+    /// volume, which a first activation moves.
     pub(super) fn activate_fresh<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -1051,6 +1088,14 @@ impl Fleet<'_> {
         let record = self.record_now(at);
         let member = self.member_of(record.owner).expect("a running owner");
         let of = self.topology.members[member];
+        // A park's view periods wait on the cell's volume (`Fleet::park_periods`), which a first activation moves to
+        // the replacement, and no step of the activation ends a park. A park that stood here would wait on a volume
+        // its process never parked for, and the owner's would stand beside the tenure the activation raises.
+        let parked = self.parked_on(at);
+        assert!(
+            parked.is_empty(),
+            "the fresh activation of member {member} found its cell's parks of members {parked:?}"
+        );
         // A retry keeps the replacement's media, reservation table and local record. A flag the record no longer
         // bears out, a later replacement or another owner, is dropped, and the replacement the record names installs
         // as a first activation would.
@@ -1108,6 +1153,9 @@ impl Fleet<'_> {
         let mut refusals = Refusals::default();
         let mut client = self.client(member);
         let zone = self.cells[at].placement.zone;
+        // The host loop calls this activation only once it read a free slot of the record's owner, and no turn of
+        // the drain above takes a slot, so the take finds that slot whether or not a park of the owner ended in the
+        // drain. The loop frees an ended park's slot at its next pass (`Fleet::free_unparked`).
         let ground = slots.take(member);
         let incarnation = {
             let double = (self.zones.iter_mut()).find(|double| double.zone == zone);

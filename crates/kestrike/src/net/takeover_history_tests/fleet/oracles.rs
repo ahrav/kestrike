@@ -740,9 +740,9 @@ pub(crate) type VolumeHistory = (VolumeId, Vec<(u64, VolumeRecord)>);
 /// Every committed version of each volume record the store holds, by volume.
 pub(crate) type VolumeHistories = Vec<VolumeHistory>;
 
-/// One read of a volume record through `Fleet::volume_now` that a judgment's input took: the shard of the cell that
-/// read it, the volume whose key the cell read, the store version the read returned, and the record the caller
-/// received.
+/// One read of a volume record through `Fleet::volume_now`, taken by a step of the driver or by the report: the
+/// shard of the cell that read it, the volume whose key the cell read, the store version the read returned, and the
+/// record the caller received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PairRead {
     pub(crate) shard: u32,

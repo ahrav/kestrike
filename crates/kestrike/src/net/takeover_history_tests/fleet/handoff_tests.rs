@@ -287,6 +287,48 @@ fn a_handoff_of_a_tenure_whose_authority_closed_issues_no_transfer_and_leaves_it
     });
 }
 
+/// A loss watches the shards that serve when it opens, and draws its GETs among them. It leaves out a tenure whose
+/// serving duties named an exit while its authority still reads `Serving`, as after a stop request. It also leaves
+/// out a tenure whose authority withdrew while its duties have named no exit, as in the turns between a planned
+/// transfer's withdrawal, which closes the owner, and the `Stopped` exit of its committed transfer.
+#[test]
+fn a_loss_watches_no_shard_whose_duties_named_an_exit_or_whose_authority_withdrew() {
+    use crate::failover::serving::{Cause, Event, State};
+    const EXITED: usize = 0;
+    const WITHDRAWN: usize = 1;
+    at_the_handoff(&Config::handoff(1), |fleet, live, _| {
+        let exited = live[EXITED].as_mut().expect("a serving tenure");
+        exited.duty_exit = Some(Exit::Stopped);
+        assert_eq!(exited.owner.authority_state(), State::Serving);
+        let withdrawn = live[WITHDRAWN].as_mut().expect("a serving tenure");
+        let now = withdrawn.turn * ROUND_US;
+        (withdrawn.owner).authority_event(Event::Withdraw(Cause::Planned), now);
+        assert_eq!(withdrawn.owner.authority_state(), State::Withdrawn);
+        assert_eq!(withdrawn.duty_exit, None);
+        let opened = fleet.open_loss(live, Vec::new(), hosts::Ends::Hosts);
+        opened.expect("a loss inside the limits");
+        let episode = &fleet.losses.last().expect("the opened loss").episode;
+        let watched: Vec<usize> = episode.before.iter().map(|sampled| sampled.at).collect();
+        assert!(
+            !watched.contains(&EXITED),
+            "the loss watches a tenure whose duties named an exit: {watched:?}"
+        );
+        assert!(
+            !watched.contains(&WITHDRAWN),
+            "the loss watches a tenure whose authority withdrew: {watched:?}"
+        );
+        let serving: Vec<usize> = (0..fleet.cells.len())
+            .filter(|at| ![EXITED, WITHDRAWN].contains(at))
+            .collect();
+        assert_eq!(watched, serving, "every other shard serves and is watched");
+        assert!(!episode.due.is_empty(), "the loss draws its GETs");
+        assert!(
+            episode.due.iter().all(|due| watched.contains(&due.at)),
+            "each GET is drawn for a watched shard"
+        );
+    });
+}
+
 /// The ended-target form ends the target's attach on the volume the shard record names active, on whose record the
 /// episode found the target's live enrolled pair. The test hands off the first cell whose named standby holds a
 /// live attach on a second volume and holds the cell's own volume apart from the record's by pointing the cell at
@@ -508,7 +550,12 @@ pub(super) fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_tak
     );
     assert!(park.commands.is_empty(), "{:?}", park.commands);
     // Two next incarnations ran for a rerun exit: the target's restart that parks, and its rerun when the park ends.
-    assert_eq!(report.hosts.refused_reruns, 2);
+    // Each found a free slot of its running host.
+    let log = &report.hosts;
+    assert_eq!(
+        (log.refused_reruns, log.rerun_dropped, log.unslotted),
+        (2, 0, 0)
+    );
     let (left, exit) = park.left.clone().expect("the park ends at the takeover");
     assert_eq!(exit, Some(Exit::Rerun(Rerun::RoleChanged)));
     assert!(park.periods > 1 && left > park.round, "{park:?}");
@@ -544,6 +591,10 @@ pub(super) fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_tak
     assert_eq!(last.host.get(), H4);
     let (requested, served) = last.sweep.expect("H4's sweep");
     assert!(requested > 0 && requested == served, "{:?}", last.sweep);
+    // The parked target activates no tenure: s6's activations are the boot's and the takeover's, both H4's.
+    let activated = &report.shards[HANDOFF_CELL].activated;
+    let hosts: Vec<u64> = activated.iter().map(|(_, host)| host.get()).collect();
+    assert_eq!(hosts, [H4, H4]);
     assert_eq!(report.verdicts.settles, Verdict::Pass);
 }
 
@@ -599,9 +650,12 @@ pub(super) fn unscaled_grace_on(root: u64) {
     let designated = (report.recon.designations.iter())
         .find(|d| d.shard == S6 && d.repair == reconcile::Repair::Need(fresh))
         .expect("a fresh-host designation of s6");
+    // Both sides count rounds since the hosts started.
     assert!(
-        report.rounds > designated.round + hosts::HANDOFF_GRACE_ROUNDS,
-        "the run outlasts the scaled grace after the designation"
+        report.degraded.end > designated.round + hosts::HANDOFF_GRACE_ROUNDS,
+        "the run outlasts the scaled grace after the designation: it ends at host round {}, designated at {}",
+        report.degraded.end,
+        designated.round
     );
     assert_eq!(
         report.verdicts.settles,
@@ -679,11 +733,74 @@ pub(super) fn parked_withdraws_on(root: u64) {
     );
 }
 
+/// The serving recovery of a handoff is a later tenure than the one the transfer's record names. The plain and the
+/// ended-target reports pass with the target's own bump and the designated host's takeover, each above the attempt
+/// the transfer committed. With the last recovery of s6 at the transfer's own tenure, the outgoing generation at
+/// that attempt, the plain report reads the lineage witness missing and the ended one the recovery witness: the
+/// record at that attempt is the transfer's write, which no recovering host made. A handoff row with no committed
+/// attempt reads the same witness missing.
+#[test]
+fn a_handoff_recovery_at_the_tenure_the_transfer_wrote_reads_its_witness_unrun() {
+    let plain = run_shared(&Config::handoff(1)).expect("a run inside the limits");
+    let ended = run_shared(&Config::handoff_ended(1)).expect("a run inside the limits");
+    let cases = [
+        (&plain, hosts::TARGET_SERVED),
+        (&ended, hosts::DESIGNATED_RECOVERED),
+    ];
+    for (report, witness) in cases {
+        assert_eq!(hosts::expected(report), Verdict::Pass);
+        let handed = handed(report);
+        let written = crate::oracle::Tenure {
+            g: handed.tenure.g,
+            a: u64::from(handed.attempts.expect("a committed counter")) * 2,
+        };
+        let last = report.shards[HANDOFF_CELL].recoveries.last();
+        let last = last.expect("the serving recovery").tenure;
+        assert!(
+            (last.g, last.a) > (written.g, written.a) && written.a > handed.tenure.a,
+            "{last:?} above {written:?} above {:?}",
+            handed.tenure
+        );
+        let mut altered = report.clone();
+        let recoveries = &mut altered.shards[HANDOFF_CELL].recoveries;
+        recoveries.last_mut().expect("the serving recovery").tenure = written;
+        assert_eq!(hosts::expected(&altered), Verdict::Unrun(witness));
+        // A row that names no committed attempt names no tenure for the recovery to be above. The target's ended
+        // wait goes with the counter, which is what scripts that wait's exit.
+        let mut unnamed = report.clone();
+        unnamed.hosts.handoffs[0].attempts = None;
+        unnamed.shards[HANDOFF_CELL].wait_exits.clear();
+        assert_eq!(hosts::expected(&unnamed), Verdict::Unrun(witness));
+    }
+}
+
 /// Each handoff witness reads `Unrun` under its own name when the evidence it reads is taken out of a passing
-/// report: the committed handoff, the target's role change and its lineage arm, the park's end at a role change,
-/// the fresh-need designation of another host, and the nomination and the designated host's takeover.
+/// report, and when the one field a clause of the witness compares is altered. The handoff committed, ended as its
+/// scenario's target did, and its outgoing tenure ended `Stopped`; a rerun exit reads `Unrun`. The target's role
+/// change and its lineage arm name the handoff's shard and the target. The shard's last recovery is by the host that
+/// serves after the handoff, the target or the designated host, at a later tenure than the outgoing one, with a
+/// sweep that requested an object and received every object it requested. The park is the target's park of the
+/// handoff's shard, its restart refused `Local(Ended)`, and its last view period ended `Rerun(RoleChanged)`; a
+/// restart that refused `Local(Unenrolled)`, a last period that ended `Rerun(Records)` and a park that a crash of
+/// its host ended each read `Unrun`. The fresh-need designation names the handoff's shard and a host other than the
+/// target; a standby-need designation reads `Unrun`. A detector published a nomination, and the designated host's
+/// takeover of the shard acquired a tenure. In the ended-target form the designated host is the outgoing owner, so
+/// its boot recovery has that host and a whole sweep, and the case that gives the last recovery the outgoing tenure
+/// alters that alone.
 #[test]
 fn each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing() {
+    use crate::failover::sim::host;
+    use crate::failover::standbys::Need;
+    use reconcile::{Designation, Repair};
+    fn last(report: &mut Report) -> &mut Recovered {
+        let recoveries = &mut report.shards[HANDOFF_CELL].recoveries;
+        recoveries.last_mut().expect("the shard's last recovery")
+    }
+    fn fresh(report: &mut Report) -> &mut Designation {
+        let mut designated = report.recon.designations.iter_mut();
+        let fresh = designated.find(|d| d.shard == S6 && d.repair == Repair::Need(Need::Fresh));
+        fresh.expect("s6's fresh-need designation")
+    }
     let plain = run_shared(&Config::handoff(1)).expect("a run inside the limits");
     let ended = run_shared(&Config::handoff_ended(1)).expect("a run inside the limits");
     for report in [&plain, &ended] {
@@ -695,7 +812,7 @@ fn each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing() {
         hosts::expected(&altered)
     };
     type Case<'r> = (&'r Report, fn(&mut Report), &'static str);
-    let cases: [Case<'_>; 8] = [
+    let cases: [Case<'_>; 33] = [
         (
             &plain,
             |r| r.hosts.handoffs[0].committed = false,
@@ -704,6 +821,16 @@ fn each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing() {
         (
             &ended,
             |r| r.hosts.handoffs[0].committed = false,
+            hosts::HANDED_OFF,
+        ),
+        (
+            &plain,
+            |r| r.hosts.handoffs[0].ended = true,
+            hosts::HANDED_OFF,
+        ),
+        (
+            &plain,
+            |r| r.hosts.handoffs[0].exit = Some(Exit::Rerun(Rerun::Withdrawn)),
             hosts::HANDED_OFF,
         ),
         (
@@ -711,7 +838,30 @@ fn each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing() {
             |r| r.hosts.role_changes.clear(),
             hosts::TARGET_SERVED,
         ),
+        (
+            &plain,
+            |r| r.hosts.role_changes[0].1 = S6 - 1,
+            hosts::TARGET_SERVED,
+        ),
+        (
+            &plain,
+            |r| r.hosts.role_changes[0].2 = H4,
+            hosts::TARGET_SERVED,
+        ),
         (&plain, |r| r.volumes.arm.clear(), hosts::TARGET_SERVED),
+        (
+            &plain,
+            |r| r.volumes.arm[0].0 = S6 - 1,
+            hosts::TARGET_SERVED,
+        ),
+        (&plain, |r| r.volumes.arm[0].1 = H4, hosts::TARGET_SERVED),
+        (&plain, |r| last(r).host = host(H4), hosts::TARGET_SERVED),
+        (
+            &plain,
+            |r| last(r).tenure = r.hosts.handoffs[0].tenure,
+            hosts::TARGET_SERVED,
+        ),
+        (&plain, |r| last(r).sweep = None, hosts::TARGET_SERVED),
         (
             &ended,
             |r| r.hosts.parks[0].left = None,
@@ -719,7 +869,41 @@ fn each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing() {
         ),
         (
             &ended,
+            |r| r.hosts.parks[0].shard = S6 - 1,
+            hosts::TARGET_PARKED,
+        ),
+        (&ended, |r| r.hosts.parks[0].host = H4, hosts::TARGET_PARKED),
+        (
+            &ended,
+            |r| {
+                r.hosts.parks[0].exit =
+                    Exit::Refused(Refusal::Restart(Check::Local(Local::Unenrolled)))
+            },
+            hosts::TARGET_PARKED,
+        ),
+        (
+            &ended,
+            |r| {
+                r.hosts.parks[0].left.as_mut().expect("the park's end").1 =
+                    Some(Exit::Rerun(Rerun::Records))
+            },
+            hosts::TARGET_PARKED,
+        ),
+        (
+            &ended,
+            |r| r.hosts.parks[0].left.as_mut().expect("the park's end").1 = None,
+            hosts::TARGET_PARKED,
+        ),
+        (
+            &ended,
             |r| r.recon.designations.retain(|d| d.shard != S6),
+            hosts::FRESH_DESIGNATED,
+        ),
+        (&ended, |r| fresh(r).shard = S6 - 1, hosts::FRESH_DESIGNATED),
+        (&ended, |r| fresh(r).host = H1, hosts::FRESH_DESIGNATED),
+        (
+            &ended,
+            |r| fresh(r).repair = Repair::Need(Need::Standby),
             hosts::FRESH_DESIGNATED,
         ),
         (
@@ -730,6 +914,46 @@ fn each_handoff_witness_reads_unrun_by_its_name_when_its_evidence_is_missing() {
         (
             &ended,
             |r| r.hosts.takeovers.clear(),
+            hosts::DESIGNATED_RECOVERED,
+        ),
+        (
+            &ended,
+            |r| r.hosts.takeovers[0].shard = S6 - 1,
+            hosts::DESIGNATED_RECOVERED,
+        ),
+        (
+            &ended,
+            |r| r.hosts.takeovers[0].host = H1,
+            hosts::DESIGNATED_RECOVERED,
+        ),
+        (
+            &ended,
+            |r| r.hosts.takeovers[0].refused = Some("Stopped".to_owned()),
+            hosts::DESIGNATED_RECOVERED,
+        ),
+        (
+            &ended,
+            |r| last(r).host = host(H1),
+            hosts::DESIGNATED_RECOVERED,
+        ),
+        (
+            &ended,
+            |r| last(r).tenure = r.hosts.handoffs[0].tenure,
+            hosts::DESIGNATED_RECOVERED,
+        ),
+        (
+            &ended,
+            |r| last(r).sweep = None,
+            hosts::DESIGNATED_RECOVERED,
+        ),
+        (
+            &ended,
+            |r| last(r).sweep = Some((0, 0)),
+            hosts::DESIGNATED_RECOVERED,
+        ),
+        (
+            &ended,
+            |r| last(r).sweep.as_mut().expect("the last recovery's sweep").1 -= 1,
             hosts::DESIGNATED_RECOVERED,
         ),
     ];
@@ -994,4 +1218,49 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
             "case {at}"
         );
     }
+}
+
+/// The handoff scenarios and the fault cells on `root`, by name, that listed a dropped target
+/// (`HostLog::dropped_targets`), each with its rows, and those that listed a role change: a waiting process whose
+/// host the record named owner lost its period to the record's standby in the first, and ran it in the second.
+fn dropped_and_changed_on(root: u64) -> (Vec<String>, Vec<&'static str>) {
+    let mut kinds = vec![
+        ("handoff", Config::handoff(root)),
+        ("handoff-ended", Config::handoff_ended(root)),
+        ("planned-handoff", Config::planned_handoff(root)),
+        ("planned-handoff-ended", Config::planned_handoff_ended(root)),
+    ];
+    let cells = handoff_faults::HandoffFault::all().into_iter();
+    kinds.extend(cells.map(|fault| (fault.name(), Config::handoff_fault(root, fault))));
+    let (mut dropped, mut changed) = (Vec::new(), Vec::new());
+    for (kind, config) in kinds {
+        let report = run_shared(&config).expect("a run inside the limits");
+        if !report.hosts.dropped_targets.is_empty() {
+            dropped.push(format!("{kind} {:?}", report.hosts.dropped_targets));
+        }
+        if !report.hosts.role_changes.is_empty() {
+            changed.push(kind);
+        }
+    }
+    (dropped, changed)
+}
+
+/// No handoff scenario and no fault cell drops a waiting target on root 1: no view period of the waits finds the
+/// record naming a running standby beside a waiting process whose host it names owner. The four scenarios and the
+/// two cells whose transfer commits do hold such a waiting process, and its own period reads the role change.
+#[test]
+fn no_handoff_scenario_and_no_fault_cell_drops_a_waiting_target_for_the_record_s_standby() {
+    let (dropped, changed) = dropped_and_changed_on(1);
+    assert_eq!(dropped, [] as [String; 0]);
+    assert_eq!(
+        changed,
+        [
+            "handoff",
+            "handoff-ended",
+            "planned-handoff",
+            "planned-handoff-ended",
+            "transfer-unknown",
+            "crash-after-transfer-request"
+        ]
+    );
 }

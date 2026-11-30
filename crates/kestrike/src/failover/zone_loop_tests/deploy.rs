@@ -27,8 +27,10 @@ use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{ShardRecord, VolumeRecord};
 use crate::failover::report::tests::bare;
 use crate::failover::report::{
-    Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryOutcome, VolumeEntry,
+    Exit, ExitOperation, ExitStatus, RecordedRole, Recovery, RecoveryOutcome, Restart, Resume,
+    VolumeEntry,
 };
+use crate::failover::retire::Stale;
 use crate::failover::rollout::{Bounds, Command, Decision, Reason, State};
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
@@ -1222,7 +1224,8 @@ fn surveyed_with(cell: &mut Actuated, exit: Option<Exit>) -> Survey {
 /// APART at the loop's survey: the plan a survey returns holds no designation of a host in flight for a shard whose
 /// owner host is in flight too. The loop plans the designation of a host an unreleased row keeps in flight while the
 /// owner's report shows no exit, leaves it out of each survey that reads the owner's exit in progress, and plans it
-/// again once that exit reads exited.
+/// again once that exit reads exited or resumed. The loop reads an exit in progress at every other status: from its
+/// receipt to its wait for a successor, and while it restarts for any reason.
 #[test]
 fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_flight() {
     let mut cell = Actuated::new(6, 1);
@@ -1264,12 +1267,33 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
     };
     let alone = surveyed_with(&mut cell, None);
     assert!(designated(&alone), "{:?}", alone.plan.steps);
-    for status in [ExitStatus::Draining, ExitStatus::Withdrawn] {
+    let in_progress = [
+        ExitStatus::Received,
+        ExitStatus::Draining,
+        ExitStatus::Withdrawn,
+        ExitStatus::Waiting,
+        ExitStatus::Restarting(Restart::Deadline),
+        ExitStatus::Restarting(Restart::Refused(Stale::Target)),
+        ExitStatus::Restarting(Restart::Refused(Stale::Volume)),
+        ExitStatus::Restarting(Restart::Planned),
+        ExitStatus::Restarting(Restart::TransferRefused),
+        ExitStatus::Restarting(Restart::TransferUnknown),
+    ];
+    for status in in_progress {
         let paired = surveyed_with(&mut cell, exit(status));
         assert!(!designated(&paired), "{status:?}: {:?}", paired.plan.steps);
     }
-    let exited = surveyed_with(&mut cell, exit(ExitStatus::Exited));
-    assert!(designated(&exited), "{:?}", exited.plan.steps);
+    let ended = [
+        ExitStatus::Exited,
+        ExitStatus::Resumed(Resume::Deadline),
+        ExitStatus::Resumed(Resume::Cut),
+        ExitStatus::Resumed(Resume::Standby),
+        ExitStatus::Resumed(Resume::Store),
+    ];
+    for status in ended {
+        let free = surveyed_with(&mut cell, exit(status));
+        assert!(designated(&free), "{status:?}: {:?}", free.plan.steps);
+    }
 }
 
 #[test]

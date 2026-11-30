@@ -21,28 +21,80 @@ compiler's lexer yields them, outside comments, literals and test-only
 elements: an ordering is `Ordering`, `::` and a variant, each name compared
 with its `r#` dropped, and its call is the parenthesis group that directly
 holds it, its method the identifier behind a `.` before the group. Fence
-calls are matched outside comments and literals. A
-fence call is a call of a path, a leading `::` included, whose last
-segment holds `fence`, declarations and definitions
-aside. An `r#` directly before the fence name, with `::` before it, is
-part of the name. A strict or reserved keyword other than `crate`,
-`self`, `super` and `Self` that begins the path and has `::` after it is
-no segment, so the call starts at that `::`. A hook of `HOOKS` mentioned as `S::NAME` is excluded by name while
-the file holds at least one definition of it with a body and every such
-body is empty; the rule reads only that file. An ordering passed directly
-to a fence call belongs to the fence; an ordering nested deeper in the
-fence's arguments is a site of its own. A scoped file's production text
-spells each ordering variant as part of an `Ordering::` path and names
-each fence path only in a path call whose callee the matcher delimits
-whole, a macro fragment, or a forwarder invocation
-`name!(<type>, std::sync::atomic::fence);`. Each `$fence` call sits in
-the body of a `macro_rules!` that is one arm
-`($name:ty, $fence:path) => {..}`. That macro's production invocations, at
-least one, all pass `std::sync::atomic::fence`, lie among no other macro's
-tokens and follow the definition with only blank text between, so each
-invocation expands that arm; no other macro receives the std fence. This
-binds each forwarder's source text to the std fence; the type argument
-stays free.
+calls are read from the same tokens. A fence name is an identifier whose
+name, its `r#` dropped, holds `fence`; a lifetime or a label is none. A
+fence name behind `fn`, or behind `fn $`, is a declaration or a
+definition and no site, one behind `$` and before `:` a matcher's
+fragment, and a hook of `HOOKS` called as `S::NAME` whose path the
+matcher delimits (no `$` stands before its first segment) is no site
+while the file defines that hook with at least one body and every such
+body holds no token but doc comments; a hook's body is the brace group
+directly behind `fn`, the name, a closed generic list where one follows
+and the parameter group, or the first brace group behind a return type
+or a `where` clause that follows them, outside angle signs and
+other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
+`stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. An
+`fn NAME` among the tokens of a macro invocation or of a matcher, the
+group directly before an arm's `=>` in a `macro_rules!` definition, or
+one whose parameter group or whose header's end the reader cannot find,
+as in `fn NAME $params {..}` and `fn NAME() $body fn other() {}`, ends
+the exemption for that hook in the file, so
+each `S::NAME` call of the file is a site. A
+fence name before a parenthesis group is a call. Its path runs back over
+`::`, names, raw ones included, a turbofish, generic arguments behind a
+name, a `$` directly before the fence name, a leading `::` and a leading
+qualified group `<..>`. A
+strict or reserved keyword other than `crate`, `self`, `super` and
+`Self`, or `_`, written without `r#` before a rooted `::` is no
+segment, so the call starts at that `::`. A leading `<` opens a qualified
+group where the angle rules below read a qualified path: where an operand
+may start, which also holds behind a label that follows `break`, behind
+an outer or inner attribute, behind a doc comment and behind a brace
+group that ends a statement of a statement list (the file's top level or
+a brace group other than a macro's input): a block, a `loop`'s block,
+the body of an `if` with its `else` chain, of a `match`, a `while` or a
+`for`, which is the first brace group of the header behind a name, a
+literal, a group, `?`, `..`, `_` behind `as` or a turbofish's `>`, and
+outside a `let` or `for` pattern, an `if`, `match`, `while`, `for` or
+`loop` inside the header being one operand read to its last block, an
+item's body, or a braced macro invocation, its path plain, rooted or
+behind `$crate`, at a statement's start. Inside a macro's input,
+`name!{..}` where the name is no plain keyword, and inside parentheses
+and brackets, a block is an operand. A call whose path starts at `<` or
+at a rooted `::`, in a flow statement whose header holds brace groups
+and none of them reads as its body, is a callee the matcher cannot
+delimit. So is a call, in any group, whose path starts at a `<` directly
+behind a brace group, or at a rooted `::` behind an angle list whose `<`
+stands directly behind a brace group.
+In each of these places a leading `<` opens a qualified group
+only where its `>` has `::` behind it. Any other
+leading angle group is a comparison or a shift, and
+the path starts at the rooted `::` behind it. The site spans from the
+path's first token to the call's closing bracket and a `;` whose token
+starts where that bracket ends. A `.` before the path makes a fence
+called as a method; a `$` directly before the path or before its leading
+keyword, and a name directly before the path, make a callee the matcher
+cannot delimit. An ordering passed directly to a fence call belongs to
+the fence; an ordering nested deeper in the fence's arguments is a site
+of its own. A scoped file's production text spells each ordering variant
+as part of an `Ordering::` path and names each fence path only in a path
+call whose callee the matcher delimits, a matcher's fragment, or a
+forwarder invocation `name!(<type>, std::sync::atomic::fence);` whose
+type holds names, `::`, `:`, `<` and `>`. Each `$fence` call, a fence
+call whose path starts with a `$` directly before a fence name, sits in
+the brace group of a `macro_rules!` definition that is one arm
+`($name:ty, $fence:path) => {..}` and an optional `;`. That macro's
+production invocations, at least one, all pass
+`std::sync::atomic::fence`, lie in no other invocation's or
+definition's group and follow the definition in its group with no token
+between; no other macro receives the std fence. Macro names compare by
+their ASCII form, `K` for U+212A. Where a forwarder's name and another
+macro's name differ and neither has an ASCII form, the reading draws a
+defect that names both and joins neither: the compiler joins such names
+by NFC, and the check holds no normalizer. The check reads source
+spelling and placement; it does not
+resolve the macro. This binds each forwarder's source text to the std
+fence; the type argument stays free.
 
 A step is one level of weakening: `SeqCst` goes to `Acquire` for a `load`,
 `Release` for a `store` and `AcqRel` for an `rmw`; `AcqRel` goes to
@@ -78,7 +130,9 @@ than `::`, `for` or a name, and at the group's end, and its `<` is then an
 operator. A `|` where an operand may start, judged in front of the outer attributes (`#[..]`) directly
 before it, and outside a pattern (from `let` or a loop's `for` to the next comma or an `=` other than that of `..=`),
 opens a closure's parameter list, which the next
-`|` of the group closes, `||` being an empty one; where `->` follows the
+`|` of the group closes where no `=>`, `;` or `if` of the group stands
+between the two, `||` being an empty one; a `|` with no such closing `|`
+is an operator; where `->` follows the
 list, the return type passes over each angle list whole to the first `{..}` group, the closure's body,
 or to the closing `|` where a list ends unclosed; no comma among
 them splits an argument. Every other `|` is an operator, and `||` behind
@@ -142,14 +196,54 @@ passes the enclosing-item check; its file and call are still checked. The
 binding guard of the GenMC judge holds that call to its scope.
 
 A loom test's model source is the module file its path reaches from
-`crates/kestrike/src/mod.rs`: each module the path names is loaded by
-its parent's declaration, a `#[path]` one or a bare `mod name;`, read as
-the scope rule below reads declarations, and the last file reached
-declares the remaining module inline. A module that its parent declares
-more than once, inline, by two files or by path attributes that reach two
-places, has no model source. A path attribute's target is followed from
-its module file's directory as the compiler opens it, each link before
-the `..` after it, and the module's children load beside that path. The
+`crates/kestrike/src/mod.rs`, its declarations read as the scope rule
+below reads them. Each module the path names, compared without `r#`, is
+counted among the module items of the file the walk stands in, under the
+inline modules the walk has entered: the places its path attributes
+reach, its bare file and its inline module, which counts once however
+often it is declared. The lookup counts the declarations among a
+module's items: the file's top and the bodies of the inline modules that
+stand there. An inline module keeps the walk in its file, and its children
+load from the directory its name adds; a file ends the inline prefix. A
+module that nothing declares directly inside an entered inline module
+ends the walk in the file it stands in, unless the tokens of a macro
+declare it as a file. The tokens of a macro invocation that stands among
+the items of the same inline modules, and of a `macro_rules!` definition
+in this file that such an invocation names, name each module they hold
+behind `mod`, and
+declare it as a file where a `;` follows its name or where the brace
+group behind its name holds a `mod` and a name ahead of a `;`. A
+definition that holds `mod $` in that form declares so every name that
+nothing declares under its invocation's inline modules. A name the
+tokens hold stands for a module of that name, of a name equal to it once
+U+212A reads as `K`, and of any name outside ASCII where it is one. A
+macro defined in another file, and an invocation inside a function body
+or another block of code, name none. The lookup gives no model source
+for a module sought in a module file that defines a `macro_rules!` whose
+tokens hold `mod`,
+for a module counted other than once, for one whose path attribute holds
+an escape, for one with a direct path attribute whose value is other than
+one unsuffixed string literal, for one whose first direct path attribute
+follows a `cfg_attr` path to another target, for one whose declarations
+spell their first direct path attributes two ways, for one counted once
+that the tokens of a macro name, for one nothing declares that they
+declare as a file,
+for a name holding `/`, for a name outside ASCII where the file declares
+another such name beside it or one equal to it once U+212A reads as `K`,
+and for a file below an inline module that a path attribute names or
+below a module file that a bare declaration loads and whose top holds an
+inner path attribute. The lookup reads the declarations of each module
+file in which a module of the path remains to be found, the model source
+included where the test stands in its inline modules: one that the token
+reader refuses ends the lookup with its line and the token reader's
+reason, which `check` lists as a `scope file` refusal and `run` prints as
+it exits 2. A file reached with no module of the path left is the model
+source, returned with its declarations unread. A path attribute's target
+is followed from the module file's own directory at the file's top, and
+inside inline modules from the directory a bare child of the innermost
+one loads from. Each link is followed before
+the `..` after it, as the compiler opens the path, and the module's
+children load beside that path. The
 model source is named as the compiler records it and a panic prints it:
 the directory joined with the target as written, each `..` kept. A GenMC
 case's kernel file is the one file of the kernel package named
@@ -174,11 +268,36 @@ file excludes, and an excluded module file excludes. A path attribute
 counts in a root, in a module file whose bare declarations load from the
 included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
-are those whose committed text holds one. The file is production when a
+are those whose committed text holds one. A module file of the
+directory that the token reader refuses names no file to search; a path
+holder is read by the token reader where one of its names leads to a
+file the classification reads or to one outside the checkout, and a
+holder it refuses there names nothing. The file is production when a
 chain of live declarations from a root loads it, and excluded when every
-chain that loads it passes a test-only item. Among the tokens of a macro,
-a `macro_rules!` definition or an invocation, a path attribute or a `mod`
-keyword loads nothing. A module name may be a raw identifier.
+chain that loads it passes a test-only item. Declarations are read from
+a module file's tokens as the compiler's lexer yields them: outer
+attributes and doc comments in any order, an optional `pub` followed by
+an optional parenthesis group, `mod`, a name and `;` or a brace group,
+among the direct entries of one group; the classification reads them
+inside blocks of code as well, and never among an attribute's arguments.
+A path attribute of a `mod name;` is `path = "..."` with a cooked or raw
+string literal that carries no suffix, or such an item behind the first
+comma of `cfg_attr`, at any depth of `cfg_attr`; `path` and `cfg_attr`
+may be raw identifiers. A cooked target with a backslash is refused as an
+escape. A `mod name;` that a direct
+path attribute names loads no bare file; one whose path attributes all
+stand under `cfg_attr` loads its bare file as well. For the
+classification, a file loads from a path attribute where the first direct
+cooked one pairs with its declaration by the pattern of the scope rule,
+other outer attributes and a visibility between them; the module file is
+refused once where it holds any other path attribute. The lookup above
+holds every path attribute of a declaration to the checkout but one with
+an escape. Among
+the tokens of a macro, the group behind a name and `!` or behind
+`macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
+nothing. A module name may be a raw identifier. A module file is refused
+where it declares a module whose name, or the name of an inline module
+around it, holds a character outside letters, numbers and `_`, or U+212A.
 
 `check` refuses, each by name:
 
@@ -203,14 +322,27 @@ keyword loads nothing. A module name may be a raw identifier.
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
 - `scope file`: a scoped file or a model source that is no Rust, once for
-  each file, with its line and the token reader's reason; a production file the kernel package includes by `#[path]`
+  each file, with its line and the token reader's reason; a scoped file,
+  or a module file read for its live declarations, that the token reader
+  and the test-only reading lex differently, once,
+  with the line of the first span or token that differs, or whose first
+  `#!` line, which the token reader drops, the test-only reading blanks or
+  cuts, at line 1 ahead of any other difference, or a span of the
+  test-only reading crosses, at line 1 where no other difference stands;
+  a quoted literal differs where no span of the test-only reading equals
+  its range from its quote or raw opener through its closing quote and
+  hashes;
+  a production file the kernel package includes by `#[path]`
   from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package
   includes from outside the repository, an included file that no module
   file declares through declarations that reach the crate root or that
   only a path attribute outside its module files and the crate root
-  declares, a module file that cannot be read, a module file holding
-  a path attribute the scope rule cannot read, or a path attribute or a
+  declares, a module file that cannot be read, a module file that the
+  token reader refuses, a module file holding
+  a path attribute the scope rule cannot read, a module file declaring a
+  module whose name or inline module holds a character outside letters,
+  numbers and `_`, or U+212A, or a path attribute or a
   `mod` keyword among a macro's tokens, a live path attribute of a
   package source that the shared include scanner misses or a match of
   that scanner outside live code, an include path holding an escape, an
@@ -218,9 +350,21 @@ keyword loads nothing. A module name may be a raw identifier.
   name `include` in a package source's code, or a scoped file whose
   production text names `include` or holds a path attribute or a `mod`
   keyword, whether it declares a file or opens an inline module (the raw
-  identifier `r#mod` is a name); the
+  identifier `r#mod` is a name); a source of the kernel package that the
+  token reader refuses, whose `check!` sites read by tokens differ from
+  the pattern scan's in message, line or count, or where one of the two
+  readings credits a message the other does not; a path attribute that
+  one of the tokens and the shared include scanner reads and the other
+  does not, or that the two read a different number of times with one
+  text on one line; and, where the token comparison reads at least one
+  source of the package, a GenMC case whose `expect` is other than
+  `positive` whose `file` is no source the token comparison reads, or
+  names a file whose name another compared source shares; the
   report lists the files declared only in test-only items under
-  `excluded`;
+  `excluded`; a module file on a loom test's path that the token reader
+  refuses is listed once, the comparison of the entry's `failure` with
+  message literals waits for the run after the file reads, and the
+  entry's other refusals show in the same run;
 - `reference`: a `binding` absent from `verification/genmc/expected.json`,
   bound in another file, holding no call or scope or a call that is empty
   once comments and white space are normalized, or whose call the row's
@@ -263,6 +407,58 @@ keyword loads nothing. A module name may be a raw identifier.
   `scope`, or an `id`, `path`, `find`, `replace`, `binding` or `scope`
   value of the wrong type.
 
+The token comparison reads each Rust source of the kernel package as its
+bytes decode, line ends and a byte order mark as they stand, once more with
+the token reader of the tools library. A macro invocation is a path, `!`
+and a group, where the path's last name is raw or no strict or reserved
+keyword of edition 2024, the kernel package's edition, nor `_`, and each
+earlier name is raw, `crate`,
+`self`, `super`, `Self` or no such keyword; or `macro_rules`, `!`, a name
+and a group; its line is that of the path's first entry. A site is an
+invocation named `check` among no other invocation's tokens, inside no
+attribute's brackets and no `macro` item's groups, whose last argument
+stands behind a comma, with a nonempty argument before each comma ahead
+of it, and is one C string
+literal, cooked or raw, with one trailing comma allowed. A message is
+credited where one site carries it, no other invocation or `macro` item
+stands on its line or spans it from an earlier line to its closing
+bracket, and no invocation or `macro` item stands among its tokens. The pattern scan's rules for the first line and
+for another name of `check` count on its side, so a kernel that opens
+with `#!` and not `#![`, or gives `check` another name, is refused where
+the tokens credit its messages. A path attribute is `#`, an optional `!`
+and a bracket group opening with `path`, or with `cfg_attr` and an entry
+opening with `path` behind its first comma, at any depth, either name raw
+or not; it is compared by the line of its `#` counted by line feeds, the
+line the include scan reads it at in the text with each `\r\n` and lone
+`\r` read as a line feed (for the tokens, the first line again), the byte
+offset of its `#` in the source's text, and the
+text of its string literal, `no text` where it holds none; where the two
+lines differ, the sentence names the include scan's. Where one reading
+alone holds an attribute the other lacks, the sentence counts each
+reading's attributes of that text on the line; where each holds one the
+other lacks, each such `#` draws a sentence with its own two counts. Each sentence of a source opens with the
+package's name, the source's path in it and the line. A kernel of another
+edition than the package's is read by the keywords of edition 2024. A
+check inactive under `cfg` counts on both sides, neither reading sees a direct call of
+the function the macro expands to, and neither reads a path attribute
+whose name or whole bracket group a macro's metavariable supplies, such
+as `#[$name = "x.rs"]` or `#[$m]`; a `path` head whose value is a
+metavariable, such as `#[path = $p]`, is read by the tokens with `no
+text` and refused. The file name rule
+compares the keys of the token comparison alone: a source the build
+compiles and the comparison does not key, such as a file under a
+`target` component, one behind a link to a directory or one a path
+attribute loads, can share a case's file name and pass. A package whose
+walk keys no source, such as one whose only files stand under `target`
+or carry no `.rs` name, is compared nowhere and draws no case sentence.
+A source the token reader refuses reaches no include scan: the shared
+include scanner and the include walk read its text as empty, and where
+any source is refused the package's files are listed without the walk's
+include step; its refusal stands for it. The report lists the
+token reader's refusal or the `check!` sentences of each source, then
+the case sentences, ahead of every other refusal, and its path attribute
+sentences right behind those of the shared include scanner.
+
 The rows of a listed file that is not read are not matched; the file's
 own refusal names it. `check` prints one JSON report with the refusals,
 each row's disposition (null for a row with none or more than one), the
@@ -284,7 +480,10 @@ whose path, each link followed before the `..` after it, leaves the
 checkout or reaches a directory no repository path names, and declares a
 module on the path of a loom test whose model source `check` reads, a
 test of a `kill` or an `unrun` entry; each such attribute of a module
-declared more than once is held. Build state under a `target`
+declared more than once is held. A module gives no model source, with its
+attribute unheld, where the attribute stands on an inline module, holds
+an escape, or names a target other than an absolute one below an inline
+module or a module file that a path attribute moves. Build state under a `target`
 component of the kernel package is set aside: it is neither read nor held
 to the checkout. The catalog and the three declarations are read where a
 link at their paths leads. A case name, under the declaration's `cases`
@@ -358,8 +557,18 @@ repository's own objects, with replace entries off.
 It refuses a copy whose
 catalog `check` refuses, with the crate sources walked in the copy, or
 whose workflow names no `STABLE`, `NIGHTLY` or `LOOM` pin, bare or in
-matched quotes. It refuses a planted file whose bytes a text restore cannot
-reproduce, such as CR LF line endings. It reads the merged Cargo
+matched quotes. From that check on, the catalog, the GenMC declaration
+the run keeps, each scoped file's text and digest and the model source of
+each loom test of a `kill` or an `unrun` entry are those `check` read in
+the copy, each from the one read of its path: a file that changes in the
+copy behind the check changes none of them. The run still reads the copy
+by name where it compares each scoped file with that digest, lists the
+kernel package, looks up the model of a loom test `check` held to none,
+and judges a GenMC case, whose judge reads the declaration's package, the
+kernel file and the declared files in the copy. It refuses scoped files
+whose bytes differ from the bytes `check` read, and a planted file whose
+bytes a text restore cannot reproduce, such as CR LF line endings. It
+reads the merged Cargo
 configuration with `cargo +NIGHTLY config get` in the copy, and in the
 kernel package when a GenMC case is selected, and refuses an entry the
 GenMC judge's `check_config` refuses, a `LOOM_*` environment entry when a
@@ -441,7 +650,9 @@ pass, which outlasts the lane's own 30-second grace.
   names the case family's kernel file and the entry's `failure` as its one
   `check!`: the violation stands at the line of the one `check!`
   invocation outside comments and literals that carries the failure as its
-  last argument, counted by line feeds. The call is read by its text:
+  last argument, counted by line feeds. `check` refuses a kernel on which
+  the token comparison above reads this rule otherwise, so such a copy
+  stops the run with exit 2 before any row. The call is read by its text:
   `check`, `!` and `(`, `[` or `{`, with white space and comments between
   them, and the failure as a `c"..."` literal with only white space,
   comments and one comma between it and the bracket that closes the call
