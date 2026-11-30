@@ -868,15 +868,21 @@ impl<N: Native> SpdkDisk<'_, N> {
         )
     }
 
-    /// The scripted driver's Identify pages start zeroed.
     #[cfg(test)]
     pub(crate) fn set_facts(&mut self, facts: AttachFacts) {
-        self.acceptance = DeviceAcceptance::form(
-            DeviceKind::Ebs,
-            self.acceptance.identity().clone(),
-            &facts,
-            true,
-        );
+        let share_fits = match self.acceptance.ownership().reading() {
+            super::super::Observation::Read(reading) => reading.share_fits,
+            super::super::Observation::Undecodable(_) => true,
+        };
+        let identity = AcceptedIdentity {
+            serial: facts.identity.serial.clone(),
+            nsid: facts.identity.nsid,
+            sector_size: facts.identity.sector_size,
+            capacity: facts.identity.capacity,
+            ..self.acceptance.identity().clone()
+        };
+        self.acceptance =
+            DeviceAcceptance::form(self.acceptance.kind(), identity, &facts, share_fits);
         self.facts = facts;
     }
 

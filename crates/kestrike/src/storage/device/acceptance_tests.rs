@@ -238,7 +238,7 @@ fn a_row_without_one_mechanism_refuses_that_supply_alone_and_is_unsupplied() {
         None,
         Some(Mechanism::ControlPlaneListing),
     ];
-    let record = DeviceAcceptance::judged(DeviceKind::Ebs, row, identity(&facts), &facts, true);
+    let record = DeviceAcceptance::with_row(DeviceKind::Ebs, row, identity(&facts), &facts, true);
     assert_eq!(
         record.verdicts(),
         [
@@ -249,7 +249,7 @@ fn a_row_without_one_mechanism_refuses_that_supply_alone_and_is_unsupplied() {
         ]
     );
     assert!(record.unsupplied());
-    let full = DeviceAcceptance::judged(
+    let full = DeviceAcceptance::with_row(
         DeviceKind::Ebs,
         [
             Some(Mechanism::CompletionWithoutVolatileCache),
@@ -262,7 +262,7 @@ fn a_row_without_one_mechanism_refuses_that_supply_alone_and_is_unsupplied() {
         true,
     );
     assert!(!full.unsupplied());
-    let durable_only = DeviceAcceptance::judged(
+    let durable_only = DeviceAcceptance::with_row(
         DeviceKind::Ebs,
         [
             Some(Mechanism::CompletionWithoutVolatileCache),
@@ -282,7 +282,39 @@ fn a_row_without_one_mechanism_refuses_that_supply_alone_and_is_unsupplied() {
         Some((32, UnitSource::Both)),
         "one derivation serves a row with an S1 mechanism alone"
     );
-    assert_eq!(durable_only.verdicts()[1..], [NO_MECHANISM; 3]);
+    assert_eq!(
+        durable_only.verdicts(),
+        [
+            SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache),
+            NO_MECHANISM,
+            NO_MECHANISM,
+            NO_MECHANISM,
+        ]
+    );
+    let atomic_only = DeviceAcceptance::with_row(
+        DeviceKind::Ebs,
+        [None, Some(Mechanism::IdentifyAtomicUnit), None, None],
+        identity(&facts),
+        &facts,
+        true,
+    );
+    let Observation::Read(atomic) = *atomic_only.atomic().reading() else {
+        panic!("the pages decode");
+    };
+    assert_eq!(
+        atomic.unit,
+        Some((32, UnitSource::Both)),
+        "one derivation serves a row with an S2 mechanism alone"
+    );
+    assert_eq!(
+        atomic_only.verdicts(),
+        [
+            NO_MECHANISM,
+            SupplyVerdict::Accepted(Mechanism::IdentifyAtomicUnit),
+            NO_MECHANISM,
+            NO_MECHANISM,
+        ]
+    );
 }
 
 #[test]

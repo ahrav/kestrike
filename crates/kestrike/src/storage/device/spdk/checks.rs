@@ -6,8 +6,7 @@ use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
 use crate::bind::{IDENTITIES, NvmeBinding, SerialRule, serial_of};
 
-/// `Serial`, `Model` and `Pci` identify the field that failed verification: `read: Some` holds the value read, and
-/// `read: None` marks a value that could not be read.
+/// Attach checks the live controller against the identity recorded for its address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdentityPart {
     /// The mappings file records no NVMe device.
@@ -20,11 +19,13 @@ pub enum IdentityPart {
     Controller,
     /// The controller holds no namespace of the recorded ID.
     Namespace,
-    /// `read: None` when the field fails to decode as text.
+    /// `read: Some` holds a serial that differs from the recorded serial; `read: None` means the serial failed to
+    /// decode as text.
     Serial { read: Option<String> },
-    /// `read: None` when the field fails to decode as text.
+    /// `read: Some` holds a model that differs from the table row's model; `read: None` means the model failed to
+    /// decode as text.
     Model { read: Option<String> },
-    /// `read: None` when SPDK reports no PCI pair.
+    /// `read: Some` holds a PCI pair that differs from the recorded pair; `read: None` means SPDK reported no pair.
     Pci { read: Option<(u16, u16)> },
 }
 

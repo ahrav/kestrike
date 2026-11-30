@@ -158,6 +158,9 @@ pub(super) struct Script {
     pub(super) no_qpair: bool,
     /// Whether the namespace lookup answers a null pointer.
     pub(super) no_namespace: bool,
+    /// When `no_namespace` is false, `Some(id)` makes `namespace` return a non-null pointer only for `id`; `None`
+    /// accepts every ID.
+    pub(super) namespace_id: Option<u32>,
     /// The host identifier each Get Features completion writes into its payload.
     pub(super) feature_host_id: [u8; 16],
     /// The raw status word of each Get Features completion.
@@ -479,12 +482,15 @@ unsafe impl Native for Scripted {
         SCRIPT.with_borrow(|script| script.pci)
     }
 
-    unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, _: u32) -> *mut sys::spdk_nvme_ns {
+    unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns {
         record(Call::Namespace, ctrlr.addr());
-        if SCRIPT.with_borrow(|script| script.no_namespace) {
-            std::ptr::null_mut()
-        } else {
+        let held = SCRIPT.with_borrow(|script| {
+            !script.no_namespace && script.namespace_id.is_none_or(|id| id == nsid)
+        });
+        if held {
             NonNull::dangling().as_ptr()
+        } else {
+            std::ptr::null_mut()
         }
     }
 

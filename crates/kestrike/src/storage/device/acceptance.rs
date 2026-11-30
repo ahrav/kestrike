@@ -49,6 +49,18 @@ pub enum Supply {
     Loss,
 }
 
+impl Supply {
+    /// The supply's position, S1 to S4, in a row of mechanisms.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Durable => 0,
+            Self::Atomic => 1,
+            Self::Ownership => 2,
+            Self::Loss => 3,
+        }
+    }
+}
+
 /// An accepted supply's code: the mechanism that supplies it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mechanism {
@@ -148,8 +160,8 @@ impl<R> SupplySlot<R> {
     }
 }
 
-/// The recorded identity the live controller matched at the recorded
-/// address.
+/// Attach checks the live controller against the identity recorded for its address; a [`DeviceAcceptance`] holds
+/// that identity once the controller matched it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedIdentity {
     /// The controller's PCI address.
@@ -164,8 +176,7 @@ pub struct AcceptedIdentity {
     pub capacity: u64,
 }
 
-/// Each kind's mechanism for S1 to S4, in [`Supply`] order.
-/// [`Supply`] discriminants index the row in S1 to S4 order.
+/// Each kind's mechanism for S1 to S4, indexed by [`Supply::index`].
 const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
     match kind {
         DeviceKind::Ebs => [
@@ -179,7 +190,7 @@ const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
 }
 
 pub fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
-    mechanisms(kind)[supply as usize]
+    mechanisms(kind)[supply.index()]
 }
 
 fn observe<T>(
@@ -212,14 +223,25 @@ impl DeviceAcceptance {
         Self::judged(kind, mechanisms(kind), identity, facts, share_fits)
     }
 
-    pub(super) fn judged(
+    #[cfg(test)]
+    pub(super) fn with_row(
         kind: DeviceKind,
         row: [Option<Mechanism>; 4],
         identity: AcceptedIdentity,
         facts: &AttachFacts,
         share_fits: bool,
     ) -> Self {
-        let has = |supply: Supply| row[supply as usize];
+        Self::judged(kind, row, identity, facts, share_fits)
+    }
+
+    fn judged(
+        kind: DeviceKind,
+        row: [Option<Mechanism>; 4],
+        identity: AcceptedIdentity,
+        facts: &AttachFacts,
+        share_fits: bool,
+    ) -> Self {
+        let has = |supply: Supply| row[supply.index()];
         let derived = (has(Supply::Durable).is_some() || has(Supply::Atomic).is_some())
             .then(|| PersistenceProfile::derive(facts));
         let verdict = |supply, refusal: Option<DeriveRefusal>| match (has(supply), refusal) {

@@ -285,7 +285,9 @@ fn attach_owns_the_identify_data_after_the_native_data_is_gone_and_after_detach(
 enum Absent {
     Nothing,
     Namespace,
+    OtherNamespace,
     Controller,
+    ControllerAndNamespace,
 }
 
 #[test]
@@ -420,6 +422,18 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 SpdkAttachError::Identity(IdentityPart::Controller),
             ),
             (
+                "controller-and-namespace",
+                *recorded,
+                Absent::ControllerAndNamespace,
+                SpdkAttachError::Identity(IdentityPart::Controller),
+            ),
+            (
+                "other-namespace-id",
+                *recorded,
+                Absent::OtherNamespace,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
                 "serial-and-model",
                 Recorded {
                     serial: other_serial,
@@ -479,7 +493,12 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             SCRIPT.with_borrow_mut(|script| match absent {
                 Absent::Nothing => {}
                 Absent::Namespace => script.no_namespace = true,
+                Absent::OtherNamespace => script.namespace_id = Some(2),
                 Absent::Controller => script.controller = None,
+                Absent::ControllerAndNamespace => {
+                    script.controller = None;
+                    script.no_namespace = true;
+                }
             });
             let refused = configure_binding(
                 &recorded.binding(&bdf, 1 << 30),
@@ -1419,6 +1438,84 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
         };
         if read != Observation::Read(expected) || attached().contains(&bdf) {
             wrong.push(format!("{ctratt} {reservations}: {refused:?}"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
+    let bdf = "scripted:ebs-namespace-2";
+    let ebs = RECORDED[0];
+    SCRIPT.take();
+    script_recorded(bdf, &ebs, 1 << 21);
+    SCRIPT.with_borrow_mut(|script| script.namespace_id = Some(2));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let disk = configure_binding(
+        &NvmeBinding {
+            nsid: 2,
+            ..ebs.binding(bdf, 1 << 30)
+        },
+        &mut registration,
+        CONFIG,
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(disk.acceptance().identity().nsid, 2);
+    assert_eq!(disk.attach_facts().unwrap().identity.nsid, 2);
+    assert_eq!(disk.attach_facts().unwrap().identify.raw().record().nsid, 2);
+    assert_eq!(disk.acceptance().verdicts(), ACCEPTED);
+    stop(disk, registration);
+}
+
+#[test]
+fn an_ebs_record_whose_pci_pair_or_serial_contradicts_the_ebs_row_is_refused_before_any_native_call()
+ {
+    let ebs = RECORDED[0];
+    let cases = [
+        (
+            "an ebs record whose nvme.pci is in no row of ebs",
+            Recorded {
+                pci: (0x1d0f, 0xcd01),
+                ..ebs
+            },
+            IdentityPart::Row,
+        ),
+        (
+            "an ebs record whose nvme.serial is not the vol form of its nvme.volume",
+            Recorded {
+                serial: "vol0fedcba9876543210",
+                ..ebs
+            },
+            IdentityPart::SerialRule,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (index, (name, recorded, part)) in cases.into_iter().enumerate() {
+        let bdf = format!("0000:ab:1b.{index}");
+        let setup = recorded_setup(&recorded, &bdf);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        SCRIPT.take();
+        script_recorded(&bdf, &ebs, super::super::identify_fixture::SECTORS);
+        assert!(attached().remove(&bdf));
+        let refused = SpdkDisk::<Scripted>::attach_qualification(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            own(),
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        );
+        let error = refused.err();
+        let lock = DeviceLock::acquire(&setup.host().under_root(Path::new(DEVICE_LOCKS)), &bdf);
+        if error != Some(SpdkAttachError::Identity(part))
+            || !calls().is_empty()
+            || attached().contains(&bdf)
+            || lock.is_err()
+        {
+            wrong.push(format!("{name}: {error:?} {:?}", calls()));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());

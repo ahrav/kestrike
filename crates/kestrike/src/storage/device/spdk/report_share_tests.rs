@@ -99,6 +99,20 @@ fn episode(address: &str, read_commands: u32, reserving: bool) -> Seen {
         disk.set_reservation_limits(bounds());
     }
     disk.set_facts(facts_for(1 << 30, 128 << 10));
+    let facts = disk.attach_facts().cloned().unwrap();
+    assert_eq!(
+        *disk.acceptance(),
+        crate::storage::DeviceAcceptance::form(
+            crate::bind::DeviceKind::Ebs,
+            disk.acceptance().identity().clone(),
+            &facts,
+            true,
+        )
+    );
+    assert_eq!(
+        disk.acceptance().identity().capacity,
+        facts.identity.capacity
+    );
     let report_share = disk.reservation_limits().map(ReservationLimits::commands);
     let metadata_share = storage.metadata_commands;
     let free = || arena.report(PoolKind::Reservation).free;
