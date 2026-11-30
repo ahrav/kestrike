@@ -804,6 +804,10 @@ fn less_orders_nested_arrays_by_their_first_members_that_differ() {
         (r#"[[null]]"#, r#"[[null]]"#, Some(false)),
         (r#"[[null, 1]]"#, r#"[[null, 2]]"#, Some(true)),
         (r#"[[NaN, 1]]"#, r#"[[1, NaN]]"#, Some(false)),
+        ("[1, 5]", "[2, 0]", Some(true)),
+        ("[2, 0]", "[1, 5]", Some(false)),
+        ("[[1, 5], 9]", "[[2, 0], 0]", Some(true)),
+        ("[[2, 0], 0]", "[[1, 5], 9]", Some(false)),
     ];
     for &(left, right, less) in rows {
         let (left_value, right_value) = (parse(left).expect("JSON"), parse(right).expect("JSON"));

@@ -202,8 +202,9 @@ fn a_long_mantissa_and_an_exponent_that_cancel_read_as_the_value_they_spell() {
 /// The read of an object finds a repeated key by one lookup per member, so the four reads of an
 /// object of 200,000 distinct members take the reading thread less than ten seconds of its own CPU
 /// time, and a repeat of the first key after them is still the one refused. The deadline is CPU time
-/// of the thread, which the host's other work does not add to; a read that searches the members so
-/// far for each key passes it many times over.
+/// of the thread, which leaves out a wait for a processor and the CPU time of other threads. Load on
+/// the host still raises it for the same work, so the deadline stands a wide margin above the reads'
+/// cost; a read that searches the members so far for each key passes it many times over.
 #[test]
 fn an_object_of_two_hundred_thousand_members_reads_within_the_deadline() {
     let members: Vec<String> = (0..200_000).map(|n| format!("\"k{n}\": {n}")).collect();

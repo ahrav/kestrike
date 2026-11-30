@@ -550,15 +550,21 @@ fn the_unescaped_layout_refuses_a_surrogate_of_a_string_or_a_key() {
     );
 }
 
-/// The stack of a thread that reads or compares a value of [`MAX_DEPTH`] levels. A walk that spends a
-/// call on each level of such a value passes it under the profile values the `workspace` lane sets, and
-/// a walk that holds its open containers on the heap stays far below it.
+/// The stack of a thread that reads or compares a value of [`MAX_DEPTH`] levels: 128 KiB, which a read
+/// or an equality walk with calls on every level of such a value passes under the profile values the
+/// `workspace` lane sets, and which a walk that holds its open containers on the heap stays far below.
 pub(crate) const SMALL_STACK: usize = 128 << 10;
 
-/// The result of `work` on a thread of [`SMALL_STACK`] bytes of stack.
+/// The result of `work` on a thread of [`SMALL_STACK`] bytes of stack. The thread carries the calling
+/// thread's name, so the line of a stack overflow names the case.
 pub(crate) fn on_small_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    let name = std::thread::current()
+        .name()
+        .unwrap_or("small stack")
+        .to_owned();
     std::thread::scope(|scope| {
         std::thread::Builder::new()
+            .name(name)
             .stack_size(SMALL_STACK)
             .spawn_scoped(scope, work)
             .expect("the thread starts")
@@ -645,9 +651,9 @@ fn assert_keys_in_order(object: &Object, values: &[usize]) {
     }
 }
 
-/// The CPU time the calling thread has used. Neither a wait for a processor nor the work of another
-/// thread adds to it, so a bound on it holds a piece of work to its own cost whatever else the host
-/// runs.
+/// The CPU time the calling thread has used. It leaves out a wait for a processor and the CPU time of
+/// other threads. Load on the host still raises it for the same work, so a bound on it needs a margin
+/// above the work's cost.
 fn thread_cpu_time() -> Duration {
     let mut now = libc::timespec {
         tv_sec: 0,
@@ -673,7 +679,7 @@ pub(crate) fn with_cpu_time<T>(work: impl FnOnce() -> T) -> (T, Duration) {
 /// One object of 200,000 distinct keys reads with each key at its place, in less than five seconds of
 /// the reading thread's CPU time. The bound is a guard against a read that searches the members so
 /// far for each key: its work grows with the square of the count and passes the bound many times
-/// over, where a read that finds a key through an index stays far inside it on a loaded host too.
+/// over, where a read that finds a key through an index stays far inside it.
 #[test]
 fn an_object_of_200_000_keys_reads_in_the_cpu_time_of_one_lookup_a_member() {
     let values: Vec<usize> = (0..200_000).collect();
@@ -728,6 +734,31 @@ fn a_repeat_on_either_side_of_the_index_reads_as_insertions_in_order() {
             );
         }
     }
+}
+
+/// Past the count of members from which the reader finds a key through its index, a key that holds a
+/// lone surrogate is one key under either spelling of its escape, and the key that spells the escape
+/// in six characters is another: the surrogate keeps its place among the first members and takes its
+/// last value, and the spelled key is appended.
+#[test]
+fn the_index_finds_a_key_by_its_decoded_code_points() {
+    let fillers: Vec<String> = (0..INDEXED - 1)
+        .map(|at| format!("\"k{at}\":{at}"))
+        .collect();
+    let text = format!(
+        r#"{{{},"\ud800":1,"\\ud800":2,"\uD800":3,"\ud800":4}}"#,
+        fillers.join(",")
+    );
+    let integer = |value: usize| Value::Integer(Integer::from(value));
+    let mut expected: Vec<(Text, Value)> = (0..INDEXED - 1)
+        .map(|at| (Text::from(format!("k{at}")), integer(at)))
+        .collect();
+    let lone = Text::from_code_points([0xd800]).expect("a code point");
+    expected.extend([(lone, integer(4)), (Text::from("\\ud800"), integer(2))]);
+    let Ok(Value::Object(object)) = parse(&text) else {
+        panic!("the object reads");
+    };
+    assert_eq!(object.into_members().collect::<Vec<_>>(), expected);
 }
 
 /// `into_members` gives the members a read object holds, owned and in document order: a repeated key
@@ -943,7 +974,8 @@ mod four_reads {
     }
 
     /// An empty array and an empty object read as the `MAX_DEPTH`th level and are refused one level
-    /// deeper, at their opening bracket. A repeat in an outer object yields, in every read, to nesting
+    /// deeper, at their opening bracket, as is a container there whose first token is bad. A repeat in
+    /// an outer object yields, in every read, to nesting
     /// past the limit and to a bad token `MAX_DEPTH` levels deep in a later member.
     #[test]
     fn an_empty_container_reads_at_the_limit_and_is_refused_past_it() {
@@ -960,6 +992,11 @@ mod four_reads {
                 let past = nested(shape, MAX_DEPTH, empty);
                 let refused = in_each_read(format!("{DEPTH_REASON} at {bracket}"));
                 assert_eq!(told(&read(&past)), refused, "{empty} in {shape:?}");
+            }
+            for malformed in ["{x", "[x"] {
+                let past = format!("{}{malformed}", opened(shape, MAX_DEPTH));
+                let refused = in_each_read(format!("{DEPTH_REASON} at {bracket}"));
+                assert_eq!(told(&read(&past)), refused, "{malformed} in {shape:?}");
             }
         }
         let repeat = r#"{"a":1,"a":2,"b":"#;
@@ -1027,6 +1064,25 @@ mod four_reads {
                 }
             }
         }
+    }
+
+    /// A key that holds a lone surrogate and the key that spells its escape in six characters are two
+    /// keys: the refusing reads name the surrogate as the repeat, and the unique read carries the three
+    /// runs with their decoded keys.
+    #[test]
+    fn a_repeat_is_named_by_its_decoded_key() {
+        let text = r#"{"\ud800":1,"\\ud800":2,"\uD800":3}"#;
+        let lone = Text::from_code_points([0xd800]).expect("a code point");
+        let spelled = Text::from("\\ud800");
+        let runs = vec![(lone.clone(), 1), (spelled, 1), (lone.clone(), 1)];
+        assert_eq!(
+            parse_unique(text),
+            Err(UniqueError::Repeated(lone.clone(), runs))
+        );
+        assert_eq!(
+            parse_strict(text),
+            Err(StrictError::Repeated(lone, Vec::new()))
+        );
     }
 
     /// Each row holds a text and the line of each read for it; a row of one line holds it for all

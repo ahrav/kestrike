@@ -12,7 +12,9 @@
 //! the shortest form of a finite double, so each float it reads stands for the decimal the text spells.
 //! The reader refuses nesting past [`MAX_DEPTH`] and an integer
 //! token of more than [`MAX_INTEGER_DIGITS`] digits. It keeps the containers it has entered on the heap, so
-//! the stack it uses is the same for every nesting it takes. The compact writers write non-finite floats as `NaN`,
+//! reading a level of nesting costs no call. A value the reader discards, such as the earlier value of a
+//! repeated key or the values read before a refusal, is dropped with calls on each of its levels.
+//! The compact writers write non-finite floats as `NaN`,
 //! `Infinity` and `-Infinity`, which strict JSON readers refuse.
 //! [`indented_in_order`] and [`indented_unescaped`] write non-finite floats as `NaN`, `Infinity` and
 //! `-Infinity`. [`indented`] returns `Err(NonFinite)` for these values.
@@ -471,6 +473,7 @@ enum Open {
 
 /// An open object: the key whose value the reader reads next, the members read so far, and what the
 /// mode's rule for a repeated key holds of them.
+#[derive(Default)]
 struct OpenObject {
     key: Text,
     /// The members of a read that returns an object, each key once.
@@ -489,18 +492,6 @@ struct OpenObject {
 }
 
 impl OpenObject {
-    fn new(key: Text) -> Self {
-        Self {
-            key,
-            members: Object::new(),
-            listed: Vec::new(),
-            places: None,
-            repeated: None,
-            keys: HashSet::new(),
-            later: Vec::new(),
-        }
-    }
-
     /// Takes `value` as the member under the key read last, by the mode's rule for a repeated key.
     fn add(&mut self, mode: Mode, value: Value) {
         let key = std::mem::take(&mut self.key);
@@ -623,8 +614,10 @@ impl<'a> Reader<'a> {
     }
 
     /// Reads one value. The containers the reader has entered and not left stand in `open`, the
-    /// innermost last, so the nesting of a value is the length of `open` and the read of a value of
-    /// any nesting the reader takes needs the same stack.
+    /// innermost last, so the nesting of a value is the length of `open` and reading a level costs no
+    /// call. Dropping a finished value does: the earlier value of a repeated key, a member the unique
+    /// or the strict read discards, and the values held when a refusal returns are dropped with calls
+    /// on each of their levels.
     fn value(&mut self) -> Result<Value, StrictError> {
         let mut open: Vec<Open> = Vec::new();
         loop {
@@ -633,7 +626,10 @@ impl<'a> Reader<'a> {
                     self.nest(open.len())?;
                     if self.peek() != Some(b'}') {
                         let key = self.key()?;
-                        open.push(Open::Object(OpenObject::new(key)));
+                        open.push(Open::Object(OpenObject {
+                            key,
+                            ..OpenObject::default()
+                        }));
                         continue;
                     }
                     self.at += 1;
@@ -756,11 +752,11 @@ impl<'a> Reader<'a> {
 
     /// `closed` is the value of a read object: the array of its keys and values when the read keeps every
     /// member, else the object.
-    fn closed(&self, object: Object, members: Vec<Value>) -> Value {
+    fn closed(&self, members: Object, listed: Vec<Value>) -> Value {
         if self.mode == Mode::Members {
-            Value::Array(members)
+            Value::Array(listed)
         } else {
-            Value::Object(object)
+            Value::Object(members)
         }
     }
 

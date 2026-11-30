@@ -435,12 +435,18 @@ fn alike(left: &Value, right: &Value, member: bool) -> bool {
         let matched = match (left, right) {
             _ if member && nan(left) && nan(right) => true,
             (Value::Object(left), Value::Object(right)) => {
-                open.push(Pairs::Members(left.iter(), right));
-                left.len() == right.len()
+                let matched = left.len() == right.len();
+                if matched && !left.is_empty() {
+                    open.push(Pairs::Members(left.iter(), right));
+                }
+                matched
             }
             (Value::Array(left), Value::Array(right)) => {
-                open.push(Pairs::Items(left.iter().zip(right)));
-                left.len() == right.len()
+                let matched = left.len() == right.len();
+                if matched && !left.is_empty() {
+                    open.push(Pairs::Items(left.iter().zip(right)));
+                }
+                matched
             }
             (Value::String(left), Value::String(right)) => left == right,
             (Value::Null, Value::Null) => true,
