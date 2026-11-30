@@ -26,7 +26,7 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
 });
 
 const RECORD: &str = "record the gate's receipts again with `python3 -I -B record.py OUT` from the \
-     checkout's top, with the recorder that the first comment of pull request 654 holds";
+     checkout's top, with the recorder of the newest comment of pull request 654 that gives its text";
 
 const IDLE: &str = "request-weighted/idle/0";
 
