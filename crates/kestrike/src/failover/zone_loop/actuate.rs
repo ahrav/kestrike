@@ -85,7 +85,9 @@ use crate::failover::standbys::{
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::{Observation, ShardRecords, ZoneView};
+use crate::failover::zone_loop::observe::{
+    Observation, ShardRecords, ShardView, ZoneView, active_in,
+};
 use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
@@ -337,11 +339,14 @@ impl Budget {
     }
 }
 
-/// What the steps of one actuation share: the survey's view and time, the call's time, the loop's first survey time,
-/// the attaches this call ended, and, per volume, the instance identifiers the listings read by this call's attach
-/// and detach steps returned.
+/// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the
+/// call's time, the loop's first survey time, the attaches this call ended, and, per volume, the instance
+/// identifiers the listings read by this call's attach and detach steps returned.
 pub(super) struct Tick<'a> {
     pub(super) view: &'a ZoneView,
+    /// The view's shards, ascending by shard, which the Reserve step's standby credit looks a shard's record up in,
+    /// as the plan's does.
+    pub(super) ordered: Vec<&'a ShardView>,
     pub(super) now_us: u64,
     pub(super) surveyed_us: u64,
     pub(super) started_us: u64,
@@ -381,8 +386,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let settle_us = self.bounds.config().detach_settle_us;
         let settling = |returned: u64| surveyed_us < returned.saturating_add(settle_us);
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));
+        let mut ordered: Vec<&ShardView> = view.shards.iter().collect();
+        ordered.sort_by_key(|shard| shard.shard);
         let mut tick = Tick {
             view,
+            ordered,
             now_us,
             surveyed_us,
             started_us,
@@ -808,7 +816,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let cap = self.bounds.config().population_cap;
                 let population = Population { cap };
                 let bounds = self.bounds.bounds();
-                let known = |held| view.active(held);
+                let known = |held| active_in(&tick.ordered, held);
                 let lost = |host| tick.lost(shard, host);
                 budget.writes -= 1;
                 let reserved = (self.reconciler).reserve(

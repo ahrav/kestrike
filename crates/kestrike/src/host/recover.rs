@@ -395,8 +395,10 @@ pub struct Signals<'w, W, N, T> {
     /// Waits until the view period passed or `bound_us` microseconds of it passed, whichever comes first, on the
     /// clock `now` reads, and returns whether the view period passed. The arm calls it with a bound of at most
     /// [`STATUS_US`] and at most half of `window_us`, and of one microsecond at least, so it publishes and reads
-    /// `nominations` between the calls of a longer period. A view period of at most [`STALE_US`] keeps a healthy wait's status fresh at the agent between
-    /// role reads; a longer one leaves the agent without a fresh status once the last read is [`STALE_US`] old.
+    /// `nominations` between the calls of a longer period. A view period of at most [`STALE_US`] keeps a healthy wait's
+    /// status fresh at the agent between role reads; a longer one ends the republication of a read once that read is
+    /// [`STALE_US`] old, and the agent, which dates a status at its arrival, keeps that read's last copy fresh for
+    /// [`STALE_US`] past its arrival and then holds no fresh status of the wait until a later role read publishes.
     pub period: W,
     /// Takes the pending witness of a nomination of this standby's shard. The source holds at most one witness: a
     /// witness the host's detector sends replaces an unread one, and a call takes it, so an expired witness never
@@ -538,9 +540,9 @@ where
     // it is live; the latest witness the source sends replaces one the arm took and has yet to use.
     let nominations = RefCell::new(nominations);
     let pending = Cell::new(None);
-    let witness = || match (nominations.borrow_mut())() {
-        Some(latest) => Some(latest),
-        None => pending.take(),
+    let witness = || {
+        let taken = pending.take();
+        (nominations.borrow_mut())().or(taken)
     };
     // A delivered witness waits unread for at most half its lifetime, and the role read has the other half.
     let bound = STATUS_US.min(window_us / 2).max(1);

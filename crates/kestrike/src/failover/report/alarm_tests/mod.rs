@@ -3831,19 +3831,24 @@ fn a_full_census_under_the_default_cap_is_not_near_its_cap() {
     assert_eq!(fired(&near, &[status(true), status(true)]).len(), 1);
 }
 
-/// `registrant-ended` under a window of one, two and six reports: the control fires once and the clean twin, which
-/// clears one report short of the window, raises nothing; six serving reports of an ended registrant whose sixth
-/// entry reads withdrawn raise nothing, and since a record outside the serving filter ends the run, five more
-/// serving reports after it stay silent and the sixth fires.
+/// `registrant-ended` under a window of one, two and six reports: the control fires once, within its first
+/// `window` reports, and the clean twin, which clears one report short of the window, raises nothing, so the firing
+/// lies on the report that fills the window; five serving reports of an ended registrant followed by a withdrawn one
+/// raise nothing, and since a record outside the serving filter ends the run, five more serving reports after it
+/// stay silent and the sixth fires.
 #[test]
 fn an_ended_registrant_fires_at_its_window_and_a_withdrawn_entry_ends_the_run() {
     let shipped = row(&catalog(), "registrant-ended");
     assert_eq!(shipped["window"]["reports"], 6);
-    for window in [1, 2, 6] {
+    for window in [1usize, 2, 6] {
         let mut row = shipped.clone();
         row["window"]["reports"] = window.into();
         let control = controls::history(&row, "registrant_ended");
         assert_eq!(fired(&row, &control).len(), 1, "window {window}");
+        // A control holds at least three reports, so under a window of one or two its whole length does not bound
+        // the report that fires: its first `window` reports do.
+        let filled = &control[..window];
+        assert_eq!(fired(&row, filled).len(), 1, "its first {window} reports");
         let clean = controls::history(&row, "registrant_ended.clean");
         assert_eq!(fired(&row, &clean), [], "window {window}");
     }

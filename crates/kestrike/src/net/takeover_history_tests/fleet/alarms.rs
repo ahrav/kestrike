@@ -65,8 +65,8 @@ pub(crate) struct Sealed {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct AlarmLog {
     pub(crate) sealed: Vec<Sealed>,
-    /// The ticks a status writer refused as early: a second tick of one loop inside its seal period. The
-    /// two-reconciler race scripts one; any other fails the verdict of a run that [`verdict`] judges.
+    /// The ticks a status writer refused as early: a second tick of one loop inside its seal period. One fails
+    /// the verdict of a run that [`verdict`] would pass.
     pub(crate) unsealed: u32,
     /// The ticks a status writer refused for any other reason and the due reports a host's writer refused, which
     /// fail the verdict of a run that holds its required records and an expected set.
@@ -241,8 +241,8 @@ pub(crate) fn judged(
 
 /// The run's alarm verdict: a planted run reads `Unrun(PLANTED)`, a run whose fault script a test replaced reads
 /// as a run with no expected set, and every other run is [`judged`] under the shipped catalog against [`expected`],
-/// with a status required when the scenario runs reconcilers. A run that would pass with more early ticks refused
-/// than its scenario scripts fails `UNSEALED`.
+/// with a status required when the scenario runs reconcilers. A run that would pass with an early tick refused
+/// fails `UNSEALED`.
 pub(crate) fn verdict(log: &AlarmLog, config: &super::Config) -> Verdict {
     static SHIPPED: std::sync::LazyLock<Value> = std::sync::LazyLock::new(catalog);
     if matches!(config.profile, super::Profile::Hostile(..)) {
@@ -253,10 +253,8 @@ pub(crate) fn verdict(log: &AlarmLog, config: &super::Config) -> Verdict {
         false => expected(config),
     };
     let judged = judged(log, &SHIPPED, expected, config.scenario.repairs());
-    // The two-reconciler race takes one more tick of reconciler 1 inside a round, which its writer refuses as early.
-    let scripted_early = u32::from(config.scenario == Scenario::Racing);
     match judged {
-        Verdict::Pass if log.unsealed > scripted_early => {
+        Verdict::Pass if log.unsealed > 0 => {
             Verdict::Fail(UNSEALED, format!("{} early ticks", log.unsealed))
         }
         judged => judged,

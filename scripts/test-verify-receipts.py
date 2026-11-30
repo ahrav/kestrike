@@ -234,6 +234,21 @@ class VerifyReceipts(unittest.TestCase):
                 with self.assertRaisesRegex(verify.Crash, "undeclared case or empty gate"):
                     verify.quint_blocks(CATALOG)
 
+    def test_same_json_holds_only_for_one_value_of_one_type_at_every_level(self):
+        """A saved value is the derived one when the two are equal and of one JSON type at every level, whatever the
+        order of an object's members; `==` alone holds `false` equal to `0`, `1` to `true` and `1.0` to `1`."""
+        self.assertTrue(verify.same_json({"a": [1, {"b": None}], "c": "x", "d": 1.5, "e": True},
+                                         {"e": True, "d": 1.5, "c": "x", "a": [1, {"b": None}]}))
+        others = {"false for 0": (False, 0), "1 for true": (1, True), "1.0 for 1": (1.0, 1), "null for false": (None, False),
+                  "a nested false for 0": ({"a": [0]}, {"a": [False]}), "a member's 1 for true": ({"a": 1}, {"a": True}),
+                  "another value": ("a", "b"), "another member value": ({"a": 1}, {"a": 2}), "another item": ([1], [2]),
+                  "a member more": ({"a": 1, "b": 2}, {"a": 1}), "an item more": ([1, 2], [1]),
+                  "another order of items": ([1, 2], [2, 1]), "a list for an object": ([], {})}
+        for name, (left, right) in others.items():
+            with self.subTest(name):
+                self.assertFalse(verify.same_json(left, right))
+                self.assertFalse(verify.same_json(right, left))
+
     def test_blocked_summary_names_each_case_and_external_gate(self):
         self.assertEqual(verify.blocked_lines({"record": {"case": "AQ-15"}}), ["- record: case withheld at AQ-15; no credit"])
 
@@ -1011,6 +1026,24 @@ class VerifyReceipts(unittest.TestCase):
         gaps = verify.qualification_gaps("asan", receipt, INVENTORY)
         self.assertEqual(gaps, [("unqualified", "kestrike attributes no executed test to the required modules ['index']")])
 
+    def test_an_import_that_copies_an_envelope_member_in_another_type_is_refused(self):
+        """Direct credit refuses an envelope whose attempt is the number `1.0`: its text is not the run's `1`. An
+        imported receipt that copies the envelope with the attempt as `1` equals the derived receipt under `==` and
+        would pass the attempt check, so it would credit what direct credit refuses. It is not the derived receipt:
+        the import is `unbound-input` and credits nothing."""
+        evidence = self.asan_evidence(name="asan-typed", envelope={**self.ENVELOPE, "attempt": 1.0})
+        env = {**os.environ, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "7"}
+        argv = ("credit", "--job", "asan", "--evidence", str(evidence), "--revision", REVISION)
+        code, report = self.run_script(*argv, env=env)
+        self.assertEqual((code, self.codes(report)), (1, ["unqualified"]), report)
+        receipt = self.receipt_of(evidence)
+        self.assertIs(type(receipt["qualified"]["attempt"]), float)
+        receipt["qualified"]["attempt"] = 1
+        judged = evidence / "judged.json"
+        judged.write_text(json.dumps(receipt))
+        code, report = self.run_script(*argv, "--receipt", str(judged), env=env)
+        self.assertEqual((code, self.codes(report), report["credited"]), (1, ["unbound-input"], False), report)
+
     def test_an_envelope_the_producer_would_refuse_is_unqualified_at_credit(self):
         evidence = self.asan_evidence(name="asan-weakened")
         env = {**os.environ, "GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "7"}
@@ -1025,6 +1058,12 @@ class VerifyReceipts(unittest.TestCase):
             "weakened factor": ({"deadlines": {**deadlines, "build_factor": 1, "build_minutes": 3}}, "the build factor 1 is not the lane's factor 4"),
             "zero figure": ({"measured": {**measured, "build_seconds": 0}}, "the measurement records build_seconds as 0; a positive number is required"),
             "boolean peak": ({"measured": {**measured, "peak_rss_mib": True}}, "the measurement records peak_rss_mib as True; a positive number is required"),
+            "infinite figure": ({"measured": {**measured, "build_seconds": float("inf")}},
+                                "the measurement records build_seconds as inf; a figure below 9007199254740992 is required"),
+            "float figure whose deadline overflows": ({"measured": {**measured, "build_seconds": 1e308}},
+                "the measurement records build_seconds as 1e+308; a figure below 9007199254740992 is required"),
+            "integer figure no float holds": ({"measured": {**measured, "run_seconds": 10 ** 400}},
+                f"the measurement records run_seconds as 1{'0' * 400}; a figure below 9007199254740992 is required"),
             "build peak over memory": ({"measured": {**measured, "build_peak_rss_mib": 20000}}, "the measured build peak 20000 MiB exceeds the measured memory 12288 MiB"),
             "measurement without its build peak": ({"measured": {k: v for k, v in measured.items() if k != "build_peak_rss_mib"}}, "the measurement lacks ['build_peak_rss_mib']"),
             "measurement without its host": ({"measured": {k: v for k, v in measured.items() if k != "host"}}, "the measurement lacks ['host']"),
@@ -2928,6 +2967,24 @@ class BarrierRejudge(unittest.TestCase):
         (self.path / "receipt.json").write_text("null\n")
         self.assertIn("unbound-input", self.aggregate()["reason"])
 
+    def test_a_saved_scan_report_or_receipt_that_differs_from_the_derived_one_by_type_alone_is_refused(self):
+        """`1` for `true` and `4.0` for `4` are equal under `==` and are other JSON values: a saved report whose
+        `credited` is `1` is `raw-scan-mismatch`, and a saved receipt whose count is a float is `unbound-input` at
+        aggregation."""
+        report = barrier_evidence(self.path)
+        self.assertIs(report["credited"], True)
+        (self.path / "report.json").write_text(json.dumps({**report, "credited": 1}, indent=2, sort_keys=True) + "\n")
+        code, result = self.credit()
+        self.assertEqual((code, self.codes(result)), (verify.REFUSED, {"raw-scan-mismatch"}), result)
+        self.assertIn("in ['credited']", result["refusals"][0]["reason"])
+        (self.path / "report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        self.assertEqual(self.credit()[0], verify.ADMITTED)
+        self.assertIsNone(self.aggregate()["reason"])
+        receipt = read_json(self.path / "receipt.json")
+        self.assertIs(type(receipt["executions"]), int)
+        (self.path / "receipt.json").write_text(json.dumps({**receipt, "executions": float(receipt["executions"])}))
+        self.assertEqual(self.aggregate()["reason"], "credit refused: ['unbound-input']")
+
     def test_a_scan_judged_again_from_its_extents_credits_on_each_path(self):
         barrier_evidence(self.path)
         code, report = self.credit()
@@ -3240,6 +3297,18 @@ class CheckerRejudge(unittest.TestCase):
         refusals = verify.recredit(select, CATALOG, INVENTORY, refreshed, path, expected())
         self.assertEqual([r["reason"] for r in refusals], ["report.json differs from the report derived from the evidence"])
 
+    def test_a_checker_lanes_saved_report_that_differs_from_the_derived_one_by_type_alone_is_refused(self):
+        """`false` equals `0` under `==` and is another JSON value, so a saved report whose `code` is `false`, bound by
+        a refreshed digest, is not the report the judgment derives."""
+        path = self.download(self.builder.rc11_evidence(), "rc11")
+        receipt, report = read_json(path / "receipt.json"), read_json(path / "report.json")
+        self.assertEqual(verify.recredit(select, CATALOG, INVENTORY, receipt, path, expected()), [])
+        self.assertIs(report["code"], 0)
+        (path / "report.json").write_text(json.dumps({**report, "code": False}))
+        refreshed = {**receipt, "inputs": {**receipt["inputs"], "report.json": verify.sha256(path / "report.json")}}
+        refusals = verify.recredit(select, CATALOG, INVENTORY, refreshed, path, expected())
+        self.assertEqual([r["reason"] for r in refusals], ["report.json differs from the report derived from the evidence"])
+
     def test_a_checker_lanes_saved_refusal_is_unread_and_its_saved_credit_too(self):
         path = self.download(self.builder.rc11_evidence(), "rc11")
         (path / "credit.json").write_text(json.dumps({"refusals": [{"code": "raw-failed", "reason": "x"}]}))
@@ -3437,9 +3506,11 @@ class QualifiedRejudge(unittest.TestCase):
 
     def test_a_saved_report_whose_targets_are_malformed_is_the_lanes_own_refusal(self):
         """A saved report of a tool failure is the receipt's basis as written. A `targets` field that is no object
-        of objects reads as holding no count, so the receipt step and direct credit end in their JSON report, and
+        of objects reads as holding no count, and so does a target whose `executed` is no positive integer, JSON
+        `true` included, so the receipt step and direct credit end in their JSON report with a count of 0, and
         aggregation refuses that lane and judges the others."""
-        for targets in ([], "kestrike", {"kestrike": []}):
+        counts = [{"kestrike": {"executed": count}} for count in ("x", None, [], {}, True, 1.5, -1)]
+        for targets in ([], "kestrike", {"kestrike": []}, *counts):
             with self.subTest(targets=targets):
                 evidence = self.evidence()
                 self.assertEqual(self.credit(evidence)[0], 0)
@@ -3484,14 +3555,40 @@ class QualifiedRejudge(unittest.TestCase):
                 for report in reports:
                     self.assertIn("tool-failure", self.codes(report), report)
 
+    def test_a_measured_figure_at_or_past_its_bound_is_unqualified_on_each_path(self):
+        """A measured figure no deadline can be computed from, an infinite float, is the envelope's own gap: direct
+        credit and import end in their JSON report with `unqualified` alone, and aggregation refuses the ASan lane
+        under that code."""
+        lanes = Path(tempfile.mkdtemp(dir=self.temp.name))
+        evidence = lanes / f"evidence-asan-{RUN}-1"
+        shutil.copytree(complete_evidence("asan"), evidence)
+        envelope = read_json(evidence / "qualified.json")
+        envelope["measured"]["build_seconds"] = float("inf")
+        (evidence / "qualified.json").write_text(json.dumps(envelope))
+        (evidence / "receipt.json").write_text(json.dumps(lane_receipt("asan", None, evidence)))
+        with self.subTest(path="aggregation"):
+            _, entries, _ = verify.aggregate(lanes, "schedule", expected(), INVENTORY)
+            entry = next(entry for entry in entries if entry.get("artifact") == evidence.name)
+            self.assertEqual((entry["complete"], entry["reason"]), (False, "credit refused: ['unqualified']"), entry)
+        argv = ["credit", "--job", "asan", "--evidence", str(evidence), "--revision", REVISION]
+        ci = {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": "1"}
+        for path, extra in (("import", ["--receipt", str(evidence / "receipt.json"), "--read-only"]), ("direct", [])):
+            with self.subTest(path=path):
+                code, report = credit_in_process(*argv, *extra, env={**os.environ, **ci})
+                self.assertEqual((code, self.codes(report)), (1, ["unqualified"]), report)
+                self.assertEqual([refusal["reason"] for refusal in report["refusals"]],
+                                 ["the measurement records build_seconds as inf; a figure below 9007199254740992 is required"])
+
     def test_a_saved_positive_report_that_differs_in_one_verdict_field_is_refused(self):
         """The honest run credits, so each edited field of the saved credited report differs from the judgment
-        alone, and the receipt's execution count is the judgment's."""
+        alone, in its value or, for `code` and `credited`, in its type alone (`false` for `0`, `1` for `true`), and
+        the receipt's execution count is the judgment's."""
         honest = self.evidence()
         code, report = self.credit(honest)
         self.assertEqual((code, report["executions"]), (0, len(select.selection_of(INVENTORY["qualified"][REJUDGED_LANE]))), report)
         edits = {"rows": lambda r: r["rows"][0].update(id="another-row"), "module": lambda r: r.update(module="search"),
-                 "targets": lambda r: next(iter(r["targets"].values())).update(executed=1000)}
+                 "targets": lambda r: next(iter(r["targets"].values())).update(executed=1000),
+                 "code": lambda r: r.update(code=False), "credited": lambda r: r.update(credited=1)}
         for field, edit in edits.items():
             with self.subTest(field=field):
                 evidence = self.evidence()
@@ -3506,19 +3603,82 @@ class QualifiedRejudge(unittest.TestCase):
                 self.assertEqual(self.codes(report), ["raw-selection-mismatch"], report)
                 self.assertIn("raw-selection-mismatch", self.aggregated(evidence)["reason"])
 
+    def test_a_saved_receipt_that_differs_from_the_derived_one_by_type_alone_is_refused(self):
+        """A saved receipt whose nested member is `false` for the derived `0`, or `1` for the derived `true`, equals
+        the derived receipt under `==` and is not that receipt: aggregation and import refuse it as `unbound-input`."""
+        swaps = {"false for 0": lambda r: r["bounds"].update(exit=False), "1 for true": lambda r: r["selection"].update(credited=1)}
+        for name, swap in swaps.items():
+            with self.subTest(name):
+                evidence = self.evidence()
+                self.assertEqual(self.main("receipt", "--evidence", str(evidence))[0], 0)
+                receipt = read_json(evidence / "receipt.json")
+                self.assertEqual((receipt["bounds"]["exit"], receipt["selection"]["credited"]), (0, True))
+                self.assertIsNone(self.aggregated(evidence)["reason"])
+                swap(receipt)
+                (evidence / "receipt.json").write_text(json.dumps(receipt))
+                self.assertEqual(self.aggregated(evidence)["reason"], "credit refused: ['unbound-input']")
+                code, report = self.credit(evidence, "--receipt", str(evidence / "receipt.json"), "--read-only")
+                self.assertEqual((code, self.codes(report)), (1, ["unbound-input"]), report)
+                self.assertEqual([refusal["reason"] for refusal in report["refusals"]],
+                                 ["the imported receipt differs from the receipt derived from the evidence"])
+
     def test_an_option_like_loom_module_is_the_lanes_own_refusal(self):
         """A receipt's module reaches the selection judge as one `--module=` token, so a module that reads as an
-        option is judged as a module name, which the inventory lacks, and the other lanes are still judged."""
-        self.assertEqual(verify.selection_args("loom", "--help"), ["--cfg=loom", "--module=--help"])
+        option is judged as a module name, which the inventory lacks: the judge takes its arguments and returns a
+        tool failure that names the module. At aggregation the event selects no such lane, so the receipt is
+        refused before any judgment, and the other lanes are still judged."""
         evidence = self.evidence()
         self.assertEqual(self.credit(evidence)[0], 0)
         loom = evidence.parent / f"evidence-loom-credit_model-{RUN}-1"
         shutil.copytree(complete_evidence("loom", "credit_model"), loom)
+        judged, _, unbound = verify.judged_selection(verify.load_select_tests(), verify.selection_args("loom", "--help"), loom, "0")
+        self.assertEqual(unbound, [])
+        self.assertEqual((judged["code"], judged["credited"]), (select.TOOL_FAILURE, False), judged)
+        self.assertEqual(judged["reason"], "the loom cfg needs --module; module '--help' is not in the inventory")
+        self.assertEqual(verify.selection_args("loom", "--help"), ["--cfg=loom", "--module=--help"])
         receipt = {**lane_receipt("loom", "credit_model", loom), "module": "--help"}
         (loom / "receipt.json").write_text(json.dumps(receipt))
         _, entries, _ = verify.aggregate(evidence.parent, "schedule", expected(), INVENTORY)
-        self.assertIn("a receipt for loom --help", {entry["lane"]: entry for entry in entries}["loom --help"]["reason"])
-        self.assertTrue(self.aggregated(evidence)["complete"])
+        lanes = {entry["lane"]: entry for entry in entries}
+        self.assertIn("a receipt for loom --help", lanes["loom --help"]["reason"])
+        self.assertTrue(lanes[REJUDGED_LANE]["complete"], lanes[REJUDGED_LANE])
+
+    def test_a_selection_whose_unbound_is_no_list_is_one_unbound_reason(self):
+        """The judgment writes a receipt's `selection.unbound` as a list, one reason an item. An imported receipt
+        can hold text, a number or a boolean there: each is one `unbound-input` reason, not one a character and not
+        an error, beside the import's own refusal."""
+        gaps = {"abc": [("unbound-input", "abc")], 123: [("unbound-input", "123")], True: [("unbound-input", "True")]}
+        for unbound, refusals in gaps.items():
+            with self.subTest(unbound=unbound):
+                self.assertEqual(verify.raw_gaps({"selection": {"unbound": unbound}}), refusals)
+        self.assertEqual(verify.raw_gaps({"selection": {"unbound": ["x", "y"]}}), [("unbound-input", "x"), ("unbound-input", "y")])
+        evidence = self.evidence()
+        self.assertEqual(self.main("receipt", "--evidence", str(evidence))[0], 0)
+        receipt = read_json(evidence / "receipt.json")
+        self.assertEqual(receipt["selection"]["unbound"], [])
+        for unbound in ("abc", 123):
+            with self.subTest(imported=unbound):
+                (evidence / "imported.json").write_text(json.dumps({**receipt, "selection": {**receipt["selection"], "unbound": unbound}}))
+                code, report = self.credit(evidence, "--receipt", str(evidence / "imported.json"), "--read-only")
+                self.assertEqual(code, 1, report)
+                self.assertEqual([(refusal["code"], refusal["reason"]) for refusal in report["refusals"]],
+                                 [("unbound-input", "the imported receipt differs from the receipt derived from the evidence"),
+                                  ("unbound-input", str(unbound))])
+
+    def test_an_evidence_path_that_reads_as_an_option_reaches_the_judge_as_a_path(self):
+        """The lane's files reach the selection judge each in its option's own token, so evidence under a relative
+        path that starts with `-` is judged as the same evidence under any other name is: the judge takes its
+        arguments, and direct credit of that directory credits the run."""
+        evidence = self.evidence().rename(Path(self.temp.name) / "-lane")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(evidence.parent)
+        judged, _, unbound = verify.judged_selection(verify.load_select_tests(), verify.selection_args(REJUDGED_LANE, None),
+                                                     Path("-lane"), "0")
+        self.assertEqual(unbound, [])
+        self.assertTrue(judged["credited"], judged)
+        code, report = self.main("credit", "--evidence=-lane")
+        self.assertEqual((code, report["refusals"]), (0, []), report)
+        self.assertEqual(report["executions"], len(select.selection_of(INVENTORY["qualified"][REJUDGED_LANE])))
 
     def test_a_missing_or_malformed_raw_input_is_unbound(self):
         cases = (("no listing", lambda e: (e / "list.txt").unlink(), "the lane holds no list.txt"),
@@ -4085,7 +4245,9 @@ class Aggregate(unittest.TestCase):
     def test_a_wrong_shape_receipt_is_its_own_lanes_incomplete_entry(self):
         """A saved receipt that parses and is no receipt, as a whole or in its `ci`, `job`, `module` or `executed`,
         leaves its own lane incomplete; the aggregate returns and judges the other lanes. A null module is a
-        receipt's own shape."""
+        receipt's own shape. A receipt without a `job`, or with an empty one, names no lane: its artifact is left
+        unread under its own lane's entry with that reason, no entry is listed under a null or empty lane, and an
+        import of it is refused as `unbound-input` with the same gap."""
         self.fast()
         path = self.lanes / "evidence-workspace-7-1" / "receipt.json"
         saved = verify.read_json(path)
@@ -4103,6 +4265,23 @@ class Aggregate(unittest.TestCase):
             with self.subTest(document=value):
                 path.write_text(json.dumps(value))
                 self.assertIn("evidence-workspace-7-1 is left unread", self.verdict()[1]["workspace"]["reason"])
+        unnamed = {"no job": {key: value for key, value in saved.items() if key != "job"}, "an empty job": {**saved, "job": ""}}
+        for name, receipt in unnamed.items():
+            path.write_text(json.dumps(receipt))
+            complete, lanes, _ = self.verdict()
+            with self.subTest(name, entry="its own lane's"):
+                self.assertFalse(complete)
+                self.assertEqual(lanes["workspace"]["reason"],
+                                 "the lane's artifact evidence-workspace-7-1 is left unread: the receipt names no job")
+                self.assertEqual([lanes[lane]["reason"] for lane in ("rc11", "campaigns", "search")], [None] * 3)
+            with self.subTest(name, entry="none under a lane without a name"):
+                self.assertFalse({None, ""} & set(lanes))
+            with self.subTest(name, path="import"):
+                code, report = credit_in_process("credit", "--job", "workspace", "--evidence", str(path.parent), "--revision", REVISION,
+                                                 "--receipt", str(path), "--read-only")
+                self.assertEqual(code, 1, report)
+                self.assertIn(("unbound-input", "the imported receipt has no receipt's shape: the receipt names no job"),
+                              [(refusal["code"], refusal["reason"]) for refusal in report["refusals"]])
 
     def test_a_lane_of_a_job_no_judge_derives_is_unbound_lane_whatever_its_saved_credit_holds(self):
         """No credited workflow job and no lane an event selects lacks a judge in this checkout, and a lane of a job
