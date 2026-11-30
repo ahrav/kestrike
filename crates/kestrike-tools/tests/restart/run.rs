@@ -594,11 +594,11 @@ const KIN_ROW: &str = "the row passed: ";
 
 /// A shell that replaces itself with the test executable keeps this process as the asker's parent.
 /// A shell that starts the test executable as its own child is the asker's parent instead.
+/// Each shell writes the asker's parent id as a token into the directory [`KIN_ASKS`] names, and
+/// a process is the asker only where it claims that token.
 #[test]
 fn a_start_is_claimed_by_a_child_of_its_starter_alone() {
-    if let Some(asks) = std::env::var_os(KIN_ASKS)
-        && removed(&Path::new(&asks).join(KIN_MARK))
-    {
+    if started_again(KIN_ASKS).is_some() {
         let answer = match started_again(KIN_AT) {
             Some(_) => "claimed",
             None => "refused",
@@ -606,15 +606,16 @@ fn a_start_is_claimed_by_a_child_of_its_starter_alone() {
         println!("the asker {answer} the start");
         return;
     }
-    for (script, answer) in [
-        ("exec \"$0\" \"$@\"", "claimed"),
-        ("\"$0\" \"$@\"; exit $?", "refused"),
+    for (parent, starts, answer) in [
+        ("$PPID", "exec \"$0\" \"$@\"", "claimed"),
+        ("$$", "\"$0\" \"$@\"; exit $?", "refused"),
     ] {
         let asks = Removed::new("asks");
-        fs::File::create_new(asks.0.join(KIN_MARK)).expect("the asker's mark is made");
+        let script =
+            format!("set -C; printf %s \"{parent}\" > \"${KIN_ASKS}/{TOKEN}\" && {starts}");
         let mut command = Command::new("/bin/sh");
         command
-            .args(["-c", script])
+            .args(["-c", &script])
             .arg(std::env::current_exe().expect("the test executable"))
             .args(["--exact", KIN, "--nocapture", "--test-threads", "1"])
             .env(KIN_ASKS, &asks.0);
@@ -652,6 +653,23 @@ fn the_kin_case_runs_its_rows_where_its_variables_name_an_empty_directory() {
             ran.shown
         );
     }
+}
+
+#[test]
+fn the_kin_case_runs_its_rows_and_leaves_a_decoy_where_its_directory_holds_no_token() {
+    let decoy = Removed::new("decoy");
+    fs::File::create_new(decoy.0.join(KIN_MARK)).expect("the decoy is made");
+    let place = decoy.0.to_str().expect("the directory's path is UTF-8");
+    let ran = without_token_with(KIN, &[KIN_AT], &[(KIN_ASKS, place)]);
+    let stdout = ran.passed();
+    for answer in ["claimed", "refused"] {
+        assert!(
+            stdout.contains(&format!("{KIN_ROW}{answer}\n")),
+            "{}",
+            ran.shown
+        );
+    }
+    assert_eq!(decoy.entries(), [KIN_MARK], "{}", ran.shown);
 }
 
 const CHAIN: &str = "restart::run::a_chain_of_starts_that_claim_nothing_ends_at_the_bound";
