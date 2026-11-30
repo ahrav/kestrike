@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Check the failover readiness record: the gates that keep failover closed, the pinned files it reads, each
 failure scenario's evidence by kind, the graded items and their floors, the wave plan and authority roles, and the
-runbook index against the alarm catalog; and judge supplied evidence against it into a readiness recommendation.
+runbook index against the alarm catalog; judge supplied evidence against it into a readiness recommendation; and
+write the record's pins from the files they name.
 
 Usage:
   readiness.py check [--record F]
   readiness.py judge --inputs F [--record F] [--output F]
+  readiness.py pin [--record F]
   readiness.py digest RUNBOOK
 
 The record is `verification/readiness/failover.json`, read by this script and its tests. It holds:
@@ -19,7 +21,7 @@ The record is `verification/readiness/failover.json`, read by this script and it
             index and the alarm catalog may read null; a null pin skips the byte comparison and adds an open item to
             the gate PINS names for it, beside the reasons the rules that judge the file list for that gate. A
             present optional file holds at most INPUT_LIMIT bytes. A change to a file whose pin is not null updates
-            that pin here in the same change.
+            that pin here in the same change, which `pin` writes.
   kinds     the evidence kinds KINDS, in order: the acceptance record's evidence kinds `model`, `simulation`,
             `hardware` and `store`, then `staging`, `rehearsal` and `review`.
   gates     the GATES in order, each {owner, lifts_when, lifted}. A lift is a reviewed diff of this record. A lift of a
@@ -242,6 +244,23 @@ index, alarm catalog and game-day catalog leave uncontradicted. It judges the sh
 receipt: neither that evidence is fresh, that an alarm reaches its route, that a rehearsal happened, that a game day ran
 nor that a wave is authorized. Every pass prints NOT READY, because a verdict needs the evidence receipts that only
 `judge` reads.
+
+`pin` writes the pins `check` compares. It reads the record and, as `check` reads them, the files PINS names, and
+replaces the text of each pin's value that is not null and differs from the SHA-256 of its file's bytes with that
+digest (`pin_digests`, which gives `check` the value it compares each pin with). Every other byte of the record stays
+as it was, key order and layout included, and a record whose pins already agree is not written. A null pin stays null
+whether or not its file exists: pinning an optional file is a reviewed line of the record. `pin` builds no context and
+runs no rule of `check` beyond the pins' own, so it needs no Rust toolchain. The two `body_sha256` values under
+`parent` are digests of issue bodies, which no file of the tree holds, and `pin` leaves them. It prints one line per
+pin it wrote, `wrote pin <key>: <digest> of <path>`, and exits 0; each pin that is not null then equals its file's
+digest, which shows nothing about the files' contents or the record's other rules, so `check` still judges both. It
+exits 2, with the record as it was and nothing printed on standard output, for a record that is unreadable, over
+RECORD_LIMIT bytes, no JSON or one that repeats an object key; for one that holds a byte outside ASCII, since the write
+encodes text as the process's locale does; for pin keys other than PINS; for a null pin of an always-pinned file; for
+an always-pinned file that is absent or unreadable; for a pin that is not null and names an absent optional file, since
+unpinning a removed file is a line the change that removes it writes; for an optional file that is a link, no regular
+file or over INPUT_LIMIT bytes; and for a write that fails. The record is replaced, at the path its links and `..`
+steps resolve to, by a synced sibling file renamed over it (`write_receipt` of `scripts/hit-gate.py`).
 
 `judge` runs `check`, so it needs the Rust toolchain too, then reads an inputs file (INPUT_KEYS):
   revision    the 40-hex release revision that acceptance, lane, hit-gate, fault-injection and game-day evidence must
@@ -652,6 +671,7 @@ OPENED = re.compile(rf"\]\([ \t]*$|{DEFINED}$")
 SOURCE = re.compile(r"(?<![\w.-])(?:\.{1,2}/)*([\w.-]+(?:/[\w.-]+)+\.(?:rs|py))(?=\.*(?:[^\w./-]|\Z))",
                     re.ASCII)
 INPUT_LIMIT = 1 << 20
+JSON_SPACE = re.compile(r"[ \t\n\r]*")
 HEADING = re.compile(r" {0,3}#{1,6}(?=[ \t]|$)")
 LEADING = re.compile(r'(?: {0,3}(?:>(?: |(?! ))|[-+*] |[0-9]{1,9}[.)] ))* {0,3}<a[ \t\f]+(?:id|name)="([^"&\0]+)"'
                      r"""(?:[ \t\f]+[A-Za-z_:][\w.:-]*(?:[ \t\f]*=[ \t\f]*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*"""
@@ -720,17 +740,74 @@ def open_beneath(root, path):
     return descriptor, root / path
 
 
+def pin_digests(pins, files):
+    """Yield each key of PINS, in PINS order, with the value its pin holds when it agrees with `files`, the bytes
+    `pinned_files` read: None for a pin that reads null, and otherwise the SHA-256 of the bytes of the file PINS
+    names for it. Refuse pins keyed other than PINS, a null pin of an always-pinned file and a pin naming an absent
+    file, each when the walk reaches it. `check` compares each pin with the value yielded and `pin` writes it, so
+    both take a pin's digest from here."""
+    need(isinstance(pins, dict) and set(pins) == set(PINS), f"pins are not {sorted(PINS)}")
+    for key, (path, opens) in PINS.items():
+        value, data = pins[key], files[key]
+        if value is None:
+            need(opens is not None, f"pin {key} is null: {path} is always pinned")
+            yield key, None
+            continue
+        need(data is not None, f"pin {key} names {path}, which is absent")
+        yield key, hashlib.sha256(data).hexdigest()
+
+
 def check_pins(record, ctx):
     """Refuse a pin other than its file's bytes, a pin naming an absent file and a null pin of an always-pinned file."""
     pins = record["pins"]
-    need(isinstance(pins, dict) and set(pins) == set(PINS), f"pins are not {sorted(PINS)}")
-    for key, (path, opens) in PINS.items():
-        value, data = pins[key], ctx["files"][key]
-        if value is None:
-            need(opens is not None, f"pin {key} is null: {path} is always pinned")
-            continue
-        need(data is not None, f"pin {key} names {path}, which is absent")
-        need(hashlib.sha256(data).hexdigest() == value, f"pin {key} is not the SHA-256 of {path}")
+    for key, digest in pin_digests(pins, ctx["files"]):
+        need(digest == pins[key], f"pin {key} is not the SHA-256 of {PINS[key][0]}")
+
+
+def members(text, at):
+    """Yield each member of the JSON object that opens at `text[at]` as its key and the span [start, end) of its
+    value's text. `text` is JSON that `parse` admits, so each key is followed by a colon and each value by a comma
+    or the closing brace, with JSON whitespace between them."""
+    decoder = json.JSONDecoder()
+    at = JSON_SPACE.match(text, at + 1).end()
+    while text[at] != "}":
+        key, at = decoder.raw_decode(text, at)
+        start = JSON_SPACE.match(text, JSON_SPACE.match(text, at).end() + 1).end()
+        _, end = decoder.raw_decode(text, start)
+        yield key, start, end
+        at = JSON_SPACE.match(text, end).end()
+        if text[at] == ",":
+            at = JSON_SPACE.match(text, at + 1).end()
+
+
+def pin_spans(text):
+    """The span of each pin's value in `text`, the JSON text of a record whose top-level `pins` is an object: pin
+    key -> [start, end)."""
+    (at,) = (start for key, start, _ in members(text, text.index("{")) if key == "pins")
+    return {key: (start, end) for key, start, end in members(text, at)}
+
+
+def pinned(data, files):
+    """The text of the readiness record `data` with each pin at the value `pin_digests` yields for it over `files`
+    (`pinned_files`), and the pins that changed with their new values, in PINS order. Only the text of a changed
+    pin's value is replaced, so every other byte of the record stands as it was, key order and layout included. A
+    null pin yields null and so never changes. Refuses what `parse` and `pin_digests` refuse, a record that holds a
+    byte outside ASCII (the write encodes text as the process's locale does, and ASCII is what every locale writes
+    as the same bytes), and a result that does not decode to the record with those pins and no other change."""
+    record = parse(data, "readiness record")
+    pins = record.get("pins") if isinstance(record, dict) else None
+    digests = dict(pin_digests(pins, files))
+    need(data.isascii(), "the record holds a byte outside ASCII, which `pin` would write in the locale's encoding")
+    text = data.decode("ascii")
+    spans = pin_spans(text)
+    changed = {key: digest for key, digest in digests.items() if digest != pins[key]}
+    # The last span is replaced first, so the spans before it still name their values.
+    for key in sorted(changed, key=spans.get, reverse=True):
+        start, end = spans[key]
+        text = text[:start] + json.dumps(changed[key]) + text[end:]
+    need(parse(text, "readiness record") == {**record, "pins": digests}, "`pin` would change the record outside "
+         "its pins' values")
+    return text, changed
 
 
 def contradictions(record, ctx, judged):
@@ -3231,9 +3308,10 @@ def modified_files(root=ROOT):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Check the failover readiness record and judge its evidence.")
+    parser = argparse.ArgumentParser(description="Check the failover readiness record, judge its evidence and "
+                                     "write its pins.")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("check", "judge"):
+    for name in ("check", "judge", "pin"):
         commands.add_parser(name).add_argument("--record", default=str(RECORD))
     commands.choices["judge"].add_argument("--inputs", required=True)
     commands.choices["judge"].add_argument("--output")
@@ -3242,6 +3320,16 @@ def main(argv=None):
     try:
         if args.command == "digest":
             sys.stdout.write(entry_digest(args.runbook, ROOT) + "\n")
+            return 0
+        if args.command == "pin":
+            # `write_receipt` refuses a path that holds a `..` step or whose last component or the directory above
+            # it is a link, so the record is read and replaced at the path its links and `..` steps resolve to.
+            path = os.path.realpath(args.record)
+            text, changed = pinned(gate.read_file(path, "readiness record", RECORD_LIMIT), pinned_files())
+            if changed:
+                gate.write_receipt(path, text)
+            sys.stdout.write("".join(f"wrote pin {key}: {digest} of {PINS[key][0]}\n"
+                                     for key, digest in changed.items()))
             return 0
         lane = gate.lane_module()
         data = gate.read_file(args.record, "readiness record", RECORD_LIMIT)

@@ -17,7 +17,9 @@ each package's digest, the links between packages, items and class rows, and the
 cases run readiness.py judge over Fake owning-judge results the test supplies: the grade rules, aging, the exception
 register, the verdict, the gates a lift contradicts and the class cells, each grade row under the tests' ages and under
 the committed null ages. The adapter cases run the real owning-judge adapters over files in a temp directory, with a
-stub hardware lane where the lane must refuse or credit. One command case runs the script as a process."""
+stub hardware lane where the lane must refuse or credit. One command case runs the script as a process. The pin cases
+run readiness.py pin over copies of the committed record, against the committed pinned files and against copies of
+them under a temp root, and once as a process whose search path holds no program."""
 
 import copy
 import functools
@@ -7409,6 +7411,233 @@ class Command(unittest.TestCase):
         self.assertEqual((status, out), (2, ""))
         self.assertIn("readiness record", err)
         self.assertIn("is unreadable", err)
+
+
+PIN_FILES = {"acceptance_sha256": "verification/measurement/acceptance.json",
+             "hardware_profiles_sha256": "scripts/hardware-profiles.json",
+             "fis_profiles_sha256": "scripts/fis-profiles.json",
+             "gamedays_sha256": "verification/readiness/gamedays.json",
+             "runbooks_sha256": "docs/runbooks/failover/index.json", "alarms_sha256": ALARMS}
+
+
+class Pin(unittest.TestCase):
+    """`readiness.py pin` over copies of the committed record under a temp directory, with the context `check` builds
+    forbidden. The cases that change or remove a pinned file read copies of the six files under a temp root that
+    stands in for the repository's; the others read the committed files. Each expected digest is this test's own
+    SHA-256 of the file PIN_FILES names, and each expected record is the committed bytes with one value replaced."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="readiness-pin-")
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "failover.json"
+        self.committed = rd.RECORD.read_bytes()
+        self.digests = {key: sha((ROOT / path).read_bytes()) for key, path in PIN_FILES.items()}
+        self.assertEqual({key: path for key, (path, _) in rd.PINS.items()}, PIN_FILES)
+        self.assertEqual(list(RECORD["pins"]), list(PIN_FILES))
+
+    def pin(self, data, record=None):
+        """Write `data` as the record and run `pin` on it, named as `record` when given; return the command's
+        status, output and error text and the record's bytes after it."""
+        self.path.write_bytes(data)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), \
+                mock.patch.object(rd, "context", side_effect=AssertionError("pin built the context of check")):
+            status = rd.main(["pin", "--record", str(record or self.path)])
+        return status, out.getvalue(), err.getvalue(), self.path.read_bytes()
+
+    def off(self, key, value='"' + "0" * 64 + '"', data=None):
+        """The committed record's bytes, or `data`, with the JSON text `value` in place of the committed value of
+        pin `key`, which stands once in them."""
+        data = self.committed if data is None else data
+        old = f'"{key}": {json.dumps(RECORD["pins"][key])}'.encode()
+        self.assertEqual(data.count(old), 1, key)
+        return data.replace(old, f'"{key}": {value}'.encode())
+
+    def right(self, key, data=None):
+        """The committed record's bytes, or `data`, with pin `key` at the digest of its committed file."""
+        return self.off(key, f'"{self.digests[key]}"', data)
+
+    def line(self, key, digest=None):
+        return f"wrote pin {key}: {digest or self.digests[key]} of {PIN_FILES[key]}\n"
+
+    def refused(self, data, *messages):
+        """Assert that `pin` exits 2 on the record `data` with `messages` on standard error, prints nothing on
+        standard output and leaves the record's bytes as they were."""
+        status, out, err, after = self.pin(data)
+        self.assertEqual((status, out, after), (2, "", data), err)
+        self.assertTrue(err.startswith("readiness: refused: "), err)
+        for message in messages:
+            self.assertIn(message, err)
+
+    def tree(self):
+        """A root holding a copy of each file PIN_FILES names."""
+        root = Path(self.temp.name) / "root"
+        for path in PIN_FILES.values():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / path, root / path)
+        return root
+
+    def test_a_wrong_pin_fails_check_and_the_pin_the_command_writes_passes(self):
+        for key, path in PIN_FILES.items():
+            with self.subTest(pin=key):
+                wrong = self.off(key)
+                with self.assertRaises(rd.Refusal) as caught:
+                    rd.check(rd.parse(wrong, "readiness record"), LIVE)
+                self.assertEqual(str(caught.exception),
+                                 f"malformed readiness record: pin {key} is not the SHA-256 of {path}")
+                status, out, err, written = self.pin(wrong)
+                self.assertEqual((status, out, err), (0, self.line(key), ""))
+                # The record is the committed one byte for byte, but for the value of a pin the committed record
+                # leaves null.
+                self.assertEqual(written, self.right(key))
+                if RECORD["pins"][key] is not None:
+                    self.assertEqual(written, self.committed)
+                self.assertEqual(rd.check(rd.parse(written, "readiness record"), LIVE)["verdict"], "NOT READY")
+
+    def test_pin_changes_no_byte_of_a_record_whose_pins_are_right(self):
+        self.assertEqual(self.pin(self.committed), (0, "", "", self.committed))
+        # A null pin of a file that exists stays null, since pinning an optional file is a line of the record and no
+        # digest; so does the same pin at the file's digest.
+        self.assertTrue((ROOT / ALARMS).is_file())
+        for data in (self.off("alarms_sha256", "null"), self.right("alarms_sha256")):
+            self.assertEqual(self.pin(data), (0, "", "", data))
+        # A record whose pins agree is not written at all.
+        with mock.patch.object(gate, "write_receipt", side_effect=AssertionError("the record was written")):
+            self.assertEqual(self.pin(self.committed), (0, "", "", self.committed))
+
+    def test_pin_writes_every_pin_check_reads(self):
+        """Every pin wrong at once, each another JSON value of its own length, so a pin the command leaves out and
+        a value written at another place than its pin's both show."""
+        values = ('""', "7", "false", '[1, {"a": "}"}]', '{"sha256": null}', '"' + "f" * 64 + '"')
+        wrong = self.committed
+        for key, value in zip(PIN_FILES, values):
+            wrong = self.off(key, value, wrong)
+        with self.assertRaises(rd.Refusal):
+            rd.check(rd.parse(wrong, "readiness record"), LIVE)
+        status, out, err, written = self.pin(wrong)
+        self.assertEqual((status, out, err), (0, "".join(self.line(key) for key in PIN_FILES), ""))
+        self.assertEqual(written, self.right("alarms_sha256"))
+        record = rd.parse(written, "readiness record")
+        self.assertEqual(record["pins"], self.digests)
+        self.assertEqual(rd.check(record, LIVE)["verdict"], "NOT READY")
+
+    def test_each_pin_is_written_from_the_bytes_its_own_file_holds(self):
+        """One file changed after every pin was right, as a merge leaves a file both sides changed: the command
+        writes that file's pin alone, at the digest of the bytes the file holds."""
+        root, every = self.tree(), self.right("alarms_sha256")
+        with mock.patch.object(rd, "ROOT", root):
+            self.assertEqual(self.pin(every), (0, "", "", every))
+            for key, path in PIN_FILES.items():
+                with self.subTest(pin=key):
+                    merged = (ROOT / path).read_bytes() + b"\n"
+                    (root / path).write_bytes(merged)
+                    status, out, err, written = self.pin(every)
+                    self.assertEqual((status, out, err), (0, self.line(key, sha(merged)), ""))
+                    self.assertEqual(every.count(self.digests[key].encode()), 1)
+                    self.assertEqual(written, every.replace(self.digests[key].encode(), sha(merged).encode()))
+                    shutil.copyfile(ROOT / path, root / path)
+
+    def test_an_absent_file_is_refused_unless_its_pin_reads_null_and_the_record_stays_as_it_was(self):
+        root, wrong = self.tree(), self.off("gamedays_sha256")
+        with mock.patch.object(rd, "ROOT", root):
+            # An optional file whose pin is not null: the other wrong pin is not written either.
+            index = root / PIN_FILES["runbooks_sha256"]
+            index.unlink()
+            self.refused(wrong, "malformed readiness record: pin runbooks_sha256 names "
+                         "docs/runbooks/failover/index.json, which is absent\n")
+            # The same absent file under a null pin is no refusal: the null stays and the wrong pin is written.
+            unpinned = self.off("runbooks_sha256", "null", wrong)
+            self.assertEqual(self.pin(unpinned), (0, self.line("gamedays_sha256"), "",
+                                                  self.off("runbooks_sha256", "null")))
+            shutil.copyfile(ROOT / PIN_FILES["runbooks_sha256"], index)
+            # An always-pinned file.
+            (root / PIN_FILES["acceptance_sha256"]).unlink()
+            self.refused(wrong, "verification/measurement/acceptance.json", "is unreadable")
+        # A null pin of an always-pinned file is refused as `check` refuses it, and no digest is written over it.
+        self.refused(self.off("acceptance_sha256", "null", wrong), "malformed readiness record: pin "
+                     "acceptance_sha256 is null: verification/measurement/acceptance.json is always pinned\n")
+
+    def test_pin_refuses_a_malformed_or_unwritable_record_and_leaves_it_as_it_was(self):
+        wrong = self.off("gamedays_sha256")
+        self.refused(wrong.replace(b'"pins": {', b'"pins": {"extra_sha256": null,'),
+                     "malformed readiness record: pins are not")
+        self.refused(b"[]\n", "malformed readiness record: pins are not")
+        self.refused(wrong.replace(b'"pins": {', b'"pins": {}, "pins": {'), "readiness record repeats an object key")
+        self.refused(wrong[:-2], "readiness record is not JSON")
+        # A byte outside ASCII is one the write would encode as the process's locale does.
+        named = wrong.replace(b'"record": "failover-readiness"', '"record": "failover-readiness", "\u00e9": 1'.encode())
+        self.assertEqual(rd.parse(named, "readiness record")["\u00e9"], 1)
+        self.refused(named, "malformed readiness record: the record holds a byte outside ASCII")
+        with mock.patch.object(rd, "RECORD_LIMIT", len(wrong) - 1):
+            self.refused(wrong, f"exceeds {len(wrong) - 1} bytes")
+        # A span that is not the pin's own value would change the record elsewhere: the result is compared with
+        # the record before anything is written.
+        spans = rd.pin_spans
+
+        def swapped(text):
+            found = spans(text)
+            return {**found, "gamedays_sha256": found["fis_profiles_sha256"]}
+
+        with mock.patch.object(rd, "pin_spans", swapped):
+            self.refused(wrong, "malformed readiness record: `pin` would change the record outside its pins' values")
+        # A write that fails prints no pin as written.
+        with mock.patch.object(gate, "write_receipt", side_effect=OSError("no space left")):
+            self.refused(wrong, "no space left")
+        self.path.unlink()
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(rd.main(["pin", "--record", str(self.path)]), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("is unreadable", err.getvalue())
+        self.assertEqual(os.listdir(self.temp.name), [])
+
+    def test_pin_replaces_the_record_at_the_path_its_links_and_parent_steps_resolve_to(self):
+        wrong, folder = self.off("runbooks_sha256"), Path(self.temp.name) / "folder"
+        folder.mkdir()
+        link = folder / "link.json"
+        link.symlink_to(self.path)
+        for record in (f"{folder}/../failover.json", link):
+            self.assertEqual(self.pin(wrong, record), (0, self.line("runbooks_sha256"), "", self.committed), record)
+        self.assertTrue(link.is_symlink() and not self.path.is_symlink())
+        # The write leaves the record alone in its directory: no sibling file stays behind.
+        self.assertEqual(sorted(os.listdir(self.temp.name)), ["failover.json", "folder"])
+
+    def test_check_and_pin_take_each_digest_from_one_function(self):
+        digests = rd.pin_digests
+
+        def reversed_digests(pins, files):
+            for key, digest in digests(pins, files):
+                yield key, digest and digest[::-1]
+
+        expected = {key: value and value[::-1] for key, value in RECORD["pins"].items()}
+        with mock.patch.object(rd, "pin_digests", reversed_digests):
+            with self.assertRaises(rd.Refusal) as caught:
+                rd.check_pins(RECORD, {"files": LIVE["files"]})
+            self.assertIn("pin acceptance_sha256 is not the SHA-256 of", str(caught.exception))
+            status, _, _, written = self.pin(self.committed)
+            record = rd.parse(written, "readiness record")
+            self.assertEqual((status, record["pins"]), (0, expected))
+            rd.check_pins(record, {"files": LIVE["files"]})
+
+    def test_the_script_run_as_a_command_writes_the_pins_with_no_rust_toolchain_and_exits_0_or_2(self):
+        """The command as a process whose search path holds no program, so neither `cargo` nor `git`: exit 0 with
+        the pins written or already right, exit 2 with the refusal on standard error and the record as it was."""
+        command = [sys.executable, str(ROOT / "scripts/readiness.py"), "pin", "--record", str(self.path)]
+        empty = Path(self.temp.name) / "bin"
+        empty.mkdir()
+
+        def run(data):
+            self.path.write_bytes(data)
+            done = subprocess.run(command, capture_output=True, text=True, check=False,
+                                  env={**os.environ, "PATH": str(empty)})
+            return done.returncode, done.stdout, done.stderr, self.path.read_bytes()
+
+        self.assertEqual(run(self.off("runbooks_sha256")), (0, self.line("runbooks_sha256"), "", self.committed))
+        self.assertEqual(run(self.committed), (0, "", "", self.committed))
+        unpinned = self.off("acceptance_sha256", "null")
+        self.assertEqual(run(unpinned), (2, "", "readiness: refused: malformed readiness record: pin "
+                                         "acceptance_sha256 is null: verification/measurement/acceptance.json is "
+                                         "always pinned\n", unpinned))
 
 
 if __name__ == "__main__":
