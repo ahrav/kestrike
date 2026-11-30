@@ -60,6 +60,8 @@ pub(crate) mod checkpoint;
 mod clock;
 #[cfg(test)]
 mod clock_tests;
+#[cfg(test)]
+mod closed_cursor_tests;
 mod config;
 #[cfg(test)]
 mod config_tests;
@@ -69,7 +71,13 @@ mod cpus;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
+mod deadline_tests;
+#[cfg(test)]
+mod detached_gate_tests;
+#[cfg(test)]
 mod done_info_tests;
+#[cfg(test)]
+mod effect_clock_tests;
 #[cfg(test)]
 mod ended_read_custody_tests;
 #[cfg(test)]

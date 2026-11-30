@@ -3,9 +3,10 @@
 use super::*;
 
 use super::super::super::frame::{Kind, Status, retry_wait};
+use super::super::super::link::Landed;
 use super::super::super::observe::UNCHECKED_RECORD;
 use super::super::super::owner_tests::client_config;
-use super::super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+use super::super::super::rules::{Capture, Chain, Effect, MANIFEST, Rule, Selector};
 pub(crate) mod descending;
 pub(super) mod unknowns;
 use crate::storage::FillPublishError;
@@ -368,6 +369,128 @@ const I1_PUT_WITNESSES: &[&str] = &[
 
 const I1_PUT_PREMISE: &[&str] = &["upload DATA held by the device", "owner write held"];
 
+const BY_DEADLINE: &str = "the deadline decided the upload unknown";
+const LINKS_HOLD: &str = "the links still withheld the DATA";
+const WRITE_PENDING: &str = "the owner's write was still held";
+
+/// A link withholds the upload's DATA reference: records the references
+/// the links withhold.
+fn count_sources(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.history.refs = withheld(world);
+    mark(world, "upload DATA held by the device")
+}
+
+/// Judges the client's source slots once its deadline decided the upload,
+/// while the links withhold the DATA references and the device holds the
+/// owner's write. Three premises must form, each read from the links, the
+/// device or the client's reported outcome, none of which the client's
+/// source table changes: the outcome is `Unknown`, which only the deadline
+/// can produce while no RESULT can reach the client; the links withhold no
+/// fewer references than before the deadline; and every held write is
+/// still pending. A control passes `planted`, the reading of the source
+/// slots its judgment takes in place of the client's; the premises are
+/// the world's own.
+fn judge_kept_past_deadline(world: &mut Mixed<'_, '_, '_>, planted: Option<bool>) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let Some(outcome) = world.collect_put(id) else {
+        return STAY;
+    };
+    if premised(world, outcome == UploadOutcome::Unknown, BY_DEADLINE) == 0 {
+        return 0;
+    }
+    let links_hold = withheld(world) >= world.history.refs;
+    if premised(world, links_hold, LINKS_HOLD) == 0 {
+        return 0;
+    }
+    let pending = writes_pending(world);
+    if premised(world, pending, WRITE_PENDING) == 0 {
+        return 0;
+    }
+    let kept = source_kept(&world.scene.clients[0], &version_b());
+    if !planted.unwrap_or(kept) {
+        return fail(
+            world,
+            Obligation::Custody,
+            "a deadline recycled sources the device still held",
+        );
+    }
+    mark(world, "the client deadline passed with the write held")
+}
+
+fn kept_past_deadline(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_kept_past_deadline(world, None)
+}
+
+/// A control: the client's source slots are read as recycled at the
+/// deadline's judgment, as a client that recycles them at its deadline
+/// would show.
+fn recycled_past_deadline(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    judge_kept_past_deadline(world, Some(false))
+}
+
+/// I1 for PUT, judged at the deadline alone and with each premise of the
+/// judgment named: the upload's deadline passes with every hold in place,
+/// the client's source slots are read, and the holds are then released.
+const I1_PUT_KEPT: [Step; 9] = [
+    step("arm", always, arm_nic_writes),
+    step("put-begin", active_put, put_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("source-held", sources_withheld, count_sources),
+    step("write-held", write_held, note_write),
+    step("deadline-passed", put_deadline_passed, kept_past_deadline),
+    step("release", always, release_everything),
+    JUDGE,
+];
+
+/// The control of the judgment at the deadline: the steps of `i1-put-kept`,
+/// with the source slots judged as recycled.
+const I1_PUT_KEPT_RECYCLED: [Step; 9] = replaced(
+    I1_PUT_KEPT,
+    "deadline-passed",
+    step(
+        "deadline-judged-recycled",
+        put_deadline_passed,
+        recycled_past_deadline,
+    ),
+);
+
+/// The marks the deadline's step holds before it judges the source slots.
+const I1_PUT_KEPT_PREMISE: &[&str] = &[BY_DEADLINE, LINKS_HOLD, WRITE_PENDING];
+
+/// The same upload, held the same way, with the holds released before the
+/// deadline: the upload publishes.
+const I1_PUT_RELEASED: [Step; 9] = [
+    step("arm", always, arm_nic_writes),
+    step("put-begin", active_put, put_begin),
+    step("put-prepare", always, put_prepare),
+    step("put-supply", always, put_supply),
+    step("source-held", sources_withheld, count_sources),
+    step("write-held", write_held, mark_write_held),
+    step("release", always, release_everything),
+    step("put-result", put_decided, put_published),
+    JUDGE,
+];
+
+const I1_PUT_KEPT_WITNESSES: &[&str] = &[
+    "upload DATA supplied",
+    "upload DATA held by the device",
+    "owner write held",
+    BY_DEADLINE,
+    LINKS_HOLD,
+    WRITE_PENDING,
+    "the client deadline passed with the write held",
+    "holds released",
+];
+
+const I1_PUT_RELEASED_WITNESSES: &[&str] = &[
+    "upload DATA supplied",
+    "upload DATA held by the device",
+    "owner write held",
+    "holds released",
+    "upload published",
+];
+
 pub(super) const CLIENT: usize = 0;
 const OWNER_SIDE: usize = 1;
 
@@ -617,6 +740,254 @@ pub(super) fn judge_resolved(world: &mut Mixed<'_, '_, '_>, outcome: Option<Uplo
     )
 }
 
+const STALE_ACK_ARMED: &str = "a fragment drop and a RESULT delay armed";
+const STALE_ACK_DELAYED: &str = "the link delayed the first ACK of base 1 toward the client";
+const STALE_ACK_PROMPT: &str =
+    "the link carried the first ACK of base 1 toward the client without delay";
+const STALE_ACK_LOWER: &str =
+    "the first ACK of base 1 carried a base and a grant below the complete receipt's";
+const STALE_ACK_AHEAD: &str =
+    "the client's receipt named every fragment before the first ACK of base 1 reached it";
+const STALE_ACK_BEHIND: &str =
+    "the client's receipt named every fragment after the first ACK of base 1 reached it";
+const STALE_ACK_UNDECIDED: &str =
+    "the upload was undecided after the first ACK of base 1 reached the client";
+const STALE_ACK_KEPT: &str = "the client's receipt stayed at or above the one read earlier";
+
+/// The fragment `lost_middle` drops once, which the owner's first ACK
+/// names as its receipt base.
+const STALE_ACK_LOST: u32 = 1;
+
+/// Link turns the link holds the first ACK of base 1: twice the upload's
+/// retry of 3,000 us.
+const STALE_ACK_DELAY_TURNS: u64 = 60;
+/// Link turns both histories hold every PUT RESULT, so the upload is
+/// undecided while the ACKs cross.
+const STALE_ACK_RESULT_DELAY_TURNS: u64 = 300;
+
+/// Drops the first send of the lost fragment and delays every PUT RESULT
+/// toward the client; with `delay_ack`, also delays the first PUT ACK of
+/// base 1 toward the client.
+fn stale_ack_arm(world: &mut Mixed<'_, '_, '_>, delay_ack: bool) -> u64 {
+    let results = Selector::All(vec![
+        Selector::Kind(Kind::PutResult),
+        Selector::Toward(CLIENT),
+    ]);
+    let mut rules = vec![
+        lost_middle(),
+        Rule::new(results, Effect::Delay(STALE_ACK_RESULT_DELAY_TURNS)),
+    ];
+    if delay_ack {
+        let first_ack = Selector::All(vec![
+            Selector::Kind(Kind::PutAck),
+            Selector::Toward(CLIENT),
+            Selector::Fragments {
+                first: STALE_ACK_LOST,
+                last: STALE_ACK_LOST,
+            },
+        ]);
+        rules.push(Rule::new(first_ack, Effect::Delay(STALE_ACK_DELAY_TURNS)).window(0, 1));
+    }
+    set_rules(world, rules);
+    mark(world, STALE_ACK_ARMED)
+}
+
+/// The fault: the first ACK of base 1 is delayed past the retry's ACK.
+fn stale_ack_arm_delayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    stale_ack_arm(world, true)
+}
+
+/// The history without the fault: no ACK is delayed.
+fn stale_ack_arm_prompt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    stale_ack_arm(world, false)
+}
+
+/// The link's capture of the first PUT ACK of base 1 it carried toward the
+/// client, or `None` while it carried none.
+fn stale_ack_first(world: &Mixed<'_, '_, '_>) -> Option<Capture> {
+    let net = world.scene.nets[0].borrow();
+    net.rules()
+        .captures()
+        .iter()
+        .filter(|capture| {
+            capture.kind == Some(Kind::PutAck)
+                && capture.toward == CLIENT
+                && capture.index == Some(STALE_ACK_LOST)
+                && capture.decision.drop.is_none()
+        })
+        .min_by_key(|capture| capture.ordinal)
+        .copied()
+}
+
+fn stale_ack_first_carried(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    stale_ack_first(world).is_some()
+}
+
+/// Whether the client's end took the datagram of the first ACK of base 1
+/// whole, by the link's delivery log: the log gains the entry in the
+/// client poll that receives the datagram. A delivery the log left out
+/// reads as not taken, so no step passes on it.
+fn stale_ack_reached(world: &Mixed<'_, '_, '_>) -> bool {
+    let Some(first) = stale_ack_first(world) else {
+        return false;
+    };
+    let net = world.scene.nets[0].borrow();
+    net.deliveries().0.iter().any(|delivery| {
+        delivery.toward == CLIENT
+            && delivery.ordinal == first.ordinal
+            && delivery.landed == Landed::Delivered
+    })
+}
+
+/// The first ACK of base 1 is on the link, delayed.
+fn stale_ack_delayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let delayed = stale_ack_first(world).is_some_and(|first| first.decision.delay.is_some());
+    premised(world, delayed, STALE_ACK_DELAYED)
+}
+
+/// The first ACK of base 1 is on the link with no delay.
+fn stale_ack_prompt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let prompt = stale_ack_first(world).is_some_and(|first| first.decision.delay.is_none());
+    premised(world, prompt, STALE_ACK_PROMPT)
+}
+
+/// The receipt base and grant the client holds for the upload.
+fn stale_ack_receipt(world: &Mixed<'_, '_, '_>) -> Option<(u32, u32)> {
+    world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[0].put_receipt(id))
+        .map(|(_, base, grant)| (base, grant))
+}
+
+/// Begins the upload of the six-fragment object on the armed rule chain,
+/// and has the run reach the first microsecond past the upload's deadline
+/// and the owner's retention.
+fn stale_ack_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.deadline = now + super::super::WAIT_US + RETENTION_US;
+    world.history.wake = Some(world.history.deadline + 1);
+    many_begin_untapped(world, now)
+}
+
+/// The client holds fewer supplied fragments above its receipt base than
+/// it has source slots, so the next supply finds a slot. A supply step
+/// that is ready while every slot is full keeps the world's time from
+/// reaching the upload's retry.
+fn stale_ack_supply_ready(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let base = stale_ack_receipt(world).map_or(0, |(base, _)| base);
+    let slots = world.scene.clients[0].sources().len() as u32;
+    world.history.fragment < base + slots
+}
+
+/// The client holds the owner's receipt of every fragment.
+fn stale_ack_receipt_complete(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let count = (MANY_FRAGMENTS_LEN as u32).div_ceil(FRAGMENT_LEN);
+    stale_ack_receipt(world).is_some_and(|(base, _)| base >= count)
+}
+
+/// Reads the complete receipt, and reports whether the first ACK of base 1
+/// carried a base and a grant below it: an arrival of that ACK behind the
+/// receipt then lowers both where a client takes them as sent.
+fn stale_ack_read(world: &mut Mixed<'_, '_, '_>) -> bool {
+    let (base, grant) = stale_ack_receipt(world).expect("the guard read a receipt");
+    world.history.receipt = (base, grant);
+    let lower = STALE_ACK_LOST < base
+        && stale_ack_first(world)
+            .and_then(|first| first.grant)
+            .is_some_and(|sent| sent < grant);
+    premised(world, lower, STALE_ACK_LOWER) != 0
+}
+
+/// Reads the complete receipt of the history whose first ACK of base 1 is
+/// delayed. The client must hold it while that ACK has not reached it.
+fn stale_ack_read_ahead(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if !stale_ack_read(world) {
+        return 0;
+    }
+    let ahead = !stale_ack_reached(world);
+    premised(world, ahead, STALE_ACK_AHEAD)
+}
+
+/// Reads the complete receipt of the history with no ACK delayed, in which
+/// the first ACK of base 1 reached the client before its receipt named
+/// every fragment.
+fn stale_ack_read_behind(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if !stale_ack_read(world) {
+        return 0;
+    }
+    let behind = stale_ack_reached(world);
+    premised(world, behind, STALE_ACK_BEHIND)
+}
+
+/// The client's receipt lies below the one read earlier in its base or its
+/// grant.
+fn stale_ack_regressed(world: &Mixed<'_, '_, '_>) -> bool {
+    let (base, grant) = world.history.receipt;
+    stale_ack_receipt(world)
+        .is_some_and(|(now_base, now_grant)| now_base < base || now_grant < grant)
+}
+
+/// The receipt regressed, or a client poll took the first ACK of base 1.
+fn stale_ack_arrived(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    stale_ack_regressed(world) || stale_ack_reached(world)
+}
+
+/// After the first ACK of base 1 reached the client, the receipt the
+/// client holds is not below the one read earlier.
+fn stale_ack_receipt_kept(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if stale_ack_regressed(world) {
+        return fail(
+            world,
+            Obligation::Resources,
+            "the attempt's receipt base or grant regressed",
+        );
+    }
+    let id = world.history.put.expect("a PUT");
+    let undecided =
+        world.scene.clients[0].put_outcome(id).is_none() && stale_ack_receipt(world).is_some();
+    if premised(world, undecided, STALE_ACK_UNDECIDED) == 0 {
+        return 0;
+    }
+    mark(world, STALE_ACK_KEPT)
+}
+
+/// The control judges the client's receipt against one whose base lies one
+/// above the receipt read earlier, as a late ACK that lowered the base
+/// would leave it.
+fn stale_ack_judged_regressed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.receipt.0 += 1;
+    stale_ack_receipt_kept(world, now)
+}
+
+/// The control judges the client's receipt against one whose grant lies
+/// one above the receipt read earlier and whose base is the one read, as a
+/// late ACK that lowered the grant alone would leave it. The base clause
+/// of the comparison holds, so the violation comes through the grant
+/// clause.
+fn stale_ack_judged_grant_regressed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.receipt.1 += 1;
+    stale_ack_receipt_kept(world, now)
+}
+
+/// Marks a published upload once the delayed RESULT decided it; any other
+/// end leaves the publication unmarked, which the last step reports as an
+/// unsuccessful run. A receipt that regressed on the way is the rule here
+/// as well.
+fn stale_ack_result(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if stale_ack_regressed(world) {
+        return fail(
+            world,
+            Obligation::Resources,
+            "the attempt's receipt base or grant regressed",
+        );
+    }
+    let id = world.history.put.expect("a PUT");
+    if world.collect_put(id) != Some(UploadOutcome::Published) {
+        return 1;
+    }
+    mark(world, "upload published")
+}
+
 const UNTIL_RESULT_UNDELAYED: &str = "no RESULT delay armed";
 const UNTIL_RESULT_FIRST: &str = "the upload published on its first RESULT";
 
@@ -729,6 +1100,15 @@ fn until_result_first(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     }
     let _ = world.scene.clients[0].retire(id);
     mark(world, "upload published")
+}
+
+/// The control judges the decided upload's receipt against one whose base
+/// lies one above the receipt read earlier. The check at the late ACK's
+/// arrival has passed by then, so the violation comes through the check
+/// at the upload's result.
+fn stale_ack_result_judged_regressed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.receipt.0 += 1;
+    stale_ack_result(world, now)
 }
 
 pub(super) fn long_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
@@ -1348,6 +1728,98 @@ const I3_PUT_LATE_UNRESOLVED: [Step; 16] = replaced(
     step("left-unknown", resolved_or_late, left_unknown),
 );
 
+/// A PUT ACK that arrives after a later one never lowers the client's
+/// receipt base or grant. One upload of the six-fragment object, two
+/// fragments more than the owner's window: the link loses the first send
+/// of fragment 1, so the owner's first receipt names base 1 under the
+/// grant of the window's four fragments, and holds every PUT RESULT toward
+/// the client, so the upload stays undecided long after its receipt is
+/// complete. The client sends fragment 1 again, the owner's receipt base
+/// passes the first window and its grant grows to the six fragments, and
+/// the client sends the rest. The link also delays the first ACK of base 1
+/// toward the client by twice the upload's retry. The history reads the
+/// client's receipt once it names every fragment, which must happen before
+/// the link's delivery log holds the delayed ACK, requires that ACK's base
+/// and grant to lie below the receipt, and waits until the log holds the
+/// ACK, which is when a client poll took it: a receipt base or grant below
+/// the one read earlier is the rule "the attempt's receipt base or grant
+/// regressed". The history then waits for the delayed RESULT and requires
+/// the upload published. `i3-put-ack-in-order` takes the same steps with
+/// no ACK delayed, so the first ACK of base 1 reaches the client before
+/// its receipt names every fragment.
+///
+/// The property is the one the receipt check of `oracle::attempts` states
+/// and asserts: the client holds one cumulative receipt per attempt, and
+/// from READY on each ACK's base and grant are at least the previous
+/// ones. The oracle judges it over the rows of every recorded run through
+/// this rule, which `narrate/rules.rs` lists among the oracle's texts, and
+/// the oracle's test `a_receipt_base_and_grant_never_regress` of
+/// `oracle::custody_tests::remote_put_sources` holds the oracle to it. The
+/// history raises the same rule from its own steps, once the late ACK
+/// reached the client and again at the upload's result.
+const I3_PUT_ACK_LATE: [Step; 9] = [
+    step("arm", always, stale_ack_arm_delayed),
+    step("put-begin", active_put, stale_ack_begin),
+    step("put-prepare", always, many_prepare),
+    step("put-supply", stale_ack_supply_ready, many_supply),
+    step("first-ack", stale_ack_first_carried, stale_ack_delayed),
+    step("receipt", stale_ack_receipt_complete, stale_ack_read_ahead),
+    step("late-ack", stale_ack_arrived, stale_ack_receipt_kept),
+    step("put-result", put_decided, stale_ack_result),
+    JUDGE,
+];
+
+const I3_PUT_ACK_IN_ORDER: [Step; 9] = replaced(
+    replaced(
+        replaced(
+            I3_PUT_ACK_LATE,
+            "arm",
+            step("arm", always, stale_ack_arm_prompt),
+        ),
+        "first-ack",
+        step("first-ack", stale_ack_first_carried, stale_ack_prompt),
+    ),
+    "receipt",
+    step("receipt", stale_ack_receipt_complete, stale_ack_read_behind),
+);
+
+/// The control judges the delayed ACK's arrival against a receipt one base
+/// above the one the history read.
+const I3_PUT_ACK_JUDGED_REGRESSED: [Step; 9] = replaced(
+    I3_PUT_ACK_LATE,
+    "late-ack",
+    step(
+        "late-ack-judged-regressed",
+        stale_ack_arrived,
+        stale_ack_judged_regressed,
+    ),
+);
+
+/// The control judges the delayed ACK's arrival against a receipt one
+/// grant above the one the history read, with the base as read.
+const I3_PUT_ACK_JUDGED_GRANT_REGRESSED: [Step; 9] = replaced(
+    I3_PUT_ACK_LATE,
+    "late-ack",
+    step(
+        "late-ack-judged-grant-regressed",
+        stale_ack_arrived,
+        stale_ack_judged_grant_regressed,
+    ),
+);
+
+/// The control judges the decided upload against a receipt one base above
+/// the one the history read, after the late ACK's arrival was judged as
+/// the history judges it.
+const I3_PUT_ACK_RESULT_JUDGED_REGRESSED: [Step; 9] = replaced(
+    I3_PUT_ACK_LATE,
+    "put-result",
+    step(
+        "put-result-judged-regressed",
+        put_decided,
+        stale_ack_result_judged_regressed,
+    ),
+);
+
 /// An upload that ended `Unknown` stays `Unknown` until a reply of the
 /// owner's settles it, and is `Published` only once a PUT RESULT reaches
 /// the client. The link delays every PUT RESULT toward the client
@@ -1476,6 +1948,26 @@ const I3_LATE_WITNESSES: &[&str] = &[
     "qualified exact read",
     "unrelated work progressed",
     "the GET agreed with the upload's outcome",
+];
+
+const I3_ACK_LATE_WITNESSES: &[&str] = &[
+    STALE_ACK_ARMED,
+    STALE_ACK_DELAYED,
+    STALE_ACK_LOWER,
+    STALE_ACK_AHEAD,
+    STALE_ACK_UNDECIDED,
+    STALE_ACK_KEPT,
+    "upload published",
+];
+
+const I3_ACK_IN_ORDER_WITNESSES: &[&str] = &[
+    STALE_ACK_ARMED,
+    STALE_ACK_PROMPT,
+    STALE_ACK_LOWER,
+    STALE_ACK_BEHIND,
+    STALE_ACK_UNDECIDED,
+    STALE_ACK_KEPT,
+    "upload published",
 ];
 
 const I3_UNTIL_RESULT_WITNESSES: &[&str] = &[
@@ -2884,6 +3376,171 @@ const I4_SOURCE_WITNESSES: &[&str] = &[
     "the upload stayed within its granted credit",
     "the upload waited on its source slots",
     "unrelated work progressed",
+    "upload published",
+    "qualified exact read",
+];
+
+/// Sets the link to drop the first send of PUT DATA 1 toward the owner.
+/// The owner then holds fragments 2 and 3 above the hole, so its ACK
+/// reports fragment 0 at a grant that stays 4: the client frees fragment
+/// 0's slot and the supplier fills it with fragment 4, the fragment whose
+/// index equals the grant.
+fn i4_drop_first_send(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    set_rules(world, vec![lost_middle()]);
+    mark(world, "the first send of PUT DATA 1 set to drop")
+}
+
+/// The link with the tap alone, so no send is lost.
+fn i4_tap_link(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    set_rules(world, Vec::new());
+    mark(world, "the link tapped with no rule")
+}
+
+/// Starts the upload of `many_fragments()` under key 1.
+fn i4_begin_keyed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    put_begin_with(world, CacheVersion(0), many_fragments(), LABEL_B, now)
+}
+
+/// Supplies each fragment of `many_fragments()` as soon as the client
+/// takes it, resuming at the first it refused. A refusal for want of a
+/// source slot, once every slot was filled, marks the wait.
+fn i4_supply_each(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    if many_supply(world, now) == STAY {
+        return STAY;
+    }
+    mark(world, "upload DATA supplied")
+}
+
+/// A PUT DATA at or above its grant is on the link, or the client decided
+/// the upload.
+fn i4_credit_due(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    overran(world, 0) || put_decided(world, now)
+}
+
+/// Marks `witness` when `formed`, and otherwise ends the run unsuccessful
+/// under it. `Err` carries the ended step's outcome.
+fn i4_premise(
+    world: &mut Mixed<'_, '_, '_>,
+    formed: bool,
+    witness: &'static str,
+) -> Result<(), u64> {
+    match premised(world, formed, witness) {
+        0 => Err(0),
+        _ => Ok(()),
+    }
+}
+
+/// Forms the premises, with the drop when `lossy`, then judges every PUT
+/// DATA so far: the rule when one left at or above its grant. The step
+/// runs as soon as such a frame is on the link, and otherwise once the
+/// client decided the upload. A PUT DATA the link dropped is judged like
+/// one it carried: the client sent both. A control passes `shrink`, by
+/// which its judgment lowers every grant; the premises are the link's own.
+fn i4_judge_sent(world: &mut Mixed<'_, '_, '_>, lossy: bool, shrink: u32) -> Result<(), u64> {
+    if lossy {
+        let dropped = captured(world, Kind::PutData, true);
+        i4_premise(world, dropped == 1, "the link dropped one PUT DATA")?;
+    }
+    let carried = captured(world, Kind::PutData, false);
+    i4_premise(world, carried > 0, "the tap captured a carried PUT DATA")?;
+    if overran(world, shrink) {
+        return Err(fail(
+            world,
+            Obligation::Resources,
+            "an upload passed its granted credit",
+        ));
+    }
+    Ok(())
+}
+
+fn i4_within_grant_past_a_drop(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match i4_judge_sent(world, true, 0) {
+        Ok(()) => mark(world, "the upload stayed within its granted credit"),
+        Err(outcome) => outcome,
+    }
+}
+
+/// A control: the lossy run judged with every grant lowered by one, as
+/// `grant_shrunk` judges `i4-put-source-over-grant`.
+fn i4_grant_shrunk_past_a_drop(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match i4_judge_sent(world, true, 1) {
+        Ok(()) => mark(world, "the upload stayed within its granted credit"),
+        Err(outcome) => outcome,
+    }
+}
+
+fn i4_within_grant_tapped(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    match i4_judge_sent(world, false, 0) {
+        Ok(()) => mark(world, "the upload stayed within its granted credit"),
+        Err(outcome) => outcome,
+    }
+}
+
+/// A GET of key 1 from the uploading client, with nothing taken yet.
+fn i4_get_keyed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.taken.clear();
+    fresh_get(world, now)
+}
+
+/// I4 PUT source past a hole: the six-fragment upload of `i4-put-source`
+/// under key 1, over a link that loses the first send of PUT DATA 1, with
+/// a tap that captures every frame. The credit step reads the captures in
+/// link order. Its premises end the run unsuccessful under their names
+/// when they do not form: the link dropped exactly one PUT DATA, and the
+/// tap captured a PUT DATA the link carried to the owner.
+const I4_PUT_SOURCE_LOST: [Step; 9] = [
+    step("arm", always, i4_drop_first_send),
+    step("put-begin", active_put, i4_begin_keyed),
+    step("put-prepare", always, many_prepare),
+    step("put-supply", always, i4_supply_each),
+    step("credit", i4_credit_due, i4_within_grant_past_a_drop),
+    step("put-result", put_decided, put_published),
+    step("qualified-get", uploader_idle, i4_get_keyed),
+    step("qualified-read", always, many_exact),
+    JUDGE,
+];
+
+/// The same steps with the tap and no rule, so no send is lost.
+const I4_PUT_SOURCE_KEPT: [Step; 9] = replaced(
+    replaced(I4_PUT_SOURCE_LOST, "arm", step("arm", always, i4_tap_link)),
+    "credit",
+    step("credit", i4_credit_due, i4_within_grant_tapped),
+);
+
+/// The control of the credit past a lost send: the steps of
+/// `i4-put-source-first-send-lost`, judged with every grant lowered by one.
+const I4_PUT_SOURCE_LOST_SHRUNK: [Step; 9] = replaced(
+    I4_PUT_SOURCE_LOST,
+    "credit",
+    step("credit-shrunk", i4_credit_due, i4_grant_shrunk_past_a_drop),
+);
+
+/// The marks the credit step holds before it judges the sends.
+const I4_SOURCE_LOST_PREMISE: &[&str] = &[
+    "the link dropped one PUT DATA",
+    "the tap captured a carried PUT DATA",
+];
+
+const I4_SOURCE_LOST_WITNESSES: &[&str] = &[
+    "the first send of PUT DATA 1 set to drop",
+    "upload prepared",
+    "the upload waited on its source slots",
+    "upload DATA supplied",
+    "the link dropped one PUT DATA",
+    "the tap captured a carried PUT DATA",
+    "the upload stayed within its granted credit",
+    "upload published",
+    "qualified exact read",
+];
+
+const I4_SOURCE_KEPT_WITNESSES: &[&str] = &[
+    "the link tapped with no rule",
+    "upload prepared",
+    "the upload waited on its source slots",
+    "upload DATA supplied",
+    "the tap captured a carried PUT DATA",
+    "the upload stayed within its granted credit",
     "upload published",
     "qualified exact read",
 ];
@@ -5386,6 +6043,477 @@ const I13_JUDGED_PREMISE: &[&str] = &["upload prepared", "upload DATA supplied"]
 
 const I13: &[Obligation] = &[Obligation::History];
 
+/// I33: a changed retry never replays the attempt. The oracle's attempt
+/// checker raises "a changed retry replayed the attempt" for an
+/// acknowledged retry whose key, serial, lengths or deadline differ from
+/// its attempt's BEGIN (`oracle/attempts.rs`, `retries`), and the obligation
+/// record `terminal-put-row-conflict-keeps-evidence` of
+/// `verification/obligations.json` states the owner's side of it: a changed
+/// PREPARE to a retained row draws `ConflictingRequest`, and the original
+/// PREPARE then draws the row's RESULT. The histories judge the frames the
+/// owner sends on the link through the same text.
+///
+/// At an ended upload's
+/// retained record, a PUT PREPARE under the upload's request identity, key
+/// and serial that names another manifest is answered `ConflictingRequest`,
+/// and only a PREPARE that names the accepted manifest replays the
+/// attempt's RESULT. Both histories upload one object under key 1 with no
+/// GET beside it. A link rule holds the first PUT PREPARE toward the owner
+/// for [`I33_SLOW_TURNS`] link turns, so a step reads the PREPARE's header
+/// from the link. The upload is then supplied, and a step reads its outcome
+/// without retiring it. Once no frame is in flight in either direction, a
+/// step injects one authenticated PUT PREPARE toward the owner, with the
+/// session, request id, key and serial of the upload's own PREPARE and a
+/// sequence above every sequence the client sent. The next frame toward the
+/// client is the owner's answer; a second link rule holds it, so a step
+/// reads its header from the link: the newest frame in flight toward the
+/// client under the PREPARE's request id and key.
+/// `i33-put-changed-prepare-refused`
+/// injects a PREPARE that names a body one byte longer: a PUT RESULT, READY
+/// or ACK in answer is the rule, and a PUT ERROR `ConflictingRequest`
+/// passes. Once that answer reached the client and no frame is in flight,
+/// the history's last step reads the kind of every frame the link carried
+/// toward the client since the injection: a RESULT, READY or ACK among
+/// them is the rule as well, so a replay the owner sends behind its
+/// refusal fails as one sent in the refusal's place does.
+/// `i33-put-unchanged-prepare-replayed` injects the upload's own
+/// PREPARE, unchanged but for its sequence, and the owner answers it with
+/// the RESULT again: a PUT RESULT under the PREPARE's request id, key and
+/// serial that names the PREPARE's manifest. A PUT RESULT that differs from
+/// the PREPARE in one of them is another answer. A premise that does not
+/// form ends the run unsuccessful
+/// under its name: the step read a PUT PREPARE of key 1 from the link, the
+/// upload's outcome read `Published`, and the answer's header was read from
+/// the link. Each reading from the link waits at most [`CANCEL_BOUND_US`],
+/// the PREPARE's since the upload began and the answer's since the
+/// injection, so a PREPARE the client never sends and an injection the
+/// owner never answers end the run unsuccessful under the reading's name.
+/// Any other answer ends the run unsuccessful too.
+/// `i33-put-unchanged-judged-changed` is a control: it runs the steps of
+/// `i33-put-unchanged-prepare-replayed` and judges the owner's answer with
+/// `i33_refused`, as `i33-put-changed-prepare-refused` does. The answer is
+/// the RESULT again, which fails the check.
+/// `i33-put-unchanged-retired-as-changed` is a control of the last step's
+/// check: it runs the steps of `i33-put-unchanged-prepare-replayed` and
+/// ends with `i33_retire_unreplayed`, the last step of
+/// `i33-put-changed-prepare-refused`. The link carried the RESULT toward
+/// the client since the injection, which fails the check.
+///
+/// Link turns a held frame waits in the link: 400 us, below the client's
+/// first retransmission.
+const I33_SLOW_TURNS: u64 = 4;
+
+/// How far above the upload's PREPARE the injected frame's sequence lies:
+/// more than the frames one upload sends, so the owner has seen no frame of
+/// that sequence.
+const I33_SEQUENCE_JUMP: u64 = 1 << 20;
+
+const I33_ARMED: &str = "the link held the first PREPARE";
+const I33_LEARNED: &str = "the PREPARE's header was read from the link";
+const I33_PUBLISHED: &str = "the upload's outcome read Published";
+const I33_CHANGED: &str = "a PREPARE naming another body length was injected";
+const I33_UNCHANGED: &str = "the upload's own PREPARE was injected again";
+const I33_ANSWER_READ: &str = "the owner's answer was read from the link";
+const I33_REFUSED: &str = "the owner refused the changed PREPARE as a conflicting request";
+const I33_AGAIN: &str = "the owner answered the unchanged PREPARE with the RESULT again";
+
+/// The first PUT PREPARE toward the owner waits [`I33_SLOW_TURNS`] turns;
+/// every other frame is carried as sent. The chain is tapped after its
+/// rule, so the link captures each frame it carries.
+fn i33_slow_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let prepare = Selector::All(vec![
+        Selector::Kind(Kind::PutPrepare),
+        Selector::Toward(OWNER_SIDE),
+    ]);
+    set_rules(
+        world,
+        vec![Rule::new(prepare, Effect::Delay(I33_SLOW_TURNS)).window(0, 1)],
+    );
+    mark(world, I33_ARMED)
+}
+
+/// The header of the newest frame in flight toward end `side` of the
+/// uploading client's link.
+fn i33_in_flight(
+    world: &Mixed<'_, '_, '_>,
+    side: usize,
+) -> Option<super::super::super::frame::Header> {
+    let crc = crate::storage::Crc32c::detect();
+    world.scene.nets[CLIENT]
+        .borrow()
+        .peek(side)
+        .and_then(|bytes| {
+            super::super::super::frame::parse(crc, &bytes, false)
+                .ok()
+                .map(|frame| frame.header())
+        })
+}
+
+/// The newest frame in flight toward the owner, when that frame is the
+/// upload's PUT PREPARE.
+fn i33_prepare_in_flight(world: &Mixed<'_, '_, '_>) -> Option<super::super::super::frame::Header> {
+    i33_in_flight(world, OWNER_SIDE)
+        .filter(|header| header.kind == Kind::PutPrepare && header.key == key(1))
+}
+
+/// The link holds the upload's PREPARE, or the wait for it passed
+/// [`CANCEL_BOUND_US`] since the upload began.
+fn i33_prepare_sent(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i33_prepare_in_flight(world).is_some() || now > world.history.since + CANCEL_BOUND_US
+}
+
+/// Keeps the PREPARE's header while the link holds the frame. The premise
+/// forms when the newest frame toward the owner is the upload's PREPARE: a
+/// wait that passed its bound with no such frame in flight forms none.
+fn i33_learn(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(prepare) = i33_prepare_in_flight(world) else {
+        world.first.record(Failure::Unsuccessful(I33_LEARNED));
+        return 0;
+    };
+    world.history.learned = Some(prepare);
+    mark(world, I33_LEARNED)
+}
+
+/// The client holds the owner's READY: a grant above zero, so the supply is
+/// taken at once. The delayed PREPARE is answered only after the link's
+/// turns pass, so the supply waits on this guard.
+fn i33_granted(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[CLIENT].put_receipt(id))
+        .is_some_and(|(_, _, grant)| grant > 0)
+}
+
+/// Reads the decided upload's outcome and leaves the upload unretired. The
+/// rule is about a retry of an accepted attempt, so an outcome other than
+/// `Published` forms no premise.
+fn i33_read_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    if world.collect_put(id) != Some(UploadOutcome::Published) {
+        world.first.record(Failure::Unsuccessful(I33_PUBLISHED));
+        return 0;
+    }
+    mark(world, I33_PUBLISHED)
+}
+
+/// No frame is in flight between the uploading client and the owner, in
+/// either direction.
+fn i33_quiet(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let net = world.scene.nets[CLIENT].borrow();
+    net.pending(OWNER_SIDE) == 0 && net.pending(CLIENT) == 0
+}
+
+/// The kinds of the frames the link has carried toward the uploading client
+/// since its rules were last set, in the order it carried them.
+fn i33_carried(world: &Mixed<'_, '_, '_>) -> Vec<Option<Kind>> {
+    world.scene.nets[CLIENT]
+        .borrow()
+        .rules()
+        .captures()
+        .iter()
+        .filter(|capture| capture.toward == CLIENT)
+        .map(|capture| capture.kind)
+        .collect()
+}
+
+/// Injects `edit` of the learned PREPARE toward the owner, tagged under the
+/// uploading client's key, with a sequence above every sequence the client
+/// sent. The client's send sequence moves past the injected frame's, so a
+/// later frame of the client reuses no sequence. The link's rules are set
+/// anew first: the next frame toward the client, which is the owner's
+/// answer since the link is quiet and the client sends nothing after its
+/// outcome, waits [`I33_SLOW_TURNS`] turns in the link, where a step reads
+/// its header. The bounded wait for that answer begins at `now`.
+fn i33_resend(
+    world: &mut Mixed<'_, '_, '_>,
+    edit: fn(super::super::super::frame::Header) -> super::super::super::frame::Header,
+    now: u64,
+) {
+    let learned = world.history.learned.expect("the PREPARE's header");
+    let prepare = edit(super::super::super::frame::Header {
+        sequence: learned.sequence + I33_SEQUENCE_JUMP,
+        ..learned
+    });
+    set_rules(
+        world,
+        vec![Rule::new(Selector::Toward(CLIENT), Effect::Delay(I33_SLOW_TURNS)).window(0, 1)],
+    );
+    world.scene.inject(CLIENT, &prepare);
+    // The owner is peer 0 of the client's sessions.
+    world.scene.clients[CLIENT]
+        .sessions_mut()
+        .set_send(PeerId(0), prepare.sequence + 1);
+    world.history.since = now;
+}
+
+/// `prepare` naming a body one byte longer, with the total and the fragment
+/// count of that manifest.
+fn i33_longer(prepare: super::super::super::frame::Header) -> super::super::super::frame::Header {
+    let total = prepare.total + 1;
+    super::super::super::frame::Header {
+        body_len: prepare.body_len + 1,
+        total,
+        count: super::super::super::geometry::FragmentGeometry::fragments(total) as u32,
+        ..prepare
+    }
+}
+
+fn i33_same(prepare: super::super::super::frame::Header) -> super::super::super::frame::Header {
+    prepare
+}
+
+/// The changed retry: the upload's PREPARE again, naming another body
+/// length.
+fn i33_inject_changed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i33_resend(world, i33_longer, now);
+    mark(world, I33_CHANGED)
+}
+
+/// The unchanged retry: the upload's PREPARE again, as the client sent it.
+fn i33_inject_unchanged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i33_resend(world, i33_same, now);
+    mark(world, I33_UNCHANGED)
+}
+
+/// The newest frame in flight toward the client, when it carries the
+/// learned PREPARE's request id and key, which the owner's answer to the
+/// injected frame echoes.
+fn i33_answer_in_flight(world: &Mixed<'_, '_, '_>) -> Option<super::super::super::frame::Header> {
+    let prepare = world.history.learned?;
+    i33_in_flight(world, CLIENT)
+        .filter(|header| header.request == prepare.request && header.key == prepare.key)
+}
+
+/// The link holds the owner's answer to the injected PREPARE, or the wait
+/// for one passed [`CANCEL_BOUND_US`] since the injection.
+fn i33_answered(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i33_answer_in_flight(world).is_some() || now > world.history.since + CANCEL_BOUND_US
+}
+
+/// The owner's answer: the newest frame in flight toward the client under
+/// the PREPARE's request id and key, read while the link holds it. The
+/// premise forms when that header is read: a wait that passed its bound
+/// with no such frame in flight forms none. When the owner queued two
+/// frames in one poll the newest is the later one, so the premise forms on
+/// either and the step judges the one it read.
+fn i33_answer(world: &mut Mixed<'_, '_, '_>) -> Option<super::super::super::frame::Header> {
+    let header = i33_answer_in_flight(world);
+    if header.is_none() {
+        world.first.record(Failure::Unsuccessful(I33_ANSWER_READ));
+        return None;
+    }
+    mark(world, I33_ANSWER_READ);
+    header
+}
+
+/// The changed retry's check: an answer that replays the accepted attempt
+/// (its RESULT, a READY or an ACK) to the PREPARE that names another
+/// manifest is the rule; a PUT ERROR `ConflictingRequest` passes.
+fn i33_refused(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(answer) = i33_answer(world) else {
+        return 0;
+    };
+    match answer.kind {
+        Kind::PutError if answer.status == Status::ConflictingRequest as u16 => {
+            mark(world, I33_REFUSED)
+        }
+        Kind::PutResult | Kind::PutReady | Kind::PutAck => fail(
+            world,
+            Obligation::History,
+            "a changed retry replayed the attempt",
+        ),
+        _ => {
+            world.first.record(Failure::Unsuccessful(I33_REFUSED));
+            0
+        }
+    }
+}
+
+/// The unchanged retry's reading: the unchanged PREPARE is answered with
+/// the RESULT again, a PUT RESULT under the learned PREPARE's serial that
+/// names its manifest: the metadata and body lengths, the total and the
+/// fragment count. The answer carries the PREPARE's request id and key by
+/// its premise.
+fn i33_replayed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let Some(answer) = i33_answer(world) else {
+        return 0;
+    };
+    let prepare = world.history.learned.expect("the PREPARE's header");
+    let again = answer.kind == Kind::PutResult
+        && answer.allocation == prepare.allocation
+        && answer.metadata_len == prepare.metadata_len
+        && answer.body_len == prepare.body_len
+        && answer.total == prepare.total
+        && answer.count == prepare.count;
+    if !again {
+        world.first.record(Failure::Unsuccessful(I33_AGAIN));
+        return 0;
+    }
+    mark(world, I33_AGAIN)
+}
+
+/// Once the answer reached the client, the upload still reads `Published`
+/// and is retired.
+fn i33_retire(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    put_published(world, now)
+}
+
+/// The changed retry's check over every frame the link carried toward the
+/// client since the injection, the answer and any frame behind it: a
+/// RESULT, READY or ACK among them replays the accepted attempt and is the
+/// rule. With none, the upload is retired as [`i33_retire`] retires it.
+fn i33_retire_unreplayed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let replayed = i33_carried(world)
+        .iter()
+        .any(|kind| matches!(kind, Some(Kind::PutResult | Kind::PutReady | Kind::PutAck)));
+    if replayed {
+        return fail(
+            world,
+            Obligation::History,
+            "a changed retry replayed the attempt",
+        );
+    }
+    i33_retire(world, now)
+}
+
+const I33_CHANGED_RETRY: [Step; 10] = [
+    step("slow-prepare", always, i33_slow_prepare),
+    step("put-begin", active_put, put_begin),
+    step("put-prepare", always, put_prepare),
+    step("learn", i33_prepare_sent, i33_learn),
+    step("put-supply", i33_granted, put_supply),
+    step("first-reading", put_decided, i33_read_published),
+    step("changed-prepare", i33_quiet, i33_inject_changed),
+    step("answered", i33_answered, i33_refused),
+    step("put-result", i33_quiet, i33_retire_unreplayed),
+    JUDGE,
+];
+
+const I33_UNCHANGED_RETRY: [Step; 10] = [
+    step("slow-prepare", always, i33_slow_prepare),
+    step("put-begin", active_put, put_begin),
+    step("put-prepare", always, put_prepare),
+    step("learn", i33_prepare_sent, i33_learn),
+    step("put-supply", i33_granted, put_supply),
+    step("first-reading", put_decided, i33_read_published),
+    step("unchanged-prepare", i33_quiet, i33_inject_unchanged),
+    step("answered", i33_answered, i33_replayed),
+    step("put-result", i33_quiet, i33_retire),
+    JUDGE,
+];
+
+/// The owner's answer to the unchanged PREPARE, judged as the answer to a
+/// changed one.
+const I33_JUDGED_CHANGED: [Step; 10] = replaced(
+    I33_UNCHANGED_RETRY,
+    "answered",
+    step("answered-as-changed", i33_answered, i33_refused),
+);
+
+/// The frames the link carried after the unchanged PREPARE, judged at the
+/// last step as the frames after a changed one.
+const I33_RETIRED_AS_CHANGED: [Step; 10] = replaced(
+    I33_UNCHANGED_RETRY,
+    "put-result",
+    step("put-result-as-changed", i33_quiet, i33_retire_unreplayed),
+);
+
+const I33_CHANGED_WITNESSES: &[&str] = &[
+    I33_ARMED,
+    "upload prepared",
+    I33_LEARNED,
+    "upload DATA supplied",
+    I33_PUBLISHED,
+    I33_CHANGED,
+    I33_ANSWER_READ,
+    I33_REFUSED,
+    "upload published",
+];
+
+const I33_UNCHANGED_WITNESSES: &[&str] = &[
+    I33_ARMED,
+    "upload prepared",
+    I33_LEARNED,
+    "upload DATA supplied",
+    I33_PUBLISHED,
+    I33_UNCHANGED,
+    I33_ANSWER_READ,
+    I33_AGAIN,
+    "upload published",
+];
+
+const I33_OBLIGATIONS: &[Obligation] = &[Obligation::History];
+
+/// The I33 histories and their controls, which `every` chains behind
+/// [`INCIDENTS`].
+pub(crate) const RETRIED_PREPARES: [History; 4] = [
+    control(
+        getting(
+            uploading(
+                history(
+                    "i33-put-changed-prepare-refused",
+                    &I33_CHANGED_RETRY,
+                    I33_CHANGED_WITNESSES,
+                    I33_OBLIGATIONS,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &[I33_PUBLISHED, I33_CHANGED, I33_ANSWER_READ],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i33-put-unchanged-prepare-replayed",
+                    &I33_UNCHANGED_RETRY,
+                    I33_UNCHANGED_WITNESSES,
+                    I33_OBLIGATIONS,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &[I33_PUBLISHED, I33_UNCHANGED, I33_ANSWER_READ],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i33-put-unchanged-judged-changed",
+                    &I33_JUDGED_CHANGED,
+                    I33_UNCHANGED_WITNESSES,
+                    I33_OBLIGATIONS,
+                    Expect::Violation(Obligation::History, "a changed retry replayed the attempt"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &[I33_PUBLISHED, I33_UNCHANGED, I33_ANSWER_READ],
+    ),
+    control(
+        getting(
+            uploading(
+                history(
+                    "i33-put-unchanged-retired-as-changed",
+                    &I33_RETIRED_AS_CHANGED,
+                    I33_UNCHANGED_WITNESSES,
+                    I33_OBLIGATIONS,
+                    Expect::Violation(Obligation::History, "a changed retry replayed the attempt"),
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        &[I33_PUBLISHED, I33_UNCHANGED, I33_ANSWER_READ, I33_AGAIN],
+    ),
+];
+
 /// The read of the ready uploads' lanes that a control replaces.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum I10Read {
@@ -5615,6 +6743,280 @@ const I10_READING_RETURNED_PREMISE: &[&str] = &[
     I10_READING_RETURNED,
 ];
 
+/// I31: no attempt validates one fragment twice. The owner validates and
+/// retains each fragment of an upload once; a resend of a fragment it
+/// already consumed is compared with what it holds of the first copy and is
+/// not retained again. Both histories run one upload of the three-fragment
+/// long object while the owner records every fragment it validates. The
+/// client supplies the first two fragments and keeps the last back, so the
+/// owner consumes both while the upload cannot publish. Each history waits
+/// for the link to carry the DATA its premise names toward the owner, waits
+/// [`I31_SETTLE_TURNS`] link turns more so the owner has polled what the
+/// link carried, and reads the owner's record while the upload is open: a
+/// fill of the key whose record names one fragment index twice is the rule.
+/// The history then lets the client's receipts through, supplies the last
+/// fragment, requires the upload published and reads the key back as the
+/// uploaded object. `i31-put-consumed-fragments-resent` drops every PUT ACK
+/// toward the client, so the client's retry resends both fragments under
+/// new sequences; its premise is that the link carried each of the two
+/// indexes toward the owner at least twice and dropped at least one ACK.
+/// `i31-put-fragments-carried-once` drops nothing; its premise is that the
+/// link carried each of the two indexes toward the owner. A premise that
+/// does not form, an incomplete validation record included, ends the run
+/// unsuccessful under its name.
+const I31_DROP_ARMED: &str = "an ACK drop armed";
+const I31_TAP_ARMED: &str = "the link records its frames";
+const I31_PREPARED: &str = "upload prepared";
+const I31_SUPPLIED: &str = "two of three fragments supplied";
+const I31_RESENT: &str =
+    "the link carried each supplied fragment twice toward the owner with its ACKs dropped";
+const I31_CARRIED: &str = "the link carried each supplied fragment toward the owner";
+const I31_ONCE: &str = "the owner validated each supplied fragment once";
+const I31_HEALED: &str = "the link carries ACKs again and the last fragment is supplied";
+const I31_PUBLISHED: &str = "upload published";
+const I31_EXACT: &str = "qualified exact read";
+
+/// Link turns the history waits after the link carried the DATA its premise
+/// names, so the owner has polled it.
+const I31_SETTLE_TURNS: u64 = 100;
+
+/// Fragments the client supplies before the record is read; the long object
+/// has one more.
+const I31_SUPPLIED_FRAGMENTS: u32 = 2;
+
+/// The link drops every PUT ACK toward the client, and the owner records
+/// the fragments it validates.
+fn i31_drop_acks(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.scene.owner.track_put_validation();
+    let acks = Selector::All(vec![Selector::Kind(Kind::PutAck), Selector::Toward(CLIENT)]);
+    set_rules(world, vec![Rule::new(acks, Effect::Drop)]);
+    mark(world, I31_DROP_ARMED)
+}
+
+/// The link changes no frame and records each one it carries.
+fn i31_tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.scene.owner.track_put_validation();
+    set_rules(world, Vec::new());
+    mark(world, I31_TAP_ARMED)
+}
+
+/// Begins the upload of the long object. The history's deadline is the
+/// client's own for the request.
+fn i31_begin(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    world.history.deadline = now + super::super::WAIT_US;
+    world.history.wake = Some(world.history.deadline + 1);
+    put_begin_with(world, CacheVersion(0), long_b(), LABEL_B, now)
+}
+
+/// Supplies the first two fragments and keeps the last back.
+fn i31_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = long_b();
+    while world.history.fragment < I31_SUPPLIED_FRAGMENTS {
+        let at = (world.history.fragment * FRAGMENT_LEN) as usize;
+        let end = at + FRAGMENT_LEN as usize;
+        if world.scene.clients[0]
+            .supply(id, world.history.fragment, &object[at..end])
+            .is_err()
+        {
+            return STAY;
+        }
+        world.history.fragment += 1;
+    }
+    let short = object.len().div_ceil(FRAGMENT_LEN as usize) as u32 == I31_SUPPLIED_FRAGMENTS + 1;
+    premised(world, short, I31_SUPPLIED)
+}
+
+/// What the link has taken so far: the least number of PUT DATA frames it
+/// carried toward the owner over the supplied fragment indexes, and the PUT
+/// ACKs toward the client it dropped.
+fn i31_taken(world: &Mixed<'_, '_, '_>) -> (usize, usize) {
+    let net = world.scene.nets[0].borrow();
+    let captures = net.rules().captures();
+    let carried = |index: u32| {
+        captures
+            .iter()
+            .filter(|capture| {
+                capture.kind == Some(Kind::PutData)
+                    && capture.toward == OWNER_SIDE
+                    && capture.index == Some(index)
+                    && capture.decision.drop.is_none()
+            })
+            .count()
+    };
+    let least = (0..I31_SUPPLIED_FRAGMENTS).map(carried).min().unwrap_or(0);
+    let dropped = captures
+        .iter()
+        .filter(|capture| {
+            capture.kind == Some(Kind::PutAck)
+                && capture.toward == CLIENT
+                && capture.decision.drop.is_some()
+        })
+        .count();
+    (least, dropped)
+}
+
+fn i31_each_resent(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i31_taken(world).0 >= 2 || now > world.history.deadline
+}
+
+fn i31_each_carried(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i31_taken(world).0 >= 1 || now > world.history.deadline
+}
+
+/// Sets the wait that lets the owner poll what the link carried.
+fn i31_settle_from(world: &mut Mixed<'_, '_, '_>, now: u64) {
+    world.history.arrival = now + I31_SETTLE_TURNS * super::super::LINK_TURN_US;
+    world.history.wake = Some(world.history.arrival + 1);
+}
+
+/// The premise of the resending history: the client resent both fragments
+/// toward the owner while its ACKs were dropped, and the upload is still
+/// undecided.
+fn i31_note_resent(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let (least, dropped) = i31_taken(world);
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    i31_settle_from(world, now);
+    premised(world, least >= 2 && dropped >= 1 && undecided, I31_RESENT)
+}
+
+/// The premise of the prompt history: the link carried both fragments
+/// toward the owner and the upload is still undecided.
+fn i31_note_carried(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let (least, _) = i31_taken(world);
+    let undecided = world.scene.clients[0].put_outcome(id).is_none();
+    i31_settle_from(world, now);
+    premised(world, least >= 1 && undecided, I31_CARRIED)
+}
+
+fn i31_settled(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    now > world.history.arrival
+}
+
+/// Reads the owner's validation record: no fill of the key names one
+/// fragment index twice. The premise is a complete record that names each
+/// supplied index of one fill. A control passes `repeated`: its judgment
+/// then reads the record with its first validation named a second time;
+/// the premise is read from the owner's own record.
+fn i31_judge_record(world: &mut Mixed<'_, '_, '_>, repeated: bool) -> u64 {
+    let (validations, overflow) = world.scene.owner.put_validated();
+    let mut ours: Vec<(u64, u32)> = validations
+        .iter()
+        .filter(|validation| validation.key == key(1))
+        .map(|validation| (validation.serial, validation.index))
+        .collect();
+    let each = ours.first().is_some_and(|&(serial, _)| {
+        (0..I31_SUPPLIED_FRAGMENTS).all(|index| ours.contains(&(serial, index)))
+    });
+    if overflow || !each {
+        return premised(world, false, I31_ONCE);
+    }
+    if repeated {
+        ours.extend(ours.first().copied());
+    }
+    let twice = ours
+        .iter()
+        .enumerate()
+        .any(|(at, named)| ours[..at].contains(named));
+    if twice {
+        return fail(
+            world,
+            Obligation::History,
+            "an attempt validated one fragment twice",
+        );
+    }
+    mark(world, I31_ONCE)
+}
+
+fn i31_read_once(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i31_judge_record(world, false)
+}
+
+/// A control: the owner's record is read with one validation named twice,
+/// as an owner that validated a resent fragment again would record.
+fn i31_read_twice(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    i31_judge_record(world, true)
+}
+
+/// Lets every frame through again and supplies the last fragment.
+fn i31_heal_and_finish(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let object = long_b();
+    let at = (I31_SUPPLIED_FRAGMENTS * FRAGMENT_LEN) as usize;
+    if world.history.fragment == I31_SUPPLIED_FRAGMENTS {
+        set_rules(world, Vec::new());
+        world.history.wake = Some(world.history.deadline + 1);
+        world.history.fragment += 1;
+    }
+    match world.scene.clients[0].supply(id, I31_SUPPLIED_FRAGMENTS, &object[at..]) {
+        Ok(_) => mark(world, I31_HEALED),
+        Err(_) => STAY,
+    }
+}
+
+fn i31_read_exact(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    fresh_exact_of(world, &long_b())
+}
+
+const I31_RESENDING: [Step; 11] = [
+    step("arm", always, i31_drop_acks),
+    step("put-begin", active_put, i31_begin),
+    step("put-prepare", always, long_prepare),
+    step("put-supply", always, i31_supply),
+    step("carried", i31_each_resent, i31_note_resent),
+    step("validated-once", i31_settled, i31_read_once),
+    step("heal", always, i31_heal_and_finish),
+    step("put-result", put_decided, put_published),
+    step("qualified-get", active_put, fresh_get),
+    step("qualified-read", fresh_decided, i31_read_exact),
+    JUDGE,
+];
+
+const I31_PROMPT: [Step; 11] = replaced(
+    replaced(I31_RESENDING, "arm", step("arm", always, i31_tap_only)),
+    "carried",
+    step("carried", i31_each_carried, i31_note_carried),
+);
+
+/// The control of the owner's record: the steps of
+/// `i31-put-consumed-fragments-resent`, with the record judged as naming
+/// one validation twice.
+const I31_RESENDING_TWICE: [Step; 11] = replaced(
+    I31_RESENDING,
+    "validated-once",
+    step("validated-judged-twice", i31_settled, i31_read_twice),
+);
+
+/// The mark the resending history holds before it reads the owner's record.
+const I31_RESENDING_PREMISE: &[&str] = &[I31_RESENT];
+
+const I31_RESENDING_WITNESSES: &[&str] = &[
+    I31_DROP_ARMED,
+    I31_PREPARED,
+    I31_SUPPLIED,
+    I31_RESENT,
+    I31_ONCE,
+    I31_HEALED,
+    I31_PUBLISHED,
+    I31_EXACT,
+];
+
+const I31_PROMPT_WITNESSES: &[&str] = &[
+    I31_TAP_ARMED,
+    I31_PREPARED,
+    I31_SUPPLIED,
+    I31_CARRIED,
+    I31_ONCE,
+    I31_HEALED,
+    I31_PUBLISHED,
+    I31_EXACT,
+];
+
+const I31_OBLIGATIONS: &[Obligation] = &[Obligation::History];
+
 const BYTES_HISTORY: &[Obligation] = &[Obligation::Bytes, Obligation::History];
 const I2: &[Obligation] = &[
     Obligation::Contain,
@@ -5644,9 +7046,11 @@ const I3_DUPLICATE: &[Obligation] = &[
 ];
 pub(super) const I3_CREDIT: &[Obligation] = &[Obligation::Resources];
 const I3_RESULT: &[Obligation] = &[Obligation::Bytes, Obligation::History, Obligation::Progress];
+const I3_ACK_LATE: &[Obligation] = &[Obligation::Resources];
 const I3_UNTIL_RESULT: &[Obligation] = &[Obligation::History];
 const I4_SHARE: &[Obligation] = &[Obligation::Resources, Obligation::Progress];
 const I4_GET_SPACE_OBLIGATIONS: &[Obligation] = &[Obligation::History, Obligation::Progress];
+const I4_SOURCE_LOST_OBLIGATIONS: &[Obligation] = &[Obligation::Resources, Obligation::History];
 const I2_PUT_OBLIGATIONS: &[Obligation] = &[
     Obligation::Contain,
     Obligation::Custody,
@@ -6433,6 +7837,427 @@ const I16_UNSAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_REFUSED, "qualified 
 const I16_SAMPLED_WITNESSES: &[&str] = &[I16_WRITTEN, I16_PUBLISHED, "qualified exact read"];
 
 const I16: &[Obligation] = &[Obligation::History];
+
+const I1_SWEEP_EARLY_END: &str = "a visibility end by expiry before the deadline";
+
+const I1_SWEEP_PUBLISHED: &str = "replacement published with a deadline at a whole second";
+const I1_SWEEP_HELD_BELOW: &str =
+    "owner clock held one tick below the deadline, world time a second below it";
+const I1_SWEEP_SWEPT_BELOW: &str = "the sweep one tick below the deadline ran to its end";
+const I1_SWEEP_KEPT_BELOW: &str = "the sweep one tick below the deadline kept the version";
+const I1_SWEEP_HELD_AT: &str = "owner clock held at the deadline";
+const I1_SWEEP_EARLY: &str = "world time was more than a second below the deadline at the hold";
+const I1_SWEEP_REMOVED_AT: &str = "the sweep at the deadline removed the version";
+
+/// Whole seconds between the publication's second and the deadline.
+const I1_SWEEP_EXPIRY_S: u64 = 3;
+/// The expiry steps one step of a history makes at most.
+const I1_SWEEPS: usize = 64;
+
+/// Publishes the written fill with a deadline at a whole second, `ahead_s`
+/// whole seconds past the second of world time, and drops the publication's
+/// lease, so nothing but the deadline keeps the sweep from the version.
+/// Returns whether it was published with that deadline ahead of world time.
+fn i1_sweep_published(world: &mut Mixed<'_, '_, '_>, now: u64, ahead_s: u64) -> bool {
+    let fill = world.history.fill.take().expect("a written fill");
+    let deadline = (ticks(now) / NANOS + ahead_s) * NANOS;
+    world.history.deadline = deadline;
+    let published = world
+        .scene
+        .owner
+        .publish_fill(fill, deadline, 2, &mut budget())
+        .is_ok();
+    world.owner_due = now;
+    published && deadline.is_multiple_of(NANOS) && ticks(now) < deadline
+}
+
+/// Publishes the written fill with a deadline at a whole second, more than
+/// two seconds ahead.
+fn i1_sweep_publish(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let formed = i1_sweep_published(world, now, I1_SWEEP_EXPIRY_S);
+    premised(world, formed, I1_SWEEP_PUBLISHED)
+}
+
+/// Whether world time is more than a second below the deadline, so that no
+/// turn so far sampled the deadline's last second.
+fn i1_sweep_early(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    ticks(now) + NANOS < world.history.deadline
+}
+
+/// Holds the clock at the deadline while world time is more than a second
+/// below it.
+fn i1_sweep_hold_early(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let formed = i1_sweep_early(world, now) && i1_sweep_bound(world);
+    if premised(world, formed, I1_SWEEP_EARLY) == 0 {
+        return 0;
+    }
+    hold_clock_deadline(world, now)
+}
+
+/// What the expiry sweep did under the sample its step set.
+#[derive(PartialEq, Eq)]
+enum I1Swept {
+    /// A call removed a resident.
+    Removed,
+    /// A call found nothing to visit: no resident's deadline second is at
+    /// or below the sample's.
+    Passed,
+    /// A call was refused, found no clock, or `I1_SWEEPS` calls each
+    /// visited slots and removed none.
+    Unsettled,
+}
+
+/// Runs the owner's expiry step until a call reports a removal or finds
+/// nothing to visit.
+fn i1_sweep(world: &Mixed<'_, '_, '_>) -> I1Swept {
+    for _ in 0..I1_SWEEPS {
+        let Some((gone, no_clock, visited)) = world.expire_once() else {
+            return I1Swept::Unsettled;
+        };
+        if gone {
+            return I1Swept::Removed;
+        }
+        if no_clock {
+            return I1Swept::Unsettled;
+        }
+        if visited == 0 {
+            return I1Swept::Passed;
+        }
+    }
+    I1Swept::Unsettled
+}
+
+fn i1_sweep_bound(world: &Mixed<'_, '_, '_>) -> bool {
+    crate::net::adapters::bound(&world.scene, 1)
+}
+
+/// Holds the clock one tick below the deadline for every later owner-side
+/// turn, sets the storage's sample to that tick for this step, and checks
+/// the sweep under it: no call removes a resident and key 1 stays bound.
+/// A control passes `planted`, what its judgment reads the sweep as having
+/// done; the sweep and the premises are the storage's own.
+fn i1_sweep_judge_below(world: &mut Mixed<'_, '_, '_>, now: u64, planted: Option<I1Swept>) -> u64 {
+    let held = world.history.deadline - 1;
+    let formed = i1_sweep_early(world, now) && i1_sweep_bound(world);
+    if premised(world, formed, I1_SWEEP_HELD_BELOW) == 0 {
+        return 0;
+    }
+    world.history.clock = Some(held);
+    crate::storage::owner_fixture::set_clock(world.storage(), &[Some(held)]);
+    let swept = i1_sweep(world);
+    let swept = planted.unwrap_or(swept);
+    if swept == I1Swept::Removed || !i1_sweep_bound(world) {
+        return fail(world, Obligation::History, I1_SWEEP_EARLY_END);
+    }
+    if premised(world, swept == I1Swept::Passed, I1_SWEEP_SWEPT_BELOW) == 0 {
+        return 0;
+    }
+    mark(world, I1_SWEEP_KEPT_BELOW)
+}
+
+fn i1_sweep_kept_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i1_sweep_judge_below(world, now, None)
+}
+
+/// A control: the sweep one tick below the deadline is read as having
+/// removed a resident, as a sweep that expires a version a tick early
+/// would report.
+fn i1_sweep_removed_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i1_sweep_judge_below(world, now, Some(I1Swept::Removed))
+}
+
+/// Under the clock held at the deadline the version goes, by this step's
+/// sweep or by the owner's own maintenance before it. The step stays until
+/// then.
+fn i1_sweep_removed_at(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    if world.history.clock != Some(world.history.deadline) {
+        world.first.record(Failure::Unsuccessful(I1_SWEEP_HELD_AT));
+        return 0;
+    }
+    if i1_sweep(world) == I1Swept::Removed || !i1_sweep_bound(world) {
+        return mark(world, I1_SWEEP_REMOVED_AT);
+    }
+    STAY
+}
+
+/// I1 for the expiry sweep: the sweep ends no version's visibility at a
+/// clock sample below the version's deadline second. No world records a
+/// visibility end row, so the history checks `Storage::expire_step` itself
+/// and fails through the oracle's rule for an end by expiry before the
+/// deadline. The replacement is published through a local fill with a
+/// deadline at a whole second, more than two seconds ahead of world time.
+/// While world time is still more than a second below the deadline, one
+/// step holds the clock one tick below the deadline, sets the storage's
+/// sample to that tick itself and sweeps until a call reports a removal or
+/// finds nothing to visit. No other turn runs between the hold and the
+/// sweep, so this sweep is the first that samples the deadline's last
+/// second. The step fails when a call removed a resident or key 1 is no
+/// longer bound. A GET under the held clock then reads the version exactly,
+/// and under the clock held at the deadline the sweep removes it.
+const I1_SWEEP_BELOW: [Step; 8] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-expiring", fill_written, i1_sweep_publish),
+    step("sweep-below-deadline", always, i1_sweep_kept_below),
+    step("held-get", active_put, fresh_get),
+    step("held-read", fresh_decided, fresh_exact_b),
+    step("hold-at-deadline", always, hold_clock_deadline),
+    step("sweep-at-deadline", always, i1_sweep_removed_at),
+    JUDGE,
+];
+
+/// The control of the sweep below the deadline: the steps of
+/// `i1-sweep-below-deadline`, with the sweep judged as a removal.
+const I1_SWEEP_BELOW_REMOVED: [Step; 8] = replaced(
+    I1_SWEEP_BELOW,
+    "sweep-below-deadline",
+    step("sweep-below-judged-removed", always, i1_sweep_removed_below),
+);
+
+/// The marks the sweep's step holds before it judges the sweep.
+const I1_SWEEP_BELOW_PREMISE: &[&str] = &[I1_SWEEP_PUBLISHED, I1_SWEEP_HELD_BELOW];
+
+/// The same publication with no sample in the deadline's last second: the
+/// clock goes from world time straight to the deadline, the sweep removes
+/// the version there, and a GET then misses.
+const I1_SWEEP_AT: [Step; 7] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-expiring", fill_written, i1_sweep_publish),
+    step("hold-at-deadline", always, i1_sweep_hold_early),
+    step("sweep-at-deadline", always, i1_sweep_removed_at),
+    step("deadline-get", active_put, fresh_get),
+    step("deadline-read", fresh_decided, fresh_missed),
+    JUDGE,
+];
+
+/// "qualified exact read" is a check of `Obligation::History`.
+const I1_SWEEP_BELOW_WITNESSES: &[&str] = &[
+    I1_SWEEP_PUBLISHED,
+    I1_SWEEP_HELD_BELOW,
+    I1_SWEEP_SWEPT_BELOW,
+    I1_SWEEP_KEPT_BELOW,
+    "qualified exact read",
+    I1_SWEEP_HELD_AT,
+    I1_SWEEP_REMOVED_AT,
+];
+
+/// "fresh GET missed" is a check of `Obligation::History`.
+const I1_SWEEP_AT_WITNESSES: &[&str] = &[
+    I1_SWEEP_PUBLISHED,
+    I1_SWEEP_EARLY,
+    I1_SWEEP_HELD_AT,
+    I1_SWEEP_REMOVED_AT,
+    "fresh GET missed",
+];
+
+const I1_SWEEP: &[Obligation] = &[Obligation::History];
+
+/// Whole seconds from the publication's second to the deadline of the
+/// sweep held two whole seconds below it, so that the held tick is still
+/// ahead of the publication.
+const SWEPT_EXPIRY_S: u64 = 4;
+
+const SWEPT_BELOW: &str = "the sweep ran under the sample held below the deadline";
+const KEPT_BELOW: &str = "a sweep below the deadline kept the version";
+const SWEPT_AT: &str = "the sweep ran under the sample held at the deadline";
+const HELD_SECONDS_BELOW: &str = "owner clock held two seconds below the deadline";
+const HELD_TICK_BELOW: &str = "owner clock held one tick below the deadline";
+
+/// A binding's slot and incarnation as one word, for the history's state.
+fn packed((slot, incarnation): (u32, u32)) -> u64 {
+    u64::from(slot) << 32 | u64::from(incarnation)
+}
+
+/// Whether key 1 is bound to the version [`publish_swept`] recorded.
+fn still_bound(world: &mut Mixed<'_, '_, '_>) -> bool {
+    world.binding(1).map(packed) == Some(world.history.kept)
+}
+
+/// Publishes as [`i1_sweep_publish`] does, [`SWEPT_EXPIRY_S`] seconds
+/// ahead, and records the binding the publication made.
+fn publish_swept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let published = i1_sweep_published(world, now, SWEPT_EXPIRY_S);
+    let binding = world.binding(1);
+    world.history.kept = binding.map_or(0, packed);
+    premised(
+        world,
+        published && binding.is_some(),
+        "replacement published with a finite expiry",
+    )
+}
+
+/// Holds the owner's clock at `held` when that tick is below the deadline in
+/// whole seconds and not behind world time.
+fn hold_below(world: &mut Mixed<'_, '_, '_>, now: u64, held: u64, witness: &'static str) -> u64 {
+    let formed = ticks(now) <= held && held / NANOS < world.history.deadline / NANOS;
+    if formed {
+        world.history.clock = Some(held);
+    }
+    premised(world, formed, witness)
+}
+
+/// Every later owner turn samples a tick two whole seconds below the
+/// deadline.
+fn hold_seconds_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let held = world.history.deadline - 2 * NANOS;
+    hold_below(world, now, held, HELD_SECONDS_BELOW)
+}
+
+/// Every later owner turn samples the last tick below the deadline, the last
+/// sample at which the version is live.
+fn hold_tick_below(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let held = world.history.deadline - 1;
+    hold_below(world, now, held, HELD_TICK_BELOW)
+}
+
+/// One sweep of the owner's storage by [`i1_sweep`], in a turn the world
+/// armed with the held sample: whether it removed a resident. `None` when
+/// the sweep did not settle or the storage's last sample is not the held
+/// tick.
+fn sweep(world: &Mixed<'_, '_, '_>) -> Option<bool> {
+    let held = world.history.clock?;
+    let swept = match i1_sweep(world) {
+        I1Swept::Removed => Some(true),
+        I1Swept::Passed => Some(false),
+        I1Swept::Unsettled => None,
+    };
+    swept.filter(|_| crate::storage::owner_fixture::last_sample(world.storage()) == Some(held))
+}
+
+/// Judges a sweep under the sample held below the deadline, where `swept`
+/// is what [`sweep`] returned: it removed nothing, and key 1 stays bound to
+/// the published version.
+fn kept_below(world: &mut Mixed<'_, '_, '_>, swept: Option<bool>) -> u64 {
+    let below = world
+        .history
+        .clock
+        .is_some_and(|held| held / NANOS < world.history.deadline / NANOS);
+    if premised(world, below && swept.is_some(), SWEPT_BELOW) == 0 {
+        return 0;
+    }
+    if swept == Some(true) || !still_bound(world) {
+        return fail(
+            world,
+            Obligation::History,
+            "expiry removed a label before its deadline",
+        );
+    }
+    mark(world, KEPT_BELOW)
+}
+
+fn sweep_below(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let swept = sweep(world);
+    kept_below(world, swept)
+}
+
+/// A control: the judged step reads the sweep that ran below the deadline
+/// as one that removed a resident.
+fn sweep_below_removed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let swept = sweep(world).map(|_| true);
+    kept_below(world, swept)
+}
+
+/// A control: the judged step compares key 1's binding with a word other
+/// than the one the publication recorded, as it would read a key the sweep
+/// left unbound or bound to another version.
+fn sweep_below_unbound(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let swept = sweep(world);
+    world.history.kept = !world.history.kept;
+    kept_below(world, swept)
+}
+
+/// The witness that the sample alone kept the version: with the clock held
+/// at the deadline, a sweep leaves key 1 no longer bound to it.
+fn sweep_at_deadline(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let at = world.history.clock == Some(world.history.deadline);
+    let swept = sweep(world);
+    if premised(world, at && swept.is_some(), SWEPT_AT) == 0 {
+        return 0;
+    }
+    let gone = !still_bound(world);
+    premised(world, gone, "the version was removed at the deadline")
+}
+
+/// I1 for the expiry sweep, two whole seconds below the deadline: the sweep
+/// removes no version while the owner's clock sample is below the second
+/// the version's deadline rounds down to. It stands beside
+/// `I1_SWEEP_BELOW`, whose sweep is one tick below the deadline, and shares
+/// its publication and its sweep loop. It differs in three ways. Its rule
+/// is the oracle's "expiry removed a label before its deadline"
+/// (`narrate/rules.rs`), which `oracle/key_model.rs` raises for an expiry
+/// whose clock has not reached the label's deadline. The hold and the sweep
+/// are two steps, so the sweep runs in a later turn that the world arms
+/// with the held sample, and that sample must be the storage's last. And
+/// key 1 is compared with the slot and incarnation the publication bound,
+/// so a key left bound to another version fails as an unbound one does.
+///
+/// The owner publishes the replacement of key 1 through a local fill with a
+/// deadline at a whole second. A step holds the owner's clock two whole
+/// seconds below the deadline, and the next step runs the storage's expiry
+/// step until a call removes a resident or finds nothing to visit: nothing
+/// may be removed and key 1 must stay bound to the published version. The
+/// last pair of steps holds the clock at the deadline and sweeps again, and
+/// requires that key 1 is no longer bound to the version, so the sample
+/// alone kept it.
+///
+/// The publication and its binding, a held sample not behind world time,
+/// and a sweep that settled with the held tick as the storage's last sample
+/// are premises: a run in which one does not form ends unsuccessful under
+/// its name.
+const I1_HELD_SWEEP_SECONDS: [Step; 7] = [
+    step("fill-replacement", always, fill_b),
+    step("publish-expiring", fill_written, publish_swept),
+    step("hold-below-deadline", always, hold_seconds_below),
+    step("sweep-below-deadline", always, sweep_below),
+    step("hold-at-deadline", always, hold_clock_deadline),
+    step("sweep-at-deadline", always, sweep_at_deadline),
+    JUDGE,
+];
+
+/// The sibling one tick below the deadline: the same steps with the clock
+/// held at the last tick of the deadline's last second. `I1_SWEEP_BELOW`
+/// sweeps at that tick in the step that sets the sample; here the sweep
+/// runs in a later turn, so the sample the world arms for that turn is the
+/// one compared with the deadline.
+const I1_HELD_SWEEP_TICK: [Step; 7] = replaced(
+    I1_HELD_SWEEP_SECONDS,
+    "hold-below-deadline",
+    step("hold-below-deadline", always, hold_tick_below),
+);
+
+const I1_HELD_SWEEP_REMOVED: [Step; 7] = replaced(
+    I1_HELD_SWEEP_SECONDS,
+    "sweep-below-deadline",
+    step("sweep-below-deadline", always, sweep_below_removed),
+);
+
+const I1_HELD_SWEEP_UNBOUND: [Step; 7] = replaced(
+    I1_HELD_SWEEP_SECONDS,
+    "sweep-below-deadline",
+    step("sweep-below-deadline", always, sweep_below_unbound),
+);
+
+const I1_HELD_SWEEP_SECONDS_WITNESSES: &[&str] = &[
+    "replacement published with a finite expiry",
+    HELD_SECONDS_BELOW,
+    SWEPT_BELOW,
+    KEPT_BELOW,
+    "owner clock held at the deadline",
+    SWEPT_AT,
+    "the version was removed at the deadline",
+];
+
+const I1_HELD_SWEEP_TICK_WITNESSES: &[&str] = &[
+    "replacement published with a finite expiry",
+    HELD_TICK_BELOW,
+    SWEPT_BELOW,
+    KEPT_BELOW,
+    "owner clock held at the deadline",
+    SWEPT_AT,
+    "the version was removed at the deadline",
+];
+
+/// The marks the sweep's step holds before it judges the sweep.
+const I1_HELD_SWEEP_PREMISE: &[&str] = &[HELD_SECONDS_BELOW, SWEPT_BELOW];
 
 const I17_DELAY_ARMED: &str = "a DATA delay armed";
 const I17_TAP_ARMED: &str = "the link records its frames";
@@ -8389,6 +10214,315 @@ pub(crate) const PROVEN_STOP_CLOSES: [History; 2] = [
     ),
 ];
 
+/// The histories of a PUT ACK that arrives after a later one, and the
+/// three controls that fail through their rule: one through the
+/// comparison's base clause and one through its grant clause, both at the
+/// late ACK's arrival, and one through the check at the upload's result.
+/// They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES` does.
+pub(crate) const ACKS_AFTER_A_LATER_ONE: [History; 5] = [
+    sourcing(
+        getting(
+            uploading(
+                history(
+                    "i3-put-ack-late",
+                    &I3_PUT_ACK_LATE,
+                    I3_ACK_LATE_WITNESSES,
+                    I3_ACK_LATE,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        MANY_SOURCE_BYTES,
+    ),
+    sourcing(
+        getting(
+            uploading(
+                history(
+                    "i3-put-ack-in-order",
+                    &I3_PUT_ACK_IN_ORDER,
+                    I3_ACK_IN_ORDER_WITNESSES,
+                    I3_ACK_LATE,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            [0, 0],
+        ),
+        MANY_SOURCE_BYTES,
+    ),
+    control(
+        sourcing(
+            getting(
+                uploading(
+                    history(
+                        "i3-put-ack-judged-regressed",
+                        &I3_PUT_ACK_JUDGED_REGRESSED,
+                        I3_ACK_LATE_WITNESSES,
+                        I3_ACK_LATE,
+                        Expect::Violation(
+                            Obligation::Resources,
+                            "the attempt's receipt base or grant regressed",
+                        ),
+                    ),
+                    1,
+                ),
+                [0, 0],
+            ),
+            MANY_SOURCE_BYTES,
+        ),
+        &[STALE_ACK_DELAYED, STALE_ACK_AHEAD],
+    ),
+    control(
+        sourcing(
+            getting(
+                uploading(
+                    history(
+                        "i3-put-ack-judged-grant-regressed",
+                        &I3_PUT_ACK_JUDGED_GRANT_REGRESSED,
+                        I3_ACK_LATE_WITNESSES,
+                        I3_ACK_LATE,
+                        Expect::Violation(
+                            Obligation::Resources,
+                            "the attempt's receipt base or grant regressed",
+                        ),
+                    ),
+                    1,
+                ),
+                [0, 0],
+            ),
+            MANY_SOURCE_BYTES,
+        ),
+        &[STALE_ACK_DELAYED, STALE_ACK_AHEAD],
+    ),
+    control(
+        sourcing(
+            getting(
+                uploading(
+                    history(
+                        "i3-put-ack-result-judged-regressed",
+                        &I3_PUT_ACK_RESULT_JUDGED_REGRESSED,
+                        I3_ACK_LATE_WITNESSES,
+                        I3_ACK_LATE,
+                        Expect::Violation(
+                            Obligation::Resources,
+                            "the attempt's receipt base or grant regressed",
+                        ),
+                    ),
+                    1,
+                ),
+                [0, 0],
+            ),
+            MANY_SOURCE_BYTES,
+        ),
+        &[STALE_ACK_DELAYED, STALE_ACK_AHEAD, STALE_ACK_KEPT],
+    ),
+];
+
+/// The histories of an upload fragment resent after the owner consumed it.
+/// They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES` does.
+pub(crate) const CONSUMED_FRAGMENTS_RESENT: [History; 3] = [
+    uploading(
+        history(
+            "i31-put-consumed-fragments-resent",
+            &I31_RESENDING,
+            I31_RESENDING_WITNESSES,
+            I31_OBLIGATIONS,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i31-put-fragments-carried-once",
+            &I31_PROMPT,
+            I31_PROMPT_WITNESSES,
+            I31_OBLIGATIONS,
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "i31-put-resent-judged-validated-twice",
+                &I31_RESENDING_TWICE,
+                I31_RESENDING_WITNESSES,
+                I31_OBLIGATIONS,
+                Expect::Violation(
+                    Obligation::History,
+                    "an attempt validated one fragment twice",
+                ),
+            ),
+            1,
+        ),
+        I31_RESENDING_PREMISE,
+    ),
+];
+
+/// The histories that judge an upload's source slots at its deadline and
+/// before it. They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES`
+/// does.
+pub(crate) const DEADLINE_HELD_SOURCES: [History; 3] = [
+    uploading(
+        history(
+            "i1-put-kept",
+            &I1_PUT_KEPT,
+            I1_PUT_KEPT_WITNESSES,
+            &[Obligation::Custody],
+            Expect::Pass,
+        ),
+        1,
+    ),
+    uploading(
+        history(
+            "i1-put-released",
+            &I1_PUT_RELEASED,
+            I1_PUT_RELEASED_WITNESSES,
+            &[Obligation::History],
+            Expect::Pass,
+        ),
+        1,
+    ),
+    control(
+        uploading(
+            history(
+                "i1-put-kept-judged-recycled",
+                &I1_PUT_KEPT_RECYCLED,
+                I1_PUT_KEPT_WITNESSES,
+                &[Obligation::Custody],
+                Expect::Violation(
+                    Obligation::Custody,
+                    "a deadline recycled sources the device still held",
+                ),
+            ),
+            1,
+        ),
+        I1_PUT_KEPT_PREMISE,
+    ),
+];
+
+/// The histories that judge an upload's credit past a lost first send of
+/// PUT DATA 1. They stand apart from `INCIDENTS`, as `PROVEN_STOP_CLOSES`
+/// does.
+pub(crate) const SOURCES_PAST_A_LOST_SEND: [History; 3] = [
+    sourcing(
+        uploading(
+            history(
+                "i4-put-source-first-send-lost",
+                &I4_PUT_SOURCE_LOST,
+                I4_SOURCE_LOST_WITNESSES,
+                I4_SOURCE_LOST_OBLIGATIONS,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        MANY_SOURCE_BYTES,
+    ),
+    sourcing(
+        uploading(
+            history(
+                "i4-put-source-no-send-lost",
+                &I4_PUT_SOURCE_KEPT,
+                I4_SOURCE_KEPT_WITNESSES,
+                I4_SOURCE_LOST_OBLIGATIONS,
+                Expect::Pass,
+            ),
+            1,
+        ),
+        MANY_SOURCE_BYTES,
+    ),
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "i4-put-source-first-send-lost-over-grant",
+                    &I4_PUT_SOURCE_LOST_SHRUNK,
+                    I4_SOURCE_LOST_WITNESSES,
+                    I4_SOURCE_LOST_OBLIGATIONS,
+                    Expect::Violation(Obligation::Resources, "an upload passed its granted credit"),
+                ),
+                1,
+            ),
+            MANY_SOURCE_BYTES,
+        ),
+        I4_SOURCE_LOST_PREMISE,
+    ),
+];
+
+/// The histories of an expiry sweep below a version's deadline and at it:
+/// one tick below, judged in the step that holds the clock, and one tick
+/// and two whole seconds below, judged in a later turn through the rule of
+/// an expiry before the deadline. They stand apart from `INCIDENTS`, as
+/// `PROVEN_STOP_CLOSES` does.
+pub(crate) const SWEEPS_BELOW_A_DEADLINE: [History; 7] = [
+    history(
+        "i1-sweep-below-deadline",
+        &I1_SWEEP_BELOW,
+        I1_SWEEP_BELOW_WITNESSES,
+        I1_SWEEP,
+        Expect::Pass,
+    ),
+    history(
+        "i1-sweep-at-deadline",
+        &I1_SWEEP_AT,
+        I1_SWEEP_AT_WITNESSES,
+        I1_SWEEP,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "i1-sweep-below-judged-removed",
+            &I1_SWEEP_BELOW_REMOVED,
+            I1_SWEEP_BELOW_WITNESSES,
+            I1_SWEEP,
+            Expect::Violation(Obligation::History, I1_SWEEP_EARLY_END),
+        ),
+        I1_SWEEP_BELOW_PREMISE,
+    ),
+    history(
+        "i1-sweep-below",
+        &I1_HELD_SWEEP_TICK,
+        I1_HELD_SWEEP_TICK_WITNESSES,
+        I1_SWEEP,
+        Expect::Pass,
+    ),
+    history(
+        "i1-sweep-seconds-below",
+        &I1_HELD_SWEEP_SECONDS,
+        I1_HELD_SWEEP_SECONDS_WITNESSES,
+        I1_SWEEP,
+        Expect::Pass,
+    ),
+    control(
+        history(
+            "i1-sweep-removed",
+            &I1_HELD_SWEEP_REMOVED,
+            I1_HELD_SWEEP_SECONDS_WITNESSES,
+            I1_SWEEP,
+            Expect::Violation(
+                Obligation::History,
+                "expiry removed a label before its deadline",
+            ),
+        ),
+        I1_HELD_SWEEP_PREMISE,
+    ),
+    control(
+        history(
+            "i1-sweep-unbound",
+            &I1_HELD_SWEEP_UNBOUND,
+            I1_HELD_SWEEP_SECONDS_WITNESSES,
+            I1_SWEEP,
+            Expect::Violation(
+                Obligation::History,
+                "expiry removed a label before its deadline",
+            ),
+        ),
+        I1_HELD_SWEEP_PREMISE,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use crate::oracle::Obligation;
@@ -8399,7 +10533,10 @@ mod tests {
     use super::super::super::bundle::{Site, admit, failure_code, traced};
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
     use super::super::Expect;
-    use super::{INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS};
+    use super::{
+        ACKS_AFTER_A_LATER_ONE, CONSUMED_FRAGMENTS_RESENT, DEADLINE_HELD_SOURCES, INCIDENTS,
+        PROVEN_STOP_CLOSES, RESENT_FRAGMENTS, SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
+    };
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
 
@@ -8460,6 +10597,54 @@ mod tests {
             ) && violation.is_none(),
             "{name} at {root}: {terminal:?} {violation:?}"
         );
+    }
+
+    /// Roots 1, 2 and 3 of the upload judged at its deadline with every hold
+    /// in place, and of the same upload released before its deadline: each
+    /// run records no failure.
+    /// A run that a limit stops before its script ends records none either,
+    /// so each run must also end complete with a pass and replay to an
+    /// equal digest.
+    #[test]
+    fn the_pinned_roots_of_both_histories_record_no_failure() {
+        use super::super::tests::first_failure;
+        for name in ["i1-put-kept", "i1-put-released"] {
+            for root in [1, 2, 3] {
+                assert_eq!(first_failure(name, root), None, "{name} under root {root}");
+                passes_at(name, root);
+            }
+        }
+    }
+
+    /// The expiry sweep one tick below a version's deadline keeps the
+    /// version, and the sweep at the deadline removes it, under each
+    /// sampled root.
+    #[test]
+    fn the_expiry_sweep_keeps_a_version_below_its_deadline_second() {
+        for name in ["i1-sweep-below-deadline", "i1-sweep-at-deadline"] {
+            for root in [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305] {
+                passes_at(name, root);
+            }
+        }
+    }
+
+    /// Under each sampled root an expiry sweep in a turn after the hold,
+    /// whose sample is one tick, or two whole seconds, below the published
+    /// version's deadline, removes nothing and leaves the key bound to it,
+    /// and a sweep at the deadline unbinds it: each run ends as its history
+    /// declares, complete with a pass, and replays to an equal digest.
+    #[test]
+    fn a_sweep_below_the_deadline_removes_nothing() {
+        use super::super::tests::ends_as_declared_at;
+        for name in ["i1-sweep-below", "i1-sweep-seconds-below"] {
+            let history = SWEEPS_BELOW_A_DEADLINE
+                .iter()
+                .find(|history| history.name == name)
+                .expect(name);
+            for root in [1, 250, 500] {
+                ends_as_declared_at(history, root);
+            }
+        }
     }
 
     fn violates_at(name: &str, root: u64, rule: &Failure) {
@@ -8621,6 +10806,18 @@ mod tests {
         }
     }
 
+    /// A PUT ACK of base 1 that arrives behind the complete receipt leaves
+    /// the client's receipt base and grant where they were, under three
+    /// pinned roots, and so does the same ACK in order.
+    #[test]
+    fn a_late_put_ack_never_lowers_the_clients_receipt() {
+        for name in ["i3-put-ack-late", "i3-put-ack-in-order"] {
+            for root in [1, 250, 500] {
+                passes_at(name, root);
+            }
+        }
+    }
+
     /// An upload that went `Unknown` behind a delayed RESULT stays `Unknown`
     /// until that RESULT is accepted, under each sampled root, and an
     /// upload with no delay publishes on its first RESULT. The judgment
@@ -8691,6 +10888,44 @@ mod tests {
             first_failure_under(control, &PUBLISHED_AFTER_AN_ERROR),
             declared(control)
         );
+    }
+
+    /// The control that judges the late ACK against a receipt one base
+    /// above the one read, and the control that judges the decided upload
+    /// against such a receipt after the late ACK's check passed, each end
+    /// in the rule's violation under the three roots the passing histories
+    /// are pinned to and replay to an equal digest.
+    #[test]
+    fn a_receipt_judged_one_base_below_violates_at_the_late_ack_and_at_the_result() {
+        let rule = Failure::Violation(
+            Obligation::Resources,
+            "the attempt's receipt base or grant regressed",
+        );
+        for name in [
+            "i3-put-ack-judged-regressed",
+            "i3-put-ack-result-judged-regressed",
+        ] {
+            for root in [1, 250, 500] {
+                violates_at(name, root, &rule);
+            }
+        }
+    }
+
+    /// The control that judges the late ACK against a receipt one grant
+    /// above the one read, with the base as read, ends in the rule's
+    /// violation under the three roots the passing histories are pinned to
+    /// and replays to an equal digest. Only the grant clause of the
+    /// comparison fails it: the client's base equals the base judged
+    /// against.
+    #[test]
+    fn i3_put_ack_judged_grant_regressed_violates_under_the_pinned_roots() {
+        let rule = Failure::Violation(
+            Obligation::Resources,
+            "the attempt's receipt base or grant regressed",
+        );
+        for root in [1, 250, 500] {
+            violates_at("i3-put-ack-judged-grant-regressed", root, &rule);
+        }
     }
 
     /// The owner turn after a turn that unwound in an upload's write submit
@@ -8799,6 +11034,251 @@ mod tests {
         );
         for root in roots {
             violates_at("i16-publish-judged-unsampled", root, &rule);
+        }
+    }
+
+    /// Each control of the I33 histories declares the rule's violation
+    /// with its premise and ends in it, and the family holds no other
+    /// history that expects a failure.
+    #[test]
+    fn every_retried_prepare_control_fails_through_its_named_check() {
+        let rule = "a changed retry replayed the attempt";
+        let killed = [
+            "i33-put-unchanged-judged-changed",
+            "i33-put-unchanged-retired-as-changed",
+        ];
+        for name in killed {
+            let declared = super::RETRIED_PREPARES
+                .iter()
+                .find(|h| h.name == name)
+                .expect(name);
+            assert_eq!(
+                declared.expect,
+                Expect::Violation(Obligation::History, rule),
+                "{name}"
+            );
+            assert!(!declared.premise.is_empty(), "{name} declares its premise");
+            let (outcome, violation, _) = ran(name);
+            assert_eq!(
+                (outcome, violation),
+                (
+                    Outcome::Violation,
+                    Some(failure_code(&Failure::Violation(Obligation::History, rule)))
+                ),
+                "{name}"
+            );
+        }
+        let controls = super::RETRIED_PREPARES
+            .iter()
+            .filter(|h| h.expect != Expect::Pass)
+            .count();
+        assert_eq!(controls, killed.len());
+    }
+
+    /// A PUT PREPARE that names another manifest than its published upload
+    /// is refused and no frame behind the refusal replays the attempt, under
+    /// each sampled root; the upload's own PREPARE draws its RESULT again.
+    /// For those roots, each control judges that RESULT as the answer to a
+    /// changed PREPARE and ends in the rule.
+    #[test]
+    fn a_changed_prepare_is_refused_and_the_unchanged_one_replays_the_result() {
+        let roots = [3, 7_677_221_855_602_090_617, 10_289_227_118_843_548_305];
+        for name in [
+            "i33-put-changed-prepare-refused",
+            "i33-put-unchanged-prepare-replayed",
+        ] {
+            for root in roots {
+                passes_at(name, root);
+            }
+        }
+        let rule = Failure::Violation(Obligation::History, "a changed retry replayed the attempt");
+        for name in [
+            "i33-put-unchanged-judged-changed",
+            "i33-put-unchanged-retired-as-changed",
+        ] {
+            for root in roots {
+                violates_at(name, root, &rule);
+            }
+        }
+    }
+
+    /// The `put-prepare` step of the I33 histories with no PREPARE sent.
+    fn i33_nothing_prepared(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        world.history.marks.len() as u64
+    }
+
+    /// The injecting step of the I33 histories with nothing injected: the
+    /// link's rules are set anew and the wait for an answer begins, and the
+    /// owner receives no frame to answer.
+    fn i33_nothing_injected(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        super::set_rules(world, Vec::new());
+        world.history.since = now;
+        world.history.marks.len() as u64
+    }
+
+    const I33_UNPREPARED: [super::Step; 10] = super::replaced(
+        super::I33_CHANGED_RETRY,
+        "put-prepare",
+        super::step("no-prepare", super::always, i33_nothing_prepared),
+    );
+
+    const I33_UNANSWERED: [super::Step; 10] = super::replaced(
+        super::I33_CHANGED_RETRY,
+        "changed-prepare",
+        super::step("hold", super::i33_quiet, i33_nothing_injected),
+    );
+
+    /// A wait for the upload's PREPARE that none ends is bounded: the
+    /// `learn` step ends the run unsuccessful under the PREPARE's premise.
+    #[test]
+    fn a_prepare_the_link_never_holds_ends_unsuccessful_under_its_premise() {
+        assert_eq!(
+            first_failure_under("i33-put-changed-prepare-refused", &I33_UNPREPARED),
+            Some(Failure::Unsuccessful(super::I33_LEARNED))
+        );
+    }
+
+    /// A wait for the owner's answer that none ends is bounded: the
+    /// `answered` step ends the run unsuccessful under the answer's premise.
+    #[test]
+    fn an_injection_the_owner_never_answers_ends_unsuccessful_under_its_premise() {
+        assert_eq!(
+            first_failure_under("i33-put-changed-prepare-refused", &I33_UNANSWERED),
+            Some(Failure::Unsuccessful(super::I33_ANSWER_READ))
+        );
+    }
+
+    /// The injecting step of `i33-put-changed-prepare-refused`, after which
+    /// the PREPARE the answer is read against names key 2.
+    fn i33_injected_under_another_key(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let marked = super::i33_inject_changed(world, now);
+        let prepare = world
+            .history
+            .learned
+            .as_mut()
+            .expect("the PREPARE's header");
+        prepare.key = super::key(2);
+        marked
+    }
+
+    /// The injecting step of `i33-put-changed-prepare-refused` with the
+    /// upload's own PREPARE injected behind the changed one in the same
+    /// turn, under the next sequence, so the owner queues its refusal and
+    /// the RESULT again in one poll.
+    fn i33_changed_then_unchanged(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let marked = super::i33_inject_changed(world, now);
+        let learned = world.history.learned.expect("the PREPARE's header");
+        let again = crate::net::frame::Header {
+            sequence: learned.sequence + super::I33_SEQUENCE_JUMP + 1,
+            ..learned
+        };
+        world.scene.inject(super::CLIENT, &again);
+        world.scene.clients[super::CLIENT]
+            .sessions_mut()
+            .set_send(super::PeerId(0), again.sequence + 1);
+        marked
+    }
+
+    const I33_ANSWER_OF_ANOTHER_KEY: [super::Step; 10] = super::replaced(
+        super::I33_CHANGED_RETRY,
+        "changed-prepare",
+        super::step(
+            "changed-prepare-another-key",
+            super::i33_quiet,
+            i33_injected_under_another_key,
+        ),
+    );
+
+    const I33_REPLAY_IN_ONE_POLL: [super::Step; 10] = super::replaced(
+        super::I33_CHANGED_RETRY,
+        "changed-prepare",
+        super::step(
+            "changed-then-unchanged",
+            super::i33_quiet,
+            i33_changed_then_unchanged,
+        ),
+    );
+
+    /// A refusal counts as the owner's answer only under the PREPARE's key:
+    /// read against a PREPARE of another key, the owner's PUT ERROR is no
+    /// answer and the run ends unsuccessful under the answer's premise.
+    #[test]
+    fn a_refusal_under_another_key_is_not_the_owner_s_answer() {
+        assert_eq!(
+            first_failure_under(
+                "i33-put-changed-prepare-refused",
+                &I33_ANSWER_OF_ANOTHER_KEY
+            ),
+            Some(Failure::Unsuccessful(super::I33_ANSWER_READ))
+        );
+    }
+
+    /// A RESULT the owner queues behind its refusal in one poll fails
+    /// through the rule: the changed retry's steps with the upload's own
+    /// PREPARE injected behind the changed one end in the violation, not
+    /// unsuccessful under the answer's premise.
+    #[test]
+    fn a_result_queued_behind_the_refusal_in_one_poll_fails_through_the_rule() {
+        assert_eq!(
+            first_failure_under("i33-put-changed-prepare-refused", &I33_REPLAY_IN_ONE_POLL),
+            Some(Failure::Violation(
+                Obligation::History,
+                "a changed retry replayed the attempt"
+            ))
+        );
+    }
+
+    /// The `answered` step of `i33-put-unchanged-prepare-replayed` with the
+    /// learned PREPARE renamed to the next fill serial before the answer is
+    /// read.
+    fn replayed_under_another_serial(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let prepare = world
+            .history
+            .learned
+            .as_mut()
+            .expect("the PREPARE's header");
+        prepare.allocation += 1;
+        super::i33_replayed(world, now)
+    }
+
+    /// That step with the learned PREPARE naming a body one byte longer.
+    fn replayed_of_another_manifest(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
+        let prepare = world.history.learned.expect("the PREPARE's header");
+        world.history.learned = Some(super::i33_longer(prepare));
+        super::i33_replayed(world, now)
+    }
+
+    const I33_ANOTHER_SERIAL: [super::Step; 10] = super::replaced(
+        super::I33_UNCHANGED_RETRY,
+        "answered",
+        super::step(
+            "answered-another-serial",
+            super::i33_answered,
+            replayed_under_another_serial,
+        ),
+    );
+
+    const I33_ANOTHER_MANIFEST: [super::Step; 10] = super::replaced(
+        super::I33_UNCHANGED_RETRY,
+        "answered",
+        super::step(
+            "answered-another-manifest",
+            super::i33_answered,
+            replayed_of_another_manifest,
+        ),
+    );
+
+    /// A PUT RESULT counts as the RESULT again only under the PREPARE's
+    /// serial and manifest: read against a PREPARE of another fill serial,
+    /// or of another body length, the owner's RESULT ends the run
+    /// unsuccessful under the reading's name.
+    #[test]
+    fn a_result_of_another_serial_or_manifest_is_not_the_result_again() {
+        for script in [&I33_ANOTHER_SERIAL, &I33_ANOTHER_MANIFEST] {
+            assert_eq!(
+                first_failure_under("i33-put-unchanged-prepare-replayed", script),
+                Some(Failure::Unsuccessful(super::I33_AGAIN))
+            );
         }
     }
 
@@ -8963,16 +11443,21 @@ mod tests {
         );
     }
 
-    /// The incident histories of `INCIDENTS`, of `RESENT_FRAGMENTS` and of
-    /// `PROVEN_STOP_CLOSES`.
+    /// The incident histories of `INCIDENTS` and of the arrays that stand
+    /// beside it.
     fn incidents() -> impl Iterator<Item = &'static super::History> {
         INCIDENTS
             .iter()
             .chain(RESENT_FRAGMENTS.iter())
             .chain(PROVEN_STOP_CLOSES.iter())
+            .chain(ACKS_AFTER_A_LATER_ONE.iter())
+            .chain(CONSUMED_FRAGMENTS_RESENT.iter())
+            .chain(DEADLINE_HELD_SOURCES.iter())
+            .chain(SOURCES_PAST_A_LOST_SEND.iter())
+            .chain(SWEEPS_BELOW_A_DEADLINE.iter())
     }
 
-    /// The passing histories of the three arrays.
+    /// The passing histories of those arrays.
     fn passing() -> impl Iterator<Item = &'static super::History> {
         incidents().filter(|i| i.expect == Expect::Pass)
     }
@@ -9035,6 +11520,21 @@ mod tests {
         }
     }
 
+    /// Under each pinned root the owner compares a resent fragment it
+    /// already consumed and retains none again, and the same upload with
+    /// each fragment carried once publishes.
+    #[test]
+    fn a_consumed_fragment_resent_is_validated_once_under_pinned_roots() {
+        let passing = CONSUMED_FRAGMENTS_RESENT
+            .iter()
+            .filter(|i| i.expect == Expect::Pass);
+        for incident in passing {
+            for root in [1, 2, 3] {
+                passes_at(incident.name, root);
+            }
+        }
+    }
+
     /// Under each sampled root the owner has refused a displaced boot's
     /// frame by the time it fell due, and a displaced boot that stays
     /// silent draws no refusal over the same wait.
@@ -9045,6 +11545,28 @@ mod tests {
                 passes_at(name, root);
             }
         }
+    }
+
+    /// Each control of an array that stands apart from `INCIDENTS` ends in
+    /// its violation and replays equal under three pinned roots.
+    #[test]
+    fn each_control_apart_from_incidents_fails_through_its_check_under_pinned_roots() {
+        let apart = CONSUMED_FRAGMENTS_RESENT
+            .iter()
+            .chain(DEADLINE_HELD_SOURCES.iter())
+            .chain(SOURCES_PAST_A_LOST_SEND.iter())
+            .chain(SWEEPS_BELOW_A_DEADLINE.iter());
+        let mut controls = 0;
+        for control in apart {
+            let Expect::Violation(obligation, rule) = control.expect else {
+                continue;
+            };
+            controls += 1;
+            for root in [1, 250, 500] {
+                violates_at(control.name, root, &Failure::Violation(obligation, rule));
+            }
+        }
+        assert_eq!(controls, 6);
     }
 
     #[test]
@@ -9070,6 +11592,16 @@ mod tests {
                 "i1-put-published",
                 History,
                 "a timed-out upload claimed publication before its RESULT",
+            ),
+            (
+                "i1-sweep-removed",
+                History,
+                "expiry removed a label before its deadline",
+            ),
+            (
+                "i1-sweep-unbound",
+                History,
+                "expiry removed a label before its deadline",
             ),
             (
                 "i3-get-data-never-resent",
@@ -9366,6 +11898,41 @@ mod tests {
                 History,
                 "attempt activity after a known result",
             ),
+            (
+                "i3-put-ack-judged-regressed",
+                Resources,
+                "the attempt's receipt base or grant regressed",
+            ),
+            (
+                "i3-put-ack-judged-grant-regressed",
+                Resources,
+                "the attempt's receipt base or grant regressed",
+            ),
+            (
+                "i3-put-ack-result-judged-regressed",
+                Resources,
+                "the attempt's receipt base or grant regressed",
+            ),
+            (
+                "i31-put-resent-judged-validated-twice",
+                History,
+                "an attempt validated one fragment twice",
+            ),
+            (
+                "i1-put-kept-judged-recycled",
+                Custody,
+                "a deadline recycled sources the device still held",
+            ),
+            (
+                "i4-put-source-first-send-lost-over-grant",
+                Resources,
+                "an upload passed its granted credit",
+            ),
+            (
+                "i1-sweep-below-judged-removed",
+                History,
+                "a visibility end by expiry before the deadline",
+            ),
         ];
         for (name, obligation, rule) in killed {
             let declared = incidents().find(|i| i.name == name).expect(name);
@@ -9389,6 +11956,45 @@ mod tests {
         assert_eq!((outcome, violation), (Outcome::Unsuccessful, None));
         let controls = incidents().filter(|i| i.expect != Expect::Pass).count();
         assert_eq!(controls, killed.len() + 1);
+    }
+
+    mod source_past_a_lost_send {
+        use super::super::super::tests::first_failure;
+
+        const NAMES: [&str; 2] = [
+            "i4-put-source-first-send-lost",
+            "i4-put-source-no-send-lost",
+        ];
+
+        /// Both histories record no failure at three pinned roots. Roots 21
+        /// and 38 are two of those at which the schedule has the client
+        /// holding the fragment whose index equals its grant: a client that
+        /// sends at its grant fails the history with the lost send there.
+        /// The planted client admits a due fragment at `index <= grant` in
+        /// `next_data` and in the due check of `net/upload.rs`. Under it
+        /// the history with the lost send ends in "an upload passed its
+        /// granted credit" at roots 21 and 38, and this test's first
+        /// assertion fails.
+        /// A run that a limit stops before its script ends records no
+        /// failure either, so each run must also end complete with a pass
+        /// and replay to an equal digest.
+        #[test]
+        fn both_histories_pass_at_pinned_roots() {
+            let mut endings = Vec::new();
+            for name in NAMES {
+                for root in [1, 21, 38] {
+                    endings.push((name, root, first_failure(name, root)));
+                }
+            }
+            let failed: Vec<_> = endings
+                .iter()
+                .filter(|(_, _, failure)| failure.is_some())
+                .collect();
+            assert!(failed.is_empty(), "{failed:?}");
+            for (name, root, _) in endings {
+                super::passes_at(name, root);
+            }
+        }
     }
 
     fn result_admitting_both(world: &mut super::Mixed<'_, '_, '_>, now: u64) -> u64 {
