@@ -3,13 +3,16 @@
 //! C's standby wait starts and then over the statuses the wait publishes to C's link, the heartbeats A's agent sent until the loss or isolation, and, once a suspect has an open probe round, the DEAD
 //! votes of two probers in partitions 2 and 3, which stand in for the indirect probes of other hosts' agents. In the
 //! held case A's agent goes on turning over a held status after A's process stops, so its heartbeats report A
-//! unhealthy, and the probers read the declared hold.
+//! unhealthy, and the probers read the declared hold. In the denied case A's next incarnation holds at a bump the
+//! store denies and hands over no final status, so A's agent turns over no status after that incarnation's
+//! `Starting` one and reports A unhealthy once that status is older than the restart grace.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::agent::tests::{answer, keys, reporting, slices};
-use super::agent::{Agent, Inputs, Outputs, Synced};
+use super::agent::tests::{answer, keys, reader_key, reporting, slices};
+use super::agent::{Agent, Inputs, Outputs, RESTART_GRACE_US, STALE_US, Synced};
 use super::duties::tests::{periods, records};
 use super::duties::{Duties, Linked, Records};
 use super::fencer_tests::fencer_of;
@@ -18,7 +21,8 @@ use super::lane::Lane;
 use super::lane::tests::bounds as suffix_bounds;
 use super::link::tests::run;
 use super::link::{Inbound, Link, Status};
-use super::recover::{Role, Signals, role, stand_by};
+use super::recover::{Recovery, Role, Signals, role, stand_by};
+use super::recover_tests::{Identity, restarted_over};
 use super::serve::loop_tests::{
     CLIENT_END, OWNER_END, Rounds, Stage, TestOwner, staged_by, staged_over,
 };
@@ -30,16 +34,24 @@ use crate::failover::detect::host::{Reading, WatchBounds};
 use crate::failover::detect::tests::{DECLARED, SILENT, planted};
 use crate::failover::detect::{DetectBounds, Failure, Liveness};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::Host;
-use crate::failover::report::{Phase, RecoveryStatus};
+use crate::failover::records::{Host, Namespace, ShardRecord};
+use crate::failover::report::{
+    Members, Phase, Reader, Recovery as Part, RecoveryCheck, RecoveryKind, RecoveryNext,
+    RecoveryOutcome, RecoveryStatus, StoreClass,
+};
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
+use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::takeover::tests::{c_host, c_pair, holder_of, instance_of, stored_c};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
+use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
-use crate::storage::gate_fixture::{Control, registry};
-use crate::storage::store::Client;
+use crate::storage::gate_fixture::{Control, Ticking, ZeroClock, arena_with, registry};
+use crate::storage::store::dynamo::classify;
 use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::{
+    Client, Item, Key, Outcome as StoreOutcome, Store, Unavailable, Write,
+};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage};
@@ -824,5 +836,319 @@ fn a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby() 
         );
         let expected: Vec<_> = (1..=4).map(|n| (n, Some(retained(n)))).collect();
         assert_eq!(succeeded.served, expected, "commit {commit}");
+    }
+}
+
+/// The store as a principal reaches it under a deny of its writes: every read passes, and every write returns the
+/// outcome the production classifier gives DynamoDB's `AccessDeniedException` and reaches no record.
+struct Denying {
+    store: Shared,
+    /// The writes denied so far.
+    writes: Rc<Cell<u32>>,
+}
+
+impl Store for Denying {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.store.read(key)
+    }
+
+    fn write(&mut self, _: &Key, _: &Write) -> StoreOutcome {
+        self.writes.set(self.writes.get() + 1);
+        classify("com.amazonaws.dynamodb.v20120810#AccessDeniedException")
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+}
+
+/// What A's second incarnation left when the store denied its restart's bump.
+struct Denied {
+    /// The shard record the restart read.
+    read: ShardRecord,
+    exit: Exit,
+    /// The recovery part the refusal gives the restart's one attempt.
+    part: Part,
+    /// The writes the store denied.
+    writes: u32,
+    /// The final status the incarnation handed over to A's link, `None` when `held_status` built none.
+    last: Option<Status>,
+    /// When A's agent took the incarnation's `Starting` status.
+    started: u64,
+}
+
+/// A's second incarnation under a deny of its writes, as the caller of `recover` drives it. Both agents sync the
+/// shard record one period after C's last turn. The incarnation publishes `Starting`, which A's agent takes in the
+/// next period's turn, whose heartbeats reach C; its restart runs through `recover` on A's pair and holds at the
+/// denied bump; and it asks `held_status` for its final status and hands over the one `held_status` builds, the
+/// caller's steps for a restart held after an unanswered bump.
+fn denied_restart(
+    store: &Shared,
+    registry: &Control,
+    owner: &mut Owner,
+    standby: &mut Standby,
+) -> Denied {
+    let read = shard_now(store);
+    let now = standby.now.get() + H;
+    resync(&mut owner.agent, store, now);
+    resync(&mut standby.agent, store, now);
+    let starting = Status::idle(shard(), volume_id(), run(2), Phase::Starting);
+    assert!(owner.link.status.publish(starting), "the Starting status");
+    let started = now + H;
+    let out = owner_turn(owner, started);
+    (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+    standby.turn(started);
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let writes = Rc::new(Cell::new(0));
+    let denying = Denying {
+        store: store.clone(),
+        writes: writes.clone(),
+    };
+    let disk = super::fencer_tests::host(registry, crate::failover::restart::tests::own(), 1).0;
+    let device = (disk, &arena, &clock as &dyn ServingClock);
+    let ended = match restarted_over(Identity::owner(), denying, device, Box::new(ZeroClock)) {
+        Recovery::Ended(ended) => ended,
+        _ => panic!("the restart acquired a tenure or waits"),
+    };
+    let mut attempts = RecoveryStatus::NO_ATTEMPT;
+    attempts.start(RecoveryKind::Restart, 0);
+    let last = super::recover::held_status(
+        (&holder_of(a_host()), shard(), run(2)),
+        (&ended.exit, ended.refusal),
+        attempts,
+        1,
+    );
+    if let Some(status) = last {
+        assert!(super::recover::hand_over(&owner.link.status, status, 8).is_ok());
+    }
+    attempts.refuse(ended.refusal.expect("the restart's refusal"));
+    Denied {
+        read,
+        exit: ended.exit.clone(),
+        part: attempts.recovery(1),
+        writes: writes.get(),
+        last,
+        started,
+    }
+}
+
+/// One turn of A's agent at `now` over the status its link holds.
+fn owner_turn(owner: &mut Owner, now: u64) -> Outputs {
+    let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+    owner.agent.turn(
+        now,
+        Inputs {
+            statuses: &statuses,
+            clock: clock(now),
+            ..Inputs::NONE
+        },
+    )
+}
+
+/// A's side of a restart the store denied while the ended incarnation has no successor, from the turn after its
+/// `Starting` status to one microsecond past the restart grace.
+struct DeniedHold {
+    denied: Denied,
+    /// For each report A's agent sealed: whether it holds an entry of the shard, and its producer-missing gauge.
+    reports: Vec<(bool, Members)>,
+    /// A's health bit at each turn, with the turn's time since the `Starting` status.
+    health: Vec<(u64, bool)>,
+}
+
+/// A serves and stops, its next incarnation's restart is denied ([`denied_restart`]), and A's agent goes on turning
+/// over what the ended incarnation left it: every period for 39 periods, then past the status staleness bound, at the
+/// restart grace and one microsecond past it.
+fn denied_hold() -> DeniedHold {
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let (registry, _media, exit, mut owner, mut standby) = serve_beside(volume, &store);
+    assert_eq!(exit, Exit::Stopped);
+    let denied = denied_restart(&store, &registry, &mut owner, &mut standby);
+    let turns = (1..40).map(|n| n * H).chain([
+        STALE_US + 3 * H,
+        10 * STALE_US,
+        RESTART_GRACE_US,
+        RESTART_GRACE_US + 1,
+    ]);
+    let (mut reports, mut health) = (Vec::new(), Vec::new());
+    for after in turns {
+        let now = denied.started + after;
+        if let Some(report) = owner_turn(&mut owner, now).report {
+            let report = Reader::default().accept(&report, reader_key).unwrap();
+            let held = report.entries.iter().any(|entry| entry.shard == shard());
+            reports.push((held, report.host.producer_missing));
+        }
+        health.push((after, owner.agent.healthy(now)));
+    }
+    DeniedHold {
+        denied,
+        reports,
+        health,
+    }
+}
+
+/// A restart held on a refused bump reaches no host report. A serves and stops, and its next incarnation's restart
+/// holds at a bump the store denies: it ends `Exit::Held` at the record it read with the refusal {restart, refused,
+/// bump, hold, refused}, and the denied bump is its one write. `held_status` builds a final status for a bump whose
+/// reply is unknown alone, so the incarnation hands over none. While it has no successor, no report A's agent seals
+/// holds an entry of the shard and each counts the owned role without a producer, and A's health bit reads healthy
+/// through the restart grace and unhealthy one microsecond past it.
+#[test]
+fn a_restart_held_on_a_denied_bump_hands_over_no_final_status_and_reaches_no_report() {
+    let hold = denied_hold();
+    let denied = &hold.denied;
+    assert_eq!(
+        denied.exit,
+        Exit::Held {
+            recovery: Target::of(&denied.read)
+        }
+    );
+    let part = denied.part;
+    assert_eq!(
+        (part.kind, part.outcome, part.check, part.next, part.store),
+        (
+            Some(RecoveryKind::Restart),
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Bump),
+            Some(RecoveryNext::Hold),
+            Some(StoreClass::Refused)
+        )
+    );
+    assert_eq!(
+        denied.writes, 1,
+        "the denied bump is the restart's one write"
+    );
+    assert_eq!(
+        denied.last, None,
+        "a restart held on a denied bump hands over no final status"
+    );
+    let missing = Members::Known { used: 1, limit: 1 };
+    assert!(
+        hold.reports.len() >= 10
+            && hold
+                .reports
+                .iter()
+                .all(|report| *report == (false, missing)),
+        "no report holds an entry of the shard and each counts its owned role without a producer: {:?}",
+        hold.reports
+    );
+    assert!(
+        (hold.health.iter()).all(|&(after, healthy)| healthy == (after <= RESTART_GRACE_US)),
+        "A reads healthy through the restart grace and unhealthy past it: {:?}",
+        hold.health
+    );
+    let last = hold.health.last().copied();
+    assert_eq!(last, Some((RESTART_GRACE_US + 1, false)));
+}
+
+/// The restart grace of A's agent in [`denied_takeover`], two detector windows.
+const SHORT_GRACE_US: u64 = 2 * H;
+
+/// A restart the store denied and its named standby's takeover.
+struct DeniedTakeover {
+    denied: Denied,
+    /// A's health bit at each of its agent's turns beside C's wait, with the turn's time since the `Starting` status.
+    health: Vec<(u64, bool)>,
+    /// The failure kinds C's detector read of A.
+    read: Vec<Failure>,
+    succeeded: Succeeded,
+    /// The shard record after C's tenure.
+    record: ShardRecord,
+}
+
+/// A serves and stops, its next incarnation's restart is denied ([`denied_restart`]) and has no successor, and A's
+/// agent, its restart grace shortened to [`SHORT_GRACE_US`], goes on turning beside C's standby wait, whose store
+/// client the deny does not reach.
+fn denied_takeover() -> DeniedTakeover {
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
+    assert_eq!(exit, Exit::Stopped);
+    let denied = denied_restart(&store, &registry, &mut owner, &mut standby);
+    owner.agent.set_restart_grace(SHORT_GRACE_US);
+    standby.reading = DECLARED;
+    let mut health = Vec::new();
+    let succeeded = succeed_beside(&store, &media, &registry, &mut standby, &mut |now, c| {
+        let out = owner_turn(&mut owner, now);
+        c.inbound.borrow_mut().extend(beats_to(&out, c_host()));
+        health.push((now - denied.started, owner.agent.healthy(now)));
+    });
+    DeniedTakeover {
+        denied,
+        health,
+        read: standby.read.take(),
+        succeeded,
+        record: shard_now(&store),
+    }
+}
+
+/// The hold of a restart the store denied ends in its named standby's takeover. The ended incarnation hands over no
+/// final status and has no successor, so A's agent reads A healthy until its `Starting` status is older than the
+/// restart grace and unhealthy from then on, in heartbeats that still reach C. C's detector reads the declaration
+/// and never a silence, C's agent nominates A's target, and C's standby, whose writes the deny does not reach, takes
+/// the shard over by the one write after the denied bump, one attempt above the record the restart read, and serves
+/// the retained set.
+#[test]
+fn a_restart_held_on_a_denied_bump_is_taken_over_by_its_named_standby_past_the_restart_grace() {
+    let taken = denied_takeover();
+    let health = &taken.health;
+    assert!(
+        health
+            .iter()
+            .all(|&(after, healthy)| healthy == (after <= SHORT_GRACE_US)),
+        "A reads healthy through the restart grace and unhealthy past it: {health:?}"
+    );
+    assert_eq!(health.first(), Some(&(H, true)), "a turn inside the grace");
+    assert!(
+        health.iter().any(|&(_, healthy)| !healthy),
+        "a turn past the grace: {health:?}"
+    );
+    assert!(
+        taken.read.contains(&Failure::Declared) && !taken.read.contains(&Failure::Silent),
+        "C read A declared and never silent: {:?}",
+        taken.read
+    );
+    assert_eq!(taken.succeeded.exit, Exit::Stopped);
+    assert!(taken.succeeded.nominations >= 1);
+    let (read, record) = (&taken.denied.read, &taken.record);
+    assert_eq!((record.owner, record.standby), (c_host(), None));
+    assert_eq!(
+        (record.generation, record.attempts),
+        (read.generation, read.attempts + 1),
+        "the takeover's write is the one write after the denied bump"
+    );
+    let expected: Vec<_> = (1..=4).map(|n| (n, Some(retained(n)))).collect();
+    assert_eq!(
+        taken.succeeded.served, expected,
+        "C serves the retained set"
+    );
+}
+
+/// The control: a held-restart predicate that reads every store class as `unknown` builds a final status for the
+/// denied bump, which the incarnation hands over and A's agent latches. Every report A's agent then seals holds the
+/// shard's entry, and A reads unhealthy at every turn, inside the restart grace, in the hold with no successor and
+/// ahead of C's takeover alike.
+#[test]
+fn the_control_whose_held_restart_takes_every_store_class_reports_the_denied_bump() {
+    use crate::failover::report::ANY_STORE_CLASS;
+    ANY_STORE_CLASS.set(true);
+    let (hold, taken) = (denied_hold(), denied_takeover());
+    ANY_STORE_CLASS.set(false);
+    assert!(
+        hold.denied.last.is_some() && taken.denied.last.is_some(),
+        "the planted predicate hands over a final status for the denied bump"
+    );
+    assert!(
+        !hold.reports.is_empty() && hold.reports.iter().all(|&(held, _)| held),
+        "the planted predicate puts the shard's entry in every report: {:?}",
+        hold.reports
+    );
+    for health in [&hold.health, &taken.health] {
+        assert_eq!(health.first(), Some(&(H, false)), "a turn inside the grace");
+        assert!(
+            health.iter().all(|&(_, healthy)| !healthy),
+            "the planted predicate turns A unhealthy inside the restart grace: {health:?}"
+        );
     }
 }

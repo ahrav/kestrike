@@ -3,17 +3,17 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 13 |
 | Status | DRAFT |
-| Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and [RB-blocker](RB-blocker.md) takes it from there. |
-| Applies to / excludes | A zone whose standby census lists `population_cap` shards, and a configured cap below the zone's shard count. Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
+| Outcome | A shard that needs only a standby keeps serving without one, in a named state. A shard with a fresh need, whose owner was lost, has no serving owner until the census admits a fresh host for it: that outage is the expected reading and no part of a met outcome. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. |
+| Applies to / excludes | A zone whose standby census lists `population_cap` shards; a configured cap below the zone's shard count; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would remove a census entry by hand or edit the census record. |
-| Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}` and the modification time of `{directory_file}`; `{store_read_role}` (the census read of steps 1 and 2); `{report_viewer}` (the owner entries of step 2); for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it: `TBD - BLOCKS EXECUTION`. |
+| Required access | `{state_dir}`, `{config}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; for step 3 the zone's directory lock `{directory_lock}` and `{directory_file}`, its modification time and its `version` for the target proof; `{store_read_role}` (the census read of step 1 and the shard and volume records of step 2); `{report_viewer}` (the owner entries of step 2); for step 3's read of the planner's other checks, what the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) reads: the content of `{directory_file}`, `{store_read_role}` for the shard, volume and census records and the replacement receipts, `{report_viewer}` for the candidates' reports, and `{ec2_read_role}` for its instance and attachment reads; for step 3's check that no deploy work is in flight, the read of each command's decision and of the gate's unreleased actions, as [RB-wave](RB-wave.md)'s row names it, and of the installed release's color order and its colors done: `TBD - BLOCKS EXECUTION`; and where that check passes on a non-null `gate`, the controller's stop of the zone's deploy dispatch, `{controller_stop}`, and its resume. |
 | Decision authority | `{oncall}` reads; `{oncall}` and `{approver}` change the cap. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 3) |
 | Execution ownership | `{oncall}` executes. |
-| Verification | By the branch taken. A cap raise (step 3): `census-refused-full` and `census-cap-below-shards` stop; the shard rows move from `NoCandidate` with `CensusFull` to `Enrolling` or `Protected`, or to another blocker that the full census had masked: any blocker the plan names once the census no longer stops the shard, such as `Placement`, `Headroom`, `DeviceFailureHold`, `PerHostCap`, `AttachClosed`, `ControlPlaneUnavailable` or `NoEligibleHost` (`fn choose` in `failover/zone_loop/plan.rs`), which is that blocker's reading and no failure of the raise. Each goes to its own procedure: `AttachClosed` to [RB-attach-slots](RB-attach-slots.md), `DeviceFailureHold` to [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold), `ControlPlaneUnavailable` to [RB-control-plane](RB-control-plane.md), and every other one is an observation, recorded as the `no-standby-past-target` row of the standby-capacity guide reads it ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A cap kept below the shard count by choice (step 4): the recorded decision, `cap_below` reading true and `census-cap-below-shards` still firing, and each shard past the cap reading a named state with its owner entry `serving` unless its need is fresh. |
+| Verification | By the branch taken. A cap raise (step 3): `census-refused-full` and `census-cap-below-shards` stop; the shard rows move from `NoCandidate` with `CensusFull` to `Enrolling` or `Protected`, or to another blocker that the full census had masked: any blocker the plan names once the census no longer stops the shard, such as `Placement`, `Headroom`, `DeviceFailureHold`, `PerHostCap`, `AttachClosed`, `ControlPlaneUnavailable` or `NoEligibleHost` (`fn choose` in `failover/zone_loop/plan.rs`), which is that blocker's reading and no failure of the raise. Each goes to its own procedure: `AttachClosed` to [RB-attach-slots](RB-attach-slots.md), `DeviceFailureHold` to [RB-hold-device](RB-hold-device.md#step-d1-read-the-hold), `ControlPlaneUnavailable` to [RB-control-plane](RB-control-plane.md), and every other one is an observation, recorded as the `no-standby-past-target` row of the standby-capacity guide reads it ([RB-route-standby-capacity](RB-route-standby-capacity.md)). A cap kept below the shard count by choice (step 4): the recorded decision, `cap_below` reading non-null and `census-cap-below-shards` still firing, and each shard past the cap reading a named state with its owner entry `serving` unless its need is fresh. |
 | Escalation | `{escalation_owner}` |
 | Entry points | `census-refused-full`, `census-cap-below-shards`, `census-near-cap` (ticket). |
 | Evidence | `status.json` before and after, the configuration versions, in `{evidence_store}`. |
@@ -29,6 +29,20 @@
   live attach of the active volume (CENSUS-COVERS).
 - `population_cap` defaults to the directory's shard count when the service starts. A lower configured cap is
   accepted and reported as `cap_below`; a census that already lists more than a lowered cap keeps its entries.
+- The cap counts every entry of the census, the entries of shards the directory does not list among them. A
+  later directory may leave a shard out: the loop admits a successor by its zone, its version and its hosts
+  (`Directory::succeeds`) and compares no shard. The survey reads the records of listed shards alone, so the
+  plan judges such an entry by no record. Each tick that plans steps gives one of them a release, as the plan's
+  last step, the entries taking turns in shard order by the tick number (DIRECTORY-SCOPE,
+  `Zone::release_outside` in `failover/zone_loop/plan.rs`). The loop runs that release behind the steps of the
+  listed shards and the retirement of displaced volumes, on a write they leave (`ZoneLoop::actuate` in
+  `failover/zone_loop/actuate.rs`), so a tick whose writes they spend releases none. The release drops the entry
+  exactly where `Census::released` does. The census keeps it otherwise: while its shard's record names a standby
+  or holds the entry's `(g, owner, E)`, or while its host, another host than the owner, holds a live attach of
+  the record's active volume and does not read lost. On this tree the release takes `StandbyGate`, so no process
+  runs it (`TBD - BLOCKS EXECUTION`). So a shard the directory lists reads `CensusFull` under a cap at or above
+  the directory's shard count only while such entries hold places, and `cap_below` then reads null. On a document
+  with no `Unobserved` row they number `census` less the shard rows that print a `target`.
 - A shard with no slot reads `NoCandidate` with the blocker `CensusFull`; FRESH-FIRST may withhold a standby
   re-reservation so a fresh need takes the freed place, and that shard reads `CensusFull` too
   (`failover/zone_loop/plan.rs`). So does a standby re-reservation that the tick leaves out because that fresh
@@ -55,50 +69,151 @@
 - **Effect:** READ-ONLY
 - **Precondition:** step 1.
 - **Target proof:** the shards with `CensusFull`.
-- **Action:** read each one's owner entry ([reading a host report](README.md#reading-a-host-report)):
-  `entries.serving` `serving`.
+- **Action:** for each row read the shard record `shard#<shard>` and the record of its active volume
+  ([reading a store record](README.md#reading-a-store-record); the decoder of a record reads
+  `TBD - BLOCKS EXECUTION` there). The shard record names the owner; the row does not. A `NoCandidate` row prints
+  a null `target` and no `need`: the plan names `CensusFull` there only for a shard with no census entry, and
+  `target` is the entry's (`Zone::assess`, `Zone::enroll` and `Zone::admit` in `failover/zone_loop/plan.rs`). An
+  `Enrolling` row with `CensusFull` prints `need` `Standby`, and its `target` is the entry the tick releases, which
+  holds another tenure than the record's and can name an earlier owner (`Census::released` in
+  `failover/standbys.rs`). Take a `NoCandidate` row's need from the two records as the `need-fresh` row of
+  [RB-route-standby-capacity](RB-route-standby-capacity.md) takes it, as far as the records give it. Then read the
+  owner entry of the owner the record names ([reading a host report](README.md#reading-a-host-report)). A report
+  holds one entry for each volume, so take the entry whose `entries.shard` is the shard, whose `entries.volume` is
+  the record's active volume and whose `entries.tenure` reads the record's `(g, 2E)`, its generation and twice its
+  attempt count: that entry reads `entries.serving` `serving`. One host's report can hold an entry of an earlier
+  tenure of the shard beside it, on another volume, and that entry can still read `serving` (the `stale-serving`
+  row of [RB-route-ownership](RB-route-ownership.md)); it does not show that the record's owner serves. Where the
+  report holds no entry at the record's volume and tenure, or that entry reads another state, read the owner as
+  not serving.
 - **Expected invariant:** a full census changes no owner. A shard that needs only a standby runs without one and
   its exposure clock runs (`no-standby-past-target` after `standby_target_us`, 600 s); a shard with a fresh need has
   a lost owner and no serving owner until a fresh host takes over.
 - **Timeout:** none.
-- **Deviation:** an owner does not serve and the shard's need is not fresh: open [RB-blocker](RB-blocker.md).
+- **Deviation:** an owner does not serve and the shard's need is not fresh: open [RB-blocker](RB-blocker.md). A
+  row the records leave undecided between the two needs is recorded undecided, as that guide's row states; it
+  shows no fresh need, so where its owner does not serve, open [RB-blocker](RB-blocker.md) for it as well.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the entries.
+- **Evidence:** the records and the entries.
 
 ### Step 3: Raise the cap
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** `cap_below` holds, or the zone's shards exceed the cap by the owner's decision; `{approver}`
-  agrees to the new value, its load and the census entries it admits, which a later lower cap leaves listed.
+- **Precondition:** the cap is below the directory's shard count, which `cap_below` shows by reading non-null
+  (`ZoneBounds::cap_below_shards` in `failover/zone_loop/config.rs`), or `census` reads at least `cap` and a shard
+  row reads `CensusFull`; `{approver}` agrees to the new value, its load and the census entries it admits, which can
+  be one for every shard the directory lists (Action) and which a later lower cap leaves listed.
   The plan names `CensusFull` before it tries a candidate, so the row does not show whether a candidate passes the
-  planner's other checks; since the raise is irreversible, read them first for each shard the raise is meant to
-  help, as the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4) lists
-  them. A shard with no such candidate stays without a standby after the raise, under its own blocker.
-  No deploy work is in flight in the zone: no wave is installed (`gate` in `status.json` reads `idle`, or the
-  service opened no deploy phase, as on this tree), no action is unreleased, and every command the controller sent
-  has its decision read. The restart discards the loop's command queue and starts a new gate, which rebuilds the
-  admitted actions from the action log and restores no wave, halt or verification state. With a wave in flight,
-  stop here and return once it has ended.
+  planner's other checks; since the raise is irreversible, read them first for each shard row that reads
+  `CensusFull`, as the capacity proof of [RB-host-replacement](RB-host-replacement.md#the-capacity-proof-of-step-4)
+  lists them. That list is written for a standby need with no incumbent, and it reads otherwise in two cases here
+  (`Zone::choose` and `Zone::incumbent` in `failover/zone_loop/plan.rs`). Item 4 holds for a standby need alone:
+  for a shard whose need is fresh, count a candidate in any partition and color. And where the record of a shard
+  with no census entry names a standby that holds a live attach of the active volume, that host is the shard's
+  one candidate until the loop reads it lost, in any partition and color and also where the directory reads it
+  `draining`: count no other host for it. Item 6 counts one role less for that host: the reservation turns the
+  record's designation of it for this shard into the census entry and adds no role, so leave that designation out
+  of its roles in all, and a host that stands at the directory's `host_roles_max` with it counted passes
+  (`Zone::roles` and `Zone::fits`). Its standby roles are held to `standbys_per_host_max` as item 6 states, which
+  counts no designation of a shard without a census entry. A shard with no such candidate stays without a standby
+  after the raise, under its own blocker.
+  No deploy work is in flight in the zone. `status.json` prints `gate` as null while the loop holds no deploy
+  phase, which this service never opens, and otherwise as `gate.state` and `gate.reason` under their variant names
+  ([the reconciler guide](../../agents/reconciler.md#status-output)). The check passes on `gate` null; on
+  `gate.state` `Idle`, which the gate gives only while no wave is installed and no action is unreleased
+  (`Gate::advance`); and on `gate.state` `Done` where the controller's record shows the installed color to be the
+  last of its release's color order and no action is unreleased. On each, every command the controller sent has
+  its decision read. That read holds for its tick alone. A `gate` that reads null needs no more: the loop then holds
+  no deploy phase and refuses every command. While `gate` reads non-null the loop accepts a controller's command at
+  any time and decides it on a later tick (`ZoneLoop::command`), so a `Start` sent after the read is either
+  discarded undecided by the restart, or decided first, and the restart then finds a wave in flight. Where the
+  check passes on a non-null `gate`, stop the zone's deploy dispatch at the controller with `{controller_stop}`, as
+  [RB-emergency-stop](RB-emergency-stop.md) step 1 names it, and take the check again on the document of a tick
+  after the stop, with the decision read of every command sent before the stop. Keep the dispatch stopped through
+  the restart and resume it after the first document that follows. Where the second check does not pass, a command
+  went out ahead of the stop: this step has sent no `Abandon`, so resume the dispatch, stop here and return as the
+  end of this paragraph states. A gate that installed a wave keeps one installed and never reads `Idle` again in that
+  process: once the installed color settles it reads `Done`, after an earlier color as after the last, unless a
+  latched halt or a hold input reads first, and `status.json` prints neither the release nor the color. The
+  restart discards the loop's command queue and starts a new gate, which rebuilds the admitted actions from the
+  action log and restores no wave, halt or verification state. After a `Done` of an earlier color the new gate
+  holds neither the colors recorded done nor the restarts it verified, so it refuses the `Start` of the next
+  color, with `Order` where no earlier check refuses it, until it again holds full evidence for every shard a host
+  of each earlier color owns (`Gate::start`, `Gate::color_done`), as a second run of those colors' restarts gives
+  it. So a `Done` of a release with a color left is a wave in flight, as is `Admitting` or `Verifying`; `Held` and
+  `Halted` do not show whether a wave is installed, and the restart drops a latched halt. On any of these stop
+  here, and return once `gate.state` reads `Idle`, or `Done` for the release's last color.
 - **Target proof:** the service's configuration `{config}` for `{zone_name}`. The unit runs:
   `systemctl status kestrike-reconciler` reads active and new documents keep arriving; a `status.json` alone
   does not show it, since the file stays after the service stops. The directory on disk is the one the loop
   admitted: under `{directory_lock}`, held until the first document after the restart, the latest `status.json`
-  comes from a tick whose `observed_at_us` is later than the last modification of `{directory_file}`, and no shard
-  reads `Unobserved` with source `Succession` or `Directory`. A restart starts the directory succession chain again
-  from the file on disk ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a file
-  the running loop refuses.
+  comes from a tick whose `observed_at_us` is later than the last modification of `{directory_file}`, its
+  `directory_version` is non-null and equals the file's `version`, and no shard reads `Unobserved` with source
+  `Succession` or `Directory`. The version comparison binds the document to the file. Without it the two other
+  checks pass on a file written before a tick and renamed into place after it, since a rename keeps the write's
+  modification time and that tick read the file it replaced, and on the document of a run that has admitted no
+  directory, which prints a null `directory_version` and no shard row. A restart starts the directory succession
+  chain again from the file on disk ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a
+  file the running loop refuses.
 - **Action:** set `population_cap` in the configuration file to the new value, or remove it so the service takes
   the directory's shard count at its start; then `sudo systemctl restart kestrike-reconciler`. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
+  Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
+  directory does not list that the census keeps. The cap counts every entry, those among them (What the code
+  does). `census` less the shard rows that print a `target` is the number of all unlisted entries, those the
+  census's own rule frees included: it bounds the kept ones from above and does not count them. An unlisted
+  entry that the rule frees is no reason for a raise. Each tick that plans steps gives one unlisted entry a
+  release step, and the turns run over every unlisted entry in shard order, the kept ones included: over an
+  unchanged census, `n` such ticks in a row give each of `n` unlisted entries one turn (`Zone::release_outside`
+  in `failover/zone_loop/plan.rs`). A turn on an entry the rule frees drops it, on a write the listed shards
+  leave, and its place then admits a listed shard; a turn on a kept entry releases none (`Reconciler::release`
+  in `failover/reconcile.rs`, which the loop's `Step::Release` calls in `failover/zone_loop/actuate.rs`). Read
+  the census record and, for each unlisted entry, its shard record and that record's active volume record, and
+  count the entries the rule keeps (What the code does). On this tree no process runs the release: until the gate opens every unlisted entry
+  stays, and the count is all of them. Under that value every shard the directory lists can hold an entry once
+  the entries the rule frees have left, so no order of admission and no later need leaves one of them refused.
+  Where the cap is at or above the directory's shard count and the rule frees every unlisted entry, do not raise
+  it: once the gate opens, read step 1 again after the releases, one a tick at most. Removing the field is enough
+  only where no such entry stands. Where one does, the shard count falls short by their number. Under a non-null
+  `cap_below` a raise to the shard count leaves up to that many listed shards reading `CensusFull`. Where
+  `cap_below` reads null and the census is full, removing the field gives the directory's shard count again and
+  leaves the census full. Set the explicit value in both cases.
+  A kept entry stays until its shard's record changes or, where its host's live attach of the record's active
+  volume is what keeps it, until that attach ends or the loop reads the host lost: the release counts a host it
+  reads lost as holding no live attach (`Reconciler::release`, with the loss evidence of `Tick::lost` in
+  `failover/zone_loop/actuate.rs`). No operator act of this runbook moves any of the three, so the part of this
+  raise that passes a kept entry stands as long: this raise is irreversible as every raise of this step is.
+  This step takes no smaller value, because the operator cannot fix which shards a smaller one admits. Each tick
+  the plan takes the shards that have no census entry in its own order: a fresh need first, then the longer
+  `exposure_us`, then the owner with more shards that lack a live named standby, then the lower shard number.
+  Each one whose candidate passes the planner's other checks takes a place, until the census reaches the cap
+  (`plan` and `Zone::admit` in `failover/zone_loop/plan.rs`). A shard that comes to need a standby between the
+  approver's read and the restart, or after it, takes its turn in that order, a fresh need ahead of every row read
+  before. And the order holds no place for a start that opens a new attach: in a tick where the attach window is
+  spent (`attach_starts_per_window` new starts within `attach_window_us`, 16 within 600 s by default), or where
+  `holds.operator` or `holds.zone_host` reads true, the plan passes that start over and counts no place for it,
+  and a later row whose candidate holds a live attach of its active volume takes the place. No status field names
+  that limit. A smaller value can so admit an entry nobody agreed to and leave an intended shard refused, with
+  `census-refused-full` still firing. A cap the owner keeps below the shard count is step 4's.
+  A census holds at most 4096 entries, and the service refuses a `population_cap` above 4096: it exits 2 at its
+  start, and the unit starts it again after no exit of 2, so the zone has no reconciler until the previous file is
+  back (`MAX_SLOTS` in `failover/standbys.rs`, `ZoneConfig::validate`;
+  [the reconciler guide](../../agents/reconciler.md#deployment)). Where the value this step needs is above 4096,
+  as it is once the directory's shard count and the unlisted entries the census keeps pass it together, stop
+  before the edit and escalate to `{escalation_owner}`: no cap then admits every listed shard until one of those
+  entries leaves by the census's own rule.
 - **Expected invariant:** the new value is above 0 and at most 4096 (`ZoneConfig::validate`); `cap` in the next
   document reads it.
 - **Timeout:** two ticks after the restart.
 - **Deviation:** the unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
-  The directory proof fails: stop; follow the rule of
-  [editing the directory file](README.md#editing-the-directory-file) for a refused file first. The service exits 2
-  after the restart: the value failed a check; restore the previous file and start.
+  The directory proof fails: stop. Where `directory_version` reads null, or a shard reads `Unobserved` with source
+  `Succession` or `Directory`, the tick refused the file: follow the rule of
+  [editing the directory file](README.md#editing-the-directory-file) for a refused file first. Where the document
+  is older than the file's last modification, or reads another `directory_version` than the file's `version`, the
+  next tick rereads the file: read the proof again on its document. The service exits 2 after the restart: the
+  value failed a check; restore the previous file and start.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
@@ -110,7 +225,7 @@
 
 - **Effect:** READ-ONLY
 - **Precondition:** the owner keeps a cap below the shard count.
-- **Target proof:** `cap_below` in the document.
+- **Target proof:** `cap_below` in the document, which reads non-null and names the cap and the shard count.
 - **Action:** record the decision; `census-cap-below-shards` keeps firing while it holds, and `census-near-cap`
   fires once the census reaches 90 % of the cap.
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
