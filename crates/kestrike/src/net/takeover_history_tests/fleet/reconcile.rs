@@ -1692,7 +1692,7 @@ impl Fleet<'_> {
         if self.reconcilers[r].zone_loop.is_none() {
             let opened = self.open_loop(r);
             self.reconcilers[r].zone_loop = Some(opened);
-            self.sealers.open(r, loop_now(TICK_ROUNDS));
+            self.sealers.open(r, TICK_ROUNDS * ROUND_US);
         }
         let now = loop_now(self.round);
         let zone = self.reconcilers[r].zone;
