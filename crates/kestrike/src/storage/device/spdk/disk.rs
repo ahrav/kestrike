@@ -19,7 +19,9 @@ use sys::{
     spdk_nvme_reservation_type_SPDK_NVME_RESERVE_EXCLUSIVE_ACCESS as EXCLUSIVE_ACCESS,
 };
 
-use super::super::acceptance::{AcceptedIdentity, DeviceAcceptance, Mechanism, Supply, mechanism};
+use super::super::acceptance::{
+    AcceptedIdentity, DeviceAcceptance, Mechanism, Supply, SupplyVerdict, mechanism,
+};
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
     SubmitRefusal,
@@ -318,6 +320,8 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     acceptance: DeviceAcceptance,
     /// The device lock of `address`, held from attach until a successful detach or the driver's drop.
     device: Option<DeviceLock>,
+    /// The attach-time facts of [`Disk::single_reach`] that `connect_locked` sets.
+    established: Established,
     /// A pause the next quiesce takes after the disable started and before it reads the registers.
     #[cfg(test)]
     stall: Option<Box<dyn FnOnce()>>,
@@ -526,12 +530,16 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
+        let host_id = match mechanism(binding.kind, Supply::Ownership) {
+            Some(Mechanism::SingleReach) => [0; 16],
+            _ => own.exhid.bytes(),
+        };
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
         // this address, in this process or another, from connecting to it while this driver lives.
         let ctrlr = unsafe {
-            N::connect_options(&mut opts, own.exhid.bytes());
+            N::connect_options(&mut opts, host_id);
             NonNull::new(N::connect(&trid, &opts))
         };
         let Some(ctrlr) = ctrlr else {
@@ -551,8 +559,21 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             )
         }?;
         disk.hold(device);
+        disk.established = Established {
+            identity: true,
+            vfio_pci: true,
+            connect: true,
+        };
         Ok(disk)
     }
+}
+
+/// `Established` records the attach-time facts for a single-reach statement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Established {
+    pub(crate) identity: bool,
+    pub(crate) vfio_pci: bool,
+    pub(crate) connect: bool,
 }
 
 /// What configuring a connected controller produced.
@@ -634,7 +655,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             qpair: configured.qpair,
             slots: Some(configured.slots),
             limits: configured.limits,
-            reservation_limits: Some(reservation_limits),
+            reservation_limits: (mechanism(kind, Supply::Ownership)
+                == Some(Mechanism::NvmeReservations))
+            .then_some(reservation_limits),
             own,
             state: State::Running,
             registered: None,
@@ -650,6 +673,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             stop: None,
             event: None,
             device: None,
+            established: Established::default(),
             facts: configured.facts,
             acceptance: configured.acceptance,
             #[cfg(test)]
@@ -734,16 +758,18 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if acceptance.unsupplied() {
             return Err(SpdkAttachError::Unsupplied(Box::new(acceptance)));
         }
-        // SAFETY: the caller's contract; with no qpair allocated, the confirmation's callback is the only
-        // application callback its admin polls run.
-        unsafe {
-            confirm_host_id::<N>(
-                ctrlr,
-                exhid,
-                request,
-                Duration::from_micros(config.timeout_admin_us),
-            )
-        }?;
+        if reserves {
+            // SAFETY: the caller's contract; with no qpair allocated, the confirmation's callback is the only
+            // application callback its admin polls run.
+            unsafe {
+                confirm_host_id::<N>(
+                    ctrlr,
+                    exhid,
+                    request,
+                    Duration::from_micros(config.timeout_admin_us),
+                )
+            }?;
+        }
         qopts.io_queue_size = limits.io_queue_size;
         qopts.io_queue_requests = qopts.io_queue_requests.max(limits.io_queue_requests);
         // A submit writes its queue entry; the next completion poll rings the
@@ -991,6 +1017,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             stop: None,
             event: None,
             device: None,
+            established: Established::default(),
             facts,
             acceptance,
             stall: None,
@@ -1014,6 +1041,21 @@ impl<N: Native> SpdkDisk<'_, N> {
     #[cfg(test)]
     pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {
         self.install_authority(authority);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_established(&mut self, established: Established) {
+        self.established = established;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_acceptance(&mut self, acceptance: DeviceAcceptance) {
+        self.acceptance = acceptance;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_device_lock(&mut self) -> Option<DeviceLock> {
+        self.device.take()
     }
 
     #[cfg(test)]
@@ -1455,6 +1497,18 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.reservation_limits
+    }
+
+    fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
+        let Established {
+            identity,
+            vfio_pci,
+            connect,
+        } = self.established;
+        let single = self.acceptance.ownership().verdict()
+            == SupplyVerdict::Accepted(Mechanism::SingleReach);
+        (single && identity && vfio_pci && connect && self.device.is_some() && self.ready())
+            .then(crate::storage::SingleReach::stated)
     }
 
     /// Installs the page-verified arena range `enable_reservations` recorded as the data range, on any driver that

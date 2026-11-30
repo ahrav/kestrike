@@ -127,6 +127,8 @@ mod metadata_tests;
 pub(crate) use metadata::{PLANT, Plant};
 #[cfg(test)]
 mod no_room_order_tests;
+mod open;
+pub use open::OpenReason;
 mod placement;
 pub use placement::PlacementRefusal;
 pub(crate) use placement::place;
@@ -178,6 +180,8 @@ mod report_tests;
 mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
+#[cfg(test)]
+mod single_reach_gate_tests;
 #[cfg(test)]
 mod suffix_remove_tests;
 #[cfg(test)]

@@ -526,6 +526,10 @@ unsafe impl Disk for Reserving {
         Some(self.limits)
     }
 
+    fn single_reach(&self) -> Option<super::super::device::SingleReach<'_>> {
+        self.inner.single_reach()
+    }
+
     fn check_reservation_report(
         &self,
         bytes: &[u8],

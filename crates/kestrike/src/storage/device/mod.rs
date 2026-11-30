@@ -102,6 +102,7 @@ mod pool_tests;
 mod profile;
 #[cfg(test)]
 mod profile_tests;
+mod reach;
 #[cfg(test)]
 mod refused_report_bytes_tests;
 #[cfg(test)]
@@ -141,10 +142,12 @@ mod table_tests;
 mod table_unaligned_tests;
 mod torn_write;
 
+#[cfg(test)]
+pub(crate) use acceptance::assume_supplies;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
-    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
-    SupplyVerdict, mechanism,
+    Mechanism, Observation, OwnershipReading, Provenance, REACH_FACTS, ReachFact, Supply,
+    SupplyRefusal, SupplySlot, SupplyVerdict, mechanism,
 };
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
@@ -177,6 +180,7 @@ pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
 };
+pub use reach::SingleReach;
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;

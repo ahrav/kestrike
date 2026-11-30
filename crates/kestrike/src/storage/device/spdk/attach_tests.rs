@@ -809,6 +809,13 @@ fn holds(
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
 
+const SINGLE_REACH_ONLY: [SupplyVerdict; 4] = [
+    NO_MECHANISM,
+    NO_MECHANISM,
+    SupplyVerdict::Accepted(Mechanism::SingleReach),
+    NO_MECHANISM,
+];
+
 fn unsupplied_record() -> DeviceAcceptance {
     let facts = super::super::identify_fixture::facts(INSTANCE);
     let identity =
@@ -863,7 +870,7 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
             Err(SpdkAttachError::Unsupplied(record)) => {
                 record.kind() == recorded.kind
                     && *record.identity() == identity
-                    && holds(record, readings(recorded, None, true), [NO_MECHANISM; 4])
+                    && holds(record, readings(recorded, None, true), SINGLE_REACH_ONLY)
             }
             _ => false,
         };
@@ -1135,7 +1142,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             let expected = match &refused {
                 Some(SpdkAttachError::Unsupplied(record)) => {
                     error.is_none()
-                        && holds(record, readings(recorded, None, false), [NO_MECHANISM; 4])
+                        && holds(record, readings(recorded, None, false), SINGLE_REACH_ONLY)
                 }
                 other => *other == error,
             };
@@ -1666,4 +1673,52 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             .starts_with("address=0000:ab:1c.0 kind=nvme serial=AWS1F2E3D4C5B6A7980 nsid=1\n"),
         "{record}"
     );
+}
+
+fn attach_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAttachError> {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    SpdkDisk::<Scripted>::attach_without_authority(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        own(),
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .err()
+}
+
+#[test]
+fn spdk_attach_error_mappings() {
+    let bdf = "0000:ac:00.0";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    std::fs::remove_file(setup.state.join("mappings")).unwrap();
+    assert_eq!(attach_refusal(&setup), Some(SpdkAttachError::Mappings));
+    assert_eq!(calls(), []);
+    assert!(!attached().contains(bdf));
+}
+
+#[test]
+fn spdk_attach_error_stale() {
+    let bdf = "0000:ac:00.1";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.boot = "6f2a9a1c-0000-4000-8000-0000000000ff".to_owned();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    assert_eq!(attach_refusal(&setup), Some(SpdkAttachError::Stale));
+    assert_eq!(calls(), []);
+    assert!(!attached().contains(bdf));
+}
+
+#[test]
+fn spdk_attach_error_connect() {
+    let bdf = "0000:ac:00.2";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(|script| script.controller = None);
+    assert_eq!(attach_refusal(&setup), Some(SpdkAttachError::Connect));
+    assert_eq!(calls().last(), Some(&Call::Connect));
+    assert!(!attached().contains(bdf));
+    let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+    DeviceLock::acquire(&locks, bdf).expect("the refused connect released the device lock");
 }

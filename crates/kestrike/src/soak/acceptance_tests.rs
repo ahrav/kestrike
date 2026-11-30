@@ -69,6 +69,8 @@ const COMMANDS: [Call; 4] = [Call::Submit, Call::Register, Call::Report, Call::A
 
 const INSTANCE: &str = "instance=i-0123456789abcdef0 boot=6f2a9a1c-0000-4000-8000-000000000001";
 
+const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
+
 const PAIR: &str = "host_id=7065727369737465642d657868696421 key=0000000100000001";
 
 #[test]
@@ -78,10 +80,10 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
         &format!("{INSTANCE} address=0000:5c:1a.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
         "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
         PAIR,
-        "S1 completion-without-volatile-cache volatile_write_cache=false",
-        "S2 identify-atomic-unit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-        "S3 nvme-reservations extended_host_id=true reservations=true share_fits=true",
-        "S4 control-plane-listing reading=nothing-at-attach",
+        "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+        "S2 Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+        "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true",
+        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
         "verdict=accepted",
         "",
     ]
@@ -107,7 +109,7 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
 }
 
 #[test]
-fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
+fn the_nvme_and_each_hdd_step_print_single_reach_and_every_other_supply_without_a_mechanism() {
     let instance_model = "model=\"Amazon EC2 NVMe Instance Storage\" sector_size=512";
     let cases = [
         (
@@ -142,10 +144,10 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
             format!("{INSTANCE} address={bdf} {kind} nsid=1"),
             format!("{model} capacity=68719476736"),
             PAIR.to_owned(),
-            format!("S1 no-mechanism {cache}"),
-            format!("S2 no-mechanism sector_size=512 {atomics} unit=none"),
-            format!("S3 no-mechanism {ownership} share_fits=true"),
-            "S4 no-mechanism reading=nothing-at-attach".to_owned(),
+            format!("S1 SupplyRefusal::NoMechanism {cache}"),
+            format!("S2 SupplyRefusal::NoMechanism sector_size=512 {atomics} unit=none"),
+            format!("S3 Mechanism::SingleReach {ownership} share_fits=true {FACTS}"),
+            "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach".to_owned(),
             "verdict=refused".to_owned(),
             String::new(),
         ]
@@ -167,11 +169,34 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
 }
 
 #[test]
+fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then_stops() {
+    let _assumed = crate::storage::device::assume_supplies(crate::bind::DeviceKind::Nvme);
+    let bdf = "0000:5c:1b.4";
+    let (out, ran) = printing(1, Live::Recorded, bdf);
+    let s3 = out.lines().find(|line| line.starts_with("S3 ")).unwrap();
+    assert_eq!(
+        s3,
+        format!(
+            "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true {FACTS}"
+        )
+    );
+    assert_eq!(out.lines().nth(7), Some("verdict=accepted"), "{out}");
+    assert_eq!((ran.judged, ran.stopped), (Judged::Accepted, true));
+    assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
+    assert!(
+        !COMMANDS.iter().any(|call| ran.calls.contains(call)),
+        "{:?}",
+        ran.calls
+    );
+    assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+}
+
+#[test]
 fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() {
     let (out, ran) = printing(0, Live::Serial("vol0fedcba9876543210"), "0000:5c:1c.0");
     assert_eq!(
         out,
-        "kestrike-soak: attach: identity part=serial read=\"vol0fedcba9876543210\"\n"
+        "kestrike-soak: attach: SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\"\n"
     );
     assert_eq!((ran.judged, ran.stopped), (Judged::Refused, false));
     assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
@@ -228,10 +253,10 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
         &format!("{INSTANCE} address=0000:5c:1d.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
         "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
         PAIR,
-        "S1 derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
-        "S2 derive refusal=ineligible-volatile-write-cache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
-        "S3 nvme-reservations extended_host_id=true reservations=true share_fits=true",
-        "S4 control-plane-listing reading=nothing-at-attach",
+        "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+        "S2 ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+        "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true",
+        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
         "verdict=refused",
         "",
     ]

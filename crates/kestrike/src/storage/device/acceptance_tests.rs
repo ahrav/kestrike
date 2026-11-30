@@ -37,12 +37,22 @@ fn form(kind: DeviceKind, fields: Fields) -> DeviceAcceptance {
 
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
 
+const SINGLE_REACH_ONLY: [SupplyVerdict; 4] = [
+    NO_MECHANISM,
+    NO_MECHANISM,
+    SupplyVerdict::Accepted(Mechanism::SingleReach),
+    NO_MECHANISM,
+];
+
 #[test]
-fn no_mechanism_is_every_verdict_of_nvme_and_hdd_and_none_of_ebs() {
+fn no_mechanism_is_s1_s2_and_s4_of_nvme_and_hdd_and_none_of_ebs() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
-        assert_eq!(SUPPLIES.map(|supply| mechanism(kind, supply)), [None; 4]);
+        assert_eq!(
+            SUPPLIES.map(|supply| mechanism(kind, supply)),
+            [None, None, Some(Mechanism::SingleReach), None]
+        );
         let record = form(kind, EBS);
-        assert_eq!(record.verdicts(), [NO_MECHANISM; 4], "{kind}");
+        assert_eq!(record.verdicts(), SINGLE_REACH_ONLY, "{kind}");
         assert!(record.unsupplied(), "{kind}");
     }
     let record = form(DeviceKind::Ebs, EBS);
@@ -96,7 +106,11 @@ fn identify_atomic_unit_accepts_s2_with_the_derived_unit_and_its_source() {
 fn nvme_reservations_accepts_s3_of_ebs_alone_with_its_reading() {
     assert_eq!(
         KINDS.map(|kind| mechanism(kind, Supply::Ownership)),
-        [Some(Mechanism::NvmeReservations), None, None]
+        [
+            Some(Mechanism::NvmeReservations),
+            Some(Mechanism::SingleReach),
+            Some(Mechanism::SingleReach)
+        ]
     );
     let facts = reserving(EBS);
     let record = DeviceAcceptance::form(DeviceKind::Ebs, identity(&facts), &facts, true);
@@ -223,7 +237,7 @@ fn every_kind_reads_s1_to_s3_from_the_pages_and_judges_each_supply_by_its_mechan
                 SupplyVerdict::Accepted(Mechanism::NvmeReservations),
                 SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
             ],
-            DeviceKind::Nvme | DeviceKind::Hdd => [NO_MECHANISM; 4],
+            DeviceKind::Nvme | DeviceKind::Hdd => SINGLE_REACH_ONLY,
         };
         assert_eq!(record.verdicts(), expected, "{kind}");
     }
@@ -361,20 +375,20 @@ fn a_refused_ebs_record_writes_each_derive_refusal_and_each_undecodable_reading(
     let expected = [
         identity,
         "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
-        "S1 derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
-        "S2 derive refusal=ineligible-volatile-write-cache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
-        "S3 nvme-reservations extended_host_id=false reservations=false share_fits=true",
-        "S4 control-plane-listing reading=nothing-at-attach",
+        "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+        "S2 ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+        "S3 Mechanism::NvmeReservations extended_host_id=false reservations=false share_fits=true",
+        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
         "verdict=refused",
     ];
     assert_eq!(cached.to_string(), expected.join("\n"));
     let malformed = form(DeviceKind::Ebs, Fields { lbads: 8, ..EBS });
-    let refusal = "derive refusal=ineligible-malformed-sector-size exponent=8";
+    let refusal = "ProfileRefusal::Malformed malformed=SectorSize(8)";
     let slots = [
         format!("S1 {refusal} undecodable=sector-size exponent=8"),
         format!("S2 {refusal} undecodable=sector-size exponent=8"),
-        "S3 nvme-reservations undecodable=sector-size exponent=8".to_owned(),
-        "S4 control-plane-listing reading=nothing-at-attach".to_owned(),
+        "S3 Mechanism::NvmeReservations undecodable=sector-size exponent=8".to_owned(),
+        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach".to_owned(),
         "verdict=refused".to_owned(),
     ];
     let text = malformed.to_string();
@@ -386,67 +400,67 @@ fn every_derive_refusal_writes_one_code_and_its_values_as_field_value_pairs() {
     let cases = [
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Incomplete),
-            "ineligible-incomplete",
+            "ProfileRefusal::Incomplete",
         ),
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Malformed(IdentifyMalformed::Text)),
-            "ineligible-malformed-text",
+            "ProfileRefusal::Malformed malformed=Text",
         ),
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Malformed(IdentifyMalformed::LbaFormat {
                 index: 3,
                 last: 1,
             })),
-            "ineligible-malformed-lba-format index=3 last=1",
+            "ProfileRefusal::Malformed malformed=LbaFormat { index: 3, last: 1 }",
         ),
         (
             DeriveRefusal::Ineligible(ProfileRefusal::Mismatch),
-            "ineligible-mismatch",
+            "ProfileRefusal::Mismatch",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::UnitsDisagree {
                 standard: 8,
                 vendor: 16,
             }),
-            "atomics-units-disagree standard=8 vendor=16",
+            "AtomicsRefusal::UnitsDisagree standard=8 vendor=16",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::BoundaryOffset {
                 offset: 32,
                 period: 32,
             }),
-            "atomics-boundary-offset offset=32 period=32",
+            "AtomicsRefusal::BoundaryOffset offset=32 period=32",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::SectorSize { sector_size: 8192 }),
-            "atomics-sector-size sector_size=8192",
+            "AtomicsRefusal::SectorSize sector_size=8192",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::UnitExceedsCommand {
                 unit_bytes: 1 << 20,
                 command: 1 << 18,
             }),
-            "atomics-unit-exceeds-command unit_bytes=1048576 command=262144",
+            "AtomicsRefusal::UnitExceedsCommand unit_bytes=1048576 command=262144",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::UnitNotGranularityPower {
                 unit: 24,
                 granularity: 8,
             }),
-            "atomics-unit-not-granularity-power unit=24 granularity=8",
+            "AtomicsRefusal::UnitNotGranularityPower unit=24 granularity=8",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::StripeNotPowerOfTwo { stripe: 3 }),
-            "atomics-stripe-not-power-of-two stripe=3",
+            "AtomicsRefusal::StripeNotPowerOfTwo stripe=3",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::NoQualifyingRange),
-            "atomics-no-qualifying-range",
+            "AtomicsRefusal::NoQualifyingRange",
         ),
     ];
     for (refusal, text) in cases {
         let verdict = SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
-        assert_eq!(verdict.to_string(), format!("derive refusal={text}"));
+        assert_eq!(verdict.to_string(), text);
     }
 }
 

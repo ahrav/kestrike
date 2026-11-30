@@ -16,7 +16,7 @@ use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
 use crate::storage::device::connect::{attach_or_hold, stop};
 use crate::storage::{
-    BufferArena, EngineBudget, LinuxPlatform, Native, Provenance, ReservationLimits,
+    BufferArena, EngineBudget, LinuxPlatform, Native, OpenReason, Provenance, ReservationLimits,
     SpdkAttachError, SpdkDisk,
 };
 
@@ -140,7 +140,7 @@ pub(super) fn step<N: Native>(
             return Ok(refused(printed(out, &record.report(provenance))));
         }
         Err(error) => {
-            let line = format!("kestrike-soak: attach: {error}");
+            let line = format!("kestrike-soak: attach: {}", OpenReason::Driver(error));
             return Ok(refused(printed(out, &line)));
         }
     };

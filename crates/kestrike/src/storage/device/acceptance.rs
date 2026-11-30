@@ -75,6 +75,8 @@ pub enum Mechanism {
     IdentifyAtomicUnit,
     /// S3: NVMe reservations under extended host identifiers.
     NvmeReservations,
+    /// S3: one host alone reaches the device, on the facts of [`REACH_FACTS`].
+    SingleReach,
     /// S4: the control plane's listing of the volume.
     ControlPlaneListing,
 }
@@ -85,10 +87,52 @@ impl Mechanism {
             Self::CompletionWithoutVolatileCache => "completion-without-volatile-cache",
             Self::IdentifyAtomicUnit => "identify-atomic-unit",
             Self::NvmeReservations => "nvme-reservations",
+            Self::SingleReach => "single-reach",
             Self::ControlPlaneListing => "control-plane-listing",
         }
     }
 }
+
+/// A fact of the [`Mechanism::SingleReach`] verdict of S3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReachFact {
+    /// The attach establishes the live controller's identity.
+    Identity,
+    /// The controller's function is bound to `vfio-pci`.
+    VfioPci,
+    /// The attach establishes that the driver holds the device lock.
+    DeviceLock,
+    /// The driver runs on the connect of its own attach.
+    Connect,
+    /// The controller's enable and ready bits read set.
+    Ready,
+}
+
+impl ReachFact {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::VfioPci => "vfio-pci",
+            Self::DeviceLock => "device-lock",
+            Self::Connect => "connect",
+            Self::Ready => "ready",
+        }
+    }
+
+    /// `true` for a fact the attach establishes ahead of the record, `false` for the ready read of each statement.
+    pub const fn at_attach(self) -> bool {
+        !matches!(self, Self::Ready)
+    }
+}
+
+/// A `SingleReach` verdict requires every fact in `REACH_FACTS`.
+pub const REACH_FACTS: [ReachFact; 5] = [
+    ReachFact::Identity,
+    ReachFact::VfioPci,
+    ReachFact::DeviceLock,
+    ReachFact::Connect,
+    ReachFact::Ready,
+];
 
 /// Why a supply is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,11 +153,8 @@ pub enum SupplyVerdict {
 impl fmt::Display for SupplyVerdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Accepted(mechanism) => f.write_str(mechanism.code()),
-            Self::Refused(SupplyRefusal::NoMechanism) => f.write_str("no-mechanism"),
-            Self::Refused(SupplyRefusal::Derive(refusal)) => {
-                write!(f, "derive refusal={refusal}")
-            }
+            Self::Accepted(mechanism) => write!(f, "Mechanism::{mechanism:?}"),
+            Self::Refused(refusal) => crate::storage::OpenReason::Supply(*refusal).fmt(f),
         }
     }
 }
@@ -203,7 +244,7 @@ pub struct AcceptedIdentity {
 }
 
 /// Each kind's mechanism for S1 to S4, indexed by [`Supply::index`].
-const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
+fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
     match kind {
         DeviceKind::Ebs => [
             Some(Mechanism::CompletionWithoutVolatileCache),
@@ -211,8 +252,43 @@ const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
             Some(Mechanism::NvmeReservations),
             Some(Mechanism::ControlPlaneListing),
         ],
-        DeviceKind::Nvme | DeviceKind::Hdd => [None; 4],
+        DeviceKind::Nvme | DeviceKind::Hdd if assumed(kind) => [
+            Some(Mechanism::CompletionWithoutVolatileCache),
+            Some(Mechanism::IdentifyAtomicUnit),
+            Some(Mechanism::SingleReach),
+            Some(Mechanism::ControlPlaneListing),
+        ],
+        DeviceKind::Nvme | DeviceKind::Hdd => [None, None, Some(Mechanism::SingleReach), None],
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static ASSUMED: std::cell::Cell<Option<DeviceKind>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn assumed(kind: DeviceKind) -> bool {
+    ASSUMED.get() == Some(kind)
+}
+
+#[cfg(not(test))]
+const fn assumed(_: DeviceKind) -> bool {
+    false
+}
+
+/// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread. Dropping the guard clears the
+/// selection on the thread that drops it.
+#[cfg(test)]
+pub(crate) fn assume_supplies(kind: DeviceKind) -> impl Drop {
+    struct Assumed;
+    impl Drop for Assumed {
+        fn drop(&mut self) {
+            ASSUMED.set(None);
+        }
+    }
+    ASSUMED.set(Some(kind));
+    Assumed
 }
 
 pub fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
@@ -277,6 +353,7 @@ impl DeviceAcceptance {
         };
         let (durable_refusal, atomic_refusal, unit) = match derived {
             Some(Ok(profile)) => (None, None, Some((profile.unit(), profile.unit_source()))),
+            _ if assumed(kind) => (None, None, None),
             Some(Err(refusal @ DeriveRefusal::Ineligible(_))) => {
                 (Some(refusal), Some(refusal), None)
             }
@@ -430,7 +507,24 @@ impl fmt::Display for AcceptanceReport<'_> {
         };
         slot(f, "S1", record.durable.verdict, &record.durable.reading)?;
         slot(f, "S2", record.atomic.verdict, &record.atomic.reading)?;
-        slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        if record.ownership.verdict == SupplyVerdict::Accepted(Mechanism::SingleReach) {
+            let facts = |at_attach: bool| {
+                let named = REACH_FACTS
+                    .iter()
+                    .filter(move |fact| fact.at_attach() == at_attach);
+                named.map(|fact| fact.code()).collect::<Vec<_>>().join(",")
+            };
+            writeln!(
+                f,
+                "S3 {} {} attach_facts={} statement_facts={}",
+                record.ownership.verdict,
+                record.ownership.reading,
+                facts(true),
+                facts(false)
+            )?;
+        } else {
+            slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        }
         slot(f, "S4", record.loss.verdict, &record.loss.reading)?;
         let verdict = if record.accepted() {
             "accepted"

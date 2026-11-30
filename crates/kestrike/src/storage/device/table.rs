@@ -882,6 +882,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.reservation_limits()
     }
 
+    pub fn single_reach(&self) -> Option<super::reach::SingleReach<'_>> {
+        custody::reaches_driver(self.admission)
+            .then(|| self.disk.single_reach())
+            .flatten()
+    }
+
     /// The bytes of a successful, certified Report whose identity check passed, held until buffer reuse. A stale token or a failed, identity-refused, timed-out or quiesced Report returns `None`. Parse before the next reservation submission.
     pub fn reservation_report(&self, token: CommandToken) -> Option<&[u8]> {
         self.report_bytes(token, false)

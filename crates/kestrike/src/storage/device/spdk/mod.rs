@@ -81,6 +81,8 @@ mod native;
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
+mod reach_tests;
+#[cfg(test)]
 mod record_tests;
 #[cfg(test)]
 mod report_share_tests;

@@ -271,8 +271,13 @@ pub unsafe trait Disk {
 
     /// Reservation capacity, constant for the driver's life and read from driver-owned data, including after stop or detach.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
-    /// A volume's attach gate runs through these commands, so outside test builds `None` ends the attach bootstrap `Unfenced(Unsupported)` before any medium command.
+    /// Outside test builds, the attach gate returns `Unfenced(Unsupported)` before issuing any medium command when `reservation_limits` and [`single_reach`](Self::single_reach) both return `None`.
     fn reservation_limits(&self) -> Option<ReservationLimits> {
+        None
+    }
+
+    /// A driver that returns `Some` attests that only one host can reach its device.
+    fn single_reach(&self) -> Option<super::reach::SingleReach<'_>> {
         None
     }
 
