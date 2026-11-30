@@ -495,6 +495,9 @@ fn dependencies(manifest: &str) -> Result<Vec<String>, String> {
     let mut names = vec!["kestrike_tools".to_owned()];
     let mut listing = false;
     for line in manifest.lines().map(str::trim) {
+        if !line.starts_with('#') && line.contains('\\') {
+            return Err(format!("{line:?} holds a backslash"));
+        }
         if !line.starts_with('[')
             && !listing
             && !line.starts_with('#')
@@ -569,15 +572,6 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
             && word(step(at, -3)) == "#"
             && [1, 2, 3].map(|by| word(step(at, by))) == ["mod", "tests", ";"]
     };
-    let os_inside = |group: usize| {
-        let end = entries[group].range().end;
-        (group + 1..entries.len())
-            .take_while(|&inside| entries[inside].range().start < end)
-            .any(|inside| {
-                matches!(entries[inside].kind(), Kind::Ident { .. })
-                    && matches!(word(Some(inside)), "unix" | "windows")
-            })
-    };
     let visibility = |index: usize| {
         let group = entries[index].group();
         group.is_some_and(|group| {
@@ -623,15 +617,14 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
                 "include" | "include_str" | "include_bytes" | "cfg_attr" | "cfg_select"
                 | "target_os" | "target_family" | "target_vendor" | "target_env" => true,
                 "cfg" => {
-                    let group = if word(after) == "!" {
+                    let predicate = if word(after) == "!" {
                         step(after, 1)
                     } else {
                         after
                     };
-                    group.is_some_and(|group| {
-                        matches!(entries[group].kind(), Kind::Group { .. }) && os_inside(group)
-                    })
+                    word(predicate) != "(test)"
                 }
+                "tt" | "path" if word(before) == ":" && word(step(before, -2)) == "$" => true,
                 "mod" if word(step(after, 1)) == ";" => {
                     let name = word(after);
                     let listed = file == "mod.rs" && modules.iter().any(|module| module == name);
@@ -646,12 +639,12 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
                     Kind::Punct => word(Some(before)) != ">",
                     _ => true,
                 });
-                if root && word(after) != "std" {
+                if root {
                     return Err(format!(
                         "line {line} names a path from the root of the crates"
                     ));
                 }
-                false
+                word(after) == "$" || word(step(before, -1)) == "$"
             }
             Kind::Group {
                 bracket: Bracket::Square,
@@ -745,6 +738,22 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "#[cfg(unix)]",
         "let w = cfg!(windows);",
         "#[cfg(any(\n    test,\n    all(\n        unix\n    )\n))]",
+        "#[cfg(debug_assertions)]",
+        "#[cfg(not(test))]",
+        "#[cfg(feature = \"x\")]",
+        "#[cfg(target_pointer_width = \"64\")]",
+        "#[cfg(any(test, target_arch = \"aarch64\"))]",
+        "let big = cfg!(target_endian = \"big\");",
+        "let checked = cfg!(overflow_checks);",
+        "macro_rules! root { ($v:tt ($c:tt)) => { $c::json::Value } }\npub type Outside = root!(pub(crate));",
+        "macro_rules! up { ($s:tt) => { $s::$s::json::Value } }\npub type Outside2 = up!(super);",
+        "macro_rules! ahead { ($c:ident) => { $c::json::Value } }",
+        "macro_rules! behind { ($c:ident) => { std::$c::Value } }",
+        "macro_rules! tokens { ($t:tt) => { $t } }",
+        "macro_rules! whole { ($p:path) => { $p } }",
+        "use ::std::io::Write;",
+        "let x = ::std::io::stdout();",
+        "fn f<T>() where ::std::io::Stdout: Sized {}",
     ] {
         assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
         assert!(scanned(planted, "tape.rs").is_err(), "{planted}");
@@ -765,16 +774,9 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         assert!(rust_tokens::read(&text).is_ok(), "{redirected} lexes");
         assert!(scanned(&text, "mod.rs").is_err(), "{redirected}");
     }
-    for root in ["tape.rs", "mod.rs", "measure_tape.rs"] {
-        for text in [
-            "use ::std::io::Write;",
-            "let x = ::std::io::stdout();",
-            "fn f<T>() where ::std::io::Stdout: Sized {}",
-        ] {
-            assert_eq!(scanned(text, root), Ok(()), "{root}: {text}");
-        }
-    }
     for visible in [
+        "let tested = cfg!(test);",
+        "macro_rules! typed { ($value:expr, $kind:ty) => { $value as $kind } }",
         "pub(crate) fn f() {}",
         "pub(crate) const N: u64 = 1;",
         "pub(in crate::measure) fn f() {}",
@@ -812,9 +814,16 @@ fn the_dependency_reading_refuses_each_manifest_form_it_leaves_unread() {
         "dev-dependencies.x = \"1\"\n[package]\nname = \"x\"\n",
         "[target.'cfg(unix)']\ndependencies.x = \"1\"\n",
         "[target.'cfg(unix)']\ndependencies = { x = \"1\" }\n",
+        "[\"d\\u0065pendencies\"]\ndep = \"1\"\n",
+        "[target.'cfg(unix)'.\"dependencie\\u0073\"]\nlibc = \"1\"\n",
+        "\"d\\u0065pendencies\".dep = \"1\"\n[package]\nname = \"x\"\n",
+        "[target.'cfg(unix)']\n\"d\\u0065pendencies\" = { x = \"1\" }\n",
     ] {
         assert!(dependencies(manifest).is_err(), "{manifest}");
     }
+    let escaped = dependencies("[\"d\\u0065pendencies\"]\ndep = \"1\"\n");
+    let refusal = "\"[\\\"d\\\\u0065pendencies\\\"]\" holds a backslash".to_owned();
+    assert_eq!(escaped, Err(refusal));
     let manifest = "[package]\nname = \"x\"\n[dependencies]\nfoo-bar = \"1\"\n# a note\n\n[dev-dependencies]\nbaz = { version = \"1\" }\n";
     let names = dependencies(manifest).expect("the manifest reads");
     assert_eq!(names, ["kestrike_tools", "foo_bar", "baz"]);
