@@ -40,7 +40,8 @@ use super::topology::Member;
 use super::{Cell, Fleet, Live, Stopped, fleet_instance};
 
 /// After `drive` attaches a `SimControl`, each `now_us` call ticks that device, so a held command completes or times
-/// out as the readings advance. `release` drops the clock's handle once the fencing that read it has returned.
+/// out as the readings advance. A [`Released`] guard drops the clock's handle once the fencing that read it has
+/// returned or unwound.
 #[derive(Default)]
 pub(crate) struct FencerClock {
     control: RefCell<Option<SimControl>>,
@@ -51,9 +52,16 @@ impl FencerClock {
     fn drive(&self, control: &SimControl) {
         *self.control.borrow_mut() = Some(control.clone());
     }
+}
 
-    fn release(&self) {
-        self.control.borrow_mut().take();
+/// Drops a fencer clock's device handle when the guard drops, on return and on unwind. Each function that drives a
+/// clock binds the guard ahead of the drive, so a clock that outlives the call, as a thread's shared grounds do
+/// ([`WAITS`]), ticks no device of a call that has ended.
+struct Released<'g>(&'g FencerClock);
+
+impl Drop for Released<'_> {
+    fn drop(&mut self) {
+        self.0.control.borrow_mut().take();
     }
 }
 
@@ -170,8 +178,9 @@ where
 }
 
 /// [`incarnate`], with the role its role read returned, none for a role read that failed, and the tenure that read
-/// named for the host as owner: the tenure of the shard record the read returned when the role is `Role::Restart`
-/// or `Role::Fresh`, and none for a waiting or retired role and for a role read that failed.
+/// named for the host as owner ahead of a restart's bump: the tenure of the shard record the read returned when the
+/// role is `Role::Restart`. A fresh role names none, since its record holds no attempt of the host for a restart to
+/// bump, and neither does a waiting or retired role or a role read that failed.
 pub(super) fn incarnate_read<'w, S, L, R, K>(
     (cell, of, pair): (&Cell, Member, Pair),
     round: u64,
@@ -192,7 +201,7 @@ where
         Ok(surveyed) => surveyed,
         Err(error) => return (Incarnation::Unread(error), None, None),
     };
-    let named = matches!(role, Role::Restart | Role::Fresh).then(|| tenure_at(Target::of(&record)));
+    let named = matches!(role, Role::Restart).then(|| tenure_at(Target::of(&record)));
     let peers = host::inputs::peers(&holder, &volume, fleet_instance)
         .expect("the holder's own volume record");
     let inputs = host::Inputs::new(shard, holder, cell.world.bounds, limits(), 4)
@@ -203,6 +212,7 @@ where
         now: Rc::clone(&now),
     };
     let (disk, control) = device(cell, pair);
+    let released = Released(&grounds.fencer);
     grounds.fencer.drive(&control);
     let gate = HostGate::qualified();
     let fencer = host::fencer::Fencer::new(
@@ -229,7 +239,7 @@ where
         )
     });
     // The fencer reads its clock only inside `recover`.
-    grounds.fencer.release();
+    drop(released);
     let incarnation = match recovered {
         Recovery::Tenure(tenure) => Incarnation::Tenure(tenure, control, now),
         Recovery::Ended(ended) => {
@@ -360,6 +370,8 @@ where
     // another shard, each of which the assertion after `host::stand_by` fails.
     type Met = Option<(Host, Option<Host>)>;
     let early_call: Slot<Option<Met>> = Slot::new(None);
+    // The connect drives the grounds' clock, and the fencer reads it only inside `host::stand_by`.
+    let released = Released(&grounds.fencer);
     let connect = || {
         let met = {
             let store = store.0.borrow();
@@ -419,7 +431,7 @@ where
             signals,
         )
     });
-    grounds.fencer.release();
+    drop(released);
     // The status the wait published last: the host's agent turns it over through `Fleet::statuses`.
     let status = status.take();
     cell.period_published.set(status.is_some());
@@ -532,6 +544,13 @@ impl Fleet<'_> {
     /// bring-up rising. A takeover's [`Fleet::fence_committed`] already emitted the tenure's `Fenced` step, and `rise`
     /// asserts that the started tenure is that one; on every other path `rise` emits the step itself. Returns the
     /// tenure, or `None` when the bring-up ended before the owner's first poll, which is the cell's blocker.
+    ///
+    /// # Panics
+    ///
+    /// On a thread whose inline-recovery flag is unset, before the bring-up starts: the store lane it starts on such
+    /// a thread runs its jobs on a thread of its own, as the recovery pool of the incarnation before it did. Every
+    /// caller that brings an owner up ends here, `Fleet::recover`'s restart, `Fleet::restart_by`, a fresh activation
+    /// and a host's takeover, so a test that boots or restarts an owner outside `play_within` binds `Inline` first.
     pub(super) fn rise<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -543,6 +562,10 @@ impl Fleet<'_> {
             Rc<Slot<u64>>,
         ),
     ) -> Option<Tenure> {
+        assert!(
+            crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get),
+            "a fleet's owner rises under inline recovery"
+        );
         let gate = HostGate::qualified();
         let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
         let attachment = host::Attachment {
@@ -565,6 +588,7 @@ impl Fleet<'_> {
         };
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
+        let restores = tenure.warm().map(crate::storage::warm_sim::named_by);
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
         let started = host::serve::start_up_with_nonce(
@@ -602,6 +626,7 @@ impl Fleet<'_> {
             (client_end, net),
         );
         serving.rising = Some(target);
+        serving.restores = restores;
         live[at] = Some(serving);
         Some(tenure)
     }
@@ -844,10 +869,16 @@ impl Fleet<'_> {
 }
 
 /// One extended Report issued as `pair` through a fencer over the host's device double on `cell`, on the arena and
-/// clock of `grounds`. The fencer's table ends with no command before the call returns.
+/// clock of `grounds`. The fencer's table ends with no command before the call returns or unwinds: a Report the
+/// device did not complete stays with the table, which ends through the proven stop ahead of the assertion.
+///
+/// # Panics
+///
+/// The call panics when the Report did not complete, as on a volume that is stalled or lost.
 pub(super) fn report_as(cell: &Cell, pair: Pair, grounds: &Grounds) {
     use crate::failover::restart::Device;
     let (disk, control) = device(cell, pair);
+    let released = Released(&grounds.fencer);
     grounds.fencer.drive(&control);
     let gate = HostGate::qualified();
     let mut fencer = host::fencer::Fencer::new(
@@ -858,11 +889,11 @@ pub(super) fn report_as(cell: &Cell, pair: Pair, grounds: &Grounds) {
         &grounds.fencer,
     );
     let reported = fencer.start().is_ok() && fencer.ready().is_ok() && fencer.report().is_ok();
-    grounds.fencer.release();
-    assert!(reported, "the device double completes a Report");
+    drop(released);
     if let host::fencer::Release::Outstanding(table) = fencer.release() {
         stop_table(table, &control);
     }
+    assert!(reported, "the device double completes a Report");
 }
 
 /// [`report_as`] on the arena and clock the standby waits' view periods take.
@@ -1175,25 +1206,30 @@ impl Fleet<'_> {
     /// role and ends `Rerun(RoleChanged)`, the host log lists the role change, and the process's next incarnation is
     /// queued ([`Fleet::queue_rerun`]), as it is after a period that ended `Rerun(Records)` under such a record. When
     /// the record also names a running standby, the tick steps that standby alone and the waiting process's wait
-    /// ends with no role read; the host log lists the tick (`HostLog::dropped_targets`).
+    /// ends with no role read; the host log lists the tick (`HostLog::dropped_targets`). A parked process runs no
+    /// period here: it is one process, its park's view periods read its role ([`Fleet::park_periods`]), and the role
+    /// read of its next incarnation, which the park's end queues, starts its wait.
     pub(super) fn standby_waits(&mut self) {
         for at in 0..self.cells.len() {
             let record = self.record_now(at);
             let runs = |member: usize| {
                 self.cells[at].holder != member
                     && self.hosts[member].up == super::hosts::Up::Running
+                    && !self.parked_on(at).contains(&member)
             };
             let standby = (record.standby)
                 .and_then(|standby| self.member_of(standby))
                 .filter(|&member| runs(member));
             // A waiting process whose host the record names owner at a tenure the cell's holder does not hold, the
             // planned handoff's target, keeps its period, which reads the restart role.
-            let unwaited = self.config.planted_at(super::Plant::TargetUnwaited, at);
-            self.planted |= unwaited && self.cells[at].waiting.is_some() && standby.is_none();
-            let target = (self.cells[at].waiting)
+            let candidate = (self.cells[at].waiting)
                 .map(|(of, ..)| of)
-                .filter(|&of| self.topology.members[of].host == record.owner && runs(of))
-                .filter(|_| !unwaited);
+                .filter(|&of| self.topology.members[of].host == record.owner && runs(of));
+            // The plant withholds that period, and marks the run, only where the period would run: a named standby
+            // that runs takes the cell's period ahead of the target.
+            let unwaited = self.config.planted_at(super::Plant::TargetUnwaited, at);
+            self.planted |= unwaited && standby.is_none() && candidate.is_some();
+            let target = candidate.filter(|_| !unwaited);
             // The cell holds one waiting entry and a tick runs one period on it, the standby's first: with both
             // processes waiting, the one whose host the record names owner loses its entry below and reads no role.
             if let (Some(standby), Some(target)) = (standby, target) {
@@ -1217,9 +1253,10 @@ impl Fleet<'_> {
             };
             let cell = &self.cells[at];
             // A process whose inbox holds a nomination for the shard's active volume runs its period with the
-            // witness, in `Fleet::take_over`.
+            // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
             let inbox = (member, record.active);
-            if (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
+            let held = (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == inbox);
+            if held || (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
                 continue;
             }
             let Some((pair, local)) = cell.local_of(member) else {
@@ -1475,5 +1512,40 @@ impl Fleet<'_> {
         } else {
             self.end_wait(at, member);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Config, Draws, WAIT_ROUNDS};
+    use super::*;
+
+    /// A period that unwinds after it drove a thread's shared fencer clock leaves the clock with no device handle:
+    /// the guard bound ahead of the drive releases it as the unwind passes, so a later period on the thread ticks no
+    /// device of the ended one.
+    #[test]
+    fn a_period_that_unwinds_after_its_drive_releases_the_shared_fencer_clock() {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let fleet = seeded.expect("a recorded topology");
+        let cell = &fleet.cells[0];
+        let driven = || WAITS.with(|grounds| grounds.fencer.control.borrow().is_some());
+        let period = || {
+            WAITS.with(|grounds| {
+                let _released = Released(&grounds.fencer);
+                let (_disk, control) = device(cell, cell.pair);
+                grounds.fencer.drive(&control);
+                assert!(driven(), "the clock ticks the period's device");
+                panic!("a period that unwinds");
+            })
+        };
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(period));
+        let unwound = unwound.expect_err("the period unwinds");
+        assert_eq!(
+            unwound.downcast_ref::<&str>().copied(),
+            Some("a period that unwinds")
+        );
+        assert!(!driven(), "the unwound period released the clock");
     }
 }

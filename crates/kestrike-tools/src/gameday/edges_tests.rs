@@ -302,19 +302,15 @@ fn drop_restoration(fixture: &mut Fixture) {
     fixture.drop_file("injection/restoration.json");
 }
 
-fn restored_after_the_seal(stamp: i64, plants: &[Plant<'_>]) -> Fixture {
-    let mut before: Vec<Plant<'_>> = vec![&drop_restoration];
-    before.extend_from_slice(plants);
-    let restoration = row(&[
-        ("instance", text("i-h1")),
-        ("state", text("running")),
-        ("time", int(stamp)),
-        ("reviewed_sha256", Value::Null),
-    ]);
-    let put = move |fixture: &mut Fixture| {
-        fixture.put("injection/restoration.json", restoration.clone());
-    };
-    resealed(&before, &put)
+fn restored_after_the_seal(at: Value, plants: &[Plant<'_>]) -> Fixture {
+    let dated = restored(at);
+    let mut before = plants.to_vec();
+    before.push(&dated);
+    resealed(&before, &|fixture: &mut Fixture| {
+        object_mut(field_mut(fixture.file(SEAL), "files"))
+            .remove("injection/restoration.json")
+            .expect("the seal names the restoration");
+    })
 }
 
 #[test]
@@ -369,13 +365,13 @@ fn the_seal_binds_every_mark_that_stood_when_it_was_written() {
     }
     for stamp in [400, 429, 430] {
         eprintln!("row: {stamp:?}");
-        let fixture = restored_after_the_seal(stamp, &[]);
+        let fixture = restored_after_the_seal(int(stamp), &[]);
         judging.assert_pair(&fixture, "COMPLETED", "HELD");
     }
     judging.assert_refused(
-        &restored_after_the_seal(399, &[]),
+        &restored_after_the_seal(int(399), &[]),
         "injection/restoration.json stands unsealed and dates 399, less than the clock error after \
-         the run window's end 400, so it may end observation",
+         the run window's end 400, so the seal must name it",
         None,
     );
     let erred_by_2 = clock_error(int(2));
@@ -385,12 +381,81 @@ fn the_seal_binds_every_mark_that_stood_when_it_was_written() {
     assert_ne!(*field(&erred, "verdict"), text("HELD"));
     judging.assert_pair(&planted(&[&erred_by_2, &at_402]), "COMPLETED", "HELD");
     judging.assert_refused(
-        &restored_after_the_seal(401, &[&erred_by_2]),
+        &restored_after_the_seal(int(401), &[&erred_by_2]),
         "injection/restoration.json stands unsealed and dates 401",
         None,
     );
-    let fixture = restored_after_the_seal(402, &[&erred_by_2]);
+    let fixture = restored_after_the_seal(int(402), &[&erred_by_2]);
     judging.assert_pair(&fixture, "COMPLETED", "HELD");
+}
+
+fn sentence_or_judged(judging: &Judging, fixture: &Fixture) -> String {
+    let judged = judging.judged(fixture);
+    match (judged.record, judged.refusal) {
+        (Some(_), None) => "judged".to_owned(),
+        (None, Some(refusal)) => refusal,
+        _ => panic!("a judgment is a record or a refusal"),
+    }
+}
+
+#[test]
+fn an_unsealed_restoration_stands_from_the_run_windows_end_plus_the_clock_error() {
+    let judging = Judging::blocked_alone();
+    let unstopped: Plant<'_> = &unstopped;
+    // As doubles, 1400.1 - 1000.1 is 399.9999999999999 and 400 + 0.10000000000000002 is 400.1. In exact
+    // decimal arithmetic, 1400.1 - 1000.1 = 400 and 400.1 - 0.10000000000000002 = 399.99999999999999998.
+    let rows: [(&str, &str, &[Plant<'_>], bool); 12] = [
+        ("30", "99", &[unstopped], false),
+        ("30", "399", &[], false),
+        ("30", "429", &[], false),
+        ("30", "429.5", &[], false),
+        ("30", "430", &[], true),
+        ("0", "99", &[unstopped], false),
+        ("0", "399.5", &[], false),
+        ("0", "400", &[], true),
+        ("0.5", "400.25", &[], false),
+        ("0.5", "400.5", &[], true),
+        ("1000.1", "1400.1", &[], true),
+        ("0.10000000000000002", "400.1", &[], false),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (error, time, marks, stands_unsealed) in rows {
+        let (erred, dated) = (clock_error(value(error)), restored(value(time)));
+        let mut plants: Vec<Plant<'_>> = vec![&erred];
+        plants.extend_from_slice(marks);
+        let unsealed = restored_after_the_seal(value(time), &plants);
+        plants.push(&dated);
+        let named_by_the_seal = planted(&plants);
+        found.push((
+            (error, time),
+            sentence_or_judged(&judging, &unsealed),
+            sentence_or_judged(&judging, &named_by_the_seal),
+        ));
+        let refused = format!(
+            "injection/restoration.json stands unsealed and dates {time}, less than the clock \
+             error after the run window's end 400, so the seal must name it"
+        );
+        let unsealed = if stands_unsealed {
+            "judged".to_owned()
+        } else {
+            refused
+        };
+        expected.push(((error, time), unsealed, "judged".to_owned()));
+    }
+    assert_eq!(found, expected);
+    let before_the_stop = "injection/restoration.json precedes the stop request, the stopped \
+                           report or the abort mark";
+    let stopped: [(Fixture, &str); 2] = [
+        (planted(&[&restored(int(99))]), before_the_stop),
+        (
+            restored_after_the_seal(int(99), &[]),
+            "injection/restoration.json stands unsealed and dates 99, less than the clock error \
+             after the run window's end 400, so the seal must name it",
+        ),
+    ];
+    for (fixture, expected) in &stopped {
+        assert_eq!(sentence_or_judged(&judging, fixture), *expected);
+    }
 }
 
 type Boxed = Box<dyn Fn(&mut Fixture)>;

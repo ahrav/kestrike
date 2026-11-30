@@ -11,10 +11,15 @@
 //! that file, as a case that writes an event the moment it starts does. Where a case names watched
 //! paths, each start records whether an entry stood at each of them when the start came, so a case
 //! reads what the started case could have found there.
+//!
+//! Where a case sets [`Starts::shuts`], a start that hands out a case closes the launch's log descriptor.
+//! The case keeps its copy. The caller's close of that log fails with `EBADF` only if the number is vacant.
+//! Any thread in the process can reuse the vacant log descriptor number.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 
 use kestrike_tools::fis_controller::Launch;
@@ -58,6 +63,8 @@ pub(crate) struct Starts {
     /// The time a start that hands out a case takes on the plane's clock; zero unless a case sets it.
     pub(crate) takes: std::time::Duration,
     pub(crate) bases: Vec<Vec<(OsString, OsString)>>,
+    /// Whether a start that hands out a case closes the launch's log descriptor.
+    pub(crate) shuts: bool,
 }
 
 impl Starts {
@@ -85,6 +92,11 @@ impl Starts {
     ///
     /// Where the launch is not the one the next held case answers.
     pub(crate) fn start(&mut self, launch: &Launch<'_>) -> io::Result<Case> {
+        assert!(
+            !self.shuts || super::window::role().is_some(),
+            "a start shuts its launch's log only in a window, where no other thread takes the \
+             descriptor's number ahead of the owner's close"
+        );
         let started = Started {
             words: launch.words.to_vec(),
             environment: launch.environment.to_vec(),
@@ -142,6 +154,19 @@ impl Starts {
         }
         case.attach(launch.log.try_clone()?);
         Ok(case)
+    }
+
+    /// The plane calls `shut` as the last step of a start that handed out a case.
+    pub(crate) fn shut(&self, launch: &Launch<'_>) {
+        if !self.shuts {
+            return;
+        }
+        // SAFETY: `launch.log` borrows an open file, so its descriptor is open at this close.
+        // The owner's close returns `EBADF` only if the descriptor number is vacant at that close.
+        // A panic before the owner's `into_raw_fd` drops the file; after the transfer, the owner attempts the explicit close.
+        // The assertion in `Starts::start` limits this close to a window, which runs one test thread.
+        let shut = unsafe { libc::close(launch.log.as_raw_fd()) };
+        assert_eq!(shut, 0, "{}", io::Error::last_os_error());
     }
 }
 
