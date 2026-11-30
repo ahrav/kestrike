@@ -393,16 +393,20 @@ pub(super) struct Members<'t> {
     source: &'t str,
     entries: Vec<(usize, &'t Entry)>,
     statement_list: bool,
-    blocks: OnceCell<Statements>,
+    statements: OnceCell<Statements>,
 }
 
 impl<'t> Members<'t> {
     pub(super) fn new(source: &'t str, entries: Vec<(usize, &'t Entry)>) -> Self {
+        Members::within(source, entries, false)
+    }
+
+    fn within(source: &'t str, entries: Vec<(usize, &'t Entry)>, statement_list: bool) -> Self {
         Members {
             source,
             entries,
-            statement_list: false,
-            blocks: OnceCell::new(),
+            statement_list,
+            statements: OnceCell::new(),
         }
     }
 
@@ -481,7 +485,7 @@ impl<'t> Members<'t> {
             Some(Token::Group {
                 bracket: Bracket::Brace,
                 ..
-            }) => self.statement_list && self.statements().ends.contains(&before),
+            }) => self.statements().ends.contains(&before),
             _ => false,
         }
     }
@@ -664,7 +668,9 @@ impl<'t> Members<'t> {
                 Some("|") if !pattern && self.operand_start(self.attributed(at), closed) => {
                     let end = self.entries.len();
                     let bar = (at + 1..end)
-                        .take_while(|&here| !matches!(self.sign(here), Some("=>" | ";")))
+                        .take_while(|&here| {
+                            !matches!(self.sign(here), Some("=>" | ";")) && !self.word(here, "if")
+                        })
                         .find(|&here| self.sign(here) == Some("|"));
                     if let Some(close) = bar {
                         at = close;
@@ -680,15 +686,7 @@ impl<'t> Members<'t> {
                                     }
                                     depth == 0
                                 })
-                                .find(|&here| {
-                                    matches!(
-                                        self.entry(here).map(Entry::kind),
-                                        Some(Token::Group {
-                                            bracket: Bracket::Brace,
-                                            ..
-                                        })
-                                    )
-                                });
+                                .find(|&here| self.bracket(here) == Some(Bracket::Brace));
                             at = body.unwrap_or(close);
                         }
                     }
@@ -712,13 +710,13 @@ impl<'t> Members<'t> {
     }
 
     fn statements(&self) -> &Statements {
-        self.blocks.get_or_init(|| {
+        self.statements.get_or_init(|| {
             let mut statements = Statements {
                 ends: BTreeSet::new(),
                 undecided: Vec::new(),
             };
             let mut at = 0;
-            while at < self.len() {
+            while self.statement_list && at < self.len() {
                 let next = match self.statement(at) {
                     Statement::Block(end) => {
                         statements.ends.insert(end);
@@ -738,12 +736,9 @@ impl<'t> Members<'t> {
     }
 
     fn undecided(&self, at: usize) -> bool {
-        self.statement_list
-            && self
-                .statements()
-                .undecided
-                .iter()
-                .any(|statement| statement.contains(&at))
+        let ranges = &self.statements().undecided;
+        let next = ranges.partition_point(|range| range.end <= at);
+        ranges.get(next).is_some_and(|range| range.contains(&at))
     }
 
     /// The statement at position `at`, past its attributes, doc comments, label and the words `pub`,
@@ -767,35 +762,35 @@ impl<'t> Members<'t> {
                 break;
             }
         }
-        while ["pub", "unsafe", "async", "extern", "const", "move"]
-            .iter()
-            .any(|word| self.word(at, word))
-        {
-            at += 1;
-            let literal = matches!(self.entry(at).map(Entry::kind), Some(Token::Literal { .. }));
-            if literal || self.bracket(at) == Some(Bracket::Parenthesis) {
+        loop {
+            if ["pub", "unsafe", "async", "extern", "const", "move"]
+                .iter()
+                .any(|word| self.word(at, word))
+            {
                 at += 1;
+                let literal =
+                    matches!(self.entry(at).map(Entry::kind), Some(Token::Literal { .. }));
+                if literal || self.bracket(at) == Some(Bracket::Parenthesis) {
+                    at += 1;
+                }
+            } else if self.sign(at) == Some("$")
+                && self.ident(at + 1).is_some()
+                && self.keyword(at + 2)
+            {
+                at += 2;
+            } else {
+                break;
             }
         }
         let mut flow = false;
         let end = if self.bracket(at) == Some(Bracket::Brace) {
             Some(at)
-        } else if self.word(at, "loop") {
-            Some(at + 1).filter(|&body| self.bracket(body) == Some(Bracket::Brace))
-        } else if ["if", "match", "while", "for"]
+        } else if ["if", "match", "while", "for", "loop"]
             .iter()
             .any(|word| self.word(at, word))
         {
-            flow = true;
-            let mut end = self.flow_body(at + 1, self.word(at, "for"));
-            while let Some(last) = end.filter(|&last| self.word(last + 1, "else")) {
-                end = if self.word(last + 2, "if") {
-                    self.flow_body(last + 3, false)
-                } else {
-                    Some(last + 2).filter(|&block| self.bracket(block) == Some(Bracket::Brace))
-                };
-            }
-            end
+            flow = !self.word(at, "loop");
+            self.flow_end(at)
         } else if ["fn", "impl", "trait", "mod", "struct", "enum"]
             .iter()
             .any(|word| self.word(at, word))
@@ -827,13 +822,40 @@ impl<'t> Members<'t> {
         }
     }
 
+    /// `flow_end` returns the position of the final brace group in the flow expression starting at
+    /// `at`, including any `else if` or `else` chain.
+    fn flow_end(&self, at: usize) -> Option<usize> {
+        if self.word(at, "loop") {
+            return Some(at + 1).filter(|&body| self.bracket(body) == Some(Bracket::Brace));
+        }
+        let mut end = self.flow_body(at + 1, self.word(at, "for"));
+        while let Some(last) = end.filter(|&last| self.word(last + 1, "else")) {
+            end = if self.word(last + 2, "if") {
+                self.flow_body(last + 3, false)
+            } else {
+                Some(last + 2).filter(|&block| self.bracket(block) == Some(Bracket::Brace))
+            };
+        }
+        end
+    }
+
     /// A flow statement's body is the first brace group behind an entry that ends an operand, outside a
     /// pattern and before a `;`. A pattern runs from `let`, or from `from` when `pattern` is set, to the
-    /// next `=` or `in`.
+    /// next `=` or `in`. The search steps over a nested flow expression's blocks through
+    /// [`Members::flow_end`].
     fn flow_body(&self, from: usize, mut pattern: bool) -> Option<usize> {
-        for place in from..self.len() {
+        let mut place = from;
+        while place < self.len() {
+            let nested = !pattern
+                && (["if", "match", "while", "loop"]
+                    .iter()
+                    .any(|word| self.word(place, word))
+                    || (self.word(place, "for") && self.sign(place + 1) != Some("<")));
             if self.sign(place) == Some(";") {
                 return None;
+            } else if nested {
+                place = self.flow_end(place)? + 1;
+                continue;
             } else if self.word(place, "let") {
                 pattern = true;
             } else if self.sign(place) == Some("=") || self.word(place, "in") {
@@ -845,6 +867,7 @@ impl<'t> Members<'t> {
             {
                 return Some(place);
             }
+            place += 1;
         }
         None
     }
@@ -852,9 +875,24 @@ impl<'t> Members<'t> {
     fn ends_operand(&self, at: usize) -> bool {
         match self.entry(at).map(Entry::kind) {
             Some(Token::Literal { .. } | Token::Group { .. }) => true,
-            Some(Token::Ident { .. }) => self.name(at),
-            _ => self.sign(at) == Some("?"),
+            Some(Token::Ident { .. }) => {
+                self.name(at)
+                    || (self.ident(at) == Some("_")
+                        && at.checked_sub(1).is_some_and(|cast| self.word(cast, "as")))
+            }
+            _ => match self.sign(at) {
+                Some("?" | "..") => true,
+                Some(">") => self
+                    .paired(at)
+                    .and_then(|open| open.checked_sub(1))
+                    .is_some_and(|before| self.sign(before) == Some("::")),
+                _ => false,
+            },
         }
+    }
+
+    fn macro_input(&self, at: usize) -> bool {
+        at >= 2 && self.sign(at - 1) == Some("!") && self.name(at - 2)
     }
 
     /// An item's header ends at its first `;` or brace group outside angle signs. The brace group of a
@@ -867,35 +905,54 @@ impl<'t> Members<'t> {
                 Some(">") => depth = depth.saturating_sub(1),
                 _ => {}
             }
-            let input = place
-                .checked_sub(2)
-                .is_some_and(|name| self.sign(name + 1) == Some("!") && self.ident(name).is_some());
             depth == 0
                 && (self.sign(place) == Some(";")
-                    || (self.bracket(place) == Some(Bracket::Brace) && !input))
+                    || (self.bracket(place) == Some(Bracket::Brace) && !self.macro_input(place)))
         })
     }
 
     fn braced_macro(&self, mut at: usize) -> Option<usize> {
+        if self.sign(at) == Some("::") {
+            at += 1;
+        } else if self.sign(at) == Some("$")
+            && self.ident(at + 1) == Some("crate")
+            && self.sign(at + 2) == Some("::")
+        {
+            at += 3;
+        }
         while self.name(at) && self.sign(at + 1) == Some("::") {
             at += 2;
         }
-        let braced = self.name(at)
-            && self.sign(at + 1) == Some("!")
-            && self.bracket(at + 2) == Some(Bracket::Brace);
+        let braced = self.bracket(at + 2) == Some(Bracket::Brace) && self.macro_input(at + 2);
         braced.then_some(at + 2)
     }
 
     fn attributed(&self, mut at: usize) -> usize {
         while at >= 2
             && self.sign(at - 2) == Some("#")
-            && self
-                .entry(at - 1)
-                .is_some_and(|group| self.source[group.range()].starts_with('['))
+            && self.bracket(at - 1) == Some(Bracket::Square)
         {
             at -= 2;
         }
         at
+    }
+
+    fn fn_body(&self, at: usize) -> Option<usize> {
+        if !self.word(at.checked_sub(1)?, "fn") {
+            return None;
+        }
+        let mut parameters = at + 1;
+        if self.sign(parameters) == Some("<") {
+            let Reach::Closed(close) = self.reach(parameters) else {
+                return None;
+            };
+            parameters = close + 1;
+        }
+        if self.bracket(parameters) != Some(Bracket::Parenthesis) {
+            return None;
+        }
+        let end = self.item_body(parameters + 1)?;
+        (self.bracket(end) == Some(Bracket::Brace)).then_some(end)
     }
 }
 
@@ -953,41 +1010,47 @@ impl<'t> Table<'t> {
             .into_iter()
             .filter(|&(index, _)| self.read(index))
             .collect();
-        let mut members = Members::new(self.source, entries);
-        members.statement_list = group.is_none_or(|holder| self.block(holder));
-        members
+        Members::within(
+            self.source,
+            entries,
+            group.is_none_or(|holder| self.block(holder)),
+        )
     }
 
-    /// `block` reads a brace group as a statement list, and a brace group behind a `!` in the same
-    /// enclosing group as a macro's input `name!{..}`.
-    fn block(&self, holder: usize) -> bool {
-        let Some(entry) = self.entry(holder) else {
-            return false;
-        };
-        let outer = entry.group();
-        let braced = matches!(
-            entry.kind(),
-            Token::Group {
-                bracket: Bracket::Brace,
-                ..
-            }
-        );
-        braced
-            && (0..holder)
-                .rev()
-                .find(|&index| self.entry(index).map(Entry::group) == Some(outer))
-                .and_then(|before| self.sign(before))
-                != Some("!")
-    }
-
-    fn body(&self, members: &Members<'_>, at: usize) -> Option<usize> {
-        if !members.word(at.checked_sub(1)?, "fn") {
+    /// The index of the direct entry that precedes the entry at `index` in the same group. The entry at
+    /// `index - 1` closes the previous entry's subtree, so its chain of groups reaches that entry.
+    fn before(&self, index: usize) -> Option<usize> {
+        let entry = self.entry(index)?;
+        if entry.place() == 0 {
             return None;
         }
-        let end = members.item_body(at + 1)?;
-        (members.bracket(end) == Some(Bracket::Brace))
-            .then(|| members.index(end))
-            .flatten()
+        let mut at = index.checked_sub(1)?;
+        loop {
+            let inner = self.entry(at)?;
+            if inner.group() == entry.group() {
+                return Some(at);
+            }
+            at = inner.group()?;
+        }
+    }
+
+    fn block(&self, holder: usize) -> bool {
+        let braced = matches!(
+            self.entry(holder).map(Entry::kind),
+            Some(Token::Group {
+                bracket: Bracket::Brace,
+                ..
+            })
+        );
+        let bang = self
+            .before(holder)
+            .filter(|&bang| self.sign(bang) == Some("!"));
+        let named = bang.and_then(|bang| self.before(bang)).is_some_and(|head| {
+            let plain = KEYWORDS.iter().any(|word| self.keyword(head, word))
+                && self.before(head).and_then(|at| self.sign(at)) != Some("$");
+            self.ident(head).is_some_and(|name| name != "_") && !plain
+        });
+        braced && !named
     }
 
     fn opened(&self, group: Option<usize>) -> Option<usize> {
@@ -1174,7 +1237,7 @@ fn fence_calls(table: Table<'_>) -> Fences {
         let hook = empty.contains(&name)
             && behind("::")
             && at.checked_sub(2).and_then(|path| members.ident(path)) == Some("S")
-            && at.checked_sub(3).and_then(|before| members.sign(before)) != Some("$");
+            && !undelimited(members, path_start(members, closes, at));
         if defined || fragment || hook {
             continue;
         }
@@ -1201,7 +1264,8 @@ fn fence_calls(table: Table<'_>) -> Fences {
             fences.stray.push((offset, "a fence called as a method"));
             continue;
         }
-        if undelimited(members, start) || members.undecided(at) {
+        let boundary = matches!(members.sign(start), Some("::" | "<"));
+        if undelimited(members, start) || (boundary && members.undecided(at)) {
             fences
                 .stray
                 .push((offset, "a fence callee the matcher cannot delimit"));
@@ -1273,16 +1337,15 @@ fn forwarded<'t>(
     let comma = at.checked_sub(tail.len() + 1)?;
     let spelled =
         (0..tail.len()).all(|offset| members.text(comma + 1 + offset) == Some(tail[offset]));
-    let typed = (0..comma).all(|place| {
-        members.ident(place).is_some()
-            || matches!(members.sign(place), Some("::" | ":" | "<" | ">"))
-    });
     let passed = name == "fence"
         && at + 1 == members.len()
         && comma > 0
         && members.sign(comma) == Some(",")
         && spelled
-        && typed;
+        && (0..comma).all(|place| {
+            members.ident(place).is_some()
+                || matches!(members.sign(place), Some("::" | ":" | "<" | ">"))
+        });
     if !passed {
         return None;
     }
@@ -1291,17 +1354,17 @@ fn forwarded<'t>(
     let around = around.entry(outer).or_insert_with(|| table.members(outer));
     let place = around.position(holder)?;
     let invoked = around.bracket(place) == Some(Bracket::Parenthesis)
-        && around.sign(place.checked_sub(1)?) == Some("!")
+        && around.macro_input(place)
         && around.sign(place + 1) == Some(";");
-    let head = place.checked_sub(2)?;
-    (invoked && around.name(head))
-        .then(|| around.ident(head))
+    invoked
+        .then(|| around.ident(place.checked_sub(2)?))
         .flatten()
 }
 
 fn empty_hooks(table: Table<'_>) -> Vec<&'static str> {
     let mut groups = BTreeMap::new();
-    let mut bodies: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
+    let mut emptiness = BTreeMap::new();
+    let mut bodies: BTreeMap<&str, bool> = BTreeMap::new();
     for index in 0..table.len() {
         let (Some(entry), Some(name)) = (table.entry(index), table.ident(index)) else {
             continue;
@@ -1314,22 +1377,21 @@ fn empty_hooks(table: Table<'_>) -> Vec<&'static str> {
             .or_insert_with(|| table.members(entry.group()));
         let Some(body) = members
             .position(index)
-            .and_then(|at| table.body(members, at))
+            .and_then(|at| members.fn_body(at))
+            .and_then(|at| members.index(at))
         else {
             continue;
         };
-        let inner = table.members(Some(body));
-        let empty = (0..inner.len())
-            .all(|at| matches!(inner.entry(at).map(Entry::kind), Some(Token::DocComment)));
-        bodies.entry(name).or_default().push(empty);
+        let empty = *emptiness.entry(body).or_insert_with(|| {
+            let inner = table.members(Some(body));
+            (0..inner.len())
+                .all(|at| matches!(inner.entry(at).map(Entry::kind), Some(Token::DocComment)))
+        });
+        *bodies.entry(name).or_insert(true) &= empty;
     }
     HOOKS
         .into_iter()
-        .filter(|hook| {
-            bodies
-                .get(hook)
-                .is_some_and(|all| all.iter().all(|&empty| empty))
-        })
+        .filter(|hook| bodies.get(hook) == Some(&true))
         .collect()
 }
 
@@ -1386,7 +1448,7 @@ fn macros(table: Table<'_>) -> Macros<'_> {
                 }
                 continue;
             }
-            let invoked = (bang && members.name(place))
+            let invoked = (bang && members.macro_input(place + 2))
                 .then(|| Some((members.ident(place)?, group(place + 2)?)))
                 .flatten();
             if let Some((name, (_, inner))) = invoked {
@@ -1407,15 +1469,17 @@ fn macros(table: Table<'_>) -> Macros<'_> {
     found
 }
 
-/// The compiler compares macro names in NFC. `same_macro` compares two names by their [`ascii_form`]
-/// when both have one, and reads them as equal when neither has one.
-fn same_macro(name: &str, other: &str) -> bool {
-    name == other
-        || match (ascii_form(name), ascii_form(other)) {
-            (Some(name), Some(other)) => name == other,
-            (None, None) => true,
-            _ => false,
-        }
+fn same_macro(name: &str, other: &str) -> Option<bool> {
+    if name == other {
+        return Some(true);
+    }
+    if name.is_ascii() && other.is_ascii() {
+        return Some(false);
+    }
+    match (ascii_form(name), ascii_form(other)) {
+        (None, None) => None,
+        (name, other) => Some(name == other),
+    }
 }
 
 fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
@@ -1445,19 +1509,35 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
         }
     }
     let passed: BTreeSet<&str> = fences.forwards.iter().map(String::as_str).collect();
-    for name in passed
-        .iter()
-        .filter(|&&name| !owners.keys().any(|&(owner, _)| same_macro(owner, name)))
-    {
+    for name in passed.iter().filter(|&&name| {
+        !owners
+            .keys()
+            .any(|&(owner, _)| same_macro(owner, name) != Some(false))
+    }) {
         defects.push(format!(
             "{name}! receives std::sync::atomic::fence and holds no $fence call"
         ));
     }
     for owner in owners.values() {
         let name = owner.name;
+        let apart: BTreeSet<&str> = invocations
+            .iter()
+            .map(|invocation| invocation.name)
+            .chain(passed.iter().copied())
+            .filter(|&other| same_macro(name, other).is_none())
+            .collect();
+        if !apart.is_empty() {
+            defects.extend(apart.iter().map(|other| {
+                format!(
+                    "{name}! and {other}! are names outside ASCII that the matcher cannot tell \
+                     apart or join"
+                )
+            }));
+            continue;
+        }
         let invoked: Vec<&Macro<'_>> = invocations
             .iter()
-            .filter(|invocation| same_macro(invocation.name, name))
+            .filter(|invocation| same_macro(invocation.name, name) == Some(true))
             .collect();
         let nested = |invocation: &&Macro<'_>| {
             let mut around = invocation.holder;
@@ -1477,7 +1557,7 @@ fn forwarder_defects(table: Table<'_>, fences: &Fences) -> Vec<String> {
         let passing = fences
             .forwards
             .iter()
-            .filter(|&forward| same_macro(forward, name))
+            .filter(|&forward| same_macro(forward, name) == Some(true))
             .count();
         if invoked.is_empty() || passing != invoked.len() {
             defects.push(format!(
@@ -1615,8 +1695,22 @@ fn spellings(table: Table<'_>) -> Vec<(usize, usize)> {
 /// `Err` holds the line of the earliest start offset among mismatching [`lexemes`] spans and `tokens`
 /// entries: a string or char span that no literal entry holds, a quoted literal's content that no such
 /// span holds, or an entry other than a doc comment that starts inside a comment span.
+///
+/// A first `#!` line that `tokens` drops gives `Err(1)` ahead of those mismatches where the production
+/// text blanks or cuts a byte of it, and behind them where a span of [`lexemes`] crosses its end.
 pub(super) fn lexed_alike(source: &str, tokens: &Tokens) -> Result<(), usize> {
     let spans = lexemes(source);
+    let dropped = dropped_line(source, tokens);
+    if let Some(line) = &dropped {
+        let analysis = analyzed(source);
+        let production = analysis.production().as_bytes();
+        let blanked = line.clone().any(|at| {
+            !source.as_bytes()[at].is_ascii_whitespace() && production.get(at) == Some(&b' ')
+        });
+        if blanked || analysis.cut().iter().any(|at| line.contains(at)) {
+            return Err(1);
+        }
+    }
     let (mut quoted, mut comments) = (Vec::new(), Vec::new());
     for &(kind, start, end) in &spans {
         match kind {
@@ -1652,20 +1746,18 @@ pub(super) fn lexed_alike(source: &str, tokens: &Tokens) -> Result<(), usize> {
             !matches!(entry.kind(), Token::DocComment) && holds(&comments, &(start..start + 1));
         (content || commented).then(|| entry.range().start)
     });
-    match spans_apart.chain(entries_apart).min() {
-        Some(offset) => Err(line_of(source, offset)),
-        None => Ok(()),
+    if let Some(offset) = spans_apart.chain(entries_apart).min() {
+        return Err(line_of(source, offset));
     }
+    let crossed = dropped.is_some_and(|line| {
+        spans
+            .iter()
+            .any(|&(_, start, close)| start < line.end && close > line.end)
+    });
+    if crossed { Err(1) } else { Ok(()) }
 }
 
-/// `Err(1)` where `source` opens with a `#!` line that `tokens` drops and the production text blanks a
-/// byte of it, a span of [`lexemes`] crosses its end, or an offset of `cut` lies in it.
-fn dropped_line(
-    source: &str,
-    tokens: &Tokens,
-    production: &str,
-    cut: &[usize],
-) -> Result<(), usize> {
+fn dropped_line(source: &str, tokens: &Tokens) -> Option<Range<usize>> {
     let bom = if source.starts_with('\u{feff}') {
         '\u{feff}'.len_utf8()
     } else {
@@ -1676,23 +1768,12 @@ fn dropped_line(
         .first()
         .is_some_and(|entry| entry.range().start == bom);
     if kept || !source[bom..].starts_with("#!") {
-        return Ok(());
+        return None;
     }
     let end = source[bom..]
         .find('\n')
         .map_or(source.len(), |newline| bom + newline);
-    let blanked = (bom..end).any(|at| {
-        !source.as_bytes()[at].is_ascii_whitespace() && production.as_bytes().get(at) == Some(&b' ')
-    });
-    let crossed = lexemes(source)
-        .iter()
-        .any(|&(_, start, close)| start < end && close > end);
-    let cut = cut.iter().any(|at| (bom..end).contains(at));
-    if blanked || crossed || cut {
-        Err(1)
-    } else {
-        Ok(())
-    }
+    Some(bom..end)
 }
 
 /// The reading of the scoped file at `path`, the path relative to the checkout's top, whose text is
@@ -1708,7 +1789,6 @@ pub fn read(path: &str, text: &str, pins: &[Pin]) -> Reading {
     let scanned = view.scanned;
     let tokens = match rust_tokens::read(text) {
         Ok(tokens) => lexed_alike(text, &tokens)
-            .and_then(|()| dropped_line(text, &tokens, analysis.production(), analysis.cut()))
             .map(|()| tokens)
             .map_err(|line| SourceRefusal::Apart { line }),
         Err(refusal) => Err(SourceRefusal::Tokens(refusal)),

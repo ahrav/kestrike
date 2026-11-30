@@ -25,12 +25,14 @@ calls are read from the same tokens. A fence name is an identifier whose
 name, its `r#` dropped, holds `fence`; a lifetime or a label is none. A
 fence name behind `fn`, or behind `fn $`, is a declaration or a
 definition and no site, one behind `$` and before `:` a matcher's
-fragment, and a hook of `HOOKS` behind `S::`, with no `$` before the `S`,
-is no site while the file defines that hook with at least one body and
-every such body holds no token but doc comments; a hook's body is the
-first brace group behind `fn` and the name among one group's tokens,
-outside angle signs and other than a macro's input `name!{..}`, before a
-`;`, so `fn NAME();` and `stringify!(fn NAME)` define none. A
+fragment, and a hook of `HOOKS` called as `S::NAME` whose path the
+matcher delimits (no `$` stands before its first segment) is no site
+while the file defines that hook with at least one body and every such
+body holds no token but doc comments; a hook's body is the first brace
+group behind `fn`, the name, a closed generic list where one follows and
+the parameter group among one group's tokens, outside angle signs and
+other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
+`stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. A
 fence name before a parenthesis group is a call. Its path runs back over
 `::`, names, raw ones included, a turbofish, generic arguments behind a
 name, a `$` directly before the fence name, a leading `::` and a leading
@@ -45,12 +47,17 @@ group that ends a statement of a statement list (the file's top level or
 a brace group other than a macro's input): a block, a `loop`'s block,
 the body of an `if` with its `else` chain, of a `match`, a `while` or a
 `for`, which is the first brace group of the header behind a name, a
-literal, a group or `?` and outside a `let` or `for` pattern, an item's
-body, or a braced macro invocation, at a statement's start. Inside
-parentheses, brackets and a macro's input a block is an operand. A call
-in a flow statement whose header holds brace groups and none of them
-reads as its body is a callee the matcher cannot delimit. A leading `<`
-also opens a qualified group where its `>` has `::` behind it. Any other
+literal, a group, `?`, `..`, `_` behind `as` or a turbofish's `>`, and
+outside a `let` or `for` pattern, an `if`, `match`, `while`, `for` or
+`loop` inside the header being one operand read to its last block, an
+item's body, or a braced macro invocation, its path plain, rooted or
+behind `$crate`, at a statement's start. Inside a macro's input,
+`name!{..}` where the name is no plain keyword, and inside parentheses
+and brackets, a block is an operand. A call whose path starts at `<` or
+at a rooted `::`, in a flow statement whose header holds brace groups
+and none of them reads as its body, is a callee the matcher cannot
+delimit. In each of these places a leading `<` opens a qualified group
+only where its `>` has `::` behind it. Any other
 leading angle group is a comparison or a shift, and
 the path starts at the rooted `::` behind it. The site spans from the
 path's first token to the call's closing bracket and a `;` whose token
@@ -63,16 +70,19 @@ of its own. A scoped file's production text spells each ordering variant
 as part of an `Ordering::` path and names each fence path only in a path
 call whose callee the matcher delimits, a matcher's fragment, or a
 forwarder invocation `name!(<type>, std::sync::atomic::fence);` whose
-type holds names, `::`, `:`, `<` and `>`. Each fence call whose path
-starts with `$fence` sits in
+type holds names, `::`, `:`, `<` and `>`. Each `$fence` call, a fence
+call whose path starts with a `$` directly before a fence name, sits in
 the brace group of a `macro_rules!` definition that is one arm
 `($name:ty, $fence:path) => {..}` and an optional `;`. That macro's
 production invocations, at least one, all pass
 `std::sync::atomic::fence`, lie in no other invocation's or
 definition's group and follow the definition in its group with no token
 between; no other macro receives the std fence. Macro names compare by
-their ASCII form, `K` for U+212A, and two names outside ASCII count as
-one macro. The check reads source spelling and placement; it does not
+their ASCII form, `K` for U+212A. Where a forwarder's name and another
+macro's name differ and neither has an ASCII form, the reading draws a
+defect that names both and joins neither: the compiler joins such names
+by NFC, and the check holds no normalizer. The check reads source
+spelling and placement; it does not
 resolve the macro. This binds each forwarder's source text to the std
 fence; the type argument stays free.
 
@@ -110,7 +120,9 @@ than `::`, `for` or a name, and at the group's end, and its `<` is then an
 operator. A `|` where an operand may start, judged in front of the outer attributes (`#[..]`) directly
 before it, and outside a pattern (from `let` or a loop's `for` to the next comma or an `=` other than that of `..=`),
 opens a closure's parameter list, which the next
-`|` of the group closes, `||` being an empty one; where `->` follows the
+`|` of the group closes where no `=>`, `;` or `if` of the group stands
+between the two, `||` being an empty one; a `|` with no such closing `|`
+is an operator; where `->` follows the
 list, the return type passes over each angle list whole to the first `{..}` group, the closure's body,
 or to the closing `|` where a list ends unclosed; no comma among
 them splits an argument. Every other `|` is an operator, and `||` behind
@@ -238,8 +250,10 @@ keyword loads nothing. A module name may be a raw identifier.
   each file, with its line and the token reader's reason; a scoped file
   that the token reader and the test-only reading lex differently, once,
   with the line of the first span or token that differs, or whose first
-  `#!` line, which the token reader drops, the test-only reading uses or
-  an older-lexer comment crosses, at line 1; a production file the kernel package includes by `#[path]`
+  `#!` line, which the token reader drops, the test-only reading blanks or
+  cuts, at line 1 ahead of any other difference, or a span of the
+  test-only reading crosses, at line 1 where no other difference stands;
+  a production file the kernel package includes by `#[path]`
   from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package
   includes from outside the repository, an included file that no module
