@@ -1,7 +1,7 @@
 {
   "id": "contract-change-725",
   "kind": "contract-change",
-  "pull_request": 0,
+  "pull_request": 751,
   "changed": "The invariant of the obligation record captured-identify-derives-its-named-profile-or-refusal: on nvme and hdd an S2 slot whose profile derives with a unit below 4096 bytes reads accepted as the mechanism Sealed, where it read NoMechanism; ebs reads IdentifyAtomicUnit for every unit, and the one-block profile's area refuses UnitBelowIoUnit under the Atomic verdict alone. The record's test of the verdict table has a new name. The item of verification/models/links.json that the row of tla/Recovery.tla action PersistFence anchors, Volume::apply_metadata, decodes a probed root slot through recovery::probe, which on an area of the Sealed verdict reads a root of another version or layout whose crc fails as Invalid, and on a cold bootstrap over such an area reads a root that records a unit of 8192 or 16384 bytes at that length, one 4096-byte read at a time, before it records the slot's probe; its recording of a Persisted is unchanged.",
   "property_action": {
     "action": "added",
