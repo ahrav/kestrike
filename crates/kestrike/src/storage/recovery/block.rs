@@ -12,7 +12,8 @@
 //! The version and layout fields are read before the crc, so a block whose version bytes 8..10 or layout bytes 12..24 were damaged reads as unsupported or foreign, which refuses a cold attach, where damage elsewhere reads as invalid. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
 use super::super::record::{Crc32c, RunningCrc};
-use crate::failover::records::MAX_ROOT_UNIT;
+use super::layout::{ROOT_BLOCKS, UNIT_BYTES, tile};
+use crate::failover::records::ROOT_UNITS;
 
 pub(crate) const MAGIC: [u8; 8] = *b"IMGCMETA";
 /// The encoding version. A set high bit marks a provisional encoding, which only builds of the same version read; every version keeps the issuance prefix's offsets and the crc field. Both bootstraps probe the two root slots and decode it: a cold one before it decides the RESET, a warm one before its first slot read.
@@ -167,20 +168,38 @@ pub(crate) fn open(
 pub(crate) struct Fold {
     running: RunningCrc,
     stored: u32,
+    unit: u32,
+    piece: u32,
     pieces: u32,
     whole: Undecodable,
 }
 
+/// What [`Fold::piece`] returns: the fold with pieces still to read, or the root's verdict.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Folded {
+    More(Fold),
+    Whole(Undecodable),
+}
+
 impl Fold {
-    pub(crate) fn begin(crc: Crc32c, layout: Layout, first: &[u8], role: Role) -> Option<Self> {
+    /// Starts the fold over `first`, the first `layout.unit` bytes of a block, when they have the magic and record a unit above `layout.unit` that is a whole number of `layout.unit` pieces, that [`tile`] admits for the recorded prefix and whose two root blocks fit the root area; `unit` narrows that to one recorded unit.
+    pub(crate) fn begin(
+        crc: Crc32c,
+        layout: Layout,
+        first: &[u8],
+        role: Role,
+        unit: Option<u32>,
+    ) -> Option<Self> {
         if first.len() != layout.unit as usize || first[..VERSION_AT] != MAGIC {
             return None;
         }
-        let unit = u32::from_le_bytes(field(first, UNIT_AT));
-        let admitted = unit > layout.unit
-            && unit.is_power_of_two()
-            && u64::from(unit) <= MAX_ROOT_UNIT
-            && unit.is_multiple_of(layout.unit);
+        let recorded = u32::from_le_bytes(field(first, UNIT_AT));
+        let units = u64::from_le_bytes(field(first, UNITS_AT));
+        let admitted = recorded > layout.unit
+            && recorded.is_multiple_of(layout.unit)
+            && tile(units, u64::from(recorded)).is_ok()
+            && u64::from(recorded) * ROOT_BLOCKS <= ROOT_UNITS * UNIT_BYTES
+            && unit.is_none_or(|unit| unit == recorded);
         if !admitted {
             return None;
         }
@@ -197,15 +216,31 @@ impl Fold {
         Some(Self {
             running,
             stored: u32::from_le_bytes(field(first, CRC_AT)),
-            pieces: unit / layout.unit - 1,
+            unit: recorded,
+            piece: layout.unit,
+            pieces: recorded / layout.unit - 1,
             whole,
         })
     }
 
-    pub(crate) fn piece(&mut self, bytes: &[u8]) -> Option<Undecodable> {
+    /// The unit the root records, in bytes.
+    pub(crate) fn unit(&self) -> u32 {
+        self.unit
+    }
+
+    /// Folds the root's next piece; the piece that ends the root yields `Whole` with the refusal of a whole root of its layout or version when the folded crc equals the stored one, and with `Invalid` otherwise.
+    ///
+    /// # Panics
+    ///
+    /// When `bytes` is other than one piece of the reader's unit.
+    pub(crate) fn piece(mut self, bytes: &[u8]) -> Folded {
+        assert_eq!(bytes.len(), self.piece as usize, "a piece is one unit");
         self.running.update(bytes);
         self.pieces -= 1;
-        (self.pieces == 0).then(|| match self.running.finish() == self.stored {
+        if self.pieces > 0 {
+            return Folded::More(self);
+        }
+        Folded::Whole(match self.running.finish() == self.stored {
             true => self.whole,
             false => Undecodable::Invalid,
         })

@@ -13,10 +13,13 @@ use super::super::device::BlockWrite;
 use super::super::portable::CONTRACT_LEN;
 use super::super::record::Crc32c;
 use super::MetadataOutcome;
-use super::block::{self, FormatId, Header, Layout, PAYLOAD, Role, Undecodable, field};
-use super::layout::{Slot, first_slot};
+use super::block::{
+    self, Fold, Folded, FormatId, Header, Layout, PAYLOAD, Role, Undecodable, field,
+};
+use super::layout::{ROOT_BLOCKS, Slot, UNIT_BYTES, first_slot};
 use super::persisted::Area;
 use super::session::Session;
+use crate::failover::records::ROOT_UNITS;
 
 const INCARNATION_AT: usize = PAYLOAD;
 const START_AT: usize = PAYLOAD + 8;
@@ -148,32 +151,95 @@ pub(crate) fn decode(
     Ok((format, root))
 }
 
-/// For `BlockWrite::Sealed`, `probe` maps `Unsupported` and `ForeignLayout` to `Invalid` when the whole-block crc fails, and keeps both when it checks. Otherwise, `probe` returns the result of [`decode`].
-///
-/// A torn sealed root can keep the magic beside damaged version or layout bytes. `probe` requires a valid whole-block crc before it takes those bytes as evidence of another version or layout.
-pub(crate) fn probe(
-    crc: Crc32c,
-    area: &Area,
-    block: &[u8],
-    slot: Slot,
-) -> Result<(FormatId, Root), Undecodable> {
-    let decoded = decode(crc, area.layout(), block, slot);
-    match (area.block_write(), decoded) {
-        (BlockWrite::Sealed, Err(Undecodable::Unsupported { .. } | Undecodable::ForeignLayout))
-            if !block::checks(crc, block) =>
-        {
-            Err(Undecodable::Invalid)
+/// What [`probe`] and [`Wide::feed`] return: the slot's decode, or the wider read that decides it.
+#[derive(Debug)]
+pub(crate) enum Probe {
+    Decoded(Result<(FormatId, Root), Undecodable>),
+    Read(Wide),
+}
+
+/// A cold probe's read of a root that records a longer unit, one area block at a time (WIDER-ROOT-READ).
+#[derive(Debug)]
+pub(crate) struct Wide {
+    /// The fold in progress; `None` while the next read is the first block of a candidate root.
+    fold: Option<Fold>,
+    /// The area block the next read takes.
+    next: u64,
+    /// For a candidate, the unit its first block must record: the byte the candidate starts at.
+    expect: Option<u32>,
+}
+
+impl Wide {
+    /// The read of the longer layouts' slot B candidate that starts at area block `block`: a root there records the unit `block * layout.unit`, the byte its layout puts slot B at.
+    pub(crate) fn candidate(area: &Area, block: u64) -> Self {
+        Self {
+            fold: None,
+            next: block,
+            expect: u32::try_from(block * u64::from(area.layout().unit)).ok(),
         }
-        (_, decoded) => decoded,
+    }
+
+    /// The area block the next read takes.
+    pub(crate) fn block(&self) -> u64 {
+        self.next
+    }
+
+    /// The unit the root being folded records, once its first block was read.
+    pub(crate) fn unit(&self) -> Option<u32> {
+        self.fold.as_ref().map(Fold::unit)
+    }
+
+    /// Takes the block read at [`block`](Self::block) and returns the next read or the decode: the refusal of a whole root whose crc32c matches, and `Invalid` for a failed crc32c and for a candidate whose first block is no root of its unit.
+    pub(crate) fn feed(self, crc: Crc32c, area: &Area, bytes: &[u8]) -> Probe {
+        let folded = match self.fold {
+            Some(fold) => fold.piece(bytes),
+            None => match Fold::begin(crc, area.layout(), bytes, Role::Root, self.expect) {
+                Some(fold) => Folded::More(fold),
+                None => Folded::Whole(Undecodable::Invalid),
+            },
+        };
+        match folded {
+            Folded::More(fold) => Probe::Read(Self {
+                fold: Some(fold),
+                next: self.next + 1,
+                expect: self.expect,
+            }),
+            Folded::Whole(verdict) => Probe::Decoded(Err(verdict)),
+        }
     }
 }
 
-/// WIDER-ROOT-READ: On a sealed area, `wider` returns a [`block::Fold`] when the slot's first block has the root magic and records a unit larger than `layout.unit` that fits the root area. This applies to every root version. The cold bootstrap checks the crc32c over the recorded length, one area block at a time. It preserves [`decode`]'s layout or version refusal on a match and classifies the slot as `Invalid` on a mismatch.
-pub(crate) fn wider(crc: Crc32c, area: &Area, block: &[u8]) -> Option<block::Fold> {
-    match area.block_write() {
-        BlockWrite::Sealed => block::Fold::begin(crc, area.layout(), block, Role::Root),
-        BlockWrite::Atomic => None,
+/// The area blocks at which a longer layout that fits the root area puts its slot B: one for each unit above the area's that is a whole number of its blocks, up to the root area's half.
+pub(crate) fn candidates(area: &Area) -> std::ops::RangeInclusive<u64> {
+    2..=ROOT_UNITS * UNIT_BYTES / ROOT_BLOCKS / u64::from(area.layout().unit)
+}
+
+/// Decodes the root slot `slot` of `area` from `block`, the slot's first area block, for a cold bootstrap when `cold` holds and for a warm one otherwise.
+///
+/// WIDER-ROOT-READ: on a sealed area a cold bootstrap gets `Read` when the block has the root magic and records a longer unit that [`Fold::begin`] admits, whatever its version. The reads take that root at its recorded length, one area block at a time, and classify the slot by the crc32c over the whole root: a match keeps [`decode`]'s layout or version refusal and a mismatch reads `Invalid`. The bootstrap then reads slot B where the longer layout puts it ([`Wide::candidate`]), and before a pair of invalid slots ends unformatted it reads each of [`candidates`] the same way, so a whole root of a longer layout keeps its refusal.
+///
+/// Every other slot is decoded on the bytes held: on a sealed area `Unsupported` and `ForeignLayout` read `Invalid` when the crc over the block fails, since a torn sealed root can keep the magic beside damaged version or layout bytes.
+pub(crate) fn probe(crc: Crc32c, area: &Area, block: &[u8], slot: Slot, cold: bool) -> Probe {
+    let sealed = area.block_write() == BlockWrite::Sealed;
+    if cold
+        && sealed
+        && let Some(fold) = Fold::begin(crc, area.layout(), block, Role::Root, None)
+    {
+        return Probe::Read(Wide {
+            fold: Some(fold),
+            next: slot.block() + 1,
+            expect: None,
+        });
     }
+    let decoded = decode(crc, area.layout(), block, slot);
+    Probe::Decoded(match decoded {
+        Err(Undecodable::Unsupported { .. } | Undecodable::ForeignLayout)
+            if sealed && !block::checks(crc, block) =>
+        {
+            Err(Undecodable::Invalid)
+        }
+        decoded => decoded,
+    })
 }
 
 /// What a read of one root slot showed: `None` for a read whose terminal reported a failure or a stop, which shows nothing about the slot's contents, else the slot's decode.

@@ -12,7 +12,7 @@ use super::delta::{BlockHole, Record, decode as decode_block};
 use super::delta_tests::{SESSION as DELTA_SESSION, block, packed, wide};
 use super::layout::Slot;
 use super::persisted::{Area, AreaRefusal};
-use super::root::{Root, decode, encode, probe};
+use super::root::{Probe, Root, decode, encode};
 use super::{FormatId, GuardedLoad};
 
 const SECTORS: usize = UNIT_LEN / 512;
@@ -41,6 +41,18 @@ fn profile(awupf: u16) -> PersistenceProfile {
         ..NVME_CD01
     }))
     .expect("the fixture derives a profile")
+}
+
+fn probe(
+    crc: Crc32c,
+    area: &Area,
+    block: &[u8],
+    slot: Slot,
+) -> Result<(FormatId, Root), Undecodable> {
+    match super::root::probe(crc, area, block, slot, true) {
+        Probe::Decoded(decoded) => decoded,
+        Probe::Read(wide) => panic!("a wider read was asked for: {wide:?}"),
+    }
 }
 
 fn landing(old: &[u8], new: &[u8], mix: u32) -> Vec<u8> {

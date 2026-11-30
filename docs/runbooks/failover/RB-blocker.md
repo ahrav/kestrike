@@ -469,16 +469,25 @@ The code tells a volume of another format from a damaged one by the root pair:
 - On a device of kind `nvme` or `hdd` whose atomic unit is below 4096 bytes the metadata area is admitted as
   sealed blocks (`Area::new` in `storage/recovery/persisted.rs`), and a root write can tear in 512-byte sectors. On
   such an area a root whose magic matches, whose version or recorded layout differs from this build's and whose crc
-  fails is a torn landing (`probe` in `storage/recovery/root.rs`; the maintainer's ruling Q013, by a panel): it
-  reads as an invalid root, the slot holds no root, and the cold attach decides over the other slot, so the entry
-  reads neither `unsupported` nor the mismatch of another recorded layout for it. Two slots that both read so wait
-  unformatted. A whole root of another version or of another recorded layout, whose crc checks, refuses as the two
-  items above and `MetadataOutcome::FormatMismatch` state, with no write. A slot whose root records a unit of 8192
-  or 16384 bytes, which an earlier format under a larger unit leaves, is read at that length by a cold attach, one
-  4096-byte read at a time, and judged by the crc over the whole recorded block (the maintainer's ruling Q019, by
-  a panel): a root that verifies keeps its refusal with no write, one that fails is torn, and a read of that length
-  that fails or comes short ends `MetadataOutcome::SlotUnreadable { slot }` with no write. On `ebs` and on every area admitted as
-  atomic the two items above hold as written.
+  fails is a torn landing: it reads as an invalid root, the slot holds no root, and the cold attach decides over
+  the other slot, so the entry reads neither `unsupported` nor the mismatch of another recorded layout for it. Two
+  slots that both read so wait unformatted. A whole root of another version or of another recorded layout, whose
+  crc checks, refuses as the two items above and `MetadataOutcome::FormatMismatch` state, with no write. Rows
+  `root-invalid`, `root-unsupported` and `root-format` of the corruption table in `storage/recovery/mod.rs` state
+  the rule.
+- On such a sealed area a cold attach reads a root that an earlier format wrote under a longer unit at its
+  recorded length. A slot whose first block has the magic and records a longer unit that fits the root area (8192,
+  12288 or 16384 bytes for a 4096-byte area block) is read one 4096-byte read at a time and judged by the crc over
+  the whole recorded block: a root that verifies keeps its refusal with no write, and one that fails is torn. Once
+  slot A began such a read, slot B is read at the byte the longer layout puts it, and before a pair of invalid slots
+  ends unformatted the attach reads the slot B position of each longer layout the same way, so a whole root there
+  refuses with no write. A read of those that fails or comes short ends
+  `MetadataOutcome::SlotUnreadable { slot }` with no write (`probe` and WIDER-ROOT-READ in
+  `storage/recovery/root.rs`). A warm attach on a sealed area reads each root slot once and judges it on those
+  4096 bytes: a whole root of a longer unit, of this version or another, fails the crc over them and reads as an
+  invalid root, so the warm attach goes on to its load, where the two items above say `foreign-format`
+  (`volume::warm::read_tests::a_warm_sealed_attach_judges_a_root_of_a_longer_unit_on_the_bytes_its_one_read_holds`).
+  On `ebs` and on every area admitted as atomic the two items above hold as written.
 - A whole root of another version beside a slot whose probe read failed is undecided: the unread slot may hold a
   valid root of this version. The attach, cold or warm, ends `MetadataOutcome::SlotUnreadable { slot }` at the
   failed slot, the owner's entry reads `entries.metadata` `slot-unreadable`, and the bring-up holds with no

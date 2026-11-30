@@ -87,8 +87,11 @@ carries only beside `entries.metadata` `unloadable` (`Owner::report_entry_at` in
 `unsupported` refused its volume's root blocks: a root's version differs from this build's and its crc does not
 check, the mark a damaged version field leaves, or a whole root of another version stands beside a valid root of this
 one. On an `nvme` or `hdd` device whose metadata area is admitted as sealed blocks, a root of another version or
-recorded layout whose crc fails is a torn write, reads as an invalid root and holds no attach (the maintainer's
-ruling Q013, by a panel), so there `unsupported` names a block of another version whose crc checks. The host holds
+recorded layout whose crc fails is a torn write, reads as an invalid root and holds no attach (row `root-invalid`
+of the corruption table in `storage/recovery/mod.rs`), so there `unsupported` names a block of another version
+whose crc checks. On such an area a warm attach judges a root of a longer unit on the 4096 bytes of its one read,
+where its crc fails, so that root reads invalid and raises neither `unsupported` nor `foreign-format`
+([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). The host holds
 the volume without formatting it. The shard counts in `shard-blocked` while the entry reads
 `entries.phase` held, and that row names its procedure directly: open
 [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard (index id

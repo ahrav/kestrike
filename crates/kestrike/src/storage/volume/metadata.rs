@@ -14,12 +14,14 @@ use std::sync::atomic::Ordering;
 
 #[cfg(test)]
 use super::super::cache::coverage::Coverage;
-use super::super::device::{Buffer, CommandToken, DeviceRange, Disk, PoolKind, Rejected, Terminal};
+use super::super::device::{
+    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, PoolKind, Rejected, Terminal,
+};
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
-    Area, Decision, Fold, FormatId, IoClass, MetadataOutcome, Persisted, Probed, Recorded, Root,
-    Slot, decide, encode, probe, warm_gate, wider,
+    Area, Decision, FormatId, IoClass, MetadataOutcome, Persisted, Probe, Probed, Recorded, Root,
+    Slot, Undecodable, Wide, candidates, decide, encode, probe, warm_gate,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateRefusal, GateStep};
@@ -48,8 +50,12 @@ pub(super) struct Metadata<'a> {
     /// adjust it, and `metadata_ready` reads from it whether a command waits; a debug build checks it against the cells.
     pub(super) staged: u32,
     pub(super) phase: Phase,
-    /// When a cold root probe meets a longer recorded unit, `wider` holds the `Fold` and the index of the next area block to read; `phase` identifies the slot.
-    pub(super) wider: Option<(Fold, u64)>,
+    /// When a cold root probe meets a longer recorded unit, `wider` holds its reads in progress; `phase` identifies the slot.
+    pub(super) wider: Option<Wide>,
+    /// The area block at which the longer layout of slot A's root puts its slot B, once a cold probe of slot A began a longer read; that block is read as slot B.
+    pub(super) wide_a: Option<u64>,
+    /// The next of the longer layouts' slot B candidates (`candidates` in `recovery::root`) a cold bootstrap reads before a pair of invalid slots ends unformatted.
+    pub(super) scan: u64,
     pub(super) outcome: MetadataOutcome,
     /// The warm source the attach carried, which the first metadata step after the gate begins reading.
     pub(super) warm_source: Option<Box<(super::warm::WarmSource, super::warm::Planned)>>,
@@ -207,6 +213,8 @@ impl<'a> Metadata<'a> {
                 pending: None,
             },
             wider: None,
+            wide_a: None,
+            scan: 0,
             outcome: MetadataOutcome::Bootstrapping,
             warm_source: None,
             reading: None,
@@ -564,7 +572,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let generation = written.map_or(0, |(_, session)| session);
         let block = match (&metadata.wider, target) {
-            (Some((_, piece)), Target::Probe(_)) => *piece,
+            (Some(wide), Target::Probe(_)) => wide.block(),
             _ => slot.block(),
         };
         let command = Command::staged(&metadata.area, target, (block, generation), buffer);
@@ -612,26 +620,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             (Terminal::Read { done, .. }, Target::Probe(slot)) => {
                 let block = &done.bytes()[..metadata.area.layout().unit as usize];
-                let (crc, area) = (self.crc, &metadata.area);
-                let probed = match metadata.wider.take() {
-                    Some((mut fold, at)) => match fold.piece(block) {
-                        Some(verdict) => Some(Err(verdict)),
-                        None => {
-                            metadata.wider = Some((fold, at + 1));
-                            None
-                        }
-                    },
-                    None => match wider(crc, area, block).filter(|_| !warm) {
-                        Some(fold) => {
-                            metadata.wider = Some((fold, slot.block() + 1));
-                            None
-                        }
-                        None => Some(probe(crc, area, block, slot)),
-                    },
+                let step = match metadata.wider.take() {
+                    Some(wide) => wide.feed(self.crc, &metadata.area, block),
+                    None => probe(self.crc, &metadata.area, block, slot, !warm),
                 };
+                if let (Probe::Read(wide), Slot::A, None) = (&step, slot, metadata.wide_a) {
+                    let unit = wide.unit().map_or(0, u64::from);
+                    metadata.wide_a = Some(unit / u64::from(metadata.area.layout().unit));
+                }
                 metadata.commands[cell] = None;
-                if let Some(probed) = probed {
-                    self.probed(slot, Some(probed));
+                match step {
+                    Probe::Read(wide) => metadata.wider = Some(wide),
+                    Probe::Decoded(decoded) => self.probed(slot, Some(decoded)),
                 }
             }
             (Terminal::Read { done, .. }, Target::Slot) => {
@@ -698,6 +698,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         match (&self.metadata.phase, slot) {
             (Phase::ProbeA, Slot::A) => {
                 self.metadata.phase = Phase::ProbeB(probed);
+                if let Some(block) = self.metadata.wide_a {
+                    self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                }
                 return;
             }
             (Phase::ProbeB(_), Slot::B) => {}
@@ -712,6 +715,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 None => self.metadata.phase = Phase::Rooted,
             }
             return;
+        }
+        let invalid = |probe: &Probed| matches!(probe, Some(Err(Undecodable::Invalid)));
+        if self.metadata.area.block_write() == BlockWrite::Sealed && invalid(&a) && invalid(&probed)
+        {
+            let read = self.metadata.wide_a;
+            let next = candidates(&self.metadata.area)
+                .find(|&block| block >= self.metadata.scan && Some(block) != read);
+            if let Some(block) = next {
+                self.metadata.scan = block + 1;
+                self.metadata.wider = Some(Wide::candidate(&self.metadata.area, block));
+                self.metadata.phase = Phase::ProbeB(a);
+                return;
+            }
         }
         match decide(&a, &probed, self.authority.session()) {
             Decision::Reset {

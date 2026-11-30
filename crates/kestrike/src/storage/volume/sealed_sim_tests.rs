@@ -10,7 +10,7 @@ use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, decode};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, Layout, MetadataOutcome, Root, Slot, TileRefusal, Undecodable, probe,
+    Area, AreaRefusal, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal, Undecodable, probe,
     session_at,
 };
 use super::super::store_tests::shard;
@@ -134,10 +134,10 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
     let profile = PersistenceProfile::derive(&facts(BUFFER)).expect("the facts derive");
     let area = Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed");
     let bytes = block_at(&store, start);
-    let whole = match probe(Crc32c::detect(), &area, &bytes, slot) {
-        Ok(_) => true,
-        Err(Undecodable::Invalid) => false,
-        Err(other) => return Err(format!("the slot reads {other:?}")),
+    let whole = match probe(Crc32c::detect(), &area, &bytes, slot, true) {
+        Probe::Decoded(Ok(_)) => true,
+        Probe::Decoded(Err(Undecodable::Invalid)) => false,
+        other => return Err(format!("the slot reads {other:?}")),
     };
     seen.count(&bytes, &old, &new, whole)?;
     let other = generations(&store)[slot.other().block() as usize];
@@ -495,8 +495,11 @@ fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refu
     }
 }
 
-fn wide_root(unit: u32, other_version: bool) -> Vec<u8> {
-    let wide = Layout { unit, ..LAYOUT };
+fn wide_root(unit: u32, other_version: bool, slot: Slot) -> Vec<u8> {
+    let wide = Layout {
+        unit,
+        metadata_units: if unit == 12_288 { 18 } else { 16 },
+    };
     let mut block = vec![0; unit as usize];
     super::super::recovery::encode(
         Crc32c::detect(),
@@ -507,7 +510,7 @@ fn wide_root(unit: u32, other_version: bool) -> Vec<u8> {
             crate::storage::TEST_CLOCK.encode(),
             crate::storage::TEST_FEED.encode(),
         ),
-        Slot::A,
+        slot,
         &mut block,
     );
     if other_version {
@@ -523,39 +526,50 @@ fn planted(at: usize, block: &[u8]) -> Media {
     store
 }
 
+const CANDIDATES: [u64; 3] = [8192, 12_288, 16_384];
+
+fn refusals(other_version: bool, slot: Slot) -> MetadataOutcome {
+    match other_version {
+        false => MetadataOutcome::FormatMismatch,
+        true => MetadataOutcome::ForeignFormat {
+            slot,
+            version: 0x8003,
+        },
+    }
+}
+
+const FAILS: [Fault; 2] = [
+    Fault::Status(DeviceStatus::Kernel(-5)),
+    Fault::Short { units: 0 },
+];
+
 #[test]
 fn a_root_of_a_larger_unit_on_a_sealed_area_is_read_at_its_recorded_size_and_judged_by_its_whole_checksum()
  {
     let valid = |store: &Media| constructed(store, Slot::A, |_| {}, false);
-    for unit in [8192u32, 16_384] {
+    for unit in [8192u32, 12_288, 16_384] {
         let pieces = u64::from(unit / 4096);
+        let peer = u64::from(unit);
+        let others: Vec<u64> = CANDIDATES.into_iter().filter(|&at| at != peer).collect();
         for other_version in [false, true] {
-            let block = wide_root(unit, other_version);
+            let block = wide_root(unit, other_version, Slot::A);
             let case = format!("unit {unit}, another version {other_version}");
-            let (alone, beside) = match other_version {
-                false => (
-                    MetadataOutcome::FormatMismatch,
-                    MetadataOutcome::FormatMismatch,
-                ),
-                true => (
-                    MetadataOutcome::ForeignFormat {
-                        slot: Slot::A,
-                        version: 0x8003,
-                    },
-                    MetadataOutcome::Unsupported {
-                        slot: Slot::B,
-                        version: 0x8003,
-                    },
-                ),
+            let beside = match other_version {
+                false => MetadataOutcome::FormatMismatch,
+                true => MetadataOutcome::Unsupported {
+                    slot: Slot::B,
+                    version: 0x8003,
+                },
             };
             let mut torn = block.clone();
             torn[5000] ^= 1;
+            let slot_a: Vec<u64> = (0..pieces).map(|piece| piece * 4096).collect();
             {
                 let _facts = OneBlock::hold(BlockWrite::Sealed);
-                let slot_a: Vec<u64> = (0..pieces).map(|piece| piece * 4096).collect();
                 let (outcome, writes, reads) = cold_faulting(&planted(0, &block), None);
+                let alone = refusals(other_version, Slot::A);
                 assert_eq!((outcome, writes), (alone, 0), "{case}: whole in slot A");
-                assert_eq!(reads, [&slot_a[..], &[4096]].concat(), "{case}");
+                assert_eq!(reads, [&slot_a[..], &[peer]].concat(), "{case}");
 
                 let store = planted(4096, &block);
                 valid(&store);
@@ -571,15 +585,18 @@ fn a_root_of_a_larger_unit_on_a_sealed_area_is_read_at_its_recorded_size_and_jud
                     (MetadataOutcome::Open, 2),
                     "{case}: torn beside a valid peer"
                 );
+                let (outcome, writes, reads) = cold_faulting(&planted(0, &torn), None);
                 assert_eq!(
-                    cold(&planted(0, &torn)),
+                    (outcome, writes),
                     (MetadataOutcome::Unformatted, 0),
-                    "{case}: torn with no root in the peer"
+                    "{case}: torn with no root in any peer"
                 );
-                for fault in [
-                    Fault::Status(DeviceStatus::Kernel(-5)),
-                    Fault::Short { units: 0 },
-                ] {
+                assert_eq!(
+                    reads,
+                    [&slot_a[..], &[peer], &others[..]].concat(),
+                    "{case}"
+                );
+                for fault in FAILS {
                     let (outcome, writes, _) = cold_faulting(&planted(0, &block), Some((1, fault)));
                     assert_eq!(
                         (outcome, writes),
@@ -590,6 +607,74 @@ fn a_root_of_a_larger_unit_on_a_sealed_area_is_read_at_its_recorded_size_and_jud
             }
             let (_, writes, reads) = cold_faulting(&planted(0, &block), None);
             assert_eq!((writes, reads), (0, vec![0, 4096]), "{case}: atomic area");
+        }
+    }
+}
+
+#[test]
+fn a_whole_slot_b_of_a_longer_layout_refuses_a_sealed_cold_attach_whatever_damaged_its_slot_a() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    type Damage = fn(&mut [u8]);
+    let damages: [(&str, Damage); 3] = [
+        ("a failed checksum", |root| root[5000] ^= 1),
+        ("a lost magic", |root| root[..8].fill(0)),
+        ("a damaged unit field", |root| {
+            root[12..16].copy_from_slice(&0x1234u32.to_le_bytes())
+        }),
+    ];
+    for unit in [8192u32, 12_288, 16_384] {
+        let pieces = u64::from(unit / 4096);
+        let peer = u64::from(unit);
+        let wide_b: Vec<u64> = (0..pieces).map(|piece| peer + piece * 4096).collect();
+        for other_version in [false, true] {
+            for (name, damage) in damages {
+                let case = format!("unit {unit}, another version {other_version}, {name}");
+                let mut slot_a = wide_root(unit, other_version, Slot::A);
+                damage(&mut slot_a);
+                let store = planted(0, &slot_a);
+                let whole_b = wide_root(unit, other_version, Slot::B);
+                store.borrow_mut()[unit as usize..2 * unit as usize].copy_from_slice(&whole_b);
+                let before = store.borrow().clone();
+                let (outcome, writes, reads) = cold_faulting(&store, None);
+                assert_eq!(
+                    (outcome, writes),
+                    (refusals(other_version, Slot::B), 0),
+                    "{case}"
+                );
+                assert!(
+                    reads.ends_with(&wide_b),
+                    "{case}: the last reads take slot B of the longer layout: {reads:?}"
+                );
+                assert!(*store.borrow() == before, "{case}: the media is unchanged");
+                let first = reads.len() - wide_b.len();
+                for (nth, fault) in [(first, FAILS[0]), (first + 1, FAILS[1])] {
+                    let (outcome, writes, _) = cold_faulting(&store, Some((nth, fault)));
+                    assert_eq!(
+                        (outcome, writes),
+                        (MetadataOutcome::SlotUnreadable { slot: Slot::B }, 0),
+                        "{case}: {fault:?} on slot B of the longer layout"
+                    );
+                }
+                store.borrow_mut()[unit as usize + 5000] ^= 1;
+                assert_eq!(
+                    cold(&store),
+                    (MetadataOutcome::Unformatted, 0),
+                    "{case}: slot B changed by one byte"
+                );
+            }
+        }
+    }
+    let (outcome, writes, reads) = cold_faulting(&media(MEDIA), None);
+    assert_eq!((outcome, writes), (MetadataOutcome::Unformatted, 0));
+    assert_eq!(reads, [&[0, 4096][..], &CANDIDATES[..]].concat(), "blank");
+    for (at, _) in CANDIDATES.iter().enumerate() {
+        for fault in FAILS {
+            let (outcome, writes, _) = cold_faulting(&media(MEDIA), Some((2 + at, fault)));
+            assert_eq!(
+                (outcome, writes),
+                (MetadataOutcome::SlotUnreadable { slot: Slot::B }, 0),
+                "{fault:?} at candidate {at} of a blank device"
+            );
         }
     }
 }
