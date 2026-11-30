@@ -26,7 +26,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::records::{
-    CreationSource, EXECUTION, Enrollment, Execution, Label, Lineage, Reach, ShardRecord,
+    CreationSource, EXECUTION, Enrollment, Execution, Label, Lineage, Reach, Record, ShardRecord,
     TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
@@ -421,7 +421,8 @@ impl Fresh {
             .read::<ShardRecord>(Key::Shard(self.shard))
             .map_err(SingleReachCheck::Confirm)?;
         let record = *read.value();
-        if Target::of(&record) != own || record.active != self.holder.volume {
+        let succeeds = record == *bumped.value() || record.succeeds(bumped.value()).is_ok();
+        if Target::of(&record) != own || record.active != self.holder.volume || !succeeds {
             return Err(SingleReachCheck::Superseded);
         }
         if record.checkpoint.is_some() {
