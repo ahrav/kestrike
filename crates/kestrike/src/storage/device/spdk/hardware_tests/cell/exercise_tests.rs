@@ -393,7 +393,8 @@ fn rule_3_holds_a_clean_stop_to_a_warm_open_and_admits_a_cold_open_behind_a_drop
     state::remove(cycle.dir(), state::OWNER).unwrap();
     assert_eq!(end_status(cycle.dir(), 4).unwrap(), None);
     cycle.clock.set(10_000_000);
-    let lines = cycle.ledger().0.lines.len();
+    let before = cycle.ledger().0;
+    let lines = before.lines.len();
     let (admitted, result) = cycle.checked(&mut rig, Event::Plain, None, |call| {
         cycle.clock.set(12_250_000);
         plain(call)
@@ -418,6 +419,13 @@ fn rule_3_holds_a_clean_stop_to_a_warm_open_and_admits_a_cold_open_behind_a_drop
         )
     );
     assert_eq!(ledger.lines.len(), lines + refilled);
+    let appended: Vec<(Op, u64, u64, Option<u64>)> = (ledger.lines[lines..].iter())
+        .map(|line| (line.op, line.key, line.version, Some(line.session)))
+        .collect();
+    let expected: Vec<(Op, u64, u64, Option<u64>)> = (0..KEYS)
+        .filter_map(|key| Some((Op::Fill, key, filled(&before, key)?, admitted.session)))
+        .collect();
+    assert_eq!(appended, expected);
 }
 
 #[test]
@@ -585,6 +593,8 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
         let held = std::fs::read(cycle.dir().join(LEDGER)).unwrap();
         std::fs::remove_file(cycle.dir().join(LEDGER)).unwrap();
         let refused = fill(call, cycle.dir(), &header(&cycle.base), &pattern);
+        let (left, _) = cycle.ledger();
+        assert!(left.lines.is_empty(), "a refused act leaves no line");
         std::fs::write(cycle.dir().join(LEDGER), held).unwrap();
         refused
     });
@@ -726,6 +736,14 @@ fn the_exercises_variables_are_refused_by_name() {
         with(&[peer[1], ("EVENT", "successor")]),
         Err("KESTRIKE_CELL_PEER_OPEN".to_owned())
     );
+    assert_eq!(
+        with(&[peer[0], ("EVENT", "successor")]),
+        Err("KESTRIKE_CELL_PEER_LEDGER".to_owned())
+    );
+    assert_eq!(
+        with(&[peer[1]]),
+        Err("KESTRIKE_CELL_PEER_LEDGER".to_owned())
+    );
 }
 
 #[test]
@@ -767,6 +785,14 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         USAGE.contains("The owner runs from the kestrike test build under a fixture authority")
     );
     assert!(USAGE.contains("no shipped binary serves here"));
+    let unwrapped = USAGE.replace('\n', " ");
+    for sentence in [
+        "a cycle's pattern is written once, and a cut fill leaves its cycle to check",
+        "or where no start of the cycle left an open record and no unit of the cycle was live",
+        "appends each acknowledged refill to the ledger and reads those keys again",
+    ] {
+        assert!(unwrapped.contains(sentence), "{sentence}");
+    }
     for name in [
         "RUN",
         "CYCLE",
@@ -927,4 +953,64 @@ fn a_foreign_answer_to_the_read_behind_a_refill_ends_check_with_no_result() {
         result,
         Err("the owner is of another run or cycle".to_owned())
     );
+}
+
+fn dropped_then_admitted(cycle: &Cycle, rig: &mut Sim<'_>) {
+    cycle.filled(rig, End::Clean);
+    let (dropped, ()) = cycle.tenure(rig, End::Dropped, |_| ());
+    assert_eq!(dropped.open, Opened::Warm);
+    state::remove(cycle.dir(), state::OWNER).unwrap();
+}
+
+#[test]
+fn a_refilled_key_that_misses_on_the_read_after_its_refill_leaves_refill_s_null() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    dropped_then_admitted(&cycle, &mut rig);
+    let key = key_of(Fate::Once);
+    let refilled = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&refilled);
+    let (admitted, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, reply: &mut Reply| match request.op {
+                Op::Fill => seen.set(true),
+                Op::Get if seen.get() && request.key == key => reply.replied = Replied::Miss,
+                _ => {}
+            },
+        })
+    });
+    assert_eq!((admitted.open, admitted.owner_file), (Opened::Cold, false));
+    assert!(refilled.get());
+    let value = result.unwrap();
+    assert_eq!(verdict(&Ok(value.clone())), (true, admitted.reason_code));
+    assert!(value["first_hit_ms"].is_u64(), "{value}");
+    assert!(value["refill_s"].is_null(), "{value}");
+}
+
+#[test]
+fn an_acknowledgment_to_a_read_ends_check_with_no_result() {
+    for after_refill in [false, true] {
+        let (cycle, arena) = (Cycle::new(), arena());
+        let mut rig = rig(&arena);
+        dropped_then_admitted(&cycle, &mut rig);
+        let refilled = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&refilled);
+        let (_, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+            Box::new(Planted {
+                inner: call,
+                plant: move |request: &Request, reply: &mut Reply| match request.op {
+                    Op::Fill => seen.set(true),
+                    Op::Get if seen.get() == after_refill => reply.replied = Replied::Acked,
+                    _ => {}
+                },
+            })
+        });
+        assert_eq!(refilled.get(), after_refill);
+        assert_eq!(
+            result,
+            Err("the owner acknowledged a read".to_owned()),
+            "after a refill: {after_refill}"
+        );
+    }
 }

@@ -11,7 +11,7 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, admitted, filled, follows};
+use super::rules::{Answer, Case, Event, Opening, admitted, follows};
 use super::state;
 use crate::bind::{Mappings, MappingsError, mappings_path};
 
@@ -22,7 +22,9 @@ no shipped binary serves here. Run each ignored case as root in the host's PID n
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
-holds each answer to the seven rules and prints RESULT and CLOCK.
+holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
+check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
+the ledger and reads those keys again, so a later check reads the ledger an earlier one extended.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -42,8 +44,11 @@ Optional:
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-this text or a unit of the cycle still active. fill exits 0 at the pattern's end and 1 where the owner
-refuses or the channel ends. stop exits 0 where a clean stop is on record for the last start and 1 otherwise.
+this text or a unit of the cycle still active. fill exits 0 at the pattern's end, and 1 where the ledger
+already holds an act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), the owner
+refuses or the channel ends. stop exits 0 where the last start's end record notes a clean stop, or where no
+start of the cycle left an open record and no unit of the cycle was live, each with the device released
+before the limit; stop exits 1 otherwise.
 check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,13 +71,20 @@ impl Exercise {
             None => DEFAULT_KEYS,
         };
         let event = Event::parse(reader.set("EVENT").as_deref()).ok_or(Reader::name("EVENT"))?;
-        let peer = match (event, reader.set("PEER_OPEN"), reader.set("PEER_LEDGER")) {
-            (Event::Successor, Some(_), Some(_)) => {
+        let successor = event == Event::Successor;
+        let peer = match (
+            successor,
+            reader.set("PEER_OPEN"),
+            reader.set("PEER_LEDGER"),
+        ) {
+            (true, Some(_), Some(_)) => {
                 Some((reader.path("PEER_OPEN")?, reader.path("PEER_LEDGER")?))
             }
-            (Event::Successor, _, _) => return Err(Reader::name("PEER_OPEN")),
-            (_, None, None) => None,
-            _ => return Err(Reader::name("PEER_OPEN")),
+            (false, None, None) => None,
+            (true, None, _) | (false, Some(_), _) => return Err(Reader::name("PEER_OPEN")),
+            (true, Some(_), None) | (false, None, Some(_)) => {
+                return Err(Reader::name("PEER_LEDGER"));
+            }
         };
         Ok(Self {
             base,
@@ -375,11 +387,17 @@ pub(crate) fn check(
         return Err("the ledger's lines are not the pattern's".to_owned());
     }
     let admitted = admitted(open, scene.clean, scene.event);
-    let mut answers = Vec::new();
+    let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
+    let mut fills = vec![None::<u64>; keys];
+    for line in &ledger.lines {
+        let slot = (fills.get_mut(line.key as usize)).ok_or("the ledger's keys")?;
+        *slot = (line.op == Op::Fill).then_some(line.version);
+    }
+    let mut answers = Vec::with_capacity(keys);
     let (mut first_us, mut last_us) = (None::<u64>, None);
     if open.open != Opened::Refused {
         let call = call.ok_or("no owner answers")?;
-        let mut read = |call: &mut dyn Call, key: u64, ledger: &Ledger| -> Result<Answer, String> {
+        let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
             let answer = match call.call(asked(pattern, Op::Get, key, 0))?.replied {
                 Replied::Hit {
                     version,
@@ -392,20 +410,21 @@ pub(crate) fn check(
                 },
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
-                _ => Answer::Other,
+                Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
+                Replied::Refused | Replied::Error => Answer::Other,
             };
-            if let (Answer::Hit { at_us, .. }, Some(_)) = (&answer, filled(ledger, key)) {
+            if let (Answer::Hit { at_us, .. }, Some(_)) = (&answer, fills[key as usize]) {
                 first_us = Some(first_us.map_or(*at_us, |first| first.min(*at_us)));
                 last_us = clock();
             }
             Ok(answer)
         };
         for key in 0..pattern.keys {
-            answers.push(read(call, key, &ledger)?);
+            answers.push(read(call, key)?);
         }
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
             .filter(|&key| admitted && answers[key as usize] == Answer::Miss)
-            .filter_map(|key| Some((key, filled(&ledger, key)?)))
+            .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
         for &(key, version) in &missed {
             let reply = call.call(asked(pattern, Op::Fill, key, version))?;
@@ -419,7 +438,7 @@ pub(crate) fn check(
             ledger.lines.push(line);
         }
         for &(key, _) in &missed {
-            answers[key as usize] = read(call, key, &ledger)?;
+            answers[key as usize] = read(call, key)?;
         }
     }
     let case = Case {
@@ -433,6 +452,8 @@ pub(crate) fn check(
     };
     let failed = case.verdict();
     let timed = open.open == Opened::Warm || admitted;
+    let refilled = (fills.iter().zip(&answers))
+        .all(|(fill, answer)| fill.is_none() || matches!(answer, Answer::Hit { .. }));
     let since = |at: Option<u64>| {
         at.zip(scene.start_us.filter(|_| timed))
             .and_then(|(at, start)| at.checked_sub(start))
@@ -443,6 +464,6 @@ pub(crate) fn check(
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
         "format_version": crate::storage::recovery::BLOCK_VERSION,
         "first_hit_ms": since(first_us).map(|us| us / 1_000),
-        "refill_s": since(last_us.filter(|_| admitted)).map(|us| us as f64 / 1e6),
+        "refill_s": since(last_us.filter(|_| admitted && refilled)).map(|us| us as f64 / 1e6),
     }))
 }
