@@ -236,16 +236,22 @@ at any depth; and each
 `mod` there before a like name has that brace form, a like name being
 one equal to the module's once U+212A reads as `K`, or any name outside
 ASCII where the module's is one. The items of the crate root are those of
-`crates/kestrike/src/mod.rs` and of each root wrapper, the files
-`lib.rs` and `worker.rs` beside it, which the lookup holds as a fixed
-list. In a wrapper the one item invocation that reads exactly
-`::core::include!("mod.rs");` is cleared, and every other item
-invocation of a wrapper counts with those of `mod.rs`. A module counted
-once at the crate root is followed only where each wrapper can be read,
-holds that include once and no other opaque item invocation, and
-declares at its top a module of no like name. The lookup evaluates no `cfg` in a wrapper
+`crates/kestrike/src/mod.rs` and of `lib.rs` beside it, the root of the
+library target. Every loom test is built from the library target
+(`cargo test -p kestrike --lib` in the loom lane and in this tool's
+runs), so `worker.rs`, the root of the `sim_worker` test target, bears
+on no module of that tree. In `lib.rs` the one item invocation that
+reads exactly `::core::include!("mod.rs");` is cleared, and every other
+item invocation of it counts with those of `mod.rs`. A module counted
+once at the crate root is followed only where `lib.rs` can be read,
+holds that include once and no other opaque item invocation, declares at
+its top a module of no like name, and holds a line feed behind each
+carriage return of its bytes, which the lookup reads from the file under
+the checkout it is given: a line comment of the compiler runs on
+past a carriage return alone, and the text the lookup reads ends the
+line there. The lookup evaluates no `cfg` in `lib.rs`
 either: the declaration `lib.rs` holds under `cfg(any())` is a
-declaration and no invocation, and it counts by its name. A wrapper that
+declaration and no invocation, and it counts by its name. A `lib.rs` that
 the token reader refuses ends the lookup as a module file does. The
 cleared path is compared as written, so
 the lookup takes `::core` for the standard crate, under a root's

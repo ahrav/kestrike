@@ -18,7 +18,6 @@ use crate::rust_tokens;
 const STORAGE: &str = "crates/kestrike/src/storage/mod.rs";
 const TREE: &str = "crates/kestrike/src/mod.rs";
 pub(crate) const LIB: &str = "crates/kestrike/src/lib.rs";
-pub(crate) const WORKER: &str = "crates/kestrike/src/worker.rs";
 pub(crate) const SPLICE: &str = "::core::include!(\"mod.rs\");\n";
 const CREDIT: &str = "crates/kestrike/src/storage/credit.rs";
 const STEPS: &str = "crates/kestrike/src/storage/credit_steps.rs";
@@ -144,6 +143,7 @@ pub(crate) fn planted_package(extra: &[&str], text: Option<&str>) -> Scratch {
     );
     fs::write(package.join("src/planted.rs"), source.replace("{up}", &up))
         .expect("the planted source is written");
+    written(&root_of(&scratch), &[(LIB, &committed(LIB))]);
     scratch
 }
 
@@ -1980,7 +1980,7 @@ fn an_inline_module_is_found_by_its_name_as_written() {
     for (label, name, root, found) in rows {
         let read = move |path: &str| match path {
             TREE => Ok(root.clone()),
-            LIB | WORKER => Ok(SPLICE.to_owned()),
+            LIB => Ok(SPLICE.to_owned()),
             _ => Err(io::Error::from(io::ErrorKind::NotFound)),
         };
         let path = module_file(&format!("{name}::t"), &read).map(|(path, _)| path);
@@ -2080,7 +2080,7 @@ fn root_reader(files: Files) -> impl Fn(&str) -> io::Result<String> {
             .iter()
             .find(|(name, _)| *name == path)
             .map(|(_, text)| (*text).to_owned())
-            .or_else(|| [LIB, WORKER].contains(&path).then(|| SPLICE.to_owned()))
+            .or_else(|| (path == LIB).then(|| SPLICE.to_owned()))
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 }
@@ -2684,7 +2684,7 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
     let outside_file = outside.clone();
     fs::write(&outside, "// outside\n").expect("the file is written");
     fs::write(crate_dir.join("inside/m.rs"), "// inside\n").expect("the file is written");
-    written(&crate_dir, &[("lib.rs", SPLICE), ("worker.rs", SPLICE)]);
+    written(&crate_dir, &[("lib.rs", SPLICE)]);
     let absolute = outside.display().to_string();
     let module = "crates/kestrike/src/mod.rs";
     let link = "crates/kestrike/src/m.rs";
@@ -2764,10 +2764,8 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
         let read_first = asked.borrow();
         assert_eq!(read_first[0], module, "{label}");
         assert!(
-            read_first[1..]
-                .iter()
-                .all(|path| [LIB, WORKER].contains(&path.as_str())),
-            "{label}: only the root and its wrappers are read"
+            read_first[1..].iter().all(|path| path == LIB),
+            "{label}: only the root and its wrapper are read"
         );
         drop(read_first);
         arrange(control, control_target);
@@ -2815,7 +2813,7 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
         Some((hopped.to_owned(), "// inside\n".to_owned())),
         "the file beside the link's target, not the lookalike"
     );
-    assert_eq!(*asked.borrow(), [module, LIB, WORKER, inside, inside]);
+    assert_eq!(*asked.borrow(), [module, LIB, inside, inside]);
     fs::remove_file(crate_dir.join("hop")).expect("the link is removed");
 
     // The same attribute with `hop` a link to a directory whose name is no UTF-8: the compiler opens
@@ -3619,7 +3617,7 @@ fn a_model_source_is_read_again_for_its_text() {
     let read = |path: &str| -> io::Result<String> {
         match path {
             TREE => Ok("mod a;\n".to_owned()),
-            LIB | WORKER => Ok(SPLICE.to_owned()),
+            LIB => Ok(SPLICE.to_owned()),
             _ if path == file => {
                 reads.set(reads.get() + 1);
                 Ok(format!("// read {}\n", reads.get()))
@@ -3734,7 +3732,7 @@ fn scratch_crate(label: &str) -> (Scratch, PathBuf, PathBuf) {
     let root = scratch.0.join("top");
     let crate_dir = root.join(super::CRATE);
     fs::create_dir_all(&crate_dir).expect("the crate is made");
-    written(&crate_dir, &[("lib.rs", SPLICE), ("worker.rs", SPLICE)]);
+    written(&crate_dir, &[("lib.rs", SPLICE)]);
     (scratch, root, crate_dir)
 }
 
@@ -5268,7 +5266,7 @@ fn the_lookup_counts_each_place_of_a_module() {
             "{TREE}:1: the target ../model.rs of the path attribute '{target}' holds a .. component"
         ))
     );
-    assert_eq!(asked, [TREE, LIB, WORKER]);
+    assert_eq!(asked, [TREE, LIB]);
 }
 
 /// A macro invocation that starts an item of the module the lookup stands in is opaque unless its
@@ -5775,18 +5773,15 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
         ("mod model;\n", "model::t", "model", model),
         ("mod g { fn t() {} }\n", "g::t", "g", TREE),
     ];
-    for (wrapper, (tree, test, name, file)) in [LIB, WORKER]
-        .into_iter()
-        .flat_map(|wrapper| steps.map(|step| (wrapper, step)))
-    {
+    for (tree, test, name, file) in steps {
+        let wrapper = LIB;
         let looked = |held: Option<String>| {
             let read = |path: &str| -> io::Result<String> {
                 match path {
                     TREE => Ok(tree.to_owned()),
-                    _ if path == wrapper => held
+                    LIB => held
                         .clone()
                         .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)),
-                    LIB | WORKER => Ok(SPLICE.to_owned()),
                     _ if path == model => Ok(String::new()),
                     _ => Err(io::Error::from(io::ErrorKind::NotFound)),
                 }
@@ -5859,54 +5854,59 @@ fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
     }
 }
 
-/// The lookup's list of root wrappers holds each tracked `.rs` file of the crate's source directory
-/// that splices in `mod.rs`. A new tracked wrapper must also appear in the lookup list.
+/// A lone carriage return keeps `/*` inside the `//` comment, so the invocation behind it is an
+/// item of `lib.rs`: `module_file` returns `None` for both `model::t` and `g::t`. With a line feed,
+/// alone or behind the carriage return, the block comment holds the invocation and both resolve.
 #[test]
-fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
-    let mut command = std::process::Command::new("git");
-    command
-        .args(["ls-files", "-z", "--", super::CRATE])
-        .current_dir(top());
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(name);
+fn a_lone_carriage_return_in_the_library_root_ends_the_lookup_at_the_root() {
+    let model = "crates/kestrike/src/model.rs";
+    let rows = [
+        ("a carriage return alone", "\r", false),
+        ("a line feed", "\n", true),
+        ("a carriage return and a line feed", "\r\n", true),
+    ];
+    for (label, end, found) in rows {
+        let (_scratch, root, crate_dir) = scratch_crate("sources-lone-return");
+        let library = format!("{SPLICE}// hidden{end}/*\nemit!();\n// */\n");
+        written(
+            &crate_dir,
+            &[
+                ("mod.rs", "mod model;\nmod g { fn t() {} }\n"),
+                ("model.rs", ""),
+                ("lib.rs", &library),
+            ],
+        );
+        let read = |path: &str| read_source(&root, path);
+        for (test, file) in [("model::t", model), ("g::t", TREE)] {
+            let path = super::module_file(test, &root, &read)
+                .expect(label)
+                .map(|(path, _)| path);
+            assert_eq!(path.as_deref(), found.then_some(file), "{label}: {test}");
         }
     }
-    let listed = command.output().expect("git starts");
-    assert!(
-        listed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&listed.stderr)
-    );
-    let listed = String::from_utf8(listed.stdout).expect("the tracked paths are UTF-8");
-    let tracked = listed
-        .strip_suffix('\0')
-        .expect("the listing ends with a path");
-    let includes = |path: &&str| {
-        let text = committed(path);
-        if !text.contains("include") {
-            return false;
-        }
-        let tokens = rust_tokens::read(&text).unwrap_or_else(|_| panic!("{path} is Rust"));
-        let entries = tokens.entries();
-        (2..entries.len()).any(|at| {
-            let held = |entry: &rust_tokens::Entry| {
-                entry.range().start > entries[at].range().start
-                    && entry.range().end <= entries[at].range().end
-                    && text[entry.range()].ends_with("mod.rs\"")
-            };
-            text[entries[at - 2].range()] == *"include"
-                && text[entries[at - 1].range()] == *"!"
-                && entries[at..].iter().any(held)
-        })
+}
+
+#[test]
+fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
+    let pathed = |manifest: &str| {
+        let document = toml::de::DeTable::parse(manifest).expect("the manifest is TOML");
+        let library = document
+            .get_ref()
+            .get("lib")
+            .map(|lib| match lib.get_ref() {
+                toml::de::DeValue::Table(lib) => lib.contains_key("path"),
+                _ => true,
+            });
+        library == Some(true)
     };
-    let found: Vec<&str> = tracked
-        .split('\0')
-        .filter(|path| path.ends_with(".rs"))
-        .filter(includes)
-        .collect();
-    let wrappers = super::WRAPPERS.map(|name| format!("{}/{name}", super::CRATE));
-    assert_eq!(found, wrappers);
+    assert!(
+        !pathed(&committed("crates/kestrike/Cargo.toml")),
+        "the manifest gives the library target another root than Cargo's default, src/lib.rs"
+    );
+    assert!(pathed("[lib]\npath = \"src/worker.rs\"\n"));
+    assert!(!pathed("[lib]\ndoctest = false\n"));
+    assert_eq!(super::WRAPPERS, ["lib.rs"]);
+    assert!(committed(LIB).contains(SPLICE));
 }
 
 #[test]

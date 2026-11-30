@@ -418,9 +418,9 @@ type Forms = Vec<(String, bool, bool)>;
 /// renamed to `core`, `::core::compile_error` still matches by its spelling.
 const CLEARED: [&str; 1] = ["::core::compile_error"];
 
-/// The files of the crate's source directory that take the root module's items in with
-/// `::core::include!("mod.rs");`. Each item of a wrapper is an item of the crate root.
-const WRAPPERS: [&str; 2] = ["lib.rs", "worker.rs"];
+/// `lib.rs`, the root of the crate's library target, includes `mod.rs` at the crate root via
+/// `::core::include!("mod.rs");`.
+const WRAPPERS: [&str; 1] = ["lib.rs"];
 
 /// The declarations, macros and path attributes of one module file's tokens.
 #[derive(Default)]
@@ -710,26 +710,11 @@ fn kept_tokens(source: &str) -> Result<Rc<Tokens>, rust_tokens::Refusal> {
     })
 }
 
-thread_local! {
-    static KEPT_WRAPPERS: RefCell<VecDeque<(String, Rc<Declarations>)>> =
-        const { RefCell::new(VecDeque::new()) };
-}
-
-/// Each thread caches declarations by root wrapper text. A hit reuses the cached declarations. At
-/// capacity (`WRAPPERS.len()`), a successful miss evicts the oldest insertion.
-fn wrapper_items(text: &str) -> Result<Rc<Declarations>, rust_tokens::Refusal> {
-    KEPT_WRAPPERS.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        if let Some((_, found)) = kept.iter().find(|(held, _)| held == text) {
-            return Ok(found.clone());
-        }
-        let found = Rc::new(declarations(text, None)?);
-        if kept.len() == WRAPPERS.len() {
-            kept.pop_front();
-        }
-        kept.push_back((text.to_owned(), found.clone()));
-        Ok(found)
-    })
+fn lone_return(bytes: &[u8]) -> bool {
+    bytes
+        .split(|&byte| byte == b'\r')
+        .skip(1)
+        .any(|rest| rest.first() != Some(&b'\n'))
 }
 
 fn declarations(
@@ -1236,7 +1221,13 @@ pub fn module_file(
                     let Some(text) = text_at(&file)? else {
                         return Ok(None);
                     };
-                    let held = wrapper_items(&text)
+                    // The byte check permits LF and CRLF line endings: the compiler's line comment
+                    // continues past a lone CR.
+                    let bytes = std::fs::read(root.join(&file)).ok();
+                    if bytes.is_none_or(|bytes| lone_return(&bytes)) {
+                        return Ok(None);
+                    }
+                    let held = declarations(&text, None)
                         .map_err(|refusal| no_rust(&file, &SourceRefusal::Tokens(refusal)))?;
                     let named = |declaration: &Declaration| {
                         declaration.scoped
