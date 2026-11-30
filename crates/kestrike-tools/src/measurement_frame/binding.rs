@@ -61,6 +61,12 @@ impl<V> Keyed<V> {
         let at = *self.at.get(key)?;
         self.order[at].1.take()
     }
+
+    fn into_values(self) -> impl Iterator<Item = (Text, V)> {
+        self.order
+            .into_iter()
+            .filter_map(|(key, value)| Some((key, value?)))
+    }
 }
 
 fn object_of<'v>(value: &'v Value, what: &Text) -> Result<&'v Object, Refusal> {
@@ -87,10 +93,10 @@ fn inconclusive(reason: Text) -> (Value, Object) {
     (Value::Object(result), Object::new())
 }
 
-/// `demote` returns `result` with `reasons` added behind the members its `reasons` iterates to, and
-/// its `verdict` set to `handoff` where `result` holds a `handoff` member and to `inconclusive`
-/// otherwise. The members `reasons` and `verdict` keep their places in `result`; a `verdict` that
-/// `result` lacks comes last.
+/// `demote` returns a copy of `result` whose `reasons` array holds the items from iterating the
+/// original `reasons` member, followed by the argument `reasons`, and whose `verdict` is `handoff`
+/// where `result` holds a `handoff` member and `inconclusive` otherwise. The members `reasons` and
+/// `verdict` keep their places in `result`; a `verdict` that `result` lacks comes last.
 ///
 /// # Errors
 ///
@@ -114,35 +120,36 @@ pub fn demote(result: &Value, reasons: &[Text]) -> Result<Value, Refusal> {
     Ok(Value::Object(demoted))
 }
 
-/// `hit_gate` returns H's campaign-level result from the hit gate's own judgment of the campaign
-/// file `reference` names, and the samples digests that judgment admitted for non-null
-/// candidate-arm runs of decided cells, each under an object of `run`, `workload`, `phase` and
-/// `client`.
+/// `hit_gate` returns the campaign-level result of the hit-latency member [`super::H`] from the
+/// hit gate's own judgment of the campaign file `reference` names, and the samples digests that
+/// judgment admitted for non-null candidate-arm runs of decided cells, each the key of an object
+/// with the fields `run`, `workload`, `phase` and `client`.
 ///
 /// `reference` is the campaign's `hit_gate` member, where `None` and null name no file. `commit` is
 /// the campaign's commit, `hosts` the object [`super::admit_hosts`] returns, `document` the
-/// manifest that the hit gate's check passed, and `ids`, `lane` and `judge_sha256` the arguments
+/// manifest, which the judgment checks, and `ids`, `lane` and `judge_sha256` the arguments
 /// [`hit_gate::judge`] takes. `document` must satisfy the JSON reader's nesting limit of
 /// [`crate::json::MAX_DEPTH`] levels, as [`hit_gate::judge`] requires of it.
 ///
 /// [`evidence_problem`] reads the referenced file once under the name `hit-gate campaign`. A
 /// problem of that read, and an absent reference, give an `inconclusive` result with that one
 /// reason and no bound run. The judgment takes the campaign [`parse`] reads from those bytes and
-/// their SHA-256, which [`evidence_problem`] found equal to the reference's `sha256`. The result
-/// holds the receipt's `verdict`, its reasons,
-/// `receipt_sha256` of the whole receipt by [`canonical`], `gate` with each name of
-/// [`GATE_PROVENANCE`] (null where the receipt lacks it) and each cell's `verdict` and `reasons`,
-/// and the receipt's `handoff` where it holds one. Where the binding finds reasons, [`demote`]
-/// appends them and sets `verdict`.
+/// the reference's `sha256`, which [`evidence_problem`] found equal to their SHA-256. The result
+/// holds the receipt's `verdict`, empty `reasons`, `receipt_sha256` of the whole receipt by
+/// [`canonical`], `gate` with each name of [`GATE_PROVENANCE`] (null where the receipt lacks it)
+/// and each cell's `verdict` and `reasons`, and the receipt's `handoff` where it holds one. Where
+/// the binding finds reasons, [`demote`] appends them and sets `verdict`.
 ///
 /// # Errors
 ///
 /// The read's fault, the refusal or fault of [`parse`] and of the judgment, and the refusals of a
 /// decided cell with no runs and of a cell whose runs differ in count from its schedule. A fault
-/// where the receipt or the manifest stands outside the shape the binding reads: no client role
-/// among the interface's roles, a seed that is no integer, a protocol count that is no integer from
-/// 0 to 2³² − 1, a share that [`python::int`] refuses, a cell key with fewer than two `/` or a lone
-/// surrogate, a samples digest that is no text, and a host whose instance is no text.
+/// where the receipt, the manifest or `hosts` lacks a member the binding reads or holds it in
+/// another type, among them: no client role among the interface's roles, a role's cases that are
+/// no list, a seed that is no integer, a protocol count that is no integer from 0 to 2³² − 1, a
+/// share that [`python::int`] refuses, a cell key with fewer than two `/` or a lone surrogate, a
+/// samples digest that is no text, a role's instance that is a list or an object, and a host
+/// whose instance is no text.
 #[allow(clippy::too_many_arguments)]
 pub fn hit_gate(
     reference: Option<&Value>,
@@ -194,22 +201,27 @@ pub(super) fn hit_gate_by(
         Err(problem) => return Ok(inconclusive(problem)),
     };
     let campaign = parse(&data, &what)?;
-    let sha256 = Text::from(python::hexdigest(&data));
+    let sha256 = match reference {
+        Value::Object(named) => named.get("sha256"),
+        _ => None,
+    };
+    let Some(Value::String(sha256)) = sha256 else {
+        return Err(Refusal::fault(Text::from(
+            "the hit-gate campaign's reference holds no sha256 text",
+        )));
+    };
     let receipt = judge(
         document,
         manifest_sha256,
         ids,
         &campaign,
         lane,
-        Some(&sha256),
+        Some(sha256),
         judge_sha256,
     )?;
-    let result = summary(&receipt)?;
-    let Value::Object(receipt) = &receipt else {
-        return Err(Refusal::fault(Text::from(
-            "the hit gate's receipt is not an object",
-        )));
-    };
+    let members = object_of(&receipt, &Text::from("the hit gate's receipt"))?;
+    let result = summary(&receipt, members)?;
+    let receipt = members;
     let candidate = receipt.get("candidate").unwrap_or(&Value::Null);
     if !python::equal(candidate, commit) {
         let reason = Text::from("the hit gate judged another candidate than the commit");
@@ -226,9 +238,8 @@ pub(super) fn hit_gate_by(
     Ok((result, bound))
 }
 
-fn summary(receipt: &Value) -> Result<Value, Refusal> {
+fn summary(receipt: &Value, members: &Object) -> Result<Value, Refusal> {
     let what = Text::from("the hit gate's receipt");
-    let members = object_of(receipt, &what)?;
     let verdict = member(members, "verdict", &what)?.clone();
     let sha256 = canonical(receipt);
     let mut gate = Object::new();
@@ -365,15 +376,15 @@ fn bind(
         if !admitted {
             continue;
         }
+        let instance = match identity.get_text(client) {
+            Some(Value::Object(role)) => role.get("instance"),
+            _ => None,
+        };
         for (position, (digest, id)) in plan.iter().zip(&runs) {
             if position.arm != Arm::B || position.null {
                 continue;
             }
-            let instance = match identity.get_text(client) {
-                Some(Value::Object(role)) => role.get("instance"),
-                _ => None,
-            }
-            .ok_or_else(|| {
+            let instance = instance.ok_or_else(|| {
                 Refusal::fault(text!(
                     what,
                     " holds no instance of its client role ",
@@ -388,26 +399,32 @@ fn bind(
             *bound.slot(digest) = Some(Value::Object(entry));
         }
     }
-    for (digest, runs) in &mut carriers.order {
-        let Some(runs) = runs else { continue };
-        if runs.len() > 1 && bound.take(digest).is_some() {
+    let bound = unshared(carriers, bound, &mut reasons);
+    Ok((reasons, bound))
+}
+
+fn unshared(
+    carriers: Keyed<Vec<Text>>,
+    mut bound: Keyed<Value>,
+    reasons: &mut Vec<Text>,
+) -> Object {
+    for (digest, mut runs) in carriers.into_values() {
+        if runs.len() > 1 && bound.take(&digest).is_some() {
             runs.sort();
             reasons.push(text!(
                 "hit-gate runs ",
                 Text::join(" and ", runs.iter()),
                 " carry the same samples ",
-                &*digest,
+                digest,
                 ", so those samples bind no cell"
             ));
         }
     }
     let mut out = Object::new();
-    for (digest, entry) in bound.order {
-        if let Some(entry) = entry {
-            out.insert(digest, entry);
-        }
+    for (digest, entry) in bound.into_values() {
+        out.insert(digest, entry);
     }
-    Ok((reasons, out))
+    out
 }
 
 fn carried<'r>(
@@ -457,6 +474,7 @@ fn held(
         let what = text!("role ", role, " of hit-gate cell ", key);
         let instance = member(object_of(value, &what)?, "instance", &what)?;
         let found = match instance {
+            // For a shared instance, the last host determines admission.
             Value::String(instance) => hosts.iter().rev().find(|host| host.instance == instance),
             Value::Array(_) | Value::Object(_) => {
                 return Err(Refusal::fault(text!(

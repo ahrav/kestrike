@@ -11,9 +11,9 @@ use std::sync::LazyLock;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::run_support::{
-    Arranged, IDS, JUDGE, at_mut, campaign_with, counts, positions, stand_in,
+    Arranged, IDS, JUDGE, at_mut, campaign_with, counts, episode, positions, stand_in,
 };
-use crate::hit_gate::test_support::{CANDIDATE, DIGEST, filled};
+use crate::hit_gate::test_support::{CAMPAIGN, CANDIDATE, DIGEST, filled};
 use crate::json;
 use crate::measurement_frame::admit_hosts;
 use crate::measurement_frame::test_support::{items, members};
@@ -691,7 +691,22 @@ fn the_real_judges_receipt_binds_exactly_its_candidate_arm_runs() {
             let case = members(&items(at(hardware, "cases"))[0]);
             let samples = text_of(at(members(at(case, "inputs")), "KESTRIKE_HIT_SAMPLES"));
             let bytes = fs::read(samples.to_string()).expect("the samples read");
-            expected.insert(python::hexdigest(&bytes));
+            let digest = python::hexdigest(&bytes);
+            let coordinates = [
+                position.block,
+                u64::from(position.slot),
+                u64::from(position.repeat),
+            ];
+            let mut entry = Object::new();
+            entry.insert("run", word(&episode(&arranged, CAMPAIGN, coordinates)));
+            entry.insert("workload", word("request-weighted"));
+            entry.insert("phase", word("idle"));
+            entry.insert("client", word("i-client"));
+            let found = bound
+                .get(&digest)
+                .unwrap_or_else(|| panic!("{digest} is bound"));
+            assert_eq!(found, &Value::Object(entry), "{digest}");
+            expected.insert(digest);
         }
     }
     let cells = members(at(members(at(members(&result), "gate")), "cells"));
@@ -758,20 +773,40 @@ fn reasons_of(label: &str) -> Vec<String> {
 /// so the reason's absence there shows that input decides it.
 #[test]
 fn each_reason_of_the_binding_fires_alone_beside_a_taken_row() {
-    for (label, taken) in [
-        ("no reference", "2057 fail"),
-        ("null reference", "2057 fail"),
-        ("unnamed reference", "2057 fail"),
-        ("another candidate", "2057 fail"),
-        ("2078 owner stranger", "2057 fail"),
-        ("2068 stranger client", "2057 fail"),
-        ("2078 untrusted", "2057 fail"),
-        ("2090 in order", "2057 fail"),
-        ("twice one bound", "twice unbound"),
-        ("instance a number", "2057 fail"),
+    for (label, taken, input) in [
+        ("no reference", "2057 fail", "the reference"),
+        ("null reference", "2057 fail", "the reference"),
+        ("unnamed reference", "2057 fail", "the reference's sha256"),
+        ("another candidate", "2057 fail", "the receipt's candidate"),
+        ("candidate absent", "2057 fail", "the receipt's candidate"),
+        ("2078 owner stranger", "2057 fail", "the owner's instance"),
+        ("2068 stranger client", "2057 fail", "the client's instance"),
+        ("instance a number", "2057 fail", "the owner's instance"),
+        ("2161 client jobs", "2057 fail", "the client host's jobs"),
+        (
+            "undecided stranger",
+            "2057 inconclusive",
+            "the client's instance",
+        ),
+        (
+            "2078 untrusted",
+            "owner untrusted",
+            "the host whose clock is untrusted",
+        ),
+        ("clock null", "2057 fail", "the client host's clock"),
+        (
+            "2090 in order",
+            "other cell fresh",
+            "the other cell's digest",
+        ),
+        (
+            "twice one bound",
+            "twice unbound",
+            "the arm of the second carrier",
+        ),
     ] {
-        assert_eq!(reasons_of(label).len(), 1, "{label}");
-        assert_eq!(reasons_of(taken), Vec::<String>::new(), "{taken}");
+        assert_eq!(reasons_of(label).len(), 1, "{label}: {input}");
+        assert_eq!(reasons_of(taken), Vec::<String>::new(), "{taken}: {input}");
     }
     assert_eq!(
         reasons_of("no reference"),
@@ -787,6 +822,7 @@ fn each_reason_of_the_binding_fires_alone_beside_a_taken_row() {
 fn each_refusal_of_the_binding_fires_alone_beside_a_taken_row() {
     for (label, taken) in [
         ("2153 bare fail", "undecided no runs"),
+        ("decided runs absent", "2057 fail"),
         ("2153 fifteen runs", "2057 fail"),
     ] {
         assert_eq!(refusal(label).kind(), Kind::Refused, "{label}");
@@ -794,7 +830,7 @@ fn each_refusal_of_the_binding_fires_alone_beside_a_taken_row() {
     }
 }
 
-const FAULTS: [(&str, &str); 41] = [
+const FAULTS: [(&str, &str); 42] = [
     (
         "unreadable reference",
         "hit-gate campaign '/proc/self/mem' cannot be read: ",
@@ -929,6 +965,10 @@ const FAULTS: [(&str, &str); 41] = [
         "negative count",
         "the qualification's protocol's null_blocks is no integer from 0 to 4294967295",
     ),
+    (
+        "boolean count",
+        "the qualification's protocol's repeats is no integer from 0 to 4294967295",
+    ),
 ];
 
 /// A fault's sentence names the member it reads, so each row faults at the edit it carries and
@@ -938,10 +978,14 @@ fn each_fault_of_the_binding_names_the_member_its_row_edits() {
     for (label, sentence) in FAULTS {
         let refusal = found(row(label)).expect_err(label);
         assert_eq!(refusal.kind(), Kind::Fault, "{label}: {refusal}");
-        assert!(
-            refusal.to_string().starts_with(sentence),
-            "{label}: {refusal}"
-        );
+        if label == "unreadable reference" {
+            assert!(
+                refusal.to_string().starts_with(sentence),
+                "{label}: {refusal}"
+            );
+        } else {
+            assert_eq!(refusal.to_string(), sentence, "{label}");
+        }
     }
     let rows = section("cases").iter().map(members);
     let raising: Vec<&str> = rows
@@ -1032,11 +1076,15 @@ fn the_judgment_takes_the_parsed_campaign_and_the_digest_of_its_bytes() {
     let seen = std::cell::RefCell::new(Vec::new());
     let judge = |document: &Value,
                  digest: &Text,
-                 _: &ObligationIds,
+                 ids: &ObligationIds,
                  campaign: &Value,
                  _: &Lane<'_>,
                  campaign_sha256: Option<&Text>,
                  judge_sha256: &Text| {
+        assert!(
+            std::ptr::eq(ids, &*IDS),
+            "the judgment takes the caller's ids"
+        );
         seen.borrow_mut().push((
             document.clone(),
             digest.clone(),
@@ -1073,4 +1121,119 @@ fn the_judgment_takes_the_parsed_campaign_and_the_digest_of_its_bytes() {
     );
     let digest = at(members(&result), "receipt_sha256");
     assert_eq!(digest, &word(&canonical(&receipt)));
+}
+
+fn admission_reason(role: &str, instance: &str) -> String {
+    format!(
+        "hit-gate cell {CELL} role {role} ran on instance {instance}, which no admitted campaign \
+         host names"
+    )
+}
+
+#[test]
+fn a_client_host_unadmitted_and_untrusted_gives_the_admission_reason_alone() {
+    let (result, bound) = outcome("client unadmitted untrusted");
+    assert_eq!(reasons(&result), [admission_reason("client", "i-h1")]);
+    assert!(bound.is_empty(), "{bound:?}");
+    assert_eq!(
+        reasons_of("2078 untrusted"),
+        [format!(
+            "hit-gate cell {CELL}'s client host h1 has an untrusted clock"
+        )]
+    );
+}
+
+#[test]
+fn the_last_host_of_an_instance_decides_its_admission_and_clock() {
+    let (result, bound) = outcome("one instance, last unadmitted");
+    assert_eq!(reasons(&result), [admission_reason("client", "i-h1")]);
+    assert!(bound.is_empty(), "{bound:?}");
+    let (result, bound) = outcome("one instance, last untrusted");
+    assert_eq!(
+        reasons(&result),
+        [format!(
+            "hit-gate cell {CELL}'s client host h0 has an untrusted clock"
+        )]
+    );
+    assert_eq!(bound.len(), 4);
+}
+
+#[test]
+fn the_first_role_whose_cases_hold_the_cell_is_the_client() {
+    let (result, bound) = outcome("owner holds the cell");
+    assert_eq!(verdict_and_reasons(&result), ("fail".into(), vec![]));
+    assert_eq!(clients(&bound), BTreeSet::from(["i-ref".to_string()]));
+    assert_eq!(
+        clients(&outcome("2057 fail").1),
+        BTreeSet::from(["i-h1".to_string()])
+    );
+}
+
+#[test]
+fn a_key_of_more_than_two_slashes_splits_at_its_last_two() {
+    let (_, bound) = outcome("three slashes");
+    assert_eq!(bound.len(), 4);
+    for (_, entry) in bound.iter() {
+        let entry = members(entry);
+        assert_eq!(
+            text_of(at(entry, "workload")).to_string(),
+            "request-weighted/x"
+        );
+        assert_eq!(text_of(at(entry, "phase")).to_string(), "idle");
+    }
+}
+
+#[test]
+fn shared_digests_follow_the_host_reasons_in_first_seen_order() {
+    let found = reasons_of("two shared in first-seen order");
+    let [host, first, second] = &found[..] else {
+        panic!("three reasons, not {found:?}");
+    };
+    assert_eq!(
+        *host,
+        format!(
+            "hit-gate cell {OTHER} role owner ran on instance i-stranger, which no admitted campaign host names"
+        )
+    );
+    let digest = |reason: &str| reason.split("same samples ").nth(1).map(str::to_owned);
+    assert!(digest(first) > digest(second), "{first} / {second}");
+}
+
+#[test]
+fn a_shared_digest_of_an_unadmitted_cell_unbinds_another_cells_run() {
+    let (result, bound) = outcome("unadmitted other shares");
+    assert_eq!(reasons(&result).len(), 2);
+    assert_eq!(bound.len(), 3);
+    assert_eq!(outcome("other cell fresh").1.len(), 8);
+}
+
+#[test]
+fn a_refusal_or_fault_of_the_judgment_is_passed_on() {
+    let scratch = Scratch::new("binding-hosts");
+    let hosts = admitted(&hosts(&scratch.0));
+    let reference = file(&scratch.0, "hit-gate.json", b"{}");
+    for refused in [
+        Refusal::refused(Text::from("a gate refusal")),
+        Refusal::fault(Text::from("a gate fault")),
+    ] {
+        let judge = |_: &Value,
+                     _: &Text,
+                     _: &ObligationIds,
+                     _: &Value,
+                     _: &Lane<'_>,
+                     _: Option<&Text>,
+                     _: &Text| Err(refused.clone());
+        let found = hit_gate_by(
+            Some(&reference),
+            &word(COMMIT),
+            &hosts,
+            &filled(),
+            &Text::from(DIGEST),
+            &IDS,
+            &stand_in,
+            &Text::from(JUDGE),
+            &judge,
+        );
+        assert_eq!(found, Err(refused.clone()));
+    }
 }
