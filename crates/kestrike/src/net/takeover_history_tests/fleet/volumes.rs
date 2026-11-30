@@ -805,7 +805,7 @@ impl Fleet<'_> {
             None => closed,
         };
         let acquired = matches!(incarnation, super::owners::Incarnation::Tenure(..));
-        if acquired && after_loss && self.config.planted_at(super::Plant::ForeignPreRead, at) {
+        if acquired && returned && self.config.planted_at(super::Plant::ForeignPreRead, at) {
             let other = (self.topology.members.iter()).find(|other| other.host != of.host);
             before.owner = other.expect("another host").host;
             self.planted = true;

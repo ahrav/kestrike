@@ -1846,74 +1846,104 @@ fn a_wait_accepts_its_last_turn_and_a_stall_stops_the_run_with_its_identity() {
     assert_eq!(inline(), before);
 }
 
+/// The panic text of `run` under a thread-local control that `arm(true)` arms and `arm(false)` disarms. The control
+/// is disarmed once the run is caught and before its result is unwrapped, so a run that returns fails its test with
+/// the control disarmed, and no later test on the thread reads it armed.
+fn refused_under(arm: &dyn Fn(bool), run: &dyn Fn() -> Result<Report, Stopped>) -> String {
+    arm(true);
+    let caught = catch_unwind(AssertUnwindSafe(run));
+    arm(false);
+    // A run that returned fails here by how it ended, without its report's text.
+    let caught = caught.map(|ended| ended.map(|_report| "a report"));
+    let refused = caught.expect_err("a run under an armed control is refused");
+    *refused.downcast::<String>().expect("a formatted panic")
+}
+
+/// A run that returns under an armed control fails its test with the control disarmed: `refused_under` over a flag
+/// of this test's own, which the run reads armed, unwinds with the flag cleared.
+#[test]
+fn a_run_that_returns_under_an_armed_control_fails_with_the_control_disarmed() {
+    let (armed, ran_armed) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let returns = || {
+        ran_armed.set(armed.get());
+        let (recorded, replayed) = (String::new(), String::new());
+        Err(Stopped::Identity { recorded, replayed })
+    };
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        refused_under(&|on| armed.set(on), &returns)
+    }));
+    assert!(ran_armed.get(), "the run ran under the armed control");
+    assert!(unwound.is_err(), "a run that returns is no refusal");
+    assert!(!armed.get(), "the control is disarmed before the unwrap");
+}
+
 #[test]
 fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
+    use crate::host::agent::tests as agent;
     use crate::storage::checkpoint::{PLANT, Plant as Armed};
     let config = Config::six(1);
     let inline = || crate::storage::INLINE_RECOVERY.with(std::cell::Cell::get);
     let before = inline();
-    let message = |run: &dyn Fn() -> Result<Report, Stopped>| {
-        let refused = catch_unwind(AssertUnwindSafe(run)).unwrap_err();
-        *refused.downcast::<String>().expect("a formatted panic")
+    // A run whose first draw panics by the name of the check that should have preceded it.
+    let undrawn =
+        |check: &'static str| move || play(&config, || panic!("a draw preceded the {check} check"));
+    let checkpoint = |on: bool| PLANT.with(|plant| plant.set(on.then_some(Armed::AllOrNothing)));
+    let agent_plant = |plant: &'static str| {
+        move |on| match on {
+            true => agent::arm(plant),
+            false => agent::disarm(plant),
+        }
     };
 
-    PLANT.with(|plant| plant.set(Some(Armed::AllOrNothing)));
-    let refused = message(&|| run(&config));
-    PLANT.with(|plant| plant.set(None));
+    let refused = refused_under(&checkpoint, &|| run(&config));
     assert!(refused.contains("checkpoint::PLANT is armed"), "{refused}");
 
-    crate::storage::PARK_RECOVERY.with(|park| park.set(true));
-    let refused = message(&|| run(&config));
-    crate::storage::PARK_RECOVERY.with(|park| park.set(false));
+    let park = |on| crate::storage::PARK_RECOVERY.with(|park| park.set(on));
+    let refused = refused_under(&park, &|| run(&config));
     assert!(refused.contains("PARK is armed"), "{refused}");
 
-    let outer = crate::storage::write_guard::arm(true);
-    let refused = message(&|| play(&config, || panic!("a draw preceded the guard check")));
-    crate::storage::write_guard::arm(outer);
+    // The write guard's disarming restores the value its arming replaced.
+    let outer = std::cell::Cell::new(false);
+    let guard = |on| match on {
+        true => outer.set(crate::storage::write_guard::arm(true)),
+        false => {
+            crate::storage::write_guard::arm(outer.get());
+        }
+    };
+    let refused = refused_under(&guard, &undrawn("guard"));
     assert!(refused.contains("the write guard is armed"), "{refused}");
 
     for plant in ["unbound", "unrevalidated", "published-only", "any-hold"] {
-        let refused = crate::host::agent::tests::planted(plant, || {
-            message(&|| play(&config, || panic!("a draw preceded the agent plant check")))
-        });
+        let refused = refused_under(&agent_plant(plant), &undrawn("agent plant"));
         assert!(
             refused.contains("a host agent plant is armed"),
             "{plant}: {refused}"
         );
-        assert!(!crate::host::agent::tests::armed(), "{plant} cleared");
+        assert!(!agent::armed(), "{plant} cleared");
     }
     // The held-restart latch's plant changes what the agent seals, so a run refuses it as it refuses the others.
-    let refused = crate::host::agent::tests::planted("fresh-latch", || {
-        message(&|| play(&config, || panic!("a draw preceded the agent plant check")))
-    });
+    let refused = refused_under(&agent_plant("fresh-latch"), &undrawn("agent plant"));
     assert!(
         refused.contains("a host agent plant is armed"),
         "fresh-latch: {refused}"
     );
-    crate::host::fencer::KEEPS_COMMAND.with(|keeps| keeps.set(true));
-    let refused = message(&|| run(&config));
-    crate::host::fencer::KEEPS_COMMAND.with(|keeps| keeps.set(false));
+    let keeps = |on| crate::host::fencer::KEEPS_COMMAND.with(|keeps| keeps.set(on));
+    let refused = refused_under(&keeps, &|| run(&config));
     assert!(refused.contains("KEEPS_COMMAND is armed"), "{refused}");
     let lost = &crate::failover::zone_loop::plan::LOST_PROBERS_COUNTED;
-    lost.with(|counted| counted.set(true));
-    let refused = message(&|| run(&config));
-    lost.with(|counted| counted.set(false));
+    let refused = refused_under(&|on| lost.with(|counted| counted.set(on)), &|| run(&config));
     assert!(
         refused.contains("LOST_PROBERS_COUNTED is armed"),
         "{refused}"
     );
-    crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(true));
-    let refused = message(&|| run(&config));
-    crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(false));
+    let ignore = |on| crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(on));
+    let refused = refused_under(&ignore, &|| run(&config));
     assert!(
         refused.contains("the recovery share's IGNORE is armed"),
         "{refused}"
     );
-    crate::storage::NO_RESERVE_SHARE.with(|unreserved| unreserved.set(true));
-    let refused = catch_unwind(AssertUnwindSafe(|| run(&config)));
-    crate::storage::NO_RESERVE_SHARE.with(|unreserved| unreserved.set(false));
-    let refused = refused.expect_err("a run under an armed NO_RESERVE");
-    let refused = *refused.downcast::<String>().expect("a formatted panic");
+    let unreserved = |on| crate::storage::NO_RESERVE_SHARE.with(|unreserved| unreserved.set(on));
+    let refused = refused_under(&unreserved, &|| run(&config));
     assert!(
         refused.contains("the recovery share's NO_RESERVE is armed"),
         "{refused}"
@@ -1936,9 +1966,8 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         (&FLOORLESS, "the suffix's FLOORLESS is armed"),
     ];
     for (control, name) in controls {
-        control.with(|armed| armed.set(true));
-        let refused = message(&|| play(&config, || panic!("a draw preceded the guard check")));
-        control.with(|armed| armed.set(false));
+        let arm = |on| control.with(|armed| armed.set(on));
+        let refused = refused_under(&arm, &undrawn("guard"));
         assert!(refused.contains(name), "{name}: {refused}");
     }
 
@@ -1949,20 +1978,16 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
         run_shared(&config).is_ok(),
         "an unarmed shared run is admitted"
     );
-    PLANT.with(|plant| plant.set(Some(Armed::AllOrNothing)));
-    let refused = message(&|| run_shared(&config));
-    PLANT.with(|plant| plant.set(None));
+    let refused = refused_under(&checkpoint, &|| run_shared(&config));
     assert!(refused.contains("checkpoint::PLANT is armed"), "{refused}");
     for plant in ["unbound", "unrevalidated", "published-only", "any-hold"] {
-        let refused =
-            crate::host::agent::tests::planted(plant, || message(&|| run_shared(&config)));
+        let refused = refused_under(&agent_plant(plant), &|| run_shared(&config));
         assert!(
             refused.contains("a host agent plant is armed"),
             "{plant}: {refused}"
         );
     }
-    let refused =
-        crate::host::agent::tests::planted("fresh-latch", || message(&|| run_shared(&config)));
+    let refused = refused_under(&agent_plant("fresh-latch"), &|| run_shared(&config));
     assert!(
         refused.contains("a host agent plant is armed"),
         "fresh-latch: {refused}"
@@ -1986,21 +2011,17 @@ fn a_run_refuses_an_armed_recovery_replay_or_checkpoint_control_by_name() {
         RECOVERY_SEAL_REFUSED, RECOVERY_SKIP_UNCLASSIFIED, RECOVERY_WINDOW_PANIC,
     };
     let config = Config::six(1);
-    let message = |run: &dyn Fn() -> Result<Report, Stopped>| {
-        let refused = catch_unwind(AssertUnwindSafe(run)).unwrap_err();
-        *refused.downcast::<String>().expect("a formatted panic")
+    let undrawn = || play(&config, || panic!("a draw preceded the guard check"));
+    let refusal = |arm: &dyn Fn(bool)| refused_under(arm, &undrawn);
+    let replay = |on: bool| {
+        DELTA_REPLAY_PLANT.with(|plant| plant.set(on.then_some(DeltaReplayPlant::DropInserts)));
     };
-    let refusal = || message(&|| play(&config, || panic!("a draw preceded the guard check")));
-    DELTA_REPLAY_PLANT.with(|plant| plant.set(Some(DeltaReplayPlant::DropInserts)));
-    let refused = refusal();
-    DELTA_REPLAY_PLANT.with(|plant| plant.set(None));
+    let refused = refusal(&replay);
     assert!(
         refused.contains("delta_replay::PLANT is armed"),
         "{refused}"
     );
-    RECOVERY_SEAL_REFUSED.with(|dest| dest.set(Some(0)));
-    let refused = refusal();
-    RECOVERY_SEAL_REFUSED.with(|dest| dest.set(None));
+    let refused = refusal(&|on| RECOVERY_SEAL_REFUSED.with(|dest| dest.set(on.then_some(0))));
     assert!(
         refused.contains("the checkpoint jobs' SEAL_REFUSED is armed"),
         "{refused}"
@@ -2017,9 +2038,7 @@ fn a_run_refuses_an_armed_recovery_replay_or_checkpoint_control_by_name() {
         (&RECOVERY_CHUNKS_REFUSED, "CHUNKS_REFUSED"),
     ];
     for (control, name) in controls {
-        control.with(|armed| armed.set(true));
-        let refused = refusal();
-        control.with(|armed| armed.set(false));
+        let refused = refusal(&|on| control.with(|armed| armed.set(on)));
         let named = format!("the checkpoint jobs' {name} is armed");
         assert!(refused.contains(&named), "{name}: {refused}");
     }
