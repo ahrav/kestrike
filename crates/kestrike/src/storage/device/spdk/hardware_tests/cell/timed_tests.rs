@@ -210,3 +210,23 @@ fn an_open_replay_stops_at_its_end_and_a_cut_names_itself() {
     );
     assert_eq!(ended.map_err(|cut| cut.what), Err("clock".to_owned()));
 }
+
+/// The loop starts a fill row only if the clock is before the replay end when the get returns a miss.
+#[test]
+fn a_miss_in_flight_at_the_end_writes_no_fill_row() {
+    let rows = [row(Some(0), Op::Get, 1), row(Some(380), Op::Get, 9)];
+    let open = Mode::Open { begin_us: 2_000 };
+    let (ended, samples, _) = ran(&rows, open, bounds(2, Some(2_400)), &[1]);
+    assert_eq!(ended, Ok(()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.intended_us, sample.op, sample.key, sample.outcome))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (2_000, Op::Get, 1, Outcome::Hit),
+            (2_380, Op::Get, 9, Outcome::Miss),
+        ]
+    );
+    assert!(samples[1].start_us < 2_400 && samples[1].end_us >= 2_400);
+}
