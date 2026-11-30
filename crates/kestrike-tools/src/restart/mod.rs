@@ -5,6 +5,8 @@
 mod bounded;
 #[cfg(target_os = "linux")]
 mod guard;
+#[path = "../../tests/restart/own.rs"]
+mod own;
 #[cfg(target_os = "linux")]
 #[path = "../../tests/restart/ran.rs"]
 mod ran;
@@ -13,14 +15,20 @@ mod ran;
 mod sigchld;
 #[path = "../../tests/restart/token.rs"]
 mod token;
+#[cfg(target_os = "linux")]
+#[path = "../../tests/restart/traced.rs"]
+mod traced;
 
 use std::path::Path;
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
-pub(crate) use guard::{role_needs_its_token, runs_its_own_rows};
+pub(crate) use guard::{beside_profiles, passes_under, role_needs_its_token, runs_its_own_rows};
+use own::Own;
+use token::expect_child;
 pub(crate) use token::started_again;
-use token::{Own, expect_child, unclaimed};
+#[cfg(target_os = "linux")]
+pub(crate) use traced::trace_me;
 
 use crate::paths::tests::Scratch;
 
@@ -57,14 +65,15 @@ impl Start {
     }
 
     pub(crate) fn taken(&self) -> bool {
-        self.own.stands_at(&self.made.0) && !unclaimed(&self.made.0)
+        self.own.taken_at(&self.made.0)
     }
 
     /// With `--nocapture`, [`claimed_line`] confirms that a process claimed the start.
     ///
     /// # Panics
     ///
-    /// `expect_taken` panics if `Start::place` fails the `is_dir` check or the token remains unclaimed.
+    /// `expect_taken` panics unless [`Start::taken`] holds: the directory this `Start` made has
+    /// lost its token and still stands at `Start::place`.
     pub(crate) fn expect_taken(&self) {
         assert!(
             self.taken(),
@@ -93,6 +102,7 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         )]
     );
     assert_eq!(crate::paths::tests::names_in(&place), [token::TOKEN]);
+    assert!(token::unclaimed(&place));
     assert!(!start.taken());
     let unclaimed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| start.expect_taken()));
     assert!(unclaimed.is_err(), "an unclaimed start fails the case");
@@ -112,6 +122,7 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         token::claimed_by(place.clone().into_os_string(), own),
         Some(place.clone())
     );
+    assert!(!token::unclaimed(&place));
     assert!(start.taken());
     start.expect_taken();
     assert_eq!(

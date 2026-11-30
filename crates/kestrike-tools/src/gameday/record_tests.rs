@@ -405,13 +405,13 @@ fn an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_
         role.status.success() && said.contains("1 passed"),
         "the role's two refusals hold: {said}"
     );
-    assert!(
-        start.place().join(REFUSED_TWICE).exists(),
-        "the role reached the end of its refusals: {said}"
-    );
     start.expect_taken();
-    assert!(names_in(&working.0).is_empty());
-    assert_eq!(names_in(&beside.0), ["record.json"]);
+    assert!(crate::restart::beside_profiles(&working.0).is_empty());
+    assert_eq!(
+        names_in(&beside.0),
+        ["record.json", REFUSED_TWICE],
+        "the role reached the end of its refusals and wrote no record: {said}"
+    );
 }
 
 const EMPTY_EVIDENCE_ROLE: &str = "KESTRIKE_TOOLS_GAMEDAY_EMPTY_EVIDENCE_ROLE";
@@ -420,17 +420,18 @@ const REFUSED_TWICE: &str = "refused-twice";
 
 #[test]
 fn empty_evidence_role() {
-    let Some(start) = started_again(EMPTY_EVIDENCE_STARTED) else {
+    if started_again(EMPTY_EVIDENCE_STARTED).is_none() {
         return;
-    };
+    }
     let beside = std::env::var_os(EMPTY_EVIDENCE_ROLE).expect("the role is given a directory");
+    let beside = PathBuf::from(beside);
     let judging = Judging::blocked_alone();
     let relative = judged_run(&judging, Path::new(""), Path::new("r.json"), &Disk);
     refused(relative, "r.json lies inside the evidence directory");
-    let elsewhere = PathBuf::from(beside).join("unnamed.json");
+    let elsewhere = beside.join("unnamed.json");
     let unnamed = judged_run(&judging, Path::new(""), &elsewhere, &Disk);
     refused(unnamed, "no evidence directory is named");
-    File::create_new(start.join(REFUSED_TWICE)).expect("the role records its end");
+    File::create_new(beside.join(REFUSED_TWICE)).expect("the role records its end");
 }
 
 #[test]

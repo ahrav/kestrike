@@ -404,26 +404,33 @@ mod cases {
         fifo
     }
 
-    /// `execve` sets the end of a process's environment area last, and `/proc/<id>/environ`
-    /// reads as empty until then. `environment` polls field 51 of `/proc/<id>/stat`, that end,
-    /// and reads the environment once the field is nonzero. After a zero reading, `environment`
-    /// returns an error if elapsed time exceeds [`LIMIT`]; otherwise it sleeps for one
-    /// millisecond before retrying.
+    /// `environment` reads `/proc/<id>/environ` once `/proc/<id>/stat` shows the process under the
+    /// command name `sh`, in state `S`, with a nonzero end of its environment area (field 51).
+    /// `execve` sets the command name once the process runs on its own memory, and the shell
+    /// sleeps in state `S` in a call of its own, here its open of the FIFO. After any other
+    /// reading, `environment` returns an error if elapsed time exceeds [`LIMIT`]; otherwise it
+    /// sleeps for one millisecond before retrying.
     fn environment(id: u32) -> Result<Vec<u8>, String> {
         let begun = Instant::now();
         loop {
             let stat = fs::read(format!("/proc/{id}/stat")).map_err(|error| error.to_string())?;
             let stat = String::from_utf8_lossy(&stat);
-            let end = stat
-                .rsplit_once(')')
-                .and_then(|(_, fields)| fields.split_ascii_whitespace().nth(48))
+            let (name, fields) = stat
+                .split_once('(')
+                .and_then(|(_, named)| named.rsplit_once(')'))
+                .ok_or("the record holds no command name")?;
+            let mut fields = fields.split_ascii_whitespace();
+            let state = fields.next().ok_or("the record holds no state")?;
+            let end: u64 = fields
+                .nth(47)
+                .and_then(|end| end.parse().ok())
                 .ok_or("the record holds no end of the environment")?;
-            if end != "0" {
+            if name == "sh" && state == "S" && end != 0 {
                 break;
             }
             if begun.elapsed() > LIMIT {
                 return Err(format!(
-                    "the environment of {id} stood unset after {LIMIT:?}"
+                    "the writer {id} stood as {name} in state {state} after {LIMIT:?}"
                 ));
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -432,6 +439,7 @@ mod cases {
     }
 
     fn limited(place: &Path) {
+        super::super::own_proc();
         let fifo = fifo(place);
         let mode = |path: &Path| {
             let found = fs::symlink_metadata(path).expect("the FIFO stands");

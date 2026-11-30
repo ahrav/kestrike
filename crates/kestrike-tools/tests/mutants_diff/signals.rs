@@ -15,7 +15,7 @@ use kestrike_tools::args::Parsed;
 use kestrike_tools::json::Value;
 use kestrike_tools::tools::mutants_diff::{self, INTERRUPT, Run};
 
-use crate::restart::{Start, bounded, started_again, without_token};
+use crate::restart::{Start, bounded, started_again, without_token, without_token_under};
 
 use super::fixture::{
     self, Fixture, HANGUP_PAUSE, MARKER_LIMIT, Plan, RUN_LIMIT, SOURCE, lib_rs, listed, two_mutants,
@@ -221,13 +221,13 @@ fn a_killed_runner_stops_the_tool() {
 
 /// `start_window` starts this test executable again for the test `name` with `window` in [`ROLE`], in
 /// `cwd` with `env`, and fails the case unless that run passes within [`RUN_LIMIT`].
-/// The window starts with SIGTERM at its default action, whatever disposition this process inherited,
-/// so the handlers it installs record the signal it sends itself.
+/// The window starts with SIGINT and SIGTERM at their default actions, whatever dispositions this
+/// process inherited, so the handlers it installs record the signals it sends itself.
 /// The window must claim its start token for the case to pass.
 fn start_window(name: &str, window: &str, cwd: &Path, env: &fixture::Env) {
     let mut command = Command::new("/usr/bin/env");
     command
-        .arg("--default-signal=TERM")
+        .arg("--default-signal=INT,TERM")
         .arg(std::env::current_exe().expect("the test executable is known"))
         .args(["--exact", name, "--nocapture", "--test-threads", "1"])
         .current_dir(cwd)
@@ -365,7 +365,13 @@ fn spawn_window(window: &str) {
             "the new process starts with none of the three blocked"
         );
     }
+    let delivered = INTERRUPT.deliveries();
     raise(libc::SIGINT);
+    assert_eq!(
+        INTERRUPT.deliveries(),
+        delivered + 1,
+        "the later signal reached its handler"
+    );
     assert_eq!(
         INTERRUPT.recorded(),
         Some(libc::SIGTERM),
@@ -453,6 +459,46 @@ fn a_first_signal_at_the_hand_off_to_cleanup_still_removes_the_worktree_and_writ
 fn the_window_variables_over_an_empty_directory_still_start_each_window() {
     for (case, windows) in [(SPAWN_CASE, 2), (HAND_OFF_CASE, 1)] {
         let ran = without_token(case, &[ROLE, PLACE, STARTED]);
+        let stdout = ran.passed();
+        assert_eq!(stdout.matches(PASSED).count(), windows, "{}", ran.shown);
+    }
+}
+
+/// `SigIgn` and `SigBlk` of `/proc/self/status` hold bit `signal - 1` for an ignored and for a
+/// blocked signal.
+fn inherited(field: &str, signal: i32) -> bool {
+    let status = fs::read_to_string("/proc/self/status").expect("the status reads");
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .expect("the status has the field");
+    let mask = u64::from_str_radix(mask.trim(), 16).expect("the mask is hexadecimal");
+    mask & (1 << (signal - 1)) != 0
+}
+
+const HOSTILE: &str = "mutants_diff::signals::each_window_passes_where_the_runner_ignores_the_signals_and_blocks_sigxfsz";
+const HOSTILE_STATE: &str = "the runner's state stands: ";
+
+/// The probe reports its inherited signal state and returns. The parent checks that report before
+/// launching the window cases with the same signal options.
+#[test]
+fn each_window_passes_where_the_runner_ignores_the_signals_and_blocks_sigxfsz() {
+    let options = ["--ignore-signal=INT,TERM", "--block-signal=XFSZ"];
+    if std::env::var_os(PLACE).is_some() {
+        let state = [
+            inherited("SigIgn:", libc::SIGINT),
+            inherited("SigIgn:", libc::SIGTERM),
+            inherited("SigBlk:", libc::SIGXFSZ),
+        ];
+        println!("{HOSTILE_STATE}{state:?}");
+        return;
+    }
+    let ran = without_token_under(HOSTILE, &[PLACE], &options);
+    let stdout = ran.passed();
+    let stood = format!("{HOSTILE_STATE}[true, true, true]\n");
+    assert!(stdout.contains(&stood), "{}", ran.shown);
+    for (case, windows) in [(SPAWN_CASE, 2), (HAND_OFF_CASE, 1)] {
+        let ran = without_token_under(case, &[ROLE, PLACE, STARTED], &options);
         let stdout = ran.passed();
         assert_eq!(stdout.matches(PASSED).count(), windows, "{}", ran.shown);
     }

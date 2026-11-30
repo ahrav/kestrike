@@ -12,11 +12,15 @@ mod bounded;
 #[cfg(target_os = "linux")]
 mod limits;
 #[cfg(target_os = "linux")]
+mod own;
+#[cfg(target_os = "linux")]
 mod ran;
 #[cfg(target_os = "linux")]
 mod run;
 mod sigchld;
 mod token;
+#[cfg(target_os = "linux")]
+mod traced;
 mod writer;
 
 use std::fs;
@@ -27,7 +31,7 @@ pub(crate) use bounded::bounded;
 #[cfg(target_os = "linux")]
 pub(crate) use run::{
     Start, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
-    without_token, without_token_with, wrapper_starts_its_role,
+    without_token, without_token_under, without_token_with, wrapper_starts_its_role,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use sigchld::waitable;

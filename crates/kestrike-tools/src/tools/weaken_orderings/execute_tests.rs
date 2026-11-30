@@ -251,17 +251,25 @@ fn a_second_signal_during_the_grace_still_kills_the_group() {
 /// `execute` stops and reaps the child and returns within 10 seconds of the start hook recording
 /// SIGTERM. `execute` releases the interrupt hold and returns `Err(Halt::Interrupted(libc::SIGTERM))`.
 /// The start hook records SIGTERM once the child has written its marker, which the shell does after
-/// `env` has set SIGTERM to its default action.
+/// `env` has set SIGTERM to its default action, or once `WATCH_BEGINS` has passed without the
+/// marker. After `execute` returns, the test asserts that the start hook observed a nonempty marker
+/// before recording SIGTERM.
 #[test]
 fn a_signal_while_a_child_starts_stops_that_child() {
     let scratch = Scratch::new("weaken-spawn");
     let interrupt = Interrupt::new();
     let started = std::cell::RefCell::new(None);
     let ready = scratch.0.join("ready");
+    let written = || std::fs::metadata(&ready).is_ok_and(|status| status.len() > 0);
+    let readied = std::cell::Cell::new(false);
     let sent = std::cell::Cell::new(None);
     let on_start = |child: &Child| {
         *started.borrow_mut() = Some(open_record(pid_of(child)));
-        wait_for(&ready);
+        let begun = Instant::now();
+        while !written() && begun.elapsed() < WATCH_BEGINS {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        readied.set(written());
         interrupt.record(libc::SIGTERM);
         sent.set(Some(Instant::now()));
     };
@@ -270,7 +278,7 @@ fn a_signal_while_a_child_starts_stops_that_child() {
         ..Launch::new(&interrupt)
     };
     let mut argv = words(&["/usr/bin/env", "--default-signal=TERM", "sh", "-c"]);
-    argv.extend(words(&["echo ready > \"$1\"; exec sleep 60", "sh"]));
+    argv.extend(words(&["echo ready > \"$1\" && exec sleep 60", "sh"]));
     argv.push(ready.clone().into_os_string());
     let ran = execute(
         &launch,
@@ -279,6 +287,10 @@ fn a_signal_while_a_child_starts_stops_that_child() {
         None,
         Duration::from_secs(120),
         &scratch.0.join("out"),
+    );
+    assert!(
+        readied.get(),
+        "the child wrote its marker within {WATCH_BEGINS:?}"
     );
     assert!(
         matches!(ran, Err(Halt::Interrupted(libc::SIGTERM))),
@@ -292,6 +304,17 @@ fn a_signal_while_a_child_starts_stops_that_child() {
     assert!(!interrupt.held());
     let kept = started.take().expect("the child started");
     assert!(released(&kept), "the stop reaped the child");
+}
+
+#[test]
+fn the_signal_cases_pass_where_the_runner_ignores_sigterm_and_blocks_sigxfsz() {
+    for name in [
+        "a_signal_while_a_child_starts_stops_that_child",
+        "a_deadline_ends_the_whole_process_group",
+    ] {
+        let options = ["--ignore-signal=TERM", "--block-signal=XFSZ"];
+        crate::restart::passes_under(module_path!(), name, &options);
+    }
 }
 
 /// A signal recorded after a test's group has ended still ends the run, and the hold is released; a

@@ -4,19 +4,18 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::CString;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use kestrike_tools::temp_dir::make_temp_dir;
-
-use super::bounded::{Cleanup, bounded, bounded_by};
-use super::run::Start;
+use super::bounded::{Cleanup, bounded, bounded_by, nonblocking, read_once};
+use super::run::{Removed, Start};
 use super::token::started_again;
+use super::traced::trace_me;
 
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -27,6 +26,14 @@ const AHEAD: Duration = Duration::from_secs(3600);
 /// Readiness polling uses this elapsed-time threshold even when [`bounded_by`] uses an injected
 /// clock.
 const SEEN: Duration = Duration::from_secs(120);
+
+/// The seconds a case's sleeper sleeps. A sleeper that ends in less time ended by a signal.
+const SLEEPS: u64 = 120;
+
+/// The limit of a case that runs alone in a test executable started again.
+const WINDOW: Duration = Duration::from_secs(300);
+
+const KILLED: &str = "its group got SIGKILL, and the child was reaped: signal: 9 (SIGKILL)";
 
 /// Each reading calls `late` with its index, 0 for the pre-start reading. The returned clock uses
 /// the instant captured at construction as its baseline and returns baseline + [`AHEAD`] when
@@ -41,6 +48,26 @@ fn clock<'a>(late: impl Fn(usize) -> bool + 'a) -> impl Fn() -> Instant + 'a {
     }
 }
 
+/// The pre-start reading is early. The first later reading calls `seen`, stores its value in
+/// `kept` and is early where the value is `Some`. Each later reading is late, and so is the
+/// reading whose `seen` returned `None`.
+fn late_after<'a, T: Copy>(
+    kept: &'a Cell<Option<T>>,
+    seen: impl Fn() -> Option<T> + 'a,
+) -> impl Fn() -> Instant + 'a {
+    let asked = Cell::new(false);
+    clock(move |index| {
+        if index == 0 {
+            return false;
+        }
+        if asked.replace(true) {
+            return true;
+        }
+        kept.set(seen());
+        kept.get().is_none()
+    })
+}
+
 fn refused(command: Command, now: &dyn Fn() -> Instant) -> String {
     let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         bounded_by(command, LIMIT, now)
@@ -52,20 +79,34 @@ fn refused(command: Command, now: &dyn Fn() -> Instant) -> String {
         .clone()
 }
 
-struct Removed(PathBuf);
-
-impl Removed {
-    fn new(label: &str) -> Self {
-        let parent = Path::new(env!("CARGO_TARGET_TMPDIR"));
-        let prefix = format!("kestrike-tools-limits-{label}-");
-        Self(make_temp_dir(&prefix, parent).expect("the directory is made"))
-    }
+fn restarted(case: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command.args(["--exact", case, "--nocapture", "--test-threads", "1"]);
+    command
 }
 
-impl Drop for Removed {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+/// `alone` returns `true` in a test executable that claims the start `at` names: the one case of
+/// that process. In any other process it starts this executable again for `case` within
+/// [`WINDOW`], fails unless that run passes and claims its start, and returns `false`. A case
+/// runs its body behind `alone` so that no other test thread forks while the body's child holds
+/// its pipes.
+fn alone(case: &str, at: &str) -> bool {
+    if started_again(at).is_some() {
+        return true;
     }
+    let mut command = restarted(case);
+    let start = Start::of(&mut command, at);
+    let output = bounded(command, WINDOW);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let shown = format!(
+        "{}\n{stdout}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{shown}");
+    assert!(stdout.contains("1 passed"), "{shown}");
+    assert!(start.taken(), "{shown}");
+    false
 }
 
 /// `waited_for` returns the first read of `path` that gives UTF-8 text ending in a line feed. After
@@ -91,6 +132,26 @@ fn id_in(text: &str) -> libc::pid_t {
     text.trim().parse().expect("a process id")
 }
 
+/// `marks_its_start` makes the child that `command` starts create the file `marker` between fork
+/// and exec, so the file stands once `spawn` has returned for a child that started.
+pub(super) fn marks_its_start(command: &mut Command, marker: &Path) {
+    let name = CString::new(marker.as_os_str().as_bytes()).expect("a path holds no NUL");
+    // SAFETY: Between fork and exec, the closure uses the system calls `open` and `close`, which
+    // are async-signal-safe. `open` reads the closure's owned path; `close` takes the returned
+    // descriptor.
+    unsafe {
+        command.pre_exec(move || {
+            let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
+            let made = libc::open(name.as_ptr(), flags, 0o600);
+            if made == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::close(made);
+            Ok(())
+        });
+    }
+}
+
 /// `Watched` holds a pidfd, which polls as readable once the process it was opened for has ended.
 struct Watched(OwnedFd);
 
@@ -106,64 +167,73 @@ impl Watched {
         Self(unsafe { OwnedFd::from_raw_fd(descriptor) })
     }
 
+    /// `ended_within` polls the pidfd until it is readable or `limit` has passed since the call,
+    /// and polls again with the time left where a signal interrupts a poll.
     fn ended_within(&self, limit: Duration) -> bool {
-        let mut polled = libc::pollfd {
-            fd: self.0.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let wait = libc::c_int::try_from(limit.as_millis()).expect("a wait fits");
-        // SAFETY: `polled` is one initialized record that outlives the call.
-        let ready = unsafe { libc::poll(&raw mut polled, 1, wait) };
-        assert_ne!(ready, -1, "poll: {}", io::Error::last_os_error());
-        ready == 1
+        let begun = Instant::now();
+        loop {
+            let mut polled = libc::pollfd {
+                fd: self.0.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let left = limit.saturating_sub(begun.elapsed());
+            let wait = libc::c_int::try_from(left.as_millis()).expect("a wait fits");
+            // SAFETY: `polled` is one initialized record that outlives the call.
+            let ready = unsafe { libc::poll(&raw mut polled, 1, wait) };
+            if ready != -1 {
+                return ready == 1;
+            }
+            let error = io::Error::last_os_error();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted, "poll: {error}");
+        }
+    }
+
+    /// `ended_early` returns `true` where the process ends within 30 s of the call and less than
+    /// [`SLEEPS`] seconds after `begun`, an instant from before the process started.
+    fn ended_early(&self, begun: Instant) -> bool {
+        self.ended_within(Duration::from_secs(30)) && begun.elapsed().as_secs() < SLEEPS
     }
 }
 
-/// `peeked` blocks until the child `id` of this process has ended or stopped, and returns the
-/// `si_code` of that report. `WNOWAIT` keeps the report for the child's next waiter.
-fn peeked(id: libc::pid_t) -> libc::c_int {
-    let id = libc::id_t::try_from(id).expect("a process id is positive");
-    let options = libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT;
-    // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills.
-    let (waited, info) = unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        (libc::waitid(libc::P_PID, id, &raw mut info, options), info)
-    };
-    assert_eq!(waited, 0, "waitid: {}", io::Error::last_os_error());
-    info.si_code
+/// `peeked` polls the child `id` of this process every 5 ms for up to [`SEEN`] and returns the
+/// `si_code` of its first report of an end or a stop. `WNOWAIT` keeps the report for the child's
+/// next waiter.
+fn peeked(id: libc::pid_t) -> Option<libc::c_int> {
+    let child = libc::id_t::try_from(id).expect("a process id is positive");
+    let options = libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT | libc::WNOHANG;
+    let begun = Instant::now();
+    loop {
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills, and
+        // `si_pid` reads the field that `waitid` sets to 0 where it has no report.
+        let (waited, reported, code) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let waited = libc::waitid(libc::P_PID, child, &raw mut info, options);
+            (waited, info.si_pid(), info.si_code)
+        };
+        if waited == 0 && reported != 0 {
+            return Some(code);
+        }
+        let interrupted = io::Error::last_os_error().kind() == io::ErrorKind::Interrupted;
+        if (waited == -1 && !interrupted) || begun.elapsed() > SEEN {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
-
-const ENDS: &str =
-    " ran past 60s; its group got SIGKILL, and the child was reaped: signal: 9 (SIGKILL)";
 
 #[test]
 fn the_limit_counts_from_a_reading_ahead_of_the_start() {
     let scratch = Removed::new("ahead");
     let marker = scratch.0.join("started");
-    let name = CString::new(marker.as_os_str().as_bytes()).expect("a path holds no NUL");
     let mut command = Command::new("/bin/true");
-    // SAFETY: Between fork and exec, the closure uses the system calls `open` and `close`, which
-    // are async-signal-safe. `open` reads the closure's owned path; `close` takes the returned
-    // descriptor.
-    unsafe {
-        command.pre_exec(move || {
-            let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC;
-            let made = libc::open(name.as_ptr(), flags, 0o600);
-            if made == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            libc::close(made);
-            Ok(())
-        });
-    }
+    marks_its_start(&mut command, &marker);
     let started = RefCell::new(Vec::new());
     let now = clock(|_| {
         started.borrow_mut().push(marker.exists());
-        false
+        marker.exists()
     });
-    let output = bounded_by(command, LIMIT, &now);
-    assert!(output.status.success(), "{output:?}");
+    let message = refused(command, &now);
     let started = started.take();
     assert_eq!(
         started.first(),
@@ -174,32 +244,81 @@ fn the_limit_counts_from_a_reading_ahead_of_the_start() {
         started.len() > 1 && started[1..].iter().all(|&seen| seen),
         "each later reading follows the start: {started:?}"
     );
+    assert!(message.contains(" ran past 60s; "), "{message}");
 }
 
-/// The child writes its id and ends once the second file exists, or after about a minute.
-const WAITS: &str = "echo $$ > \"$1\"; n=0; \
+#[test]
+fn a_limit_that_the_clock_cannot_represent_starts_no_child() {
+    let scratch = Removed::new("unrepresentable");
+    let marker = scratch.0.join("started");
+    let mut command = Command::new("/bin/true");
+    marks_its_start(&mut command, &marker);
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bounded(command, Duration::MAX)
+    }))
+    .expect_err("the run is refused");
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("the panic carries a formatted message");
+    assert!(
+        message.contains(" is not started: the clock cannot represent a deadline "),
+        "{message}"
+    );
+    assert!(!marker.exists(), "no child started");
+}
+
+#[test]
+fn a_child_that_outlasts_a_real_limit_is_killed_and_named() {
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg(SLEEPS.to_string());
+    let limit = Duration::from_millis(200);
+    let begun = Instant::now();
+    let payload =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded(command, limit)))
+            .expect_err("the sleeper outlasts the limit");
+    let lasted = begun.elapsed();
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("the panic carries a formatted message");
+    assert!(
+        message.ends_with(&format!(" ran past 200ms; {KILLED}")),
+        "{message}"
+    );
+    assert!(lasted >= limit && lasted.as_secs() < SLEEPS, "{lasted:?}");
+}
+
+/// The shell starts a sleeper in its process group, redirects the sleeper's stdout and stderr to
+/// `/dev/null`, writes the shell PID followed by the sleeper PID to `$1`, and exits when it sees
+/// `$2` exists or completes 6000 polling iterations, whichever comes first.
+const WAITS: &str = "/usr/bin/sleep \"$3\" > /dev/null 2>&1 & echo \"$$ $!\" > \"$1\"; n=0; \
     while [ ! -e \"$2\" ] && [ $n -lt 6000 ]; do /usr/bin/sleep 0.01; n=$((n+1)); done";
+
+const LATE: &str = "restart::limits::a_child_first_seen_ended_past_the_limit_is_refused";
+const LATE_AT: &str = "KESTRIKE_TOOLS_LATE";
 
 #[test]
 fn a_child_first_seen_ended_past_the_limit_is_refused() {
+    if !alone(LATE, LATE_AT) {
+        return;
+    }
     let scratch = Removed::new("late");
-    let (id, release) = (scratch.0.join("id"), scratch.0.join("release"));
+    let (ids, release) = (scratch.0.join("ids"), scratch.0.join("release"));
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", WAITS, "sh"]).arg(&id).arg(&release);
+    command
+        .args(["-c", WAITS, "sh"])
+        .args([&ids, &release])
+        .arg(SLEEPS.to_string());
+    let member = RefCell::new(None);
     let ended = Cell::new(None);
-    let now = clock(|index| {
-        if index == 0 {
-            return false;
-        }
-        if ended.get().is_some() {
-            return true;
-        }
-        let Some(written) = waited_for(&id) else {
-            return true;
-        };
+    let begun = Instant::now();
+    let now = late_after(&ended, || {
+        let written = waited_for(&ids)?;
+        let (leader, id) = written.trim().split_once(' ').expect("two ids");
+        let watched = Watched::of(id_in(id));
+        let ran = !watched.ended_within(Duration::ZERO);
+        member.replace(Some((watched, ran)));
         fs::File::create_new(&release).expect("the release is made");
-        ended.set(Some(peeked(id_in(&written))));
-        false
+        peeked(id_in(leader))
     });
     let message = refused(command, &now);
     assert_eq!(
@@ -207,11 +326,16 @@ fn a_child_first_seen_ended_past_the_limit_is_refused() {
         Some(libc::CLD_EXITED),
         "the child had ended at the reading ahead of the late one"
     );
+    let killed = "its group got SIGKILL, and the child was reaped: exit status: 0";
     assert!(
-        message.ends_with(
-            " ran past 60s; its group got no signal, and the child was reaped: exit status: 0"
-        ),
+        message.ends_with(&format!(" ran past 60s; {killed}")),
         "{message}"
+    );
+    let (watched, ran) = member.take().expect("the shell wrote both ids");
+    assert!(ran, "the sleeper ran at the reading ahead of the late one");
+    assert!(
+        watched.ended_early(begun),
+        "the sleeper of the refused child's group ends"
     );
 }
 
@@ -221,10 +345,15 @@ fn a_child_past_its_limit_is_killed_with_its_group_and_named() {
     let ids = scratch.0.join("ids");
     let mut command = Command::new("/bin/sh");
     command
-        .args(["-c", "/usr/bin/sleep 120 & echo \"$$ $!\" > \"$1\"; wait"])
+        .args([
+            "-c",
+            "/usr/bin/sleep \"$2\" & echo \"$$ $!\" > \"$1\"; wait",
+        ])
         .arg("sh")
-        .arg(&ids);
+        .arg(&ids)
+        .arg(SLEEPS.to_string());
     let member = RefCell::new(None);
+    let begun = Instant::now();
     let now = clock(|index| {
         if index > 0
             && member.borrow().is_none()
@@ -241,7 +370,10 @@ fn a_child_past_its_limit_is_killed_with_its_group_and_named() {
     });
     let message = refused(command, &now);
     assert!(message.starts_with("\"/bin/sh\" \"-c\""), "{message}");
-    assert!(message.ends_with(ENDS), "{message}");
+    assert!(
+        message.ends_with(&format!(" ran past 60s; {KILLED}")),
+        "{message}"
+    );
     let (watched, grouped, ran) = member.take().expect("the shell wrote both ids");
     assert!(
         grouped,
@@ -249,7 +381,7 @@ fn a_child_past_its_limit_is_killed_with_its_group_and_named() {
     );
     assert!(ran, "the sleeper ran at the reading ahead of the stop");
     assert!(
-        watched.ended_within(Duration::from_secs(30)),
+        watched.ended_early(begun),
         "the sleeper of the killed group ends"
     );
 }
@@ -284,7 +416,10 @@ fn a_run_past_its_limit_closes_both_streams() {
         stood.get(),
         "the holder stood with both streams at the stop"
     );
-    assert!(message.ends_with(ENDS), "{message}");
+    assert!(
+        message.ends_with(&format!(" ran past 60s; {KILLED}")),
+        "{message}"
+    );
     let outcome = waited_for(&scratch.0.join("outcome"));
     assert_eq!(
         outcome.as_deref(),
@@ -295,68 +430,65 @@ fn a_run_past_its_limit_closes_both_streams() {
 
 const TRACED: &str = "restart::limits::a_traced_stop_is_no_end_of_the_child";
 const TRACED_AT: &str = "KESTRIKE_TOOLS_TRACED";
+const TRACED_ALONE: &str = "KESTRIKE_TOOLS_TRACED_ALONE";
 
-fn restarted(case: &str) -> Command {
-    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
-    command.args(["--exact", case, "--nocapture", "--test-threads", "1"]);
-    command
+/// `traced_role` makes this process's parent its tracer and replaces the process with a sleeper
+/// whose two streams are the null device. The `execve` of a traced process stops it with SIGTRAP,
+/// which the role's thread unblocks first.
+fn traced_role(place: &Path) {
+    let id = format!("{}\n", std::process::id());
+    fs::write(place.join("id"), id).expect("the id is written");
+    trace_me();
+    let mut held = Command::new("/usr/bin/sleep");
+    held.arg("30").stdout(Stdio::null()).stderr(Stdio::null());
+    panic!("the role is replaced: {}", held.exec());
 }
 
 #[test]
 fn a_traced_stop_is_no_end_of_the_child() {
     if let Some(place) = started_again(TRACED_AT) {
-        let id = format!("{}\n", std::process::id());
-        fs::write(place.join("id"), id).expect("the id is written");
-        // SAFETY: `PTRACE_TRACEME` reads no further argument and names this process's parent as
-        // the tracer of this thread.
-        let traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) };
-        assert_eq!(traced, 0, "ptrace: {}", io::Error::last_os_error());
-        let mut held = Command::new("/usr/bin/sleep");
-        held.arg("30").stdout(Stdio::null()).stderr(Stdio::null());
-        panic!("the role is replaced: {}", held.exec());
+        traced_role(&place);
+    }
+    if !alone(TRACED, TRACED_ALONE) {
+        return;
     }
     let mut command = restarted(TRACED);
     let start = Start::of(&mut command, TRACED_AT);
     let id = start.place().join("id");
     let seen = Cell::new(None);
-    let now = clock(|index| {
-        if index == 0 {
-            return false;
-        }
-        if seen.get().is_some() {
-            return true;
-        }
-        let Some(written) = waited_for(&id) else {
-            return true;
-        };
-        seen.set(Some(peeked(id_in(&written))));
-        false
-    });
+    let now = late_after(&seen, || peeked(id_in(&waited_for(&id)?)));
     let message = refused(command, &now);
     assert_eq!(
         seen.get(),
         Some(libc::CLD_TRAPPED),
         "the child stood stopped under trace at the reading ahead of the late one"
     );
-    assert!(message.ends_with(ENDS), "{message}");
+    assert!(
+        message.ends_with(&format!(" ran past 60s; {KILLED}")),
+        "{message}"
+    );
     assert!(start.taken(), "{message}");
 }
 
-const ORPHAN: &str = "restart::limits::a_child_gets_sigkill_when_the_thread_that_started_it_ends";
+const ORPHAN: &str = "restart::limits::a_child_gets_sigkill_when_its_starter_ends";
 const ORPHAN_AT: &str = "KESTRIKE_TOOLS_ORPHAN";
 
+/// The role's thread that started the sleeper ends when the role's process exits. The sleeper
+/// ignores every signal it can ignore, so SIGKILL alone ends it ahead of its own end.
 #[test]
-fn a_child_gets_sigkill_when_the_thread_that_started_it_ends() {
+fn a_child_gets_sigkill_when_its_starter_ends() {
     if let Some(place) = started_again(ORPHAN_AT) {
         let seen = place.join("seen");
         std::thread::spawn(move || {
             let seen = waited_for(&seen);
             std::process::exit(if seen.is_some() { 0 } else { 3 });
         });
+        let sleeps = "echo $$ > \"$1\" && exec /usr/bin/env --ignore-signal /usr/bin/sleep \"$2\"";
         let mut sleeper = Command::new("/bin/sh");
         sleeper
-            .args(["-c", "echo $$ > \"$1\" && exec /usr/bin/sleep 120", "sh"])
-            .arg(place.join("id"));
+            .args(["-c", sleeps, "sh"])
+            .arg(place.join("id"))
+            .arg(SLEEPS.to_string());
         let output = bounded(sleeper, AHEAD);
         panic!("the sleeper ended: {output:?}");
     }
@@ -383,8 +515,40 @@ fn a_child_gets_sigkill_when_the_thread_that_started_it_ends() {
     let (watched, ran) = sleeper.take().expect("the sleeper wrote its id");
     assert!(ran, "the sleeper ran while the role stood");
     assert!(
-        watched.ended_within(Duration::from_secs(30)),
-        "the sleeper ends with the thread that started it"
+        watched.ended_early(begun),
+        "the sleeper ends with the process that started it"
+    );
+}
+
+const LOST: &str = "restart::limits::a_child_that_another_wait_reaped_gets_no_signal";
+const LOST_AT: &str = "KESTRIKE_TOOLS_LOST";
+
+#[test]
+fn a_child_that_another_wait_reaped_gets_no_signal() {
+    if !alone(LOST, LOST_AT) {
+        return;
+    }
+    let scratch = Removed::new("lost");
+    let id = scratch.0.join("id");
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "echo $$ > \"$1\"", "sh"]).arg(&id);
+    let reaped = Cell::new(None);
+    let now = late_after(&reaped, || {
+        let child = id_in(&waited_for(&id)?);
+        let mut report = 0;
+        // SAFETY: `waitpid` writes the report into a local of this frame. The child is this
+        // process's own, and this process has no other thread that starts a child.
+        let waited = unsafe { libc::waitpid(child, &raw mut report, 0) };
+        (waited == child).then_some(report)
+    });
+    let message = refused(command, &now);
+    assert_eq!(reaped.get(), Some(0), "the clock reaped the child");
+    assert!(
+        message.ends_with(
+            " was not waited for; its group got no signal, and the wait for the child failed: \
+             No child processes (os error 10)"
+        ),
+        "{message}"
     );
 }
 
@@ -394,13 +558,19 @@ fn a_cleanup_says_what_the_stop_did() {
     let rows = [
         (
             None,
+            Err(os(libc::ECHILD)),
+            "its group got no signal, and the wait for the child failed: \
+             No child processes (os error 10)",
+        ),
+        (
+            Some(Ok(())),
             Ok(Some(ExitStatus::from_raw(0))),
-            "its group got no signal, and the child was reaped: exit status: 0",
+            "its group got SIGKILL, and the child was reaped: exit status: 0",
         ),
         (
             Some(Ok(())),
             Ok(Some(ExitStatus::from_raw(libc::SIGKILL))),
-            "its group got SIGKILL, and the child was reaped: signal: 9 (SIGKILL)",
+            KILLED,
         ),
         (
             Some(Err(os(libc::EPERM))),
@@ -408,14 +578,32 @@ fn a_cleanup_says_what_the_stop_did() {
             "the SIGKILL to its group failed (Operation not permitted (os error 1)), \
              and the child stood unreaped after 10s",
         ),
-        (
-            Some(Ok(())),
-            Err(os(libc::ECHILD)),
-            "its group got SIGKILL, and the wait for the child failed: \
-             No child processes (os error 10)",
-        ),
     ];
     for (killed, reaped, said) in rows {
         assert_eq!(Cleanup { killed, reaped }.to_string(), said);
     }
+}
+
+#[test]
+fn a_stream_is_read_without_waiting_and_kept_where_a_read_would_block() {
+    let flags = |end: &dyn AsRawFd| {
+        // SAFETY: `F_GETFL` requires only the descriptor and touches no memory.
+        unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETFL) }
+    };
+    let (reader, mut writer) = io::pipe().expect("a pipe is made");
+    assert_eq!(flags(&reader) & libc::O_NONBLOCK, 0);
+    nonblocking(&reader).expect("the flag is set");
+    assert_ne!(flags(&reader) & libc::O_NONBLOCK, 0);
+    assert_eq!(flags(&writer) & libc::O_NONBLOCK, 0, "the other end");
+    let (mut stream, mut bytes) = (Some(reader), Vec::new());
+    read_once(&mut stream, &mut bytes).expect("an empty pipe reads as no progress");
+    assert!(stream.is_some() && bytes.is_empty());
+    writer.write_all(b"ab").expect("the bytes are written");
+    read_once(&mut stream, &mut bytes).expect("the bytes read");
+    assert!(stream.is_some());
+    assert_eq!(bytes, b"ab");
+    drop(writer);
+    read_once(&mut stream, &mut bytes).expect("the end reads");
+    assert!(stream.is_none());
+    assert_eq!(bytes, b"ab");
 }

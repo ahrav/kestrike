@@ -2,8 +2,8 @@
 //! thread that started it ends. The calling thread is the child's one waiter from the start to the
 //! return: it reads both streams itself, holds the child unreaped while it signals the child's
 //! group, and reaps the child before it returns or panics. The calling thread determines the
-//! child's state solely through `waitpid`. The integration tests and the library's unit tests both
-//! include this file, so it names the standard library and `libc` alone.
+//! child's state solely through `waitid` and `waitpid`. The integration tests and the library's
+//! unit tests both include this file and `sigchld.rs`.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -24,24 +24,28 @@ const REAP: Duration = Duration::from_secs(10);
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
 /// start. The child gets `SIGKILL` when the thread that started it ends; that signal reaches the
 /// direct child alone. When the clock reads past the deadline, `bounded` sends `SIGKILL` to the
-/// child's process group.
+/// child's process group. `bounded` compares the clock with the deadline once `spawn` has
+/// returned, so a start that stays inside `spawn` runs without a bound.
 ///
 /// # Panics
 ///
 /// `bounded` panics before it starts the child where [`waitable`] fails: the kernel would reap the
-/// child, and the group's number could pass to other processes before the kill. It panics where
-/// the child cannot start, where a stream cannot be read, and past the limit. Each panic behind the
-/// start first sends `SIGKILL` to the child's group while the child stands unreaped, waits up to
-/// [`REAP`] for the child's end, closes both streams, and says what that cleanup did.
+/// child, and the group's number could pass to other processes before the kill. It panics before
+/// the start where the clock cannot represent the deadline, and where the child cannot start. It
+/// panics where a stream cannot be read, where a wait for the child fails, and past the limit;
+/// each of these panics says what [`Held::kill`] and [`Held::reaped_within`] did.
 pub(crate) fn bounded(command: Command, limit: Duration) -> Output {
     bounded_by(command, limit, &Instant::now)
 }
 
 /// `bounded_by` is [`bounded`] with `now` as its clock for the limit. It reads `now` once before it
-/// starts the child. If `checked_add(limit)` yields a deadline, `bounded_by` reads `now` after each
-/// turn's stream read and any child probe. `bounded_by` returns a probed exit status when the
-/// deadline is unrepresentable or the turn's reading is at or before the deadline. The wait for a
-/// killed child's end runs on the monotonic clock.
+/// starts the child. A stream error or recorded wait failure ends the loop before its clock check.
+/// After a successful read, the loop checks whether the child has exited only if both streams have
+/// ended, then reads `now` if the wait check recorded no failure. A turn whose reading is at or
+/// before the deadline returns output only if both streams have ended, the child has exited, and
+/// `held.reap()` yields a status. A turn whose reading is past the deadline sends `SIGKILL` to the
+/// group, closes both streams and then waits up to [`REAP`] on the monotonic clock for the child's
+/// end.
 pub(crate) fn bounded_by(
     mut command: Command,
     limit: Duration,
@@ -51,30 +55,34 @@ pub(crate) fn bounded_by(
     if let Err(reason) = waitable() {
         panic!("{shown} is not started: {reason}");
     }
-    let deadline = now().checked_add(limit);
+    let Some(deadline) = now().checked_add(limit) else {
+        panic!("{shown} is not started: the clock cannot represent a deadline {limit:?} ahead");
+    };
     let (mut held, mut streams) = Held::start(&mut command);
-    loop {
-        let looked = streams.read(PAUSE).and_then(|()| match streams.ended() {
-            true => held.probe(),
-            false => Ok(None),
-        });
-        let late = deadline.is_some_and(|deadline| now() > deadline);
-        let reason = match (looked, late) {
-            (Err(error), _) => format!("was not read to its end: {error}"),
-            (Ok(_), true) => format!("ran past {limit:?}"),
-            (Ok(Some(status)), false) => {
-                return Output {
-                    status,
-                    stdout: streams.stdout,
-                    stderr: streams.stderr,
-                };
-            }
-            (Ok(None), false) => continue,
-        };
-        let cleanup = held.stop();
-        drop(streams);
-        panic!("{shown} {reason}; {cleanup}");
-    }
+    let mut unread = streams.nonblocking().err();
+    let reason = loop {
+        if let Some(error) = unread.take().or_else(|| streams.read(PAUSE).err()) {
+            break format!("was not read to its end: {error}");
+        }
+        let ended = streams.ended() && held.ended();
+        if held.lost.is_some() {
+            break "was not waited for".to_owned();
+        }
+        if now() > deadline {
+            break format!("ran past {limit:?}");
+        }
+        if ended && let Some(status) = held.reap() {
+            return Output {
+                status,
+                stdout: streams.stdout,
+                stderr: streams.stderr,
+            };
+        }
+    };
+    let killed = held.kill();
+    drop(streams);
+    let reaped = held.reaped_within(REAP);
+    panic!("{shown} {reason}; {}", Cleanup { killed, reaped });
 }
 
 /// `at_parent_death` makes the child that `command` starts get `SIGKILL` when the thread that
@@ -100,13 +108,15 @@ fn at_parent_death(command: &mut Command) {
 }
 
 /// Only the starting thread waits for the child by PID. The id names the child, and its negation
-/// the child's group, until [`Held::probe`] reads the child's end. Dropping a `Held` that neither
-/// ended nor was stopped runs [`Held::stop`], so a panic between the start and the return triggers
-/// an attempt to send `SIGKILL` to the child's group.
+/// the child's group, while the child stands unreaped and no wait for it has failed. `lost` holds
+/// the error of a failed wait: from then on the id may name another process, so `Held` sends no
+/// signal and waits no more. Dropping a `Held` that is not `done` runs [`Held::kill`] and
+/// [`Held::reaped_within`], so a panic between the start and the return triggers an attempt to
+/// send `SIGKILL` to the child's group.
 struct Held {
     child: Child,
-    ended: Option<ExitStatus>,
-    stopped: bool,
+    done: bool,
+    lost: Option<io::Error>,
 }
 
 impl Held {
@@ -133,8 +143,8 @@ impl Held {
         };
         let held = Self {
             child,
-            ended: None,
-            stopped: false,
+            done: false,
+            lost: None,
         };
         (held, streams)
     }
@@ -143,74 +153,107 @@ impl Held {
         libc::pid_t::try_from(self.child.id()).expect("a process id fits")
     }
 
-    /// `probe` returns the cached exit status if present. Otherwise, it polls `waitpid` once. A
-    /// report of an exit or of a death by signal reaps the child and is its end. A report of a stop
-    /// or of a continuation, which a traced child gives, leaves the child standing and returns
-    /// `None`.
-    ///
-    /// # Errors
-    ///
-    /// `waitpid` fails with an error other than `EINTR`.
-    fn probe(&mut self) -> io::Result<Option<ExitStatus>> {
-        if self.ended.is_some() {
-            return Ok(self.ended);
+    fn failed(&mut self, error: io::Error) {
+        if error.kind() != io::ErrorKind::Interrupted {
+            self.done = true;
+            self.lost = Some(error);
         }
-        let mut report = 0;
-        // SAFETY: `waitpid` writes the report into a local of this frame, and `id` names this
-        // thread's unreaped child.
-        let reported = unsafe { libc::waitpid(self.id(), &mut report, libc::WNOHANG) };
-        if reported == -1 {
-            let error = io::Error::last_os_error();
-            return match error.kind() {
-                io::ErrorKind::Interrupted => Ok(None),
-                _ => Err(error),
-            };
-        }
-        if reported == self.id() {
-            let status = ExitStatus::from_raw(report);
-            if status.code().is_some() || status.signal().is_some() {
-                self.ended = Some(status);
-            }
-        }
-        Ok(self.ended)
     }
 
-    /// `stop` sends `SIGKILL` to the child's group while the child stands unreaped, then probes the
-    /// child immediately. Each `Ok(None)` probe triggers a [`PAUSE`] sleep and another probe if
-    /// elapsed time is below [`REAP`]. Otherwise, `stop` records the probe result.
-    fn stop(&mut self) -> Cleanup {
-        self.stopped = true;
-        if let Some(status) = self.ended {
-            return Cleanup {
-                killed: None,
-                reaped: Ok(Some(status)),
-            };
+    /// `ended` returns `true` where the child has exited or died by a signal and stands unreaped.
+    /// `WNOWAIT` keeps that report for [`Held::reap`]. A report of a stop or of a continuation,
+    /// which a traced child gives, returns `false`, and so does a child that is `done`.
+    fn ended(&mut self) -> bool {
+        if self.done {
+            return false;
+        }
+        let id = libc::id_t::try_from(self.id()).expect("a process id is positive");
+        let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        // SAFETY: all-zero bytes are a valid `siginfo_t`, a local that `waitid` fills, and
+        // `si_pid` reads the field that `waitid` sets to 0 where it has no report.
+        let (waited, reported, code) = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let waited = libc::waitid(libc::P_PID, id, &raw mut info, options);
+            (waited, info.si_pid(), info.si_code)
+        };
+        if waited == -1 {
+            self.failed(io::Error::last_os_error());
+            return false;
+        }
+        reported != 0 && matches!(code, libc::CLD_EXITED | libc::CLD_KILLED | libc::CLD_DUMPED)
+    }
+
+    /// `reap` waits for the child, which [`Held::ended`] found ended, and returns its status. It
+    /// retries interrupted waits. On any other wait error, `reap` stores the error in `lost` and
+    /// returns `None`.
+    fn reap(&mut self) -> Option<ExitStatus> {
+        loop {
+            let mut report = 0;
+            // SAFETY: `waitpid` writes the report into a local of this frame, and `id` names this
+            // thread's unreaped child.
+            let reported = unsafe { libc::waitpid(self.id(), &raw mut report, 0) };
+            if reported == -1 {
+                self.failed(io::Error::last_os_error());
+                if self.done {
+                    return None;
+                }
+                continue;
+            }
+            let status = ExitStatus::from_raw(report);
+            if status.code().is_some() || status.signal().is_some() {
+                self.done = true;
+                return Some(status);
+            }
+        }
+    }
+
+    /// `kill` sends `SIGKILL` to the child's group while the child stands unreaped. It returns
+    /// `None` and sends no signal for a child that is `done`.
+    fn kill(&mut self) -> Option<io::Result<()>> {
+        if self.done {
+            return None;
         }
         // SAFETY: `kill` takes a process group and a signal number and touches no memory of this
         // process. The group's leader stands unreaped and SIGCHLD was waitable at the start, so
         // the group is this child's while this thread is the leader's one waiter.
-        let killed = match unsafe { libc::kill(-self.id(), libc::SIGKILL) } {
+        Some(match unsafe { libc::kill(-self.id(), libc::SIGKILL) } {
             0 => Ok(()),
             _ => Err(io::Error::last_os_error()),
-        };
+        })
+    }
+
+    /// If `done` is set on entry, `reaped_within` takes `lost` and returns `Err(error)` or
+    /// `Ok(None)`. Otherwise it polls `waitpid`. It retries `EINTR` immediately, returns other
+    /// wait errors, and returns `Ok(Some(status))` for an exit or fatal signal. After a successful
+    /// poll without a terminal status, it returns `Ok(None)` if elapsed time is at least `limit`;
+    /// otherwise it sleeps for [`PAUSE`]. Every return leaves `done` set.
+    fn reaped_within(&mut self, limit: Duration) -> io::Result<Option<ExitStatus>> {
         let begun = Instant::now();
-        let reaped = loop {
-            match self.probe() {
-                Ok(None) if begun.elapsed() < REAP => std::thread::sleep(PAUSE),
-                probed => break probed,
+        while !self.done {
+            let mut report = 0;
+            // SAFETY: `waitpid` writes the report into a local of this frame, and `id` names this
+            // thread's unreaped child.
+            let reported = unsafe { libc::waitpid(self.id(), &raw mut report, libc::WNOHANG) };
+            let status = ExitStatus::from_raw(report);
+            if reported == -1 {
+                self.failed(io::Error::last_os_error());
+            } else if reported != 0 && (status.code().is_some() || status.signal().is_some()) {
+                self.done = true;
+                return Ok(Some(status));
+            } else if begun.elapsed() >= limit {
+                self.done = true;
+            } else {
+                std::thread::sleep(PAUSE);
             }
-        };
-        Cleanup {
-            killed: Some(killed),
-            reaped,
         }
+        self.lost.take().map_or(Ok(None), Err)
     }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
-        if self.ended.is_none() && !self.stopped {
-            let _ = self.stop();
+        if self.kill().is_some() {
+            let _ = self.reaped_within(REAP);
         }
     }
 }
@@ -227,19 +270,43 @@ struct Streams {
 /// The most polls of one [`Streams::read`].
 const ROUNDS: usize = 64;
 
+/// `nonblocking` adds `O_NONBLOCK` to the status flags of `stream`'s open file description.
+pub(crate) fn nonblocking(stream: &impl AsRawFd) -> io::Result<()> {
+    let descriptor = stream.as_raw_fd();
+    // SAFETY: `F_GETFL` requires only the descriptor; `F_SETFL` also takes integer flags. Each
+    // call touches no memory of this process.
+    let set = unsafe {
+        let flags = libc::fcntl(descriptor, libc::F_GETFL);
+        flags != -1 && libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) != -1
+    };
+    if set {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 impl Streams {
     fn ended(&self) -> bool {
         self.out.is_none() && self.err.is_none()
     }
 
+    /// `nonblocking` sets `O_NONBLOCK` on this process's end of each stream. The child's ends are
+    /// other open file descriptions and keep their flags.
+    fn nonblocking(&self) -> io::Result<()> {
+        self.out.as_ref().map_or(Ok(()), nonblocking)?;
+        self.err.as_ref().map_or(Ok(()), nonblocking)
+    }
+
     /// `read` polls the open streams, for up to `pause` in its first round and without waiting in
-    /// each later one, and reads once from each stream a poll reports, so a read returns at once.
-    /// It returns after a poll that reports neither stream, after [`ROUNDS`] polls, or once both
-    /// streams have ended; where both had ended at the call it sleeps for `pause` first.
+    /// each later one, and reads once from each stream a poll reports. It returns after a poll
+    /// that reports neither stream, after [`ROUNDS`] polls, or once both streams have ended;
+    /// where both had ended at the call it sleeps for `pause` first.
     ///
     /// # Errors
     ///
-    /// A poll or a read fails with an error other than `EINTR`.
+    /// `read` propagates poll errors except `Interrupted` and read errors except `Interrupted`
+    /// and `WouldBlock`.
     fn read(&mut self, pause: Duration) -> io::Result<()> {
         if self.ended() {
             std::thread::sleep(pause);
@@ -281,8 +348,8 @@ impl Streams {
 }
 
 /// `read_once` appends the bytes of one read of `stream` to `bytes`, and sets `stream` to `None`
-/// where the read returned 0 bytes.
-fn read_once(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> io::Result<()> {
+/// where the read returned 0 bytes. A read that fails with `EINTR` or `EAGAIN` changes neither.
+pub(crate) fn read_once(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> io::Result<()> {
     let Some(open) = stream else {
         return Ok(());
     };
@@ -290,16 +357,20 @@ fn read_once(stream: &mut Option<impl Read>, bytes: &mut Vec<u8>) -> io::Result<
     match open.read(&mut chunk) {
         Ok(0) => *stream = None,
         Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) => {}
         Err(error) => return Err(error),
     }
     Ok(())
 }
 
-/// What [`Held::stop`] did. `killed` is `None` where the child had ended before the stop and no
-/// signal was sent, else the result of the `SIGKILL` to the child's group. `reaped` is the last
-/// probe of the child: its end, `None` for a child that still stood once [`REAP`] had passed, or
-/// the error of a failed wait.
+/// What [`Held::kill`] and [`Held::reaped_within`] did. `killed` is `None` where a wait for the
+/// child had failed and no signal was sent, else the result of the `SIGKILL` to the child's
+/// group. `reaped` is the child's end, `None` for a child that still stood once [`REAP`] had
+/// passed, or the error of the failed wait.
 pub(crate) struct Cleanup {
     pub(crate) killed: Option<io::Result<()>>,
     pub(crate) reaped: io::Result<Option<ExitStatus>>,

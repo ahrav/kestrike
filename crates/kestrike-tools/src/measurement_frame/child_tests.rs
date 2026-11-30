@@ -875,10 +875,7 @@ fn role_of_the_isolated_cases() {
             )
         }
         mode @ ("traced" | "traced-closed") => {
-            // SAFETY: `PTRACE_TRACEME` reads no further argument and names this process's parent as the
-            // tracer of this thread.
-            let traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) };
-            assert_eq!(traced, 0, "ptrace: {}", io::Error::last_os_error());
+            crate::restart::trace_me();
             fs::write(directory.join("pid"), std::process::id().to_string())
                 .expect("the role's id is recorded");
             let mut held = Command::new("/usr/bin/sleep");

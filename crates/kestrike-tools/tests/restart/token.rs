@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -43,29 +43,6 @@ pub(crate) fn expect_child(place: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", token.display()));
 }
 
-/// `Own` holds a start's directory open. While it is held, the directory keeps its device and
-/// inode numbers, so a directory made at the same path once the first was removed has other
-/// numbers.
-pub(crate) struct Own(File);
-
-impl Own {
-    /// # Panics
-    ///
-    /// `place` cannot be opened.
-    pub(crate) fn of(place: &Path) -> Self {
-        Self(File::open(place).unwrap_or_else(|error| panic!("{}: {error}", place.display())))
-    }
-
-    /// Returns `true` where `place` names a directory with the device and inode numbers of the
-    /// held one. `stands_at` returns `false` for a symbolic link at `place`.
-    pub(crate) fn stands_at(&self, place: &Path) -> bool {
-        let own = self.0.metadata().expect("an open directory has a status");
-        fs::symlink_metadata(place).is_ok_and(|found| {
-            found.is_dir() && found.dev() == own.dev() && found.ino() == own.ino()
-        })
-    }
-}
-
 /// An existing token in `place` marks an unclaimed start. Removing the token claims that start.
 pub(crate) fn unclaimed(place: &Path) -> bool {
     let token = place.join(TOKEN);
@@ -76,7 +53,7 @@ pub(crate) fn unclaimed(place: &Path) -> bool {
     }
 }
 
-fn absent(error: &io::Error) -> bool {
+pub(crate) fn absent(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
@@ -107,7 +84,7 @@ pub(crate) fn answered(
 ///
 /// # Panics
 ///
-/// `started_again` panics where [`claimed`] does.
+/// `started_again` panics where [`claimed_by`] does.
 pub(crate) fn started_again(variable: &str) -> Option<PathBuf> {
     answered(false, variable, || claimed(std::env::var_os(variable)?))
 }
@@ -122,21 +99,46 @@ pub(crate) fn claimed(place: OsString) -> Option<PathBuf> {
 ///
 /// # Panics
 ///
-/// For an absolute `place`, `claimed_by` panics if the read of the token or `remove_file` returns
-/// an error other than one `absent` recognizes.
+/// For an absolute `place`, `claimed_by` panics where [`made_by`] does, and if `remove_file`
+/// returns an error other than one `absent` recognizes.
 pub(crate) fn claimed_by(place: OsString, parent: u32) -> Option<PathBuf> {
     let place = PathBuf::from(place);
     let token = place.join(TOKEN);
     (place.is_absolute() && made_by(&token, parent) && removed(&token)).then_some(place)
 }
 
-/// Returns `true` where the file `token` holds the decimal process id `starter` and nothing else.
+/// Returns `true` where `token` is a regular file whose bytes are the decimal digits of
+/// `starter` and nothing else. `O_NOFOLLOW` makes the open fail for a symbolic link at the token's
+/// name, and `O_NONBLOCK` makes it return at once for a FIFO. The read takes at most one byte more
+/// than the digits.
+///
+/// # Panics
+///
+/// `made_by` panics on any read error, if the open fails with an error other than one `absent`
+/// recognizes, and if the opened entry is not a regular file.
 fn made_by(token: &Path, starter: u32) -> bool {
-    match fs::read_to_string(token) {
-        Ok(written) => written.parse() == Ok(starter),
-        Err(error) if absent(&error) => false,
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(token);
+    let file = match opened {
+        Ok(file) => file,
+        Err(error) if absent(&error) => return false,
         Err(error) => panic!("{} stands and cannot be read: {error}", token.display()),
+    };
+    let regular = file.metadata().is_ok_and(|found| found.is_file());
+    assert!(
+        regular,
+        "{} stands and cannot be read: it is not a regular file",
+        token.display()
+    );
+    let digits = starter.to_string();
+    let most = u64::try_from(digits.len() + 1).expect("a length fits");
+    let mut written = Vec::new();
+    if let Err(error) = file.take(most).read_to_end(&mut written) {
+        panic!("{} stands and cannot be read: {error}", token.display());
     }
+    written == digits.as_bytes()
 }
 
 /// Returns `true` if the call removes `token` and `false` if `token` is absent.
