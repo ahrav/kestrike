@@ -518,7 +518,7 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file() {
-    let fx = Fixture::new();
+    let mut fx = Fixture::new();
     let base = contract(&fx);
     let head = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
     let place = fx.temp.join("image");
@@ -537,13 +537,11 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
         &replacement,
         "#!/bin/sh\nprintf 'the replacement ran\\n'\nexit 97\n",
     );
+    fx.set("REPLACEMENT", replacement.clone());
+    fx.set("IMAGE", image.clone());
     super::push::executable(
         &fx.bin.join("python3"),
-        &format!(
-            "#!/bin/sh\nif [ \"$2\" = chaos/tools/validate_contract.py ]; then /bin/mv '{}' '{}'; fi\nexit 0\n",
-            replacement.display(),
-            image.display()
-        ),
+        "#!/bin/sh\nif [ \"$2\" = chaos/tools/validate_contract.py ]; then /bin/mv \"$REPLACEMENT\" \"$IMAGE\"; fi\nexit 0\n",
     );
     let mut command = fx.command(&image);
     command
@@ -556,6 +554,19 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
         run.stdout,
         "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
          hexadecimal digits\n"
+    );
+    let contract = run
+        .stderr
+        .find("chaos/tools/validate_contract.py")
+        .expect("the contract check's start line");
+    let replay = run
+        .stderr
+        .find("bash scripts/tool.sh chaos-receipt-replay")
+        .expect("the replay's start line");
+    assert!(
+        contract < replay,
+        "the contract check, whose stand-in replaces the image's file, starts ahead of the replay: {}",
+        run.stderr
     );
     assert!(!replacement.exists());
     let replaced = fx
@@ -571,29 +582,25 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge() {
-    use crate::chaos_receipt_replay::{receipt, start_time};
-    let fx = Fixture::new();
+    use crate::chaos_receipt_replay::{Judge, WAIT, receipt};
+    let mut fx = Fixture::new();
     let base = contract(&fx);
-    let mark = fx.temp.join("judge");
+    fx.set("MARK", fx.logged(".judge"));
     super::push::executable(
         &fx.bin.join("python3"),
         "#!/bin/sh\nif [ \"$1\" = -I ] && [ \"$2\" = -B ]; then shift 2; exec /bin/sh \"$@\"; fi\nexit 0\n",
-    );
-    let judge = format!(
-        "printf '%s\\n' \"$$\" > '{0}.tmp' && /bin/mv '{0}.tmp' '{0}' && exec /bin/sleep 600\n",
-        mark.display()
     );
     let head = fx.commit(&[
         (
             "chaos/ledger.json",
             r#"{"invariants": [{"id": "row-a", "judge": "chaos/judges/wait.sh row-a"}]}"#,
         ),
-        ("chaos/judges/wait.sh", &judge),
+        ("chaos/judges/wait.sh", WAIT),
         ("chaos/receipts/run-a/row-a.json", &receipt("d")),
     ]);
     let tool = fx.start(&Fixture::input(&[(&head, &base)]));
-    let pid = super::push::process_id(&mark);
-    let start = start_time(pid).expect("the judge runs while the row runs");
+    let judge = Judge::published(&fx.logged(".judge"));
+    let pid = judge.pid;
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the judge's record reads");
     let group: libc::pid_t = stat
         .rsplit_once(')')
@@ -624,5 +631,5 @@ fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge
         super::push::group_ended(group),
         "the row's group {group} ends"
     );
-    assert_ne!(start_time(pid), Some(start), "the judge {pid} is gone");
+    assert!(judge.reaped(), "the judge {pid} is gone");
 }

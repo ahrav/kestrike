@@ -307,16 +307,19 @@ impl<'c> Fleet<'c> {
         });
     }
 
-    /// Whether `member`'s process holds a park of cell `at`.
-    pub(super) fn parked(&self, at: usize, member: usize) -> bool {
-        (self.parks.iter()).any(|parked| (parked.at, parked.member) == (at, member))
+    /// The members whose processes hold a park of cell `at`, in park order.
+    pub(super) fn parked_on(&self, at: usize) -> Vec<usize> {
+        (self.parks.iter())
+            .filter(|parked| parked.at == at)
+            .map(|parked| parked.member)
+            .collect()
     }
 
     /// Asserts that `member`'s process holds no park of cell `at`. A host runs one process a shard, and a parked
     /// process stays that process until its park ends, so no second incarnation of it parks beside the first.
     fn assert_unparked(&self, at: usize, member: usize) {
         assert!(
-            !self.parked(at, member),
+            !self.parked_on(at).contains(&member),
             "member {member} parks twice on cell {at}"
         );
     }
