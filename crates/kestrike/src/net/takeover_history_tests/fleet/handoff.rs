@@ -431,7 +431,7 @@ impl<'c> Fleet<'c> {
     /// Frees the tenure slots of the parks that ended since the last call. A park ends inside a turn or at a crash
     /// of its host, neither of which holds the slots, so the host loop calls this after each step of a pass in which
     /// a turn or a crash can run and before it reads or takes a slot: at the top of the pass, after its episodes,
-    /// and after the drains inside a takeover and a volume fault.
+    /// and after the drains inside a takeover, a restart and a volume fault.
     pub(super) fn free_unparked(&mut self, slots: &mut Slots<'_>) {
         for slot in std::mem::take(&mut self.unparked) {
             slots.release_at(slot);

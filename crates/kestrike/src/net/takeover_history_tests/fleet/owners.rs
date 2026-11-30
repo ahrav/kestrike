@@ -805,7 +805,8 @@ impl Fleet<'_> {
         let Some(tenure) = tenure else {
             return Ok(());
         };
-        match then {
+        // The member of a returning host's restart and the attempts its restart read, for the return's accounting.
+        let returned = match then {
             Then::TakeOver {
                 member,
                 lost_at,
@@ -831,7 +832,8 @@ impl Fleet<'_> {
                     self.volumes.arm.push((shard, host, round));
                 }
                 let rounds = active - lost_at;
-                self.recovered(live, at, tenure, rounds, (true, true))
+                self.recovered(live, at, tenure, rounds, (true, true))?;
+                None
             }
             Then::Restart {
                 member,
@@ -853,22 +855,25 @@ impl Fleet<'_> {
                 self.unhold(at);
                 let rounds = active - lost_at;
                 self.recovered(live, at, tenure, rounds, (after_loss, after_loss))?;
-                // A restart that serves over a volume that is up closes the cell's stall window, whichever path ran
-                // it.
-                if self.cells[at].device == super::volumes::Device::Up {
-                    self.close_stall(self.cells[at].placement.shard);
-                }
-                if returned {
-                    self.restart_served(live, at, member, (tenure, from));
-                }
-                Ok(())
+                returned.then_some((member, from))
             }
             Then::Fresh { lost_at } => {
                 self.volumes.cold.push(self.cells[at].placement.shard.get());
                 self.unhold(at);
-                self.recovered(live, at, tenure, active - lost_at, (true, true))
+                self.recovered(live, at, tenure, active - lost_at, (true, true))?;
+                None
             }
+        };
+        // A tenure that serves over a volume that is up closes the cell's stall window, whichever of a restart, a
+        // takeover or a first activation brought it up: the host loop runs a queued takeover ahead of the restart a
+        // cleared stall queued, and that restart then finds its owner serving and runs nothing.
+        if self.cells[at].device == super::volumes::Device::Up {
+            self.close_stall(self.cells[at].placement.shard);
         }
+        if let Some((member, from)) = returned {
+            self.restart_served(live, at, member, (tenure, from));
+        }
+        Ok(())
     }
 }
 

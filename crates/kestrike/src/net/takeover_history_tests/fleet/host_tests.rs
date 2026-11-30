@@ -10329,11 +10329,11 @@ fn a_drawn_loss_release_is_due_on_the_loss_clock_and_never_on_an_impairments() {
 /// alone. Each failing form keeps all four reconcilers ticking and is refused by one condition, so `reached` reads 0:
 /// a window of another position, of another action, naming another reconciler or two of them, a second window of the
 /// position, a window that never healed, an outage that stopped no request of the named one, one that stopped a
-/// request of its peer, a latency with no charge of the named one in its rounds or with a charge of its peer, and
-/// windows inside which no other reconciler
+/// request of its peer, a latency with no charge of the named one in its rounds, with a row there that charged it no
+/// round or with a charge of its peer, and windows inside which no other reconciler
 /// of the named one's zone ticked, whether only the named one, only the other zone, or the peer one round before the
-/// firing or at the heal ticked. A latency draw reaches its window as an outage does, and a reconciler that never
-/// ticked fails `complete`.
+/// firing or at the heal ticked. A latency draw reaches its window as an outage does, a peer's row that charged it no
+/// round leaves the peer spared, and a reconciler that never ticked fails `complete`.
 #[test]
 fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
     use super::cycles::{Kind as Drawn, Reconciled};
@@ -10425,6 +10425,9 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
     assert_eq!(read.reached, 1, "a latency: {read:?}");
     let at_heal = Reconciled::of(&charged(vec![(14, 140, 3)]), &slow, MEMBERS);
     assert_eq!(at_heal.reached, 1, "a charge taken at the heal's round");
+    // A row of no rounds charged the peer nothing, so the peer stays spared.
+    let spared = Reconciled::of(&charged(vec![(14, 120, 3), (15, 121, 0)]), &slow, MEMBERS);
+    assert_eq!(spared.reached, 1, "a peer's row of no rounds: {spared:?}");
     let failing = [
         (
             "another position",
@@ -10488,6 +10491,11 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
             ),
         ),
         ("a latency with no charge", &slow, charged(Vec::new())),
+        (
+            "a latency with a charge of no rounds",
+            &slow,
+            charged(vec![(14, 120, 0)]),
+        ),
         (
             "a latency charged after the heal",
             &slow,
@@ -10578,10 +10586,12 @@ fn duty_window_overlaps(
 /// A store outage or latency on a cell's serving duties reaches the watches whose half-open rounds share one with the
 /// window's from its firing to the end of its first recovery window, or to now while it is open; a watch that ends at
 /// the firing round or starts at the recovery's end, another cell's duties, a reconciler's window and an unknown-reply
-/// window reach none; the shared rounds sum over the windows and stop at the watch's own. The watch of a reached cell
-/// is kept: its views' floor drops by the shared rounds' view periods and one view a window, so 84 views over 300
-/// rounds pass the view rule and its tenure rule still judges the watch, 83 fail the view rule, and a planted read of
-/// its records fails it by the store-request rule. The same watch with no window needs 100 views.
+/// window reach none; the shared rounds count once each, however many windows hold them, beside the count of the
+/// windows: two windows apart give the rounds of both, two that overlap the rounds they cover together, and a window
+/// inside another adds none. The watch of a reached cell is kept: its views' floor drops by the shared rounds' view
+/// periods and one view a window, so 84 views over 300 rounds pass the view rule and its tenure rule still judges the
+/// watch, 83 fail the view rule, and a planted read of its records fails it by the store-request rule. The same watch
+/// with no window needs 100 views.
 ///
 /// A store outage of the cell's holder host reaches the watch over that window's own recovery rounds, so 85 views are
 /// due and 84 fail the view rule; a latency window on the holder and an outage of another host reach none. The
@@ -10629,7 +10639,31 @@ fn a_duty_store_fault_excuses_the_view_floor_on(config: &Config) {
     assert_eq!(
         shared(vec![outage(), outage()], 120, 130),
         (10, 2),
-        "two windows, at most the watch's rounds"
+        "two windows over the same rounds"
+    );
+    // A window on the cell's duties that fired at `fired` and healed at `healed`: its rounds run to the end of its
+    // first recovery window, three rounds past the heal.
+    let fired_at = |fired: u64, healed: u64| Window {
+        fired,
+        ..window(vec![duty_actor(3)], Action::Outage, Some(healed))
+    };
+    let recovery = OWNER_RECOVERY_ROUNDS;
+    assert_eq!(
+        shared(vec![fired_at(100, 140), fired_at(200, 240)], 50, 350),
+        (2 * (40 + recovery), 2),
+        "two windows apart: the rounds of both"
+    );
+    assert_eq!(
+        shared(vec![fired_at(100, 140), fired_at(130, 170)], 50, 350),
+        (70 + recovery, 2),
+        "two windows that share rounds: each round once"
+    );
+    // The second window lies inside the first, and the third starts inside the first, past the second's end.
+    let nested = vec![fired_at(100, 140), fired_at(110, 120), fired_at(130, 150)];
+    assert_eq!(
+        shared(nested, 50, 350),
+        (50 + recovery, 3),
+        "a window inside another: the rounds the longer one reaches stay counted"
     );
     let mut reaches = |windows: Vec<Window>, from: u64, now: u64| shared(windows, from, now).1 > 0;
     assert!(reaches(vec![outage()], 50, 101), "shares the firing round");
@@ -11197,4 +11231,297 @@ fn a_crash_that_leaves_every_shard_settled_ends_its_watch_at_the_next_settled_sa
             "{watch:?}"
         );
     }
+}
+
+/// How the duty cell's boot tenure stands in the round whose window of device errors on its volume is in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Windowed {
+    /// Its host runs and its pair holds its registration.
+    Stepping,
+    /// Its host is paused.
+    Paused,
+    /// Its registration is gone from the volume's reservation, as a successor's preempt leaves it, and its device
+    /// answers Reservation Conflict.
+    Fenced,
+    /// Its registration is gone, and its device scripts no conflict.
+    Unfenced,
+}
+
+/// The step of a window of device errors on the duty cell's volume in one fleet round (`Fleet::device_errors`), with
+/// the cell's boot tenure as `tenure` states. A GET first makes the tenure's owner submit a device read, which waits
+/// at the device for the tenure's next device round. Asserts the commands the window's step failed: each that
+/// waited when `fails`, and none otherwise. Returns whether the GET was served with its bytes once the window had
+/// closed and the tenure's host ran.
+fn window_step(tenure: Windowed, fails: bool) -> bool {
+    use crate::storage::device::sim::Stage;
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let mut served = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, _| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let waiting = |live: &Live<'_>| {
+            let serving = live[at].as_ref().expect("the boot tenure");
+            serving.control.ready(Stage::Execute).len()
+        };
+        assert_eq!(waiting(live), 0, "no command waits before the GET");
+        fleet.send(live, at, 2, Purpose::Neighbour);
+        for _ in 0..hosts::TAIL_ROUNDS {
+            if waiting(live) > 0 {
+                break;
+            }
+            fleet.turn(live);
+        }
+        let commands = waiting(live);
+        assert!(commands > 0, "the GET's read waits at the device");
+        let holder = fleet.cells[at].holder;
+        match tenure {
+            Windowed::Stepping => {}
+            Windowed::Paused => fleet.hosts[holder].up = hosts::Up::Paused,
+            Windowed::Fenced | Windowed::Unfenced => {
+                let serving = live[at].as_mut().expect("the boot tenure");
+                let own = serving.own;
+                let mut table = serving.reservation.borrow_mut();
+                table.entries.retain(|entry| entry.pair != own);
+                serving.scripts_conflict = tenure == Windowed::Fenced;
+            }
+        }
+        fleet.cells[at].erroring = 1;
+        fleet.device_errors(live);
+        fleet.cells[at].erroring = 0;
+        let failed = if fails { commands } else { 0 };
+        assert_eq!(
+            fleet.volumes.errored as usize, failed,
+            "{tenure:?}: the commands the window failed"
+        );
+        fleet.hosts[holder].up = hosts::Up::Running;
+        let settled = fleet.neighbours.len();
+        fleet.drain(live)?;
+        let mut gets = fleet.neighbours[settled..].iter();
+        served = Some(gets.any(|get| get.at == at && get.served));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    served.expect("the GET's outcome")
+}
+
+/// A window of device errors fails a command only in a round in which the command's tenure steps unfenced
+/// (`Fleet::device_errors`). The duty cell's boot tenure holds a read at its device when the window's step comes.
+/// With its host running the window fails that read and the GET is not served. With its host paused the device runs
+/// no round: the window fails nothing, counts nothing, and the GET is served with its bytes once the host runs
+/// again, so the read carried no fault past the window. A tenure whose registration a preempt removed is fenced:
+/// the window fails and counts nothing, and its device then completes the read with Reservation Conflict, which a
+/// read that carried the window's fault would refuse. A deposed tenure whose device scripts no conflict steps
+/// unfenced, and the window fails its read.
+#[test]
+fn a_window_of_device_errors_fails_a_command_only_where_its_tenure_steps_unfenced() {
+    assert!(!window_step(Windowed::Stepping, true), "a failed read");
+    assert!(window_step(Windowed::Paused, false), "a paused tenure");
+    assert!(!window_step(Windowed::Fenced, false), "a fenced tenure");
+    assert!(!window_step(Windowed::Unfenced, true), "an unfenced tenure");
+}
+
+/// What follows the clearing of a stall of s0's volume on the host-loss layout with no episode scripted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cleared {
+    /// The restart the clearing queued for the host the record names owner.
+    Restart,
+    /// A witness queued for s0's standby, which the host loop runs ahead of that restart.
+    Takeover,
+    /// That witness, with the injector's state of the volume read stalled again while the takeover's tenure rises.
+    TakeoverStalled,
+}
+
+/// s0's volume stalls and the stall clears in the same round, and `cleared` follows. Returns the stall's window
+/// as the volume log holds it once the host loop ended, or for `TakeoverStalled` once the takeover's tenure served,
+/// with the host that holds the cell then and the versions s0's record holds. s0's owner H0 has a free tenure slot
+/// for the restart its stalled volume refuses, and s0's standby H3 one for its takeover.
+fn stall_window(cleared: Cleared) -> ((u32, usize, Option<usize>), u64, usize) {
+    use super::volumes::Device;
+    let (at, member) = (0, 3);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut seen = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.cells[at].placement.standby, member);
+        let shard = fleet.cells[at].placement.shard;
+        fleet.fail_volume(live, slots, at, Device::Stalled)?;
+        let open = [(shard.get(), fleet.volumes.stall_versions[0].1, None)];
+        assert_eq!(fleet.volumes.stall_versions, open, "a stalled volume");
+        fleet.unstall(at);
+        assert_eq!(fleet.restarts, [at], "the clearing queues a restart");
+        if cleared != Cleared::Restart {
+            let before = fleet.record_now(at);
+            let witness = crate::failover::detect::host::Revalidated {
+                shard: before.shard,
+                target: crate::failover::retire::Target::of(&before),
+                until_us: u64::MAX,
+            };
+            fleet
+                .nominated
+                .push_back((member, before.active, witness, 0));
+        }
+        let read = |fleet: &Fleet<'_>, live: &Live<'_>| {
+            let holder = fleet.topology.members[fleet.cells[at].holder].host.get();
+            let versions = fleet.store.0.borrow().versions(&Key::Shard(shard)).len();
+            assert!(live[at].is_some(), "a tenure serves s0");
+            (fleet.volumes.stall_versions.clone(), holder, versions)
+        };
+        if cleared == Cleared::TakeoverStalled {
+            // The witness's period, as the host loop runs it ahead of the queued restart, and its tenure's bring-up.
+            let (member, volume, witness, received) =
+                fleet.nominated.pop_front().expect("the queued witness");
+            fleet.take_over(live, slots, member, (volume, witness, received))?;
+            fleet.cells[at].device = Device::Stalled;
+            while !fleet.rises.is_empty() {
+                fleet.turn(live);
+                fleet.step_rises(live)?;
+            }
+            seen = Some(read(fleet, live));
+            fleet.cells[at].device = Device::Up;
+        }
+        fleet.run_hosts(live, slots)?;
+        seen.get_or_insert_with(|| read(fleet, live));
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    let (windows, holder, versions) = seen.expect("the host loop ended");
+    let [window] = windows[..] else {
+        panic!("one stall: {windows:?}");
+    };
+    (window, holder, versions)
+}
+
+/// A tenure that serves over a volume that is up closes its shard's stall window, whichever path brought it up
+/// (`Fleet::risen`). s0's stall clears, which queues the restart of the host its record names. With nothing else
+/// queued that restart, H0's, serves and closes the window. With a witness queued for s0's standby H3, the host
+/// loop runs H3's takeover first: its tenure serves over the cleared volume, the queued restart then finds the
+/// record's owner serving and runs nothing, and the window is closed at the versions the record held when H3's
+/// tenure served, the takeover's own write inside it. The same takeover with the injector's state of the volume set
+/// to stalled again by hand while its tenure rises leaves the window open: a window closes over a volume that is up.
+#[test]
+fn a_takeover_that_serves_after_a_stall_cleared_closes_the_stall_s_window() {
+    let ((_, from, until), holder, _) = stall_window(Cleared::Restart);
+    assert_eq!(holder, H0, "the record's owner restarts");
+    assert!(until.is_some_and(|until| from < until), "{until:?}");
+    let ((_, from, until), holder, versions) = stall_window(Cleared::Takeover);
+    assert_eq!(holder, H3, "the standby took s0 over");
+    assert!(
+        until.is_some_and(|until| from < until && until <= versions),
+        "the takeover's window: from {from} until {until:?} of {versions}"
+    );
+    let ((_, _, until), holder, _) = stall_window(Cleared::TakeoverStalled);
+    assert_eq!((holder, until), (H3, None), "a volume that is not up");
+}
+
+/// What the next incarnation of s5's standby H1 met in s5's cell and left there: the fleet turns it took before it
+/// started, the GETs still in flight to the cell when it returned, whether the GET sent before it was served with
+/// its bytes, and whether the boot tenure of s5's owner stands among the deposed tenures.
+#[derive(Debug, PartialEq, Eq)]
+struct Incarnated {
+    turns: u64,
+    in_flight: usize,
+    served: bool,
+    deposed: bool,
+}
+
+/// s5's record is rewritten to name H1, its standby, owner at the next attempt, as a takeover write that committed
+/// with no reply leaves it, and H1's next incarnation is queued (`Fleet::refused`). A GET to s5 is in flight to
+/// the boot tenure of s5's owner. With `live_tenure` that tenure's duties are set to have named `Deposed`, so it
+/// awaits its teardown behind a neighbour GET, as `Fleet::tear_down_ended` leaves a tenure whose GET is in flight;
+/// otherwise the tenure dropped with no quiesce, as a crash drops one, and a background GET to it is still listed.
+/// `Fleet::rerun_refused` then runs H1's incarnation, which takes s5.
+fn incarnated_beside_a_get(live_tenure: bool) -> Incarnated {
+    let (at, member) = (5, 1);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut met = None;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        assert_eq!(fleet.cells[at].placement.standby, member);
+        let owner = fleet.cells[at].holder;
+        let before = fleet.record_now(at);
+        let taken = ShardRecord {
+            owner: fleet.topology.members[member].host,
+            standby: None,
+            attempts: before.attempts + 1,
+            ..before
+        };
+        commit_shard(fleet, &taken);
+        fleet.refused.insert((at, member), (fleet.round - 1, true));
+        if live_tenure {
+            let serving = live[at].as_mut().expect("the boot tenure");
+            serving.duty_exit = Some(crate::host::Exit::Deposed);
+            fleet.send(live, at, 2, Purpose::Neighbour);
+        } else {
+            fleet.send(live, at, 2, Purpose::Background);
+            let serving = live[at].take().expect("the boot tenure");
+            fleet.cells[at].close(&serving, true);
+        }
+        let in_flight = |fleet: &Fleet<'_>| fleet.flights.iter().filter(|get| get.at == at).count();
+        assert_eq!(in_flight(fleet), 1, "the GET is in flight");
+        let (round, settled) = (fleet.round, fleet.neighbours.len());
+        let due = fleet.refused_due().expect("the queued incarnation is due");
+        assert_eq!(due, (at, member, true));
+        fleet.rerun_refused(live, slots, due)?;
+        assert_eq!(fleet.cells[at].holder, member, "H1 holds s5");
+        let mut gets = fleet.neighbours[settled..].iter();
+        met = Some(Incarnated {
+            turns: fleet.round - round,
+            in_flight: in_flight(fleet),
+            served: gets.any(|get| get.at == at && get.served),
+            deposed: fleet.deposed.contains(&(at, owner)),
+        });
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+    met.expect("the incarnation returned")
+}
+
+/// A process's next incarnation starts once the GETs in flight to a live tenure it may depose have their outcomes
+/// (`Fleet::restart_by`), as a takeover does. With a GET in flight to the boot tenure of s5's owner, which awaits
+/// its teardown, H1's queued incarnation takes fleet turns until that tenure served the GET with its bytes, and no
+/// GET is in flight to the cell when the incarnation deposes the tenure. Control of the wait's condition: with no
+/// tenure in the cell, the boot tenure dropped and a background GET to it still listed, the incarnation takes no
+/// turn and leaves the GET listed, which the fleet's next turn settles interrupted.
+#[test]
+fn a_next_incarnation_waits_for_the_gets_in_flight_to_the_live_tenure_it_deposes() {
+    let live = incarnated_beside_a_get(true);
+    assert!(live.turns > 0, "the incarnation took no turn: {live:?}");
+    let settled = Incarnated {
+        turns: live.turns,
+        in_flight: 0,
+        served: true,
+        deposed: true,
+    };
+    assert_eq!(live, settled, "a GET to a live tenure");
+    let dropped = Incarnated {
+        turns: 0,
+        in_flight: 1,
+        served: false,
+        deposed: false,
+    };
+    assert_eq!(incarnated_beside_a_get(false), dropped, "no live tenure");
 }

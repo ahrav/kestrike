@@ -1444,7 +1444,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v78-boundary-records-hold-healed";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v81-stall-window-closes-at-takeover";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4332,16 +4332,26 @@ impl<'c> Fleet<'c> {
     }
 
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
-    /// executed, before the cell's tenure steps, and counts each. Under [`Plant::ErrorsWithheld`] the window is in
-    /// force and no command fails.
+    /// executed, before the cell's tenure steps, and counts each. A command fails only in a round in which its
+    /// tenure steps unfenced, since a tenure's device executes in that tenure's own turn: a tenure whose host is
+    /// paused runs no device round, so a command failed for it would wait with its fault past the window, and the
+    /// fenced device of a deposed tenure completes each waiting command with Reservation Conflict, which a command
+    /// that carries another fault refuses. Under [`Plant::ErrorsWithheld`] the window is in force and no command
+    /// fails.
     fn device_errors(&mut self, live: &Live<'_>) {
         use crate::storage::device::DeviceStatus;
         use crate::storage::device::sim::{Fault, Stage};
         const EIO: i32 = 5;
-        for (cell, serving) in self.cells.iter().zip(live.iter()) {
-            let Some(serving) = serving.as_ref().filter(|_| cell.erroring > 0) else {
+        for (slot, serving) in live.iter().take(self.cells.len()).enumerate() {
+            if self.cells[slot].erroring == 0 || !self.stepping(slot) {
+                continue;
+            }
+            let Some(serving) = serving else {
                 continue;
             };
+            if serving.deposed() && serving.scripts_conflict {
+                continue;
+            }
             let ready = serving.control.ready(Stage::Execute);
             if self.config.planted(Plant::ErrorsWithheld) {
                 self.planted |= !ready.is_empty();
@@ -5207,10 +5217,10 @@ impl<'c> Fleet<'c> {
 
     /// The rounds of the watch from round `from` to now in which a store outage or latency window that reaches cell
     /// `at`'s serving duties' actor, or in a run with hosts a store outage of the duties' holder host
-    /// ([`HostOut`]), was in force or in its first recovery window, summed over the windows and at most
-    /// the watch's rounds, and the count of such windows. The watch's rounds `from..now` and each window's rounds from
-    /// its firing to the end of its first recovery window, or to now while it is open, are half-open spans, and a
-    /// window counts when the two share a round. Rounds are the fleet's own.
+    /// ([`HostOut`]), was in force or in its first recovery window, each round counted once however many such windows
+    /// hold it, and the count of such windows. The watch's rounds `from..now` and each window's rounds from its firing
+    /// to the end of its first recovery window, or to now while it is open, are half-open spans, and a window counts
+    /// when the two share a round. Rounds are the fleet's own.
     pub(super) fn duty_faulted(&self, at: usize, from: u64) -> (u64, u64) {
         let (from, now) = (
             from.saturating_sub(self.host_start),
@@ -5218,7 +5228,7 @@ impl<'c> Fleet<'c> {
         );
         let actor = duty_actor(at);
         let holder = (self.config.scenario.hosted()).then(|| self.cells[at].holder as u32);
-        let (mut rounds, mut windows) = (0u64, 0u64);
+        let mut spans = Vec::new();
         for window in &self.faults.windows {
             let outage = window.action == faults::Action::Outage;
             let store = outage || matches!(window.action, faults::Action::Latency(_));
@@ -5226,13 +5236,21 @@ impl<'c> Fleet<'c> {
                 || outage && holder.is_some_and(|holder| window.reach.holds(holder));
             let end =
                 (window.healed()).map_or(now, |healed| healed.saturating_add(window.recovery()));
-            let shared = now.min(end).saturating_sub(from.max(window.fired));
-            if reached && store && shared > 0 {
-                rounds = rounds.saturating_add(shared);
-                windows += 1;
+            let shared = (from.max(window.fired), now.min(end));
+            if reached && store && shared.0 < shared.1 {
+                spans.push(shared);
             }
         }
-        (rounds.min(now.saturating_sub(from)), windows)
+        let windows = spans.len() as u64;
+        // In order of their first rounds, each span adds the rounds past those the spans before it reach, so a round
+        // two windows share counts once and the sum stays inside the watch.
+        spans.sort_unstable();
+        let (mut rounds, mut reached) = (0u64, 0u64);
+        for (first, end) in spans {
+            rounds += end.saturating_sub(first.max(reached));
+            reached = reached.max(end);
+        }
+        (rounds, windows)
     }
 
     /// The neighbour GETs the untouched check judges, outside an exempt shard: each unserved GET, and each served GET

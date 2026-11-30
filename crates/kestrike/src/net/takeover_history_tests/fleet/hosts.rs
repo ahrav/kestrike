@@ -4723,6 +4723,21 @@ impl<'c> Fleet<'c> {
         Some((key.0, key.1, after_loss))
     }
 
+    /// Takes turns until every GET in flight to cell `at` has its outcome, and none while no GET is in flight to it.
+    /// A live tenure that a takeover or another member's incarnation is about to depose serves those GETs
+    /// meanwhile, so each settles under the tenure it was sent to: the fleet settles a GET against the tenure in
+    /// its cell's slot, which a deposition moves.
+    ///
+    /// # Errors
+    ///
+    /// `Stopped::Stalled`, naming the cell's shard and the GET's outcome, when a GET is still in flight after the
+    /// fleet's wait, and `Stopped::Choice` when a turn's decision was refused, as `Fleet::turns_while` returns them.
+    pub(super) fn drain_cell(&mut self, live: &mut Live<'_>, at: usize) -> Result<(), Stopped> {
+        self.turns_while(live, (Some(at), "a GET's outcome"), |fleet, _| {
+            fleet.flights.iter().any(|flight| flight.at == at)
+        })
+    }
+
     pub(super) fn take_over<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -4774,11 +4789,7 @@ impl<'c> Fleet<'c> {
         let read_at = if sent_clock { received } else { consumed };
         // The tenure the takeover deposes keeps serving the GETs in flight to it until each has its outcome, as
         // `serve::teardown` holds an ended tenure: the takeover waits for them.
-        if self.flights.iter().any(|flight| flight.at == at) {
-            self.turns_while(live, (Some(at), "a GET's outcome"), |fleet, _| {
-                fleet.flights.iter().any(|flight| flight.at == at)
-            })?;
-        }
+        self.drain_cell(live, at)?;
         let cell = &self.cells[at];
         let (pair, local) = cell.local_of(member).expect("the standby's local record");
         let table = std::rc::Rc::clone(&cell.world.reservation);
