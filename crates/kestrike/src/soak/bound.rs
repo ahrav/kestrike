@@ -5,7 +5,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{Closed, Soak, SoakConfig, SoakFailure};
-use crate::bind::{Host, NvmeBinding, OwnerLock, private_canonical};
+use crate::bind::{
+    Host, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
+};
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
@@ -572,13 +574,18 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
     let owner = std::fs::metadata("/proc/self")
         .map_err(|error| refused(&error.kind()))?
         .uid();
-    let state =
-        private_canonical(state, owner).map_err(|component| {
-            match std::fs::canonicalize(state) {
-                Err(error) => format!("owner lock: {error}"),
-                Ok(_) => refused(&component),
-            }
-        })?;
+    let state = private_canonical_outside_proc(state, owner).map_err(|component| {
+        if component.starts_with("/proc") {
+            return format!(
+                "state directory: a path that reads no entry under /proc: {component:?}"
+            );
+        }
+        match std::fs::canonicalize(state) {
+            Err(error) => format!("owner lock: {error}"),
+            Ok(_) => refused(&component),
+        }
+    })?;
+    authority_directory(&state).map_err(|error| refused(&error))?;
     let lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;

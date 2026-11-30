@@ -1156,16 +1156,8 @@ fn a_deadline_that_passes_behind_the_finish_s_last_check_contains_no_finished_te
 
 #[test]
 fn the_owner_lock_refuses_a_supplied_path_through_a_directory_others_can_write() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let owner = std::fs::metadata("/proc/self").unwrap().uid();
-    let scratches = std::env::var_os("HOME")
-        .map_or_else(
-            || std::env::current_dir().unwrap(),
-            std::path::PathBuf::from,
-        )
-        .join(".tmp/kestrike-soak-owner-lock-tests");
-    crate::bind::prepare_state_dir(&scratches, owner).unwrap();
-    let base = crate::scratch::own_dir(&scratches, "linked", 0o700);
+    use std::os::unix::fs::PermissionsExt;
+    let base = owner_lock_scratch("linked");
     let (state, private, shared) = (
         base.join("state"),
         base.join("private"),
@@ -1181,12 +1173,7 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_directory_others_can_write()
     }
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
     let refused = super::bound::owner_lock(&shared.join("link/mappings")).map(|_| ());
-    assert_eq!(
-        refused,
-        Err(format!(
-            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {shared:?}"
-        ))
-    );
+    assert_eq!(refused, Err(format!("{RULE}: {shared:?}")));
     assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
     let lock = super::bound::owner_lock(&private.join("link/mappings")).unwrap();
     assert_eq!(lock.state_dir(), state.canonicalize().unwrap());
@@ -1202,6 +1189,87 @@ fn the_owner_lock_refuses_a_supplied_path_through_a_directory_others_can_write()
     }
     for dir in [&state, &private, &shared, &base] {
         std::fs::remove_dir(dir).unwrap();
+    }
+}
+
+fn owner_lock_scratch(name: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let scratches = std::env::var_os("HOME")
+        .map_or_else(
+            || std::env::current_dir().unwrap(),
+            std::path::PathBuf::from,
+        )
+        .join(".tmp/kestrike-soak-owner-lock-tests");
+    crate::bind::prepare_state_dir(&scratches, owner).unwrap();
+    crate::scratch::own_dir(&scratches, name, 0o700)
+}
+
+fn state_dir(base: &Path, mode: u32) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let state = base.join("state");
+    std::fs::DirBuilder::new().create(&state).unwrap();
+    std::fs::write(state.join("mappings"), "").unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(mode)).unwrap();
+    state
+}
+
+const RULE: &str = "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run";
+
+#[test]
+fn the_owner_lock_refuses_a_supplied_path_through_a_link_under_proc() {
+    use std::os::fd::AsRawFd;
+    let base = owner_lock_scratch("proc");
+    let state = state_dir(&base, 0o700);
+    let held = std::fs::File::open(&state).unwrap();
+    let through = std::path::PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    assert_eq!(
+        through.canonicalize().unwrap(),
+        state.canonicalize().unwrap()
+    );
+    std::os::unix::fs::symlink(&through, base.join("link")).unwrap();
+    for (path, read) in [
+        (through.join("mappings"), through.as_path()),
+        (base.join("link/mappings"), Path::new("/proc")),
+    ] {
+        assert_eq!(
+            super::bound::owner_lock(&path).map(|_| ()),
+            Err(format!(
+                "state directory: a path that reads no entry under /proc: {read:?}"
+            )),
+            "{path:?}"
+        );
+        assert!(!state.join("bind.lock").exists(), "{path:?}: a lock file");
+    }
+    let lock = super::bound::owner_lock(&state.join("mappings")).unwrap();
+    assert_eq!(lock.state_dir(), state.canonicalize().unwrap());
+    drop(lock);
+    drop(held);
+    for file in ["state/mappings", "state/bind.lock", "link"] {
+        std::fs::remove_file(base.join(file)).unwrap();
+    }
+    for dir in [&state, &base] {
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, mode) in [("open", 0o755), ("group", 0o750), ("unwritable", 0o500)] {
+        let base = owner_lock_scratch(name);
+        let state = state_dir(&base, mode);
+        assert_eq!(
+            super::bound::owner_lock(&state.join("mappings")).map(|_| ()),
+            Err(format!("{RULE}: StateDirectory")),
+            "{mode:o}"
+        );
+        assert_eq!(entries(&state), ["mappings"], "{mode:o}");
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_file(state.join("mappings")).unwrap();
+        for dir in [&state, &base] {
+            std::fs::remove_dir(dir).unwrap();
+        }
     }
 }
 
