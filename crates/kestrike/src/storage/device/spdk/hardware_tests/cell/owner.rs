@@ -608,14 +608,23 @@ pub(crate) fn stop<'a, R: CellRig<'a>>(
     shut(rig, tenure.volume)
 }
 
-/// Zeroing, in order: remove the owner file, attach a driver, write zeros over the metadata units, stop the driver, then rename the soak store's directory aside, sync, and remove it.
+/// A mismatch between `disk.geometry().capacity` and `shape.bytes` preserves the medium, owner file, and soak store.
 pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -> Result<(), Cut> {
-    use crate::storage::{CommandTable, DeviceRange, PoolKind, Terminal};
+    use crate::storage::{CommandTable, DeviceRange, Disk, PoolKind, Terminal};
     let failed = |what: &str, error: std::io::Error| Cut::new(format!("{what} {:?}", error.kind()));
     let layout = shape.layout().map_err(Cut::new)?;
     shape.payload(&layout).map_err(Cut::new)?;
-    state::remove(dir, state::OWNER).map_err(|error| failed("owner-file", error))?;
     let disk = rig.driver().map_err(|refused| Cut::new(refused.code))?;
+    let capacity = disk.geometry().capacity;
+    let ready = if capacity == shape.bytes {
+        state::remove(dir, state::OWNER).map_err(|error| failed("owner-file", error))
+    } else {
+        Err(Cut::new(format!("capacity {capacity}")))
+    };
+    if let Err(cut) = ready {
+        rig.stop_driver(disk)?;
+        return Err(cut);
+    }
     let arena = rig.arena();
     let mut table = match CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX)) {
         Ok(table) => table,

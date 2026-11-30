@@ -483,3 +483,27 @@ fn a_refused_attach_names_the_refusing_error_and_two_seams_share_one_feed() {
     assert_eq!(tenure.marks.feed, 2);
     stop(&mut rig, tenure).unwrap();
 }
+
+/// Zeroing preserves the medium, the owner file and the soak store when it rejects a driver for a capacity mismatch.
+#[test]
+fn zeroing_refuses_a_driver_of_another_capacity_with_nothing_changed() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    let whole = rig.media.borrow().to_vec();
+    let unit = crate::storage::IO_UNIT as u64;
+    for bytes in [unit, shape().bytes + unit] {
+        rig.bytes = bytes;
+        let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+        assert_eq!(cut.what, format!("capacity {bytes}"));
+        assert!(rig.media.borrow()[..] == whole[..], "{bytes}");
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert!(owner.is_some() && store.is_dir(), "{bytes}");
+    }
+}
