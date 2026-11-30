@@ -290,7 +290,7 @@ impl DmaPort for NativeDma {
         } else {
             0
         };
-        let status = File::open("/proc/thread-self/status")
+        let status = Host::regular("/proc/thread-self/status".as_ref())
             .map(thread_status)
             .unwrap_or_default();
         // The initial user namespace has the fixed proc inode number 0xEFFFFFFD.

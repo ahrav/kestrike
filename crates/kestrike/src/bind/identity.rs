@@ -1585,7 +1585,7 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
-        let table = File::open(self.proc.join("self/mounts"))
+        let table = Self::regular(&self.proc.join("self/mounts"))
             .and_then(|table| Self::fitting(table, MOUNT_TABLE_BYTES))
             .map_err(|_| io::Error::other("the mount table is unreadable"))?;
         let table = table.ok_or_else(|| {

@@ -6867,6 +6867,139 @@ fn the_instance_and_boot_reads_refuse_a_file_one_byte_past_their_bound() {
     assert_eq!(fixture.host.instance_and_boot(), Some((instance, boot)));
 }
 
+/// `instance_and_boot` and `shown_instance_and_boot` apply the 4096-byte limit before trimming either ID.
+#[test]
+fn the_binder_s_and_the_attach_s_id_reads_share_one_bound_and_one_trim() {
+    let fixture = Fixture::new(512);
+    let recorded = fixture.host.instance_and_boot();
+    assert_eq!(fixture.host.shown_instance_and_boot(), recorded);
+    let (instance, boot) = recorded.unwrap();
+    for (file, first) in [
+        ("sys/devices/virtual/dmi/id/board_asset_tag", true),
+        ("proc/sys/kernel/random/boot_id", false),
+    ] {
+        for (text, id) in [
+            ("i".repeat(4096), "i".repeat(4096)),
+            (format!(" \t{}\n", "i".repeat(4093)), "i".repeat(4093)),
+        ] {
+            fixture.file(file, &text);
+            let attach = fixture.host.instance_and_boot().unwrap();
+            assert_eq!(if first { &attach.0 } else { &attach.1 }, &id, "{file}");
+            assert_eq!(
+                fixture.host.shown_instance_and_boot(),
+                Some(attach),
+                "{file}"
+            );
+        }
+        for text in ["i".repeat(4097), format!("{}\n", "i".repeat(4096))] {
+            fixture.file(file, &text);
+            assert_eq!(fixture.host.instance_and_boot(), None, "{file}");
+            assert_eq!(fixture.host.shown_instance_and_boot(), None, "{file}");
+        }
+        fixture.file(file, if first { &instance } else { &boot });
+    }
+}
+
+/// On a five-second timeout, the helper tries to unblock the reader before joining it and failing the test.
+fn within_five_seconds<T: Send + 'static>(
+    fifo: &Path,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (done, outcome) = mpsc::channel();
+    let reader = thread::spawn(move || done.send(read()).unwrap());
+    let answer = outcome.recv_timeout(Duration::from_secs(5));
+    while answer.is_err() && !reader.is_finished() {
+        drop(
+            OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo),
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    reader.join().unwrap();
+    answer.expect("the read returned within five seconds")
+}
+
+#[test]
+fn a_fifo_in_a_bounded_read_s_place_reads_as_unreadable_without_blocking() {
+    let fixture = Fixture::new(512);
+    let status = format!("Name:\ttest\nNStgid:\t{}\n{TRACER}", std::process::id());
+    fixture.file("proc/self/status", &status);
+    let ids = fixture.host.instance_and_boot();
+    let table = fixture.host.mount_table().ok();
+    assert!(ids.is_some() && table.is_some());
+    let reads = |host: &Host| {
+        (
+            host.instance_and_boot(),
+            host.shown_instance_and_boot(),
+            host.mount_table().ok(),
+            super::walk::numbers_tasks_as_kcmp(&host.proc),
+        )
+    };
+    assert_eq!(
+        reads(&fixture.host),
+        (ids.clone(), ids.clone(), table.clone(), true)
+    );
+    for (file, expected) in [
+        (
+            "sys/devices/virtual/dmi/id/board_asset_tag",
+            (None, None, table.clone(), true),
+        ),
+        (
+            "proc/sys/kernel/random/boot_id",
+            (None, None, table.clone(), true),
+        ),
+        ("proc/self/mounts", (ids.clone(), None, None, true)),
+        (
+            "proc/self/status",
+            (ids.clone(), ids.clone(), table.clone(), false),
+        ),
+    ] {
+        let path = fixture.root.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        make_fifo(&path);
+        let host = fixture.host.clone();
+        let read = within_five_seconds(&path, move || reads(&host));
+        assert_eq!(read, expected, "{file}");
+        fs::remove_file(&path).unwrap();
+        fixture.file(file, &text);
+    }
+    assert_eq!(reads(&fixture.host), (ids.clone(), ids, table, true));
+}
+
+struct FailsBehind(usize);
+
+impl io::Read for FailsBehind {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let given = self.0.min(buffer.len());
+        if given == 0 {
+            return Err(io::Error::from(io::ErrorKind::ConnectionReset));
+        }
+        buffer[..given].fill(b'i');
+        self.0 -= given;
+        Ok(given)
+    }
+}
+
+#[test]
+fn a_read_that_fails_behind_a_valid_prefix_returns_its_error_and_no_text() {
+    for limit in [8, 9, 4096] {
+        let failed = Host::fitting(FailsBehind(8), limit);
+        assert_eq!(
+            failed.map_err(|error| error.kind()),
+            Err(io::ErrorKind::ConnectionReset),
+            "{limit}"
+        );
+        assert_eq!(Host::bounded(FailsBehind(8), limit), None, "{limit}");
+    }
+    assert_eq!(Host::fitting(FailsBehind(8), 7).unwrap(), None);
+    assert_eq!(
+        Host::fitting(&b"iiiiiiii"[..], 8).unwrap().as_deref(),
+        Some("iiiiiiii")
+    );
+}
+
 #[test]
 fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
     let fixture = Fixture::new(512);

@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -343,9 +343,29 @@ impl Host {
         Ok(fits.then_some(text))
     }
 
+    /// Opens the regular file at `path` for a bounded read. `O_NONBLOCK` makes the open of a FIFO with no writer
+    /// return at once. `regular` checks the type through the descriptor it returns, so replacing `path` after the
+    /// open cannot change which file the caller reads.
+    ///
+    /// # Errors
+    ///
+    /// `regular` propagates errors from `open` and `metadata`. It returns `InvalidInput` for a FIFO, a directory or
+    /// a device node.
+    pub(crate) fn regular(path: &Path) -> io::Result<File> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?;
+        if file.metadata()?.is_file() {
+            Ok(file)
+        } else {
+            Err(io::Error::from(io::ErrorKind::InvalidInput))
+        }
+    }
+
     pub(crate) fn read_within(path: &Path, limit: u64) -> Option<String> {
         Some(
-            Self::bounded(File::open(path).ok()?, limit)?
+            Self::bounded(Self::regular(path).ok()?, limit)?
                 .trim()
                 .to_owned(),
         )
@@ -374,7 +394,7 @@ impl Host {
     /// its record by: each is the kernel's text only where no mount
     /// [covers](Self::kernel) it.
     pub(crate) fn shown_instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(|entry| self.kernel_text(entry))
+        self.instance_and_boot_by(|entry| Self::read_within(self.kernel(entry).ok()?, ID_BYTES))
     }
 
     fn instance_and_boot_by(
