@@ -1,29 +1,99 @@
 //! The golden tape reads whole, and each malformed copy of it is refused.
 
-use super::phases_tests::TAPE;
+use super::ops::Op;
+use super::phases_tests::{TAPE, lines_of};
 use super::tape::Tape;
 
-/// The golden tape reads with its 8 load rows and `rate * 3` open rows; a changed row, a short section, another form, a line behind the last section, a missing last line feed and an empty tape are each refused.
+/// When `load` declares nine rows but contains eight, `Tape::parse` reports a row error at the `open` header.
 #[test]
 fn a_malformed_tape_is_refused() {
-    let rows = Tape::parse(TAPE).unwrap();
-    assert_eq!(rows.load.len(), 8);
-    assert_eq!(rows.open.len() as u64, rows.rate * 3);
-    for changed in [
-        TAPE.replacen("[null,\"fill\",0,1,1]", "[null,\"fill\",0,1,1 ]", 1),
-        TAPE.replacen("[null,\"fill\",0,1,1]", "[0,\"fill\",0,1,1]", 1),
-        TAPE.replacen("\"get\"", "\"put\"", 1),
-        TAPE.replacen(
-            "{\"section\":\"load\",\"rows\":8}",
-            "{\"section\":\"load\",\"rows\":9}",
-            1,
-        ),
-        TAPE.replacen("\"form\":1", "\"form\":2", 1),
-        format!("{TAPE}[null,\"get\",0,1,1]\n"),
-        TAPE.trim_end().to_owned(),
-        String::new(),
+    let tape = Tape::parse(TAPE).unwrap();
+    for (section, rows) in [
+        ("load", &tape.load),
+        ("open", &tape.open),
+        ("saturation", &tape.saturation),
     ] {
-        assert!(Tape::parse(&changed).is_err(), "{changed}");
+        let read: Vec<_> = (rows.iter())
+            .map(|row| {
+                let op = match row.request.op {
+                    Op::Fill => "fill",
+                    Op::Get => "get",
+                    Op::Invalidate => "invalidate",
+                };
+                let request = row.request;
+                serde_json::json!([
+                    row.offset_us,
+                    op,
+                    request.key,
+                    request.class,
+                    request.version
+                ])
+            })
+            .collect();
+        assert!(!read.is_empty());
+        assert_eq!(read, lines_of(TAPE, section), "{section}");
+    }
+    let rate = lines_of(TAPE, "open").len() as u64 / 3;
+    assert_eq!(tape.rate, rate);
+
+    let at = |start: &str| {
+        TAPE.lines()
+            .position(|line| line.starts_with(start))
+            .unwrap()
+            + 1
+    };
+    let load = at("{\"section\":\"load\"");
+    let open = at("{\"section\":\"open\"");
+    let saturation = at("{\"section\":\"saturation\"");
+    let lines = TAPE.lines().count();
+    let cut = |lines: usize| -> String { TAPE.split_inclusive('\n').take(lines).collect() };
+    let rated = format!(",\"rate\":{rate}}}");
+    let row = format!("line {}: a row", load + 1);
+    let opening = format!("line {open}: the opening of section open");
+    for (changed, refusal) in [
+        (
+            TAPE.replacen("[null,\"fill\",0,1,1]", "[null,\"fill\",0,1,1 ]", 1),
+            row.clone(),
+        ),
+        (
+            TAPE.replacen("[null,\"fill\",0,1,1]", "[0,\"fill\",0,1,1]", 1),
+            row,
+        ),
+        (
+            TAPE.replacen("\"get\"", "\"put\"", 1),
+            format!("line {}: a row", open + 1),
+        ),
+        (
+            TAPE.replacen("\"rows\":8}", "\"rows\":9}", 1),
+            format!("line {open}: a row"),
+        ),
+        (
+            TAPE.replacen("\"form\":1", "\"form\":2", 1),
+            "line 1: the tape's header".to_owned(),
+        ),
+        (
+            format!("{TAPE}[null,\"get\",0,1,1]\n"),
+            format!("line {}: a line behind the last section", lines + 1),
+        ),
+        (
+            TAPE.trim_end().to_owned(),
+            "the tape ends with no line feed".to_owned(),
+        ),
+        (String::new(), "the tape is empty".to_owned()),
+        (TAPE.replacen(&rated, "}", 1), opening.clone()),
+        (TAPE.replacen(&rated, ",\"rate\":0}", 1), opening),
+        (
+            TAPE.replacen("\"rows\":8}", &format!("\"rows\":8{rated}"), 1),
+            format!("line {load}: the opening of section load"),
+        ),
+        (cut(lines - 1), "section saturation is short".to_owned()),
+        (
+            cut(saturation - 1),
+            "section saturation is absent".to_owned(),
+        ),
+    ] {
+        assert_ne!(changed, TAPE);
+        assert_eq!(Tape::parse(&changed).unwrap_err(), refusal, "{changed}");
     }
 }
 
@@ -55,6 +125,11 @@ fn a_row_of_another_operation_version_or_offset_is_refused() {
         TAPE.replacen(&stands, &line(at + 1, "get", &second, 1), 1),
         TAPE.replacen(&stands, &line(u64::MAX, "get", &second, 1), 1),
         TAPE.replacen(&stands, &line(0, "get", &second, 1), 1),
+        TAPE.replacen(
+            &stands,
+            &line(at, "get", &second, 1).replacen(&at.to_string(), "null", 1),
+            1,
+        ),
     ] {
         assert_ne!(changed, TAPE);
         assert!(refusal(&changed).ends_with(": a row"), "{changed}");

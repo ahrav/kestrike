@@ -21,8 +21,6 @@ pub(crate) const LINE_LIMIT: usize = 4096;
 const ROW_MAX: usize = 5 * 20 + "invalidate".len() + "refused".len() + 13;
 const _: () = assert!(ROW_MAX <= LINE_LIMIT);
 
-pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
-
 /// `Samples` bounds the output to `limit` bytes, including line feeds.
 pub(crate) struct Samples {
     text: String,

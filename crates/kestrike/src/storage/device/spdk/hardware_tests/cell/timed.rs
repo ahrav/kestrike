@@ -53,7 +53,7 @@ fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
     }
 }
 
-const BARREN_PASSES: u32 = 64;
+const BARREN_US: u64 = 1_000_000;
 
 /// `run` issues `rows` while a row or a queued fill is left to start or an operation is in flight, hands each ended operation to `take`, and returns the clock reading at which it found all three exhausted. A get that misses queues a fill of its key at version 1 under the missed request's intended time; the fill starts only before `until_us`. An `Err` from `take` ends the loop with that cut.
 pub(crate) fn run(
@@ -71,7 +71,7 @@ pub(crate) fn run(
             .map_or(0, |class| class.body as u64)
     };
     let cycle = mode == Mode::Closed { cycle: true };
-    let (mut next, mut ids, mut barren) = (0usize, 0u64, 0u32);
+    let (mut next, mut ids, mut barren) = (0usize, 0u64, None);
     let mut answers: VecDeque<(u64, Request)> = VecDeque::new();
     let mut flights: Vec<Flight> = Vec::with_capacity(bounds.concurrency);
     let mut ended = Vec::with_capacity(bounds.concurrency);
@@ -103,8 +103,8 @@ pub(crate) fn run(
         bounds.until_us.is_none_or(|until| at < until)
             && (row_at(mode, rows, next).is_some() || !answers.is_empty())
     };
+    let mut at = now()?;
     loop {
-        let mut at = now()?;
         if at >= bounds.cut_us {
             return Err(Cut::new(bounds.cut));
         }
@@ -166,11 +166,15 @@ pub(crate) fn run(
             return Ok(at);
         }
         barren = match cycle && flights.is_empty() && started > 0 && !served {
-            true => barren + 1,
-            false => 0,
+            true => barren.or(Some(at)),
+            false => None,
         };
-        if barren >= BARREN_PASSES {
+        if barren.is_some_and(|since| at - since >= BARREN_US) {
             return Err(Cut::new("starts-refused"));
+        }
+        at = now()?;
+        if at >= bounds.cut_us {
+            return Err(Cut::new(bounds.cut));
         }
         ops.step(&mut ended);
         let end_us = now()?;
@@ -186,5 +190,6 @@ pub(crate) fn run(
         if flights.is_empty() && !left(end_us, next, &answers) {
             return Ok(end_us);
         }
+        at = end_us;
     }
 }
