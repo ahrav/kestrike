@@ -245,3 +245,64 @@ impl Drop for Pinned {
         let _ = self.signal(libc::SIGKILL);
     }
 }
+
+/// A blocking read-only open of the FIFO would wait for a writer. The ten-second timeout lets the test
+/// fail if the FIFO open blocks.
+#[test]
+fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise() {
+    use std::os::unix::fs::DirBuilderExt;
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let scratch = loop {
+        let at = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("kestrike-tools-marker-{}-{at}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => break path,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("{}: {error}", path.display()),
+        }
+    };
+    let record = "7 (a b) c) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99 0 0\n";
+    let (file, fifo, link, long) = (
+        scratch.join("file"),
+        scratch.join("fifo"),
+        scratch.join("link"),
+        scratch.join("long"),
+    );
+    fs::write(&file, record.repeat(2)).expect("the marker is written");
+    let named = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("a path");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    std::os::unix::fs::symlink(&file, &link).expect("the link is made");
+    let bound = usize::try_from(MARKER_BOUND).expect("the bound fits");
+    fs::write(&long, vec![b'x'; bound + 1]).expect("the long file is written");
+    let stat = Stat {
+        pid: 7,
+        state: b'S',
+        parent: 1,
+        group: 7,
+        start: 99,
+    };
+    let (refusal, refused) = std::sync::mpsc::channel();
+    std::thread::spawn(move || refusal.send(marker(&fifo).map_err(|error| error.to_string())));
+    let blocked = refused.recv_timeout(std::time::Duration::from_secs(10));
+    let (read, linked, oversized) = (records(&file), marker(&link), marker(&long));
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+    assert_eq!(read.expect("a regular file reads"), [stat, stat]);
+    let refusal = blocked.expect("the read of a FIFO returns at once");
+    assert!(
+        refusal.is_err_and(|error| error.ends_with("is no regular file")),
+        "a FIFO is refused by its type"
+    );
+    assert_eq!(
+        linked.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ELOOP)),
+        "a link at the marker's name is refused"
+    );
+    assert!(
+        oversized.is_err_and(|error| error
+            .to_string()
+            .ends_with("holds more than a marker's bound")),
+        "a marker past the bound is refused"
+    );
+}

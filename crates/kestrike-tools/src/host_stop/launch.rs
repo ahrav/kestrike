@@ -4,7 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
-use std::io::{self, PipeReader, PipeWriter, Read};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -429,9 +429,10 @@ fn stop(child: &mut Child, cancel: &mut Cancel) -> io::Result<()> {
     killed.and(reaped.map(drop))
 }
 
-/// The write end of the pipe whose read end each reader of one call polls beside its stream. Closing it
-/// is the call's notice to both readers to leave. The pipe carries no byte, and both ends close on
-/// `exec`, so this process alone holds them.
+/// The write end of the pipe whose read end each reader of one call polls beside its stream.
+/// [`Cancel::close`] writes one byte and closes the write end; a reader leaves once its poll reports
+/// the byte or the closed end. The byte reaches the readers while a child that another thread forked
+/// still holds a copy of the write end ahead of its `exec`.
 struct Cancel(Option<PipeWriter>);
 
 impl Cancel {
@@ -442,14 +443,15 @@ impl Cancel {
     }
 
     fn close(&mut self) {
-        self.0 = None;
+        if let Some(mut cancel) = self.0.take() {
+            let _ = cancel.write_all(&[0]);
+        }
     }
 }
 
 /// A thread that reads `stream` to its end. Before each read it blocks until the stream has bytes or
-/// its end to give or the write end of `cancelled` is closed; once that end is closed the thread
-/// returns no bytes and drops the stream, which closes it. The thread counts itself in `finished`
-/// when it ends.
+/// its end to give or `cancelled` reports the call's cancel; from the cancel on the thread returns no
+/// bytes and drops the stream, which closes it. The thread counts itself in `finished` when it ends.
 fn read_all(
     mut stream: impl Read + AsFd + Send + 'static,
     cancelled: Arc<PipeReader>,
@@ -471,8 +473,8 @@ fn read_all(
     })
 }
 
-/// `readable` blocks until a read of `stream` would return or the write end of `cancelled` is closed,
-/// and returns false where that end is closed, also when the stream is ready beside it.
+/// `readable` blocks until a read of `stream` would return or `cancelled` holds a byte or has lost its
+/// write end. It returns false for a cancel, also when the stream is ready beside it.
 ///
 /// # Errors
 ///
@@ -481,7 +483,7 @@ fn readable(stream: BorrowedFd<'_>, cancelled: BorrowedFd<'_>) -> io::Result<boo
     let mut polled = [
         libc::pollfd {
             fd: cancelled.as_raw_fd(),
-            events: 0,
+            events: libc::POLLIN,
             revents: 0,
         },
         libc::pollfd {

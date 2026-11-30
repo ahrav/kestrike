@@ -971,6 +971,11 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
 
 const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end";
 
+/// The command of the readers' case starts a holder on both of its output streams and exits. The
+/// holder publishes its stat record at `$1` and polls for `$1.go` for up to 1200 sleep intervals of
+/// 0.05 seconds. If the file is still absent, the holder exits with status 9. Otherwise, it writes
+/// one line to its standard output with SIGPIPE ignored: it makes `$1.wrote` when the write succeeds
+/// and `$1.met` when it fails.
 const HOLDER: &str = r#"/bin/sh -c 'trap "" PIPE
 read -r stat < /proc/$$/stat
 printf "%s\n" "$stat" > "$1.tmp" && /bin/mv "$1.tmp" "$1" || exit 9
@@ -987,6 +992,12 @@ fn entries(directory: &str) -> usize {
         .count()
 }
 
+/// A call that ends at its cut, or at a raised signal, while a descendant of its child holds both
+/// output streams returns with as many threads and open descriptors in this process as before the
+/// call, beside the pidfd the case opened on the holder. The holder runs on, and its first write
+/// behind the return fails. Each arm runs in a process of its own, whose threads and descriptors are
+/// the case's alone. The control is the count taken while the call waits, which holds the two readers
+/// and their two pipe ends.
 #[test]
 fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
 {

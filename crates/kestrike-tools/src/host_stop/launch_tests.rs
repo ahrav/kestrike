@@ -581,8 +581,8 @@ fn a_reader_that_fails_or_panics_counts_as_finished() {
 
 /// A reader leaves once the cancel pipe is closed, with its stream still open and silent, and gives
 /// no bytes, those it read before included. Its stream then has no reader: a write to it fails with
-/// a broken pipe. The control is the same reader over the 200 ms before the close: it stays, and
-/// the write that precedes the close succeeds.
+/// a broken pipe once forked children close their inherited read ends on exec. The reader stays
+/// active for 200 ms before cancellation, and the write that precedes the close succeeds.
 #[test]
 fn a_reader_leaves_at_the_closed_cancel_pipe_while_its_stream_stays_open() {
     use std::io::Write;
@@ -601,9 +601,13 @@ fn a_reader_leaves_at_the_closed_cancel_pipe_while_its_stream_stays_open() {
     closed(&[&reader]);
     assert_eq!(finished.count(), 1);
     assert_eq!(joined(reader).expect("the reader returns"), "");
-    let refused = held
-        .write_all(b"late")
-        .expect_err("the stream has no reader");
+    let start = Instant::now();
+    let refused = loop {
+        match held.write_all(b"l") {
+            Err(refused) => break refused,
+            Ok(()) => within_limit(start, "the stream has no reader"),
+        }
+    };
     assert_eq!(refused.kind(), io::ErrorKind::BrokenPipe);
 }
 
