@@ -5518,6 +5518,220 @@
     "raises": "OSError"
    },
    "listed": []
+  },
+  {
+   "name": "parent_over_limit_rooted",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": 22,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n// over the limit\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/lib.rs: source PosixPath('<root>/src/lib.rs') exceeds 22 bytes"
+   },
+   "listed": []
+  },
+  {
+   "name": "parent_within_limit_rooted",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n// over the limit\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "6a68bd9fa61bfdf6f258a409f327e270a1652dcf777e8c1d3002136d6cd8fdea"
+   ]
+  },
+  {
+   "name": "beside_over_limit_gated",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": 22,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod x;\n"
+    ],
+    [
+     "src/big.rs",
+     "fn big() {}\n// padding past the limit\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/big.rs: source PosixPath('<root>/src/big.rs') exceeds 22 bytes"
+   },
+   "listed": [
+    "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1"
+   ]
+  },
+  {
+   "name": "beside_within_limit_gated",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod x;\n"
+    ],
+    [
+     "src/big.rs",
+     "fn big() {}\n// padding past the limit\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1"
+   ]
+  },
+  {
+   "name": "beside_refused_gated",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod x;\n"
+    ],
+    [
+     "src/bad.rs",
+     "// path = nothing\nfn (\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/bad.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   },
+   "listed": [
+    "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1",
+    "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943"
+   ]
+  },
+  {
+   "name": "beside_parses_gated",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod x;\n"
+    ],
+    [
+     "src/bad.rs",
+     "// path = nothing\nfn f() {}\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1",
+    "03e95939f744974b208148c8412c55aacc837405575a7545ca020b675ec4be48"
+   ]
   }
  ],
  "rows": {
@@ -5574,6 +5788,7 @@
   "c65e47d212e9309ad9fcb5b7f65f1a92270102cd5a7d3a26b53a31a0ef5c340c": "production\titem\tfn plain\n",
   "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664": "gated\tmodule\tmod a\n",
   "d83ea60ee329ce81480c112b401ca07ce1107c5f431ef58c97e316ca831e95c2": "production\titem\tmod support\nproduction\tpath\tmod support = ./helper.rs\n",
+  "d8afcb4598ecf2652e32adf02354e0e2ce2f4ed3b0fd385d7f4192b921019524": "production\titem\tfn big\n",
   "dc44f3aad70bfb9841164547e7fdef3df6f0aa82bc88458d444873ce473db910": "gated\tmodule\tmod lib\nproduction\titem\tfn main\n",
   "dca712232c388d713beb2e8ccc16fdd4c8402f4bf111e08babb1793067b8ee30": "production\titem\tmod q\nproduction\tpath\tmod q = helper.rs\n",
   "e05c24920dff50fa6c59b5ebeb23bb580d29cc03043e3afbb6d2f88d4c29593b": "production\titem\tmod p\nproduction\tpath\tmod p = y.rs\n",

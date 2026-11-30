@@ -978,3 +978,22 @@ fn a_name_past_the_system_s_limit_is_a_fault() {
     );
     assert!(sentence.starts_with(&Text::from(prefix)), "{sentence:?}");
 }
+
+#[test]
+fn each_read_refusal_falls_alone_beside_a_walk_that_answers() {
+    for (refused_arm, taken, answer) in [
+        (
+            "parent_over_limit_rooted",
+            "parent_within_limit_rooted",
+            false,
+        ),
+        ("beside_over_limit_gated", "beside_within_limit_gated", true),
+        ("beside_refused_gated", "beside_parses_gated", true),
+    ] {
+        assert!(
+            matches!(agreed(refused_arm), Outcome::Refused(_)),
+            "{refused_arm}"
+        );
+        assert_eq!(agreed(taken), Outcome::Value(answer), "{taken}");
+    }
+}
