@@ -123,11 +123,16 @@ pub(super) fn replay_within(
     Ok(lines)
 }
 
+/// `unopened` is the stop of a replay whose fresh scratch top cannot be held. Where the open failed
+/// and the name still holds a directory of the effective user with no group or other bit, it removes
+/// that directory with `rmdir`, which takes no descriptor and so succeeds at the process's descriptor
+/// limit, and which leaves a directory that holds an entry. A recorded signal decides ahead of the
+/// sentence.
 pub(super) fn unopened(scratch: &Path, unheld: &Unheld, interrupt: &Interrupt) -> Stopped {
     let sentence = match unheld {
         Unheld::Unopened(error) => {
             if fs::symlink_metadata(scratch).is_ok_and(|status| own(&status)) {
-                let _ = removed(scratch);
+                let _ = fs::remove_dir(scratch);
             }
             format!(
                 "the scratch tree {} cannot be read: {error}",

@@ -811,6 +811,138 @@ fn a_judge_past_the_limit_is_killed_and_reaped_and_one_inside_it_is_not() {
     }
 }
 
+/// Set by [`stall`] once the thread that runs it is held, and cleared by its case.
+static STALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set by the case to end [`stall`].
+static RESUMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The handler of SIGUSR2 in the stalled-turn case: it holds the thread it runs on until [`RESUMED`]
+/// is set. It calls `poll`, which is async-signal-safe, with no descriptor as a pause of a millisecond,
+/// and sets `errno` back to the value it found.
+extern "C" fn stall(_signal: libc::c_int) {
+    use std::sync::atomic::Ordering;
+    // SAFETY: `__errno_location` returns the calling thread's `errno`, valid for the thread's life, and
+    // `poll` with no descriptor reads no memory of the caller.
+    unsafe {
+        let errno = libc::__errno_location();
+        let found = *errno;
+        STALLED.store(true, Ordering::SeqCst);
+        while !RESUMED.load(Ordering::SeqCst) {
+            libc::poll(std::ptr::null_mut(), 0, 1);
+        }
+        *errno = found;
+    }
+}
+
+/// The disposition of SIGUSR2 with [`stall`] as its handler until the drop sets back the one it found.
+struct Stalling(libc::sigaction);
+
+impl Stalling {
+    fn installed() -> Self {
+        // SAFETY: all-zero bytes are a valid `sigaction`; `stall` is async-signal-safe, and the call
+        // writes the disposition it replaces into `found`, which outlives it.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = stall as extern "C" fn(libc::c_int) as usize;
+            libc::sigemptyset(&mut action.sa_mask);
+            let mut found: libc::sigaction = std::mem::zeroed();
+            assert_eq!(libc::sigaction(libc::SIGUSR2, &action, &mut found), 0);
+            Self(found)
+        }
+    }
+}
+
+impl Drop for Stalling {
+    fn drop(&mut self) {
+        RESUMED.store(true, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: `self.0` is the disposition `sigaction` wrote at the install.
+        unsafe { libc::sigaction(libc::SIGUSR2, &self.0, std::ptr::null_mut()) };
+    }
+}
+
+/// A `LATE` judge records its process as [`SLEEPER`] does, waits for the file `log.go`, writes its
+/// receipt, leaves the mark `log.written` and exits.
+const LATE: &str = "read -r stat < /proc/$$/stat\nprintf '%s\\n' \"$stat\" > \"$REPLAY_LOG.tmp\"\n/bin/mv \"$REPLAY_LOG.tmp\" \"$REPLAY_LOG.started\"\nwhile [ ! -e \"$REPLAY_LOG.go\" ]; do /bin/sleep 0.01; done\n/bin/cp chaos/stored.json \"$5\" && : > \"$REPLAY_LOG.written\"\n";
+
+/// `exited` holds once the process `pid` of the start time `start` has ended and waits for its reap.
+fn exited(pid: u32, start: &str) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        pid_and_start(&stat).is_some_and(|(_, now)| now == start)
+            && stat[stat.rfind(')').map_or(0, |at| at + 1)..]
+                .split_whitespace()
+                .next()
+                == Some("Z")
+    })
+}
+
+fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    let begun = Instant::now();
+    while !holds() {
+        assert!(begun.elapsed() < Duration::from_secs(60), "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// The replay's thread is held in a signal handler from a time at which its judge runs until the limit
+/// has passed, so its next turn comes behind the limit whatever the host's load. In the first row the
+/// judge writes its receipt and exits while the thread is held and the limit has most of its time left:
+/// both streams end inside the limit, the turn behind it reads the exit, and the receipt is compared.
+/// The second row differs in the time of the judge's release alone, which comes once the limit has
+/// passed: the same receipt is written, both streams end behind the limit, and the row gets the limit's
+/// line.
+#[test]
+fn a_judge_that_ends_inside_the_last_pause_before_the_limit_is_compared_and_one_behind_it_is_not() {
+    use std::sync::atomic::Ordering;
+    const LIMIT: Duration = Duration::from_secs(2);
+    for inside in [true, false] {
+        let tree = Tree::new("replay-last-pause");
+        tree.stored(&held());
+        tree.judge(LATE);
+        STALLED.store(false, Ordering::SeqCst);
+        RESUMED.store(false, Ordering::SeqCst);
+        let stalling = Stalling::installed();
+        // SAFETY: `pthread_self` takes no argument and names the calling thread.
+        let replayer = unsafe { libc::pthread_self() };
+        let lines = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                until("the judge starts", || started(&tree).is_some());
+                let (pid, start) = started(&tree).expect("the judge started");
+                std::thread::sleep(Duration::from_millis(100));
+                // SAFETY: the scope joins this thread before the replaying thread, which is blocked in
+                // the scope, can end, so `replayer` names a live thread.
+                assert_eq!(unsafe { libc::pthread_kill(replayer, libc::SIGUSR2) }, 0);
+                until("the replaying thread is held", || {
+                    STALLED.load(Ordering::SeqCst)
+                });
+                let passed = Instant::now() + LIMIT + Duration::from_millis(50);
+                let behind = || Instant::now() >= passed;
+                if !inside {
+                    until("the limit passes", behind);
+                }
+                fs::write(tree.path("log.go"), "").expect("the judge is released");
+                until("the judge exits", || exited(pid, &start));
+                until("the limit passes", behind);
+                RESUMED.store(true, Ordering::SeqCst);
+            });
+            tree.replay_within(LIMIT, &Interrupt::new())
+        });
+        drop(stalling);
+        assert!(
+            tree.path("log.written").exists(),
+            "{inside}: the judge wrote its receipt"
+        );
+        let expected = if inside {
+            Vec::new()
+        } else {
+            vec![path_of(" cannot be replayed: the judge ran past 2 seconds")]
+        };
+        assert_eq!(lines, Ok(expected), "{inside}");
+        let (pid, start) = started(&tree).expect("the judge started");
+        assert!(gone(pid, &start), "{inside}: the judge {pid} is reaped");
+        assert_eq!(tree.scratch_trees(), Vec::<PathBuf>::new(), "{inside}");
+    }
+}
+
 #[test]
 fn the_replay_hands_each_judge_the_harness_wait() {
     let tree = Tree::new("replay-wait");
@@ -1643,15 +1775,19 @@ fn a_receipt_under_a_scratch_name_that_holds_another_directory_is_not_read() {
 #[test]
 fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahead_of_its_sentence()
 {
-    for (foreign, signal) in [
-        (false, None),
-        (false, Some(libc::SIGHUP)),
-        (true, None),
-        (true, Some(libc::SIGHUP)),
+    for (foreign, filled, signal) in [
+        (false, false, None),
+        (false, false, Some(libc::SIGHUP)),
+        (false, true, None),
+        (true, false, None),
+        (true, false, Some(libc::SIGHUP)),
     ] {
         let tree = Tree::new("replay-top-unopened");
         let scratch = tree.under().join("top");
-        fs::create_dir_all(scratch.join("chaos")).expect("the tree is made");
+        fs::create_dir(&scratch).expect("the top is made");
+        if filled {
+            fs::write(scratch.join("entry"), "").expect("the top gets an entry");
+        }
         fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).expect("set to 0700");
         let interrupt = Interrupt::new();
         if let Some(signal) = signal {
@@ -1679,8 +1815,8 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
         let expected = signal.map_or(Stopped::Scratch(sentence), |signal| {
             Stopped::Interrupted(Interrupted(signal))
         });
-        assert_eq!(stopped, expected, "{foreign} {signal:?}");
-        let left = if foreign {
+        assert_eq!(stopped, expected, "{foreign} {filled} {signal:?}");
+        let left = if foreign || filled {
             vec![scratch.clone()]
         } else {
             Vec::new()
@@ -1688,9 +1824,104 @@ fn a_scratch_tree_whose_open_fails_is_removed_and_a_recorded_signal_decides_ahea
         assert_eq!(
             tree.scratch_trees(),
             left,
-            "{foreign} {signal:?}: a directory of another owner stays and the replay's own is removed"
+            "{foreign} {filled} {signal:?}: a directory of another owner and one that holds an entry \
+             stay, and the replay's own empty top is removed"
         );
     }
+}
+
+const DESCRIPTOR_LIMIT_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_DESCRIPTOR_LIMIT_ROLE";
+
+/// `descriptor_limit` reads or sets the soft limit on the count of this process's descriptors.
+fn descriptor_limit(set: Option<libc::rlim_t>) -> libc::rlim_t {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes the limit into `limit`, and `setrlimit` reads it; both outlive the calls.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        let found = limit.rlim_cur;
+        if let Some(soft) = set {
+            limit.rlim_cur = soft;
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        }
+        found
+    }
+}
+
+/// The role runs the replay in a process of its own. With the value `limited` it first opens a file,
+/// which takes the lowest free descriptor, and sets the soft limit to that descriptor plus one, so
+/// every later open in the process fails with `EMFILE`; the replay then makes its scratch top and
+/// cannot open it. The role sets the limit back before it lists the scratch parent. The other value
+/// leaves the limit alone, and the same tree is judged.
+#[test]
+fn a_scratch_top_that_cannot_be_opened_at_the_descriptor_limit_is_removed() {
+    use std::os::fd::AsRawFd;
+    if let Some(arm) = std::env::var_os(DESCRIPTOR_LIMIT_ROLE) {
+        let tree = Tree::new("replay-descriptor-limit");
+        tree.stored(&held());
+        tree.judge(COPY);
+        let (root, under, environ) = (tree.root(), tree.under(), tree.environ());
+        let lowest = fs::File::open("/dev/null").expect("the null device opens");
+        let ceiling = libc::rlim_t::try_from(lowest.as_raw_fd()).expect("a descriptor") + 1;
+        let found = (arm == "limited").then(|| descriptor_limit(Some(ceiling)));
+        let result = replay(&root, &under, &environ, &Interrupt::new());
+        if let Some(found) = found {
+            descriptor_limit(Some(found));
+        }
+        let left = tree.scratch_trees();
+        let refusal = std::io::Error::from_raw_os_error(libc::EMFILE).to_string();
+        let code = match result {
+            Err(Stopped::Scratch(sentence))
+                if sentence.starts_with(&format!(
+                    "the scratch tree {}/chaos-replay-",
+                    under.display()
+                )) && sentence.ends_with(&format!(" cannot be read: {refusal}"))
+                    && tree.calls() == 0 =>
+            {
+                if left.is_empty() {
+                    0
+                } else {
+                    5
+                }
+            }
+            Ok(lines) if lines.is_empty() && tree.calls() == 1 && left.is_empty() => 4,
+            _ => 3,
+        };
+        drop(tree);
+        std::process::exit(code);
+    }
+    let name = module_path!()
+        .split_once("::")
+        .map_or("", |(_, rest)| rest)
+        .to_owned()
+        + "::a_scratch_top_that_cannot_be_opened_at_the_descriptor_limit_is_removed";
+    let role = |arm: &str| {
+        let output =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"))
+                .args([name.as_str(), "--exact", "--test-threads=1"])
+                .env(DESCRIPTOR_LIMIT_ROLE, arm)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("the role runs");
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (code, stderr) = role("limited");
+    assert_eq!(
+        code,
+        Some(0),
+        "the top that cannot be opened is removed, 5 where it stays: {stderr}"
+    );
+    let (code, stderr) = role("free");
+    assert_eq!(
+        code,
+        Some(4),
+        "the same tree with descriptors free is judged: {stderr}"
+    );
 }
 
 #[test]

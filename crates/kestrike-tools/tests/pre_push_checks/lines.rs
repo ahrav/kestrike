@@ -605,7 +605,7 @@ fn the_origin_main_probe_and_the_merge_base_read_the_name_differently() {
 
 /// The presence of a self-test or of the host stop controller's cases is read only where an input of it
 /// changed and none of its own files did: an unrelated edit at a tip that holds both asks Git for the
-/// replay and for neither.
+/// links check's script, which the trace records, and for neither of them.
 #[test]
 fn an_unrelated_edit_reads_no_self_test_presence() {
     if let Some(row) = child() {
@@ -643,7 +643,7 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
     assert!(
         lookups
             .iter()
-            .any(|line| line.contains("chaos/ledger.json")),
+            .any(|line| line.contains("scripts/model-links.py")),
         "{traced}"
     );
     assert!(
@@ -653,6 +653,74 @@ fn an_unrelated_edit_reads_no_self_test_presence() {
                 || line.contains("tests/gameday_judge.rs")),
         "{traced}"
     );
+}
+
+/// One ref line reads at its tip the presence of `chaos/ledger.json`, the file the contract check and the
+/// replay both ask for, at most once: once where the line has no comparison base, once where a path
+/// under `chaos/` changed from its base, and never for an edit outside `chaos/`. The two rows that read
+/// it plan both checks, and the row that does not read it plans neither.
+#[test]
+fn a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts() {
+    if let Some(row) = child() {
+        let plan = planned(&[line(&row.get("HEAD"), &row.get("REMOTE"))]);
+        let planned: Vec<Check> = checks(&plan)
+            .into_iter()
+            .flat_map(|(_, checks)| checks)
+            .collect();
+        let both = row.get("BOTH") == "yes";
+        assert_eq!(
+            (
+                planned.contains(&Check::Contract),
+                planned.contains(&Check::Replay)
+            ),
+            (both, both),
+            "{planned:?}"
+        );
+        return;
+    }
+    for (name, edited, based, reads) in [
+        ("unrelated", "crates/plain.rs", true, 0),
+        ("chaos", "chaos/READINESS.md", true, 1),
+        ("unbased", "crates/plain.rs", false, 1),
+    ] {
+        let (repository, _) = fixture(&format!("ledger-reads-{name}"));
+        let base = repository.commit(&[("chaos/ledger.json", "{}\n")]);
+        let head = repository.commit(&[(edited, "edited\n")]);
+        if !based {
+            repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+        }
+        let trace = repository.top.join("../trace");
+        repository.in_child_with(
+            &repository.top,
+            &id(
+                module_path!(),
+                "a_ref_line_reads_the_ledger_s_presence_once_and_only_where_the_answer_counts",
+            ),
+            &[
+                ("HEAD", &head),
+                ("REMOTE", if based { &base } else { ZERO }),
+                ("BOTH", if reads == 0 { "no" } else { "yes" }),
+            ],
+            &[("GIT_TRACE", trace.as_os_str())],
+        );
+        let traced = std::fs::read_to_string(&trace).expect("the trace reads");
+        let lookups: Vec<&str> = traced
+            .lines()
+            .filter(|line| line.contains("trace: built-in: git cat-file -e"))
+            .collect();
+        assert!(
+            !lookups.is_empty(),
+            "{name}: the trace records the plan's presence reads: {traced}"
+        );
+        assert_eq!(
+            lookups
+                .iter()
+                .filter(|line| line.contains("chaos/ledger.json"))
+                .count(),
+            reads,
+            "{name}: {lookups:#?}"
+        );
+    }
 }
 
 /// A ref line's local and remote fields are full object ids of 40 or 64 hexadecimal digits. A line with

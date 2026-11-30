@@ -1784,7 +1784,10 @@ require:
   `mkdir` of mode 0700, stopping where the name holds another entry. It
   refuses a scratch parent that belongs to another account than the effective
   user and root, and one that group or others can write without the sticky
-  bit, since such a user can rename the parent's entries. It holds the scratch
+  bit, since such a user can rename the parent's entries. It checks the
+  scratch parent itself and no directory above it: a user who can write a
+  directory above the parent can replace the parent, so name a scratch parent
+  below directories that only the starter and root can write. It holds the scratch
   tree it made open and requires a directory of the effective user with no
   group or other bit there, so the scratch parent must create directories that
   report that user and the mode 0700 the replay asks for: an NFS export that

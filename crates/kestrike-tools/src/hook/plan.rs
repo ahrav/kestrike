@@ -285,7 +285,8 @@ fn changed_paths(reads: Reads<'_>, base: &Text, local: &Text) -> Result<Vec<Stri
 
 /// `unbased_checks` are the checks of a tip with no comparison base: every check, the links checks unless
 /// the tip holds neither the registry nor its check, and each check that asks for a file only where the tip
-/// holds it, the replay only beside the contract.
+/// holds it, the replay only beside the contract. Where the replay asks for the file the contract check
+/// asks for, the one read of that file's presence answers for both.
 fn unbased_checks(
     reads: Reads<'_>,
     local: &Text,
@@ -295,10 +296,12 @@ fn unbased_checks(
     if links.is_none_or(|links| !links.is_empty()) {
         checks.extend([Check::Links, Check::LinksSelfTest]);
     }
-    if holds_check(reads, local, Check::Contract)? {
+    let contract = holds_check(reads, local, Check::Contract)?;
+    if contract {
         checks.push(Check::Contract);
     }
-    if holds_check(reads, local, Check::Contract)? && holds_check(reads, local, Check::Replay)? {
+    let shared = Check::Replay.row().held == Check::Contract.row().held;
+    if contract && (shared || holds_check(reads, local, Check::Replay)?) {
         checks.push(Check::Replay);
     }
     for check in [Check::Judges, Check::Gameday, Check::HostStop] {
@@ -310,8 +313,8 @@ fn unbased_checks(
 }
 
 /// `based_checks` are the checks `paths`, changed from `base` to `local`, require. It reads whether the tip
-/// holds the replay on every line, and each other check's file only where a change to that check's inputs
-/// makes the answer count.
+/// holds a check's file only where a change to that check's inputs makes the answer count: the replay's
+/// where a path at or under `chaos` changed.
 fn based_checks(
     reads: Reads<'_>,
     base: &Text,
@@ -325,7 +328,7 @@ fn based_checks(
     let ignore_changed = changes_ignore(reads, base, local, paths)?;
     let held = Held {
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
-        replay: holds_check(reads, local, Check::Replay)?,
+        replay: chaos_change(paths) && holds_check(reads, local, Check::Replay)?,
         gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
