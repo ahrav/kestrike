@@ -474,7 +474,8 @@ fn macro_tokens(source: &str, items: &[(usize, &Entry)], at: usize) -> Option<us
 }
 
 /// Whether the attribute whose bracket group is `group` names `path`: its first entry is `path`, or
-/// it is `cfg_attr` and its parenthesis group holds `path` directly before `=` at any depth.
+/// it is `cfg_attr` and its parenthesis group holds `path` directly before `=` at any depth outside a
+/// macro's tokens.
 fn names_path(source: &str, tokens: &Tokens, group: usize) -> bool {
     let held = direct(tokens, Some(group));
     match held.as_slice() {
@@ -483,16 +484,26 @@ fn names_path(source: &str, tokens: &Tokens, group: usize) -> bool {
             if ident(source, first) == Some("cfg_attr")
                 && bracket(second) == Some(Bracket::Parenthesis) =>
         {
-            let entries = tokens.entries();
-            let end = second.range().end;
-            (list + 1..entries.len())
-                .take_while(|&index| entries[index].range().start < end)
-                .any(|index| {
-                    ident(source, &entries[index]) == Some("path")
-                        && entries.get(index + 1).is_some_and(|next| {
-                            next.group() == entries[index].group() && sign(source, next, "=")
-                        })
-                })
+            let mut groups = vec![*list];
+            while let Some(group) = groups.pop() {
+                let items = direct(tokens, Some(group));
+                let hidden: BTreeSet<usize> = (0..items.len())
+                    .filter_map(|at| macro_tokens(source, &items, at))
+                    .collect();
+                for (at, &(index, entry)) in items.iter().enumerate() {
+                    if ident(source, entry) == Some("path")
+                        && items
+                            .get(at + 1)
+                            .is_some_and(|(_, next)| sign(source, next, "="))
+                    {
+                        return true;
+                    }
+                    if bracket(entry).is_some() && !hidden.contains(&at) {
+                        groups.push(index);
+                    }
+                }
+            }
+            false
         }
         _ => false,
     }
@@ -624,36 +635,26 @@ fn declaration_at(
     })
 }
 
-/// Each thread caches at most `KEPT` results of [`declarations`].
+/// Each thread keeps the results of [`rust_tokens::read`] for at most `KEPT` texts.
 const KEPT: usize = 16;
 
-type Kept = (String, bool, Result<Rc<Declarations>, rust_tokens::Refusal>);
+type Kept = (String, Result<Rc<Tokens>, rust_tokens::Refusal>);
 
 thread_local! {
-    static KEPT_READINGS: RefCell<VecDeque<Kept>> = const { RefCell::new(VecDeque::new()) };
+    static KEPT_TABLES: RefCell<VecDeque<Kept>> = const { RefCell::new(VecDeque::new()) };
 }
 
-/// Returns the cached reading of `source` with the same `live`, or runs `read`, caches its result and
-/// evicts the oldest reading past [`KEPT`]. A cache hit equals a fresh result where `source` and
-/// `live` determine the result of `read`.
-fn kept_declarations(
-    source: &str,
-    live: bool,
-    read: impl FnOnce() -> Result<Declarations, rust_tokens::Refusal>,
-) -> Result<Rc<Declarations>, rust_tokens::Refusal> {
-    KEPT_READINGS.with(|kept| {
+fn kept_tokens(source: &str) -> Result<Rc<Tokens>, rust_tokens::Refusal> {
+    KEPT_TABLES.with(|kept| {
         let mut kept = kept.borrow_mut();
-        if let Some((_, _, found)) = kept
-            .iter()
-            .find(|(text, read_live, _)| *read_live == live && text == source)
-        {
+        if let Some((_, found)) = kept.iter().find(|(text, _)| text == source) {
             return found.clone();
         }
-        let found = read().map(Rc::new);
+        let found = rust_tokens::read(source).map(Rc::new);
         if kept.len() == KEPT {
             kept.pop_front();
         }
-        kept.push_back((source.to_owned(), live, found.clone()));
+        kept.push_back((source.to_owned(), found.clone()));
         found
     })
 }
@@ -662,7 +663,7 @@ fn declarations(
     source: &str,
     production: Option<&str>,
 ) -> Result<Declarations, rust_tokens::Refusal> {
-    let tokens = rust_tokens::read(source)?;
+    let tokens = kept_tokens(source)?;
     let entries = tokens.entries();
     let live =
         |entry: &Entry| production.is_none_or(|text| in_production(text, entry.range().start));
@@ -693,12 +694,18 @@ fn declarations(
                         .filter(|&index| live(&entries[index]))
                         .any(|index| {
                             let entry = &entries[index];
+                            if keyword(source, entry, "mod") {
+                                return true;
+                            }
+                            if !sign(source, entry, "#") {
+                                return false;
+                            }
                             let siblings: Vec<(usize, &Entry)> = (index
                                 ..entries.len().min(index + 3))
                                 .take_while(|&next| entries[next].group() == entry.group())
                                 .map(|next| (next, &entries[next]))
                                 .collect();
-                            keyword(source, entry, "mod") || path_attribute(&siblings, 0).is_some()
+                            path_attribute(&siblings, 0).is_some()
                         });
                     found
                         .macros
@@ -773,9 +780,7 @@ fn modules(
     } else {
         (source.to_owned(), code(source))
     };
-    let read = kept_declarations(source, live, || {
-        declarations(source, live.then_some(text.as_str()))
-    })?;
+    let read = declarations(source, live.then_some(text.as_str()))?;
     let mut found = Modules {
         moved: read.inner.contains(&None),
         ..Modules::default()

@@ -4245,6 +4245,42 @@ fn a_macro_holding_a_raw_path_attribute_is_refused() {
     }
 }
 
+#[test]
+fn a_path_among_a_macro_s_tokens_in_a_cfg_attr_is_no_path_attribute() {
+    let child = "crates/kestrike/src/storage";
+    let unread = format!("{STORAGE} holds a path attribute the scope rule cannot read");
+    let marker = in_macro(1);
+    let read = |source: &str, live: bool| loads(&top(), STORAGE, child, source, live);
+    for live in [false, true] {
+        let stringified = read(
+            "#[cfg_attr(loom, doc = stringify!(path = \"x\"))]\nmod steps;\n",
+            live,
+        );
+        assert_eq!(stringified.refusals, vec![], "live {live}");
+        assert_eq!(
+            stringified
+                .bare
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            [
+                "crates/kestrike/src/storage/steps.rs",
+                "crates/kestrike/src/storage/steps/mod.rs"
+            ],
+            "live {live}"
+        );
+        let direct = read("#[cfg_attr(loom, path = \"x\")]\nmod steps;\n", live);
+        assert_eq!(messages(&direct.refusals), [unread.as_str()], "live {live}");
+        let in_a_macro = read(
+            "m! { #[cfg_attr(loom, doc = stringify!([] path = \"x\"))] fn f() {} }\n",
+            live,
+        );
+        assert_eq!(in_a_macro.refusals, vec![], "live {live}");
+        let marked = read("m! { #[cfg_attr(loom, path = \"x\")] fn f() {} }\n", live);
+        assert_eq!(messages(&marked.refusals), [marker.as_str()], "live {live}");
+    }
+}
+
 fn in_macro(line: usize) -> String {
     format!(
         "{STORAGE}:{line}: a module declaration inside a macro's tokens, which the scope rule cannot \
