@@ -414,10 +414,23 @@ mod cases {
         let limit = Duration::from_millis(300);
         let begun = Instant::now();
         let writer = started(&fifo, TEXT);
+        let environment = fs::read(format!("/proc/{}/environ", writer.id()));
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             finished(&fifo, writer, limit);
         }));
         let lasted = begun.elapsed();
+        let inherited = fs::read("/proc/self/environ").expect("this process's environment reads");
+        assert!(
+            inherited
+                .windows(LIMITED_AT.len())
+                .any(|name| name == LIMITED_AT.as_bytes()),
+            "this process started with a variable that a child inherits"
+        );
+        assert_eq!(
+            environment.expect("the held writer's environment reads"),
+            b"",
+            "the writer started with an empty environment"
+        );
         assert_eq!(
             refusal(ended),
             format!(
