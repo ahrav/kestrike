@@ -95,16 +95,14 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
 /// fresh handle holds no `sent_at`, which makes the first read due at once after the tenure crosses the boundary.
 pub struct Renewal<'c> {
     client: &'c mut dyn ShardRead,
-    volume: VolumeId,
     sent_at: Option<u64>,
 }
 
 impl<'c> Renewal<'c> {
-    /// `volume` identifies the tenure's attached active volume.
-    pub fn new<S: Store, L: WatermarkLog>(client: &'c mut Client<S, L>, volume: VolumeId) -> Self {
+    /// A shard record must name the tenure session's active volume to renew the window.
+    pub fn new<S: Store, L: WatermarkLog>(client: &'c mut Client<S, L>) -> Self {
         Self {
             client,
-            volume,
             sent_at: None,
         }
     }
@@ -133,10 +131,11 @@ impl<'c> Renewal<'c> {
         }
         let sent_at = tenancy.sample(now_us);
         self.sent_at = Some(sent_at);
-        let (shard, target) = (tenancy.session().shard(), tenancy.session().target());
+        let session = tenancy.session();
+        let (shard, target, volume) = (session.shard(), session.target(), session.active());
         let read = self.client.read_shard(shard);
         let event = match &read {
-            Ok(read) if names(read.value(), shard, target, self.volume) => {
+            Ok(read) if names(read.value(), shard, target, volume) => {
                 #[cfg(test)]
                 let sent_at = plant::answered(tenancy, sent_at, now_us);
                 Event::Refresh { at: sent_at }

@@ -258,7 +258,7 @@ fn an_outage_from_the_crossing_holds_the_bring_up_until_a_naming_read_opens_the_
     let outage = 3 * DELTA;
     world.timed.outage.set((0, outage));
     let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client, volume());
+    let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
         while world.now() < outage {
@@ -318,7 +318,7 @@ fn from_live_a_read_gap_past_the_window_or_a_failed_read_stops_admission_and_a_n
  {
     let world = World::new();
     let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client, volume());
+    let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
         rise(&mut owner, &control, &gate, &mut renewal, &world);
@@ -389,7 +389,7 @@ struct Judged {
 fn judged(edit: impl FnOnce(&mut ShardRecord)) -> Judged {
     let world = World::new();
     let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client, volume());
+    let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
         rise(&mut owner, &control, &gate, &mut renewal, &world);
@@ -397,7 +397,7 @@ fn judged(edit: impl FnOnce(&mut ShardRecord)) -> Judged {
         rewrite(&world.store, edit);
         advance(&mut owner, &world, STEP);
         let mut fresh = world.client();
-        let read = Renewal::new(&mut fresh, volume()).read(&mut owner, world.now());
+        let read = Renewal::new(&mut fresh).read(&mut owner, world.now());
         let judged = (
             owner.authority_state(),
             owner.authority_withdrawal(),
@@ -407,7 +407,7 @@ fn judged(edit: impl FnOnce(&mut ShardRecord)) -> Judged {
         rewrite(&world.store, |record| *record = original);
         advance(&mut owner, &world, STEP);
         let mut again = world.client();
-        let reread = Renewal::new(&mut again, volume()).read(&mut owner, world.now());
+        let reread = Renewal::new(&mut again).read(&mut owner, world.now());
         assert_eq!(reread, Ok(()), "the naming record reads");
         Judged {
             read,
@@ -532,7 +532,7 @@ fn control_a_comparison_that_names_every_record_keeps_a_deposed_owner_admitting(
 fn slow_naming_answer() {
     let world = World::new();
     let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client, volume());
+    let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
         rise(&mut owner, &control, &gate, &mut renewal, &world);
@@ -590,7 +590,7 @@ fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
     inline(|| {
         cross(&mut owner, &control, &gate, &world);
         let mut naming_client = world.client();
-        let mut naming = Renewal::new(&mut naming_client, volume());
+        let mut naming = Renewal::new(&mut naming_client);
         let rising = turn(&mut owner, &control, &gate, Some(&mut naming), &world);
         assert_eq!(rising, Rising::Initializing);
         let opened = naming.sent_at().expect("the naming read");
@@ -599,7 +599,7 @@ fn turned<S: Store, L: crate::storage::store::WatermarkLog>(
             (Some(opened), Some(opened + DELTA), None)
         );
         world.clock.set(world.now() + PERIOD);
-        let mut renewal = Renewal::new(&mut client, volume());
+        let mut renewal = Renewal::new(&mut client);
         let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), &world);
         let sent_at = renewal.sent_at().expect("the read under test");
         assert_eq!(owner.authority_flip(), None, "no read requests a flip");
@@ -771,7 +771,7 @@ fn the_owner_poll_of_a_record_basis_tenure_answers_from_the_records_and_never_co
     use crate::storage::PolledReport;
     let world = World::new();
     let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client, volume());
+    let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
         rise(&mut owner, &control, &gate, &mut renewal, &world);
@@ -883,7 +883,7 @@ fn a_read_on_a_report_basis_volume_sends_nothing_and_keeps_its_window() {
     ));
     let store = Shared::new();
     let mut client = Client::open(store.clone(), MemLog::default()).expect("a client");
-    let mut renewal = Renewal::new(&mut client, volume());
+    let mut renewal = Renewal::new(&mut client);
     assert_eq!(renewal.read(&mut attached, 0), Ok(()));
     assert!(
         !renewal.due(&attached),
@@ -899,7 +899,7 @@ fn held_final_reset(degrade: impl Fn(&World), heal: impl Fn(&World)) {
     use crate::storage::Operation;
     let world = World::new();
     let mut client = world.client();
-    let mut renewal = Renewal::new(&mut client, volume());
+    let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
         let mut writes = Vec::new();

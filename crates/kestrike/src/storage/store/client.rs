@@ -268,6 +268,10 @@ impl Bumped {
         self.committed.value.attempts - 1
     }
 
+    pub fn active(&self) -> crate::failover::records::VolumeId {
+        self.committed.value.active
+    }
+
     /// The shard record at the version the bump committed.
     pub fn committed(&self) -> &Read<ShardRecord> {
         &self.committed
