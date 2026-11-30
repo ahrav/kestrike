@@ -1386,13 +1386,26 @@ fn held_chunks_exhaust_the_response_pool_and_a_live_read_waits_without_failing()
     assert_eq!(delivered.bytes, first.payload[start as usize..]);
 }
 
+/// Requires that `disk`, which a refused attach returned, is the driver half of `control`'s device: a call on it reaches that control.
+fn returned_driver(disk: &mut SimDisk, control: &SimControl) {
+    let calls = control.driver_calls();
+    super::super::device::Disk::service(disk);
+    assert_eq!(
+        control.driver_calls(),
+        calls + 1,
+        "the refusal returns the driver it was given"
+    );
+}
+
 #[test]
 fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
     let arena = arena();
+    // Whether the storage under attach is claimed: no refusal changes the attach bit.
+    let claimed = std::cell::Cell::new(false);
     let refuse = |storage: &Storage<TestPlatform>, depth: u16, tick: TickConfig| {
         // A device every storage here fits, so the geometry checks past the
         // device's capacity are the ones refused.
-        let (disk, _control) = device_sized(1, 1 << 30);
+        let (disk, control) = device_sized(1, 1 << 30);
         let mut budget = EngineBudget::new(1 << 24);
         let before = budget;
         let refused = Volume::attach(
@@ -1406,11 +1419,20 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
             &mut budget,
         )
         .err()
-        .map(|(error, _)| error);
+        .map(|(error, mut disk)| {
+            returned_driver(&mut disk, &control);
+            error
+        });
         assert_eq!(budget, before);
+        assert_eq!(
+            storage.volume_attached(),
+            claimed.get(),
+            "a refusal leaves the attach bit as it was"
+        );
         refused
     };
     let storage = storage(2);
+    assert!(!storage.volume_attached(), "a fresh storage is unclaimed");
     for zero in [
         TickConfig {
             submit_burst: 0,
@@ -1471,7 +1493,7 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
     );
     // Read-response buffers of half a window cannot hold the window that
     // carries the local header and the first payload chunk.
-    let (disk, _control) = device_sized(1, 1 << 30);
+    let (disk, control) = device_sized(1, 1 << 30);
     let mut budget = EngineBudget::new(1 << 24);
     let half_reads = arena_with_read_len(CHUNK / 2);
     let refused = Volume::attach(
@@ -1484,15 +1506,20 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
         TICK,
         &mut budget,
     );
+    let refused = refused.err().map(|(error, mut disk)| {
+        returned_driver(&mut disk, &control);
+        error
+    });
     assert_eq!(
-        refused.err().map(|(error, _)| error),
+        refused,
         Some(AttachError::ReadCommandFit {
             needed: u64::from(CHUNK),
             limit: u64::from(CHUNK / 2)
         })
     );
     assert_eq!(budget, EngineBudget::new(1 << 24));
-    let (disk, _control) = device(1);
+    assert!(!storage.volume_attached());
+    let (disk, control) = device(1);
     let mut tight = EngineBudget::new(64);
     let refused = Volume::attach(
         &storage,
@@ -1504,18 +1531,58 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
         TICK,
         &mut tight,
     );
-    let refused = refused.err().map(|(error, _)| error);
+    let refused = refused.err().map(|(error, mut disk)| {
+        returned_driver(&mut disk, &control);
+        error
+    });
     assert!(matches!(refused, Some(AttachError::Envelope(_))));
-    assert_eq!(tight.used(), 0);
-    let (volume, _control) = attach(&storage, &arena, TICK);
+    assert_eq!(tight, EngineBudget::new(64));
+    assert!(
+        !storage.volume_attached(),
+        "the refused attaches left the storage unclaimed"
+    );
+    // The attach `attach` makes, with its budget read before the bootstrap.
+    let (disk, control) = device(7);
+    let mut budget = EngineBudget::new(1 << 24);
+    let mut volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+        &mut budget,
+    )
+    .map_err(|(error, _)| error)
+    .expect("valid inputs attach an unclaimed storage");
+    assert!(budget.used() > 0, "the attach charges the budget");
+    assert!(storage.volume_attached(), "the attach claims the storage");
+    claimed.set(true);
+    bootstrap(&mut volume, &control);
+    // On a claimed storage a check of the inputs still comes first, and the claim last.
+    let zero_tick = TickConfig {
+        submit_burst: 0,
+        ..TICK
+    };
     assert_eq!(
         refuse(&storage, DEPTH, TICK),
         Some(AttachError::AlreadyAttached)
+    );
+    assert_eq!(
+        refuse(&storage, DEPTH, zero_tick),
+        Some(AttachError::ZeroTickField),
+        "while the volume lives"
     );
     assert_eq!(volume.release().map_err(|_| ()), Ok(Quiesced::AllReturned));
     assert_eq!(
         refuse(&storage, DEPTH, TICK),
         Some(AttachError::AlreadyAttached)
+    );
+    assert_eq!(
+        refuse(&storage, DEPTH, zero_tick),
+        Some(AttachError::ZeroTickField),
+        "after the release"
     );
     assert!(
         storage.volume_attached(),
@@ -2010,38 +2077,98 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
     assert_eq!(delivered.ranges.len(), 4, "one chunk per 12 KiB command");
 }
 
+/// Writes `buffer` on `set`, whose object's slot is `slot`, while the volume has no write room, and
+/// requires the refusal to change nothing: `TableFull` with the same buffer and every byte of it back, no
+/// right installed in the slot's word, no command at the device, and the table's free and pending slots,
+/// the token map's entries, the set's progress and the room as they were. Returns the buffer.
+fn refused_for_room<'a>(
+    storage: &Storage<TestPlatform>,
+    volume: &mut TestVolume<'_, 'a>,
+    control: &SimControl,
+    (set, slot): (WriteSet, usize),
+    mut buffer: Buffer<'a>,
+) -> Buffer<'a> {
+    let pool = storage.live_pool().expect("live");
+    buffer.bytes_mut()[..8].copy_from_slice(b"no-room!");
+    let memory = buffer.bytes().as_ptr();
+    let bytes = buffer.bytes().to_vec();
+    let word = pool.word(slot);
+    let writes = control.accepted(Operation::Write);
+    let table = volume.table_report();
+    // Each table slot's token, owner and units, in slot order.
+    let mapped = format!("{:?}", volume.tokens);
+    let progress = volume.write_progress(set).expect("live");
+    assert_eq!(volume.write_room(), 0, "no write room before the call");
+    let (buffer, refusal) = write(volume, set, buffer, 0).expect_err("no room");
+    assert_eq!(refusal, Refusal::TableFull { abandoned: 0 });
+    assert!(
+        buffer.bytes().as_ptr() == memory && buffer.bytes() == &bytes[..],
+        "the same buffer comes back with every byte as it was"
+    );
+    assert_eq!(pool.word(slot), word, "no right was installed");
+    assert_eq!(
+        control.accepted(Operation::Write),
+        writes,
+        "the refused command never reached the device"
+    );
+    let after = volume.table_report();
+    assert_eq!(
+        (after.free_slots, after.pending),
+        (table.free_slots, table.pending),
+        "the table is as it was"
+    );
+    assert_eq!(
+        format!("{:?}", volume.tokens),
+        mapped,
+        "every token keeps its owner and units"
+    );
+    assert_eq!(volume.write_progress(set).expect("live"), progress);
+    assert_eq!(volume.write_room(), 0, "no write room after the call");
+    buffer
+}
+
 /// WRITE-ROOM: with no metadata command staged, writes hold every slot of the write share,
 /// `depth - read_commands - metadata_commands`, and the metadata slot, then
 /// refuse the next write `TableFull` with its buffer back and the set
-/// unchanged, while the table still has the read share free.
+/// unchanged, while the table still has the read share free. A set with
+/// nothing outstanding is refused the same way before its right is installed.
 #[test]
 fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     let storage = storage(2);
     let arena = arena_with(2, 9);
-    let (mut volume, _control) = attach(&storage, &arena, TICK);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
     assert_eq!(volume.write_share(), u32::from(DEPTH) - 3);
     assert_eq!(
         volume.write_room(),
         u32::from(DEPTH) - 2,
         "the write share and the unclaimed metadata slot"
     );
+    let staged = volume.report().metadata_submitted;
     let (_first, set) = write_set(&storage, &mut volume, 13);
     for offset in 0..3 {
         let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-        write(&mut volume, set, buffer, offset * 4).expect("a free table slot");
+        let written = write(&mut volume, set, buffer, offset * 4).map_err(|(_, refusal)| refusal);
+        assert_eq!(written, Ok(BUFFER), "a free table slot");
     }
     let mut others = Vec::new();
     // Two read commands leave the writes `DEPTH - 2` slots while no metadata command claims its slot.
     for _ in 3..DEPTH - 2 {
         let (reservation, other) = write_set(&storage, &mut volume, 1);
         let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-        write(&mut volume, other, buffer, 0).expect("a free table slot");
+        let written = write(&mut volume, other, buffer, 0).map_err(|(_, refusal)| refusal);
+        assert_eq!(written, Ok(IO_UNIT as u32), "a free table slot");
         others.push(reservation);
     }
     let before = volume.write_progress(set).expect("live");
     assert_eq!(
         before.outstanding_units, 12,
         "three outstanding commands of four units"
+    );
+    assert_eq!(volume.write_room(), 0, "the writes hold the whole room");
+    assert_eq!(
+        volume.table_report().pending,
+        u32::from(DEPTH) - 2,
+        "every write is pending"
     );
     let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
     let (buffer, refusal) = write(&mut volume, set, buffer, 12).expect_err("full");
@@ -2054,6 +2181,35 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
         2,
         "the read share stays free"
     );
+
+    // The refusal precedes the install of a set's right: a set with nothing outstanding gets the same
+    // buffer back and its slot's word is as it was.
+    let (fresh, late) = write_set(&storage, &mut volume, 1);
+    let slot = fresh.id().slot_index();
+    assert_eq!(
+        super::super::word::refs(storage.live_pool().expect("live").word(slot)),
+        0,
+        "the fresh set's slot counts no right"
+    );
+    assert_eq!(
+        volume
+            .write_progress(late)
+            .expect("live")
+            .outstanding_commands,
+        0,
+        "the fresh set has nothing outstanding"
+    );
+    let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
+    assert_eq!(
+        control.accepted(Operation::Write),
+        usize::from(DEPTH) - 2,
+        "the device holds the writes that filled the room and no other"
+    );
+    assert_eq!(
+        volume.report().metadata_submitted,
+        staged,
+        "no metadata command reached the device"
+    );
     drop(buffer);
 }
 
@@ -2061,7 +2217,8 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
 /// lowers the write room at once and stays staged, with the read share free,
 /// until a write reaches its terminal; the tick that applies that terminal
 /// submits the command, and the writes take the slot again only after the
-/// command ended.
+/// command ended. While the command waits staged the writes hold one command
+/// more than the write share, and the room is zero and a write is refused.
 #[test]
 fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     use super::super::checkpoint::PossiblyNamed;
@@ -2109,6 +2266,21 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         2,
         "the read share stays free while the command waits"
     );
+    // The writes hold one command more than the write share while the staged command claims the
+    // metadata slot: the room is zero, not the share less the held writes, and a write is refused.
+    assert_eq!(volume.write_share() + 1, held.len() as u32);
+    assert_eq!(
+        volume.write_room(),
+        0,
+        "writes held above the share leave no room"
+    );
+    let (fresh, late) = write_set(&storage, &mut volume, 1);
+    let slot = fresh.id().slot_index();
+    let pool = storage.live_pool().expect("live");
+    let clean = pool.word(slot);
+    assert_eq!(super::super::word::refs(clean), 0);
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+    let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
     control.release(held.pop().expect("a held write"));
     step(&mut volume, &control, &mut out);
     assert_eq!(
@@ -2116,11 +2288,13 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         submitted + 1,
         "the command takes the slot the write's terminal freed"
     );
+    assert_eq!(
+        control.accepted(Operation::Read),
+        1,
+        "the command is the device's one read"
+    );
     assert_eq!(volume.write_room(), 0, "a claimed slot admits no write");
-    let (_late, late) = write_set(&storage, &mut volume, 1);
-    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
-    let (buffer, refusal) = write(&mut volume, late, buffer, 0).expect_err("claimed");
-    assert_eq!(refusal, Refusal::TableFull { abandoned: 0 });
+    let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
     let done = (0..100).find_map(|_| {
         step(&mut volume, &control, &mut out);
         volume.take_unit()
@@ -2131,7 +2305,37 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         1,
         "the ended command returns its slot to the writes"
     );
-    write(&mut volume, late, buffer, 0).expect("the returned slot");
+    // The write with one slot of room is accepted, installs its set's right, reaches the device and
+    // takes the room's last slot.
+    let writes = control.accepted(Operation::Write);
+    let table = volume.table_report();
+    assert_eq!(
+        write(&mut volume, late, buffer, 0).ok(),
+        Some(IO_UNIT as u32)
+    );
+    assert_eq!(
+        pool.word(slot),
+        clean + super::super::word::REF,
+        "the accepted write installs its set's one right"
+    );
+    assert_eq!(control.accepted(Operation::Write), writes + 1);
+    let after = volume.table_report();
+    assert_eq!(
+        (after.free_slots, after.pending),
+        (table.free_slots - 1, table.pending + 1),
+        "the write takes a table slot"
+    );
+    assert_eq!(
+        volume.write_room(),
+        0,
+        "the write takes the room's last slot"
+    );
+    let accepted = volume.write_progress(late).expect("live");
+    assert_eq!(
+        (accepted.outstanding_commands, accepted.submitted_units),
+        (1, 1),
+        "the accepted command is charged to its set"
+    );
 }
 
 #[test]

@@ -122,7 +122,7 @@ fn abandon_refuses_an_upload_that_has_not_started() {
     });
 }
 
-const SESSION: Admitted = Admitted {
+pub(super) const SESSION: Admitted = Admitted {
     peer: PeerId(0),
     epoch: 1,
     caps: Caps {
@@ -131,11 +131,11 @@ const SESSION: Admitted = Admitted {
     },
 };
 /// The same peer under its next session.
-const FOREIGN: Admitted = Admitted {
+pub(super) const FOREIGN: Admitted = Admitted {
     epoch: 2,
     ..SESSION
 };
-const DEADLINE_US: u64 = 1_000_000;
+pub(super) const DEADLINE_US: u64 = 1_000_000;
 const SERIAL: u64 = 5;
 
 /// How a test's upload reaches the outcome it starts from.
@@ -162,7 +162,11 @@ impl Reached {
     }
 }
 
-fn sent(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, now_us: u64) -> Vec<Kind> {
+pub(super) fn sent(
+    core: &mut UploadCore<'_>,
+    requests: &mut ClientRequests<'_>,
+    now_us: u64,
+) -> Vec<Kind> {
     let mut kinds = Vec::new();
     core.poll(requests, now_us, 8, |_, header| {
         kinds.push(header.kind);
@@ -173,7 +177,12 @@ fn sent(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, now_us: u6
 
 /// The owner's reply of `kind` to upload `id`, with the manifest a RESULT
 /// carries once the shape is prepared; only a PUT ERROR carries `status`.
-fn reply(id: RequestId, requests: &ClientRequests<'_>, kind: Kind, status: Status) -> Header {
+pub(super) fn reply(
+    id: RequestId,
+    requests: &ClientRequests<'_>,
+    kind: Kind,
+    status: Status,
+) -> Header {
     let upload = requests.upload(id).unwrap();
     let (wire, key) = (upload.wire(), upload.key());
     let mut reply = match (kind, upload.prepared()) {

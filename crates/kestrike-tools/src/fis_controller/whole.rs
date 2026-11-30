@@ -8,7 +8,7 @@
 //! 3. `<name>.partial` beside it is removed where one stands;
 //! 4. `<name>.partial` is created with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode 0644;
 //! 5. the text is written and the file synced;
-//! 6. the file is renamed over the name;
+//! 6. `write_file` checks `record` and renames `<name>.partial` over the name if the check succeeds;
 //! 7. on a failure of steps 3 to 6, `<name>.partial` is removed, a failed removal passed over, and the
 //!    failure returned, so the previous version stands at the name;
 //! 8. the parent directory is synced; a failure here returns with the new file at the name.
@@ -33,9 +33,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::failure::SystemError;
+use super::failure::{Failure, SystemError};
 use crate::fixtures::close;
-use crate::host_stop::{Files, Links, sync_directory};
+use crate::host_stop::{Files, Links, Record, sync_directory};
 use crate::ownership::{self, ignored};
 use crate::paths;
 
@@ -50,8 +50,16 @@ use crate::paths;
 /// failure up to the rename leaves the previous version at the name; a failed sync of the parent
 /// directory after the rename returns with the new text at the name. A path whose pure form has no
 /// final name, as `/` and `.` have none, is an `EINVAL` error after step 2.
-pub fn write_file(files: &impl Files, path: &Path, text: &str) -> Result<(), SystemError> {
-    write_file_by(files, create_partial, close, rename, path, text)
+///
+/// If the pre-rename check of `record` reports a signal, `write_file` returns
+/// [`Failure::Interrupted`] with the previous version at the name.
+pub fn write_file(
+    files: &impl Files,
+    record: &mut Record<'_>,
+    path: &Path,
+    text: &str,
+) -> Result<(), Failure> {
+    write_file_by(files, record, create_partial, close, rename, path, text)
 }
 
 /// Step 6 of [`write_file`]: `rename(partial, path)`.
@@ -82,46 +90,47 @@ fn create_partial(partial: &Path) -> io::Result<File> {
 /// step 6, which a test passes to fail each.
 fn write_file_by(
     files: &impl Files,
+    record: &mut Record<'_>,
     create: impl FnOnce(&Path) -> io::Result<File>,
     close: impl FnOnce(File) -> io::Result<()>,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
     path: &Path,
     text: &str,
-) -> Result<(), SystemError> {
+) -> Result<(), Failure> {
     let path = pure(path);
     let parent = parent(&path);
     make_directory(files, &parent)?;
     if is_symlink(files, &path)? {
         let error = io::Error::from_raw_os_error(libc::ELOOP);
-        return Err(SystemError::of(&error, &[&path]));
+        return Err(SystemError::of(&error, &[&path]).into());
     }
     let Some(partial) = partial(&path) else {
-        return Err(SystemError::worded(
-            Some(libc::EINVAL),
-            "the path names no file",
-            &[&path],
-        ));
+        return Err(
+            SystemError::worded(Some(libc::EINVAL), "the path names no file", &[&path]).into(),
+        );
     };
-    if let Err(error) = replace(files, create, close, rename, &partial, &path, text) {
+    if let Err(error) = replace(files, record, create, close, rename, &partial, &path, text) {
         let _ = fs::remove_file(&partial);
         return Err(error);
     }
-    sync(files, &parent)
+    Ok(sync(files, &parent)?)
 }
 
 /// Steps 3 to 6, the file closed once after its sync and its close checked.
+#[allow(clippy::too_many_arguments)]
 fn replace(
     files: &impl Files,
+    record: &mut Record<'_>,
     create: impl FnOnce(&Path) -> io::Result<File>,
     close: impl FnOnce(File) -> io::Result<()>,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
     partial: &Path,
     path: &Path,
     text: &str,
-) -> Result<(), SystemError> {
+) -> Result<(), Failure> {
     match fs::remove_file(partial) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(SystemError::of(&error, &[partial]));
+            return Err(SystemError::of(&error, &[partial]).into());
         }
         _ => {}
     }
@@ -130,13 +139,14 @@ fn replace(
     while !rest.is_empty() {
         match files.write(&file, rest) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(SystemError::of(&error, &[])),
+            Err(error) => return Err(SystemError::of(&error, &[]).into()),
             Ok(0) => {
                 return Err(SystemError::worded(
                     None,
                     "a write of the partial file made no progress",
                     &[partial],
-                ));
+                )
+                .into());
             }
             Ok(written) => rest = rest.get(written..).unwrap_or_default(),
         }
@@ -145,7 +155,8 @@ fn replace(
         .fsync(&file)
         .map_err(|error| SystemError::of(&error, &[]))?;
     close(file).map_err(|error| SystemError::of(&error, &[]))?;
-    rename(partial, path).map_err(|error| SystemError::of(&error, &[partial, path]))
+    record.read()?;
+    Ok(rename(partial, path).map_err(|error| SystemError::of(&error, &[partial, path]))?)
 }
 
 /// Makes `directory` with each missing ancestor: from the directory up, each path that does not

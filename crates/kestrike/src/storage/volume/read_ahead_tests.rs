@@ -1,6 +1,6 @@
 //! Reading ahead after the header verified: a read holds a second command once a grant asks for it, the second command's bytes wait for the current command's hand-off, chunks reach the caller in payload order, and a cancel or a deadline ends the read once with both commands quarantined until their terminals. A read that reads three commands ahead holds up to four, its commands ahead of an unverified first command take their chunks in order once the header verifies, terminals arriving newest first still deliver chunks in payload order, a cancel or a deadline quarantines all four, and a failed command ahead or a failed header ends the read once and frees its record only after every later terminal. A grant to a read whose submitted commands reach its end returns `Exhausted` and stays unkept.
 
-use super::super::device::{BufferArena, CommandToken, DeviceStatus, PoolKind};
+use super::super::device::{BufferArena, CommandToken, DeviceStatus, Operation, PoolKind};
 use super::super::test_platform::TestPlatform;
 use super::lifecycle_tests::{dones, step};
 use super::volume_tests::TestVolume;
@@ -586,7 +586,15 @@ fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> bool {
         .is_some_and(|record| record.granted)
 }
 
-/// A read whose submitted commands reach its end answers each further grant `Exhausted` and keeps none of them, before and after its header verified, while the volume has read-ahead depth to spare; the read still completes with every byte.
+/// Whether a command remains for the read `op` to submit.
+fn more(volume: &TestVolume<'_, '_>, op: ReadOp) -> bool {
+    volume
+        .reads
+        .get(op.slot, op.generation)
+        .is_some_and(|record| record.more_to_read())
+}
+
+/// A read whose submitted commands reach its end answers each further grant `Exhausted`, however often it is granted, keeps none of the grants and submits no command for them, before and after its header verified, while the volume has read-ahead depth to spare; the read still completes with every byte over its two commands.
 #[test]
 fn a_grant_past_a_reads_last_command_is_exhausted_and_unkept() {
     let storage = storage_reading_ahead_by(2, 3);
@@ -595,20 +603,45 @@ fn a_grant_past_a_reads_last_command_is_exhausted_and_unkept() {
     // Header and three body chunks span four windows: two commands of two windows each.
     let placed = record(0, 0, 3 * CHUNK, SESSION, 1);
     place(&storage, &control, &placed);
+    let base = control.accepted(Operation::Read);
     let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
     let first = last_submitted(&control);
     control.hold(first);
+    // Whether the read holds a kept grant, whether a command remains for it to submit, and the read commands the device accepted since the read's first, that one included.
+    let standing = |volume: &TestVolume<'_, '_>| {
+        (
+            kept(volume, op),
+            more(volume, op),
+            control.accepted(Operation::Read) - base,
+        )
+    };
+    assert_eq!(
+        standing(&volume),
+        (false, true, 1),
+        "after `read` the record has a command left to submit and the read holds no grant"
+    );
     assert_eq!(volume.grant_read(op), Ok(Grant::Added), "the last command");
+    assert_eq!(
+        standing(&volume),
+        (false, false, 2),
+        "the first grant submits the read's last command ahead and is not kept"
+    );
     let last = last_submitted(&control);
     assert_ne!(last, first);
     control.hold(last);
-    assert_eq!(
-        volume.grant_read(op),
-        Ok(Grant::Exhausted),
-        "before the header verified"
-    );
+    for nth in 1..=3 {
+        assert_eq!(
+            volume.grant_read(op),
+            Ok(Grant::Exhausted),
+            "grant {nth} before the header verified"
+        );
+        assert_eq!(
+            standing(&volume),
+            (false, false, 2),
+            "grant {nth} before the header verified keeps no grant and submits no command"
+        );
+    }
     assert_eq!(volume.report().reads_ahead, 1);
-    assert!(!kept(&volume, op));
     control.release(first);
     let mut bytes = Vec::new();
     let mut out = Vec::with_capacity(16);
@@ -622,12 +655,18 @@ fn a_grant_past_a_reads_last_command_is_exhausted_and_unkept() {
         !bytes.is_empty()
     });
     assert!(!bytes.is_empty(), "the first command handed off");
-    assert_eq!(
-        volume.grant_read(op),
-        Ok(Grant::Exhausted),
-        "after the header verified"
-    );
-    assert!(!kept(&volume, op));
+    for nth in 1..=3 {
+        assert_eq!(
+            volume.grant_read(op),
+            Ok(Grant::Exhausted),
+            "grant {nth} after the header verified"
+        );
+        assert_eq!(
+            standing(&volume),
+            (false, false, 2),
+            "grant {nth} after the header verified keeps no grant and submits no command"
+        );
+    }
     control.release(last);
     let status = 'read: {
         for _ in 0..16 {
@@ -647,6 +686,11 @@ fn a_grant_past_a_reads_last_command_is_exhausted_and_unkept() {
     assert_eq!(status, ReadStatus::Complete);
     assert_eq!(bytes, placed.payload);
     assert_eq!(volume.report().reads_ahead, 1);
+    assert_eq!(
+        control.accepted(Operation::Read) - base,
+        2,
+        "the read completes over its two commands"
+    );
 }
 
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:

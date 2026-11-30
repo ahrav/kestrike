@@ -14,7 +14,7 @@ use crate::storage::{
     parse_extended_report, report_exhid,
 };
 
-fn bounds() -> ReservationLimits {
+pub(super) fn bounds() -> ReservationLimits {
     ReservationLimits::new(3, 2, 10, 20).unwrap()
 }
 
@@ -570,13 +570,42 @@ fn every_data_and_metadata_slot_busy_leaves_the_separate_report_share_and_tick_q
     conservation(&table, &arena);
 }
 
+/// The custody the table and the reservation pool count: the table's free slots, its attached commands, its
+/// detached commands whose terminal has not come, and the pool's quarantined buffers and free stack.
+fn report_custody(
+    table: &CommandTable<'_, SpdkDisk<'_, Scripted>>,
+    arena: &BufferArena<TestPlatform>,
+) -> (u32, u32, u32, u32, u32) {
+    let (slots, pool) = (table.report(), arena.report(PoolKind::Reservation));
+    (
+        slots.free_slots,
+        slots.pending,
+        slots.abandoned,
+        pool.quarantined,
+        pool.free,
+    )
+}
+
+/// Custody with no command in the table, of one attached Report, and of one timed-out Report: its slot still
+/// taken, the command abandoned and its buffer quarantined.
+const REPORT_IDLE: (u32, u32, u32, u32, u32) = (8, 0, 0, 0, 0);
+const REPORT_ATTACHED: (u32, u32, u32, u32, u32) = (7, 1, 0, 0, 0);
+const REPORT_DETACHED: (u32, u32, u32, u32, u32) = (7, 0, 1, 1, 0);
+
+/// A Report timed out at its deadline keeps its slot and its quarantined buffer through a poll in which the device
+/// completes nothing and until its late terminal. The device copied a well-formed Report into the command's buffer,
+/// and the late terminal carries the status and no report error and establishes no Report evidence, before or
+/// after it.
 #[test]
 fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
     let arena = arena();
     let mut table = table(&arena, "scripted:report-deadline");
+    assert_eq!(report_custody(&table, &arena), REPORT_IDLE);
+    SCRIPT.with_borrow_mut(|s| s.report_bytes = report(1));
     let token = table
         .submit_reservation(ReservationCommand::Report { not_before: 0 }, 0)
         .unwrap();
+    assert_eq!(report_custody(&table, &arena), REPORT_ATTACHED);
     assert!(table.timeout_report(token));
     assert!(!table.timeout_report(token));
     assert_eq!(
@@ -584,7 +613,28 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
         (7, 1)
     );
     assert_eq!(arena.report(PoolKind::Reservation).quarantined, 1);
+    assert_eq!(report_custody(&table, &arena), REPORT_DETACHED);
     let mut out = Vec::with_capacity(8);
+    SCRIPT.with_borrow_mut(|s| s.poll.push_back((0, false)));
+    assert_eq!(
+        table.poll(&mut out),
+        PollReport {
+            delivered: 0,
+            stale: 0
+        },
+        "the device completed nothing"
+    );
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(
+        report_custody(&table, &arena),
+        REPORT_DETACHED,
+        "the timed-out Report holds its slot and its quarantined buffer until its late terminal"
+    );
+    assert!(
+        table.reservation_report(token).is_none(),
+        "no Report evidence before the late terminal"
+    );
+    SCRIPT.with_borrow_mut(|s| s.status.push_back(0));
     assert_eq!(
         table.poll(&mut out),
         PollReport {
@@ -594,12 +644,33 @@ fn a_report_timeout_keeps_custody_until_its_certified_late_terminal() {
     );
     assert_eq!(table.report().stale, 0);
     assert!(
-        matches!(out.as_slice(), [Terminal::Reservation { token: t, status: Some(crate::storage::DeviceStatus::Nvme(0)), .. }] if *t == token)
+        matches!(out.as_slice(), [Terminal::Reservation { token: t, status: Some(crate::storage::DeviceStatus::Nvme(0)), report_error: None }] if *t == token),
+        "{out:?}"
+    );
+    assert_eq!(
+        super::disk_tests::calls()
+            .iter()
+            .filter(|call| **call == Call::Report)
+            .count(),
+        1
+    );
+    assert_eq!(
+        // SAFETY: the latest submit is the Report `token`, whose payload starts a reservation buffer of `arena`
+        // no shorter than `report(1)`. The Report has ended and this thread alone reads the buffer.
+        unsafe { submitted_payload(report(1).len()) },
+        report(1),
+        "the Report's bytes reached the command's buffer, so the timeout alone withholds them"
     );
     assert!(table.reservation_report(token).is_none());
     assert!(table.refused_report(token).is_none());
     assert_eq!(table.report().free_slots, 8);
     assert_eq!(table.report().abandoned, 0);
+    out.clear();
+    assert_eq!(
+        report_custody(&table, &arena),
+        REPORT_IDLE,
+        "the late terminal ends custody of the slot and the buffer"
+    );
     conservation(&table, &arena);
     assert_eq!(
         table.quiesce(&mut out),
@@ -804,9 +875,23 @@ fn attach_refuses_when_read_metadata_and_report_shares_reach_depth() {
         1 << 30,
         128 << 10,
     ));
+    assert_eq!(
+        crate::storage::Disk::reservation_limits(&disk).map(ReservationLimits::commands),
+        Some(2),
+        "premise: the driver's Report share"
+    );
+    assert_eq!(
+        storage.metadata_commands, 1,
+        "premise: the storage reserves one metadata slot"
+    );
+    assert_eq!(
+        arena.report(PoolKind::Reservation).free,
+        8,
+        "premise: every reserve buffer is free before the attach"
+    );
     let mut budget = EngineBudget::new(usize::MAX);
     let before = budget;
-    let (error, _) = crate::storage::Volume::attach(
+    let (error, refused) = crate::storage::Volume::attach(
         &storage,
         &arena,
         disk,
@@ -828,20 +913,40 @@ fn attach_refuses_when_read_metadata_and_report_shares_reach_depth() {
         }
     );
     assert_eq!(budget, before);
-    assert_eq!(arena.report(PoolKind::Reservation).free, 8);
+    assert_eq!(
+        arena.report(PoolKind::Reservation).free,
+        8,
+        "a refused attach holds no reserve buffer while its returned driver lives"
+    );
     assert!(!super::disk_tests::calls().contains(&Call::Submit));
+    drop(refused);
+    assert_eq!(arena.report(PoolKind::Reservation).free, 8);
 }
 
 #[test]
 fn a_report_snapshot_is_readable_only_after_healthy_success_and_before_its_buffer_reuse() {
     let arena = arena();
     let mut table = table(&arena, "scripted:report-snapshot-lifetime");
+    assert_eq!(report_custody(&table, &arena), REPORT_IDLE);
     SCRIPT.with_borrow_mut(|s| s.report_bytes = report(1));
     let first = table
         .submit_reservation(ReservationCommand::Report { not_before: 0 }, 0)
         .unwrap();
-    assert!(table.reservation_report(first).is_none());
+    assert_eq!(report_custody(&table, &arena), REPORT_ATTACHED);
     let mut out = Vec::with_capacity(8);
+    SCRIPT.with_borrow_mut(|s| s.poll.push_back((0, false)));
+    let polled = table.poll(&mut out);
+    assert_eq!(
+        (polled.delivered, polled.stale, out.len()),
+        (0, 0, 0),
+        "the device completed nothing"
+    );
+    assert_eq!(
+        report_custody(&table, &arena),
+        REPORT_ATTACHED,
+        "an attached Report stays pending, with no buffer quarantined"
+    );
+    assert!(table.reservation_report(first).is_none());
     let polled = table.poll(&mut out);
     assert_eq!((polled.delivered, polled.stale), (1, 0));
     assert!(
@@ -876,6 +981,11 @@ fn a_report_snapshot_is_readable_only_after_healthy_success_and_before_its_buffe
             .copied()
             .chain(std::iter::repeat_n(0, 192))
             .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        report_custody(&table, &arena),
+        REPORT_IDLE,
+        "the terminal ends custody"
     );
     let failed = table
         .submit_reservation(ReservationCommand::Report { not_before: 1 }, 1)

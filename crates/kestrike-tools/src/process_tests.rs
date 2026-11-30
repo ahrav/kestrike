@@ -1457,19 +1457,54 @@ fn bounded(
     super::captured_within(child, limit, interrupt)
 }
 
-fn pid_in(marker: &Path) -> String {
-    std::fs::read_to_string(marker)
-        .expect("the marker holds a pid")
-        .trim()
-        .to_owned()
+const NAME: &str = "name() { read -r s < \"/proc/$1/stat\"; set -- $s; printf '%s %s ' \"$1\" \"${22}\"; }\nm=$1\n";
+
+/// A process named by its id and its start time, so an id that another process took reads as gone.
+#[derive(Debug)]
+struct Named {
+    pid: String,
+    start: String,
 }
 
-fn live(pid: &str) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-        stat.rfind(')')
-            .and_then(|end| stat[end + 1..].split_whitespace().next())
-            .is_some_and(|state| state != "Z" && state != "X")
-    })
+impl Named {
+    fn of(pid: u32) -> Self {
+        let (_, start) = stat_of(&pid.to_string()).expect("the child has a record");
+        Self {
+            pid: pid.to_string(),
+            start,
+        }
+    }
+
+    fn stands(&self) -> bool {
+        stat_of(&self.pid).is_some_and(|(_, start)| start == self.start)
+    }
+
+    fn running(&self) -> bool {
+        stat_of(&self.pid)
+            .is_some_and(|(state, start)| start == self.start && state != "Z" && state != "X")
+    }
+
+    fn exited(&self) -> bool {
+        stat_of(&self.pid).is_some_and(|(state, start)| start == self.start && state == "Z")
+    }
+}
+
+fn stat_of(pid: &str) -> Option<(String, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+    Some(((*fields.first()?).to_owned(), (*fields.get(19)?).to_owned()))
+}
+
+fn named_in(marker: &Path) -> Vec<Named> {
+    let text = std::fs::read_to_string(marker).expect("the marker holds names");
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .chunks(2)
+        .map(|pair| Named {
+            pid: pair[0].to_owned(),
+            start: pair.get(1).expect("a start time").to_string(),
+        })
+        .collect()
 }
 
 #[test]
@@ -1505,30 +1540,28 @@ fn a_bounded_capture_kills_and_reaps_a_running_child_at_its_limit_and_leaves_a_d
             "exit 0"
         };
         let script = format!(
-            "/bin/sleep 30 & echo \"$$ $!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; {tail}"
+            "{NAME}/bin/sleep 30 & d=$!; {{ name $$; name $d; }} > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; {tail}"
         );
+        let limit = Duration::from_millis(2500);
         let begun = Instant::now();
-        let captured = bounded(
-            &script,
-            &marker,
-            Duration::from_millis(2500),
-            &Interrupt::new(),
-        );
+        let captured = bounded(&script, &marker, limit, &Interrupt::new());
+        let elapsed = begun.elapsed();
         assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
         assert!(
-            begun.elapsed() < Duration::from_secs(10),
-            "{:?}",
-            begun.elapsed()
+            elapsed >= limit && elapsed < Duration::from_secs(10),
+            "{elapsed:?}"
         );
-        let ids = pid_in(&marker);
-        let (child, descendant) = ids.split_once(' ').expect("two ids");
+        let named = named_in(&marker);
+        let [child, descendant] = named.as_slice() else {
+            panic!("{named:?}");
+        };
         assert!(
-            !Path::new(&format!("/proc/{child}")).exists(),
-            "the child {child} is reaped before the return"
+            !child.stands(),
+            "the child {child:?} is reaped before the return"
         );
         assert!(
-            live(descendant),
-            "the descendant {descendant} that holds the pipes runs on"
+            descendant.running(),
+            "the descendant {descendant:?} that holds the pipes runs on"
         );
     }
 }
@@ -1540,9 +1573,13 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
         let scratch = crate::paths::tests::Scratch::new("bounded-signal");
         let marker = scratch.0.join("marker");
         let script = if running {
-            "echo \"$$ $$\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exec /bin/sleep 600"
+            format!(
+                "{NAME}{{ name $$; name $$; }} > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exec /bin/sleep 600"
+            )
         } else {
-            "/bin/sleep 30 & echo \"$$ $!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exit 0"
+            format!(
+                "{NAME}/bin/sleep 30 & d=$!; {{ name $$; name $d; }} > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exit 0"
+            )
         };
         let (stop, elapsed) = std::thread::scope(|scope| {
             let signaller = scope.spawn(|| {
@@ -1551,18 +1588,16 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 if !running {
-                    let child = pid_in(&marker);
-                    let (child, _) = child.split_once(' ').expect("two ids");
-                    while Path::new(&format!("/proc/{child}")).exists()
-                        && begun.elapsed() < Duration::from_secs(30)
-                    {
+                    let named = named_in(&marker);
+                    while named[0].stands() && begun.elapsed() < Duration::from_secs(30) {
                         std::thread::sleep(Duration::from_millis(5));
                     }
                 }
+                let signalled = Instant::now();
                 interrupt.record(libc::SIGHUP);
-                Instant::now()
+                signalled
             });
-            let stop = bounded(script, &marker, Duration::from_secs(600), &interrupt);
+            let stop = bounded(&script, &marker, Duration::from_secs(600), &interrupt);
             let returned = Instant::now();
             let signalled = signaller.join().expect("the signalling thread ends");
             (stop, returned.saturating_duration_since(signalled))
@@ -1572,71 +1607,95 @@ fn a_signal_recorded_during_a_bounded_capture_kills_and_reaps_the_child() {
             elapsed < Duration::from_secs(5),
             "returned {elapsed:?} after the signal"
         );
-        let ids = pid_in(&marker);
-        let (child, descendant) = ids.split_once(' ').expect("two ids");
-        assert!(
-            !Path::new(&format!("/proc/{child}")).exists(),
-            "the child {child} is reaped"
-        );
+        let named = named_in(&marker);
+        let [child, descendant] = named.as_slice() else {
+            panic!("{named:?}");
+        };
+        assert!(!child.stands(), "the child {child:?} is reaped");
         if !running {
-            assert!(live(descendant), "the descendant {descendant} runs on");
+            assert!(
+                descendant.running(),
+                "the descendant {descendant:?} runs on"
+            );
         }
     }
 }
 
+/// Both output streams are the null device, so both readers end as soon as they start and the first turn
+/// can observe the child's exit with both readers finished. Repeating each case gives that ordering more
+/// chances to occur.
 #[test]
 fn a_bounded_capture_reads_the_signal_and_the_clock_after_it_sees_the_exit() {
     for (limit, recorded) in [(Duration::ZERO, false), (Duration::from_secs(30), true)] {
-        let child = Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("the child starts");
-        let pid = child.id();
-        let begun = Instant::now();
-        while live(&pid.to_string()) && begun.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(5));
+        for _ in 0..200 {
+            let child = Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("the child starts");
+            let named = Named::of(child.id());
+            let begun = Instant::now();
+            while !named.exited() && begun.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let interrupt = Interrupt::new();
+            if recorded {
+                interrupt.record(libc::SIGINT);
+            }
+            let captured = super::captured_within(child, limit, &interrupt);
+            if recorded {
+                assert_eq!(captured.map(|_| ()), Err(Interrupted(libc::SIGINT)));
+            } else {
+                assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+            }
+            assert!(!named.stands(), "the exited child {named:?} is reaped");
         }
-        let interrupt = Interrupt::new();
-        if recorded {
-            interrupt.record(libc::SIGINT);
-        }
-        let captured = super::captured_within(child, limit, &interrupt);
-        if recorded {
-            assert_eq!(captured.map(|_| ()), Err(Interrupted(libc::SIGINT)));
-        } else {
-            assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
-        }
-        assert!(
-            !Path::new(&format!("/proc/{pid}")).exists(),
-            "the exited child {pid} is reaped"
-        );
     }
 }
 
 #[test]
 fn a_descendant_that_writes_past_the_limit_meets_a_closed_pipe() {
-    let scratch = crate::paths::tests::Scratch::new("bounded-writer");
-    let marker = scratch.0.join("marker");
-    let captured = bounded(
-        "/usr/bin/timeout 60 /bin/sh -c 'while :; do echo x || exit; done' & echo \"$!\" > \"$1.tmp\" && /bin/mv \"$1.tmp\" \"$1\"; exit 0",
-        &marker,
-        Duration::from_secs(1),
-        &Interrupt::new(),
-    );
-    assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
-    let descendant = pid_in(&marker);
-    let begun = Instant::now();
-    while live(&descendant) && begun.elapsed() < Duration::from_secs(20) {
-        std::thread::sleep(Duration::from_millis(20));
+    for (recorded, stream) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let scratch = crate::paths::tests::Scratch::new("bounded-writer");
+        let marker = scratch.0.join("marker");
+        let script = format!(
+            "{NAME}/usr/bin/timeout 60 /bin/sh -c 'trap \"\" PIPE; while :; do echo x >&{stream} || exit; done' & d=$!; name $d > \"$m.tmp\" && /bin/mv \"$m.tmp\" \"$m\"; exit 0"
+        );
+        let interrupt = Interrupt::new();
+        let captured = std::thread::scope(|scope| {
+            if recorded {
+                scope.spawn(|| {
+                    let begun = Instant::now();
+                    while !marker.exists() && begun.elapsed() < Duration::from_secs(30) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    interrupt.record(libc::SIGTERM);
+                });
+            }
+            let limit = Duration::from_secs(if recorded { 600 } else { 1 });
+            bounded(&script, &marker, limit, &interrupt)
+        });
+        if recorded {
+            assert_eq!(captured.map(|_| ()), Err(Interrupted(libc::SIGTERM)));
+        } else {
+            assert!(matches!(captured, Ok(Ok(None))), "{captured:?}");
+        }
+        let named = named_in(&marker);
+        let [writer] = named.as_slice() else {
+            panic!("{named:?}");
+        };
+        let begun = Instant::now();
+        while writer.running() && begun.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !writer.running(),
+            "the writer {writer:?} ends at the closed pipes within {:?}",
+            begun.elapsed()
+        );
     }
-    assert!(
-        !live(&descendant),
-        "the writer {descendant} ends at the closed pipe within {:?}",
-        begun.elapsed()
-    );
 }
 
 /// A watch is refused where its fixture's start stands [`WATCH_BEGINS`] before the watch's own instant,

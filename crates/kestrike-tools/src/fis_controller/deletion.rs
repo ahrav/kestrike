@@ -570,7 +570,7 @@ impl<C: Case> Episode<'_, C> {
 }
 
 /// Whether every one of `experiments` has the shape a listing admits.
-fn listable(experiments: &[Value]) -> bool {
+pub(super) fn listable(experiments: &[Value]) -> bool {
     let mut reply = crate::json::Object::new();
     reply.insert("experiments", Value::Array(experiments.to_vec()));
     listed(&Value::Object(reply), "experiments", &["tags", "state"]).is_some()

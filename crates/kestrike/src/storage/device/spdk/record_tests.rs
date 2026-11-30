@@ -59,7 +59,7 @@ struct Case {
 }
 
 /// The frozen inventory of the driver's fault situations.
-const REQUIRED: [&str; 25] = [
+const REQUIRED: [&str; 32] = [
     "arguments/byte-range",
     "arguments/preflight-refusal",
     "refusal/enomem",
@@ -67,27 +67,34 @@ const REQUIRED: [&str; 25] = [
     "refusal/einval",
     "refusal/efault",
     "refusal/controller-failure",
+    "refusal/none",
     "refusal/queued-refused-invalid-contract",
     "origin/ordinary-submit",
     "origin/admin-poll",
     "origin/failed-poll",
     "origin/failed-health",
     "origin/certified-drain-while-gone",
+    "origin/healthy-poll",
     "stop/disconnect-started",
     "stop/disconnect-busy",
     "stop/disconnect-refused",
     "stop/one-slot-sink",
     "stop/device-held-prefix",
     "stop/sparse-slots",
+    "stop/device-held-room-two",
+    "stop/sparse-slots-one-unproven-read",
+    "stop/proven-at-first-read",
     "finality/staged-duplicate",
     "finality/null-completion",
     "finality/duplicate-after-delivery",
     "finality/post-reuse-assumption-violation",
     "finality/queued-refused-after-reuse-invalid-contract",
     "finality/null-argument",
+    "finality/strays-in-one-history",
+    "finality/same-picks-no-stray",
 ];
 
-const CASES: [Case; 25] = [
+const CASES: [Case; 32] = [
     case("arguments/byte-range", arguments_byte_range),
     case("arguments/preflight-refusal", arguments_preflight_refusal),
     case("refusal/enomem", || refusal(libc::ENOMEM)),
@@ -95,6 +102,7 @@ const CASES: [Case; 25] = [
     case("refusal/einval", || refusal(libc::EINVAL)),
     case("refusal/efault", || refusal(libc::EFAULT)),
     case("refusal/controller-failure", refusal_controller_failure),
+    case("refusal/none", || refusal_with(None, false)),
     case(
         "refusal/queued-refused-invalid-contract",
         refusal_queued_invalid_contract,
@@ -109,18 +117,34 @@ const CASES: [Case; 25] = [
         "origin/certified-drain-while-gone",
         origin_certified_drain_while_gone,
     ),
-    case("stop/disconnect-started", || stop_case(0, 2, Mix::Withheld)),
+    case("origin/healthy-poll", origin_healthy_poll),
+    case("stop/disconnect-started", || {
+        stop_case(0, 2, Mix::Withheld, &unproven_registers())
+    }),
     case("stop/disconnect-busy", || {
-        stop_case(-libc::EBUSY, 2, Mix::Withheld)
+        stop_case(-libc::EBUSY, 2, Mix::Withheld, &unproven_registers())
     }),
     case("stop/disconnect-refused", || {
-        stop_case(-libc::EIO, 3, Mix::Withheld)
+        stop_case(-libc::EIO, 3, Mix::Withheld, &unproven_registers())
     }),
-    case("stop/one-slot-sink", || stop_case(0, 1, Mix::Withheld)),
+    case("stop/one-slot-sink", || {
+        stop_case(0, 1, Mix::Withheld, &unproven_registers())
+    }),
     case("stop/device-held-prefix", || {
-        stop_case(0, 4, Mix::DeviceHeld)
+        stop_case(0, 4, Mix::DeviceHeld, &unproven_registers())
     }),
-    case("stop/sparse-slots", || stop_case(0, 2, Mix::Sparse)),
+    case("stop/sparse-slots", || {
+        stop_case(0, 2, Mix::Sparse, &unproven_registers())
+    }),
+    case("stop/device-held-room-two", || {
+        stop_case(0, 2, Mix::DeviceHeld, &unproven_registers())
+    }),
+    case("stop/sparse-slots-one-unproven-read", || {
+        stop_case(0, 2, Mix::Sparse, &unproven_registers()[3..])
+    }),
+    case("stop/proven-at-first-read", || {
+        stop_case(0, 2, Mix::DeviceHeld, &[])
+    }),
     case("finality/staged-duplicate", finality_staged_duplicate),
     case("finality/null-completion", finality_null_completion),
     case(
@@ -136,6 +160,12 @@ const CASES: [Case; 25] = [
         finality_queued_refused_after_reuse,
     ),
     case("finality/null-argument", finality_null_argument),
+    case("finality/strays-in-one-history", || {
+        finality_strays_in_one_history(true)
+    }),
+    case("finality/same-picks-no-stray", || {
+        finality_strays_in_one_history(false)
+    }),
 ];
 
 const fn case(name: &'static str, run: fn()) -> Case {
@@ -593,31 +623,70 @@ fn token_of(terminal: &Terminal<'_>) -> CommandToken {
 /// is unchanged, the staging slot is free, and the fixture's queue of owed
 /// callbacks holds the accepted commands alone.
 /// After a nonfatal refusal the same buffer's retry is accepted and both
-/// commands deliver once each, each through its own callback; after
-/// `-ENXIO` the table refuses before the driver and a proven stop quiesces
-/// the earlier command.
+/// commands deliver once each, each through its own callback inside the
+/// poll, with its own terminal kind and a success status; a second poll
+/// delivers nothing and the census is empty at the end. A nonfatal refusal
+/// also runs alone on a table and driver of depth 1. After `-ENXIO` the
+/// table refuses before the driver and a proven stop quiesces the earlier
+/// command.
 fn refusal(errno: i32) {
-    refusal_with(errno, false);
+    refusal_with(Some(errno), false);
 }
 
 /// [`refusal`] with the scripted driver running each refused command's own callback inside its submit when
-/// `refused_inline` is set.
-fn refusal_with(errno: i32, refused_inline: bool) {
-    let reason = match errno {
+/// `refused_inline` is set. With no `fault` the script answers no refusal: the first submit is accepted and the
+/// same custody follows.
+fn refusal_with(fault: Option<i32>, refused_inline: bool) {
+    let reason = fault.map(|errno| match errno {
         libc::ENOMEM => RefusalReason::QueueFull,
         libc::ENXIO => RefusalReason::DeviceGone,
         _ => RefusalReason::InvalidRange,
-    };
+    });
     for write in [false, true] {
-        for prior in [false, true] {
-            let case = (errno, write, prior);
+        for (depth, prior) in [(4, false), (4, true), (1, false)] {
+            if depth == 1 && reason == Some(RefusalReason::DeviceGone) {
+                continue;
+            }
+            let case = (fault, write, depth, prior);
             let arena = arena();
-            let mut table = table(&arena, "refusal", 4);
+            let mut table = table(&arena, "refusal", depth);
             let earlier =
                 prior.then(|| submit(&mut table, arena.acquire(READ).unwrap(), false, 0).unwrap());
             let buffer = arena.acquire(if write { WRITE } else { READ }).unwrap();
             let identity = (buffer.kind(), buffer.offset());
             let before = census(&mut table, &arena);
+            let held = usize::from(prior);
+            assert_eq!(
+                before,
+                [
+                    held,
+                    usize::from(!write),
+                    held,
+                    usize::from(write),
+                    0,
+                    held,
+                    0,
+                    held
+                ],
+                "{case:?}: premise: the census with the command's buffer in the application's hand"
+            );
+            let mut out = Vec::with_capacity(2);
+            let Some(errno) = fault else {
+                let accepted = submit(&mut table, buffer, write, 1).unwrap();
+                delivers_once(
+                    &mut table,
+                    &arena,
+                    (earlier, accepted, write),
+                    before,
+                    &mut out,
+                );
+                drop((out, table));
+                assert!(arena.release().is_ok(), "{case:?}");
+                continue;
+            };
+            let reason = reason.unwrap();
+            let logged = script(|s| s.submits.len());
+            let ran = origins().len();
             script(|s| {
                 s.submit_rc.push_back(-errno);
                 s.refused_inline = refused_inline;
@@ -645,9 +714,18 @@ fn refusal_with(errno: i32, refused_inline: bool) {
                 "{case:?}: a native refusal leaves the census as it was before the submit"
             );
             let refused = script(|s| s.submits.len() - 1);
-            assert_eq!(script(|s| s.submits[refused].rc), -errno, "{case:?}");
+            assert_eq!(refused, logged, "{case:?}: one native submit");
+            assert_eq!(
+                script(|s| (s.submits[refused].write, s.submits[refused].rc)),
+                (write, -errno),
+                "{case:?}"
+            );
             assert!(origins_of(refused).is_empty(), "{case:?}");
-            let mut out = Vec::with_capacity(2);
+            assert_eq!(
+                origins().len(),
+                ran,
+                "{case:?}: the device ran no callback during the refused submit"
+            );
             if reason == RefusalReason::DeviceGone {
                 let calls_before = calls().len();
                 let again = submit(&mut table, returned, write, 1).unwrap_err();
@@ -718,26 +796,104 @@ fn refusal_with(errno: i32, refused_inline: bool) {
                 }
             } else {
                 let retry = submit(&mut table, returned, write, 1).unwrap();
-                table.poll(&mut out);
-                let mut delivered: Vec<_> = out.iter().map(token_of).collect();
-                delivered.sort_unstable_by_key(|token| token.raw());
-                let mut expected: Vec<_> = earlier.into_iter().chain([retry]).collect();
-                expected.sort_unstable_by_key(|token| token.raw());
-                assert_eq!(delivered, expected, "{case:?}");
-                let retried = script(|s| s.submits.len() - 1);
-                assert_eq!(origins_of(retried).len(), 1, "{case:?}");
-                if prior {
-                    assert_eq!(
-                        origins_of(0).len(),
-                        1,
-                        "{case:?}: the earlier command's own callback"
-                    );
-                }
+                delivers_once(
+                    &mut table,
+                    &arena,
+                    (earlier, retry, write),
+                    before,
+                    &mut out,
+                );
             }
             drop((out, table));
             assert!(arena.release().is_ok(), "{case:?}");
         }
     }
+}
+
+/// The custody that follows an accepted `command`, a write when `write`, submitted last with `before` the
+/// census read while its buffer was in the application's hand: the census counts one more accepted command; one
+/// poll delivers `earlier`, when there is one, and the command once each, a read as `Read` and a write as
+/// `Written` with a success status, each through its own callback inside that poll; a second poll delivers
+/// nothing; and with the terminals dropped the census is empty.
+fn delivers_once<'a>(
+    table: &mut CommandTable<'a, SpdkDisk<'a, Scripted>>,
+    arena: &BufferArena<TestPlatform>,
+    (earlier, command, write): (Option<CommandToken>, CommandToken, bool),
+    before: [usize; 8],
+    out: &mut Vec<Terminal<'a>>,
+) {
+    let case = (earlier.is_some(), write);
+    let submission = script(|s| s.submits.len() - 1);
+    let (application, storage) = if write { (3, 4) } else { (1, 2) };
+    let mut held = before;
+    held[0] += 1;
+    held[application] -= 1;
+    held[storage] += 1;
+    held[5] += 1;
+    held[7] += 1;
+    assert_eq!(
+        census(table, arena),
+        held,
+        "{case:?}: the census with the command accepted"
+    );
+    let ran = origins().len();
+    let polled = table.poll(out).delivered;
+    let mut delivered: Vec<_> = out.iter().map(token_of).collect();
+    delivered.sort_unstable_by_key(|token| token.raw());
+    let mut expected: Vec<_> = earlier.into_iter().chain([command]).collect();
+    expected.sort_unstable_by_key(|token| token.raw());
+    assert_eq!(delivered, expected, "{case:?}");
+    assert_eq!(polled, expected.len(), "{case:?}");
+    for terminal in out.iter() {
+        let ordinary = match terminal {
+            Terminal::Read { token, status, .. } => {
+                *status == DeviceStatus::Nvme(0) && (Some(*token) == earlier || !write)
+            }
+            Terminal::Written { token, status, .. } => {
+                *status == DeviceStatus::Nvme(0) && write && *token == command
+            }
+            _ => false,
+        };
+        assert!(
+            ordinary,
+            "{case:?}: each command ends in its own kind with a success status: {terminal:?}"
+        );
+    }
+    let inside = |submission| -> Vec<Call> {
+        origins_of(submission)
+            .iter()
+            .map(|origin| origin.inside)
+            .collect()
+    };
+    assert_eq!(
+        inside(submission),
+        [Call::Poll],
+        "{case:?}: the command's own callback, inside the poll"
+    );
+    if earlier.is_some() {
+        assert_eq!(
+            inside(0),
+            [Call::Poll],
+            "{case:?}: the earlier command's own callback, inside the poll"
+        );
+    }
+    assert_eq!(
+        origins().len() - ran,
+        expected.len(),
+        "{case:?}: one callback for each delivered command"
+    );
+    out.clear();
+    assert_eq!(
+        table.poll(out).delivered,
+        0,
+        "{case:?}: no terminal follows"
+    );
+    assert!(out.is_empty(), "{case:?}: {out:?}");
+    assert_eq!(
+        census(table, arena),
+        [0; 8],
+        "{case:?}: nothing is held at the end"
+    );
 }
 
 /// A nonfatal native refusal still returns its buffer while a controller
@@ -749,6 +905,7 @@ fn refusal_controller_failure() {
     let buffer = arena.acquire(READ).unwrap();
     let identity = (buffer.kind(), buffer.offset());
     let before = census(&mut table, &arena);
+    let (logged, ran) = (script(|s| s.submits.len()), origins().len());
     script(|s| {
         s.submit_rc.push_back(-libc::ENOMEM);
         s.failed.push_back(true);
@@ -766,6 +923,21 @@ fn refusal_controller_failure() {
     );
     assert_eq!((returned.kind(), returned.offset()), identity);
     assert_eq!(census(&mut table, &arena), before);
+    assert_eq!(
+        script(|s| s
+            .submits
+            .iter()
+            .skip(logged)
+            .map(|submit| (submit.write, submit.rc))
+            .collect::<Vec<_>>()),
+        [(false, -libc::ENOMEM)],
+        "one native submit, answered with the refusal"
+    );
+    assert_eq!(
+        origins().len(),
+        ran,
+        "the device ran no callback during the refused submit"
+    );
     let again = submit(&mut table, returned, false, 0).unwrap_err();
     assert_eq!(
         again.refusal,
@@ -824,8 +996,10 @@ enum Outside {
 
 /// Accepts A and B; a native call outside a healthy poll stages A while B
 /// stays outstanding. The origin log names that call for A; A stays staged
-/// and uncertified, the driver is gone, and a later pick delivers an empty
-/// batch. A proven stop quiesces both, and B's one callback runs inside the
+/// and uncertified, the driver is gone, and a later pick, made while the
+/// fixture would answer a healthy poll that finishes B, delivers an empty
+/// batch, makes no native call and leaves A staged and B with the device.
+/// A proven stop quiesces both, and B's one callback runs inside the
 /// free. The log-page submit origin is the statistics regression in
 /// `disk_tests`, which the same origin log records.
 fn origin(outside: Outside) {
@@ -870,13 +1044,56 @@ fn origin(outside: Outside) {
     let ran = origins_of(a);
     assert_eq!(ran.len(), 1, "{outside:?}");
     assert_eq!(ran[0].inside, inside, "{outside:?}");
+    match outside {
+        Outside::Submit | Outside::AdminPoll => {}
+        Outside::FailedPoll => assert_eq!(
+            answer(ran[0].call),
+            Answer::Rc(-libc::EIO),
+            "premise: the poll that ran A's callback answered a negative result"
+        ),
+        Outside::Health { failed } => {
+            assert_eq!(
+                answer(ran[0].call),
+                Answer::Rc(1),
+                "premise: the poll that ran A's callback answered 1"
+            );
+            assert_eq!(
+                (calls()[ran[0].call + 1], answer(ran[0].call + 1)),
+                (Call::Failed, Answer::Failed(failed)),
+                "premise: the controller's failure flag read after that poll"
+            );
+        }
+    }
     assert!(origins_of(b).is_empty(), "{outside:?}: B stays outstanding");
-    let witness = rig.disk.witness();
-    assert_eq!((witness.staged, witness.certified), (1, 0), "{outside:?}");
+    let accepted = script(|s| s.submits.len());
+    let record = |rig: &mut Rig| {
+        let witness = rig.disk.witness();
+        (witness.accepted, witness.staged, witness.certified)
+    };
+    assert_eq!(record(&mut rig), (accepted, 1, 0), "{outside:?}");
+    assert!(
+        script(|s| s.poll.is_empty() && s.failed.is_empty() && s.queued.contains(&b)),
+        "{outside:?}: premise: the fixture is ready to answer a healthy poll that finishes B"
+    );
     script(|s| s.finished.push_back(usize::MAX));
+    let logged = calls().len();
     assert!(
         rig.pick(4).0.is_empty(),
         "{outside:?}: a gone driver delivers neither A nor B through a later poll"
+    );
+    assert_eq!(
+        calls().len(),
+        logged,
+        "{outside:?}: the gone driver polls no more: the later pick makes no native call"
+    );
+    assert_eq!(
+        record(&mut rig),
+        (accepted, 1, 0),
+        "{outside:?}: A stays staged and uncertified after the later pick"
+    );
+    assert!(
+        origins_of(b).is_empty(),
+        "{outside:?}: B stays with the device through the later pick"
     );
     rig.assert_gone();
     rig.stop();
@@ -886,25 +1103,103 @@ fn origin(outside: Outside) {
 }
 
 /// Terminals a healthy poll certified that waited for room in the sink
-/// deliver after the driver turned gone, each from its own healthy poll.
+/// deliver after the driver turned gone, each from its own healthy poll:
+/// one poll runs the callbacks of A and B into a sink with room for A
+/// alone, and B, aborted past the poll's limit, waits staged and certified.
+/// B's abort status is a controller event, so the driver is gone: the next
+/// submit refuses `DeviceGone` with no code and reaches no native submit.
+/// A pick with room for two terminals, and in a second run for four, then
+/// drains B without another completion poll, and the driver holds no
+/// record.
 fn origin_certified_drain_while_gone() {
-    let mut rig = Rig::new("drain-gone", limits(4), 2 * LEN as usize);
+    for room in [2, 4] {
+        let mut rig = Rig::new("drain-gone", limits(4), 2 * LEN as usize);
+        let (a, b) = (rig.read(0), rig.read(1));
+        script(|s| s.fanout = true);
+        let (first, returned) = rig.pick(1);
+        assert_eq!(first, [(a, 0)]);
+        assert_poll_certified(a, returned);
+        script(|s| s.fanout = false);
+        assert_eq!(
+            (origins_of(a).len(), origins_of(b).len()),
+            (1, 1),
+            "one poll ran the callbacks of A and B"
+        );
+        let witness = rig.disk.witness();
+        assert_eq!(
+            (witness.accepted, witness.staged, witness.certified),
+            (1, 1, 1),
+            "B waits staged and certified"
+        );
+        let submits = script(|s| s.submits.len());
+        let memory = rig.memory(0, LEN);
+        assert_eq!(
+            rig.submit_at(false, 0, memory).unwrap_err(),
+            SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None
+            },
+            "B's abort status turned the driver gone"
+        );
+        assert_eq!(
+            script(|s| s.submits.len()),
+            submits,
+            "the gone driver refuses before the native submit"
+        );
+        let polls = completion_polls();
+        let (drained, returned) = rig.pick(room);
+        assert_eq!(drained, [(b, ABORTED_BY_REQUEST)], "room {room}");
+        assert_eq!(
+            completion_polls(),
+            polls,
+            "room {room}: the gone driver drains the certified B without a poll"
+        );
+        assert_poll_certified(b, returned);
+        let witness = rig.disk.witness();
+        assert_eq!(
+            (witness.accepted, witness.staged, witness.certified),
+            (0, 0, 0),
+            "room {room}: every certified terminal drained"
+        );
+        rig.stop();
+    }
+}
+
+/// Completion polls the driver made of the scripted device so far.
+fn completion_polls() -> usize {
+    calls().iter().filter(|&&call| call == Call::Poll).count()
+}
+
+/// The steps of [`origin`] with no fault: a healthy poll stages A, so the pick delivers A, certified by that
+/// poll, while B stays with the device. The driver keeps running: the later pick polls once and delivers B,
+/// certified by its own poll, and a further submit is accepted.
+fn origin_healthy_poll() {
+    let mut rig = Rig::new("origin-healthy", limits(4), 2 * LEN as usize);
     let (a, b) = (rig.read(0), rig.read(1));
-    script(|s| s.fanout = true);
-    let (first, returned) = rig.pick(1);
-    assert_eq!(first, [(a, 0)]);
+    script(|s| s.finished.push_back(1));
+    let (first, returned) = rig.pick(4);
+    assert_eq!(first, [(a, 0)], "the healthy poll's pick delivers A");
     assert_poll_certified(a, returned);
-    script(|s| s.fanout = false);
-    assert_eq!(rig.disk.witness().certified, 1);
-    script(|s| s.submit_rc.push_back(-libc::ENXIO));
-    let memory = rig.memory(0, LEN);
     assert_eq!(
-        rig.submit_at(false, 0, memory).unwrap_err().reason,
-        RefusalReason::DeviceGone
+        answer(origins_of(a)[0].call),
+        Answer::Rc(1),
+        "premise: the poll that ran A's callback answered 1"
     );
-    let (drained, returned) = rig.pick(2);
-    assert_eq!(drained, [(b, ABORTED_BY_REQUEST)]);
+    assert!(origins_of(b).is_empty(), "B stays with the device");
+    assert!(
+        script(|s| s.poll.is_empty() && s.failed.is_empty() && s.queued.contains(&b)),
+        "premise: the fixture is ready to answer a healthy poll that finishes B"
+    );
+    let polls = completion_polls();
+    let (later, returned) = rig.pick(4);
+    assert_eq!(
+        later,
+        [(b, 0)],
+        "the running driver's later pick delivers B"
+    );
+    assert_eq!(completion_polls(), polls + 1, "the later pick polls once");
     assert_poll_certified(b, returned);
+    rig.read(3);
     rig.stop();
 }
 
@@ -934,13 +1229,30 @@ fn submit_blocks<'a>(
 
 /// Six commands, reads and writes, through a table of depth 8 whose output
 /// holds `room` terminals, with `mix` deciding which deliver before the
-/// stop. The disable starts with `disconnect`, four register reads fail to
-/// prove it, and the fifth proves it. The one qpair free follows the
-/// proving read on the same qpair and aborts every device command, more
-/// than the room; the stop delivers the `M` remaining commands as quiesced
-/// in exactly `ceil(M / room)` calls from the proving call, wherever their
-/// slots lie, and each command reaches the table exactly once.
-fn stop_case(disconnect: i32, room: usize, mix: Mix) {
+/// stop. The disable starts with `disconnect`, the register reads of
+/// `unproven` fail to prove it, and the read after them proves it. A call
+/// before the proof frees no qpair and, with no command waiting certified,
+/// delivers nothing and leaves the table's pending records as they were.
+/// The one qpair free follows the proving read on the same qpair and
+/// aborts every device command, more than the room; the stop delivers the
+/// `M` remaining commands as quiesced in exactly `ceil(M / room)` calls
+/// from the proving call, wherever their slots lie, and each command
+/// reaches the table exactly once.
+fn stop_case(disconnect: i32, room: usize, mix: Mix, unproven: &[(u32, u32)]) {
+    // SAFETY: the mask accessors read native constants.
+    let (en, rdy) = unsafe {
+        (
+            spdk_sys::spdk_sys_nvme_cc_en_mask(),
+            spdk_sys::spdk_sys_nvme_csts_rdy_mask(),
+        )
+    };
+    assert!(
+        unproven
+            .iter()
+            .all(|&(cc, csts)| !disable_proven(cc, csts, en, rdy))
+            && disable_proven(0, 0, en, rdy),
+        "premise: the scripted reads are unproven and the default read proves"
+    );
     let arena = arena();
     let mut table = table(&arena, "stop", 8);
     // The ledger holds every terminal the table delivered, ordinary or quiesced, in delivery order.
@@ -970,19 +1282,34 @@ fn stop_case(disconnect: i32, room: usize, mix: Mix) {
     script(|s| {
         s.poll.push_back((0, false));
         s.disconnect.push_back(disconnect);
-        s.registers.extend(unproven_registers());
+        s.registers.extend(unproven.iter().copied());
     });
+    let pending = table.report().pending;
     let mut out = Vec::with_capacity(room);
     let mut outstanding = 0;
+    // The call that starts the disable reads no register and each later call reads one, so the scripted reads
+    // bound the calls that leave the stop unproven.
+    let waits_max = unproven.len() + 1;
+    let mut waits = 0;
     let proving = loop {
         let progress = table.quiesce(&mut out);
+        let returned = out.len();
         ledger.append(&mut out);
         match progress {
             QuiesceProgress::Draining { outstanding: left }
             | QuiesceProgress::Unproven {
                 outstanding: left, ..
             } => {
+                waits += 1;
+                assert!(
+                    waits <= waits_max,
+                    "{mix:?}: call {waits}: the stop is unproven past the scripted unproven reads: {progress:?}"
+                );
                 assert!(!calls().contains(&Call::Free), "no free before the proof");
+                if mix != Mix::Withheld {
+                    assert_eq!(returned, 0, "an unproven stop returns nothing");
+                    assert_eq!(table.report().pending, pending);
+                }
                 outstanding = left;
             }
             other => break other,
@@ -990,7 +1317,10 @@ fn stop_case(disconnect: i32, room: usize, mix: Mix) {
     };
     let mut drains = 1;
     let mut progress = proving;
-    while progress != QuiesceProgress::Quiesced(Quiesced::DeviceStopped) {
+    // The loop ends one call past ceil(M / room), so a drain that takes more calls, or never ends, fails the
+    // count below.
+    let drains_max = (outstanding as usize).div_ceil(room);
+    while progress != QuiesceProgress::Quiesced(Quiesced::DeviceStopped) && drains <= drains_max {
         assert!(
             matches!(progress, QuiesceProgress::Delivering { .. }),
             "{progress:?}"
@@ -1009,23 +1339,41 @@ fn stop_case(disconnect: i32, room: usize, mix: Mix) {
         if mix == Mix::DeviceHeld { 0 } else { 2 },
         "{mix:?}: the commands delivered before the stop"
     );
+    if mix != Mix::Withheld {
+        assert!(
+            ledger[..delivered.len()].iter().all(|terminal| matches!(
+                terminal,
+                Terminal::Read { .. } | Terminal::Written { .. }
+            )),
+            "{mix:?}: the commands delivered before the stop are ordinary"
+        );
+    }
     let remaining = 6 - delivered.len();
     assert_eq!(
         outstanding as usize, remaining,
         "{mix:?}: every remaining command stays outstanding until the register proof"
     );
     if mix == Mix::Sparse {
-        let highest = tokens
+        let slots: Vec<u16> = tokens
             .iter()
             .filter(|token| !delivered.contains(token))
             .map(|&token| slot_of(token))
-            .max();
-        assert_eq!(highest, Some(5), "the pending records sit in slots 2 to 5");
+            .collect();
+        assert_eq!(
+            slots,
+            [2, 3, 4, 5],
+            "the pending records sit in slots 2 to 5"
+        );
     }
     assert_eq!(
         drains,
         remaining.div_ceil(room),
         "{mix:?}: the stop drains M commands in ceil(M / room) calls"
+    );
+    assert_eq!(
+        ledger.len() - delivered.len(),
+        remaining,
+        "{mix:?}: every remaining command ends quiesced"
     );
     let log = calls();
     let handles = script(|s| s.handles.clone());
@@ -1042,13 +1390,6 @@ fn stop_case(disconnect: i32, room: usize, mix: Mix) {
         reads.iter().all(|&at| handles[at] == SCRIPTED_CTRLR),
         "every register read names the driver's controller"
     );
-    // SAFETY: the mask accessors read native constants.
-    let (en, rdy) = unsafe {
-        (
-            spdk_sys::spdk_sys_nvme_cc_en_mask(),
-            spdk_sys::spdk_sys_nvme_csts_rdy_mask(),
-        )
-    };
     let proven: Vec<bool> = reads
         .iter()
         .map(|&at| match answer(at) {
@@ -1056,11 +1397,9 @@ fn stop_case(disconnect: i32, room: usize, mix: Mix) {
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(
-        proven,
-        [false, false, false, false, true],
-        "invalid reads, then the proof"
-    );
+    let mut expected = vec![false; unproven.len()];
+    expected.push(true);
+    assert_eq!(proven, expected, "invalid reads, then the proof");
     assert_eq!(
         *reads.last().unwrap() + 1,
         frees[0],
@@ -1076,6 +1415,7 @@ fn stop_case(disconnect: i32, room: usize, mix: Mix) {
         "the free aborts every device command"
     );
     assert!(aborted.len() > room);
+    assert!(aborted.iter().all(|origin| origin.call == frees[0]));
     assert!(
         aborted
             .iter()
@@ -1090,8 +1430,149 @@ fn stop_case(disconnect: i32, room: usize, mix: Mix) {
         (witness.accepted, witness.staged, witness.certified),
         (0, 0, 0)
     );
+    assert_eq!(table.report().pending, 0);
     drop((ledger, out, table));
     assert!(arena.release().is_ok());
+}
+
+/// Four reads A, B, C and D on a driver of four records, through five picks with room for four terminals each,
+/// with every stray kind in the one history when `strays` is set: a null completion for accepted A inside the
+/// first poll, which completes nothing; a callback for A's free record inside the third poll, after the second
+/// delivered A; a callback that stages B ahead of B's own inside the fourth; and, before the last pick, the
+/// completion callback with a null argument. Each of the first three counts one stray and changes no other
+/// record, the null argument changes no count and makes no native call, A and B deliver once each with their
+/// first status, and C and D, which no stray named, deliver once each in the last pick. With `strays` unset the
+/// same picks deliver the same terminals and count no stray.
+fn finality_strays_in_one_history(strays: bool) {
+    const A_OWN: u16 = 0x0002;
+    const A_LATE: u16 = 0x0004;
+    const B_FIRST: u16 = 0x0006;
+    let mut rig = Rig::new("strays-one-history", limits(4), 2 * LEN as usize);
+    let [a, b, c, d] = [0, 1, 2, 3].map(|block| rig.read(block));
+    let counts = |rig: &mut Rig| {
+        let witness = rig.disk.witness();
+        (witness.accepted, witness.staged, witness.strays)
+    };
+    let stray = u64::from(strays);
+    assert_eq!(
+        counts(&mut rig),
+        (4, 0, 0),
+        "premise: the fixture accepted four reads and no callback has run"
+    );
+
+    script(|s| {
+        if strays {
+            s.replay.push_back((a, None));
+        }
+        s.poll.push_back((0, false));
+    });
+    assert!(rig.pick(4).0.is_empty());
+    assert_eq!(
+        counts(&mut rig),
+        (4, 0, stray),
+        "a null completion for accepted A counts one stray, stages no terminal and leaves four commands accepted"
+    );
+
+    script(|s| {
+        s.finished.push_back(1);
+        s.status.push_back(A_OWN);
+    });
+    assert_eq!(rig.pick(4).0, [(a, A_OWN)]);
+    assert_eq!(
+        counts(&mut rig),
+        (3, 0, stray),
+        "A's own completion delivers A once and counts no stray"
+    );
+
+    script(|s| {
+        if strays {
+            s.replay.push_back((a, Some(A_LATE)));
+        }
+        s.poll.push_back((0, false));
+    });
+    assert!(rig.pick(4).0.is_empty());
+    assert_eq!(
+        counts(&mut rig),
+        (3, 0, 2 * stray),
+        "a callback for A's free record counts one stray and changes no record of B, C or D"
+    );
+
+    // With the stray, the replayed callback stages B first and B's own callback, with status 0, is the duplicate.
+    script(|s| {
+        if strays {
+            s.replay.push_back((b, Some(B_FIRST)));
+        } else {
+            s.status.push_back(B_FIRST);
+        }
+        s.finished.push_back(1);
+    });
+    assert_eq!(rig.pick(4).0, [(b, B_FIRST)]);
+    assert_eq!(
+        counts(&mut rig),
+        (2, 0, 3 * stray),
+        "a second callback for staged B counts one stray, and B delivers once with its first status"
+    );
+
+    let before = (counts(&mut rig), calls().len());
+    if strays {
+        let cpl = spdk_sys::spdk_nvme_cpl::default();
+        // SAFETY: the callback returns at once on a null argument, `cpl` is a valid completion, and no reference into the staging is live.
+        unsafe { staging::complete(std::ptr::null_mut(), &cpl) };
+    }
+    assert_eq!(
+        (counts(&mut rig), calls().len()),
+        before,
+        "a callback with a null argument changes no count and makes no native call"
+    );
+
+    assert_eq!(rig.pick(4).0, [(c, 0), (d, 0)]);
+    assert_eq!(
+        counts(&mut rig),
+        (0, 0, 3 * stray),
+        "C and D, which no stray named, deliver once each"
+    );
+
+    // The fixture's own log: which callbacks ran, in which native call, with which status.
+    let ran = |submission| -> Vec<(Call, Option<u16>)> {
+        origins_of(submission)
+            .iter()
+            .map(|origin| (origin.inside, origin.status))
+            .collect()
+    };
+    if strays {
+        assert_eq!(
+            ran(a),
+            [
+                (Call::Poll, None),
+                (Call::Poll, Some(A_OWN)),
+                (Call::Poll, Some(A_LATE))
+            ],
+            "A's callback ran with a null completion, with its own status and once more after it"
+        );
+        assert_eq!(
+            ran(b),
+            [(Call::Poll, Some(B_FIRST)), (Call::Poll, Some(0))],
+            "B's callback ran twice with two statuses"
+        );
+        let (of_a, of_b) = (origins_of(a), origins_of(b));
+        assert_eq!(
+            of_b[0].call, of_b[1].call,
+            "B's two callbacks ran inside one poll"
+        );
+        assert!(
+            of_a[0].call < of_a[1].call && of_a[1].call < of_a[2].call,
+            "A's three callbacks ran inside three polls"
+        );
+    } else {
+        assert_eq!(ran(a), [(Call::Poll, Some(A_OWN))]);
+        assert_eq!(ran(b), [(Call::Poll, Some(B_FIRST))]);
+    }
+    assert_eq!(
+        (ran(c), ran(d)),
+        (vec![(Call::Poll, Some(0))], vec![(Call::Poll, Some(0))]),
+        "C's and D's callbacks ran once each"
+    );
+    rig.stop();
 }
 
 /// A second callback for a staged command, in the same poll, counts a
@@ -1262,7 +1743,7 @@ fn an_enomem_refusal_returns_the_buffer_and_permits_a_retry() {
 #[should_panic(expected = "a native refusal leaves the census as it was before the submit")]
 fn negative_control_a_callback_inside_the_refused_submit_leaves_a_staged_record() {
     witness(&case("refusal/enomem-inline-control", || {
-        refusal_with(libc::ENOMEM, true)
+        refusal_with(Some(libc::ENOMEM), true)
     }));
 }
 
@@ -1284,6 +1765,11 @@ fn an_efault_refusal_returns_the_buffer_and_permits_a_retry() {
 #[test]
 fn a_controller_failure_during_a_refused_submit_still_latches_gone() {
     run_case("refusal/controller-failure");
+}
+
+#[test]
+fn the_same_steps_without_a_refusal_accept_the_first_submit() {
+    run_case("refusal/none");
 }
 
 #[test]
@@ -1328,6 +1814,11 @@ fn certified_terminals_drain_after_the_driver_turns_gone() {
 }
 
 #[test]
+fn a_terminal_staged_inside_a_healthy_poll_is_delivered_and_the_driver_keeps_polling() {
+    run_case("origin/healthy-poll");
+}
+
+#[test]
 fn a_started_disable_frees_after_its_proof_and_drains_every_abort() {
     run_case("stop/disconnect-started");
 }
@@ -1355,6 +1846,33 @@ fn device_held_commands_drain_in_ceil_m_over_room_calls() {
 #[test]
 fn pending_records_in_sparse_slots_drain_in_ceil_m_over_room_calls() {
     run_case("stop/sparse-slots");
+}
+
+/// Six device-held commands into an output of two: the free follows the fifth register read, and the six
+/// commands drain in three calls.
+#[test]
+fn the_free_follows_the_proving_read_past_four_unproven_reads() {
+    // SAFETY: the mask accessor reads a native constant.
+    let rdy = unsafe { spdk_sys::spdk_sys_nvme_csts_rdy_mask() };
+    assert_eq!(
+        unproven_registers()[3],
+        (0, rdy),
+        "premise: the last unproven read has CC.EN clear and CSTS.RDY set"
+    );
+    run_case("stop/device-held-room-two");
+}
+
+/// One read with CC.EN clear and CSTS.RDY set precedes the proving one, and the four commands in slots 2 to 5
+/// drain in two calls.
+#[test]
+fn four_commands_in_slots_two_to_five_drain_in_two_calls() {
+    run_case("stop/sparse-slots-one-unproven-read");
+}
+
+/// The first register read proves the disable, and the free follows that read.
+#[test]
+fn a_first_read_that_proves_the_disable_is_followed_by_the_free() {
+    run_case("stop/proven-at-first-read");
 }
 
 #[test]
@@ -1385,4 +1903,14 @@ fn a_queued_refused_command_after_reuse_is_an_invalid_contract_control() {
 #[test]
 fn a_null_callback_argument_is_inert() {
     run_case("finality/null-argument");
+}
+
+#[test]
+fn each_stray_callback_counts_one_stray_and_changes_no_record() {
+    run_case("finality/strays-in-one-history");
+}
+
+#[test]
+fn the_same_picks_without_a_stray_callback_deliver_the_same_terminals() {
+    run_case("finality/same-picks-no-stray");
 }

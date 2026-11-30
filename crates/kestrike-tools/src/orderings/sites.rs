@@ -19,7 +19,7 @@
 //! last argument: an ordering directly in the call's brackets before it is no site and a defect, and an
 //! `S::NAME` mention there is unread. A compare-exchange's success ordering is an `rmw` and its failure
 //! ordering a `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a `load`, each read
-//! by argument position. The op of a
+//! by argument position up to the first `<`, `>`, `->` or `=>` entry in the call's brackets. The op of a
 //! strength constant, a `const NAME: Ordering` item, comes from each `S::NAME` mention in the file's
 //! scanned text: the mentions must all sit in atomic calls of one op. A constant with no such mention
 //! takes its op from the pin the caller gives for the file and the constant's name, and is unread
@@ -325,7 +325,7 @@ enum Reach {
 }
 
 enum Angle {
-    List(usize),
+    List(usize, bool),
     Open,
     Shift,
     Sign,
@@ -383,7 +383,7 @@ impl<'t> Members<'t> {
     }
 
     fn name(&self, at: usize) -> bool {
-        self.ident(at).is_some() && !self.keyword(at)
+        self.ident(at).is_some_and(|name| name != "_") && !self.keyword(at)
     }
 
     fn text(&self, at: usize) -> Option<&'t str> {
@@ -435,6 +435,23 @@ impl<'t> Members<'t> {
         self.sign(at + 1) == Some(next) && entry.range().end == after.range().start
     }
 
+    fn relational(&self, at: usize) -> bool {
+        self.touches(at, "=") || (self.touches(at, "<") && self.touches(at + 1, "="))
+    }
+
+    fn paired(&self, close: usize) -> Option<usize> {
+        let mut depth = 0_usize;
+        let opened = (0..=close).rev().find(|&here| {
+            match self.sign(here) {
+                Some(">") => depth += 1,
+                Some("<") if !self.relational(here) => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth == 0
+        })?;
+        matches!(self.reach(opened), Reach::Closed(end) if end == close).then_some(opened)
+    }
+
     fn operand_start(&self, at: usize, closed: bool) -> bool {
         let Some(before) = at.checked_sub(1) else {
             return true;
@@ -463,25 +480,23 @@ impl<'t> Members<'t> {
                 _ => break,
             }
         }
-        let Some(mut before) = start.and_then(|start| start.checked_sub(1)) else {
+        let Some(first) = start else {
             return false;
         };
+        let Some(mut before) = first.checked_sub(1) else {
+            return false;
+        };
+        if self.sign(before) == Some("$") && self.ident(first) != Some("crate") {
+            return false;
+        }
         if matches!(self.sign(before), Some("::" | "$")) {
             let Some(prior) = before.checked_sub(1) else {
                 return false;
             };
             before = prior;
             if self.sign(before) == Some(">") {
-                let mut depth = 0_usize;
-                let opened = (0..=before).rev().find(|&here| {
-                    match self.sign(here) {
-                        Some(">") => depth += 1,
-                        Some("<") => depth = depth.saturating_sub(1),
-                        _ => {}
-                    }
-                    depth == 0
-                });
-                let Some(prior) = opened.and_then(|opened| opened.checked_sub(1)) else {
+                let Some(prior) = self.paired(before).and_then(|opened| opened.checked_sub(1))
+                else {
                     return false;
                 };
                 before = prior;
@@ -512,7 +527,7 @@ impl<'t> Members<'t> {
                 break;
             };
             match self.sign(here) {
-                Some("<") if !self.touches(here, "=") => {
+                Some("<") if !self.relational(here) => {
                     lists.push((here, self.holds_commas(here)));
                 }
                 Some(">") => {
@@ -535,17 +550,20 @@ impl<'t> Members<'t> {
     }
 
     fn angle(&self, at: usize, closed: bool) -> Angle {
-        if self.touches(at, "=") {
+        if self.relational(at) {
             return Angle::Sign;
         }
+        let binder = at
+            .checked_sub(1)
+            .is_some_and(|before| self.word(before, "for"));
         let bound = at
             .checked_sub(1)
             .is_some_and(|before| self.sign(before) == Some("::"))
             || self.behind_as(at);
         if bound || self.operand_start(at, closed) {
             match self.reach(at) {
-                Reach::Closed(close) if bound || self.sign(close + 1) == Some("::") => {
-                    Angle::List(close)
+                Reach::Closed(close) if bound || binder || self.sign(close + 1) == Some("::") => {
+                    Angle::List(close, binder)
                 }
                 Reach::Open if bound => Angle::Open,
                 _ => Angle::Sign,
@@ -563,21 +581,39 @@ impl<'t> Members<'t> {
         while at < self.entries.len() {
             match self.sign(at) {
                 Some("<") => match self.angle(at, closed) {
-                    Angle::List(close) => {
+                    Angle::List(close, binder) => {
                         lists.push((at, close));
                         at = close + 1;
-                        closed = true;
+                        closed = !binder;
                         continue;
                     }
                     Angle::Open => open = Some(at),
                     Angle::Shift => at += 1,
                     Angle::Sign => {}
                 },
-                Some("|") if self.operand_start(at, closed) => {
-                    if let Some(close) =
-                        (at + 1..self.entries.len()).find(|&here| self.sign(here) == Some("|"))
-                    {
+                Some("|")
+                    if self.operand_start(at, closed)
+                        && !at.checked_sub(1).is_some_and(|before| {
+                            self.word(before, "let") || self.word(before, "for")
+                        }) =>
+                {
+                    let end = self.entries.len();
+                    if let Some(close) = (at + 1..end).find(|&here| self.sign(here) == Some("|")) {
                         at = close;
+                        if self.sign(close + 1) == Some("->") {
+                            let body = (close + 2..end)
+                                .take_while(|&here| !matches!(self.sign(here), Some(";" | "=>")))
+                                .find(|&here| {
+                                    matches!(
+                                        self.entry(here).map(Entry::kind),
+                                        Some(Token::Group {
+                                            bracket: Bracket::Brace,
+                                            ..
+                                        })
+                                    )
+                                });
+                            at = body.unwrap_or(close);
+                        }
                     }
                 }
                 Some("|") if self.touches(at, "|") => at += 1,
@@ -774,22 +810,11 @@ impl<'t> Table<'t> {
             return Some((group, ""));
         };
         if at > 0 && around.sign(at - 1) == Some(">") {
-            let mut depth = 0_usize;
-            let opened = (0..at).rev().find(|&here| {
-                match around.sign(here) {
-                    Some(">") => depth += 1,
-                    Some("<") => depth = depth.saturating_sub(1),
-                    _ => {}
-                }
-                depth == 0
-            });
-            match opened.and_then(|opened| Some((opened, opened.checked_sub(1)?))) {
-                Some((opened, path))
-                    if around.sign(path) == Some("::")
-                        && matches!(around.reach(opened), Reach::Closed(close) if close + 1 == at) =>
-                {
-                    at = path;
-                }
+            match around
+                .paired(at - 1)
+                .and_then(|opened| opened.checked_sub(1))
+            {
+                Some(path) if around.sign(path) == Some("::") => at = path,
                 _ => return Some((group, "")),
             }
         }
@@ -838,6 +863,9 @@ impl<'t> Table<'t> {
         let first = index.checked_sub(5)?;
         let declared = self.adjacent(first, index)
             && self.keyword(first, "const")
+            && !first.checked_sub(1).is_some_and(|before| {
+                self.sign(before) == Some("$") && self.adjacent(before, first)
+            })
             && self.sign(first + 2) == Some(":")
             && self.ident(first + 3) == Some("Ordering")
             && self.sign(first + 4) == Some("=")
@@ -846,6 +874,7 @@ impl<'t> Table<'t> {
     }
 
     fn mention_ops(&self, name: &str) -> BTreeSet<Op> {
+        let form = ascii_form(name);
         (0..self.len())
             .filter(|&index| {
                 self.adjacent(index, index + 2)
@@ -854,14 +883,21 @@ impl<'t> Table<'t> {
             })
             .filter_map(|index| {
                 let mention = self.ident(index + 2)?;
-                if mention == name {
-                    Some(self.call_op(index).unwrap_or(Op::Unread))
-                } else {
-                    (!mention.is_ascii() || !name.is_ascii()).then_some(Op::Unread)
-                }
+                let same = mention == name
+                    || match (ascii_form(mention), &form) {
+                        (Some(mention), Some(form)) => mention == *form,
+                        (None, None) => return Some(Op::Unread),
+                        _ => false,
+                    };
+                same.then(|| self.call_op(index).unwrap_or(Op::Unread))
             })
             .collect()
     }
+}
+
+fn ascii_form(name: &str) -> Option<String> {
+    let form = name.replace('\u{212a}', "K");
+    form.is_ascii().then_some(form)
 }
 
 /// Whether `c` is white space as Rust's lexer reads it (Rust Reference, Whitespace).
@@ -1283,7 +1319,9 @@ fn ordered_sites<'t>(
                 match ops.len() {
                     0 => pins
                         .iter()
-                        .find(|&&(file, constant, _)| file == path && constant == name)
+                        .find(|&&(file, constant, _)| {
+                            file == path && ascii_form(name).is_some_and(|form| form == constant)
+                        })
                         .map_or(Op::Unread, |&(_, _, op)| op),
                     1 => ops.into_iter().next().expect("one op"),
                     _ => Op::Unread,

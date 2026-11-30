@@ -365,7 +365,14 @@ pub(crate) struct Fis {
     pub(crate) ended_at_samples: Vec<bool>,
     /// A signal to store during the call of this count, by verb, into this store.
     pub(crate) signal: Option<(&'static str, usize, &'static Delivered)>,
+    /// When `service` returns `Some(answer)`, the stage handles the call before consulting the
+    /// plan or the plane.
+    pub(crate) service: Option<Service>,
 }
+
+pub(crate) type Service = Box<
+    dyn FnMut(&mut Record<'_>, &[OsString], Duration) -> Result<Option<Option<Value>>, Interrupted>,
+>;
 
 impl Fis {
     pub(crate) fn new(plan: Plan, lane: Lane) -> Self {
@@ -388,6 +395,7 @@ impl Fis {
             behind_stop: 0,
             ended_at_samples: Vec::new(),
             signal: None,
+            service: None,
         }
     }
 
@@ -571,7 +579,7 @@ impl Fis {
     }
 }
 
-fn shown(word: &OsString) -> String {
+pub(crate) fn shown(word: &OsString) -> String {
     word.to_string_lossy().into_owned()
 }
 
@@ -700,6 +708,12 @@ impl Seam for Stage<'_> {
         }
         let posted = fis.lane.posted("timeout");
         fis.lane.tick(&mut self.plane.clock, fis.started);
+        if let Some(service) = fis.service.as_mut()
+            && let Some(answer) = service(record, words, limit)?
+        {
+            record.read()?;
+            return Ok(answer.filter(|reply| *reply != Value::Null));
+        }
         let answer = match verb.as_str() {
             "get-experiment" | "stop-experiment" | "describe-volume-status" => {
                 let seen =
