@@ -16,6 +16,8 @@ struct Scripted {
     most: usize,
     now: Rc<Cell<u64>>,
     step_us: u64,
+    prepare_us: u64,
+    settle_us: u64,
 }
 
 impl Scripted {
@@ -27,6 +29,8 @@ impl Scripted {
             most: 0,
             now: Rc::default(),
             step_us: 0,
+            prepare_us: 0,
+            settle_us: 0,
         }
     }
 }
@@ -41,14 +45,24 @@ impl Ops for Scripted {
         None
     }
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+    fn prepare(&mut self, request: Request) {
+        if request.op == Op::Fill {
+            self.now.set(self.now.get() + self.prepare_us);
+        }
+    }
+
+    fn poll(&mut self) {
         self.now.set(self.now.get() + self.step_us);
         for flight in &mut self.flights {
             flight.2 -= 1;
         }
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let (done, left) = (self.flights.drain(..)).partition(|flight| flight.2 == 0);
         self.flights = left;
         for (id, request, _) in done {
+            self.now.set(self.now.get() + self.settle_us);
             let outcome = match request.op {
                 Op::Get if self.filled.contains(&request.key) => Outcome::Hit,
                 Op::Get => Outcome::Miss,
@@ -59,6 +73,11 @@ impl Ops for Scripted {
             };
             ended.push((id, outcome));
         }
+    }
+
+    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.poll();
+        self.settle(ended);
     }
 }
 
@@ -614,7 +633,7 @@ impl Ops for Paired {
 #[test]
 fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_deadline_first() {
     let rows = [row(None, Op::Fill, 7), row(None, Op::Fill, 1)];
-    for (cut_us, named) in [(1_000_000, "fill refused"), (1_050, "limit")] {
+    for (cut_us, named) in [(1_000_000, "fill refused"), (1_070, "limit")] {
         let filling = Bounds {
             filling: true,
             cut_us,
@@ -639,4 +658,45 @@ fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_dead
             .collect();
         assert_eq!(read, [(7, Outcome::Refused), (1, Outcome::Acked)]);
     }
+}
+
+#[test]
+fn a_span_leaves_out_the_preparation_ahead_of_its_start_and_the_settling_behind_its_poll() {
+    let rows = [
+        row(None, Op::Fill, 1),
+        row(None, Op::Get, 1),
+        row(None, Op::Get, 9),
+    ];
+    let mut ops = Scripted::new(3, &[]);
+    (ops.step_us, ops.prepare_us, ops.settle_us) = (100, 500, 300);
+    ops.now.set(1_000);
+    let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+    let mut clock = || Some(now.get());
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&rows, &CLASSES),
+        Mode::Closed,
+        bounds(1),
+        &mut kept(&mut samples),
+    );
+    assert!(ended.is_ok());
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.op, sample.outcome, sample.start_us, sample.end_us))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (Op::Fill, Outcome::Acked, 1_500, 1_800),
+            (Op::Get, Outcome::Hit, 2_100, 2_400),
+            (Op::Get, Outcome::Miss, 2_700, 3_000),
+            (Op::Fill, Outcome::Acked, 3_800, 4_100),
+        ]
+    );
+    let tied = samples[..3].iter();
+    assert!(
+        tied.clone()
+            .all(|sample| sample.intended_us == sample.start_us)
+    );
+    assert_eq!(samples[3].intended_us, samples[2].intended_us);
 }
