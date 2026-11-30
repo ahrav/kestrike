@@ -28,6 +28,12 @@ fn from_transfer(report: &Report) -> Vec<ShardRecord> {
     versions[at - 1..].to_vec()
 }
 
+/// The host and the shard of each held entry's start the host log lists ([`hosts::HostLog::held`]).
+fn held(report: &Report) -> Vec<(u64, u32)> {
+    let starts = report.hosts.held.iter();
+    starts.map(|&(_, host, shard)| (host, shard)).collect()
+}
+
 #[test]
 fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm() {
     let report =
@@ -134,7 +140,9 @@ fn a_handoff_report_with_no_role_change_of_its_target_reads_the_lineage_witness_
     );
 }
 
-/// The live control on `root`: a target whose wait stops at the transfer never serves through its lineage arm.
+/// The live control on `root`: a target whose wait stops at the transfer never serves through its lineage arm. The
+/// host rules read the lineage witness missing, and the credit reads the failed settle verdict ahead of them, since
+/// no owner serves s6 when the run ends.
 pub(super) fn target_unwaited_on(root: u64) {
     let config = Config::handoff(root).hostile(Plant::TargetUnwaited, HANDOFF_CELL as u32);
     let report = run_shared(&config).expect("a run inside the limits");
@@ -144,6 +152,15 @@ pub(super) fn target_unwaited_on(root: u64) {
         Verdict::Unrun(hosts::TARGET_SERVED),
         "{}",
         report.lines().join("\n")
+    );
+    assert_eq!(
+        report.credit(),
+        Verdict::Fail(
+            "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound",
+            format!("shard {S6}")
+        ),
+        "{}",
+        report.summary()
     );
     handed(&report);
     assert!(report.hosts.role_changes.is_empty());
@@ -311,6 +328,7 @@ pub(super) fn unscaled_grace_on(root: u64) {
 fn control_a_parked_process_that_publishes_a_status_fails_the_parked_status_rule() {
     let config = Config::handoff_ended(1).hostile(Plant::ParkedPublishes, HANDOFF_CELL as u32);
     let report = run_shared(&config).expect("a run inside the limits");
+    assert!(report.planted, "{}", report.summary());
     match hosts::expected(&report) {
         Verdict::Fail(rule, at) => {
             assert_eq!(rule, "a parked process published a status");
@@ -318,6 +336,8 @@ fn control_a_parked_process_that_publishes_a_status_fails_the_parked_status_rule
         }
         other => panic!("{other:?}\n{}", report.lines().join("\n")),
     }
+    // The planted status carries a volume entry in phase `Held`, and H1's agent seals it into an accepted report.
+    assert!(held(&report).contains(&(H1, S6)), "{:?}", report.hosts.held);
 }
 
 /// The entryless withdrawn status's fast witness: the ended-target handoff's report altered so that the parked H1
@@ -351,6 +371,12 @@ pub(super) fn parked_withdraws_on(root: u64) {
         }
         other => panic!("{other:?}\n{}", report.lines().join("\n")),
     }
+    // The planted status carries no volume entry, so H1's reports seal no held entry of s6.
+    assert!(
+        !held(&report).contains(&(H1, S6)),
+        "{:?}",
+        report.hosts.held
+    );
 }
 
 /// Each handoff witness reads `Unrun` under its own name when the evidence it reads is taken out of a passing

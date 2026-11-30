@@ -8,9 +8,9 @@
 //!
 //! In the ended-target form the target's attach entry turns `Ended` between the transfer's reads and its write. The
 //! target's restart then refuses at its record reads and parks: the process keeps the tenure slot its incarnation
-//! took and runs one `host::serve::wait` period per view period until that wait reads another role or its host
-//! crashes. A parked restart issues no reservation command and publishes no status; the host rules
-//! `PARKED_DEVICE` and `PARKED_STATUS` judge both on every run.
+//! took and runs one `host::serve::wait` period per view period until that wait ends the park, on another role or on
+//! a failed role read of a withdrawn client, or its host crashes. A parked restart issues no reservation command and
+//! publishes no status; the host rules `PARKED_DEVICE` and `PARKED_STATUS` judge both on every host scenario's run.
 //!
 //! A serving tenure that a `Retire` exit ended parks too (`Fleet::park_retired`). Its process runs the same view
 //! periods and publishes the tenure's last status as `host::link::Status::parked`, which `PARKED_STATUS` sets aside.
