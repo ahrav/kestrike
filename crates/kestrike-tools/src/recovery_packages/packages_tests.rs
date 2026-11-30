@@ -1,0 +1,756 @@
+use std::sync::LazyLock;
+
+use sha1::Sha1;
+
+use super::{KINDS, MAX_REPEATS, check, credit, gaps};
+use crate::classes;
+use crate::hardware_lane::MANIFEST;
+use crate::hit_gate::statistics::tests::member;
+use crate::hit_gate::test_support::{document, top};
+use crate::json::{self, Integer, Object, Value};
+use crate::python;
+use crate::recovery_packages::filled::{CUSTODY, filled, open_filled};
+use crate::recovery_packages::test_support::lines;
+use crate::recovery_packages::{Injection, Kind, Refusal, measure, verdicts};
+use crate::red_green::tree::blob_id;
+use crate::text::Text;
+
+static RECORDED: LazyLock<Value> = LazyLock::new(|| {
+    json::parse(include_str!("packages_recorded.json")).expect("the recorded file is JSON")
+});
+
+const RECORD_AGAIN: &str = "record packages_recorded.json again with the python3 -I recorder over \
+                            scripts/recovery-packages.py and scripts/test-recovery-packages.py";
+
+const CONDITIONS: [(u64, &str); 23] = [
+    (187, r"\Atop-level keys\z"),
+    (189, r"\Ainterface keys\z"),
+    (191, r"\Arepeats is a count from 1 to 64 or null\z"),
+    (192, r"\Arun identity\z"),
+    (193, r"\Areadiness and restoration\z"),
+    (194, r"\Astop roster\z"),
+    (
+        196,
+        r"\Awitness names \['retained', 'residual', 'persisted'\]\z",
+    ),
+    (
+        198,
+        r"\Alegs is null or the qualified authority and coverage words, neither the fixture authority nor the harness-built coverage\z",
+    ),
+    (
+        203,
+        r"\Athe credit interface is null: this judge binds no native class and credit interface\z",
+    ),
+    (204, r"\Aowner\z"),
+    (205, r"\Aexcluded packages name their owners\z"),
+    (207, r"\Apackages\z"),
+    (211, r"\Apackage \S+ keys\z"),
+    (212, r"\Apackage \S+ profile, role and case\z"),
+    (217, r"\Apackage \S+ is also excluded\z"),
+    (218, r"\Apackage \S+ injection .+\z"),
+    (
+        221,
+        r"\Apackage \S+ labels its \S+ injection .+, not '[a-z-]+'\z",
+    ),
+    (
+        223,
+        r"\Apackage \S+ recovers by .+: a reset or kill recovers warm as same-host-restart, and cold replacement is the actual-volume-loss control\z",
+    ),
+    (
+        227,
+        r"\Apackage \S+ names no one-role, one-case profile running .+\z",
+    ),
+    (
+        230,
+        r"\Apackage \S+'s case declares no witness for one of its lines\z",
+    ),
+    (232, r"\Apackage \S+ persistence and proxy\z"),
+    (
+        234,
+        r"\Apackage \S+ authority is null or an approver of its own injection\z",
+    ),
+    (237, r"\Apackage \S+ unrun legs\z"),
+];
+
+/// The lines at which `check` returns a fault for a member of another shape.
+const FAULTS: [u64; 9] = [186, 208, 209, 214, 215, 225, 226, 229, 230];
+
+fn text(value: &Value) -> &Text {
+    match value {
+        Value::String(text) => text,
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+fn items(value: &Value) -> &[Value] {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("a list, not {other:?}"),
+    }
+}
+
+fn texts(value: &Value) -> Vec<Text> {
+    items(value).iter().map(|item| text(item).clone()).collect()
+}
+
+fn index(value: &Value) -> usize {
+    match value {
+        Value::Integer(index) => index.to_string().parse().expect("an index"),
+        other => panic!("an index, not {other:?}"),
+    }
+}
+
+fn all_rows() -> &'static [Value] {
+    items(member(&RECORDED, "rows"))
+}
+
+fn name(row: &Value) -> &Text {
+    text(member(row, "name"))
+}
+
+fn field<'a>(row: &'a Value, key: &str) -> Option<&'a Value> {
+    match row {
+        Value::Object(row) => row.get(key),
+        other => panic!("a row is an object, not {other:?}"),
+    }
+}
+
+fn named_row(named: &str) -> &'static Value {
+    all_rows()
+        .iter()
+        .find(|row| *name(row) == named)
+        .unwrap_or_else(|| panic!("the row {named:?} is recorded"))
+}
+
+fn function(row: &Value) -> &str {
+    text(member(row, "function"))
+        .to_str()
+        .expect("a function name")
+}
+
+fn object_of(value: &mut Value) -> &mut Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn list_of(value: &mut Value) -> &mut Vec<Value> {
+    match value {
+        Value::Array(items) => items,
+        other => panic!("a list, not {other:?}"),
+    }
+}
+
+fn step<'a>(value: &'a mut Value, key: &Value) -> &'a mut Value {
+    match key {
+        Value::String(key) => {
+            let key = key.to_str().expect("a path key is UTF-8");
+            object_of(value)
+                .get_mut(key)
+                .unwrap_or_else(|| panic!("the path holds {key}"))
+        }
+        index_ => &mut list_of(value)[index(index_)],
+    }
+}
+
+/// `edited` applies the row's edits in order: `set` a member or element, `delete` one, `remove` the
+/// first equal element of a list, `append` a value to a list, or `duplicate` an element of a list at its
+/// end. An empty path names the whole document.
+fn edited(mut document: Value, edits: &[Value]) -> Value {
+    for edit in edits {
+        let edit = items(edit);
+        let (op, path) = (text(&edit[0]), items(&edit[1]));
+        let Some((last, parents)) = path.split_last() else {
+            assert!(*op == "set", "an edit of the whole document sets it");
+            document = edit[2].clone();
+            continue;
+        };
+        let mut parent = &mut document;
+        for key in parents {
+            parent = step(parent, key);
+        }
+        match op.to_str().expect("an edit names its operation") {
+            "set" => match last {
+                Value::String(key) => object_of(parent).insert(key.clone(), edit[2].clone()),
+                at => list_of(parent)[index(at)] = edit[2].clone(),
+            },
+            "delete" => match last {
+                Value::String(key) => {
+                    let key = key.to_str().expect("a path key is UTF-8");
+                    object_of(parent)
+                        .remove(key)
+                        .expect("a deleted member stands");
+                }
+                at => {
+                    list_of(parent).remove(index(at));
+                }
+            },
+            "remove" => {
+                let list = list_of(step(parent, last));
+                let at = list
+                    .iter()
+                    .position(|item| python::equal(item, &edit[2]))
+                    .expect("a removed element stands");
+                list.remove(at);
+            }
+            "append" => list_of(step(parent, last)).push(edit[2].clone()),
+            "duplicate" => {
+                let list = list_of(step(parent, last));
+                let copy = list[index(&edit[2])].clone();
+                list.push(copy);
+            }
+            other => panic!("{other} names no edit"),
+        }
+    }
+    document
+}
+
+fn manifest(row: &Value) -> Value {
+    let base = match text(member(row, "base")).to_str() {
+        Some("committed") => document(),
+        Some("filled") => filled(),
+        other => panic!("{other:?} names no base"),
+    };
+    edited(base, items(member(row, "edits")))
+}
+
+/// What the script gave on the row: a value, a refusal's sentence, or the name of the class it raised.
+enum Recorded<'a> {
+    Value(&'a Value),
+    Refusal(&'a Text),
+    Raised(&'a Text),
+}
+
+fn recorded(row: &Value) -> Recorded<'_> {
+    let Value::Object(expected) = member(row, "expected") else {
+        panic!("{:?} records an object", name(row));
+    };
+    match (
+        expected.get("value"),
+        expected.get("refusal"),
+        expected.get("raised"),
+    ) {
+        (Some(value), None, None) => Recorded::Value(value),
+        (None, Some(sentence), None) => Recorded::Refusal(text(sentence)),
+        (None, None, Some(class)) => Recorded::Raised(text(class)),
+        _ => panic!("{:?} records one outcome", name(row)),
+    }
+}
+
+/// `run` gives the library's outcome on a row of `check` or `gaps`.
+fn run(row: &Value) -> Result<Vec<Text>, Refusal> {
+    let document = manifest(row);
+    match function(row) {
+        "check" => check(&document),
+        "gaps" => gaps(member(&document, "packages"), text(member(row, "package"))),
+        other => panic!("{other} runs on no manifest"),
+    }
+}
+
+fn listed(items_: Vec<Text>) -> Value {
+    Value::Array(items_.into_iter().map(Value::String).collect())
+}
+
+/// `agrees` holds the library's outcome on `row` to the recorded one: the same list, a refusal of the
+/// same sentence, or a fault where the script raised a class.
+fn agrees(row: &Value, outcome: Result<Vec<Text>, Refusal>) {
+    let named = name(row);
+    match (recorded(row), outcome) {
+        (Recorded::Value(value), Ok(found)) => assert_eq!(listed(found), *value, "{named:?}"),
+        (Recorded::Refusal(sentence), Err(refusal)) => {
+            assert_eq!(refusal.kind(), Kind::Refused, "{named:?}");
+            assert_eq!(refusal.sentence(), sentence, "{named:?}");
+        }
+        (Recorded::Raised(class), Err(refusal)) => {
+            assert_eq!(
+                refusal.kind(),
+                Kind::Fault,
+                "{named:?} raised {class}: {refusal}"
+            );
+        }
+        (_, outcome) => panic!("{named:?} gives {outcome:?}"),
+    }
+}
+
+fn unassigned(row: &Value) -> bool {
+    field(row, "stated").is_some()
+}
+
+fn string(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+fn passing() -> Object {
+    let mut kinds = Object::new();
+    for kind in KINDS {
+        kinds.insert(kind, string("pass"));
+    }
+    kinds
+}
+
+const LABELS: [&str; 26] = [
+    "a kill labeled power loss",
+    "a kill labeled a reboot",
+    "a controller reset labeled host loss",
+    "a reset recovered by cold replacement",
+    "a host-loss recovery",
+    "an undeclared injection",
+    "a case the profile does not run",
+    "a profile the manifest lacks",
+    "an unhashable profile",
+    "an authority of another injection",
+    "an authority that names no approver",
+    "a package also excluded",
+    "another run identity",
+    "an empty stop roster",
+    "a boolean repeat count",
+    "a repeat count of zero",
+    "a repeat count past 64",
+    "a witness set without the residual line",
+    "legs without coverage",
+    "the fixture authority as a qualified leg",
+    "harness coverage as a qualified leg",
+    "a leg that is no word",
+    "a list injection",
+    "a credit interface the judge does not bind",
+    "a package that is no object",
+    "a package without its profile",
+];
+
+fn refused_as_recorded(named: &str) -> Refusal {
+    let row = named_row(named);
+    let refusal = check(&manifest(row)).expect_err(named);
+    assert_eq!(refusal.kind(), Kind::Refused, "{named}");
+    let Recorded::Refusal(sentence) = recorded(row) else {
+        panic!("{named} is recorded as a refusal");
+    };
+    assert_eq!(refusal.sentence(), sentence, "{named}");
+    refusal
+}
+
+#[test]
+fn the_committed_packages_validate_and_list_what_keeps_them_uncredited() {
+    let found = check(&document()).expect("the committed manifest passes");
+    let listed_first = [
+        "platform row x86_64-nitro-ebs is unsupported",
+        "the package interface declares no repeat count",
+        "package CR-1 declares no injection authority",
+        "package PK-1 declares no injection authority",
+        "package CR-1's profile cr1-controller-reset is pending on platform row x86_64-nitro-ebs",
+        "package PK-1's profile pk1-process-kill is pending on platform row x86_64-nitro-ebs",
+    ];
+    let each = listed_first
+        .into_iter()
+        .map(Text::from)
+        .chain(open_filled("CR-1"))
+        .chain(open_filled("PK-1"));
+    for item in each {
+        assert!(found.contains(&item), "{item:?}");
+    }
+    let starts = |prefix: &str| {
+        let prefix = Text::from(prefix);
+        found.iter().any(|item| item.starts_with(&prefix))
+    };
+    assert!(starts(
+        "the package interface declares no qualified authority and coverage legs"
+    ));
+    assert!(starts("package PK-1 leg reboot is unrun"));
+    let unrun = Text::from("unrun");
+    let mut once = Vec::new();
+    for item in open_filled("CR-1").into_iter().chain(open_filled("PK-1")) {
+        if !once.contains(&item) {
+            once.push(item);
+        }
+    }
+    let filled_items: Vec<Text> = check(&filled())
+        .expect("the filled manifest passes")
+        .into_iter()
+        .filter(|item| !item.contains(&unrun))
+        .collect();
+    assert_eq!(filled_items, once);
+}
+
+#[test]
+fn a_label_or_recovery_class_off_its_injection_is_refused() {
+    for named in LABELS {
+        refused_as_recorded(named);
+    }
+    assert_eq!(MAX_REPEATS, 64);
+    for named in ["a repeat count of 1", "a repeat count of 64"] {
+        let row = named_row(named);
+        assert!(check(&manifest(row)).is_ok(), "{named}");
+        agrees(row, check(&manifest(row)));
+    }
+    let refusal = refused_as_recorded("a case without its residual witness");
+    assert!(
+        refusal
+            .sentence()
+            .contains(&Text::from("declares no witness")),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn credit_needs_every_kind_passing_with_no_open_item_or_reason() {
+    let kinds = passing();
+    assert!(credit(&[], &[], &kinds));
+    assert!(!credit(&[Text::from("an open item")], &[], &kinds));
+    assert!(!credit(&[], &[Text::from("a reason")], &kinds));
+    assert!(!credit(&[], &[], &Object::new()));
+    for kind in KINDS {
+        for verdict in ["inconclusive", "fail Rule"] {
+            let mut short = kinds.clone();
+            short.insert(kind, string(verdict));
+            assert!(!credit(&[], &[], &short), "{kind} {verdict}");
+        }
+    }
+}
+
+#[test]
+fn new_each_row_of_check_and_gaps_gives_the_recorded_outcome() {
+    let mut counts = [0_usize; 2];
+    for row in all_rows() {
+        let at = match function(row) {
+            "check" => 0,
+            "gaps" => 1,
+            _ => continue,
+        };
+        if !unassigned(row) {
+            agrees(row, run(row));
+            counts[at] += 1;
+        }
+    }
+    assert_eq!(counts, [153, 25]);
+}
+
+#[test]
+fn new_each_row_of_credit_gives_the_recorded_verdict() {
+    let mut count = 0;
+    for row in all_rows().iter().filter(|row| function(row) == "credit") {
+        let Value::Object(kinds) = member(row, "kinds") else {
+            panic!("{:?} holds its kinds as an object", name(row));
+        };
+        let found = credit(
+            &texts(member(row, "open")),
+            &texts(member(row, "reasons")),
+            kinds,
+        );
+        let Recorded::Value(Value::Bool(wanted)) = recorded(row) else {
+            panic!("{:?} records a boolean", name(row));
+        };
+        assert_eq!(found, *wanted, "{:?}", name(row));
+        count += 1;
+    }
+    assert_eq!(count, 24);
+}
+
+/// A row marked `stated` holds a text with U+0378, which the script's `repr` escapes as `\u0378` and
+/// the library writes as the code point itself; the outcomes agree once the escape is read as the code
+/// point.
+#[test]
+fn new_an_unassigned_code_point_is_written_as_it_is() {
+    let (escape, point) = (Text::from(r"\u0378"), Text::from("\u{378}"));
+    let mut count = 0;
+    for row in all_rows().iter().filter(|row| unassigned(row)) {
+        let named = name(row);
+        match (recorded(row), run(row)) {
+            (Recorded::Refusal(sentence), Err(refusal)) => {
+                assert!(sentence.contains(&escape), "{named:?}");
+                assert_ne!(refusal.sentence(), sentence, "{named:?}");
+                assert_eq!(
+                    *refusal.sentence(),
+                    sentence.replace(&escape, &point),
+                    "{named:?}"
+                );
+            }
+            (Recorded::Value(value), Ok(found)) => {
+                let wanted: Vec<Text> = texts(value)
+                    .iter()
+                    .map(|item| item.replace(&escape, &point))
+                    .collect();
+                assert_ne!(listed(found.clone()), *value, "{named:?}");
+                assert_eq!(found, wanted, "{named:?}");
+            }
+            (_, outcome) => panic!("{named:?} gives {outcome:?}"),
+        }
+        count += 1;
+    }
+    assert_eq!(count, 5);
+}
+
+/// `one_edit_apart` is true where `row` and `control` share their base and `row`'s edits are
+/// `control`'s with one edit replaced or one edit appended.
+fn one_edit_apart(row: &Value, control: &Value) -> bool {
+    let (edits, base) = (items(member(row, "edits")), items(member(control, "edits")));
+    let differing = edits.iter().zip(base).filter(|(a, b)| a != b).count();
+    member(row, "base") == member(control, "base")
+        && match edits.len().checked_sub(base.len()) {
+            Some(0) => differing == 1,
+            Some(1) => differing == 0,
+            _ => false,
+        }
+}
+
+#[test]
+fn new_each_row_that_fires_a_condition_differs_from_a_taken_control_in_one_edit() {
+    let mut count = 0;
+    for row in all_rows() {
+        let Some(control) = field(row, "control") else {
+            continue;
+        };
+        let control = named_row(text(control).to_str().expect("a row name"));
+        let named = name(row);
+        assert!(
+            matches!(recorded(control), Recorded::Value(_)),
+            "the control of {named:?} is taken"
+        );
+        assert!(
+            !matches!(recorded(row), Recorded::Value(_)),
+            "{named:?} refuses or faults"
+        );
+        assert!(one_edit_apart(row, control), "{named:?}");
+        count += 1;
+    }
+    assert_eq!(count, 113);
+}
+
+fn condition(row: &Value) -> Option<u64> {
+    field(row, "condition").map(|line| index(line) as u64)
+}
+
+#[test]
+fn new_each_condition_and_each_fault_of_check_fires_alone_in_a_row() {
+    let prefix = Text::from("malformed packages: ");
+    let patterns: Vec<(u64, regex::Regex)> = CONDITIONS
+        .iter()
+        .map(|(line, pattern)| (*line, classes::compiled(pattern)))
+        .collect();
+    for row in all_rows().iter().filter(|row| function(row) == "check") {
+        let (Some(line), named) = (condition(row), name(row)) else {
+            continue;
+        };
+        match recorded(row) {
+            Recorded::Refusal(sentence) => {
+                let (_, pattern) = patterns
+                    .iter()
+                    .find(|(at, _)| *at == line)
+                    .unwrap_or_else(|| panic!("{named:?} names the condition line {line}"));
+                let message = sentence.to_str().and_then(|sentence| {
+                    sentence.strip_prefix(prefix.to_str().expect("the prefix is UTF-8"))
+                });
+                assert!(
+                    message.is_some_and(|message| pattern.is_match(message)),
+                    "{named:?}: {sentence:?} is the message of line {line}"
+                );
+            }
+            Recorded::Raised(_) => assert!(FAULTS.contains(&line), "{named:?}"),
+            Recorded::Value(_) => panic!("{named:?} names a condition and is taken"),
+        }
+    }
+    let alone = |line: u64, refused: bool| {
+        all_rows().iter().any(|row| {
+            condition(row) == Some(line)
+                && field(row, "control").is_some()
+                && matches!(recorded(row), Recorded::Refusal(_)) == refused
+        })
+    };
+    for (line, _) in CONDITIONS {
+        assert!(
+            alone(line, true),
+            "a row fires the condition of line {line} alone"
+        );
+    }
+    for line in FAULTS {
+        assert!(alone(line, false), "a row faults at line {line} alone");
+    }
+}
+
+#[test]
+fn new_of_two_defects_the_one_read_first_decides() {
+    let mut count = 0;
+    for row in all_rows() {
+        let Some(first) = field(row, "first") else {
+            continue;
+        };
+        let first = named_row(text(first).to_str().expect("a row name"));
+        let named = name(row);
+        assert_eq!(
+            member(row, "expected"),
+            member(first, "expected"),
+            "{named:?}"
+        );
+        assert_eq!(condition(row), condition(first), "{named:?}");
+        let edits = items(member(row, "edits"));
+        assert!(
+            edits.len() > items(member(first, "edits")).len(),
+            "{named:?} adds a second defect"
+        );
+        match (run(row), run(first)) {
+            (Err(both), Err(alone)) => assert_eq!(both, alone, "{named:?}"),
+            (both, alone) => panic!("{named:?}: {both:?} beside {alone:?}"),
+        }
+        count += 1;
+    }
+    assert_eq!(count, 31);
+}
+
+#[test]
+fn new_a_fault_names_the_path_of_the_member_it_read() {
+    let path = "the manifest.profiles.cr1-controller-reset";
+    let case = format!("{path}.roles.owner.cases[0]");
+    for (named, sentence) in [
+        (
+            "a manifest that is no object",
+            "the manifest is no object: list".to_owned(),
+        ),
+        ("no profiles", "the manifest.profiles is missing".to_owned()),
+        (
+            "a platform row without supported",
+            "the manifest.platforms.x86_64-nitro-ebs.supported is missing".to_owned(),
+        ),
+        (
+            "a truthy profile that is no object",
+            format!("{path} is no object: str"),
+        ),
+        (
+            "a profile whose platforms are null",
+            format!("{path}.platforms is no object: None"),
+        ),
+        (
+            "cases that are a number",
+            format!("{path}.roles.owner.cases cannot be iterated: 5"),
+        ),
+        (
+            "a case id that is an array",
+            format!("{case}.id is no key: list"),
+        ),
+        (
+            "a case without its witnesses",
+            format!("{case}.witnesses is missing"),
+        ),
+        (
+            "witnesses that are a number",
+            format!("{case}.witnesses cannot be iterated: 5"),
+        ),
+        (
+            "a non-text witness the residual scan reaches",
+            format!("{case}.witnesses[1] is no text: 5"),
+        ),
+        (
+            "gaps: a package the object lacks",
+            "the manifest.packages.packages.XX-1 is missing".to_owned(),
+        ),
+    ] {
+        let refusal = run(named_row(named)).expect_err(named);
+        assert_eq!(refusal.kind(), Kind::Fault, "{named}");
+        assert_eq!(*refusal.sentence(), sentence.as_str(), "{named}");
+    }
+}
+
+#[test]
+fn new_the_recorded_file_names_the_manifest_it_was_recorded_over() {
+    let recorded = member(&RECORDED, "recorded");
+    let path = top().join(MANIFEST);
+    let data = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    assert_eq!(
+        *text(member(recorded, "manifest_blob")),
+        blob_id::<Sha1>(&data).as_str(),
+        "{MANIFEST} changed: {RECORD_AGAIN}"
+    );
+    assert_eq!(text(member(recorded, "commit")).len(), 40);
+    assert_eq!(*text(member(recorded, "python")), "3.9.25");
+}
+
+#[test]
+fn new_every_row_names_a_function_a_case_runs_and_no_name_twice() {
+    let all = all_rows();
+    let run_ = all
+        .iter()
+        .filter(|row| ["check", "gaps", "credit"].contains(&function(row)))
+        .count();
+    assert_eq!(run_, all.len());
+    for (at, row) in all.iter().enumerate() {
+        assert!(
+            all[..at].iter().all(|earlier| name(earlier) != name(row)),
+            "{:?} names one row",
+            name(row)
+        );
+    }
+}
+
+#[test]
+fn new_the_kinds_are_the_members_verdicts_gives_in_order() {
+    let injection = Injection::ControllerDisable;
+    let lines = lines(injection, "r1");
+    let measured = measure(injection, &lines).expect("the example lines measure");
+    let restoration = string("restored");
+    let given = verdicts(injection, &lines, &measured, &restoration, &restoration);
+    let names: Vec<Text> = given.iter().map(|(name, _)| name.clone()).collect();
+    assert_eq!(names, KINDS.map(Text::from));
+}
+
+#[test]
+fn new_the_committed_manifest_lists_18_items_and_the_filled_one_5() {
+    for (named, count) in [("the committed manifest", 18), ("the filled manifest", 5)] {
+        let Recorded::Value(value) = recorded(named_row(named)) else {
+            panic!("{named} is taken");
+        };
+        assert_eq!(items(value).len(), count, "{named}");
+        assert_eq!(
+            listed(check(&manifest(named_row(named))).expect(named)),
+            *value
+        );
+    }
+}
+
+#[test]
+fn new_every_list_of_gaps_ends_with_its_three_standing_items() {
+    let native = Text::from("no native class and credit interface: ");
+    let restoration = Text::from("binds no record of each repeat's restoration outcome");
+    for row in all_rows().iter().filter(|row| function(row) == "gaps") {
+        let Recorded::Value(value) = recorded(row) else {
+            continue;
+        };
+        let found = run(row).expect("a taken row of gaps");
+        let named = name(row);
+        let [.., restored, custody] = found.as_slice() else {
+            panic!("{named:?} lists two items or more");
+        };
+        assert!(restored.contains(&restoration), "{named:?}");
+        assert_eq!(*custody, CUSTODY, "{named:?}");
+        let natives = found
+            .iter()
+            .filter(|item| item.starts_with(&native))
+            .count();
+        assert_eq!(natives, 1, "{named:?}");
+        assert_eq!(listed(found.clone()), *value, "{named:?}");
+    }
+}
+
+#[test]
+fn new_a_repeat_count_of_an_integer_type_alone_passes() {
+    let base = document();
+    for (repeats, taken) in [
+        (Value::Integer(Integer::from(2u64)), true),
+        (Value::Float(2.0), false),
+        (Value::Bool(true), false),
+        (string("2"), false),
+    ] {
+        let mut document = base.clone();
+        let Value::Object(manifest) = &mut document else {
+            panic!("the manifest is an object");
+        };
+        let p = object_of(
+            manifest
+                .get_mut("packages")
+                .expect("the manifest holds packages"),
+        );
+        let interface = object_of(
+            p.get_mut("interface")
+                .expect("the packages hold an interface"),
+        );
+        interface.insert("repeats", repeats.clone());
+        assert_eq!(check(&document).is_ok(), taken, "{repeats:?}");
+    }
+}
