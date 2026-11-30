@@ -253,7 +253,9 @@ pub enum Reason {
     OwnerInFlight,
     /// The owner of a shard the action touches has no serving entry at its recorded tenure.
     OwnerNotServing,
-    /// An owner reports a roll due or active.
+    /// The owner of a shard the host stands by for reports a roll due or active. The gate reads the owner's report
+    /// alone, so the refusal stands while that entry reads `roll_due` set, whether or not the owner's duties start the
+    /// due roll: duties with no capture policy or no roll cap keep the flag set for the rest of their tenure.
     Roll,
     /// A needed report is missing or stale, or a zone host reports no build: a host with no unreleased restart, or
     /// the host of the restart a delivery names.

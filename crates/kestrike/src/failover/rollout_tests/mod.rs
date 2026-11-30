@@ -24,6 +24,8 @@ mod changed;
 mod gate;
 mod rules;
 
+pub(crate) use self::gate::{admitted_pairs, solo, tick};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plant {
     BothInFlight,
