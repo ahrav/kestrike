@@ -25,10 +25,19 @@
 //!   an attach record only while `Zone::opens` admits the host, as `Zone::choose` requires of a new attach; with a
 //!   readable listing the shard otherwise reads `NoEligibleHost` and plans no step.
 //! - ONE-CANDIDATE-PER-SLOT: a census slot keeps its host until that host reads `Lost`, the shard record names it
-//!   owner, or ATTACH-EVIDENCE moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`). `plan` emits
-//!   `Release` for a slot at a stale target when the record names no standby and the slot's host is the record's
-//!   owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume. A live non-owner host with no
-//!   retained `Ended`, `Detach` or `Force` entry keeps the slot.
+//!   owner, or ATTACH-EVIDENCE or DRAIN-YIELDS moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`).
+//!   `plan` emits `Release` for a slot at a stale target when the record names no standby and the slot's host is
+//!   the record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume. A live non-owner
+//!   host with no retained `Ended`, `Detach` or `Force` entry keeps the slot.
+//! - DRAIN-YIELDS: the plan gives a draining host no new standby role. `Zone::choose` passes an active host, or the
+//!   draining named standby as the fixed host, which keeps its role and its census entry while it holds a live
+//!   attach. A census slot's host that the directory drains or retires and the record names neither owner nor
+//!   standby takes no attach record, attach request or designation: `Zone::ends` ends its live attach, and the slot
+//!   moves once the end is recorded. Where the host holds no live attach, or one `end_ready` refuses (an entry that
+//!   binds no instance, or a recorded pair under a key other than the entry's that is no spent key), it has failed
+//!   for its slot (`drained`, `Zone::slot_failed`) as a host read `Lost` has: the slot holds no in-flight unit, the
+//!   plan reserves it for another host, or under SLOT-HOST for the live named standby alone, and the attach stays
+//!   live with no end.
 //! - DEVICE-HOLD: `Zone::choose` excludes a host whose report shows a device-failure hold on the shard's active
 //!   volume. A census slot at the record's target that names such a host keeps its in-flight unit, and
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
@@ -126,7 +135,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt};
 use crate::failover::reconcile::{end_ready, relist_ready, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_ATTACHED, MIN_ERA, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
+    EventKind, Host, MAX_ATTACHED, MIN_ERA, RecordedPair, ShardRecord, VolumeId,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -414,6 +423,25 @@ pub(super) fn displaced(
     (other && tenure && named()).then_some(slot.host)
 }
 
+/// Whether the directory lists `host` draining or retired.
+fn retiring(view: &ZoneView, host: Host) -> bool {
+    let entry = view.directory.host(host);
+    entry.is_some_and(|entry| entry.state != DirectoryState::Active)
+}
+
+/// DRAIN-YIELDS: whether `host`, draining or retired in the directory, yields the census slot of `records`' shard.
+/// It yields with no live attach of the active volume, and with a live attach that `Zone::ends` would end
+/// (`reclaimable`: the record holds `E > 0` and names the host neither owner nor standby) and `end_ready` refuses,
+/// which takes no end. A live attach `end_ready` admits holds the slot until its end is recorded, and the owner's
+/// and the named standby's live attaches hold it. `Zone::slot_failed` and the reservation's loss evidence
+/// (`Tick::lost` in `zone_loop::actuate`) read this one rule, so the reservation moves the slot the plan read as
+/// failed.
+pub(super) fn drained(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
+    let (record, volume) = (&records.record, &records.active);
+    let unended = reclaimable(record, host) && end_ready(volume, host).is_none();
+    retiring(view, host) && (volume.live(host).is_none() || unended)
+}
+
 fn free(gauge: Gauge) -> u64 {
     match gauge {
         Gauge::Known { used, limit } => limit.get().saturating_sub(used),
@@ -649,15 +677,12 @@ impl<'a> Zone<'a> {
         })
     }
 
-    fn retiring(&self, host: Host) -> bool {
-        let entry = self.view.directory.host(host);
-        entry.is_some_and(|entry| entry.state != DirectoryState::Active)
-    }
-
-    fn slot_failed(&self, volume: &VolumeRecord, host: Host) -> bool {
+    /// Whether `host` has failed for the census slot of `records`' shard: it reads `Lost`, its own entries close its
+    /// attach of the active volume, or it yields the slot under DRAIN-YIELDS (`drained`).
+    fn slot_failed(&self, records: &ShardRecords, host: Host) -> bool {
         self.lost(host)
-            || standbys::own_entry_closed(volume, host)
-            || (volume.live(host).is_none() && self.retiring(host))
+            || standbys::own_entry_closed(&records.active, host)
+            || drained(self.view, records, host)
     }
 
     /// Whether the shard's census slot holds an in-flight unit of `enroll_inflight_max`: the slot is at the record's
@@ -682,7 +707,7 @@ impl<'a> Zone<'a> {
         };
         self.census.slot(record.shard).is_some_and(|slot| {
             slot.target == Target::of(record)
-                && !self.slot_failed(volume, slot.host)
+                && !self.slot_failed(records, slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
         })
@@ -693,7 +718,7 @@ impl<'a> Zone<'a> {
     fn stalled(&self, records: &ShardRecords) -> bool {
         self.displaced(records).is_some_and(|host| {
             records.active.live(host).is_none()
-                && !self.slot_failed(&records.active, host)
+                && !self.slot_failed(records, host)
                 && (self.choose(records, Need::Standby, Some(host), &Tally::default())).is_err()
         })
     }
@@ -946,7 +971,7 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let volume = &records.active;
         let slot = self.census.slot(record.shard);
-        let failed = |host| self.slot_failed(volume, host) || ends.contains(&host);
+        let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
         let named = (record.standby).filter(|&standby| {
             slot.is_none() && volume.live(standby).is_some() && !self.lost(standby)
         });
@@ -968,7 +993,7 @@ impl<'a> Zone<'a> {
         let target = Target::of(record);
         let blocked = |state, blocker| (state, Some(blocker), Work::Idle, None);
         let slot = self.census.slot(shard);
-        let failed = |host| self.slot_failed(volume, host) || ends.contains(&host);
+        let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
         let displaced = self.displaced(records);
         let incumbent = self.incumbent(records, ends);
         if incumbent.is_some_and(|host| self.unconfirmed(record, host)) {
@@ -1095,8 +1120,9 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let shard = record.shard;
         let none = |blocker| (ShardState::NoCandidate, blocker, None);
-        // A draining named standby keeps its role, so it takes back its shard's census entry.
-        let keeps = |host| fixed == Some(host) && record.standby == Some(host);
+        // A draining named standby keeps its role, so it takes back its shard's census entry. DRAIN-YIELDS leaves no
+        // other draining host as `fixed`: such a slot host has failed for its slot or is among the tick's ends.
+        let keeps = |host| fixed == Some(host);
         let mut hosts: Vec<&HostView> = (self.view.hosts.iter())
             .filter(|view| {
                 let state = view.entry.state;
@@ -1172,7 +1198,7 @@ impl<'a> Zone<'a> {
     fn ends(&self, records: &ShardRecords) -> Vec<Host> {
         let record = &records.record;
         let volume = &records.active;
-        let retiring = |host| self.retiring(host);
+        let retiring = |host| retiring(self.view, host);
         (volume.live_attaches())
             .filter(|&(_, host)| reclaimable(record, host))
             .filter(|&(_, host)| self.lost(host) || retiring(host) || self.stuck(records, host))
@@ -1229,7 +1255,7 @@ impl<'a> Zone<'a> {
             let pinned = |held: &RecordedPair| held.host == host && held.attach == seq;
             freed.active.pairs.retain(|held| !pinned(held));
         }
-        let failed = |host| self.slot_failed(volume, host);
+        let failed = |host| self.slot_failed(records, host);
         let slot = self.census.slot(record.shard);
         let displaced = self.displaced(records);
         let incumbent = self.incumbent(records, ends);
