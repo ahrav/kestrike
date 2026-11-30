@@ -15,7 +15,9 @@ pub const NAME: &str = "measure-judge";
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
 
-const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]";
+const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
+A samples file is read up to 8 GiB and a workload or targets file up to 1 MiB; a larger file is
+refused with exit 1.";
 
 struct Paths {
     workload: PathBuf,
@@ -75,6 +77,7 @@ fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
     let bytes = read(&paths.input, SAMPLES_MAX_BYTES)?;
     let samples =
         Samples::read(&bytes).map_err(|refusal| named(&paths.input, refusal.to_string()))?;
+    drop(bytes);
     let verdict = judge::judge(&workload, &samples)
         .map_err(|refusal| named(&paths.input, refusal.to_string()))?;
     let verdict = match &targets {

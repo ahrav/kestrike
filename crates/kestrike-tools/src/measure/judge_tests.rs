@@ -11,6 +11,18 @@ fn workload() -> Workload {
     Workload::read(WORKLOAD).expect("the made workload reads")
 }
 
+fn started(
+    intended: u64,
+    start: u64,
+    end: u64,
+    op: &str,
+    key: u64,
+    bytes: u64,
+    outcome: &str,
+) -> String {
+    format!("[{intended},{start},{end},\"{op}\",{key},{bytes},\"{outcome}\"]")
+}
+
 fn row(intended: u64, end: u64, op: &str, key: u64, bytes: u64, outcome: &str) -> String {
     format!("[{intended},{intended},{end},\"{op}\",{key},{bytes},\"{outcome}\"]")
 }
@@ -86,22 +98,24 @@ fn made() -> Made {
         )
     });
     let mut steady = Vec::new();
-    for i in 0..400u64 {
+    for i in (0..400u64).rev() {
         let (latency, bytes) = match i < 380 {
             true => (380 - i, LARGE),
             false => (1001 + (i - 380), 4096),
         };
         let intended = 3_000_000 + 1000 * i;
-        steady.push(row(
+        steady.push(started(
             intended,
+            intended + latency,
             intended + latency,
             "get",
             i % 8,
             bytes,
             "hit",
         ));
-        steady.push(row(
+        steady.push(started(
             intended,
+            intended + 2001 + i,
             intended + 2001 + i,
             "fill",
             8 + i,
@@ -141,6 +155,7 @@ fn made() -> Made {
         })
         .collect();
     refill.insert(3, row(12_000_100, 12_000_200, "fill", 3, LARGE, "refused"));
+    refill.reverse();
     Made {
         header,
         phases: vec![
@@ -365,12 +380,14 @@ fn a_measure_of_more_rows_than_its_limit_is_refused_wherever_it_is_counted() {
     made.rows(2).clear();
     assert_eq!(made.within(3), rows("fill-throughput", 8));
     made.rows(0).clear();
-    assert_eq!(made.within(5), rows("refill-time", 8));
-    assert_eq!(made.within(3), rows("first-recovered-hit", 5));
-    made.rows(3).retain(|row| !row.contains("\"hit\""));
+    assert_eq!(made.within(1), rows("first-recovered-hit", 2));
+    made.rows(3)
+        .push(row(7_000_100, 8_000_000, "fill", 12, LARGE, "refused"));
     assert_eq!(made.within(2), rows("origin-load", 3));
-    made.rows(3).clear();
-    assert_eq!(made.within(3), rows("refill-time", 8));
+    made.rows(3)
+        .push(row(7_000_100, 10_000_051, "fill", 13, LARGE, "refused"));
+    assert_eq!(made.within(2), rows("origin-load", 3));
+    assert_eq!(made.within(5), rows("refill-time", 8));
     assert!(made.within(COUNT_MAX).is_ok());
     assert_eq!(made.within(COUNT_MAX), made.verdict());
 }
@@ -382,8 +399,8 @@ fn a_targets_file_with_two_rows_keeps_two_lines_and_an_empty_one_keeps_none() {
     let verdict = made().verdict().expect("judged").select(&targets);
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
     assert_eq!(names, ["hit-latency-p50", "origin-load"]);
-    assert!(noted(&verdict, "made.refill-time: left out"));
-    assert!(!noted(&verdict, "made.origin-load: left out"));
+    assert!(noted(&verdict, "\"made.refill-time\": left out"));
+    assert!(!noted(&verdict, "\"made.origin-load\": left out"));
     let empty = Targets::read(br#"{"kind":"made","targets":[]}"#, "made").expect("reads");
     let verdict = made().verdict().expect("judged").select(&empty);
     assert!(verdict.lines().is_empty());
@@ -494,7 +511,8 @@ fn origin_load_counts_every_fill_row_of_the_span_whatever_its_outcome() {
     let verdict = made.verdict().expect("judged");
     assert!(noted(
         &verdict,
-        "phase restart: 2 refused and 1 error rows count for no measure"
+        "phase restart: 2 refused and 1 error rows; the 2 of them that are fills ending inside the span \
+         count for origin-load alone, the others for no measure"
     ));
     let first = verdict
         .lines()
@@ -507,4 +525,6 @@ fn origin_load_counts_every_fill_row_of_the_span_whatever_its_outcome() {
         .rows(3)
         .push(row(7_000_100, 7_150_000, "fill", 2, LARGE, "refused"));
     assert_eq!(origin_load(&refused), count(1));
+    let line = first_recovered(&refused);
+    assert!(line.contains("\"value\": 0.199950"), "{line}");
 }

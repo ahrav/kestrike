@@ -1,5 +1,8 @@
+#[cfg(target_os = "linux")]
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use super::{BINARY, golden, package, read};
@@ -103,7 +106,7 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
         .map(|line| line.split('"').nth(3).expect("a target"))
         .collect();
     assert_eq!(targets, ["made.hit-throughput", "made.origin-load"]);
-    assert!(stderr(&run).contains("made.refill-time: left out"));
+    assert!(stderr(&run).contains("\"made.refill-time\": left out"));
     assert!(!stderr(&run).contains("raw-read-p50"));
     let empty = scratch.file("empty.json", br#"{"kind": "made", "targets": []}"#);
     let run = samples(&["--targets", &empty]);
@@ -125,6 +128,9 @@ fn a_refused_input_exits_1_with_no_line() {
     let other = golden_samples.replacen("\"seed\":6", "\"seed\":7", 1);
     let other = scratch.file("seed.jsonl", other.as_bytes());
     let broken = scratch.file("broken.jsonl", &read(&golden("samples.jsonl"))[..200]);
+    let steady = golden_samples.replacen("[6000100,6000104,", "[5999999,6000104,", 1);
+    assert_ne!(steady, golden_samples);
+    let early = scratch.file("early.jsonl", steady.as_bytes());
     let ebs = scratch.file("ebs.json", br#"{"kind": "ebs", "targets": []}"#);
     let unknown = scratch.file(
         "unknown.json",
@@ -133,6 +139,10 @@ fn a_refused_input_exits_1_with_no_line() {
     let lacks = scratch.file("lacks.json", br#"{"kind": "made"}"#);
     let workload = path("workload.json");
     let cases: Vec<(Output, &str)> = vec![
+        (
+            judge(&["samples", "--workload", &workload, "--samples", &early]),
+            "is intended before its phase's command_us, or begin_us without one",
+        ),
         (
             judge(&["samples", "--workload", &workload, "--samples", &cut]),
             "lacks the phase restart",
@@ -220,4 +230,20 @@ fn the_sealed_listing_holds_both_roots() {
     .to_vec();
     let got: Vec<&Path> = roots.iter().map(Path::new).collect();
     assert_eq!(got, expected);
+}
+
+#[test]
+fn samples_to_a_pipe_with_no_reader_exits_3() {
+    let (reader, writer) = std::io::pipe().expect("the pipe is made");
+    drop(reader);
+    let (workload, samples) = (path("workload.json"), path("samples.jsonl"));
+    let run = Command::new(BINARY)
+        .arg(package().join("../.."))
+        .arg("measure-judge")
+        .args(["samples", "--workload", &workload, "--samples", &samples])
+        .stdout(std::process::Stdio::from(writer))
+        .output()
+        .expect("the binary starts");
+    assert_eq!(run.status.code(), Some(3));
+    assert!(stderr(&run).contains("not written whole"));
 }

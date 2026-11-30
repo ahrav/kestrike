@@ -106,16 +106,14 @@ fn exact(n: u64, q: (u64, u64)) -> (Option<u64>, Option<u64>) {
     (low, high)
 }
 
-fn pair(q: Quantile) -> (u64, u64) {
-    (q.numerator, q.denominator)
-}
+const RATIOS: [(Quantile, (u64, u64)); 3] = [(P50, (1, 2)), (P90, (9, 10)), (P99, (99, 100))];
 
 #[test]
 fn the_ranks_equal_exact_rational_sums_for_every_count_up_to_119() {
-    for q in [P50, P90, P99] {
+    for (q, ratio) in RATIOS {
         for n in 1..=119 {
             let got = ranks(n, q);
-            assert_eq!((got.low(), got.high()), exact(n, pair(q)), "n {n} q {q:?}");
+            assert_eq!((got.low(), got.high()), exact(n, ratio), "n {n} q {q:?}");
         }
     }
 }
@@ -124,7 +122,7 @@ fn the_ranks_equal_exact_rational_sums_for_every_count_up_to_119() {
 fn a_p99_of_1000_values_takes_ranks_983_and_997() {
     let got = ranks(1000, P99);
     assert_eq!((got.low(), got.high()), (Some(983), Some(997)));
-    assert_eq!(exact(1000, pair(P99)), (Some(983), Some(997)));
+    assert_eq!(exact(1000, (99, 100)), (Some(983), Some(997)));
 }
 
 #[test]
@@ -181,10 +179,10 @@ fn a_count_above_the_largest_panics() {
 
 #[test]
 fn the_ranks_equal_exact_rational_sums_at_counts_past_119() {
-    for q in [P50, P90, P99] {
+    for (q, ratio) in RATIOS {
         for n in [120, 367, 368, 400, 1000] {
             let got = ranks(n, q);
-            assert_eq!((got.low(), got.high()), exact(n, pair(q)), "n {n} q {q:?}");
+            assert_eq!((got.low(), got.high()), exact(n, ratio), "n {n} q {q:?}");
         }
     }
 }
