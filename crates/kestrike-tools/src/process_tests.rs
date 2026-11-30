@@ -1587,21 +1587,33 @@ const CASE: &str = "KESTRIKE_TOOLS_CASE";
 
 fn shell(script: &str, marker: &Path) -> Kept {
     use std::process::Stdio;
-    let child = Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    command
         .args(["-c", script, "sh"])
         .arg(marker)
         .env(CASE, marker)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the child starts");
-    Kept(Some(child))
+        .stderr(Stdio::piped());
+    Kept::start(&mut command)
 }
 
 struct Kept(Option<std::process::Child>);
 
 impl Kept {
+    /// `start` starts `command` for a case that reads the child's exit and signals it by its id.
+    ///
+    /// # Panics
+    ///
+    /// The test process ignores SIGCHLD or carries `SA_NOCLDWAIT`, before the start: the kernel would
+    /// reap the child, and its id could then name another process.
+    fn start(command: &mut Command) -> Self {
+        if let Err(reason) = super::refuse_ignored_sigchld() {
+            panic!("the fixture starts no child under the action its runner handed down: {reason}");
+        }
+        Self(Some(command.spawn().expect("the child starts")))
+    }
+
     fn child(&mut self) -> &mut std::process::Child {
         self.0.as_mut().expect("the child is held")
     }
@@ -1611,11 +1623,65 @@ impl Kept {
     }
 }
 
+/// The drop signals a child that its own poll shows running and unreaped. A handle whose poll fails
+/// or shows an exit gets no signal, since its id may name another process.
 impl Drop for Kept {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
+        if let Some(mut child) = self.0.take()
+            && matches!(child.try_wait(), Ok(None))
+        {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+}
+
+const KEPT_ROLE: &str = "KESTRIKE_PROCESS_KEPT_ROLE";
+
+/// The role starts a `Kept` child that makes a marker. In a process whose SIGCHLD the case set to
+/// ignored, the fixture refuses ahead of its spawn: the role fails with the refusal and no marker
+/// stands, so no child started and the guard's drop had none to signal. In a process whose SIGCHLD
+/// the case set to its default, the same role starts its child and passes.
+#[test]
+fn a_kept_fixture_refuses_an_ignored_sigchld_ahead_of_its_spawn() {
+    let name = "a_kept_fixture_refuses_an_ignored_sigchld_ahead_of_its_spawn";
+    if let Some(place) = started_again(KEPT_ROLE) {
+        let marker = place.join("marker");
+        let _held = shell(": > \"$1\"; exec /bin/sleep 600", &marker);
+        published(&marker);
+        return;
+    }
+    let id = module_path!()
+        .split_once("::")
+        .expect("a module of the crate");
+    let id = format!("{}::{name}", id.1);
+    for action in [libc::SIG_IGN, libc::SIG_DFL] {
+        let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+        role.args([id.as_str(), "--exact", "--nocapture", "--test-threads=1"]);
+        let start = Start::of(&mut role, KEPT_ROLE);
+        // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, which is
+        // async-signal-safe and touches no memory of the parent.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            role.pre_exec(move || {
+                libc::signal(libc::SIGCHLD, action);
+                Ok(())
+            });
+        }
+        let output = role
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("the role runs");
+        start.expect_taken();
+        let shown = String::from_utf8_lossy(&output.stderr);
+        let started = start.place().join("marker").exists();
+        if action == libc::SIG_IGN {
+            let refusal = format!("handed down: {}", super::SIGCHLD_IGNORED);
+            assert_eq!(output.status.code(), Some(101), "{shown}");
+            assert!(shown.contains(&refusal), "{shown}");
+            assert!(!started, "the fixture started a child: {shown}");
+        } else {
+            assert!(output.status.success() && started, "{shown}");
         }
     }
 }
@@ -2023,15 +2089,13 @@ fn turned(row: TurnRow<'_>, cutoff: Instant) -> Vec<String> {
         Running => "exec /bin/sleep 600",
         Unpolled | UnpolledExited => "read -r line; exit 7",
     };
-    let mut child = Kept(Some(
+    let mut child = Kept::start(
         Command::new("/bin/sh")
             .args(["-c", program])
             .stdin(if fed { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the child starts"),
-    ));
+            .stderr(Stdio::null()),
+    );
     let input = std::cell::RefCell::new(child.child().stdin.take());
     let pinned = Pinned::child(child.child());
     let abandoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -2238,15 +2302,13 @@ fn a_turn_returns_while_a_reader_holds_its_slot_for_the_store() {
         } else {
             cutoff
         };
-        let mut child = Kept(Some(
+        let mut child = Kept::start(
             Command::new("/bin/sh")
                 .args(["-c", "exit 3"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("the child starts"),
-        ));
+                .stderr(std::process::Stdio::null()),
+        );
         let pinned = Pinned::child(child.child());
         let (out, err) = (super::Slot::default(), super::Slot::default());
         let readers = super::Readers {
@@ -2344,15 +2406,13 @@ fn a_reader_thread_that_ends_without_a_result_ends_the_capture_with_its_error() 
         (Reads::Ends, Reads::Fails, Err("the read fails")),
         (Reads::Ends, Reads::Ends, Ok(Some(3))),
     ] {
-        let mut child = Kept(Some(
+        let mut child = Kept::start(
             Command::new("/bin/sh")
                 .args(["-c", "exit 3"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("the child starts"),
-        ));
+                .stderr(std::process::Stdio::null()),
+        );
         let pinned = Pinned::child(child.child());
         let abandoned = std::sync::Arc::default();
         let readers = super::Readers {
@@ -2453,15 +2513,13 @@ fn a_zero_limit_returns_an_exited_child_whose_streams_are_the_null_device() {
         } else {
             "exec /bin/sleep 600"
         };
-        let mut child = Kept(Some(
+        let mut child = Kept::start(
             Command::new("/bin/sh")
                 .args(["-c", program])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("the child starts"),
-        ));
+                .stderr(std::process::Stdio::null()),
+        );
         let pinned = Pinned::child(child.child());
         if exited {
             ended(pinned.pid);
