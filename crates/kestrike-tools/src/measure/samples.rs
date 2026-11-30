@@ -11,8 +11,8 @@
 //!
 //! All timestamps use the same monotonic clock. Each phase present in an accepted file appears
 //! once and closes with `previous.end_us <= begin_us <= end_us`. A commanded phase satisfies
-//! `previous.end_us <= command_us <= end_us`. Its `command_us` may precede, equal, or follow
-//! `begin_us`. Each row in a phase satisfies `origin <= intended_us <= start_us <= end_us` and
+//! `previous.end_us <= command_us <= end_us`. Each row in a phase satisfies
+//! `origin <= intended_us <= start_us <= end_us` and
 //! `begin_us <= end_us <= phase.end_us`, where `origin` is `command_us` in a commanded phase and
 //! `begin_us` in the others. A row of `load`, `saturation` or `refill` has
 //! `intended_us == start_us`. Each fill of `steady` or `restart` follows a get miss of its key and
@@ -106,6 +106,7 @@ pub enum Problem {
     UnansweredFill,
     BeforePrevious,
     CommandAfterEnd,
+    CommandBeforeBegin,
     NoLineFeed,
     Space,
 }
@@ -167,6 +168,7 @@ impl fmt::Display for Refusal {
                 )
             }
             Problem::CommandAfterEnd => write!(f, "holds a command_us after its phase's end_us"),
+            Problem::CommandBeforeBegin => write!(f, "holds a command_us before its begin_us"),
             Problem::NoLineFeed => write!(f, "ends with no line feed"),
             Problem::Space => write!(f, "holds white space around its value"),
         }
@@ -288,9 +290,11 @@ impl Samples {
                             if PHASES.get(phases.len()) != Some(&name) {
                                 return Err(refuse(Problem::PhaseOrder));
                             }
-                            let earliest = begin_us.min(command_us.unwrap_or(begin_us));
-                            if phases.last().is_some_and(|last| earliest < last.end_us) {
+                            if phases.last().is_some_and(|last| begin_us < last.end_us) {
                                 return Err(refuse(Problem::BeforePrevious));
+                            }
+                            if command_us.is_some_and(|command| command < begin_us) {
+                                return Err(refuse(Problem::CommandBeforeBegin));
                             }
                             let phase = Phase {
                                 name,

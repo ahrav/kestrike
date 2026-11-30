@@ -537,19 +537,10 @@ fn a_row_that_ends_before_its_phase_begins_is_refused_with_its_number() {
     );
     let mut early_command = lines();
     early_command[OPENS[3] - 1] =
-        r#"{"phase":"restart","begin_us":9200000,"command_us":9100000}"#.to_owned();
-    early_command[OPENS[3]] = r#"[9100000,9100004,9199999,"get",5,1048576,"error"]"#.to_owned();
+        r#"{"phase":"restart","begin_us":9200000,"command_us":9199999}"#.to_owned();
     assert_eq!(
         refused(&joined(&early_command)),
-        (OPENS[3] + 1, Problem::BeforeBegin)
-    );
-    early_command[OPENS[3]] = r#"[9100000,9100004,9200000,"get",5,1048576,"error"]"#.to_owned();
-    let samples = Samples::read(joined(&early_command).as_bytes())
-        .expect("a restart row intended at a command before begin_us reads");
-    let row = samples.phases()[3].rows()[0];
-    assert_eq!(
-        (row.intended_us(), row.start_us(), row.end_us()),
-        (9_100_000, 9_100_004, 9_200_000)
+        (OPENS[3], Problem::CommandBeforeBegin)
     );
 }
 
@@ -560,18 +551,21 @@ fn a_phase_opened_before_the_previous_phase_ends_is_refused_at_its_opening_line(
     let touching = replaced(21, r#"{"phase":"saturation","begin_us":8000100}"#);
     let samples = Samples::read(touching.as_bytes()).expect("a phase may begin at the last end");
     assert_eq!(samples.phases()[2].begin_us(), 8_000_100);
-    let command = r#"{"phase":"restart","begin_us":9200000,"command_us":9099999}"#;
-    assert_eq!(
-        refused(&replaced(33, command)),
-        (33, Problem::BeforePrevious)
-    );
-    let before_begin = r#"{"phase":"restart","begin_us":9200000,"command_us":9100000}"#;
+    for command in [9_099_999, 9_100_000, 9_199_999] {
+        let opener = format!(r#"{{"phase":"restart","begin_us":9200000,"command_us":{command}}}"#);
+        assert_eq!(
+            refused(&replaced(33, &opener)),
+            (33, Problem::CommandBeforeBegin),
+            "{opener}"
+        );
+    }
+    let at_begin = r#"{"phase":"restart","begin_us":9200000,"command_us":9200000}"#;
     let samples =
-        Samples::read(replaced(33, before_begin).as_bytes()).expect("a command at the last end");
+        Samples::read(replaced(33, at_begin).as_bytes()).expect("a command at its begin_us");
     let restart = &samples.phases()[3];
     assert_eq!(
         (restart.begin_us(), restart.command_us()),
-        (9_200_000, Some(9_100_000))
+        (9_200_000, Some(9_200_000))
     );
     let late_begins = [
         (
