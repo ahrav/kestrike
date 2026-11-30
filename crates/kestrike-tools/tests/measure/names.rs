@@ -1,0 +1,90 @@
+//! `bound` returns the names one sealed file binds: the items it declares, the names its `use`
+//! declarations bring in, and its type and const parameters. It refuses a `use` tree whose root is
+//! outside `USE_ROOTS` and a glob import.
+
+use std::ops::Range;
+
+use kestrike_tools::rust_tokens::{Entry, Kind};
+
+pub(crate) const USE_ROOTS: [&str; 4] = ["std", "self", "super", "crate"];
+
+#[rustfmt::skip]
+pub(crate) const ROOTS: [&str; 44] = [
+    "std", "self", "super", "Self", "crate",
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+    "f32", "f64", "bool", "char", "str",
+    "Option", "Some", "None", "Result", "Ok", "Err", "Vec", "String", "Box",
+    "Clone", "Default", "Eq", "From", "Into", "Iterator", "Ord", "PartialEq", "PartialOrd",
+    "ToOwned", "ToString", "TryFrom", "TryInto",
+];
+
+#[rustfmt::skip]
+const ITEMS: [&str; 9] = ["struct", "enum", "union", "trait", "type", "fn", "const", "static", "mod"];
+
+#[rustfmt::skip]
+pub(crate) fn bound(text: &str, entries: &[Entry]) -> Result<(Vec<String>, Vec<Range<usize>>), String> {
+    let word = |index: usize| match entries.get(index).map(Entry::kind) {
+        Some(Kind::Ident { .. } | Kind::Punct) => text[entries[index].range()].trim_start_matches("r#"),
+        _ => "",
+    };
+    let ident = |index: usize| matches!(entries.get(index).map(Entry::kind), Some(Kind::Ident { .. }));
+    let before = |index: usize| index.checked_sub(1).map_or("", word);
+    let (mut names, mut uses) = (Vec::new(), Vec::new());
+    for (at, entry) in entries.iter().enumerate() {
+        if ITEMS.contains(&word(at)) && ident(at) && ident(at + 1) {
+            names.push(word(at + 1).to_owned());
+        }
+        let generic = word(at) == "<"
+            && (before(at) == "impl" || at >= 2 && ident(at - 1) && ITEMS.contains(&word(at - 2)));
+        let mut depth = usize::from(generic);
+        for (next, sibling) in entries.iter().enumerate().skip(at + 1) {
+            if depth == 0 {
+                break;
+            }
+            if sibling.group() != entry.group() {
+                continue;
+            }
+            depth = match word(next) {
+                "<" => depth + 1,
+                ">" => depth - 1,
+                _ => depth,
+            };
+            if depth == 1 && ident(next) && matches!(before(next), "<" | "," | "const") {
+                names.push(word(next).to_owned());
+            }
+        }
+        if word(at) != "use" || !ident(at) {
+            continue;
+        }
+        let end = (at + 1..entries.len())
+            .find(|&end| word(end) == ";" && entries[end].group() == entry.group())
+            .ok_or(format!("line {}: the use ends at no semicolon", entry.line()))?;
+        uses.push(at..end);
+        for leaf in at + 1..end {
+            let line = entries[leaf].line();
+            if word(leaf) == "*" {
+                return Err(format!("line {line} imports a glob"));
+            }
+            if !ident(leaf) || word(leaf) == "as" {
+                continue;
+            }
+            let mut group = entries[leaf].group().filter(|group| *group > at);
+            let mut root = before(leaf) == "use" || matches!(before(leaf), "," | "") && group.is_some();
+            while let Some(outer) = group.filter(|_| root) {
+                root = before(outer) != "::";
+                group = entries[outer].group().filter(|group| *group > at);
+            }
+            if root && !USE_ROOTS.contains(&word(leaf)) {
+                return Err(format!("line {line} names {}", word(leaf)));
+            }
+            if !matches!(word(leaf + 1), "," | ";" | "") && entries[leaf + 1].group() == entries[leaf].group() {
+                continue;
+            }
+            match (word(leaf), entries[leaf].group().filter(|group| *group >= 2)) {
+                ("self", Some(group)) if before(group) == "::" => names.push(word(group - 2).to_owned()),
+                (name, _) => names.push(name.to_owned()),
+            }
+        }
+    }
+    Ok((names, uses))
+}
