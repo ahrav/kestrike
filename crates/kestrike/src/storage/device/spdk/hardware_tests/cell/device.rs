@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::cap::Capped;
-use super::owner::{CellRig, Cut, Refused, variant};
-use crate::bind::{Host, Mappings, OwnerLock, mappings_path};
+use super::owner::{CellRig, Cut, Refused, Shape, variant};
+use crate::bind::{Host, MappingsError, NvmeBinding, OwnerLock, serial_of};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -27,19 +27,44 @@ pub(crate) fn no_iommu_allowed() -> bool {
     std::env::var("KESTRIKE_ALLOW_NO_IOMMU").is_ok_and(|value| value == "1")
 }
 
-pub(crate) fn bound(state: &Path) -> Result<(OwnerLock, Environment), Refused> {
-    let path = mappings_path(state);
-    let mappings = Mappings::read(&path).map_err(|_| Refused::new("mappings"))?;
+pub(crate) fn standing(
+    nvme: Option<&NvmeBinding>,
+    eni: bool,
+    check: Result<(), MappingsError>,
+) -> Result<(&NvmeBinding, bool), String> {
+    if eni {
+        return Err("the mappings file records an ENI".to_owned());
+    }
+    let nvme = nvme.ok_or("the mappings file records no volume")?;
+    match check {
+        Ok(()) => Ok((nvme, true)),
+        Err(MappingsError::Boot) => Ok((nvme, false)),
+        Err(error) => Err(format!("the mappings file: {error:?}")),
+    }
+}
+
+pub(crate) fn admitted_volume(
+    lock: &OwnerLock,
+    (instance, boot): (&str, &str),
+    serial: &str,
+) -> Result<NvmeBinding, Refused> {
+    let mappings = lock.mappings().map_err(|_| Refused::new("mappings"))?;
+    let check = mappings.check_current(instance, boot);
+    match standing(mappings.nvme.as_ref(), mappings.eni.is_some(), check) {
+        Ok((nvme, true)) if serial_of(&nvme.volume).as_deref() == Some(serial) => Ok(nvme.clone()),
+        Ok((_, true)) => Err(Refused::new("mappings-volume")),
+        _ => Err(Refused::new("mappings")),
+    }
+}
+
+pub(crate) fn bound(state: &Path, serial: &str) -> Result<(OwnerLock, Environment), Refused> {
+    let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
     let (instance, boot) = Host::system()
         .instance_and_boot()
         .ok_or_else(|| Refused::new("host"))?;
-    mappings
-        .check_current(&instance, &boot)
-        .map_err(|_| Refused::new("mappings"))?;
-    let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
+    let nvme = admitted_volume(&lock, (&instance, &boot), serial)?;
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).map_err(|_| Refused::new("core"))?;
-    let nvme = mappings.nvme.ok_or_else(|| Refused::new("mappings"))?;
     let allowed = [address(&nvme.bdf)];
     let env = Environment::initialize(&EnvConfig {
         core,
@@ -48,6 +73,21 @@ pub(crate) fn bound(state: &Path) -> Result<(OwnerLock, Environment), Refused> {
     })
     .map_err(|_| Refused::new("environment"))?;
     Ok((lock, env))
+}
+
+pub(crate) fn arena(
+    shape: &Shape,
+    platform: TestPlatform,
+) -> Result<BufferArena<TestPlatform>, Refused> {
+    catch_unwind(AssertUnwindSafe(|| shape.arena(platform))).map_err(|_| Refused::new("arena"))
+}
+
+pub(crate) fn unbound(env: Environment) -> Result<(), String> {
+    let watchdog = Watchdog::arm(TEARDOWN, Arc::new(Unreachable))
+        .map_err(|error| format!("watchdog {:?}", error.kind()))?;
+    env.finish(&watchdog)
+        .map(drop)
+        .map_err(|_| "the environment stayed unfinished".to_owned())
 }
 
 pub(crate) fn authorities(
@@ -118,8 +158,6 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let policy = DmaPolicy {
             allow_no_iommu: no_iommu_allowed(),
         };
-        let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
-            .map_err(|_| Refused::new("registration"))?;
         let limits = ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))?;
         let pair = crate::failover::evidence::Pair {
             exhid: crate::failover::identity::Exhid::new([1; 16])
@@ -127,16 +165,26 @@ impl<'a, 'l> Spdk<'a, 'l> {
             key: crate::failover::identity::Key::decode((1 << 32) | 1)
                 .map_err(|_| Refused::new("pair"))?,
         };
+        let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
+            .map_err(|_| Refused::new("registration"))?;
         let host = Host::system();
-        let mut disk = SpdkDisk::attach_qualification(
+        let attached = SpdkDisk::attach_qualification(
             &host,
             self.lock,
             &mut registration,
             CONFIG,
             pair,
             limits,
-        )
-        .map_err(|error| Refused::new(variant(&error)))?;
+        );
+        let mut disk = match attached {
+            Ok(disk) => disk,
+            Err(error) => {
+                let undone = (Watchdog::arm(TEARDOWN, Arc::new(Unreachable)).ok())
+                    .and_then(|watchdog| registration.unregister(&watchdog).ok());
+                self.unstopped |= undone.is_none();
+                return Err(Refused::new(variant(&error)));
+            }
+        };
         let ready = (registration.map().map_err(|_| "registration"))
             .and_then(|()| registration.verify().map_err(|_| "registration"))
             .and_then(|_| {

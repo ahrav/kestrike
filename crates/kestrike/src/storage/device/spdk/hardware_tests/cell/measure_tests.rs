@@ -13,7 +13,7 @@ use super::state;
 use super::tape::Tape;
 use super::tools::{judged, taped};
 
-fn variables(state: &Path) -> HashMap<String, String> {
+pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
     let state = state.to_str().unwrap();
     let pairs = [
         ("RUN", "made-run-1".to_owned()),
@@ -42,12 +42,12 @@ fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
     Inputs::read(&|name| variables.get(name).cloned())
 }
 
-fn inputs(state: &Path) -> Inputs {
+pub(crate) fn inputs(state: &Path) -> Inputs {
     read(&variables(state)).unwrap()
 }
 
 /// Writes a shell script at the tools binary's path that appends its words to the state directory's file `words` and then runs `body`.
-fn stand_in(inputs: &Inputs, body: &str) {
+pub(crate) fn stand_in(inputs: &Inputs, body: &str) {
     let script = format!(
         "#!/bin/sh\necho \"$@\" >> {}/words\n{body}\n",
         inputs.state.display()
@@ -55,7 +55,7 @@ fn stand_in(inputs: &Inputs, body: &str) {
     std::fs::write(&inputs.top, script).unwrap();
 }
 
-fn clock() -> impl FnMut() -> Option<u64> {
+pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
     let mut now = 0;
     move || {
         now += 1;
@@ -110,7 +110,7 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     assert_eq!(read(&candidate).unwrap().targets, Some("/t.json".into()));
 }
 
-const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
+pub(crate) const WORKLOAD: &str = r#"{"kind":"made","inputs":[],
 "sizes":{"object_bytes":[4096,1048576],"metadata_bytes":[64,256],"weights":[0,1],"large_object_bytes":1048576,
 "volume_gib":1,"population_objects":8,"keys":"uniform"},
 "rates":{"concurrency":2,"requests_per_second":3,"miss_share":0.25,"raw_flush":false},
@@ -197,7 +197,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     assert!(left.is_empty(), "{left:?}");
 }
 
-fn provenance() -> Provenance {
+pub(crate) fn provenance() -> Provenance {
     Provenance {
         executable_sha256: Some("e".repeat(64)),
         tools_sha256: Some("f".repeat(64)),
@@ -207,17 +207,18 @@ fn provenance() -> Provenance {
         load_end: Some("0.40 0.50 0.60".to_owned()),
         limit_reached: false,
         teardown: None,
+        unstopped: false,
     }
 }
 
-fn released() -> Released {
+pub(crate) fn released() -> Released {
     Released {
         release: Ok(()),
         kernel_read: Some("ok".to_owned()),
     }
 }
 
-fn whole(scratch: &Scratch) -> Ran {
+pub(crate) fn whole(scratch: &Scratch) -> Ran {
     ran(&plan(), scratch).0
 }
 

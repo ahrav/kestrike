@@ -33,7 +33,8 @@ Required variables:
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, with the class candidate and no other
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run that reaches its limit there is a
-killed owner: reboot the host before the next bind.
+killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
+driver's stop unproven and the device still bound: reboot the host before the next bind.
 Exit 0: every phase ran and the judge exited 0. Exit 1: a phase was cut, an open or the release was refused,
 or the judge exited otherwise; no MEASURE line. Exit 2: this text, with no effect.";
 

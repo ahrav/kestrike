@@ -3,8 +3,10 @@
 mod cap;
 mod cap_tests;
 mod device;
+mod device_tests;
 mod inputs;
 mod measure;
+mod measure_steps_tests;
 mod measure_tests;
 mod ops;
 mod owner;

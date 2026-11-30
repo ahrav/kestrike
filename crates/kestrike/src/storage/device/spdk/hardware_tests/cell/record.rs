@@ -10,6 +10,8 @@ pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
 pub(crate) const RECORD: &str = "cell-record";
 pub(crate) const LOAD_SOURCE: &str = "/proc/loadavg";
+const UNSTOPPED_NOTE: &str = "a driver's stop is unproven and the device stays bound: \
+                              reboot the host before the next bind";
 const LIMIT_NOTE: &str = "the command reached its limit: on a host with no IOMMU the owner is a killed owner, \
                           and the host is rebooted before the next bind";
 
@@ -53,6 +55,7 @@ pub(crate) struct Provenance {
     pub(crate) load_end: Option<String>,
     pub(crate) limit_reached: bool,
     pub(crate) teardown: Option<String>,
+    pub(crate) unstopped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +118,7 @@ pub(crate) fn ended(
         "opens": opens,
         "cut": cut,
         "teardown": provenance.teardown,
+        "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
         "release": released.release.err(),
         "kernel_read": released.kernel_read,
         "judge": verdict.and_then(Result::err),

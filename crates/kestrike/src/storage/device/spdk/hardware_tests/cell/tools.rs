@@ -24,12 +24,10 @@ fn hex(digest: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub(crate) fn sha256(path: &Path) -> Result<String, String> {
-    let failed = |error: std::io::Error| format!("{}: {:?}", path.display(), error.kind());
-    let mut file = File::open(path).map_err(failed)?;
+pub(crate) fn sha256_through(mut file: &File) -> std::io::Result<String> {
     let (mut hasher, mut block) = (Sha256::new(), vec![0; 65536]);
     loop {
-        match file.read(&mut block).map_err(failed)? {
+        match file.read(&mut block)? {
             0 => return Ok(hex(&hasher.finalize())),
             read => hasher.update(&block[..read]),
         }
@@ -68,11 +66,12 @@ pub(crate) fn tool(
             .map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => {
+                Ok(Some(status)) if clock().is_some_and(|now| now < limit_us) => {
                     return status
                         .code()
                         .ok_or_else(|| format!("{name}: ended by a signal"));
                 }
+                Ok(Some(_)) => return Err(format!("{name}: ended at or past the limit")),
                 Ok(None) if clock().is_some_and(|now| now < limit_us) => std::thread::sleep(POLL),
                 waited => {
                     let _ = child.kill();
