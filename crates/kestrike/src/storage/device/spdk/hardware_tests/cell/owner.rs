@@ -431,7 +431,7 @@ fn standing<'a, R: CellRig<'a>>(
     }))
 }
 
-/// Opens the device by the owner file: absent, cold; of this serial and an earlier session, warm, and where that load is refused, cold under the next session as the harness's fallback; any other file, cold as the fallback with no load attempted.
+/// Opens the device by the owner file: absent, cold; of this serial and an earlier session, warm, and where that load is refused, cold under the next session as the harness's fallback; any other file, cold as the fallback with no load attempted. Every cold open removes the owner file, synced, before it attaches.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -482,12 +482,15 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 record.reason_code = code.to_owned();
             }
         }
+        state::remove(dir, state::OWNER).map_err(|_| Refused::new("owner-file"))?;
         let volume = cold(rig, storage, authority)?;
         record.open = Opened::Cold;
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
         }
-        Ok(Tenure::new(storage, volume))
+        let mut tenure = Tenure::new(storage, volume);
+        tenure.marks.retired = true;
+        Ok(tenure)
     })();
     match attempt {
         Ok(tenure) => (record, Some(tenure)),

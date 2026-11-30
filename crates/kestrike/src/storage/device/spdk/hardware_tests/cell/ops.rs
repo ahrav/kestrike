@@ -93,7 +93,7 @@ struct Reading {
     info: Option<VerifiedReadInfo>,
 }
 
-/// [`Ops`] over an open volume. The owner file is removed, synced, before the tenure's first fill or invalidation starts; either is acknowledged once its call returned and the journal settled. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
+/// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     dir: &'t Path,
