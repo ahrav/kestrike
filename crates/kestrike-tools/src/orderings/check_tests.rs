@@ -4884,6 +4884,12 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             "{last:?}"
         );
     }
+    let firsts = [
+        "Ordering::Release",
+        "Ordering::Release.keep::<u8, u16>()",
+        "Ordering::Release | <() as Mode<u8, u16>>::TAG",
+        "Ordering::Release as <() as Pick<u8, u16>>::Value",
+    ];
     for later in [
         "(v)",
         "()",
@@ -4894,12 +4900,7 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
         "v,",
         "\"probe\"",
     ] {
-        for first in [
-            "Ordering::Release",
-            "Ordering::Release.keep::<u8, u16>()",
-            "Ordering::Release | <() as Mode<u8, u16>>::TAG",
-            "Ordering::Release as <() as Pick<u8, u16>>::Value",
-        ] {
+        for first in firsts {
             let text = format!("fn f(x: &A, v: u64) {{\n    x.store({first}, {later});\n}}\n");
             assert_eq!(
                 read_sites(FILL, &text),
@@ -4914,12 +4915,7 @@ fn an_ordering_before_the_last_argument_of_an_rmw_is_refused() {
             );
         }
     }
-    for first in [
-        "Ordering::Release",
-        "Ordering::Release.keep::<u8, u16>()",
-        "Ordering::Release | <() as Mode<u8, u16>>::TAG",
-        "Ordering::Release as <() as Pick<u8, u16>>::Value",
-    ] {
+    for first in firsts {
         let text = format!("fn f(x: &A, v: u64) {{\n    x.store({first}, \u{a0});\n}}\n");
         let reading = crate::orderings::sites::read(FILL, &text, EXTERNAL);
         assert_eq!(

@@ -658,6 +658,9 @@ pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens:
             let named = match at.checked_sub(1).and_then(|before| around.sign(before)) {
                 Some("!") => at
                     .checked_sub(2)
+                    .filter(|&name| {
+                        name.checked_sub(1).and_then(|dollar| around.sign(dollar)) != Some("$")
+                    })
                     .and_then(|name| Some((name, message_commas(around.ident(name)?)?))),
                 _ if *bracket == Bracket::Parenthesis
                     && around.ident(at.wrapping_sub(1)) == Some("expect") =>
@@ -691,7 +694,7 @@ pub fn diagnostic_sites(text: &str) -> Result<Vec<(String, usize)>, rust_tokens:
                 _ => continue,
             };
             if let Some(entry) = around.entry(name) {
-                found.push((entry.range().start, text[content].to_owned(), entry.line()));
+                found.push((content.start, text[content].to_owned(), entry.line()));
             }
         }
     }

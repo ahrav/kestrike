@@ -54,19 +54,33 @@ compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a
 `load`, each read by argument position while no earlier entry of the
 call's group is `<`, `>`, `->` or `=>`. A call's arguments are split at
-each comma outside an angle list: a `<` behind `::`, behind `for`, or
-behind a segment of the path of an `as` cast's type (a path that may be
-rooted, follow `$` or a qualified `<..>::`, behind any of `*`, `&`,
-`const`, `mut`, `dyn` and a lifetime) opens a list, a `<` where an
-operand may start opens one only where its `>` has `::` behind it, and
-every other `<` is an operator, as are the `<` of `<=` and both of `<<`
-behind an operand. A list closes at the `>` that pairs its `<`, and the
-arrows `->` and `=>`, one entry each, close none; it ends unclosed at `=>`, at `;`, at a
-comma directly behind its `<`, and at a comma directly inside it where it
-opened behind anything other than `::`, `for` or a name, and its `<` is
-then an operator. A `|` where an operand may start opens a closure's
-parameter list, which the next `|` of the group closes, and no comma between
-the two splits an argument; a `|` elsewhere is an operator. The
+each comma outside an angle list. An operand may start at the group's
+first entry, behind a keyword other than `true` and `false` (a name
+behind `.` or `$` is no keyword), and behind any sign other than `::`,
+`?`, `#`, `$` and a `>` that closed a list. A `<` behind `::`, or behind
+a segment of the path of an `as` cast's type (a path that may be rooted,
+follow `$crate` or a qualified `<..>::`, behind any of `*`, `&`, `const`,
+`mut`, `dyn` and a lifetime), opens a list; a `<` behind `for` opens a
+binder's list; a `<` where an operand may start opens one only where its
+`>` has `::` behind it; a `<` inside an open list opens a nested one; and
+every other `<` is an operator, as are the `<` of `<=` and of `<<=`, both
+of `<<` behind an operand, and a `<` behind `_`. These cast types are read
+as no one type, so a comma of their last list splits: a segment behind an
+earlier segment's list (`as a::B<u8>::C<u8, u16>`), a return type behind
+`->` (`as fn(u8) -> Result<u8, u16>`), a path behind a binder
+(`as &dyn for<'a> Tr<'a, u8>`), and a path behind `$` and a name other
+than `crate` (`as ::$m::Word<u8, u16>`). A list closes at the `>` entry
+that pairs its `<`, and the arrows `->` and `=>`, one entry each, close
+none; it ends unclosed at `=>`, at `;`, at a comma directly behind its
+`<`, at a comma directly inside it where it opened behind anything other
+than `::`, `for` or a name, and at the group's end, and its `<` is then an
+operator. A `|` where an operand may start, other than one directly
+behind `let` or `for`, opens a closure's parameter list, which the next
+`|` of the group closes, `||` being an empty one; where `->` follows the
+list, the return type runs to the closure's `{..}` body; no comma among
+them splits an argument. Every other `|` is an operator, and `||` behind
+an operand is one. A method's turbofish is passed over where its `<`,
+behind `::`, closes at the entry directly before the call's group. The
 one ordering of a `load`, `store`, `swap`
 or `fetch_*` call other than `fetch_update` is its last argument: an
 ordering directly in the call's brackets before it is no site, nor is one
@@ -75,7 +89,10 @@ opened behind it, and an
 `S::NAME` mention there leaves its constant unread. The `op` of a strength constant, a
 `const NAME: Ordering` item, comes from each `S::NAME` mention in its
 file's scanned production text: the mentions must all sit in atomic calls
-of one op. A constant with no such mention takes its op from `EXTERNAL`,
+of one op. A mention names the constant where the two names are equal
+once each U+212A is read as `K`; a mention whose name and the constant's
+both hold another character outside ASCII and differ leaves the constant
+unread, pin or none. A constant with no such mention takes its op from `EXTERNAL`,
 a pin kept by hand and keyed by the defining file and the constant's
 name: `RELOAD` of `storage/credit.rs` reaches `record_credits` in
 `storage/lease.rs` as `S::RELOAD`, and both of its `credit::credits` calls

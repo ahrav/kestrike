@@ -176,6 +176,8 @@ fn a_refused_text_keeps_its_two_texts() {
         )
     );
     assert_eq!(reading.refusal().map(|refusal| refusal.line()), Some(4));
+    assert_eq!(reading.refusal(), rust_tokens::read(text).err().as_ref());
+    assert_eq!((reading.sites(), reading.defects()), (&[][..], &[][..]));
     let rust = read(FILL, &text.replace('\u{a0}', " "), EXTERNAL);
     assert_eq!(rust.refusal(), None);
 }
@@ -187,10 +189,6 @@ type AngleRow = (
     &'static [(usize, &'static str, &'static str)],
     &'static [&'static str],
 );
-
-fn sites_and_defects(text: &str) -> (Vec<(usize, String, &'static str)>, Vec<String>) {
-    read_sites(FILL, text)
-}
 
 pub(in crate::orderings) fn read_sites(
     path: &str,
@@ -224,32 +222,29 @@ fn each_angle_row_reads_its_sites_and_defects() {
             .iter()
             .map(|defect| format!("{FILL}:2: {defect}"))
             .collect();
-        assert_eq!(sites_and_defects(&text), (expected, defects), "{call}");
+        assert_eq!(read_sites(FILL, &text), (expected, defects), "{call}");
     }
 }
 
 #[test]
 fn a_metavariable_named_by_a_keyword_is_a_name() {
-    for (name, tail) in [
-        ("in", "<< 1, $v >> ::e"),
-        ("on", "<< 1, $v >> ::e"),
-        ("in", "< n < m, $v >> ::e"),
-        ("on", "< n < m, $v >> ::e"),
-    ] {
-        let text = format!(
-            "macro_rules! m {{\n    (${name}:expr, $v:expr) => {{\n        x.fetch_or(Ordering::AcqRel as u64 + ${name} {tail})\n    }};\n}}\n"
-        );
-        assert_eq!(
-            sites_and_defects(&text),
-            (
-                Vec::new(),
-                vec![format!(
-                    "{FILL}:3: Ordering::AcqRel before the last argument of fetch_or hides its site \
-                     from the matcher"
-                )]
-            ),
-            "{name} {tail}"
-        );
+    for tail in ["<< 1, $v >> ::e", "< n < m, $v >> ::e"] {
+        for name in ["in", "on"] {
+            let text = format!(
+                "macro_rules! m {{\n    (${name}:expr, $v:expr) => {{\n        x.fetch_or(Ordering::AcqRel as u64 + ${name} {tail})\n    }};\n}}\n"
+            );
+            assert_eq!(
+                read_sites(FILL, &text),
+                (
+                    Vec::new(),
+                    vec![format!(
+                        "{FILL}:3: Ordering::AcqRel before the last argument of fetch_or hides its \
+                         site from the matcher"
+                    )]
+                ),
+                "{name} {tail}"
+            );
+        }
     }
 }
 
@@ -257,6 +252,7 @@ fn a_metavariable_named_by_a_keyword_is_a_name() {
 #[test]
 fn an_empty_text_reads_as_nothing() {
     let reading = read(FILL, "", EXTERNAL);
+    assert_eq!(reading.refusal(), None);
     assert_eq!(
         (
             reading.production(),
@@ -362,15 +358,14 @@ fn a_window_spans_its_count_of_code_points() {
         )
     };
     let ops = |text: &str| -> Vec<&'static str> {
-        read(FILL, text, EXTERNAL)
-            .sites()
-            .iter()
-            .map(Site::op_name)
-            .collect()
+        let reading = read(FILL, text, EXTERNAL);
+        assert_eq!(reading.refusal(), None, "{text:?}");
+        reading.sites().iter().map(Site::op_name).collect()
     };
     let refused = |text: &str| {
         let reading = read(FILL, text, EXTERNAL);
         assert_eq!(reading.refusal(), rust_tokens::read(text).err().as_ref());
+        assert_eq!((reading.sites(), reading.defects()), (&[][..], &[][..]));
         reading.refusal().map(|refusal| refusal.line())
     };
     assert_eq!(
@@ -428,8 +423,13 @@ fn a_window_spans_its_count_of_code_points() {
             commented(count)
         )
     };
-    assert!(read(FILL, &call(195), EXTERNAL).defects().is_empty());
-    assert_eq!(read(FILL, &call(196), EXTERNAL).defects().len(), 1);
+    let fenced = |count: usize| {
+        let reading = read(FILL, &call(count), EXTERNAL);
+        assert_eq!(reading.refusal(), None);
+        reading.defects().len()
+    };
+    assert_eq!(fenced(195), 0);
+    assert_eq!(fenced(196), 1);
 }
 
 #[rustfmt::skip]
@@ -524,6 +524,16 @@ const SITE_ROWS: &[SiteRow] = &[
     ("CONSTANT: the same with `const`", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
     ("a constant's name outside ASCII beside a mention spelled otherwise", GRACE, "impl Strength for Sequential {\n    const CL\u{c9}: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::CL\u{c9});\n    r.store(0, S::CLE\u{301});\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
     ("a constant's name outside ASCII beside a path of another type", GRACE, "impl Strength for Sequential {\n    const CL\u{c9}: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::CL\u{c9});\n    r.store(0, T::CLE\u{301});\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("CONSTANT: a metavariable named `const` is a name", GRACE, "impl Strength for Sequential {\n    $const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
+    ("CONSTANT: a metavariable named `const` with a space behind its `$`", GRACE, "impl Strength for Sequential {\n    $ const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) -> u64 {\n    r.load(S::VISIT)\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
+    ("an ASCII constant beside a mention of another name outside ASCII", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::VISIT);\n    r.store(0, S::r#CAF\u{c9});\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("an ASCII constant beside a mention written with U+212A", GRACE, "impl Strength for Sequential {\n    const KEY: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::KEY);\n    r.store(0, S::\u{212a}EY);\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
+    ("an ASCII constant beside a mention of another ASCII name", GRACE, "impl Strength for Sequential {\n    const KEY: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::KEY);\n    r.store(0, S::XEY);\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("a constant written with U+212A beside an ASCII mention of the same name", GRACE, "impl Strength for Sequential {\n    const \u{212a}EY: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::\u{212a}EY);\n    r.store(0, S::KEY);\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "unread")]),
+    ("a constant written with U+212A beside an ASCII mention of another name", GRACE, "impl Strength for Sequential {\n    const \u{212a}EY: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::\u{212a}EY);\n    r.store(0, S::XEY);\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("a pinned constant beside a mention of another name outside ASCII", CREDIT, "impl Strength for Sequential {\n    const RELOAD: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.store(0, S::CAF\u{c9});\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("look-alike mentions in a comment and a string beside a live one", GRACE, "impl Strength for Sequential {\n    const VISIT: Ordering = Ordering::SeqCst;\n}\nfn v<S: Strength>(r: &W) {\n    r.load(S::VISIT);\n    // r.store(0, S::VISIT);\n    let _ = \"r.store(0, S::VISIT)\";\n}\n", &[(2, "Ordering::SeqCst", "SeqCst", "load")]),
+    ("look-alike spellings in a string and a comment", FILL, "fn peek(state: &AtomicU64) -> u64 {\n    let _ = \"Ordering as O\";\n    /* use Ordering::*; */\n    state.load(Ordering::Acquire)\n}\n", &[(4, "Ordering::Acquire", "Acquire", "load")]),
 ];
 
 #[rustfmt::skip]
@@ -711,4 +721,35 @@ const ANGLE_ROWS: &[AngleRow] = &[
     ("x.store(v, Ordering::Release == match <T<u8, u16>>::V { _ => o });", &[(2, "Ordering::Release", "store")], &[]),
     ("x.store(v, Ordering::Release == r#match <T<u8, u16>>::V { _ => o });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
     ("x.store(v, Ordering::Release == true <T<u8, u16>>::V { _ => o });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release == false <T<u8, u16>>::V { _ => o });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as for<'a, 'b> fn(&'a u8, &'b u8));", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as for<'a> fn(&'a u8));", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as <T => U>::Word<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as <T as U>::Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as <a <= b>::Word<c, d>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as <a < = b>::Word<c, d>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as <T as Tr<u8, u16>>::Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("relay!(x.load::<T <= U>(Ordering::Acquire));", &[(2, "Ordering::Acquire", "load")], &[]),
+    ("relay!(x.load::<= U>(Ordering::Acquire));", &[(2, "Ordering::Acquire", "unread")], &[]),
+    ("stringify!(x.load:<u8>(Ordering::Acquire));", &[(2, "Ordering::Acquire", "unread")], &[]),
+    ("x.store(Ordering::Release == o && v as u8 <<= n, if m > 0 { o } else { Ordering::Relaxed });", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep::<u8 <<= 0, u16>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release.keep::<u8 << 0, u16>());", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release.keep::<u8 <= 0, u16>());", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release.keep::<u8 < = 0, u16>());", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == p as *const _ < q, v > 0);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(Ordering::Release == p as *const T < q, v > 0);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.fetch_or(Ordering::AcqRel as $t < $n, $v >> ::e);", &[], &["Ordering::AcqRel before the last argument of fetch_or hides its site from the matcher"]),
+    ("x.fetch_or(Ordering::AcqRel as $crate::t < $n, $v >> ::e);", &[(2, "Ordering::AcqRel", "rmw")], &[]),
+    ("x.store(if let | A = Ordering::Release { a } else { b }, v | w);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(if let A = Ordering::Release { a } else { b }, v | w);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("s.compare_exchange(a? | b, c | d, Ordering::SeqCst, Ordering::Acquire);", &[(2, "Ordering::SeqCst", "rmw"), (2, "Ordering::Acquire", "load")], &[]),
+    ("s.compare_exchange(a | b, c | d, Ordering::SeqCst, Ordering::Acquire);", &[(2, "Ordering::SeqCst", "rmw"), (2, "Ordering::Acquire", "load")], &[]),
+    ("x.store(v, Ordering::Release r#as Word<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as a::B<u8>::C<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as fn(u8) -> Result<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as &dyn for<'a> Tr<'a, u8>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as &'a <T as Tr>::Word<u8, u16>);", &[(2, "Ordering::Release", "store")], &[]),
+    ("x.store(v, Ordering::Release as ::$m::Word<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
+    ("x.store(v, Ordering::Release as $root::Word<u8, u16>);", &[], &["Ordering::Release before the last argument of store hides its site from the matcher"]),
 ];

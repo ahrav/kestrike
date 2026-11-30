@@ -347,12 +347,12 @@ fn a_word_character_outside_ascii_bounds_each_name() {
         [("a".to_owned(), 1), ("d".to_owned(), 6)]
     );
     let stray = "\u{b2}panic!(\"g\");\n";
-    let refused = super::diagnostic_sites(stray).map_err(|refusal| refusal.line());
-    assert_eq!(refused, Err(1));
+    let refused = super::diagnostic_sites(stray);
     assert_eq!(
-        super::diagnostic_sites(stray).err(),
-        rust_tokens::read(stray).err()
+        refused.as_ref().err().map(|refusal| refusal.line()),
+        Some(1)
     );
+    assert_eq!(refused.err(), rust_tokens::read(stray).err());
 }
 
 /// An `include!` call, spelled whole or through a renamed import, is refused by the planted source's line.
@@ -2033,6 +2033,45 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("assert!(a | b, \"message\");\n", "message"),
         ("assert!(a | b, \"message\", c | d);\n", "message"),
         ("assert!(a || b, \"message\", c || d);\n", "message"),
+        (
+            "assert!(f as for<'a, 'b> fn(&'a u8, &'b u8) == g, \"m\");\n",
+            "m",
+        ),
+        ("assert!(f as for<'a> fn(&'a u8) == g, \"m\");\n", "m"),
+        (
+            "assert!(for<'a, 'b> |x: &'a u8, y: &'b u8| x == y, \"m\", c | d);\n",
+            "m",
+        ),
+        ("assert!(v as u8 <<= n, \"m\", k > 0);\n", "m"),
+        ("assert!(p as *const _ < q, \"m\", v > 0);\n", "m"),
+        ("assert!(f as $t < n, \"m\", k > 0);\n", "m"),
+        (
+            "assert!(if let | A = x { true } else { false }, \"m\", c | d);\n",
+            "m",
+        ),
+        (
+            "assert!(if let A = x { true } else { false }, \"m\", c | d);\n",
+            "m",
+        ),
+        ("assert!(for | a in it {} == (), \"m\", c | d);\n", "m"),
+        (
+            "assert_eq!(|a| -> Pair<u8, u16> { f(a) }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!((|a| -> Pair<u8, u16> { f(a) }), \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        (
+            "assert_eq!(|| -> Pair<u8, u16> { p }, \"operand\", \"wanted\");\n",
+            "wanted",
+        ),
+        ("assert!(a? | b, \"m\", c | d);\n", "m"),
+        ("assert!(|| true, \"m\", c | d);\n", "m"),
+        ("assert!(# | b, \"m\", c | d);\n", "m"),
+        ("assert!($ | b, \"m\", c | d);\n", "m"),
+        ("assert!(x as Vec<u8> | a, \"m\", c | d);\n", "m"),
+        ("assert!(|a, b| a == b, \"m\", c | d);\n", "m"),
     ] {
         assert_eq!(
             diagnostic_sites(source),
@@ -2047,12 +2086,12 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
     let padded = format!("my_assert!{}(x, \"m\");\n", " ".repeat(33));
     assert_eq!(diagnostic_sites(&padded), []);
     let stray = "assert!\u{1f}(s == \"x\", \"m\");\n";
-    let refused = super::diagnostic_sites(stray).map_err(|refusal| refusal.line());
-    assert_eq!(refused, Err(1));
+    let refused = super::diagnostic_sites(stray);
     assert_eq!(
-        super::diagnostic_sites(stray).err(),
-        rust_tokens::read(stray).err()
+        refused.as_ref().err().map(|refusal| refusal.line()),
+        Some(1)
     );
+    assert_eq!(refused.err(), rust_tokens::read(stray).err());
     for (source, sites) in [
         ("assert !(s == \"x\", \"m\");\n", vec![("m".to_owned(), 1)]),
         ("assert(s == \"x\", \"m\");\n", vec![]),
@@ -2065,6 +2104,18 @@ fn a_message_literal_stands_at_its_macros_message_argument() {
         ("panic!('m');\n", vec![]),
         ("panic!(b'm');\n", vec![]),
         ("panic!(\"m\".trim());\n", vec![]),
+        ("assert!(p as *const T < q, \"m\", v > 0);\n", vec![]),
+        ("$panic!(\"m\");\n", vec![]),
+        ("let _ = expect(\"x\");\n", vec![]),
+        ("S::expect(\"x\");\n", vec![]),
+        (
+            "// panic!(\"c\");\nlet _ = \"assert!(s, \\\"q\\\")\";\n",
+            vec![],
+        ),
+        (
+            "assert!({ panic!(\"inner\"); true }, \"outer\");\n",
+            vec![("inner".to_owned(), 1), ("outer".to_owned(), 1)],
+        ),
         (
             "fn f() { { panic!(\"first\"); } panic!(\"second\"); }\n",
             vec![("first".to_owned(), 1), ("second".to_owned(), 1)],
