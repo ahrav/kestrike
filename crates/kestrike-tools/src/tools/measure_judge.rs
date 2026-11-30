@@ -22,7 +22,9 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. Under raw_flush, raw-write-p99 holds the write
-alone and raw-write-rate holds the write and its sync.
+alone and raw-write-rate holds the write and its sync. In a job with a size split fio draws the
+offset before the size, so a block of L bytes starts only within the span's first span - L bytes,
+and its share of the requests falls short of its weight by about (L - smallest size) / span.
 A samples file is read up to 8 GiB, an fio output up to 16 MiB and a workload or targets file up
 to 1 MiB; a larger file is refused with exit 1.";
 
