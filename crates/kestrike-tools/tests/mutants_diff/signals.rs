@@ -15,7 +15,9 @@ use kestrike_tools::args::Parsed;
 use kestrike_tools::json::Value;
 use kestrike_tools::tools::mutants_diff::{self, INTERRUPT, Run};
 
-use crate::restart::{Start, bounded, started_again, without_token, without_token_under};
+use crate::restart::{
+    Start, bound_the_chain, bounded, started_again, without_token, without_token_under,
+};
 
 use super::fixture::{
     self, Fixture, HANGUP_PAUSE, MARKER_LIMIT, Plan, RUN_LIMIT, SOURCE, lib_rs, listed, two_mutants,
@@ -477,14 +479,17 @@ fn inherited(field: &str, signal: i32) -> bool {
 }
 
 const HOSTILE: &str = "mutants_diff::signals::each_window_passes_where_the_runner_ignores_the_signals_and_blocks_sigxfsz";
+/// The environment variable named by `HOSTILE_AT` identifies the probe's start directory.
+const HOSTILE_AT: &str = "MUTANTS_DIFF_HOSTILE";
 const HOSTILE_STATE: &str = "the runner's state stands: ";
+const HOSTILE_WINDOWS: &str = "the windows passed under the runner's state: ";
 
-/// The probe reports its inherited signal state and returns. The parent checks that report before
-/// launching the window cases with the same signal options.
+/// The probe claims its start, reports its inherited signal state and returns. The parent checks
+/// the claim and the reported signal state before running the window cases.
 #[test]
 fn each_window_passes_where_the_runner_ignores_the_signals_and_blocks_sigxfsz() {
     let options = ["--ignore-signal=INT,TERM", "--block-signal=XFSZ"];
-    if std::env::var_os(PLACE).is_some() {
+    if started_again(HOSTILE_AT).is_some() {
         let state = [
             inherited("SigIgn:", libc::SIGINT),
             inherited("SigIgn:", libc::SIGTERM),
@@ -493,15 +498,40 @@ fn each_window_passes_where_the_runner_ignores_the_signals_and_blocks_sigxfsz() 
         println!("{HOSTILE_STATE}{state:?}");
         return;
     }
-    let ran = without_token_under(HOSTILE, &[PLACE], &options);
-    let stdout = ran.passed();
+    bound_the_chain();
+    let mut probe = Command::new("/usr/bin/env");
+    probe
+        .args(options)
+        .arg(std::env::current_exe().expect("the test executable is known"))
+        .args(["--exact", HOSTILE, "--nocapture", "--test-threads", "1"]);
+    let start = Start::of(&mut probe, HOSTILE_AT);
+    let output = bounded(probe, RUN_LIMIT);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let shown = format!(
+        "the probe: {}\n{stdout}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{shown}");
+    assert!(start.taken(), "the probe left its token: {shown}");
     let stood = format!("{HOSTILE_STATE}[true, true, true]\n");
-    assert!(stdout.contains(&stood), "{}", ran.shown);
+    assert!(stdout.contains(&stood), "{shown}");
+    let mut passed = 0;
     for (case, windows) in [(SPAWN_CASE, 2), (HAND_OFF_CASE, 1)] {
         let ran = without_token_under(case, &[ROLE, PLACE, STARTED], &options);
         let stdout = ran.passed();
         assert_eq!(stdout.matches(PASSED).count(), windows, "{}", ran.shown);
+        passed += windows;
     }
+    println!("{HOSTILE_WINDOWS}{passed}");
+}
+
+#[test]
+fn the_probe_s_variables_over_an_empty_directory_still_run_the_windows() {
+    let ran = without_token(HOSTILE, &[PLACE, HOSTILE_AT]);
+    let stdout = ran.passed();
+    let windows = format!("{HOSTILE_WINDOWS}3\n");
+    assert!(stdout.contains(&windows), "{}", ran.shown);
 }
 
 struct Sleeper(std::process::Child);
