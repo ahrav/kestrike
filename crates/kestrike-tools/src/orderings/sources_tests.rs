@@ -2781,6 +2781,77 @@ fn a_module_file_the_classification_names_is_refused_outside_the_checkout() {
     assert!(!walked.get(), "the classification ended at the refusal");
 }
 
+#[test]
+fn a_module_file_the_reader_refuses_names_no_module_file() {
+    let scratch = Scratch::new("sources-refused-names");
+    let root = scratch.0.join("top");
+    let crate_dir = root.join(super::CRATE);
+    let holderless = scratch.0.join("holderless");
+    fs::create_dir_all(&crate_dir).expect("the crate is made");
+    fs::create_dir_all(holderless.join(super::CRATE)).expect("the tree is made");
+    fs::create_dir_all(root.join("package/src")).expect("the package is made");
+    fs::write(scratch.0.join("outside.inc"), "mod held;\n").expect("the file is written");
+    symlink(scratch.0.join("outside.inc"), crate_dir.join("gen.inc")).expect("the link is made");
+    fs::write(crate_dir.join("held.rs"), "").expect("the file is written");
+    fs::write(
+        root.join("package/src/k.rs"),
+        "#[path = \"../../crates/kestrike/src/held.rs\"]\nmod held;\n",
+    )
+    .expect("the kernel is written");
+    let link = "crates/kestrike/src/gen.inc";
+    let leaves = Err(format!("{link} leaves the checkout through a link"));
+    let classify = |file: &str, text: &str, tree: &Path| {
+        fs::write(crate_dir.join(file), text).expect("the module is written");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = spying(&root, &asked);
+        let scope = scope_files(&root.join("package"), &root, &read, tree, &package_sources)
+            .map(|scope| {
+                let refusals: Vec<String> = scope
+                    .refusals()
+                    .iter()
+                    .map(|refusal| refusal.message().to_owned())
+                    .collect();
+                (refusals, scope.included().to_vec())
+            })
+            .map_err(|error| error.to_string());
+        let asked = asked.borrow().clone();
+        (scope, asked)
+    };
+    let sentence = |file: &str, text: &str| {
+        let refusal = crate::rust_tokens::read(text).expect_err("the comment stays open");
+        format!(
+            "{}/{file}:{}: {}",
+            super::CRATE,
+            refusal.line(),
+            refusal.reason()
+        )
+    };
+    let root_text =
+        |end: &str| format!("#[path = \"gen.inc\"]\nmod generated;\nmod held;\n{end}\n");
+    let open = root_text("/* open");
+    let (scope, _) = classify("mod.rs", &open, &holderless);
+    assert_eq!(scope, Ok((vec![sentence("mod.rs", &open)], Vec::new())));
+    let (scope, _) = classify("mod.rs", &root_text("// open"), &holderless);
+    assert_eq!(scope, leaves.clone());
+
+    fs::write(crate_dir.join("mod.rs"), "mod held;\n").expect("the root is written");
+    let open = "#[path = \"gen.inc\"]\nmod generated;\n/* open\n";
+    let (scope, _) = classify("holder.rs", open, &root);
+    assert_eq!(
+        scope,
+        Ok((
+            vec![sentence("holder.rs", open)],
+            vec!["crates/kestrike/src/held.rs".to_owned()]
+        ))
+    );
+    let (scope, _) = classify(
+        "holder.rs",
+        "#[path = \"gen.inc\"]\nmod generated;\n// open\n",
+        &root,
+    );
+    assert_eq!(scope, leaves);
+}
+
 /// A path attribute whose target ends in `..` names no module file: the classification asks for no
 /// `<directory>/..`, and a crate source that holds one, in a comment or in code, leaves the report as it
 /// is without it.
@@ -4151,7 +4222,76 @@ fn the_lookup_counts_each_place_of_a_module() {
             "a bare declaration beside an inline one among a macro's tokens",
             vec![(TREE, "mod a;\nm! { mod a {} }\n"), (a, "")],
             "a::t",
+            Ok(None),
+        ),
+        (
+            "a bare declaration beside another name among a macro's tokens",
+            vec![(TREE, "mod a;\nm! { mod x {} }\n"), (a, "")],
+            "a::t",
             found(a),
+        ),
+        (
+            "an ASCII component beside a declaration spelled with U+212A",
+            vec![
+                (TREE, "mod \u{212a};\n"),
+                ("crates/kestrike/src/K.rs", ""),
+                ("crates/kestrike/src/\u{212a}.rs", ""),
+            ],
+            "K::t",
+            Ok(None),
+        ),
+        (
+            "an ASCII component beside its own declaration",
+            vec![
+                (TREE, "mod K;\n"),
+                ("crates/kestrike/src/K.rs", ""),
+                ("crates/kestrike/src/\u{212a}.rs", ""),
+            ],
+            "K::t",
+            found("crates/kestrike/src/K.rs"),
+        ),
+        (
+            "a component of U+03A9 beside a declaration spelled with U+2126",
+            vec![
+                (TREE, "mod \u{2126};\n"),
+                ("crates/kestrike/src/\u{3a9}.rs", ""),
+                ("crates/kestrike/src/\u{2126}.rs", ""),
+            ],
+            "\u{3a9}::t",
+            Ok(None),
+        ),
+        (
+            "a component of U+2126 beside its own declaration",
+            vec![
+                (TREE, "mod \u{2126};\n"),
+                ("crates/kestrike/src/\u{2126}.rs", ""),
+            ],
+            "\u{2126}::t",
+            found("crates/kestrike/src/\u{2126}.rs"),
+        ),
+        (
+            "a path declaration beside the same name among a macro's tokens under an inline module",
+            vec![
+                (
+                    TREE,
+                    "mod g { #[path = \"x.rs\"] mod a; m! { mod a {} } }\n",
+                ),
+                ("crates/kestrike/src/g/x.rs", ""),
+            ],
+            "g::a::t",
+            Ok(None),
+        ),
+        (
+            "a path declaration under an inline module beside another name among a macro's tokens",
+            vec![
+                (
+                    TREE,
+                    "mod g { #[path = \"x.rs\"] mod a; m! { mod b {} } }\n",
+                ),
+                ("crates/kestrike/src/g/x.rs", ""),
+            ],
+            "g::a::t",
+            found("crates/kestrike/src/g/x.rs"),
         ),
         (
             "an inline declaration among a macro's tokens alone",

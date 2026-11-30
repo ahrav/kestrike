@@ -431,6 +431,7 @@ struct Declarations {
     attributes: usize,
     /// The groups whose direct entries hold an inner path attribute; `None` stands for the top.
     inner: BTreeSet<Option<usize>>,
+    in_macros: BTreeSet<String>,
 }
 
 /// The name an identifier spells with `r#` dropped, `None` for any other kind of entry.
@@ -689,24 +690,35 @@ fn declarations(
         for at in 0..items.len() {
             if let Some(held) = macro_tokens(source, &items, at) {
                 if let Token::Group { open, close, .. } = items[held].1.kind() {
-                    let marked = (items[held].0 + 1..entries.len())
+                    let inside: Vec<usize> = (items[held].0 + 1..entries.len())
                         .take_while(|&index| entries[index].range().start < *close)
                         .filter(|&index| live(&entries[index]))
-                        .any(|index| {
-                            let entry = &entries[index];
-                            if keyword(source, entry, "mod") {
-                                return true;
-                            }
-                            if !sign(source, entry, "#") {
-                                return false;
-                            }
-                            let siblings: Vec<(usize, &Entry)> = (index
-                                ..entries.len().min(index + 3))
-                                .take_while(|&next| entries[next].group() == entry.group())
-                                .map(|next| (next, &entries[next]))
-                                .collect();
-                            path_attribute(&siblings, 0).is_some()
+                        .collect();
+                    for &index in inside.iter().filter(|_| held == at + 2) {
+                        let named = entries.get(index + 1).filter(|next| {
+                            keyword(source, &entries[index], "mod")
+                                && next.group() == entries[index].group()
                         });
+                        if let Some(name) = named.and_then(|next| ident(source, next)) {
+                            let mut names = prefix.clone();
+                            names.push(name.to_owned());
+                            found.in_macros.insert(names.join("::"));
+                        }
+                    }
+                    let marked = inside.iter().any(|&index| {
+                        let entry = &entries[index];
+                        if keyword(source, entry, "mod") {
+                            return true;
+                        }
+                        if !sign(source, entry, "#") {
+                            return false;
+                        }
+                        let siblings: Vec<(usize, &Entry)> = (index..entries.len().min(index + 3))
+                            .take_while(|&next| entries[next].group() == entry.group())
+                            .map(|next| (next, &entries[next]))
+                            .collect();
+                        path_attribute(&siblings, 0).is_some()
+                    });
                     found
                         .macros
                         .push((items[at].1.line(), open + 1..*close, marked));
@@ -765,6 +777,7 @@ struct Modules {
     undecided: BTreeSet<String>,
     names: BTreeSet<String>,
     moved: bool,
+    in_macros: BTreeSet<String>,
 }
 
 fn modules(
@@ -905,6 +918,7 @@ fn modules(
             "{module} holds a path attribute the scope rule cannot read"
         )));
     }
+    found.in_macros = read.in_macros;
     Ok(found)
 }
 
@@ -1011,7 +1025,7 @@ pub fn module_file(
             ));
             match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
                 0 if !prefix.is_empty() => return Ok(Some((path, text))),
-                1 => {}
+                1 if !declared.in_macros.contains(&key) => {}
                 _ => return Ok(None),
             }
             names = rest;
@@ -1703,7 +1717,9 @@ impl Classifier<'_> {
             };
         let mut names = self.pathed.clone();
         for module in &named {
-            if let Source::Text(text) = self.source(module)? {
+            if let Source::Text(text) = self.source(module)?
+                && kept_tokens(&text).is_ok()
+            {
                 names.extend(declared_names(&text));
             }
         }
@@ -1836,7 +1852,13 @@ pub fn scope_files(
     };
     for holder in path_holders(tree, &read_text)? {
         if let Source::Text(text) = classifier.source(&holder)? {
-            classifier.pathed.extend(declared_names(&text));
+            match kept_tokens(&text) {
+                Ok(_) => classifier.pathed.extend(declared_names(&text)),
+                Err(refusal) => {
+                    classifier.scope.unread.insert(holder.clone());
+                    classifier.once(no_rust(&holder, &refusal).to_string());
+                }
+            }
             classifier.holders.push(holder);
         }
     }
