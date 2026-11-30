@@ -1,0 +1,241 @@
+//! The bring-ups in progress of a host scenario (`owners::Rise`). One pass of the host loop over them accounts for
+//! every rise whose session is active when the pass ends, and a takeover load counts beside a second takeover load
+//! of its member, or beside a GET its member serves, only while it is in progress (`Fleet::loads_beside`).
+
+use super::owners::Then;
+use super::volumes::Restarted;
+use super::*;
+use crate::net::client::SessionState;
+
+/// `config`'s seeded fleet with its hosts started, and its recording draws.
+fn hosted(config: &Config) -> (Fleet<'_>, Draws) {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.start_hosts();
+    (fleet, draws)
+}
+
+fn take(member: usize) -> Then {
+    Then::TakeOver {
+        member,
+        lost_at: 0,
+        lineage: false,
+    }
+}
+
+fn restart(member: usize) -> Then {
+    Then::Restart {
+        member,
+        lost_at: 0,
+        after_loss: true,
+        lineage: false,
+        from: 0,
+        returned: false,
+    }
+}
+
+/// Queues a rise of cell `at` by `member` on `fleet`, whose `n`th rise it is. The caller of `Fleet::queue_rise` sets
+/// the cell's holder first, as `Fleet::take_over` and `Fleet::restart_by` do.
+fn queue(fleet: &mut Fleet<'_>, n: u64, (at, member, then): (usize, usize, Then)) {
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    fleet.cells[at].holder = member;
+    let tenure = Tenure { g: 1, a: 10 + n };
+    let queued = fleet.queue_rise(&mut live, at, (Some(tenure), Source::Named), then);
+    queued.expect("a queued rise");
+}
+
+/// A rise whose session becomes active inside the sweep of a rise behind it in the list is accounted in the same
+/// pass. Two owners restart one cell each, the second one turn after the first, and the second's rise stands first
+/// in the list. At the look that finds the first restart's session active, the second's session is open and
+/// pending; it becomes active in the turns of the first restart's sweep. That one call of `Fleet::step_rises`
+/// leaves no rise listed, and each cell holds its restart's recovery.
+#[test]
+fn a_rise_that_becomes_active_in_the_sweep_of_a_rise_behind_it_is_accounted_in_the_same_pass() {
+    let config = Config::host_loss(1);
+    let _inline = Inline::set();
+    let (mut fleet, draws) = hosted(&config);
+    fleet.draws = Some(draws);
+    let early = 3;
+    let first = fleet.cells[early].placement.owner;
+    let other = |at: &usize| fleet.cells[*at].placement.owner != first;
+    let late = (0..fleet.cells.len()).find(other);
+    let late = late.expect("a cell of another owner");
+    let second = fleet.cells[late].placement.owner;
+    let members = [first, second];
+    let grounds = members.map(|member| Grounds::over(storage_shared(1, fleet.share_on(member))));
+    let pools = [Pools::new(&grounds[0]), Pools::new(&grounds[1])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: members.to_vec(),
+        used: vec![false; 2],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let recovered = |fleet: &Fleet<'_>| [early, late].map(|at| fleet.cells[at].recoveries.len());
+    let before = recovered(&fleet);
+
+    let restarted = fleet.restart_by(&mut live, &mut slots, (early, false, false), first);
+    assert!(matches!(restarted, Ok(Restarted::Rising)));
+    fleet.step_rises(&mut live).expect("a rise inside its wait");
+    fleet.turn(&mut live);
+    let restarted = fleet.restart_by(&mut live, &mut slots, (late, false, false), second);
+    assert!(matches!(restarted, Ok(Restarted::Rising)));
+    fleet.rises.swap(0, 1);
+    let listed: Vec<usize> = fleet.rises.iter().map(|rise| rise.at).collect();
+    assert_eq!(listed, [late, early]);
+
+    let active = |live: &Live<'_>, at: usize| {
+        let serving = live[at].as_ref().expect("a rising tenure");
+        serving.client.state() == SessionState::Active
+    };
+    // Each pass looks at the rises and takes one fleet turn, as the host loop does.
+    while !active(&live, early) {
+        fleet.step_rises(&mut live).expect("a rise inside its wait");
+        assert_eq!(fleet.rises.len(), 2, "no session is active yet");
+        fleet.turn(&mut live);
+    }
+    assert!(fleet.rises[0].opened, "the late restart's session is open");
+    assert!(
+        !active(&live, late),
+        "the late restart's session is pending"
+    );
+
+    fleet.step_rises(&mut live).expect("a rise inside its wait");
+    let listed: Vec<usize> = fleet.rises.iter().map(|rise| rise.at).collect();
+    assert_eq!(listed, Vec::<usize>::new(), "the pass left a rise listed");
+    assert!(active(&live, late), "the late restart's session is active");
+    assert_eq!(recovered(&fleet), before.map(|rows| rows + 1));
+}
+
+/// `overlapped` counts a takeover load that starts while its member has another takeover load in progress, by the
+/// member that started each rise. The first case counts one overlap, and each later case alters it and counts none;
+/// all but two alter one condition: the second member's load of the listed load's cell, and the case where member 5
+/// holds the listed load's cell and takes another, which refuses a load matched by its cell's holder alone.
+#[test]
+fn a_takeover_load_lends_an_overlap_only_while_it_is_in_progress_on_its_member() {
+    let config = Config::host_loss(1);
+    // The overlaps counted over `rises`, queued in turn; `active` marks the first rise's session active before the
+    // later ones are queued.
+    let queued = |rises: &[(usize, usize, Then)], active: bool| {
+        let (mut fleet, _draws) = hosted(&config);
+        for (n, &rise) in rises.iter().enumerate() {
+            queue(&mut fleet, n as u64, rise);
+            if active && n == 0 {
+                fleet.rises[0].active_at = Some(fleet.round);
+            }
+        }
+        fleet.log.overlapped
+    };
+    let two = [(0, 3, take(3)), (1, 3, take(3))];
+    assert_eq!(queued(&two, false), 1, "two loads of member 3 in progress");
+    assert_eq!(queued(&two, true), 0, "a load whose session is active");
+    assert_eq!(
+        queued(&[(0, 3, take(3)), (1, 5, take(5))], false),
+        0,
+        "a takeover load of another member"
+    );
+    assert_eq!(
+        queued(&[(0, 3, take(3)), (0, 3, take(3))], false),
+        0,
+        "a second load of the listed load's own cell"
+    );
+    // Member 5 takes cell 0 while member 3's takeover load of it is listed: the one listed load is of the queued
+    // cell and of another member.
+    assert_eq!(
+        queued(&[(0, 3, take(3)), (0, 5, take(5))], false),
+        0,
+        "a second member's load of the listed load's cell"
+    );
+    // Member 3 then takes cell 1: the listed load of cell 0 is one it started on a cell that member 5 now holds.
+    assert_eq!(
+        queued(&[(0, 3, take(3)), (0, 5, take(5)), (1, 3, take(3))], false),
+        0,
+        "a load of a cell another member has since taken"
+    );
+    // Member 5 holds cell 0 by a restart while member 3's takeover load of it is listed, and then takes cell 1: the
+    // listed takeover load is one member 3 started, whoever holds its cell now.
+    assert_eq!(
+        queued(
+            &[(0, 3, take(3)), (0, 5, restart(5)), (1, 5, take(5))],
+            false
+        ),
+        0,
+        "a load another member started on a cell the member now holds"
+    );
+    assert_eq!(
+        queued(&[(0, 3, take(3)), (1, 3, restart(3))], false),
+        0,
+        "a restart's load that starts beside a takeover load"
+    );
+    assert_eq!(
+        queued(&[(0, 3, restart(3)), (1, 3, take(3))], false),
+        0,
+        "a takeover load that starts beside a restart's load"
+    );
+}
+
+/// `served_beside_load` counts a GET that a shard serves while its holder has a takeover load in progress at
+/// another cell. Member 3 holds cells 0 and 1 and its rise of cell 0 is listed; the first case settles a served GET
+/// of cell 1 and counts it, and each later case alters it and counts none; all but the case where member 5 holds
+/// both cells alter one condition, and that case refuses a load matched by its cell's holder alone.
+#[test]
+fn a_served_get_counts_beside_its_holders_takeover_load_only_while_the_load_is_in_progress() {
+    let config = Config::host_loss(1);
+    // The count after one neighbour GET settled at cell `at`, beside member 3's rise of cell 0 that ends in `then`,
+    // on the fleet as `alter` left it.
+    let settled = |then: Then, alter: &dyn Fn(&mut Fleet<'_>), (at, served): (usize, bool)| {
+        let (mut fleet, _draws) = hosted(&config);
+        queue(&mut fleet, 0, (0, 3, then));
+        fleet.cells[1].holder = 3;
+        alter(&mut fleet);
+        fleet.settle(at, (Purpose::Neighbour, None), (served, false));
+        fleet.log.served_beside_load
+    };
+    let unaltered = |_: &mut Fleet<'_>| {};
+    let beside = (1, true);
+    assert_eq!(settled(take(3), &unaltered, beside), 1);
+    let active = |fleet: &mut Fleet<'_>| fleet.rises[0].active_at = Some(fleet.round);
+    assert_eq!(
+        settled(take(3), &active, beside),
+        0,
+        "a load whose session is active"
+    );
+    let taken = |fleet: &mut Fleet<'_>| fleet.cells[0].holder = 5;
+    assert_eq!(
+        settled(take(3), &taken, beside),
+        0,
+        "a load of a cell another member has since taken"
+    );
+    // Member 5 holds both cells and started no listed load.
+    let both_taken = |fleet: &mut Fleet<'_>| {
+        fleet.cells[0].holder = 5;
+        fleet.cells[1].holder = 5;
+    };
+    assert_eq!(
+        settled(take(3), &both_taken, beside),
+        0,
+        "a load another member started on a cell the GET's holder now holds"
+    );
+    let another = |fleet: &mut Fleet<'_>| fleet.cells[1].holder = 5;
+    assert_eq!(
+        settled(take(3), &another, beside),
+        0,
+        "a GET of another member's shard"
+    );
+    assert_eq!(
+        settled(take(3), &unaltered, (0, true)),
+        0,
+        "a GET of the loading cell itself"
+    );
+    assert_eq!(
+        settled(restart(3), &unaltered, beside),
+        0,
+        "a restart's load"
+    );
+    assert_eq!(
+        settled(take(3), &unaltered, (1, false)),
+        0,
+        "a GET the shard did not serve"
+    );
+}
