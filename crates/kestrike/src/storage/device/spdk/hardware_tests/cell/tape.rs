@@ -141,9 +141,12 @@ impl Tape {
                     .ok_or_else(|| format!("section {name} is short"))?;
                 let due_us = rate.filter(|_| name == "open").map(|rate| {
                     let due = u128::from(index) * 1_000_000 / u128::from(rate);
-                    u64::try_from(due).unwrap_or(u64::MAX)
+                    u64::try_from(due).ok()
                 });
-                let read = row(line, name, due_us).ok_or_else(|| format!("line {at}: a row"))?;
+                let read = (due_us.is_none_or(|due| due.is_some()))
+                    .then(|| row(line, name, due_us.flatten()))
+                    .flatten()
+                    .ok_or_else(|| format!("line {at}: a row"))?;
                 section.push(read);
             }
             match name {

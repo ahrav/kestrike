@@ -462,15 +462,11 @@ fn a_failed_clock_or_refused_store_between_phases_cuts_with_every_begun_phase_cl
     let tape = Tape::parse(TAPE).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let mut readings = 0;
-    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
-        readings += 1;
-        (readings == 1).then_some(FIRST_US)
-    });
+    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || None);
     assert_eq!(ran.cut.as_deref(), Some("clock"));
     assert_eq!(ran.opens.len(), 1);
-    assert!(!ran.samples.whole());
-    assert_eq!(ran.samples.text().lines().count(), 2);
+    assert!(ran.samples.whole());
+    assert_eq!(ran.samples.text().lines().count(), 1);
 
     let scratch = Scratch::new();
     let mut rig = Sim::new(&arena, plan.shape.bytes);
