@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::super::execute::{Launch, execute, seconds};
 use super::super::halt::Halt;
-use super::super::runner::{Failure, Runner};
+use super::super::runner::{Failure, Runner, replaying};
 use super::{
     Recorded, Report, Scoped, announce, checked_catalog, plant_of, publish_report, report_through,
     rows, selection, settled,
@@ -267,14 +267,15 @@ fn planted_run(
     let mut runner = Runner::new(&top(), work, Vec::new(), &launch).expect("the copy is made");
     runner.execute = fake;
     seed(&runner.copy, outside);
-    let (catalog, _) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
+    let (catalog, checked, _) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
         Ok(checked) => checked,
         Err(Halt::Stop { reason, .. }) => panic!("{reason}"),
         Err(other) => panic!("{other:?}"),
     };
-    runner.prepare().expect("the declaration reads");
+    let read = replaying(&checked);
+    runner.prepare(&read).expect("the declaration reads");
     let (selection, scoped) =
-        selection(&runner, &catalog, &[Text::from(RUN_FENCE)]).expect("the row is selected");
+        selection(&runner, &catalog, &[Text::from(RUN_FENCE)], &read).expect("the row is selected");
     let row = &selection.rows[0];
     let member = |key: &str| match row.get(key) {
         Some(Value::String(text)) => text.to_string(),
@@ -1063,12 +1064,12 @@ fn a_model_file_that_changes_between_reads_is_judged_from_the_text_the_check_rea
         given.borrow_mut().push(text.clone());
         Ok(text)
     };
-    let (catalog, checked) = match checked_catalog(&read, &runner.copy) {
+    let (catalog, _, models) = match checked_catalog(&read, &runner.copy) {
         Ok(checked) => checked,
         Err(halt) => panic!("the check accepts the seeded catalog: {halt:?}"),
     };
     runner
-        .remember_models(&catalog, &checked)
+        .remember_models(&catalog, &models)
         .expect("remembered");
     assert_eq!(
         *given.borrow(),
@@ -1081,13 +1082,14 @@ fn a_model_file_that_changes_between_reads_is_judged_from_the_text_the_check_rea
     );
 }
 
-/// The check's reader keeps a refusal of a path outside the checkout as that refusal. The backing
-/// reader refuses the first candidate file of a module of [`FIRST`]'s path while the second stands
-/// readable in the copy: the model lookup through the check's reader ends with the refusal at the first
-/// request and at a second, the backing reader is asked once for each path and never for the second
-/// candidate, and the lookup over the texts handed to `remember_models` ends with the refusal of exit 2
-/// and remembers no model. In the control the backing reader refuses nothing, and the lookup asks for
-/// the second candidate and finds the model.
+/// The check's reader keeps a refusal of a path outside the checkout as that refusal, and so does the
+/// reader of the check's recorded reads. The backing reader refuses the first candidate file of a
+/// module of [`FIRST`]'s path while the second stands readable in the copy: the model lookup through
+/// the check's reader ends with the refusal at the first request and at a second, the backing reader
+/// is asked once for each path and never for the second candidate, and the lookup through the reader
+/// of the recorded reads ends with the same refusal. In the control the backing reader refuses nothing,
+/// and each lookup asks for the second candidate and finds the model. The reader of the recorded reads
+/// fails on a path the check did not read, so it reads no file of the copy.
 #[test]
 fn the_check_s_reader_keeps_a_refusal_of_a_path_outside_the_checkout() {
     const REFUSED: &str = "crates/kestrike/src/storage.rs";
@@ -1101,11 +1103,11 @@ fn the_check_s_reader_keeps_a_refusal_of_a_path_outside_the_checkout() {
     let runner = Runner::new(&top(), &scratch.0, Vec::new(), &launch).expect("the copy is made");
     let test = Text::from(FIRST);
     let name = crate::orderings::check::lookup_name(&test).expect("a lookup name");
-    let catalog = json::parse(&format!(
-        r#"{{"rows": [{{"id": "a", "kill": [{{"lane": "loom", "tests": ["{FIRST}"], "failure": "a departed record"}}]}}]}}"#
-    ))
-    .expect("parses");
     let refusal = Outside::textless(REFUSED.to_owned());
+    let named = |read: &dyn Fn(&str) -> std::io::Result<String>| {
+        crate::orderings::sources::module_file(&name, &runner.copy, read)
+            .map(|found| found.map(|(name, _)| name))
+    };
     for refuses in [true, false] {
         let calls = std::cell::RefCell::new(Vec::new());
         let read = |path: &str| {
@@ -1119,17 +1121,14 @@ fn the_check_s_reader_keeps_a_refusal_of_a_path_outside_the_checkout() {
             read: &read,
             seen: std::cell::RefCell::new(super::Checked::new()),
         };
+        let wanted = if refuses {
+            Err(crate::orderings::sources::Unread::Outside(refusal.clone()))
+        } else {
+            Ok(Some(MODEL.to_owned()))
+        };
         for request in 0..2 {
-            let found = crate::orderings::sources::module_file(&name, &runner.copy, &|path| {
-                recorded.read(path)
-            });
-            let named = found.map(|found| found.map(|(name, _)| name));
-            let wanted = if refuses {
-                Err(crate::orderings::sources::Unread::Outside(refusal.clone()))
-            } else {
-                Ok(Some(MODEL.to_owned()))
-            };
-            assert_eq!(named, wanted, "request {request}");
+            let found = named(&|path| recorded.read(path));
+            assert_eq!(found, wanted, "request {request}");
         }
         if refuses {
             let error = recorded.read(REFUSED).expect_err("the refusal is kept");
@@ -1146,24 +1145,21 @@ fn the_check_s_reader_keeps_a_refusal_of_a_path_outside_the_checkout() {
         asked.dedup();
         assert_eq!(asked.len(), requests, "one backing call a path: {asked:?}");
         let seen = recorded.seen.into_inner();
-        let remembered = runner.remember_models(&catalog, &seen);
+        let replay = replaying(&seen);
+        assert_eq!(named(&replay), wanted, "refuses {refuses}");
         if refuses {
-            match remembered {
-                Err(Halt::Stop { code: 2, reason }) => assert_eq!(
-                    reason.to_string(),
-                    format!("a path outside the checkout: {refusal}")
-                ),
-                other => panic!("a refusal of exit 2, not {other:?}"),
-            }
-            assert!(runner.models.borrow().is_empty(), "no model is remembered");
-        } else {
-            remembered.expect("remembered");
-            let models = runner.models.borrow();
-            let named = models
-                .get(&test)
-                .map(|found| found.as_ref().map(|(name, _)| name.as_str()));
-            assert_eq!(named, Some(Some(MODEL)));
+            let error = replay(REFUSED).expect_err("the refusal is replayed");
+            assert_eq!(Outside::of(&error), Some(&refusal));
         }
+        assert_eq!(calls.borrow().len(), requests, "the replay reads no file");
+        let unread = replay("crates/kestrike/src/lib.rs").expect_err("the check did not read it");
+        assert_eq!(
+            (unread.kind(), unread.to_string()),
+            (
+                std::io::ErrorKind::Other,
+                "the copy's check did not read crates/kestrike/src/lib.rs".to_owned()
+            )
+        );
     }
 }
 
@@ -1185,7 +1181,7 @@ fn a_model_file_written_over_behind_the_check_is_judged_from_the_text_the_check_
         crate::orderings::sources::module_file(&name, &runner.copy, &|path| runner.read(path))
             .expect("inside the copy")
             .expect("the model stands");
-    let (catalog, checked) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
+    let (catalog, _, models) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
         Ok(checked) => checked,
         Err(halt) => panic!("the check accepts the seeded catalog: {halt:?}"),
     };
@@ -1193,10 +1189,318 @@ fn a_model_file_written_over_behind_the_check_is_judged_from_the_text_the_check_
     fs::write(runner.copy.join(&path), &moved).expect("written over");
     assert_eq!(runner.read(&path).expect("reads"), moved);
     runner
-        .remember_models(&catalog, &checked)
+        .remember_models(&catalog, &models)
         .expect("remembered");
     assert_eq!(
         runner.model(&test).expect("inside the copy"),
         Some((path, first))
     );
+}
+
+/// `accepted` makes a copy of this checkout's `HEAD` under `scratch`, seeds its catalog as [`seed`]
+/// says and returns the copy's runner.
+fn accepted<'l>(scratch: &Scratch, launch: &'l Launch<'l>) -> Runner<'l> {
+    fs::create_dir(scratch.0.join("copy")).expect("made");
+    fs::create_dir(scratch.0.join("evidence")).expect("made");
+    let runner = Runner::new(&top(), &scratch.0, Vec::new(), launch).expect("the copy is made");
+    seed(&runner.copy, None);
+    runner
+}
+
+/// The model a `kill` or an `unrun` test is judged against is the one the check held the test to,
+/// whatever its module path leads to by the time the run remembers it. Between the copy's check and
+/// the remembering, the directory `storage` on [`FIRST`]'s module path gives way to a link to another
+/// directory of the copy, whose `mod.rs` declares `fill_model` and whose `fill_model.rs` holds each
+/// panic one line lower: a lookup that walks the module path then finds that other text under the
+/// same file name, and the model the run remembers is the name and the text the check read.
+#[test]
+fn a_directory_link_that_turns_behind_the_check_leaves_the_model_the_check_read() {
+    let scratch = Scratch::new("weaken-model-turned");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let runner = accepted(&scratch, &launch);
+    let test = Text::from(FIRST);
+    let name = crate::orderings::check::lookup_name(&test).expect("a lookup name");
+    let walked = || {
+        crate::orderings::sources::module_file(&name, &runner.copy, &|path| runner.read(path))
+            .expect("inside the copy")
+            .expect("the model stands")
+    };
+    let (path, first) = walked();
+    let (catalog, _, models) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
+        Ok(checked) => checked,
+        Err(halt) => panic!("the check accepts the seeded catalog: {halt:?}"),
+    };
+    let moved = format!("// a line that moves each panic\n{first}");
+    let source = runner.copy.join("crates/kestrike/src");
+    fs::create_dir(source.join("storage-turned")).expect("made");
+    fs::write(source.join("storage-turned/mod.rs"), "mod fill_model;\n").expect("written");
+    fs::write(source.join("storage-turned/fill_model.rs"), &moved).expect("written");
+    fs::rename(source.join("storage"), source.join("storage-held")).expect("moved aside");
+    std::os::unix::fs::symlink("storage-turned", source.join("storage")).expect("linked");
+    assert_eq!(
+        walked(),
+        (path.clone(), moved),
+        "the module path now leads to the other text"
+    );
+    runner
+        .remember_models(&catalog, &models)
+        .expect("remembered");
+    assert_eq!(
+        runner.model(&test).expect("inside the copy"),
+        Some((path, first))
+    );
+}
+
+/// A FIFO whose one writer gives `first` to the first reader that opens it and, once [`Fifo::arm`] is
+/// called, `second` to the next reader. [`Fifo::again`] holds once that next reader has opened it. The
+/// drop opens the FIFO for reading without blocking, which releases a writer that waits for a reader,
+/// takes what the writer gives and joins it.
+struct Fifo {
+    path: PathBuf,
+    armed: Option<std::sync::mpsc::Sender<()>>,
+    again: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    writer: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Fifo {
+    fn new(path: &Path, first: Vec<u8>, second: Vec<u8>) -> Self {
+        use std::io::Write;
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("no NUL byte");
+        // SAFETY: `name` is a NUL-terminated path that outlives the call, which reads it and writes no
+        // memory of the caller.
+        let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        assert_eq!(made, 0, "mkfifo: {}", std::io::Error::last_os_error());
+        let (armed, waits) = std::sync::mpsc::channel();
+        let again = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let (path, again) = (path.to_owned(), again.clone());
+            move || {
+                let open = || fs::OpenOptions::new().write(true).open(&path);
+                if let Ok(mut end) = open() {
+                    let _ = end.write_all(&first);
+                }
+                if waits.recv().is_ok()
+                    && let Ok(mut end) = open()
+                {
+                    again.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = end.write_all(&second);
+                }
+            }
+        });
+        Self {
+            path: path.to_owned(),
+            armed: Some(armed),
+            again,
+            writer: Some(writer),
+        }
+    }
+
+    fn arm(&self) {
+        let armed = self.armed.as_ref().expect("the writer waits");
+        armed.send(()).expect("the writer takes the word");
+    }
+
+    fn again(&self) -> bool {
+        self.again.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for Fifo {
+    fn drop(&mut self) {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        drop(self.armed.take());
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&self.path);
+        if let (Ok(mut reader), Some(writer)) = (reader, self.writer.take()) {
+            let mut taken = [0; 4096];
+            while !writer.is_finished() {
+                let _ = reader.read(&mut taken);
+                std::thread::yield_now();
+            }
+            let _ = writer.join();
+        }
+    }
+}
+
+/// The GenMC declaration a run prepares is the text its check read, with no second read of the file:
+/// the copy's declaration is a FIFO that gives the committed declaration to its first reader, the
+/// check, and an empty object to a second one. The run's preparation succeeds, the FIFO has had no
+/// second reader, and the text the preparation was given is the committed declaration.
+#[test]
+fn a_declaration_that_can_be_read_once_is_prepared_from_the_text_the_check_read() {
+    use crate::orderings::check::GENMC;
+    let scratch = Scratch::new("weaken-declaration-once");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let mut runner = accepted(&scratch, &launch);
+    let path = runner.copy.join(GENMC);
+    let committed = fs::read(&path).expect("reads");
+    fs::remove_file(&path).expect("removed");
+    let declaration = Fifo::new(&path, committed.clone(), b"{}".to_vec());
+    let (_, checked, _) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
+        Ok(checked) => checked,
+        Err(halt) => panic!("the check accepts the seeded catalog: {halt:?}"),
+    };
+    declaration.arm();
+    let read = replaying(&checked);
+    let prepared = runner.prepare(&read);
+    assert!(!declaration.again(), "the declaration has one reader");
+    prepared.expect("the declaration the check read is prepared");
+    assert_eq!(read(GENMC).expect("recorded").into_bytes(), committed);
+}
+
+/// The scoped files of a run hold the texts the check read. At the selection each scoped file's text
+/// is the check's, and the bytes the copy then holds for it give its digest and are held to that text.
+/// A scoped file written over behind the check with another text, the file the selected row plants or
+/// one it does not, ends the selection with the refusal of exit 2 that names it; the planted file
+/// written with CR LF line endings ends it with the refusal of a text restore; and the copy as the
+/// check read it is selected.
+#[test]
+fn a_scoped_file_written_over_behind_the_check_is_refused_by_name() {
+    let scratch = Scratch::new("weaken-scoped-written-over");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let runner = accepted(&scratch, &launch);
+    let (catalog, checked, _) = match checked_catalog(&|path| runner.read(path), &runner.copy) {
+        Ok(checked) => checked,
+        Err(halt) => panic!("the check accepts the seeded catalog: {halt:?}"),
+    };
+    let read = replaying(&checked);
+    let selected = || selection(&runner, &catalog, &[Text::from(RUN_FENCE)], &read);
+    let refusal = |what: &str| match selected() {
+        Err(Halt::Stop { code: 2, reason }) => reason.to_string(),
+        Err(other) => panic!("{what}: a refusal of exit 2, not {other:?}"),
+        Ok(_) => panic!("{what}: the selection is refused"),
+    };
+    let (selection, scoped) = match selected() {
+        Ok(selected) => selected,
+        Err(halt) => panic!("the copy the check read is selected: {halt:?}"),
+    };
+    let planted = match selection.rows[0].get("path") {
+        Some(Value::String(path)) => path.clone(),
+        other => panic!("the row names its path: {other:?}"),
+    };
+    let other = scoped
+        .files
+        .iter()
+        .find(|name| **name != planted)
+        .expect("a second scoped file")
+        .clone();
+    for name in &scoped.files {
+        let bytes = fs::read(runner.copy.join(name.to_string())).expect("reads");
+        assert_eq!(
+            scoped.originals.get(name).map(String::as_bytes),
+            Some(bytes.as_slice()),
+            "{name}"
+        );
+        assert_eq!(
+            scoped.digests.get(name),
+            Some(&crate::python::hexdigest(&bytes)),
+            "{name}"
+        );
+    }
+    for name in [&planted, &other] {
+        let path = runner.copy.join(name.to_string());
+        let held = fs::read_to_string(&path).expect("reads");
+        fs::write(&path, format!("// written behind the check\n{held}")).expect("written over");
+        assert_eq!(
+            refusal("a file written over"),
+            format!("the scoped files ['{name}'] differ from the texts the copy's check read")
+        );
+        fs::write(&path, held.replace('\n', "\r\n")).expect("written over");
+        if *name == planted {
+            assert_eq!(
+                refusal("line endings"),
+                format!(
+                    "the scoped files ['{name}'] hold line endings a text restore cannot reproduce \
+                     byte for byte"
+                )
+            );
+        } else {
+            let (_, scoped) = selected().unwrap_or_else(|halt| panic!("{name}: {halt:?}"));
+            assert_eq!(scoped.originals.get(name), Some(&held), "{name}");
+        }
+        fs::write(&path, &held).expect("written back");
+    }
+}
+
+/// The Rust sources under `directory`, each relative to `top`, links aside.
+fn rust_sources(top: &Path, directory: &Path, found: &mut Vec<String>) {
+    for entry in fs::read_dir(directory).expect("lists") {
+        let entry = entry.expect("lists");
+        let kind = entry.file_type().expect("a type");
+        let path = entry.path();
+        if kind.is_dir() {
+            rust_sources(top, &path, found);
+        } else if kind.is_file() && path.extension().is_some_and(|suffix| suffix == "rs") {
+            let relative = path.strip_prefix(top).expect("under the top");
+            found.push(relative.to_str().expect("UTF-8").to_owned());
+        }
+    }
+}
+
+/// A run makes one backing read of each path, from its check through its selection. The reader its
+/// check is given counts each request: the walk of the crate's sources asks it for every Rust source
+/// under `crates/kestrike/src`, a source that holds no path attribute included, the catalog, the GenMC
+/// declaration and each scoped file are among the paths asked, and no path is asked twice, though the
+/// classification reads each path holder after the walk and the run's preparation and selection read
+/// the declaration and the scoped files after the check.
+#[test]
+fn a_run_makes_one_backing_read_of_each_path_its_check_reads() {
+    use crate::orderings::check::GENMC;
+    let scratch = Scratch::new("weaken-one-read");
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let mut runner = accepted(&scratch, &launch);
+    let copy = runner.copy.clone();
+    let asked = std::cell::RefCell::new(std::collections::BTreeMap::<String, usize>::new());
+    let read = |path: &str| {
+        *asked.borrow_mut().entry(path.to_owned()).or_default() += 1;
+        crate::genmc::read_source(&copy, path)
+    };
+    let (catalog, checked, models) = match checked_catalog(&read, &copy) {
+        Ok(checked) => checked,
+        Err(halt) => panic!("the check accepts the seeded catalog: {halt:?}"),
+    };
+    runner
+        .remember_models(&catalog, &models)
+        .expect("remembered");
+    let replay = replaying(&checked);
+    runner.prepare(&replay).expect("prepared");
+    let (_, scoped) = match selection(&runner, &catalog, &[], &replay) {
+        Ok(selected) => selected,
+        Err(halt) => panic!("every row is selected: {halt:?}"),
+    };
+    let asked = asked.into_inner();
+    let again: Vec<_> = asked.iter().filter(|(_, count)| **count != 1).collect();
+    assert_eq!(again, [], "a path with a second backing read");
+    let mut sources = Vec::new();
+    rust_sources(&copy, &copy.join("crates/kestrike/src"), &mut sources);
+    assert!(
+        sources.len() > 100,
+        "the crate's sources: {}",
+        sources.len()
+    );
+    let unasked: Vec<_> = sources
+        .iter()
+        .filter(|path| !asked.contains_key(*path))
+        .collect();
+    assert_eq!(
+        unasked,
+        Vec::<&String>::new(),
+        "sources read past the reader"
+    );
+    assert!(!scoped.files.is_empty(), "the catalog scopes files");
+    let named = scoped.files.iter().map(ToString::to_string);
+    for path in [CATALOG.to_owned(), GENMC.to_owned()]
+        .into_iter()
+        .chain(named)
+    {
+        assert_eq!(asked.get(&path), Some(&1), "{path}");
+    }
 }

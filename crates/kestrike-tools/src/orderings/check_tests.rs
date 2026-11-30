@@ -2385,7 +2385,9 @@ fn a_catalog_with_every_row_decided_and_none_refused_credits() {
 }
 
 /// A file listed outside the package's scope and a test that is no positive one are refused without a
-/// read of either: the reader sees neither the file nor any model source of the test's module.
+/// read of either for its row: the reader is asked for the file once, by the walk that reads every
+/// source of the crate for its path attributes, and for no model source of the test's module, which no
+/// file of the crate holds.
 #[test]
 fn a_refused_path_or_test_is_never_read() {
     let spy = "storage::spy_model::a_test";
@@ -2447,7 +2449,11 @@ fn a_refused_path_or_test_is_never_read() {
         "{report:?}"
     );
     let spied = spied.into_inner();
-    assert!(!spied.iter().any(|path| path == SLOT), "{spied:?}");
+    assert_eq!(
+        spied.iter().filter(|path| *path == SLOT).count(),
+        1,
+        "{spied:?}"
+    );
     assert!(
         !spied.iter().any(|path| path.contains("spy_model")),
         "{spied:?}"

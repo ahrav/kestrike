@@ -58,6 +58,7 @@
 //!
 //! Offsets are byte offsets of a scoped file's text, which its production and scanned texts share.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -411,12 +412,17 @@ fn loaders(code: &str) -> Vec<(usize, usize)> {
 /// What makes an accepted row's checks stop short: the reason a value they read has another shape.
 struct Malformed(&'static str);
 
+/// The model source the check held each loom test of a `kill` or an `unrun` entry to, under the test's
+/// full name: the file's name as [`module_file`] gives it, and the text the check read for it.
+pub type Models = BTreeMap<Text, (String, String)>;
+
 /// Where a row's checks read a loom test's model source: the checkout root each module file stands
-/// under, and the caller's reader.
+/// under, the caller's reader, and the model sources found so far.
 #[derive(Clone, Copy)]
 struct Reading<'r> {
     root: &'r Path,
     read: Reader<'r>,
+    models: &'r RefCell<Models>,
 }
 
 /// The production entry of the binding `id` among `references`, `None` when the declaration binds no
@@ -697,6 +703,10 @@ fn check_failure(
                 }
                 None => None,
             };
+            if let Some(found) = &source {
+                let mut models = reading.models.borrow_mut();
+                models.insert((*test).clone(), found.clone());
+            }
             match source {
                 None => refusals.refuse(
                     "reference",
@@ -1280,9 +1290,10 @@ fn kernel_walk(
 }
 
 /// The report and the exit code of the catalog check: the catalog, the declarations, the scoped
-/// files, the crate's module files and path holders, and each loom test's model source come from
-/// `read`, the kernel package is walked under the checkout `root`, and the crate sources that can
-/// declare an included file are found under `tree`. The scope rule classifies the sources
+/// files, the crate's sources and module files, and each loom test's model source come from `read`,
+/// the kernel package is walked under the checkout `root`, and the crate sources, of which those that
+/// hold a path attribute can declare an included file, are listed under `tree` and read by their
+/// paths relative to it. The scope rule classifies the sources
 /// `package_walk` lists and each `#[path]` include of a kernel text; the kernel texts and the include
 /// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
@@ -1298,6 +1309,34 @@ pub fn check(
     tree: &Path,
     pins: &[Pin],
     package_walk: PackageWalk<'_>,
+) -> (Value, u8) {
+    let (report, code, _) = check_models(read, root, tree, pins, package_walk);
+    (report, code)
+}
+
+/// The report and the exit code of [`check`], and the model source it held each loom test of a `kill`
+/// or an `unrun` entry to. A check that exits 0 held every such test of the catalog to one, so a
+/// caller that judges those tests later reads their model sources here, as the check validated them.
+pub fn check_models(
+    read: Reader<'_>,
+    root: &Path,
+    tree: &Path,
+    pins: &[Pin],
+    package_walk: PackageWalk<'_>,
+) -> (Value, u8, Models) {
+    let models = RefCell::new(Models::new());
+    let (report, code) = judged(read, root, tree, pins, package_walk, &models);
+    (report, code, models.into_inner())
+}
+
+/// [`check`], with each model source it holds a loom test to kept in `models`.
+fn judged(
+    read: Reader<'_>,
+    root: &Path,
+    tree: &Path,
+    pins: &[Pin],
+    package_walk: PackageWalk<'_>,
+    models: &RefCell<Models>,
 ) -> (Value, u8) {
     let Inputs {
         files,
@@ -1420,7 +1459,7 @@ pub fn check(
         });
     }
 
-    let reading = Reading { root, read };
+    let reading = Reading { root, read, models };
     let mut ids = BTreeSet::new();
     let mut dispositions = Object::new();
     for row in &rows {

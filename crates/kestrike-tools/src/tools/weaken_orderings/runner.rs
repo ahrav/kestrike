@@ -6,6 +6,12 @@
 //! and a copy that differs ends the run before any file of it is used. A GenMC case name and a loom test's log name are each one plain
 //! file-name component before a path is built from them or a lane starts; that holds the name alone, and
 //! the work directory they are joined to is the caller's.
+//!
+//! The run judges from the texts the copy's check read. The check makes one read of each path, whose
+//! result [`Checked`] keeps; the catalog, the GenMC declaration and each scoped file's text come from
+//! those results through [`replaying`], and the model source of each loom test of a `kill` or an
+//! `unrun` entry is the one the check held the test to. A file that changes in the copy behind the
+//! check changes none of them.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,8 +34,8 @@ use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
 use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source};
 use crate::json::{self, Integer, Object, Text, Value};
-use crate::orderings::check::{GENMC, OUTSIDE, family_kernel, lookup_name, row_entries};
-use crate::orderings::sources::{Unread, diagnostic_sites, kernel_texts, module_file};
+use crate::orderings::check::{GENMC, Models, OUTSIDE, family_kernel, lookup_name, row_entries};
+use crate::orderings::sources::{Reader, Unread, diagnostic_sites, kernel_texts, module_file};
 use crate::orderings::verdicts::{LOOM_REBUILT, case_exit, genmc_result, loom_result};
 use crate::ownership::PathError;
 use crate::paths::{Outside, single};
@@ -93,6 +99,18 @@ pub(super) fn replayed(result: &Result<String, Failure>) -> io::Result<String> {
     })
 }
 
+/// `replaying` reads from `checked` alone: a path the check read gives the result of that one read
+/// again, as [`replayed`] gives it, and a path the check did not read fails, so no file is read behind
+/// the check through it.
+pub(super) fn replaying(checked: &Checked) -> impl Fn(&str) -> io::Result<String> + '_ {
+    move |path| match checked.get(path) {
+        Some(result) => replayed(result),
+        None => Err(io::Error::other(format!(
+            "the copy's check did not read {path}"
+        ))),
+    }
+}
+
 pub(super) struct Runner<'l> {
     pub(super) work: PathBuf,
     pub(super) copy: PathBuf,
@@ -109,9 +127,9 @@ pub(super) struct Runner<'l> {
     rebuilt: Option<Text>,
     declared: Value,
     kernels: BTreeMap<String, String>,
-    /// The model source each loom test's first lookup found, `None` where it found none: the run looks up
-    /// the tests of every `kill` and `unrun` loom entry of the catalog right after the copy's check, and
-    /// any other test at its first judgment with a failure, under the plant then in place.
+    /// The model source of each loom test, `None` where a lookup found none: the tests of every `kill`
+    /// and `unrun` loom entry of the catalog take the one the copy's check held them to, and any other
+    /// test the one its first judgment with a failure looks up, under the plant then in place.
     pub(super) models: RefCell<BTreeMap<Text, Option<(String, String)>>>,
 }
 
@@ -333,29 +351,22 @@ impl<'l> Runner<'l> {
         read_source(&self.copy, path)
     }
 
-    /// `model` is the name and the text of loom test `test`'s model source, as its first lookup in this
-    /// run found them, `None` where that lookup found none. The lookup searches under the name
-    /// [`lookup_name`] gives for `test`, and the cache keys each result, `None` included, by the full
-    /// name. The name is the path the compiler records for the file, which a panic in it reports. Each
-    /// module file is read where the lookup finds it under the copy.
+    /// `model` is the name and the text of loom test `test`'s model source: the one the run remembers for
+    /// `test`, or else the one its first lookup in this run finds, `None` where that lookup finds none.
+    /// The lookup searches under the name [`lookup_name`] gives for `test`, and the cache keys each
+    /// result, `None` included, by the full name. The name is the path the compiler records for the file,
+    /// which a panic in it reports. Each module file is read where the lookup finds it under the copy.
     ///
     /// # Errors
     ///
     /// A refusal of exit 2 for a module file outside the copy, which is not read.
     pub(super) fn model(&self, test: &Text) -> Result<Option<(String, String)>, Halt> {
-        self.model_read(test, &|path| self.read(path))
-    }
-
-    fn model_read(
-        &self,
-        test: &Text,
-        read: &dyn Fn(&str) -> io::Result<String>,
-    ) -> Result<Option<(String, String)>, Halt> {
         if let Some(found) = self.models.borrow().get(test) {
             return Ok(found.clone());
         }
+        let read = |path: &str| self.read(path);
         let found = match lookup_name(test) {
-            Some(name) => module_file(&name, &self.copy, read).map_err(|unread| match unread {
+            Some(name) => module_file(&name, &self.copy, &read).map_err(|unread| match unread {
                 Unread::Outside(outside) => Halt::stop(2, text!(OUTSIDE, outside.to_string())),
                 Unread::NoRust { .. } => Halt::stop(2, text!(unread.to_string())),
             })?,
@@ -365,18 +376,18 @@ impl<'l> Runner<'l> {
         Ok(found)
     }
 
-    /// `remember_models` fills the model cache from `catalog`.
+    /// `remember_models` gives each loom test of a `kill` or an `unrun` entry of `catalog` the model
+    /// source `models` holds for it, the file's name and the text the copy's check held the test to. It
+    /// looks up no module and reads no file, so the model a test is judged against is the one the check
+    /// validated, whatever the copy holds by then.
     ///
     /// # Errors
     ///
     /// `remember_models` returns `KeyError: 'rows'` if `catalog.rows` is missing or has a type other
     /// than array. A non-object row yields `a catalog row is no object`. An error from [`row_entries`]
-    /// yields `ValueError: ` followed by the error reason. A lookup halts as [`Runner::model`] says.
-    pub(super) fn remember_models(&self, catalog: &Value, checked: &Checked) -> Result<(), Halt> {
-        let read = |path: &str| match checked.get(path) {
-            Some(result) => replayed(result),
-            None => self.read(path),
-        };
+    /// yields `ValueError: ` followed by the error reason. A test of those entries that `models` lacks
+    /// is refused with exit 2 and a sentence that names it.
+    pub(super) fn remember_models(&self, catalog: &Value, models: &Models) -> Result<(), Halt> {
         let Some(Value::Array(rows)) = json_path(catalog, &["rows"]) else {
             return Err(Halt::failed("KeyError: 'rows'"));
         };
@@ -395,9 +406,23 @@ impl<'l> Runner<'l> {
                 }
                 if let Some(Value::Array(tests)) = entry.get("tests") {
                     for test in tests {
-                        if let Value::String(test) = test {
-                            self.model_read(test, &read)?;
-                        }
+                        let Value::String(test) = test else {
+                            continue;
+                        };
+                        let Some(found) = models.get(test) else {
+                            return Err(Halt::stop(
+                                2,
+                                text!(
+                                    "the copy's check held the loom test ",
+                                    test.repr(),
+                                    " to no model source"
+                                ),
+                            ));
+                        };
+                        let mut remembered = self.models.borrow_mut();
+                        remembered
+                            .entry(test.clone())
+                            .or_insert_with(|| Some(found.clone()));
                     }
                 }
             }
@@ -413,16 +438,17 @@ impl<'l> Runner<'l> {
         }
     }
 
-    /// `prepare` reads the copy's GenMC declaration and kernel texts, once the check has accepted the
-    /// copy, and holds each case name the declaration reads to [`check_names`].
+    /// `prepare` takes the copy's GenMC declaration from `read` and reads the copy's kernel texts, once
+    /// the check has accepted the copy, and holds each case name the declaration reads to
+    /// [`check_names`]. The run passes the reader of the texts the copy's check read, so the
+    /// declaration it judges with is the one the check accepted.
     ///
     /// # Errors
     ///
     /// The declaration or a kernel file cannot be read, or a refusal of exit 2 for a case name of
     /// another shape.
-    pub(super) fn prepare(&mut self) -> Result<(), Halt> {
-        let source = self
-            .read(GENMC)
+    pub(super) fn prepare(&mut self, read: Reader<'_>) -> Result<(), Halt> {
+        let source = read(GENMC)
             .map_err(|error| Halt::failed(PathError::new(&self.copy.join(GENMC), error)))?;
         let path = self.copy.join(GENMC);
         self.declared = json::parse(&source)
