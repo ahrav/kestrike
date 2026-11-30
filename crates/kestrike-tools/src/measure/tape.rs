@@ -1,17 +1,18 @@
-//! [`write`] produces one tape per workload and seed. Each draw uses the first SplitMix64 output for
-//! its state.
+//! [`write`] produces one tape per workload and seed. Each draw mixes its counter and its seed with
+//! SplitMix64 and joins the two by exclusive or.
 
 use std::io::{self, Write};
 
-use super::workload::{DURATION_MAX_S, POPULATION_MAX, RATE_MAX, Workload};
+use super::workload::{DURATION_MAX_S, POPULATION_MAX, RATE_MAX, SEED_LIMIT, Workload};
 
 pub const FORM: u64 = 1;
 
-/// Stream `c` starts at `splitmix(seed) + c * 2^STREAM_BITS` modulo 2^64. The assertion keeps every
-/// index a tape draws below 2^STREAM_BITS, so for a fixed seed the streams 1 to 4 occupy disjoint
-/// state ranges.
+/// Stream `c` counts from `c * 2^STREAM_BITS` modulo 2^64. The first assertion keeps every index a
+/// tape draws below 2^STREAM_BITS, so the streams 1 to 4 occupy disjoint counter ranges. The
+/// second assertion keeps every valid seed below the first counter of stream 1.
 const STREAM_BITS: u32 = 40;
 const _: () = assert!(POPULATION_MAX + RATE_MAX * DURATION_MAX_S <= 1 << STREAM_BITS);
+const _: () = assert!(SEED_LIMIT <= 1 << STREAM_BITS);
 
 /// The first output of a SplitMix64 generator whose state starts at `state` (Steele, Lea and Flood,
 /// *Fast Splittable Pseudorandom Number Generators*, OOPSLA 2014).
@@ -22,13 +23,10 @@ fn splitmix(state: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The inner `splitmix` makes the offset between adjacent seeds' stream starts seed-dependent.
+/// For fixed `c` and `i`, every seed uses the same counter.
 pub fn draw(seed: u64, c: u64, i: u64) -> u64 {
-    splitmix(
-        splitmix(seed)
-            .wrapping_add(c.wrapping_shl(STREAM_BITS))
-            .wrapping_add(i),
-    )
+    let counter = (c << STREAM_BITS).wrapping_add(i);
+    splitmix(splitmix(counter) ^ splitmix(seed))
 }
 
 #[derive(Debug)]
@@ -44,8 +42,7 @@ impl From<io::Error> for TapeError {
     }
 }
 
-/// `weights` has a positive sum. A sum of 2^64 or more exceeds every draw, so the draw itself is the
-/// point.
+/// `weights` has a positive sum.
 fn classes(weights: &[u64]) -> impl Fn(u64, u64) -> usize {
     let running: Vec<u128> = weights
         .iter()
@@ -54,10 +51,9 @@ fn classes(weights: &[u64]) -> impl Fn(u64, u64) -> usize {
             Some(*sum)
         })
         .collect();
-    let total = u64::try_from(running[running.len() - 1]).ok();
+    let total = running[running.len() - 1];
     move |seed, key| {
-        let draw = draw(seed, 4, key);
-        let point = u128::from(total.map_or(draw, |total| draw % total));
+        let point = u128::from(draw(seed, 4, key)) % total;
         running.partition_point(|&sum| sum <= point)
     }
 }

@@ -3,9 +3,14 @@ use std::io;
 
 use super::{TapeError, classes, draw, offset_us, quoted, write};
 use crate::measure::reader::{Value, parse};
-use crate::measure::workload::Workload;
+use crate::measure::workload::{SEED_LIMIT, Workload};
 
 fn workload(population: u64, weights: &str, rate: u64, share: &str, seeds: &str) -> Workload {
+    let text = workload_text(population, weights, rate, share, seeds);
+    Workload::read(text.as_bytes()).expect("the made workload reads")
+}
+
+fn workload_text(population: u64, weights: &str, rate: u64, share: &str, seeds: &str) -> String {
     let count = weights.split(',').count();
     let sizes = vec!["4096"; count].join(",");
     let text = format!(
@@ -23,7 +28,7 @@ fn workload(population: u64, weights: &str, rate: u64, share: &str, seeds: &str)
         share = share,
         seeds = seeds,
     );
-    Workload::read(text.as_bytes()).expect("the made workload reads")
+    text
 }
 
 fn tape(workload: &Workload, seed: u64) -> String {
@@ -59,12 +64,34 @@ fn integer(value: &Value) -> u64 {
 }
 
 #[test]
-fn draw_is_the_first_splitmix64_output_of_its_state() {
-    assert_eq!(draw(0, 0, 0), 0xA706_DD2F_4D19_7E6F);
-    assert_eq!(draw(16, 1, 0), 0x72FF_C5DE_C3D7_9DEB);
+fn draw_mixes_the_exclusive_or_of_its_mixed_counter_and_its_mixed_seed() {
+    assert_eq!(draw(0, 0, 0), 0xE220_A839_7B1D_CDAF);
+    assert_eq!(draw(16, 1, 0), 0xBB19_4DF8_585A_722B);
     assert_eq!(draw(5, 2, 7), reference(5, 2, 7));
     assert_eq!(draw(0, 1 << 24, 0), draw(0, 0, 0));
-    assert_ne!(draw(1, 0, 0), draw(0, 0, 1));
+    assert_eq!(draw(1, 0, 0), draw(0, 0, 1));
+    assert_ne!(draw(1, 1, 0), draw(0, 1, 1));
+}
+
+#[test]
+fn draw_gives_its_known_answers_at_indexes_above_2_to_the_32() {
+    for (seed, c, i, answer) in [
+        (6, 2, 4_294_967_296, 13_913_393_935_850_838_195),
+        (6, 2, 4_294_967_297, 12_809_570_596_798_631_662),
+        (6, 4, 86_399_999_999, 18_115_537_796_599_439_387),
+        (16_777_215, 1, 549_755_826_233, 229_058_375_205_668_822),
+        (16_777_215, 3, 1_099_511_627_775, 9_084_606_668_886_864_340),
+    ] {
+        assert_eq!(draw(seed, c, i), answer, "draw({seed}, {c}, {i})");
+    }
+}
+
+/// The draw takes the same value when its seed and its counter change places.
+#[test]
+fn every_seed_stands_below_the_counters_of_the_streams_a_tape_draws() {
+    let (seed, counter) = (SEED_LIMIT - 1, 1 << 40);
+    assert_eq!(draw(seed, 1, 0), draw(counter, 0, seed));
+    assert!(seed < counter);
 }
 
 #[test]
@@ -108,38 +135,96 @@ fn one_workload_and_one_seed_give_one_tape_and_another_seed_another() {
     );
 }
 
+fn step(state: u64) -> u64 {
+    let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 /// The test's independent SplitMix64 implementation computes the expected draw.
 fn reference(seed: u64, c: u64, i: u64) -> u64 {
-    let step = |state: u64| {
-        let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+    step(step(c.wrapping_mul(1 << 40).wrapping_add(i)) ^ step(seed))
+}
+
+/// A miss compares by its decision alone, since its key counts the misses ahead of it.
+fn open_rows(made: &Workload, seed: u64, rows: std::ops::Range<usize>) -> Vec<(bool, u64)> {
+    let population = made.population_objects();
+    let open = &sections(&tape(made, seed))["open"];
+    let row = |row: &Vec<Value>| match integer(&row[2]) {
+        key if key >= population => (true, 0),
+        key => (false, key),
     };
-    step(
-        step(seed)
-            .wrapping_add(c.wrapping_mul(1 << 40))
-            .wrapping_add(i),
-    )
+    open[rows].iter().map(row).collect()
 }
 
 #[test]
 fn the_tapes_of_adjacent_seeds_share_no_shifted_run() {
-    let population = 50;
-    let made = workload(population, "1,2", 30, "0.25", "0,1,2,3,4,5,6,7,8");
-    let open = |seed: u64| -> Vec<(bool, u64)> {
-        let rows = &sections(&tape(&made, seed))["open"];
-        let row = |row: &Vec<Value>| match integer(&row[2]) {
-            key if key >= population => (true, 0),
-            key => (false, key),
-        };
-        rows.iter().take(65).map(row).collect()
-    };
+    let made = workload(50, "1,2", 50, "0.25", "0,1,2,3,4,5,6,7,8");
     for seed in 0..8 {
-        let (this, next) = (open(seed), open(seed + 1));
-        assert_eq!(this.len(), 65);
-        let shifted = (0..64).all(|i| next[i] == this[i + 1]);
-        assert!(!shifted, "seed {} replays seed {seed} one row on", seed + 1);
+        let (this, next) = (
+            open_rows(&made, seed, 0..127),
+            open_rows(&made, seed + 1, 0..127),
+        );
+        for shift in 1..64 {
+            let later = (0..64).all(|i| next[i] == this[i + shift]);
+            assert!(
+                !later,
+                "seed {} replays seed {seed} {shift} rows on",
+                seed + 1
+            );
+            let earlier = (0..64).all(|i| this[i] == next[i + shift]);
+            assert!(
+                !earlier,
+                "seed {seed} replays seed {} {shift} rows on",
+                seed + 1
+            );
+        }
+    }
+}
+
+/// The test compares each seed at row `i` with the other at row `i + shift`.
+#[test]
+fn two_seeds_whose_mixed_values_stand_23777_apart_share_no_run_at_that_shift() {
+    let (far, near, shift) = (6_132_308, 831_432, 23_777);
+    assert_eq!(step(near).wrapping_sub(step(far)), shift as u64);
+    let made = workload(50, "1,2", 8_000, "0.25", "6132308,831432");
+    for (ahead, behind) in [(far, near), (near, far)] {
+        let shifted = open_rows(&made, ahead, shift..shift + 64);
+        assert_ne!(
+            shifted,
+            open_rows(&made, behind, 0..64),
+            "seed {behind} replays seed {ahead}"
+        );
+    }
+}
+
+#[test]
+fn two_seeds_whose_mixed_values_stand_close_share_no_draw_at_that_distance() {
+    for (far, near, shift) in [(419_404, 63_313, 92_684_741), (6_132_308, 831_432, 23_777)] {
+        assert_eq!(step(near).wrapping_sub(step(far)), shift);
+        for (c, i) in (1..=4).flat_map(|c| (0..64).map(move |i| (c, i))) {
+            assert_ne!(
+                draw(near, c, i),
+                draw(far, c, i + shift),
+                "stream {c}, index {i}"
+            );
+            assert_ne!(
+                draw(far, c, i),
+                draw(near, c, i + shift),
+                "stream {c}, index {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_hit_stream_of_one_seed_shares_no_draw_with_the_miss_stream_of_another() {
+    let (hits, misses, shift) = (361_069, 223_737, 50_089_408);
+    let distance = step(misses).wrapping_sub(step(hits).wrapping_add(1 << 40));
+    assert_eq!(distance, shift);
+    for j in [0, 1, 5] {
+        assert_ne!(draw(hits, 2, shift + j), draw(misses, 1, j), "index {j}");
     }
 }
 
@@ -172,31 +257,40 @@ fn the_second_listed_seed_draws_its_rows_from_its_own_streams_with_a_share_of_te
         "a key tells the class stream from the saturation stream"
     );
     for (i, row) in sections["saturation"].iter().enumerate() {
-        assert_eq!(integer(&row[2]), reference(seed, 3, i as u64) % population);
+        let key = reference(seed, 3, i as u64) % population;
+        assert_eq!(integer(&row[2]), key, "saturation row {i}");
+        assert_eq!(integer(&row[3]), class(key), "saturation row {i}");
     }
+    assert_eq!(sections["load"].len(), 40);
+    for (key, row) in sections["load"].iter().enumerate() {
+        assert_eq!(integer(&row[3]), class(key as u64), "load row {key}");
+    }
+    let first_seed = |key: u64| u64::from(reference(4, 4, key) % 3 >= 1);
+    assert!(
+        (0..population).any(|key| class(key) != first_seed(key)),
+        "a key tells the requested seed from the first listed one"
+    );
 }
 
 #[test]
-fn weights_whose_sum_reaches_2_to_the_64_take_the_draw_itself_as_the_point() {
-    let half = 1u64 << 63;
-    for weights in [format!("{half},{half}"), format!("{half},{half},5")] {
-        let made = workload(64, &weights, 1, "0", "3");
-        let class_of = classes(made.weights());
-        let mut seen = BTreeSet::new();
-        for key in 0..64 {
-            let class = class_of(3, key);
-            assert_eq!(class as u64, draw(3, 4, key) >> 63, "{weights}: key {key}");
-            seen.insert(class);
-        }
-        assert_eq!(seen, BTreeSet::from([0, 1]), "{weights}");
+fn weights_at_the_largest_sum_split_the_low_32_bits_of_the_draw() {
+    let half = 1u64 << 31;
+    let made = workload(64, &format!("{half},{half}"), 1, "0", "3");
+    let class_of = classes(made.weights());
+    let mut seen = BTreeSet::new();
+    for key in 0..64 {
+        let class = class_of(3, key);
+        assert_eq!(class as u64, (draw(3, 4, key) >> 31) & 1, "key {key}");
+        seen.insert(class);
     }
+    assert_eq!(seen, BTreeSet::from([0, 1]));
 }
 
 #[test]
 fn the_header_escapes_a_quote_a_backslash_and_control_characters_of_the_kind() {
-    let kind = "a\"b\\c\nd\u{1}e";
+    let kind = "a\"b\\c\nd\u{1}e\u{1f} f";
     let escaped = quoted(kind);
-    assert_eq!(escaped, r#""a\"b\\c\u000ad\u0001e""#);
+    assert_eq!(escaped, r#""a\"b\\c\u000ad\u0001e\u001f f""#);
     assert!(!escaped.contains('\n'));
     assert_eq!(parse(escaped.as_bytes()), Ok(Value::Text(kind.to_owned())));
 }
@@ -216,6 +310,33 @@ fn the_header_and_section_lines_hold_their_keys_in_order() {
     assert_eq!(lines[29], "{\"section\":\"saturation\",\"rows\":5}");
     assert_eq!(lines.len(), 35);
     assert!(text.ends_with('\n') && !text.contains(' ') && !text.contains("\n\n"));
+}
+
+#[test]
+fn the_written_header_carries_an_escaped_kind_on_one_line() {
+    let text = workload_text(5, "1,2", 7, "0.3", "4,9");
+    let text = text.replacen(r#""kind":"k\"1""#, r#""kind":"a\"b\\c\nd\u0001e""#, 1);
+    let made = Workload::read(text.as_bytes()).expect("the workload reads");
+    let written = tape(&made, 9);
+    let lines: Vec<&str> = written.lines().collect();
+    let header = format!(
+        r#"{{"form":1,"kind":"a\"b\\c\u000ad\u0001e","seed":9,"workload_sha256":"{}"}}"#,
+        made.sha256()
+    );
+    assert_eq!(lines[0], header);
+    let kind = parse(lines[0].as_bytes()).expect("the header is JSON");
+    let Value::Object(members) = kind else {
+        panic!("the header is an object");
+    };
+    assert_eq!(
+        members[1],
+        (
+            "kind".to_owned(),
+            Value::Text("a\"b\\c\nd\u{1}e".to_owned())
+        )
+    );
+    assert_eq!(lines[1], "{\"section\":\"load\",\"rows\":5}");
+    assert_eq!(lines.len(), 35);
 }
 
 #[test]
@@ -295,7 +416,10 @@ fn a_key_has_one_class_in_every_section_and_no_row_takes_a_class_of_weight_zero(
     let made = workload(200, "0,5,0,1", 50, "0.2", "12");
     let mut class_of_key: BTreeMap<u64, u64> = BTreeMap::new();
     let mut seen = BTreeSet::new();
-    for rows in sections(&tape(&made, 12)).values() {
+    let sections = sections(&tape(&made, 12));
+    let lengths = ["load", "open", "saturation"].map(|name| sections[name].len());
+    assert_eq!(lengths, [200, 150, 200]);
+    for rows in sections.values() {
         for row in rows {
             let (key, class) = (integer(&row[2]), integer(&row[3]));
             assert_eq!(
