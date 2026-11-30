@@ -1,22 +1,53 @@
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-use super::exercise::{end_status, last_start, opening};
+use super::exercise::{end_status, last_start, opening, record_name};
 use super::inputs::Base;
 use super::rules::Opening;
+use super::tools::Clock;
 
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell::commands::owner";
 const ENDED: [&str; 2] = ["inactive", "failed"];
+const CHILD_POLL: Duration = Duration::from_millis(5);
+const LISTING_BYTES: usize = 1 << 20;
+/// `systemctl stop` returns 5 when systemd reports the unit as not loaded.
+const NOT_LOADED: i32 = 5;
+
+/// `Live` preserves the systemd state column for each unit that `live_units` classifies as live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Live {
+    pub(crate) unit: String,
+    pub(crate) state: Option<String>,
+}
+
+impl std::fmt::Display for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.state {
+            Some(state) => write!(f, "{} in state {state}", self.unit),
+            None => write!(f, "{} with no state column", self.unit),
+        }
+    }
+}
+
+pub(crate) fn named(live: &[Live]) -> String {
+    let named: Vec<String> = live.iter().map(Live::to_string).collect();
+    named.join(", ")
+}
+
+/// `Absent` means `systemctl stop` returned 5 (unit not loaded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stopped {
+    Ended,
+    Absent,
+}
 
 pub(crate) trait Units {
-    fn active(&mut self, prefix: &str) -> Result<Vec<String>, String>;
+    fn active(&mut self, prefix: &str) -> Result<Vec<Live>, String>;
 
-    fn run(&mut self, words: &[String]) -> Result<(), String>;
-
-    fn stop(&mut self, unit: &str) -> Result<(), String>;
+    fn stop(&mut self, unit: &str) -> Result<Stopped, String>;
 }
 
 pub(crate) fn prefix(base: &Base) -> String {
@@ -27,7 +58,7 @@ pub(crate) fn unit_name(base: &Base, ordinal: u64) -> String {
     format!("{}{ordinal}", prefix(base))
 }
 
-pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<String> {
+pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
     let live = |line: &str| {
         let mut columns = line.split_whitespace();
         let unit = columns.next()?.strip_suffix(".service")?;
@@ -35,8 +66,12 @@ pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<String> {
         let canonical = ordinal
             .parse::<u64>()
             .is_ok_and(|number| number > 0 && number.to_string() == ordinal);
-        let ended = columns.nth(1).is_some_and(|state| ENDED.contains(&state));
-        (canonical && !ended).then(|| unit.to_owned())
+        let state = columns.nth(1);
+        let ended = state.is_some_and(|state| ENDED.contains(&state));
+        (canonical && !ended).then(|| Live {
+            unit: unit.to_owned(),
+            state: state.map(str::to_owned),
+        })
     };
     listing.lines().filter_map(live).collect()
 }
@@ -64,6 +99,7 @@ pub(crate) fn stop_words(unit: &str) -> Vec<String> {
     ]
 }
 
+/// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
 pub(crate) fn run_words(
     unit: &str,
     limit_s: u64,
@@ -75,7 +111,10 @@ pub(crate) fn run_words(
         "--collect".to_owned(),
         "--quiet".to_owned(),
         "--property=LimitMEMLOCK=infinity".to_owned(),
-        format!("--property=TimeoutStopSec={limit_s}"),
+        format!(
+            "--property=TimeoutStopSec={}ms",
+            limit_s.saturating_mul(500)
+        ),
     ];
     words.extend(
         env.iter()
@@ -93,73 +132,101 @@ pub(crate) fn run_words(
     words
 }
 
+fn drained(out: impl Read) -> std::io::Result<Option<Vec<u8>>> {
+    let mut text = Vec::new();
+    let mut out = out.take(LISTING_BYTES as u64 + 1);
+    out.read_to_end(&mut text)?;
+    std::io::copy(&mut out.into_inner(), &mut std::io::sink())?;
+    Ok((text.len() <= LISTING_BYTES).then_some(text))
+}
+
 pub(crate) struct Systemd<C: FnMut() -> Option<u64>> {
     pub(crate) clock: C,
     pub(crate) limit_us: u64,
 }
 
 impl<C: FnMut() -> Option<u64>> Systemd<C> {
-    fn ran(&mut self, program: &str, words: &[String]) -> Result<(bool, String), String> {
+    fn ran(
+        &mut self,
+        program: &str,
+        words: &[String],
+        listing: bool,
+    ) -> Result<(ExitStatus, String), String> {
         let failed = |error: std::io::Error| format!("{program}: {:?}", error.kind());
+        let out = if listing {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
         let mut child = Command::new(program)
             .args(words)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(out)
             .spawn()
             .map_err(failed)?;
+        let reader = (child.stdout.take()).map(|out| std::thread::spawn(move || drained(out)));
         let status = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break status,
+                Ok(Some(status)) => break Ok(status),
                 Ok(None) if (self.clock)().is_some_and(|now| now < self.limit_us) => {
-                    std::thread::sleep(POLL)
+                    std::thread::sleep(CHILD_POLL)
                 }
                 waited => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("{program}: unfinished at the limit ({waited:?})"));
+                    break Err(format!("{program}: unfinished at the limit ({waited:?})"));
                 }
             }
         };
-        let mut text = String::new();
-        if let Some(mut out) = child.stdout.take() {
-            out.read_to_string(&mut text).map_err(failed)?;
+        let text = match reader.map(std::thread::JoinHandle::join) {
+            None => Vec::new(),
+            Some(Ok(Ok(Some(text)))) => text,
+            Some(Ok(Ok(None))) => {
+                return Err(format!("{program}: past {LISTING_BYTES} bytes of output"));
+            }
+            Some(Ok(Err(error))) => return Err(failed(error)),
+            Some(Err(_)) => return Err(format!("{program}: the output's reader panicked")),
+        };
+        let text = String::from_utf8(text).map_err(|_| format!("{program}: output not UTF-8"))?;
+        Ok((status?, text))
+    }
+
+    pub(crate) fn run(&mut self, words: &[String]) -> Result<(), String> {
+        match self.ran("systemd-run", words, false)? {
+            (status, _) if status.success() => Ok(()),
+            (status, _) => Err(format!("systemd-run: {status}")),
         }
-        Ok((status.success(), text))
     }
 }
 
 impl<C: FnMut() -> Option<u64>> Units for Systemd<C> {
-    fn active(&mut self, prefix: &str) -> Result<Vec<String>, String> {
-        let words = list_words(prefix);
-        match self.ran("systemctl", &words)? {
-            (true, listing) => Ok(live_units(&listing, prefix)),
-            (false, _) => Err("systemctl list-units failed".to_owned()),
+    fn active(&mut self, prefix: &str) -> Result<Vec<Live>, String> {
+        match self.ran("systemctl", &list_words(prefix), true)? {
+            (status, listing) if status.success() => Ok(live_units(&listing, prefix)),
+            (status, _) => Err(format!("systemctl list-units: {status}")),
         }
     }
 
-    fn run(&mut self, words: &[String]) -> Result<(), String> {
-        match self.ran("systemd-run", words)? {
-            (true, _) => Ok(()),
-            (false, _) => Err("systemd-run failed".to_owned()),
+    fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
+        match self.ran("systemctl", &stop_words(unit), false)?.0 {
+            status if status.success() => Ok(Stopped::Ended),
+            status if status.code() == Some(NOT_LOADED) => Ok(Stopped::Absent),
+            status => Err(format!("systemctl stop {unit}: {status}")),
         }
-    }
-
-    fn stop(&mut self, unit: &str) -> Result<(), String> {
-        self.ran("systemctl", &stop_words(unit)).map(drop)
     }
 }
 
 pub(crate) fn awaited(
     (dir, base, ordinal): (&Path, &Base, u64),
     units: &mut dyn Units,
-    (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
+    (clock, limit_us): Clock<'_>,
 ) -> Result<Option<(Opening, String)>, String> {
     let unit = unit_name(base, ordinal);
     loop {
         if let Some(open) = opening(dir, ordinal, base)? {
             return Ok(Some(open));
         }
-        if !units.active(&prefix(base))?.contains(&unit) {
+        if !(units.active(&prefix(base))?.iter()).any(|live| live.unit == unit) {
             return opening(dir, ordinal, base);
         }
         if !clock().is_some_and(|now| now < limit_us) {
@@ -172,11 +239,17 @@ pub(crate) fn awaited(
 pub(crate) fn ended(
     base: &Base,
     units: &mut dyn Units,
-    (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
+    (clock, limit_us): Clock<'_>,
 ) -> Result<bool, String> {
-    let live = units.active(&prefix(base))?;
-    for unit in &live {
-        units.stop(unit)?;
+    let (mut ended_now, mut refused) = (false, None);
+    for live in units.active(&prefix(base))? {
+        match units.stop(&live.unit) {
+            Ok(stopped) => ended_now |= stopped == Stopped::Ended,
+            Err(error) => drop(refused.get_or_insert(error)),
+        }
+    }
+    if let Some(error) = refused {
+        return Err(error);
     }
     while !units.active(&prefix(base))?.is_empty() {
         if !clock().is_some_and(|now| now < limit_us) {
@@ -184,17 +257,37 @@ pub(crate) fn ended(
         }
         std::thread::sleep(POLL);
     }
-    Ok(!live.is_empty())
+    Ok(ended_now)
+}
+
+fn opens(dir: &Path, last: u64) -> std::io::Result<Vec<u64>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let ordinal = (name.to_str())
+            .and_then(|name| name.strip_prefix("cell-open."))
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .filter(|&ordinal| (1..=last).contains(&ordinal))
+            .filter(|&ordinal| name.to_str() == Some(&record_name("open", ordinal)));
+        found.extend(ordinal);
+    }
+    found.sort_unstable();
+    Ok(found)
 }
 
 pub(crate) fn stop_exit(dir: &Path, base: &Base, ended_now: bool) -> Result<i32, String> {
-    let last =
-        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
-    let mut opened = false;
-    for ordinal in 1..=last {
-        opened |= opening(dir, ordinal, base)?.is_some();
+    let unread = |error: std::io::Error| format!("the state directory: {:?}", error.kind());
+    let last = last_start(dir).map_err(unread)?;
+    if last > 0 && end_status(dir, last)? == Some(0) {
+        return Ok(0);
     }
-    let clean = last > 0 && end_status(dir, last)? == Some(0);
-    let none_opened = !opened && !ended_now;
-    Ok(if clean || none_opened { 0 } else { 1 })
+    if ended_now {
+        return Ok(1);
+    }
+    for ordinal in opens(dir, last).map_err(unread)? {
+        if opening(dir, ordinal, base)?.is_some() {
+            return Ok(1);
+        }
+    }
+    Ok(0)
 }

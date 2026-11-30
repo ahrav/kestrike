@@ -1,13 +1,16 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::exercise::{end_record, open_record, record_name, start_record};
+use super::exercise::{
+    end_record, end_status, open_record, opening, record_name, start_record, started,
+};
 use super::exercise_tests::base;
+use super::measure_tests::clock;
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    OWNER_CASE, Units, awaited, ended, list_words, live_units, run_words, stop_exit, stop_words,
-    unit_name,
+    Live, OWNER_CASE, Stopped, Units, awaited, ended, list_words, live_units, named, run_words,
+    stop_exit, stop_words, unit_name,
 };
 
 #[derive(Default)]
@@ -15,32 +18,38 @@ struct Fake {
     live: Vec<String>,
     stopped: Vec<String>,
     stuck: bool,
+    absent: bool,
+    refused: Option<String>,
+    published: Option<(PathBuf, String)>,
 }
 
 impl Units for Fake {
-    fn active(&mut self, prefix: &str) -> Result<Vec<String>, String> {
+    fn active(&mut self, prefix: &str) -> Result<Vec<Live>, String> {
         assert_eq!(prefix, "made-run-1-4-");
-        Ok(self.live.clone())
+        if let Some((dir, line)) = self.published.take() {
+            publish(&dir, "open", 1, &line);
+            self.live.clear();
+        }
+        let live = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+        };
+        Ok(self.live.iter().map(live).collect())
     }
 
-    fn run(&mut self, _: &[String]) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn stop(&mut self, unit: &str) -> Result<(), String> {
+    fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
         self.stopped.push(unit.to_owned());
+        if self.refused.as_deref() == Some(unit) {
+            return Err(format!("systemctl stop {unit}: exit status: 1"));
+        }
         if !self.stuck {
             self.live.retain(|live| live != unit);
         }
-        Ok(())
-    }
-}
-
-fn counting() -> impl FnMut() -> Option<u64> {
-    let mut now = 0;
-    move || {
-        now += 1;
-        Some(now)
+        Ok(if self.absent {
+            Stopped::Absent
+        } else {
+            Stopped::Ended
+        })
     }
 }
 
@@ -115,16 +124,132 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
 }
 
 #[test]
+fn a_refused_open_reads_1_and_a_clean_later_start_behind_it_reads_0() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None)),
+    );
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Refused)),
+    );
+    publish(dir, "end", 1, &end_record(1, 1));
+    assert_eq!(stop_exit(dir, &base, false), Ok(1), "a refused open");
+    publish(
+        dir,
+        "start",
+        2,
+        &start_record(&base, 2, "boot", (9, None, None)),
+    );
+    publish(
+        dir,
+        "open",
+        2,
+        &open_record(&base, 2, &record(Opened::Cold)),
+    );
+    publish(dir, "end", 2, &end_record(2, 0));
+    assert_eq!(stop_exit(dir, &base, false), Ok(0), "a clean later start");
+    assert_eq!(stop_exit(dir, &base, true), Ok(0));
+}
+
+#[test]
+fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let other = super::inputs::Base {
+        run: "other-run".to_owned(),
+        ..base.clone()
+    };
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None)),
+    );
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&other, 1, &record(Opened::Cold)),
+    );
+    assert!(
+        stop_exit(dir, &base, false).is_err(),
+        "an open record of another run"
+    );
+    assert_eq!(stop_exit(dir, &base, true), Ok(1), "a unit ended now");
+    publish(
+        dir,
+        "start",
+        2,
+        &start_record(&base, 2, "boot", (9, None, None)),
+    );
+    publish(dir, "end", 2, &end_record(2, 0));
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+}
+
+#[test]
+fn stop_reads_the_open_records_that_stand_and_no_other_ordinal() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let last = u64::MAX;
+    publish(
+        dir,
+        "start",
+        last,
+        &start_record(&base, last, "boot", (5, None, None)),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    std::fs::write(dir.join("cell-open.03"), "no record\n").unwrap();
+    std::fs::write(dir.join("cell-open.0"), "no record\n").unwrap();
+    assert_eq!(stop_exit(dir, &base, false), Ok(0), "names stop skips");
+    publish(
+        dir,
+        "open",
+        3,
+        &open_record(&base, 3, &record(Opened::Cold)),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(1));
+}
+
+#[test]
+fn the_pinned_record_lines_read_back() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = "{\"boot_id\":\"boot\",\"boottime_us\":null,\"cycle\":4,\"form\":1,\"monotonic_us\":5,\"ordinal\":1,\"run\":\"made-run-1\",\"wall_us\":null}\n";
+    let open = "{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":77}\n";
+    let end = "{\"form\":1,\"ordinal\":1,\"status\":1}\n";
+    assert_eq!(start_record(&base, 1, "boot", (5, None, None)), start);
+    assert_eq!(open_record(&base, 1, &record(Opened::Cold)), open);
+    assert_eq!(end_record(1, 1), end);
+    for (kind, line) in [("start", start), ("open", open), ("end", end)] {
+        std::fs::write(dir.join(record_name(kind, 1)), line).unwrap();
+    }
+    assert_eq!(started(dir, 1, &base).unwrap().monotonic_us, 5);
+    assert_eq!(
+        opening(dir, 1, &base).unwrap().unwrap().0.open,
+        Opened::Cold
+    );
+    assert_eq!(end_status(dir, 1), Ok(Some(1)));
+    assert_eq!(stop_exit(dir, &base, false), Ok(1));
+}
+
+#[test]
 fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     let unit = unit_name(&base, 1);
     assert_eq!(unit, "made-run-1-4-1");
     let mut units = Fake::default();
-    let waited = awaited((dir, &base, 1), &mut units, (&mut counting(), u64::MAX));
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
     assert_eq!(waited, Ok(None));
     units.live = vec![unit.clone()];
-    let waited = awaited((dir, &base, 1), &mut units, (&mut counting(), 3));
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), 3));
     assert!(waited.unwrap_err().contains("limit"));
     publish(
         dir,
@@ -132,21 +257,67 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
         1,
         &open_record(&base, 1, &record(Opened::Warm)),
     );
-    let waited = awaited((dir, &base, 1), &mut units, (&mut counting(), u64::MAX));
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
     assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
 
-    assert_eq!(
-        ended(&base, &mut units, (&mut counting(), u64::MAX)),
-        Ok(true)
-    );
+    assert_eq!(ended(&base, &mut units, (&mut clock(), u64::MAX)), Ok(true));
     assert_eq!(units.stopped, std::slice::from_ref(&unit));
     assert_eq!(
-        ended(&base, &mut units, (&mut counting(), u64::MAX)),
+        ended(&base, &mut units, (&mut clock(), u64::MAX)),
         Ok(false)
     );
     assert_eq!(units.stopped.len(), 1);
     (units.live, units.stuck) = (vec![unit], true);
-    assert!(ended(&base, &mut units, (&mut counting(), 3)).is_err());
+    assert!(ended(&base, &mut units, (&mut clock(), 3)).is_err());
+}
+
+#[test]
+fn awaited_keeps_a_refusal_published_as_the_unit_ended() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let line = open_record(&base, 1, &record(Opened::Refused));
+    let mut units = Fake {
+        live: vec![unit_name(&base, 1)],
+        published: Some((dir.to_owned(), line.clone())),
+        ..Fake::default()
+    };
+    let waited = awaited((dir, &base, 1), &mut units, (&mut clock(), u64::MAX));
+    let (opening, read) = waited.unwrap().unwrap();
+    assert_eq!((opening.open, read), (Opened::Refused, line));
+}
+
+#[test]
+fn a_unit_gone_at_the_stop_request_is_no_unit_ended_now() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None)),
+    );
+    for (absent, exit) in [(true, 0), (false, 1)] {
+        let mut units = Fake {
+            live: vec![unit_name(&base, 1)],
+            absent,
+            ..Fake::default()
+        };
+        let ended_now = ended(&base, &mut units, (&mut clock(), u64::MAX)).unwrap();
+        assert_eq!(ended_now, !absent);
+        assert_eq!(
+            stop_exit(dir, &base, ended_now),
+            Ok(exit),
+            "absent {absent}"
+        );
+    }
+    let mut units = Fake {
+        live: vec![unit_name(&base, 1), unit_name(&base, 2)],
+        refused: Some(unit_name(&base, 1)),
+        ..Fake::default()
+    };
+    let refused = ended(&base, &mut units, (&mut clock(), u64::MAX));
+    assert!(refused.unwrap_err().contains("made-run-1-4-1"));
+    assert_eq!(units.stopped, [unit_name(&base, 1), unit_name(&base, 2)]);
 }
 
 #[test]
@@ -164,14 +335,31 @@ made-run-1-4-0.service loaded active running zero
 made-run-1-4-99999999999999999999.service loaded active running past u64
 other-4-1.service loaded active running other
 ";
+    let live = |unit: &str, state: Option<&str>| Live {
+        unit: unit.to_owned(),
+        state: state.map(str::to_owned),
+    };
     assert_eq!(
         live_units(listing, "made-run-1-4-"),
-        ["made-run-1-4-1", "made-run-1-4-2"]
+        [
+            live("made-run-1-4-1", Some("active")),
+            live("made-run-1-4-2", Some("deactivating")),
+        ]
     );
     let unknown = "made-run-1-4-1.service loaded maintenance dead one\n";
-    assert_eq!(live_units(unknown, "made-run-1-4-"), ["made-run-1-4-1"]);
-    let short = "made-run-1-4-1.service loaded\n";
-    assert_eq!(live_units(short, "made-run-1-4-"), ["made-run-1-4-1"]);
+    let short = "made-run-1-4-2.service loaded\n";
+    let read = live_units(&format!("{unknown}{short}"), "made-run-1-4-");
+    assert_eq!(
+        read,
+        [
+            live("made-run-1-4-1", Some("maintenance")),
+            live("made-run-1-4-2", None),
+        ]
+    );
+    assert_eq!(
+        named(&read),
+        "made-run-1-4-1 in state maintenance, made-run-1-4-2 with no state column"
+    );
     assert_eq!(
         list_words("-dash-1-4-"),
         [
@@ -198,7 +386,7 @@ other-4-1.service loaded active running other
             "--collect",
             "--quiet",
             "--property=LimitMEMLOCK=infinity",
-            "--property=TimeoutStopSec=60",
+            "--property=TimeoutStopSec=30000ms",
             "--setenv=KESTRIKE_CELL_RUN=made-run-1",
             "/opt/kestrike-test",
             "--exact",
@@ -208,5 +396,7 @@ other-4-1.service loaded active running other
             "--nocapture",
         ]
     );
-    assert!(OWNER_CASE.ends_with("::cell::commands::owner"));
+    let cell = module_path!().strip_suffix("::units_tests").unwrap();
+    let owner = format!("{}::{OWNER_CASE}", env!("CARGO_CRATE_NAME"));
+    assert_eq!(owner, format!("{cell}::commands::owner"));
 }

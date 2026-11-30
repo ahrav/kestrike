@@ -249,7 +249,10 @@ fn start_command(var: Var<'_>) -> i32 {
     };
     match units.active(&super::units::prefix(base)) {
         Ok(live) if live.is_empty() => {}
-        Ok(live) => return usage(&format!("the unit {} is still active", live.join(" "))),
+        Ok(live) => {
+            let live = super::units::named(&live);
+            return usage(&format!("the unit {live} is still active"));
+        }
         Err(error) => return usage(&error),
     }
     let manifest = match manifest(&base.wc_manifest) {
