@@ -3,17 +3,17 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would create, attach or detach a volume, or re-enable I/O, before the decision step names its command and approver. |
-| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{ec2_read_role}` in `{region}`; `{store_read_role}`. |
-| Decision authority | `{oncall}` for observations; the enable-I/O decision and the registrant removal need `{oncall}` and `{approver}`. |
-| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED (step F2, the registrant removal); every other step READ-ONLY; steps F2 and V4 read `TBD - BLOCKS EXECUTION` |
-| Execution ownership | `{oncall}` executes; `{approver}` observes the two decision steps. |
-| Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; `status.json` shows no `Replacing` state for the shard. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner entry reads `serving`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V2 or the hold's step read it (its hold, or `serving` for an impaired volume whose owner still serves), and the escalation or the provider case is recorded. |
+| Required access | `{report_viewer}`; `{state_dir}` on `{reconciler_host}`; `{ec2_read_role}` in `{region}`; `{store_read_role}`. The access of the device registrant read (steps F0 and F1), of the registrant removal (step F2) and of the enable-I/O act (step V4): `TBD - BLOCKS EXECUTION`. |
+| Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer waits on an owner ruling: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
+| Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
+| Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
+| Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner entry reads `serving`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V2 or the hold's step read it (its hold, or `serving` for an impaired volume whose owner still serves), and the escalation or the provider case is recorded. |
 | Escalation | `{escalation_provider}` for the volume; `{escalation_owner}` for the hold. |
 | Entry points | `hold-device` (page), `hold-recorded-holder` (page), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`. |
 | Evidence | Report entries, `status.json` rows, the EC2 volume status reply and the provider case id, in `{evidence_store}`. |
@@ -85,8 +85,11 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   The entry still stands after `{recovery_wait}`: escalate to `{escalation_owner}` with the row and the entry, and
   stop. No host's entry for the shard and volume reads phase held: record the row and the reports read, and
   escalate to `{escalation_owner}`. `health` reads `healthy` with no standby named: no takeover ends the hold; it
-  ends at a rerun, the fresh-host attach or a replacement on control-plane evidence of volume loss. The shard record names another
-  owner or a later generation than the alarm's series: a takeover ended the hold before this read. Record the
+  ends at a rerun, the fresh-host attach or a replacement on control-plane evidence of volume loss. The shard record
+  names another owner of the alarm's volume at the same generation: a takeover ended the hold before this read;
+  its write names the new owner, consumes one `E` and keeps `g` (`failover/takeover.rs`). The shard record holds
+  a later generation: a flip to the spare ended the hold, the flip of a replacement's activation or of a served
+  retirement request, and the alarm's volume is no longer the shard's active volume. In both cases record the
   successor's `(g, owner, E)`, confirm on a later report that the new owner's entry reads `serving`, and stop; the
   page is stale.
 - **Retry or reconcile:** none.
@@ -132,18 +135,24 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
 - **Target proof:** the shard record names the alarm's host owner: at an `E` one above the previous attempt's
   when the arm refused after its bump, or at the same `E` when it refused before its bump at a full registrant
   table (`Lineage::Full`).
-- **Action:** read `entries.recovery.attempts` and `entries.registrants` across reports; compare the record's `E`
-  with the previous read.
+- **Action:** read `entries.recovery.kind`, `.check`, `.next` and `.attempts` across reports; compare the record's
+  `E` with the previous read. `entries.registrants` reads null on this entry: the serving authority alone sets
+  that label, and a refused restart builds none.
 - **Expected invariant:** each rerun whose refusal follows its bump moves `E` by one, and a refusal at a full
   table leaves `E` where it was; no device command follows a refused bump or a moved record.
 - **Timeout:** `{recovery_wait}`.
-- **Deviation:** the shard record names another owner or a later generation than the alarm's host: a takeover
-  ended the hold; record the successor's `(g, owner, E)`, confirm its entry reads `serving`, and stop. `E`
+- **Deviation:** the shard record names another owner of the alarm's volume at the same generation: a takeover
+  ended the hold, and its write keeps `g`. The shard record holds a later generation: a flip to the spare ended
+  it, and the alarm's volume is no longer the shard's active volume. In both cases record the successor's
+  `(g, owner, E)`, confirm its entry reads `serving`, and stop. `E`
   approaches `ATTEMPTS_MAX` (`budget-attempts` tickets at 90 %): escalate to
   `{escalation_owner}`; step 1 of the restart refuses `Exhausted` at the bound and asks for a retirement. `E` stays
   where it was across reruns while the row keeps firing: the arm refused before its bump at a full table; go to
-  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). The same
-  arm step refuses on three reruns: treat it as a device hold and go to
+  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `E` rises
+  by one on each of three reruns in a row while the row keeps firing: the arm refuses after its bump each time.
+  The report does not say at which step: a refused Register, a refused preempt and a Report #2 that did not
+  complete all read kind `lineage` and check `recorded-holder` with no store label
+  (`failover/report/recovery.rs`). Treat it as a device hold and go to
   [step D2](#step-d2-watch-the-hold-end).
 - **Retry or reconcile:** none for the operator.
 - **Rollback or roll-forward:** none.
@@ -159,9 +168,11 @@ that lists no record of the own pair and counts `N_reg` registrants refuses the 
 blocker `DeviceFailureHold`. The check reads the Report #1 sample and reserves no slot. Nothing in the host ends
 that hold by itself, since the pair drop and the reclaim need a serving owner past its fencing boundary: it ends
 when the standby takes over. The one removal of a registration under an ended key the code has is the owner's, as
-the sole holder of the reservation (`EndedPreempt::resolve` in `storage/device/reservation.rs`). On both paths of
-this section another host's pair holds while the restarting host's pair is not registered, so that removal has no
-issuer here, and step F2 waits on an owner ruling that names one. The takeover's Register
+the sole holder of the reservation (`EndedPreempt::resolve` in `storage/device/reservation.rs`). On the two
+`Lineage::Full` paths of this section another host's pair holds while the restarting host's pair is not
+registered. On the `unobserved` path the restarting host's own pair holds, and that host refused before its bump,
+short of its fencing boundary. On no path does a serving owner past its fencing boundary hold the reservation, so
+that removal has no issuer here, and step F2 waits on an owner ruling that names one. The takeover's Register
 has no room check (`failover/takeover.rs`, step 6): a takeover at a full table registers, leaves `N_reg + 1` until
 its preempt removes the holder's registration, and completes when its preempt follows. The Report buffer holds one
 row above `N_reg`, and a takeover that registered and then stopped before its preempt leaves its own registration,
@@ -177,9 +188,11 @@ tenure while its own pair still holds the reservation reads its pair holding bes
 refuses `Unobserved` before its bump with no flip request: it pages `hold-device` with check `unobserved`, and its
 rerun takes the self preempt once the table counts `N_reg`. A table above the bound that holds an
 unrecorded holder or an unknown registrant, or counts two or more above the bound, still requests the flip on
-`Excess` or `ForeignHolder`; read a retirement request on `Excess` (`entries.registrants` `excess`) beside a table
-whose rows step F1 classes as recorded or ended as the false sign of a volume fault that
-[RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names.
+`Excess` or `ForeignHolder`; read a retirement request on `Excess` beside a table whose rows step F1 classes as
+recorded or ended as the false sign of a volume fault that
+[RB-unknown-write](RB-unknown-write.md#a-reading-that-looks-like-a-volume-fault) names. A restart's entry shows
+that request as `entries.recovery.check` `not-holding`, `entries.recovery.next` `flip` and `entries.ended`
+`retire`, with `entries.registrants` null; a serving owner's entry shows it as `entries.registrants` `excess`.
 
 ### Step F0: Tell a table at the bound from one above it
 
@@ -278,10 +291,11 @@ whose rows step F1 classes as recorded or ended as the false sign of a volume fa
   host's pair only at the counts step F0 names: `N_reg - 1` where its pair is not listed, and `N_reg` where its
   pair holds. Above them the restart holds again, and step F1 runs for another key.
 - **Timeout:** `{recovery_wait}`.
-- **Deviation:** the record-named owner's pair does not hold alone, which is the case on both paths of this
-  section: the protocol names no issuer for the removal; stop and escalate to `{escalation_owner}`. The hold then
-  stands until the standby takes over or the volume is lost. The restart still refuses after a removal: return to
-  step F1.
+- **Deviation:** the record-named owner's pair does not hold alone (the two `Lineage::Full` paths of this
+  section), or it holds while its entry reads held with check `unobserved` and not `serving`: the protocol names
+  no issuer for the removal; stop and escalate to `{escalation_owner}`. The hold then stands until the standby
+  takes over, which a table one above the bound refuses at the takeover's Report #1 (step F0), or the volume is
+  lost. The restart still refuses after a removal: return to step F1.
 - **Retry or reconcile:** before any second removal, read the shard record, the issuer's entry and the registrants
   again; a record that names another owner or a later tenure ends this step.
 - **Rollback or roll-forward:** none; every registration under the key is gone.
@@ -331,10 +345,16 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Effect:** READ-ONLY
 - **Precondition:** step V1.
 - **Target proof:** the owner entry of the active volume.
-- **Action:** read `entries.serving`, `entries.read_defects` and `entries.recovery`.
+- **Action:** read `entries.serving`, `entries.read_defects`, `entries.flip`, `entries.recovery`, `entries.ended`
+  and `entries.metadata`.
 - **Expected invariant:** the owner serves or holds; it does not retire the volume on impairment evidence alone.
 - **Timeout:** none.
-- **Deviation:** `entries.flip` reads true: open [RB-retirement](RB-retirement.md).
+- **Deviation:** the entry reads a retirement request, in one of three forms: open
+  [RB-retirement](RB-retirement.md). `entries.flip` reads true: a serving owner's request. `entries.recovery.next`
+  reads `flip` with `entries.ended` `retire`: a restart or a fresh acquisition parked on its request, and its
+  `entries.flip` reads false, since a refused sequence builds no serving authority. `entries.metadata` reads
+  `foreign-format` with `entries.ended` `retire`: the bring-up parked on a volume another build formatted
+  (`short_of_live` in `host/serve.rs`).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry.

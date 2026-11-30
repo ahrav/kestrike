@@ -105,6 +105,7 @@ fn standing<'l>(
         declared,
         kernels,
         models: std::cell::RefCell::new(BTreeMap::new()),
+        first: BTreeMap::new(),
     }
 }
 
@@ -268,15 +269,27 @@ fn spelled(
     Ok((Some(0), 1.0))
 }
 
-/// The cases one call of `genmc` judges under one lane call's evidence directory are held to the roots
-/// of the first case with roots: a case whose graph option or manifest names its directory through a link
-/// gets no verdict and no executions, also where it has no exit code, and the cases before and behind it
-/// keep theirs, as every case does where no case is linked. A graph directory under `//` is another
-/// directory than the same one under `/`. Two later cases under other roots, the same or each its own,
-/// both get no verdict. A first case with no exit code gives the roots too, and a case the lane left no
-/// output for gives none and keeps its own reason, first or between two cases with roots. A later call
-/// of `genmc` holds no roots of an earlier one, and a case of an earlier lane call is held to its own
-/// call's roots alone.
+/// The cases of one lane call's evidence directory are held to the roots of the first case with roots: a
+/// case whose roots differ from them gets no verdict and no executions, also where it has no exit code,
+/// and the cases before and behind it keep theirs, as every case does where all are spelled alike. In
+/// each row but one the first case is spelled plainly and a later one names its graph directory or its
+/// checkout through a link; where the lane left no output for the first case, the linked case behind it
+/// gives the roots and the plain one is refused. A graph directory written under `//` gives other roots
+/// than the same one under `/`. Two later cases under other roots, the same or each its own, both get
+/// no verdict. A first case with no exit code gives the roots too, and a case the lane left no output
+/// for gives none and keeps its own reason, first or between two cases with roots.
+///
+/// The runner holds a directory's first roots for each later call of `genmc`: in every row a later call
+/// that names the middle case alone, and one that names the last two cases, give each case the result
+/// the first call gave it, so a call that starts with a refused case refuses it again. A case of an
+/// earlier lane call is held to its own call's roots alone, and the first case of a lane call that
+/// starts in a later call of `genmc` gives that call's directory its roots, a linked case included,
+/// which each later call then holds the directory's cases to.
+///
+/// A later call of `genmc` still refuses a case that an earlier call refused for its roots, even after
+/// its recorded command names the first roots. For a case an earlier call judged, a recorded graph
+/// option changed to a path through a link makes the next call refuse the case, and restoring the plain
+/// path lets the next call judge it again.
 ///
 /// The roots' refusal comes ahead of a case's judgment: a linked case whose intrinsics file is no UTF-8,
 /// or whose output counts its executions past the digit limit, gets the roots' refusal between two
@@ -351,13 +364,20 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
             .map(|(case, wanted)| wanted(case))
             .collect();
         assert_eq!(got, wanted, "{label}");
+        for later in [&three[1..2], &three[1..]] {
+            let again =
+                judged(&mut runner, &mut runs, later, PLAIN).expect("the cases are judged again");
+            let got: Vec<_> = again.iter().map(fields).collect();
+            let count = later.len();
+            assert_eq!(got, wanted[1..=count], "{label}: a later call of {count}");
+        }
     };
     let middle = Some("credit-seq-empty");
     let linked: &[&str] = &["credit-seq-empty"];
     let last: &[&str] = &["terminal-own"];
     let both: &[&str] = &["credit-seq-empty", "terminal-own"];
     #[rustfmt::skip]
-    let rows: [(&str, Spelling, [Wanted; 3]); 11] = [
+    let rows: [(&str, Spelling, [Wanted; 3]); 12] = [
         ("weaken-roots-plain", PLAIN, [survived, survived, survived]),
         ("weaken-roots-graph", Spelling { graph: linked, ..PLAIN }, [survived, moved, survived]),
         ("weaken-roots-checkout", Spelling { checkout: linked, ..PLAIN }, [survived, moved, survived]),
@@ -367,6 +387,8 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
         ("weaken-roots-unexited", Spelling { unexited: middle, ..PLAIN }, [survived, unexited, survived]),
         ("weaken-roots-unexited-graph", Spelling { graph: linked, unexited: middle, ..PLAIN }, [survived, moved, survived]),
         ("weaken-roots-first-unexited", Spelling { graph: linked, unexited: Some("join-production"), ..PLAIN },
+         [unexited, moved, survived]),
+        ("weaken-roots-first-unexited-checkout", Spelling { checkout: linked, unexited: Some("join-production"), ..PLAIN },
          [unexited, moved, survived]),
         ("weaken-roots-first-absent", Spelling { graph: linked, absent: Some("join-production"), ..PLAIN },
          [absent, survived, moved]),
@@ -387,7 +409,7 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let got: Vec<_> = again.iter().map(fields).collect();
     assert_eq!(
         got,
-        vec![survived(""), moved("terminal-own")],
+        vec![moved("credit-seq-empty"), survived("")],
         "a later call"
     );
     let later = ["join-production", "credit-seq-pool1", "credit-seq-empty"];
@@ -395,6 +417,73 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
     let got: Vec<_> = other.iter().map(fields).collect();
     #[rustfmt::skip]
     assert_eq!(got, vec![survived(""), survived(""), moved("credit-seq-empty")], "two lane calls");
+    let unjudged = [
+        "credit-fenced-empty",
+        "credit-seq-empty",
+        "credit-fenced-pool1",
+        "join-production",
+    ];
+    let fenced = Spelling {
+        graph: &["credit-fenced-empty"],
+        ..PLAIN
+    };
+    let fresh =
+        judged(&mut runner, &mut runs, &unjudged, fenced).expect("the third lane is judged");
+    let got: Vec<_> = fresh.iter().map(fields).collect();
+    let wanted = vec![
+        survived(""),
+        moved("credit-seq-empty"),
+        moved("credit-fenced-pool1"),
+        survived(""),
+    ];
+    assert_eq!(got, wanted, "a lane call no call has judged");
+    let held = ["credit-fenced-pool1", "credit-fenced-empty"];
+    let held = judged(&mut runner, &mut runs, &held, PLAIN).expect("the cases are judged");
+    let got: Vec<_> = held.iter().map(fields).collect();
+    assert_eq!(
+        got,
+        vec![moved("credit-fenced-pool1"), survived("")],
+        "the later call's roots, held"
+    );
+    let rewrite = |runs: &Runs, case: &'static str, linked: bool| {
+        let evidence = runs[&("genmc", Text::from(case))].evidence.clone();
+        let graph = if linked {
+            evidence.join("here")
+        } else {
+            evidence.clone()
+        };
+        Lane::new(POSITIVE, POSITIVE_GRAPH, "0")
+            .of(case)
+            .write_under(&evidence, &declaration(), &graph, &top());
+    };
+    let refused = Scratch::new("weaken-roots-rewritten-refused");
+    let mut runner = standing(&refused, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let wanted = [survived(""), moved("credit-seq-empty"), survived("")];
+    let first = judged(&mut runner, &mut runs, &three, graph).expect("the lane is judged");
+    assert_eq!(first.iter().map(fields).collect::<Vec<_>>(), wanted);
+    rewrite(&runs, "credit-seq-empty", false);
+    let again = judged(&mut runner, &mut runs, &three, PLAIN).expect("the cases are judged");
+    let got: Vec<_> = again.iter().map(fields).collect();
+    assert_eq!(got, wanted, "a refused case's command written again");
+    let rewritten = Scratch::new("weaken-roots-rewritten");
+    let mut runner = standing(&rewritten, &launch, spelled, |_| {});
+    let mut runs: Runs = BTreeMap::new();
+    let all = [survived(""), survived(""), survived("")];
+    let first = judged(&mut runner, &mut runs, &three, PLAIN).expect("the lane is judged");
+    assert_eq!(first.iter().map(fields).collect::<Vec<_>>(), all);
+    for (linked, wanted) in [
+        (true, [moved("join-production"), survived(""), survived("")]),
+        (false, all.clone()),
+    ] {
+        rewrite(&runs, "join-production", linked);
+        let again = judged(&mut runner, &mut runs, &three, PLAIN).expect("the cases are judged");
+        let got: Vec<_> = again.iter().map(fields).collect();
+        assert_eq!(
+            got, wanted,
+            "an admitted case's command written again, linked: {linked}"
+        );
+    }
     #[rustfmt::skip]
     let failing: [(&str, Spelling, [Wanted; 3]); 2] = [
         ("weaken-roots-unread", Spelling { graph: linked, unread: middle, ..PLAIN }, [survived, moved, survived]),
@@ -429,7 +518,10 @@ fn a_case_under_other_roots_than_its_lane_calls_first_gets_no_verdict() {
             ..PLAIN
         },
     );
-    assert!(overflowed.contains("digits"), "{overflowed}");
+    assert_eq!(
+        overflowed,
+        "a string of 5000 digits passes the limit of 4300 for integer conversion"
+    );
 }
 
 static PROFILE: std::sync::Mutex<Vec<OsString>> = std::sync::Mutex::new(Vec::new());
@@ -1015,7 +1107,8 @@ fn a_model_source_outside_the_copy_is_refused_unread() {
             format!("#[path = \"{absolute}\"]\nmod a;\n"),
             "a::t",
             format!(
-                "{MODEL}:1: the target {absolute} of the path attribute '{absolute}' is absolute"
+                "{MODEL}:1: the target {absolute} of the path attribute {} is absolute",
+                Text::from(absolute.as_str()).repr()
             ),
         ),
         (
