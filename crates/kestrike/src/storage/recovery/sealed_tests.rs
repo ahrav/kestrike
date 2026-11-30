@@ -216,7 +216,7 @@ fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
             match decode_block(crc, block(lsn), DELTA_SESSION, &torn, Vec::new()) {
                 Ok(parts) if torn == *image && Some(&parts) == whole.as_ref() => seen[0] += 1,
                 Err(BlockHole::Header(_) | BlockHole::Chunk)
-                    if whole.is_none() || torn != *image =>
+                    if torn != *image || (zeroed && lsn == 1) =>
                 {
                     seen[1] += 1
                 }

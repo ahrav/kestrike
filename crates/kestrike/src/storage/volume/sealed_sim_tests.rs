@@ -101,6 +101,7 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
     place(&store, LAYOUT, FORMAT, &reset(4), Slot::B);
     let (arena, storage) = (root_arena(), plain(2));
     let (disk, control) = over(&store);
+    let expected = crate::storage::upcoming_session();
     let mut volume = attach(&storage, &arena, disk);
     let mut written = 0;
     let mut held = Vec::new();
@@ -140,8 +141,11 @@ fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> 
     };
     seen.count(&bytes, &old, &new, whole)?;
     let other = generations(&store)[slot.other().block() as usize];
-    if other.is_none() {
-        return Err("the slot the landing did not write holds no root".into());
+    let kept = if second { expected } else { 5 };
+    if other != Some(kept) {
+        return Err(format!(
+            "the slot the landing did not write holds {other:?}"
+        ));
     }
     let (arena, storage) = (arena_maintaining(1, 4096), plain(2));
     let (disk, control) = over(&store);
