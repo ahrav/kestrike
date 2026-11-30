@@ -29,6 +29,12 @@ pub(crate) struct Ran {
     pub(crate) cut: Option<String>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Span {
+    until_us: Option<u64>,
+    cap_us: Option<u64>,
+}
+
 struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
     rig: &'r mut R,
     dir: &'r Path,
@@ -60,19 +66,13 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         mut tenure: Tenure<'s, 'a, R::Disk>,
         rows: &[Row],
         mode: Mode,
-        (until_us, cap_us): (Option<u64>, Option<u64>),
+        Span { until_us, cap_us }: Span,
         samples: &mut Samples,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         let shape = &self.plan.shape;
-        let (volume, seed) = (&mut tenure.volume, self.tape.header.seed);
-        let Some(mut ops) = Local::new(
-            self.rig,
-            self.dir,
-            tenure.storage,
-            volume,
-            seed,
-            &shape.classes,
-        ) else {
+        let seed = self.tape.header.seed;
+        let Some(mut ops) = Local::new(self.rig, self.dir, &mut tenure, seed, &shape.classes)
+        else {
             let _ = stop(self.rig, tenure);
             return Err(Cut::new("reader"));
         };
@@ -115,21 +115,36 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let tenure = self.open(&storages, opens)?;
         let begin_us = self.now()?;
         samples.begin("load", begin_us, None);
-        let tenure = self.timed(tenure, &tape.load, closed, (None, None), samples)?;
+        let tenure = self.timed(tenure, &tape.load, closed, Span::default(), samples)?;
         samples.end(self.now()?);
 
         let steady = (tape.rate.saturating_mul(plan.steady_s)).min(tape.open.len() as u64);
         let begin_us = self.now()?;
         samples.begin("steady", begin_us, None);
         let rows = &tape.open[..steady as usize];
-        let tenure = self.timed(tenure, rows, Mode::Open { begin_us }, (None, None), samples)?;
+        let tenure = self.timed(
+            tenure,
+            rows,
+            Mode::Open { begin_us },
+            Span::default(),
+            samples,
+        )?;
         samples.end(self.now()?);
 
         let begin_us = self.now()?;
         samples.begin("saturation", begin_us, None);
         let until = Some(after(begin_us, plan.saturation_s)?);
         let cycle = Mode::Closed { cycle: true };
-        let tenure = self.timed(tenure, &tape.saturation, cycle, (until, None), samples)?;
+        let tenure = self.timed(
+            tenure,
+            &tape.saturation,
+            cycle,
+            Span {
+                until_us: until,
+                cap_us: None,
+            },
+            samples,
+        )?;
         samples.end(self.now()?);
         clean_stop(self.rig, self.dir, &plan.shape, tenure)?;
 
@@ -142,7 +157,16 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let replay = Mode::Open {
             begin_us: command_us,
         };
-        let tenure = self.timed(tenure, &tape.open, replay, (until, None), samples)?;
+        let tenure = self.timed(
+            tenure,
+            &tape.open,
+            replay,
+            Span {
+                until_us: until,
+                cap_us: None,
+            },
+            samples,
+        )?;
         samples.end(self.now()?);
         stop(self.rig, tenure)?;
 
@@ -153,7 +177,16 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let storages = Storages::default();
         let tenure = self.open(&storages, opens)?;
         let cap = Some(after(command_us, plan.refill_cap_s)?);
-        let tenure = self.timed(tenure, &tape.load, closed, (None, cap), samples)?;
+        let tenure = self.timed(
+            tenure,
+            &tape.load,
+            closed,
+            Span {
+                until_us: None,
+                cap_us: cap,
+            },
+            samples,
+        )?;
         samples.end(self.now()?);
         stop(self.rig, tenure)
     }

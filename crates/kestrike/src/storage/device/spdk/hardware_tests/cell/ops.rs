@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use super::owner::{Marks, Tenure};
 use crate::index::ShardIndex;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
@@ -50,8 +51,6 @@ pub(crate) trait Ops {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome>;
 
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>);
-
-    fn in_flight(&self) -> usize;
 }
 
 pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
@@ -94,17 +93,16 @@ struct Reading {
     info: Option<VerifiedReadInfo>,
 }
 
-/// [`Ops`] over an open volume. A fill or an invalidation is acknowledged once its call returned and the journal settled, and the owner file is removed, synced, before the tenure's first acknowledgment; a get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
+/// [`Ops`] over an open volume. The owner file is removed, synced, before the tenure's first fill or invalidation starts; either is acknowledged once its call returned and the journal settled. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
 pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     rig: &'t mut R,
     dir: &'t Path,
-    retired: bool,
     storage: &'s Storage<TestPlatform>,
     volume: &'t mut RigVolume<'s, 'a, R::Disk>,
+    marks: &'t mut Marks,
     reader: Registration<'s, TestPlatform>,
     seed: u64,
     classes: &'t [Class],
-    feed: u64,
     fills: Vec<Filling<'s, 'a>>,
     reads: Vec<Reading>,
     settling: Vec<u64>,
@@ -115,21 +113,19 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     pub(crate) fn new(
         rig: &'t mut R,
         dir: &'t Path,
-        storage: &'s Storage<TestPlatform>,
-        volume: &'t mut RigVolume<'s, 'a, R::Disk>,
+        tenure: &'t mut Tenure<'s, 'a, R::Disk>,
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
         Some(Self {
             rig,
             dir,
-            retired: false,
-            storage,
-            volume,
-            reader: storage.register().ok()?,
+            storage: tenure.storage,
+            volume: &mut tenure.volume,
+            marks: &mut tenure.marks,
+            reader: tenure.storage.register().ok()?,
             seed,
             classes,
-            feed: 0,
             fills: Vec::new(),
             reads: Vec::new(),
             settling: Vec::new(),
@@ -137,16 +133,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         })
     }
 
-    pub(crate) fn describe(&self) -> String {
-        let fills: Vec<_> = (self.fills.iter())
-            .map(|f| (f.id, f.taken, f.bytes.len(), f.fill.progress(self.volume)))
-            .collect();
-        format!(
-            "fills {fills:?} reads {} settling {:?} journal {}",
-            self.reads.len(),
-            self.settling,
-            self.volume.journal_settled()
-        )
+    pub(crate) fn in_flight(&self) -> usize {
+        self.fills.len() + self.reads.len() + self.settling.len()
+    }
+
+    fn retire(&mut self) -> bool {
+        if !self.marks.retired {
+            self.marks.retired = super::state::remove(self.dir, super::state::OWNER).is_ok();
+        }
+        self.marks.retired
     }
 
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
@@ -239,8 +234,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             }
             Err(_) => return Some(Outcome::Error),
         }
-        self.feed += 1;
-        match self.storage.advance_coverage(self.feed) {
+        self.marks.feed += 1;
+        match self.storage.advance_coverage(self.marks.feed) {
             Ok(_) => {
                 self.settling.push(id);
                 None
@@ -286,9 +281,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
                 Ok(lease) => {
                     drop(lease);
-                    for shard in 0..SHARDS {
-                        let _ = (self.storage).service_fills(ShardIndex(shard), 8, &mut budget());
-                    }
+                    let _ = (self.storage).service_fills(ShardIndex(0), 8, &mut budget());
                     self.settling.push(id);
                 }
                 Err(
@@ -352,6 +345,9 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         let Some(&class) = self.classes.get(request.class) else {
             return Some(Outcome::Error);
         };
+        if request.op != Op::Get && !self.retire() {
+            return Some(Outcome::Error);
+        }
         match request.op {
             Op::Get => self.get(id, request.key, class),
             Op::Fill => self.fill(id, request.key, request.version, class),
@@ -364,19 +360,12 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.deliver(ended);
         self.advance(ended);
         if self.volume.journal_settled() && !self.settling.is_empty() {
-            if !self.retired {
-                self.retired = super::state::remove(self.dir, super::state::OWNER).is_ok();
-            }
-            let outcome = if self.retired {
+            let outcome = if self.retire() {
                 Outcome::Acked
             } else {
                 Outcome::Error
             };
             ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
         }
-    }
-
-    fn in_flight(&self) -> usize {
-        self.fills.len() + self.reads.len() + self.settling.len()
     }
 }
