@@ -219,7 +219,8 @@ class Judged(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.scratch = Path(tempfile.mkdtemp(prefix="chaos-reach-"))
+        # A judge refuses a receipt path that passes through a link, so the trees stand under a resolved path.
+        cls.scratch = Path(tempfile.mkdtemp(prefix="chaos-reach-")).resolve()
         cls.judged = copy_tree(cls.scratch / "judged")
 
     @classmethod

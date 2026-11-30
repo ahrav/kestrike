@@ -122,7 +122,7 @@ fn abandon_refuses_an_upload_that_has_not_started() {
     });
 }
 
-const SESSION: Admitted = Admitted {
+pub(super) const SESSION: Admitted = Admitted {
     peer: PeerId(0),
     epoch: 1,
     caps: Caps {
@@ -131,11 +131,11 @@ const SESSION: Admitted = Admitted {
     },
 };
 /// The same peer under its next session.
-const FOREIGN: Admitted = Admitted {
+pub(super) const FOREIGN: Admitted = Admitted {
     epoch: 2,
     ..SESSION
 };
-const DEADLINE_US: u64 = 1_000_000;
+pub(super) const DEADLINE_US: u64 = 1_000_000;
 const SERIAL: u64 = 5;
 
 /// How a test's upload reaches the outcome it starts from.
@@ -162,7 +162,11 @@ impl Reached {
     }
 }
 
-fn sent(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, now_us: u64) -> Vec<Kind> {
+pub(super) fn sent(
+    core: &mut UploadCore<'_>,
+    requests: &mut ClientRequests<'_>,
+    now_us: u64,
+) -> Vec<Kind> {
     let mut kinds = Vec::new();
     core.poll(requests, now_us, 8, |_, header| {
         kinds.push(header.kind);
@@ -173,7 +177,12 @@ fn sent(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, now_us: u6
 
 /// The owner's reply of `kind` to upload `id`, with the manifest a RESULT
 /// carries once the shape is prepared; only a PUT ERROR carries `status`.
-fn reply(id: RequestId, requests: &ClientRequests<'_>, kind: Kind, status: Status) -> Header {
+pub(super) fn reply(
+    id: RequestId,
+    requests: &ClientRequests<'_>,
+    kind: Kind,
+    status: Status,
+) -> Header {
     let upload = requests.upload(id).unwrap();
     let (wire, key) = (upload.wire(), upload.key());
     let mut reply = match (kind, upload.prepared()) {
@@ -229,6 +238,14 @@ fn begin(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, id: Reque
     assert!(core.receive(requests, SESSION, &authority, 10));
 }
 
+/// [`begin`], then prepares an empty shape and sends its PREPARE, which leaves
+/// the upload undecided with its shape at the owner.
+fn prepare(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, id: RequestId) {
+    begin(core, requests, id);
+    core.prepare(requests, id, 0, 0, 60_000).unwrap();
+    assert_eq!(sent(core, requests, 20), [Kind::PutPrepare]);
+}
+
 /// Runs `check` on one retained upload of session [`SESSION`] that reached
 /// its outcome as `reached` says.
 fn with_upload(
@@ -239,9 +256,7 @@ fn with_upload(
         if reached == Reached::NotStarted {
             core.tick(requests, 2 * DEADLINE_US);
         } else {
-            begin(core, requests, id);
-            core.prepare(requests, id, 0, 0, 60_000).unwrap();
-            assert_eq!(sent(core, requests, 20), [Kind::PutPrepare]);
+            prepare(core, requests, id);
             let decision = match reached {
                 Reached::Published => reply(id, requests, Kind::PutResult, Status::Missing),
                 Reached::Failed => reply(id, requests, Kind::PutError, Status::RequestPressure),
@@ -456,28 +471,86 @@ fn an_unknown_upload_is_still_settled_by_a_result_or_error_of_its_session() {
 }
 
 /// One `Published`, one `Failed` and one `NotStarted` upload each receive all three late terminal frames one after
-/// another, and the outcome stands after each: a late frame leaves the upload as final for the next frame as it was
-/// for the first.
+/// another, in every order of the three, and the outcome stands after each: a late frame leaves the upload as
+/// final for the next frame as it was for the first. The frames arrive after the step that decided the upload,
+/// the passed deadline of a `NotStarted` upload included.
 #[test]
 fn one_upload_with_a_final_outcome_keeps_it_after_every_late_terminal_in_sequence() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
     for reached in KNOWN {
-        with_upload(reached, |core, requests, id| {
-            for (at, (kind, status)) in LATE.into_iter().enumerate() {
-                let late = reply(id, requests, kind, status);
-                let taken = core.receive(requests, SESSION, &late, 40 + at as u64);
-                assert_eq!(
-                    core.outcome(requests, id),
-                    Some(reached.outcome()),
-                    "{reached:?} after a {kind:?} {status:?} that `receive` answered {taken}"
-                );
-            }
+        let decided_us = if reached == Reached::NotStarted {
+            2 * DEADLINE_US
+        } else {
+            30
+        };
+        for order in orders {
+            with_upload(reached, |core, requests, id| {
+                for (at, (kind, status)) in order.map(|late| LATE[late]).into_iter().enumerate() {
+                    let late = reply(id, requests, kind, status);
+                    let taken = core.receive(requests, SESSION, &late, decided_us + 10 + at as u64);
+                    assert_eq!(
+                        core.outcome(requests, id),
+                        Some(reached.outcome()),
+                        "{reached:?} after a {kind:?} {status:?}, frame {at} of the order {order:?}, that `receive` \
+                         answered {taken}"
+                    );
+                }
+            });
+        }
+    }
+}
+
+/// The control for the late frames: each of them decides an upload that has no outcome yet. A PUT RESULT publishes
+/// a prepared upload, a PUT ERROR with a refusal fails it with the error's status and a PUT ERROR `UnknownOutcome`
+/// ends it `Unknown`. Each PUT ERROR decides the same way an upload whose BEGIN no send call took, the upload a
+/// passed deadline would decide `NotStarted`. The frames are therefore ones that act, and an outcome that stands
+/// after them is the decided upload's own.
+#[test]
+fn the_same_frames_decide_an_upload_that_has_no_outcome_yet() {
+    let decided = [
+        UploadOutcome::Published,
+        UploadOutcome::Failed(Status::TooLarge),
+        UploadOutcome::Unknown,
+    ];
+    for ((kind, status), outcome) in LATE.into_iter().zip(decided) {
+        with_admitted(|core, requests, id| {
+            prepare(core, requests, id);
+            assert_eq!(core.outcome(requests, id), None);
+            let late = reply(id, requests, kind, status);
+            let taken = core.receive(requests, SESSION, &late, 30);
+            assert_eq!(
+                core.outcome(requests, id),
+                Some(outcome),
+                "a prepared upload after a {kind:?} {status:?} that `receive` answered {taken}"
+            );
+        });
+        if kind != Kind::PutError {
+            continue;
+        }
+        with_admitted(|core, requests, id| {
+            assert_eq!(core.outcome(requests, id), None);
+            let late = reply(id, requests, kind, status);
+            let taken = core.receive(requests, SESSION, &late, 10);
+            assert_eq!(
+                core.outcome(requests, id),
+                Some(outcome),
+                "an upload whose BEGIN is unsent after a {kind:?} {status:?} that `receive` answered {taken}"
+            );
         });
     }
 }
 
 /// The frames that leave a final outcome still settle an upload that ended `Unknown`. A PUT ERROR `UnknownOutcome`
-/// leaves it `Unknown`, and a PUT RESULT then publishes it. A PUT ERROR with a refusal fails another,
-/// and a late `UnknownOutcome` then leaves the `Failed` outcome.
+/// leaves it `Unknown`, and a PUT RESULT then publishes it; a PUT RESULT alone publishes another. A PUT ERROR with
+/// a refusal fails a third, and a late `UnknownOutcome`, a PUT RESULT and a PUT ERROR with another refusal then
+/// each leave the `Failed` outcome with the first refusal's status.
 #[test]
 fn an_upload_that_ended_unknown_is_settled_by_the_same_frames() {
     with_upload(Reached::Unknown, |core, requests, id| {
@@ -491,19 +564,29 @@ fn an_upload_that_ended_unknown_is_settled_by_the_same_frames() {
         settles_the_unknown_upload(core, requests, id, SESSION);
     });
     with_upload(Reached::Unknown, |core, requests, id| {
+        settles_the_unknown_upload(core, requests, id, SESSION);
+    });
+    with_upload(Reached::Unknown, |core, requests, id| {
         let error = reply(id, requests, Kind::PutError, Status::TooLarge);
         assert!(core.receive(requests, SESSION, &error, 40));
         assert_eq!(
             core.outcome(requests, id),
             Some(UploadOutcome::Failed(Status::TooLarge))
         );
-        let late = reply(id, requests, Kind::PutError, Status::UnknownOutcome);
-        let taken = core.receive(requests, SESSION, &late, 50);
-        assert_eq!(
-            core.outcome(requests, id),
-            Some(UploadOutcome::Failed(Status::TooLarge)),
-            "the settled outcome is final after an `UnknownOutcome` that `receive` answered {taken}"
-        );
+        let later = [
+            (Kind::PutError, Status::UnknownOutcome),
+            (Kind::PutResult, Status::Missing),
+            (Kind::PutError, Status::RequestPressure),
+        ];
+        for (at, (kind, status)) in later.into_iter().enumerate() {
+            let late = reply(id, requests, kind, status);
+            let taken = core.receive(requests, SESSION, &late, 50 + at as u64);
+            assert_eq!(
+                core.outcome(requests, id),
+                Some(UploadOutcome::Failed(Status::TooLarge)),
+                "the settled outcome is final after a {kind:?} {status:?} that `receive` answered {taken}"
+            );
+        }
     });
 }
 

@@ -11,8 +11,9 @@
 //!   fails with [`ALARM_SET`], and the failure's detail lists the missing and the extra rows. The series a row fires
 //!   on and the count of its firings are outside the comparison.
 //! - NO-CREDIT-WITHOUT-INPUT: a run with no sealed report, or with no sealed status while its reconcilers run,
-//!   reads `Unrun(NO_RECORDS)`. A scenario with no stated set reads `Unrun(NOT_JUDGED)`, and [`fleet_verdict`]
-//!   reads it as incomplete evidence.
+//!   never passes. It reads `Unrun(NO_RECORDS)`, or fails `UNSEALED` where it has an expected set and a writer
+//!   refused a seal for a reason other than its pacing. A scenario with no stated set reads `Unrun(NOT_JUDGED)`,
+//!   and [`fleet_verdict`] reads it as incomplete evidence.
 //!
 //! The receive clock advances `ROUND_US` a round, so a row whose window counts microseconds (`status-absent` and
 //! the two `*-unknown-rate` rows, 60 s and more) sees at most a few hundred milliseconds of a run.
@@ -60,16 +61,18 @@ pub(crate) struct Sealed {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// The sealed reports and statuses of a run in receive order, and the count of ticks whose status part a
-/// reconciler's writer refused to seal. The `Debug` form prints the counts and one SHA-256 over the records.
+/// The sealed reports and statuses of a run in receive order, and two counts of the seals a writer refused: the
+/// ticks a reconciler's status writer refused as early, and every other refused seal, of a tick's status part or of
+/// a host's due report. The `Debug` form prints the counts and one SHA-256 over the records.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct AlarmLog {
     pub(crate) sealed: Vec<Sealed>,
-    /// The ticks a status writer refused as early: a second tick of one loop inside its seal period. The
-    /// two-reconciler race scripts one; any other fails the verdict of a run that [`verdict`] judges.
+    /// The ticks a status writer refused as early: a second tick of one loop inside its seal period. No scenario
+    /// scripts one: each loop ticks once on a tick round, and the two-reconciler race actuates its second loop's
+    /// tick of the round and takes no other. One fails the verdict of a run that [`verdict`] would pass.
     pub(crate) unsealed: u32,
     /// The ticks a status writer refused for any other reason and the due reports a host's writer refused, which
-    /// fail the verdict of a run that holds its required records and an expected set.
+    /// fail the verdict of a run with an expected set, whatever records it holds: a refused seal adds no record.
     pub(crate) unsealable: u32,
     /// A test replaced the run's fault script, so its scenario's expected set does not apply.
     pub(crate) scripted: bool,
@@ -206,25 +209,27 @@ pub(crate) enum Expected {
     NotJudged,
 }
 
-/// Judges `log` against `expected` under `catalog`: `Unrun(NO_RECORDS)` when the run sealed no report, or no
-/// status while `statuses` says its reconcilers run; `Unrun(NOT_JUDGED)` for a run with no expected set, whose
-/// records stay unread; `Fail(UNSEALED)` when a writer refused a record for a reason other than its pacing;
-/// `Fail(UNREAD)` when a reader refused a record; `Fail(ALARM_SET)` with every missing and every extra row; `Pass`.
+/// Judges `log` against `expected` under `catalog`: for a run with an expected set, `Fail(UNSEALED)` when a writer
+/// refused a record for a reason other than its pacing, ahead of the record checks, since a run whose every seal of
+/// a source was refused holds no record of it; `Unrun(NO_RECORDS)` when the run sealed no report, or no status
+/// while `statuses` says its reconcilers run; `Unrun(NOT_JUDGED)` for a run with no expected set, whose records
+/// and refused seals stay unread; `Fail(UNREAD)` when a reader refused a record; `Fail(ALARM_SET)` with every
+/// missing and every extra row; `Pass`.
 pub(crate) fn judged(
     log: &AlarmLog,
     catalog: &Value,
     expected: Expected,
     statuses: bool,
 ) -> Verdict {
+    if matches!(expected, Expected::Rows(_)) && log.unsealable > 0 {
+        return Verdict::Fail(UNSEALED, format!("{} refused seals", log.unsealable));
+    }
     if !log.holds(Source::Report) || (statuses && !log.holds(Source::Status)) {
         return Verdict::Unrun(NO_RECORDS);
     }
     let Expected::Rows(expected) = expected else {
         return Verdict::Unrun(NOT_JUDGED);
     };
-    if log.unsealable > 0 {
-        return Verdict::Fail(UNSEALED, format!("{} ticks", log.unsealable));
-    }
     let (inputs, refused) = inputs(log);
     if refused > 0 {
         return Verdict::Fail(UNREAD, format!("{refused} records"));
@@ -241,8 +246,8 @@ pub(crate) fn judged(
 
 /// The run's alarm verdict: a planted run reads `Unrun(PLANTED)`, a run whose fault script a test replaced reads
 /// as a run with no expected set, and every other run is [`judged`] under the shipped catalog against [`expected`],
-/// with a status required when the scenario runs reconcilers. A run that would pass with more early ticks refused
-/// than its scenario scripts fails `UNSEALED`.
+/// with a status required when the scenario runs reconcilers. A run that would pass with an early tick refused
+/// fails `UNSEALED`, whatever its scenario.
 pub(crate) fn verdict(log: &AlarmLog, config: &super::Config) -> Verdict {
     static SHIPPED: std::sync::LazyLock<Value> = std::sync::LazyLock::new(catalog);
     if matches!(config.profile, super::Profile::Hostile(..)) {
@@ -253,10 +258,8 @@ pub(crate) fn verdict(log: &AlarmLog, config: &super::Config) -> Verdict {
         false => expected(config),
     };
     let judged = judged(log, &SHIPPED, expected, config.scenario.repairs());
-    // The two-reconciler race takes one more tick of reconciler 1 inside a round, which its writer refuses as early.
-    let scripted_early = u32::from(config.scenario == Scenario::Racing);
     match judged {
-        Verdict::Pass if log.unsealed > scripted_early => {
+        Verdict::Pass if log.unsealed > 0 => {
             Verdict::Fail(UNSEALED, format!("{} early ticks", log.unsealed))
         }
         judged => judged,
@@ -277,14 +280,21 @@ pub(crate) fn fleet_verdict(verdicts: &[Verdict]) -> Verdict {
 
 const SILENT: &[&str] = &["host-silent", "shard-silent"];
 const FRESH: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
-const ZONE_LOST: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
+const ZONE_LOST: &[&str] = &[
+    "fresh-held-zone-host",
+    "host-silent",
+    "need-fresh",
+    "shard-silent",
+];
 
 /// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
 /// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
-/// The volume cases and the replacement cells have no expected set here. A one-zone repair scenario other than the
-/// settle, the full census and the standby-target scenario has none under a census cap below its shard count, and
-/// the full census, the standby-target scenario and every two-zone scenario have none under a cap other than their
-/// fixture's.
+/// The dependency-fault scenarios (a control-plane outage and a store window over a reconciler, a host, the serving
+/// duties or an owner process), the drawn cycles and the paused zone have no expected set here. A one-zone repair scenario other than the settle, the full
+/// census and the standby-target scenario has none under a census cap below its shard count, and the full census,
+/// the standby-target scenario and every two-zone scenario whose reconcilers run have none under a cap other than
+/// their fixture's. A scenario that runs no reconciler seals no status, so the census cap, which the status rows
+/// alone read, has no bearing on its set.
 ///
 /// The status rows fire only where reconciler actors run and seal a status, so a host scenario's lost host fires
 /// none of them. An isolated owner's host, H0, counts its three unreachable probers' partitions suspect and reads
@@ -303,23 +313,58 @@ const ZONE_LOST: &[&str] = &["host-silent", "need-fresh", "shard-silent"];
 /// slot's host and the named standby both hold an attach. The foreign registrant withdraws s0's owner, whose entry
 /// reads the foreign registrant and the retirement request, and the status rows its shard blocked; a zone loss under
 /// impaired evidence rows its shards blocked the same way. The regressed shard-record read puts the store
-/// regression watermark on the faulted tenure's entry.
+/// regression watermark on the faulted tenure's entry, and its read under another namespace the store-instance
+/// watermark (`store-instance-change`). A reconciler loop whose read of a shard record returns it under another
+/// namespace, or below a version its client read, withdraws its store client, which its status names
+/// (`store-instance-change-reconciler`, `store-regression-reconciler`).
+///
+/// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
+/// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
+/// restart over the lost device holds at a device check, which the held entry carries (`hold-device`); a loss while
+/// another volume of the zone reads impaired holds the replacement until the operator releases it
+/// (`replacement-held`), with the shard blocked meanwhile and without a live owner (`shard-blocked`,
+/// `shard-silent`). A report that reaches the zone loop with its tag altered counts as a refused tag on the zone's
+/// status (`report-forged`). A volume listed attached to an instance no host runs makes its owner read its listing
+/// foreign (`enumeration-foreign`) and withdraw with a flip request, and the shard blocked on it.
+///
+/// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
+/// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
 ///
 /// The isolated owner's takeovers load at once, and the owner's deposed tenures withdraw while its records still name
 /// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
 /// load ends (`producer-missing`, which rests on that reread, the harness's stand-in for the agents' record sync).
 ///
+/// In the full-census case the standbys' takeover loads, each of which reads the root pair before its slot, run past
+/// three of their hosts' reports while those reports list no entry for the role (`producer-missing`).
+///
 /// Where a lost host's takeovers or a returning zone's restarts load at once, no shard stays without a live owner and
 /// no returning host lists an owned role with no entry for the rows' windows: the reenroll, partition-repair, racing
 /// and slot-moved cases fire no `shard-silent`, and the zone cases no `producer-missing`.
 ///
-/// A planned handoff to a live, attached standby fires nothing. A handoff to a target whose attach ended parks the
+/// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby fires nothing. Its form whose target's
+/// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
 /// (`producer-missing`); the zone loop counts the owner with no live attach lost and needs a fresh host
 /// (`need-fresh`), and the shard has no live owner until the designated host takes it over once the parked host's
-/// health bit drops (`shard-silent`).
+/// health bit drops (`shard-silent`). The record names the parked target owner while its attach entry is ended
+/// (`owner-attach-ended`). The transfer runs while the loop's warm-up still holds the zone host hold over hosts it has
+/// not yet read; `fresh-held-zone-host` takes warm-up as a hold guard, so the fresh need that waits there fires no
+/// row of that hold.
+///
+/// A planned exit through the deploy gate ends the outgoing tenure through the owner's own drain, so its shard has
+/// no live owner from that tenure's end until the next tenure serves, for longer than six statuses
+/// (`shard-silent`): a deploy wave's restarts in place, whose restarted processes also publish no entry until they
+/// run again (`producer-missing`), and the handoff through the gate ([`Scenario::PlannedHandoff`]). In that
+/// handoff's ended form ([`Scenario::PlannedHandoffEnded`]) the target parks (`producer-missing`,
+/// `owner-attach-ended`, `shard-silent`) and the gate halts on the takeover that no transfer explains
+/// (`wave-halted`); the loop designates the outgoing owner, which still holds its attach, within two statuses, short
+/// of the three that `need-fresh` counts. The refused wave case's stalled restart holds its device (`hold-device`)
+/// and halts the gate, and its host's restarted processes, whose loads read the root pair before their slots, run past
+/// three of its reports with no entry (`producer-missing`).
 pub(crate) fn expected(config: &super::Config) -> Expected {
+    use super::hosts::WaveCase;
     use super::reconcile::{Call, Ending};
+    use super::volumes::Boundary;
     use Scenario::*;
     let (root, cap) = (config.root, config.shape.cap);
     let cap_below = config.shape.zones == 1 && u32::from(cap) < config.shape.shards;
@@ -327,14 +372,66 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         CensusFull => cap != super::Config::census_full(root).shape.cap,
         PastTarget => cap != super::Config::past_target(root).shape.cap,
         Settle if config.shape.zones == 1 => false,
-        scenario if config.shape.zones > 1 => cap != super::Config::az(root, scenario).shape.cap,
+        scenario if config.shape.zones > 1 => {
+            scenario.repairs() && cap != super::Config::az(root, scenario).shape.cap
+        }
         scenario => cap_below && scenario.repairs(),
     };
     if off_fixture {
         return Expected::NotJudged;
     }
     let rows: &'static [&'static str] = match config.scenario {
-        Impaired | ImpairedBrief | Stall | LostAlone | Correlated | CorrelatedLate | Replace(_) => {
+        Impaired => &["hold-device", "shard-blocked"],
+        ImpairedBrief => &["shard-blocked"],
+        Stall | SharedStall => &["hold-device", "shard-silent"],
+        LostAlone => &["hold-device", "volume-lost"],
+        Correlated => &[
+            "hold-device",
+            "replacement-held",
+            "shard-blocked",
+            "shard-silent",
+            "volume-lost",
+        ],
+        CorrelatedLate => &[
+            "hold-device",
+            "replacement-held",
+            "shard-blocked",
+            "volume-lost",
+        ],
+        Replace(cell) if cell.boundary == Boundary::Flip && cell.ending != Ending::Lost => {
+            &["hold-device", "volume-lost", "volume-unnamed"]
+        }
+        Replace(_) => &["hold-device", "shard-silent", "volume-lost"],
+        Wave { .. } | WaveCase(WaveCase::Apart | WaveCase::Unenrolled) => {
+            &["producer-missing", "shard-silent"]
+        }
+        WaveCase(WaveCase::Refused) => &[
+            "hold-device",
+            "producer-missing",
+            "shard-silent",
+            "wave-halted",
+        ],
+        PlannedHandoff => &["shard-silent"],
+        HandoffFault(fault) => handoff_fault_rows(fault),
+        PlannedHandoffEnded => &[
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-silent",
+            "wave-halted",
+        ],
+        PlaneOutage
+        | StoreOutage
+        | StoreLatency
+        | EnrollOutage
+        | ServingOutage
+        | ServingLatency
+        | ServingUnknown
+        | Restart(_)
+        | Takeover(_)
+        | Successive(_)
+        | Cycles
+        | ZonePaused
+        | EarlierFormat { .. } => {
             return Expected::NotJudged;
         }
         Restarts | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause | StoreUnknown(_)
@@ -342,6 +439,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         OwnerIsolation => &["producer-missing", "self-suspect-host"],
         PartitionLossAt => &["self-suspect-host"],
         RecordRegressed => &["store-regression"],
+        RecordNamespace => &["store-instance-change"],
         Settle if cap_below => &["census-cap-below-shards", "census-near-cap"],
         Settle => &[],
         StandbyLoss | StandbySilent => &["host-silent"],
@@ -350,6 +448,15 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         AttachSurvivor => SILENT,
         DoubleLoss => FRESH,
         QuorumLoss => &["host-silent", "quorum-unreachable", "shard-silent"],
+        UnknownBump => &["unknown-recovery-write"],
+        Forged => &["report-forged"],
+        ReconcilerNamespace => &["store-instance-change-reconciler"],
+        ReconcilerRegressed => &["store-regression-reconciler"],
+        ForeignAttach => &[
+            "enumeration-foreign",
+            "retirement-requested",
+            "shard-blocked",
+        ],
         Crash(cell) if !cell.fresh => &["host-silent"],
         Crash(cell) if cell.call == Call::Designate && cell.ending != Ending::Lost => {
             &["attach-closed", "host-silent", "need-fresh", "shard-silent"]
@@ -367,10 +474,12 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "census-refused-full",
             "host-silent",
             "need-fresh",
+            "producer-missing",
             "shard-silent",
         ],
         AttachClosed => &[
             "attach-closed",
+            "fresh-held-zone-host",
             "host-silent",
             "need-fresh",
             "self-suspect-host",
@@ -390,9 +499,39 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
             "census-refused-full",
             "no-standby-past-target",
         ],
-        HandoffEnded => &["need-fresh", "producer-missing", "shard-silent"],
+        HandoffEnded => &[
+            "need-fresh",
+            "owner-attach-ended",
+            "producer-missing",
+            "shard-silent",
+        ],
         ZoneLoss | ZoneDeposed => ZONE_LOST,
-        ZoneImpaired => &["host-silent", "need-fresh", "shard-blocked", "shard-silent"],
+        ZoneImpaired => &[
+            "fresh-held-zone-host",
+            "host-silent",
+            "need-fresh",
+            "shard-blocked",
+            "shard-silent",
+        ],
     };
     Expected::Rows(rows)
+}
+
+/// The alarm rows each planned handoff fault cell fires on root 1. A cell whose drain resumes H0's tenure in place
+/// fires nothing: its controller abandons the handoff and the gate reads idle. Every cell past the withdrawal leaves
+/// the shard with no live owner for longer than six statuses, between the outgoing tenure's end or crash and its
+/// successor's service (`shard-silent`). The gate halts (`wave-halted`) in every cell that gives it no positive
+/// evidence of the transfer: at its progress bound when the tenure's ledger refused the request, when the transfer
+/// write was refused or lost, and when the outgoing process crashed, whose report never showed the exit withdrawn;
+/// and on the takeover no transfer explains when the target dies, whose host's reports also stop (`host-silent`).
+/// The transfer that commits with an unknown answer verifies and the gate reads idle.
+fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&'static str] {
+    use super::handoff_faults::HandoffFault;
+    match fault {
+        HandoffFault::Refused => &["wave-halted"],
+        fault if fault.before() => &[],
+        HandoffFault::TargetDies => &["host-silent", "shard-silent", "wave-halted"],
+        HandoffFault::TransferUnknown => &["shard-silent"],
+        _ => &["shard-silent", "wave-halted"],
+    }
 }

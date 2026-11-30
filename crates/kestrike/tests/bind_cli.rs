@@ -8,11 +8,11 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[path = "../src/scratch.rs"]
+mod scratch;
+
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bind-cli-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch::own_dir(&std::env::temp_dir(), &format!("bind-cli-{name}"), 0o777)
 }
 
 fn bind(args: &[&OsStr]) -> Output {

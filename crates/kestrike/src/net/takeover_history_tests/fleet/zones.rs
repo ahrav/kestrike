@@ -1,9 +1,12 @@
 //! A zone episode stops every host of one zone while the store and the reconcilers stay up. When the last host of
-//! the zone is down the fleet opens an [`Outage`]. `Outage` records the down zone's commit count for shard records,
-//! volume records and receipts, and the provider's call count. For each other zone, it records census and
-//! shard-record commit counts, record tenures and routes, and serving tenures. When the hosts return the fleet
-//! compares them, and [`ZoneLog`] holds the commits the outage made for the down zone and the shards and censuses
-//! of another zone that changed. The outage closes in the round every host of its zone runs again, and the
+//! the zone is down the fleet opens an [`Outage`]. `Outage` records the down zone's commit counts for shard records,
+//! volume records and receipts, the provider's call count and the zone loop's create, attach and detach requests.
+//! For each other zone, it records census and shard-record commit counts, record tenures and routes, and serving
+//! tenures. When the hosts return the fleet compares them. For the down zone [`ZoneLog`] holds the shard-record and
+//! receipt commits and each volume-record commit other than the end of one leftover entry and the loop's release of
+//! an ended entry it detached before the outage ([`ZoneLog::down_writes`]), those ends ([`ZoneLog::down_ends`]),
+//! those releases ([`ZoneLog::down_releases`]), the provider calls and the requests; for another zone it holds the
+//! shards and censuses that changed. The outage closes in the round every host of its zone runs again, and the
 //! comparison covers the rounds until then.
 //!
 //! The fleet queues each shard a returning host held when it stopped, and the run's decisions select the order of
@@ -22,7 +25,9 @@
 //! tenure's admitted operations the stamp is of the one submitted first.
 //! Invariant: acknowledged coverage precedes a successor tenure's admission.
 
-use crate::failover::records::{CoveragePage, Record};
+use crate::failover::records::{
+    CoveragePage, EventKind, Host, Record, RecordedPair, ShardRecord, VolumeRecord,
+};
 use crate::failover::standbys::Zone;
 use crate::failover::zone_loop::status::Blocker;
 use crate::oracle::Tenure;
@@ -31,8 +36,9 @@ use crate::storage::store::Key;
 use super::draws::{self, Tag};
 use super::hosts::Up;
 use super::oracles::{Admission, Admitted, PageFences};
+use super::reconcile::Reclaim;
 use super::volumes::Restarted;
-use super::{Fleet, Live, Plant, Seen, Slots, Stopped};
+use super::{Fleet, Live, Plant, Profile, Seen, Slots, Stopped};
 
 /// Whether a returning host whose record names another owner ended as a deposed host does: its role read named it
 /// unnamed or standby, so its incarnation waited and ran no restart, or a restart its role read started refused
@@ -55,9 +61,7 @@ pub(crate) const DEPOSED_DOWN_ROUNDS: u64 = 90;
 /// The counts the fleet holds from the round a zone's last host stopped until its hosts return.
 pub(super) struct Outage {
     zone: Zone,
-    /// The commits of the down zone's shard records, volume records and replacement receipts, and the provider's
-    /// calls.
-    commits: usize,
+    /// The provider's calls of the down zone's double.
     calls: usize,
     /// Each other zone's census commit count, and each of its cells with the commit count of its shard record,
     /// volume record and receipt, its record's tenure and route, and its serving tenure.
@@ -65,6 +69,24 @@ pub(super) struct Outage {
     others: Vec<(usize, usize, Seen, Option<Tenure>)>,
     /// The length of the reconcilers' blocker log.
     blockers: usize,
+    /// The down zone's create, attach and detach requests so far.
+    requests: [u32; 3],
+    /// Each down cell's active volume record: its commits, the owner and standby its shard record named, and the
+    /// live entries of other hosts, the leftover entries whose end the zone rule admits during the outage.
+    volumes: Vec<DownVolume>,
+    /// The loop's `ReleaseAttach` steps of the down zone's shards logged so far.
+    releases: usize,
+}
+
+/// One down cell's active volume record as the outage opened.
+struct DownVolume {
+    shard: u32,
+    key: Key,
+    commits: usize,
+    /// The commits of the cell's shard record and replacement receipt.
+    records: usize,
+    roles: [Option<Host>; 2],
+    leftover: Vec<u64>,
 }
 
 /// One zone episode's log.
@@ -77,9 +99,13 @@ pub(crate) struct ZoneLog {
     /// and those that took and carried `VolumeImpaired`.
     pub(crate) unplaced: Vec<u32>,
     pub(crate) impaired: Vec<u32>,
-    /// The commits of the down zone's shard records, volume records and receipts, and the provider calls, between
-    /// the last host's stop and the return.
+    /// The down zone's shard-record and receipt commits and its volume-record commits other than the end of one
+    /// leftover entry ([`ends_one_leftover`]) and the loop's `ReleaseAttach` commits ([`releases_one`]), a volume
+    /// record's first version included, between the last host's stop and the return; then those releases. A release
+    /// marks gone an ended entry the loop detached before the outage, a reclaim the zone hold withholds nothing of.
     pub(crate) down_writes: usize,
+    pub(crate) down_releases: usize,
+    /// The provider's create calls for the down zone in the same rounds.
     pub(crate) down_calls: usize,
     /// The shards of another zone whose shard record, volume record or receipt took a commit, or whose route or
     /// serving tenure changed, during the outage, and the zones whose census took a commit.
@@ -88,9 +114,11 @@ pub(crate) struct ZoneLog {
     /// Each restart of a returning owner that served: its shard, its host, its tenure, and the shard record's
     /// attempt count read just before the restart.
     pub(crate) restarts: Vec<(u32, u64, Tenure, u32)>,
-    /// Each returning host whose shard record named another owner just before its incarnation: the shard, the host,
-    /// the check, and that record's attempt count. The check is the waiting role from the role read, the refusal's
-    /// blocker, the role read's error, or [`RESTARTED`] for an incarnation that acquired a tenure.
+    /// Each returning host whose shard record named another owner just before its incarnation, one entry for each
+    /// incarnation: the shard, the host, the check, and that record's attempt count. The check is the waiting role
+    /// from the role read, the refusal's blocker, the role read's error, or [`RESTARTED`] for an incarnation that
+    /// acquired a tenure. While a return stays open ([`Fleet::restart_returned`]) each later incarnation under such
+    /// a record adds its entry behind the earlier ones.
     pub(crate) deposed: Vec<(u32, u64, String, u32)>,
     /// The returning tenures that acknowledged a FILL and an INVALIDATE after their sweep.
     pub(crate) acknowledged: u32,
@@ -99,6 +127,97 @@ pub(crate) struct ZoneLog {
     /// The rounds from the return until no restart was queued and every shard of the returned zone served with a
     /// standby.
     pub(crate) settled_in: Option<u64>,
+    /// The down zone's create, attach and detach requests between the last host's stop and the return.
+    pub(crate) down_requests: [u32; 3],
+    /// The live entries of hosts outside each down shard's roles when the outage opened, by shard and host.
+    pub(crate) leftover: Vec<(u32, u64)>,
+    /// The volume-record commits of the outage that end one leftover entry and change nothing else, by shard and
+    /// host.
+    pub(crate) down_ends: Vec<(u32, u64)>,
+    /// Each `End` step the down zone's loop planned during the outage, by shard and host, with its round and whether
+    /// the zone host hold held on that tick.
+    pub(crate) end_ticks: Vec<(u32, u64, u64, bool)>,
+    /// The leftover entries counted by both `dropped` and `detached` whose latest entry in the volume record is a
+    /// `Gone` event by the run's end ([`Fleet::reclaims`]).
+    pub(crate) reclaimed: usize,
+    /// Of the leftover entries, those whose host held a pair in the volume record when the outage closed and holds
+    /// none by the run's end after the serving duties' committed drops removed each of those pairs from that record,
+    /// and those whose instance the zone double logged a detach for after the return ([`Fleet::reclaims`]).
+    pub(crate) dropped: usize,
+    pub(crate) detached: usize,
+    /// The zone double's request log length at the return.
+    pub(crate) events_at_return: usize,
+    /// Each leftover entry's active volume record at the return, the count of pairs the serving duties' committed
+    /// drops removed from it by then and the pairs of the entry's host it held then, in [`ZoneLog::leftover`]'s
+    /// order.
+    pub(crate) drops_at_return: Vec<Option<(Key, usize, Vec<RecordedPair>)>>,
+}
+
+/// Whether `after` differs from `before` in one entry alone, which moves from `Attach` to `Ended` for a host outside
+/// `roles`, with the pairs, the fence, the state and the next sequence unchanged.
+pub(crate) fn ends_one_leftover(
+    before: &VolumeRecord,
+    after: &VolumeRecord,
+    roles: &[Option<Host>],
+) -> Option<Host> {
+    if before.events.len() != after.events.len() {
+        return None;
+    }
+    let mut changed = (before.events.iter().zip(&after.events)).filter(|(was, now)| was != now);
+    let (was, now) = changed.next()?;
+    if changed.next().is_some() || was.kind != EventKind::Attach || now.kind != EventKind::Ended {
+        return None;
+    }
+    if before.live(now.host) != Some(now.seq) {
+        return None;
+    }
+    let mut restored = after.clone();
+    let at = (restored.events.iter()).position(|event| event.seq == now.seq)?;
+    restored.events[at].kind = EventKind::Attach;
+    (restored == *before && !roles.contains(&Some(now.host))).then_some(now.host)
+}
+
+/// Whether `after` differs from `before` in one entry alone, which moves from `Ended` to `Gone`, with the pairs, the
+/// fence, the state and the next sequence unchanged: the commit of the loop's `ReleaseAttach`.
+pub(crate) fn releases_one(before: &VolumeRecord, after: &VolumeRecord) -> bool {
+    if before.events.len() != after.events.len() {
+        return false;
+    }
+    let mut changed = (before.events.iter().zip(&after.events)).filter(|(was, now)| was != now);
+    let Some((was, now)) = changed.next() else {
+        return false;
+    };
+    if changed.next().is_some() || was.kind != EventKind::Ended || now.kind != EventKind::Gone {
+        return false;
+    }
+    let mut restored = after.clone();
+    let at = (restored.events.iter()).position(|event| event.seq == now.seq);
+    at.is_some_and(|at| {
+        restored.events[at].kind = EventKind::Ended;
+        restored == *before
+    })
+}
+
+/// The commits a down zone's volume record took during its outage, judged by the zone rule: `versions` holds every
+/// committed version of the record in order, and the first `opened` of them stood when the outage opened. Returns the
+/// count of commits the rule refuses and the host of each leftover end it accepts ([`ends_one_leftover`]), in commit
+/// order. A record the outage created is refused: its first version has no predecessor whose entry it could end.
+pub(crate) fn outage_commits(
+    opened: usize,
+    versions: &[VolumeRecord],
+    roles: &[Option<Host>],
+) -> (usize, Vec<Host>) {
+    let mut refused = usize::from(opened == 0 && !versions.is_empty());
+    let mut ends = Vec::new();
+    for at in opened.max(1)..versions.len() {
+        let (before, after) = (&versions[at - 1], &versions[at]);
+        match ends_one_leftover(before, after, roles) {
+            Some(host) => ends.push(host),
+            None if releases_one(before, after) => {}
+            None => refused += 1,
+        }
+    }
+    (refused, ends)
 }
 
 impl Fleet<'_> {
@@ -115,9 +234,16 @@ impl Fleet<'_> {
         keys.iter().map(|key| store.commit_count(key)).sum()
     }
 
-    fn zone_commits(&self, zone: Zone) -> usize {
-        let cells = self.zone_cells(zone).into_iter();
-        cells.map(|at| self.cell_commits(at)).sum()
+    /// The loop's `ReleaseAttach` steps of `zone`'s shards whose own committed write marked the entry `Gone`, each one
+    /// committed volume-record write.
+    fn zone_releases(&self, zone: Zone) -> usize {
+        let shards: Vec<u32> = (self.zone_cells(zone).into_iter())
+            .map(|at| self.cells[at].placement.shard.get())
+            .collect();
+        let released = |&&(shard, phase, _): &&(u32, Reclaim, u64)| {
+            phase == Reclaim::Release && shards.contains(&shard)
+        };
+        self.recon.reclaims.iter().filter(released).count()
     }
 
     fn census_commits(&self, zone: Zone) -> usize {
@@ -143,7 +269,6 @@ impl Fleet<'_> {
             .collect();
         self.outage = Some(Outage {
             zone,
-            commits: self.zone_commits(zone),
             calls: self.zone_provider_calls(zone),
             censuses: (zones.filter(|&other| other != zone))
                 .map(|other| (other, self.census_commits(other)))
@@ -156,16 +281,45 @@ impl Fleet<'_> {
                 })
                 .collect(),
             blockers: self.recon.blockers.len(),
+            requests: self.zone_requests_of(zone),
+            volumes: (self.zone_cells(zone).into_iter())
+                .map(|at| {
+                    let record = self.record_now(at);
+                    let key = Key::Volume(record.active);
+                    let store = self.store.0.borrow();
+                    let volume = store.current(&key).map(|item| {
+                        VolumeRecord::decode(&item.value).expect("a stored volume record")
+                    });
+                    let roles = [Some(record.owner), record.standby];
+                    let leftover = (volume.iter())
+                        .flat_map(|volume| volume.live_hosts().collect::<Vec<_>>())
+                        .filter(|host| !roles.contains(&Some(*host)))
+                        .map(|host| host.get())
+                        .collect();
+                    let records = [Key::Shard(record.shard), Key::Replacement(record.shard)];
+                    DownVolume {
+                        shard: record.shard.get(),
+                        key,
+                        commits: store.commit_count(&key),
+                        records: records.iter().map(|key| store.commit_count(key)).sum(),
+                        roles,
+                        leftover,
+                    }
+                })
+                .collect(),
+            releases: self.zone_releases(zone),
         });
+        self.plant_down_volume(zone);
         self.zone_log.down = (self.zone_cells(zone).into_iter())
             .map(|at| self.cells[at].placement.shard.get())
             .collect();
     }
 
-    /// Closes the outage once every host of its zone runs again, and returns whether it closed: logs the commits the
-    /// outage made for the down zone, the shards and censuses of every other zone it changed, and the blockers the
-    /// down zone's shards took and still carry. A return of another zone's host, or of some of the zone's hosts,
-    /// leaves the outage open.
+    /// Closes the outage once every host of its zone runs again, and returns whether it closed: logs the down zone's
+    /// requests and provider calls, its commits other than a leftover entry's end and the loop's release of an ended
+    /// entry it detached before the outage, those ends, those releases, the shards and censuses of every other zone
+    /// the outage changed, and the blockers the down zone's shards took and still carry. A return of another zone's
+    /// host, or of some of the zone's hosts, leaves the outage open.
     pub(super) fn zone_returned(&mut self, live: &Live<'_>) -> bool {
         let zone = self.outage.as_ref().map(|outage| outage.zone);
         let members = self.topology.members.iter().enumerate();
@@ -178,8 +332,54 @@ impl Fleet<'_> {
         };
         self.zone_log.returned = true;
         self.returned_at = Some(self.round);
-        self.zone_log.down_writes = self.zone_commits(outage.zone) - outage.commits;
+        self.zone_log.events_at_return = self.events(outage.zone).len();
+        let now = self.zone_requests_of(outage.zone);
+        let requests: Vec<u32> = (now.iter().zip(outage.requests))
+            .map(|(now, then)| now - then)
+            .collect();
+        self.zone_log.down_requests = [requests[0], requests[1], requests[2]];
+        let releases = self.zone_releases(outage.zone) - outage.releases;
+        self.zone_log.down_releases = releases;
         self.zone_log.down_calls = self.zone_provider_calls(outage.zone) - outage.calls;
+        // Shard records and receipts take no commit; a volume record takes only the end of a leftover entry and the
+        // loop's release of an entry it detached before the outage.
+        let (mut violations, mut released) = (0usize, 0usize);
+        for of in &outage.volumes {
+            self.zone_log
+                .leftover
+                .extend(of.leftover.iter().map(|&host| (of.shard, host)));
+            let store = self.store.0.borrow();
+            let versions: Vec<VolumeRecord> = (store.versions(&of.key).iter())
+                .map(|item| VolumeRecord::decode(&item.value).expect("a stored volume record"))
+                .collect();
+            let shard = crate::net::ownership::Shard::new(of.shard).expect("a shard");
+            let records = [Key::Shard(shard), Key::Replacement(shard)];
+            violations += records
+                .iter()
+                .map(|key| store.commit_count(key))
+                .sum::<usize>()
+                - of.records;
+            let (refused, ends) = outage_commits(of.commits, &versions, &of.roles);
+            violations += refused;
+            released += (of.commits.max(1)..versions.len())
+                .filter(|&at| releases_one(&versions[at - 1], &versions[at]))
+                .count();
+            let ends = ends.into_iter().map(|host| (of.shard, host.get()));
+            self.zone_log.down_ends.extend(ends);
+        }
+        // A release the loop logged no `ReleaseAttach` step for is a write of another actor.
+        self.zone_log.down_writes = violations + released.abs_diff(releases);
+        self.plant_return_pair_drop();
+        self.paired_at_return = (self.zone_log.leftover.iter())
+            .map(|&(shard, host)| self.leftover_pair(shard, host) == Some(true))
+            .collect();
+        self.zone_log.drops_at_return = (self.zone_log.leftover.iter())
+            .map(|&(shard, host)| {
+                let key = self.volume_key(shard)?;
+                let held = self.leftover_pairs(&key, host)?;
+                Some((key, self.duty_dropped(&key).len(), held))
+            })
+            .collect();
         for (zone, commits) in outage.censuses {
             if self.census_commits(zone) != commits {
                 self.zone_log.other_censuses.push(zone.0);
@@ -220,11 +420,7 @@ impl Fleet<'_> {
 
     /// Queues, for a host that returned, the restart of each shard it held when it stopped.
     pub(super) fn queue_returns(&mut self, member: usize) {
-        let (due, held): (Vec<_>, Vec<_>) =
-            (self.held_at_stop.drain(..)).partition(|(_, of)| *of == member);
-        self.held_at_stop = held;
-        self.returns.extend(due);
-        self.returns.sort_unstable();
+        returned(&mut self.returns, &mut self.held_at_stop, member);
     }
 
     /// The next restart of a returning host, a decision among the queued ones.
@@ -242,11 +438,14 @@ impl Fleet<'_> {
     }
 
     /// `member`'s restart of cell `at` after its return. Its rise carries the return, and once it serves
-    /// [`Fleet::restart_served`] logs it. A restart whose incarnation queued its next one ([`Fleet::queue_rerun`])
-    /// or holds (`Exit::Held`) leaves the return open, and [`Fleet::rerun_refused`] runs the next incarnation
-    /// through this restart again: after a held restart, and after a failed role read under a record that names
-    /// another owner, which the zone log lists with the read's error until the next incarnation's role read lists
-    /// the role it waits in.
+    /// [`Fleet::restart_served`] logs it. A restart whose incarnation queued its next one ([`Fleet::queue_rerun`]),
+    /// or whose hold the cell keeps (`Exit::Held`, [`Fleet::held`]), leaves the return open, and
+    /// [`Fleet::rerun_refused`] runs the next incarnation through this restart again. An incarnation that ends with a
+    /// rerun exit or a failed role read queues the next one under either record. A held process's next incarnation is
+    /// queued once the device of the cell's volume completes commands again ([`Fleet::rerun_held`]), and its return
+    /// stays open across the hold ([`Fleet::held_returns`]). Under a record that names another owner each incarnation
+    /// appends its own entry to [`ZoneLog::deposed`]: the refusal's blocker or the read's error for the incarnation
+    /// that ended, and behind it the check of the next incarnation when the record still names another owner.
     pub(super) fn restart_returned<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -278,8 +477,8 @@ impl Fleet<'_> {
     }
 
     /// Logs `member`'s returning restart of cell `at`, whose tenure `tenure` served after a restart from the record's
-    /// attempt count `from`. The tenure then acknowledges one FILL of a new object and one INVALIDATE of its second
-    /// checkpoint object.
+    /// attempt count `from`. The tenure then acknowledges one FILL of a new object and one INVALIDATE of an object
+    /// that no earlier tenure of the shard invalidated.
     pub(super) fn restart_served(
         &mut self,
         live: &mut Live<'_>,
@@ -290,8 +489,17 @@ impl Fleet<'_> {
         let shard = self.cells[at].placement.shard.get();
         let host = self.topology.members[member].host.get();
         self.zone_log.restarts.push((shard, host, tenure, from));
-        let fill = self.config.shape.objects + 2;
-        self.zone_log.acknowledged += u32::from(self.acknowledge(live, at, (fill, 2)));
+        // Each return of a shard fills an object of its own: the first return fills `objects + 2`.
+        let returns = (self.zone_log.restarts.iter())
+            .filter(|restart| restart.0 == shard)
+            .count();
+        let fill = u8::try_from(returns)
+            .ok()
+            .and_then(|returns| (self.config.shape.objects + 1).checked_add(returns))
+            .expect("a fill object number of the fixture");
+        // Each return invalidates an object of its own: the first return invalidates object 2, after the boot's 1.
+        let invalidate = u8::try_from(1 + returns).expect("an object number of the fixture");
+        self.zone_log.acknowledged += u32::from(self.acknowledge(live, at, (fill, invalidate)));
     }
 
     /// Logs the rounds since the return once no restart is queued and every shard of the returned zone serves with a
@@ -399,4 +607,263 @@ impl Fleet<'_> {
             self.planted = true;
         }
     }
+}
+
+impl Fleet<'_> {
+    /// Logs each `End` step the loop of an outage's down zone planned, with whether the zone host hold held on its
+    /// tick.
+    pub(super) fn down_ends(&mut self, zone: Zone, ends: &[(u32, u64)], held: bool) {
+        if self
+            .outage
+            .as_ref()
+            .is_none_or(|outage| outage.zone != zone)
+        {
+            return;
+        }
+        let round = self.round - self.host_start;
+        (self.zone_log.end_ticks)
+            .extend(ends.iter().map(|&(shard, host)| (shard, host, round, held)));
+    }
+
+    /// The witness of the one detach request [`Plant::DownDetach`] sends into an outage's down zone: an ended entry
+    /// of the first down cell's volume bound to its owner's instance.
+    pub(super) fn plant_down_detach(
+        &mut self,
+        zone: Zone,
+    ) -> Option<crate::failover::reconcile::Detachable> {
+        let down = self
+            .outage
+            .as_ref()
+            .is_some_and(|outage| outage.zone == zone);
+        if !down || self.down_detached || !self.config.planted(Plant::DownDetach) {
+            return None;
+        }
+        self.down_detached = true;
+        let at = *self.zone_cells(zone).first()?;
+        let record = self.record_now(at);
+        let member = (self.topology.members.iter()).find(|of| of.host == record.owner)?;
+        let witness = crate::failover::reconcile::Detachable::forged(
+            record.active,
+            record.owner,
+            0,
+            member.instance,
+        );
+        Some(witness)
+    }
+
+    /// At the outage's opening, [`Plant::RoleEnd`] ends the owner's live entry of the first down cell's volume record,
+    /// [`Plant::DownPairDrop`] drops its first recorded pair, and [`Plant::LeftoverEnd`] ends the first leftover live
+    /// entry of the first down cell that holds one, each one exact-version write of the history the outage judges.
+    pub(super) fn plant_down_volume(&mut self, zone: Zone) {
+        let plant = match self.config.profile {
+            Profile::Hostile(
+                plant @ (Plant::RoleEnd | Plant::DownPairDrop | Plant::LeftoverEnd),
+                _,
+            ) => plant,
+            _ => return,
+        };
+        let leftover = |record: &ShardRecord, volume: &VolumeRecord| {
+            let roles = [Some(record.owner), record.standby];
+            volume
+                .live_hosts()
+                .find(|host| !roles.contains(&Some(*host)))
+        };
+        let read = |fleet: &Self, at: usize| {
+            let record: ShardRecord = fleet.record_now(at);
+            let key = Key::Volume(record.active);
+            let item =
+                (fleet.store.0.borrow().current(&key).cloned()).expect("a stored volume record");
+            let volume = VolumeRecord::decode(&item.value).expect("a stored volume record");
+            (record, key, item.version, volume)
+        };
+        let cells = self.zone_cells(zone);
+        let at = match plant {
+            Plant::LeftoverEnd => cells.iter().copied().find(|&at| {
+                let (record, _, _, volume) = read(self, at);
+                leftover(&record, &volume).is_some()
+            }),
+            _ => cells.first().copied(),
+        };
+        let Some(at) = at else {
+            return;
+        };
+        let (record, key, version, mut volume) = read(self, at);
+        let ended = match plant {
+            Plant::RoleEnd => Some(record.owner),
+            Plant::LeftoverEnd => leftover(&record, &volume),
+            _ => None,
+        };
+        match ended {
+            Some(host) => {
+                let Some(seq) = volume.live(host) else {
+                    return;
+                };
+                let entry = volume.events.iter_mut().find(|event| event.seq == seq);
+                entry.expect("the host's live entry").kind = EventKind::Ended;
+            }
+            None => {
+                if volume.pairs.is_empty() {
+                    return;
+                }
+                volume.pairs.remove(0);
+            }
+        }
+        let write = crate::storage::store::Write::Exact {
+            expect: version,
+            value: volume.encode(),
+        };
+        let outcome = crate::storage::store::Store::write(&mut self.store.clone(), &key, &write);
+        self.planted |= matches!(outcome, crate::storage::store::Outcome::Committed(_));
+    }
+}
+
+impl Fleet<'_> {
+    /// The key of shard `shard`'s active volume record.
+    pub(super) fn volume_key(&self, shard: u32) -> Option<Key> {
+        let at = (0..self.cells.len()).find(|&at| self.cells[at].placement.shard.get() == shard)?;
+        Some(Key::Volume(self.record_now(at).active))
+    }
+
+    /// Each pair the serving duties' committed drops of ended pairs removed from the record of `key` so far, in
+    /// commit order.
+    fn duty_dropped(&self, key: &Key) -> Vec<RecordedPair> {
+        let drops = self.duty_drops.borrow();
+        drops
+            .get(key)
+            .map(|drops| drops.1.clone())
+            .unwrap_or_default()
+    }
+
+    /// The pairs of host `host` in the volume record of `key`, when the store holds the record.
+    fn leftover_pairs(&self, key: &Key, host: u64) -> Option<Vec<RecordedPair>> {
+        let store = self.store.0.borrow();
+        let volume =
+            VolumeRecord::decode(&store.current(key)?.value).expect("a stored volume record");
+        let held = volume.pairs.iter().filter(|pair| pair.host.get() == host);
+        Some(held.copied().collect())
+    }
+
+    /// Whether the active volume record of shard `shard` holds a pair of host `host`, when the store holds the record.
+    fn leftover_pair(&self, shard: u32, host: u64) -> Option<bool> {
+        let held = self.leftover_pairs(&self.volume_key(shard)?, host)?;
+        Some(!held.is_empty())
+    }
+
+    /// As the outage closes, [`Plant::ReturnPairDrop`] drops the first leftover entry's pair with one exact-version
+    /// write, after the outage's commits are judged and before the fleet reads which pairs the return holds.
+    fn plant_return_pair_drop(&mut self) {
+        if !self.config.planted(Plant::ReturnPairDrop) {
+            return;
+        }
+        let Some(&(shard, host)) = self.zone_log.leftover.first() else {
+            return;
+        };
+        let Some(at) =
+            (0..self.cells.len()).find(|&at| self.cells[at].placement.shard.get() == shard)
+        else {
+            return;
+        };
+        let key = Key::Volume(self.record_now(at).active);
+        let item = (self.store.0.borrow().current(&key).cloned()).expect("a stored volume record");
+        let mut volume = VolumeRecord::decode(&item.value).expect("a stored volume record");
+        volume.pairs.retain(|pair| pair.host.get() != host);
+        let write = crate::storage::store::Write::Exact {
+            expect: item.version,
+            value: volume.encode(),
+        };
+        let outcome = crate::storage::store::Store::write(&mut self.store.clone(), &key, &write);
+        self.planted |= matches!(outcome, crate::storage::store::Outcome::Committed(_));
+    }
+
+    /// What happened after the return to each leftover entry: whether its host held a pair in the active volume
+    /// record when the outage closed, holds none by the run's end, and the serving duties' drops of ended pairs that
+    /// committed after the return removed each pair the record held of its host at the return; whether the zone
+    /// double logged a detach of its host's instance after the return; and whether the record's latest entry of its
+    /// host is a `Gone` event, each by the run's end and in [`ZoneLog::leftover`]'s order.
+    pub(super) fn reclaims(&self) -> Vec<[bool; 3]> {
+        use crate::failover::zone_loop::tests::world::Event;
+        let Some(zone) = (self.zone_log.down.first())
+            .and_then(|&shard| {
+                self.cells
+                    .iter()
+                    .find(|cell| cell.placement.shard.get() == shard)
+            })
+            .map(|cell| cell.placement.zone)
+        else {
+            return Vec::new();
+        };
+        let events = self.events(zone);
+        let after = events
+            .get(self.zone_log.events_at_return..)
+            .unwrap_or_default();
+        let reclaim = |(nth, &(shard, host)): (usize, &(u32, u64))| {
+            let paired = self.paired_at_return.get(nth) == Some(&true);
+            let Some(at) =
+                (0..self.cells.len()).find(|&at| self.cells[at].placement.shard.get() == shard)
+            else {
+                return [false; 3];
+            };
+            let record = self.record_now(at);
+            let store = self.store.0.borrow();
+            let volume = store
+                .current(&Key::Volume(record.active))
+                .map(|item| VolumeRecord::decode(&item.value).expect("a stored volume record"));
+            let Some(volume) = volume else {
+                return [false; 3];
+            };
+            let host = Host::new(host).expect("a host");
+            let gone = volume
+                .latest(host)
+                .is_some_and(|(_, event)| event.kind == EventKind::Gone);
+            let key = Key::Volume(record.active);
+            let at_return = self.zone_log.drops_at_return.get(nth).cloned().flatten();
+            let dropped = at_return.is_some_and(|(of, then, held)| {
+                let removed = self.duty_dropped(&key).split_off(then);
+                of == key && !held.is_empty() && held.iter().all(|pair| removed.contains(pair))
+            });
+            let unpaired = paired && dropped && volume.pairs.iter().all(|pair| pair.host != host);
+            let instance = (self.topology.members.iter())
+                .find(|of| of.host == host)
+                .map(|of| of.instance);
+            let detached = after.iter().any(|event| {
+                matches!(event, Event::Detach(of, at) if of == &record.active && Some(*at) == instance)
+            });
+            [unpaired, detached, gone]
+        };
+        (self.zone_log.leftover.iter().enumerate())
+            .map(reclaim)
+            .collect()
+    }
+}
+
+impl Fleet<'_> {
+    /// The create, attach and detach requests the loop sent into `zone`, zeros in a fleet with no zone double.
+    fn zone_requests_of(&self, zone: Zone) -> [u32; 3] {
+        let at = self.zones.iter().position(|double| double.zone == zone);
+        at.map_or([0; 3], |at| self.zone_requests[at])
+    }
+}
+
+/// The restart queue after `member` returns: the cells `member` held at its stops since its last return join the
+/// queued restarts, in cell order.
+pub(super) fn returned(
+    returns: &mut Vec<(usize, usize)>,
+    held_at_stop: &mut Vec<(usize, usize)>,
+    member: usize,
+) {
+    let (due, held): (Vec<_>, Vec<_>) = (held_at_stop.drain(..)).partition(|(_, of)| *of == member);
+    *held_at_stop = held;
+    returns.extend(due);
+    returns.sort_unstable();
+}
+
+/// The restart queue after `member` stops while holding the cells `lost`: each cell joins the cells held at a stop,
+/// and `member`'s queued restarts leave the queue, since its next return queues each cell it holds once.
+pub(super) fn stopped(
+    returns: &mut Vec<(usize, usize)>,
+    held_at_stop: &mut Vec<(usize, usize)>,
+    (member, lost): (usize, &[usize]),
+) {
+    returns.retain(|&(_, of)| of != member);
+    held_at_stop.extend(lost.iter().map(|&at| (at, member)));
 }

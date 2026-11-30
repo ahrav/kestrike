@@ -93,13 +93,23 @@ fn release(allocator: &mut ExtentAllocator<'_>, locator: ExtentLocator) {
     assert!(allocator.work <= limit(allocator, locator.len_units()));
 }
 
-/// Everything a refusal must leave unchanged.
-fn snapshot(allocator: &ExtentAllocator<'_>) -> (ExtentRoot, Vec<u64>, Vec<RunNode>) {
+/// Everything a refusal must leave unchanged: the root record with its ledger, the space words, which hold the free set, and the index nodes.
+pub(super) fn snapshot(allocator: &ExtentAllocator<'_>) -> (ExtentRoot, Vec<u64>, Vec<RunNode>) {
     (
         *allocator.root,
         allocator.space.to_vec(),
         allocator.nodes.to_vec(),
     )
+}
+
+/// Holds extents of 5, 4 and 7 units and returns the middle one: two extents stay held, and the free set has a run
+/// between them and a run behind them.
+pub(super) fn fragment(allocator: &mut ExtentAllocator<'_>) {
+    reserve(allocator, 5);
+    let middle = reserve(allocator, 4);
+    reserve(allocator, 7);
+    release(allocator, middle);
+    allocator.check(METADATA_UNITS);
 }
 
 #[test]
@@ -810,6 +820,13 @@ fn a_full_index_drops_its_smallest_run_and_a_miss_falls_back_to_first_fit() {
         .into_iter()
         .map(|units| reserve(&mut allocator, units))
         .collect();
+    assert_eq!(
+        held.iter()
+            .map(|extent| (extent.start_unit(), extent.len_units()))
+            .collect::<Vec<_>>(),
+        [(0, 3), (3, 5), (8, 4), (12, 20)],
+        "the extents lie in a row from unit 0"
+    );
     assert_eq!(allocator.drops(), 0);
     release(&mut allocator, held[0]);
     // Four visits: one bitmap word each for the held check, the right run-end
@@ -828,12 +845,27 @@ fn a_full_index_drops_its_smallest_run_and_a_miss_falls_back_to_first_fit() {
     // Two units: the indexed tail is the only indexed fit.
     assert_eq!(reserve(&mut allocator, 2), at(32, 2));
     assert_eq!(allocator.indexed_runs(), [(34, 6)]);
+    assert_eq!(
+        (allocator.free_set(), allocator.drops()),
+        (vec![(0, 3), (34, 6)], 1),
+        "the dropped run at 0 fits two units too and stays free"
+    );
     // Seven units: the index misses, and first fit finds none below the tail either.
     let mut budget = WorkBudget::new(limit(&allocator, 7));
     assert_eq!(
         allocator.reserve(7, 0, limit(&allocator, 7), &mut budget),
         Err(ExtentRefusal::NoFit { units: 7 })
     );
+    assert_eq!(
+        (
+            allocator.indexed_runs(),
+            allocator.free_set(),
+            allocator.drops()
+        ),
+        (vec![(34, 6)], vec![(0, 3), (34, 6)], 1),
+        "the refusal changes no run and counts no drop"
+    );
+    allocator.check(METADATA_UNITS);
     release(&mut allocator, held[2]);
     // The dropped 3-unit run is back: the joined run at 8 holds four units and was dropped too.
     assert_eq!(allocator.free_set(), [(0, 3), (8, 4), (34, 6)]);
@@ -923,21 +955,31 @@ fn saturated_runs_rank_by_start_and_resolve_their_length_through_the_summaries()
     allocator.check(METADATA_UNITS);
 }
 
+/// The free set is one run behind one held extent, and then two runs on a 64-unit volume: one between two held
+/// extents and one behind them.
 #[test]
 fn a_budget_one_visit_short_refuses_and_changes_nothing() {
-    let mut tables = Tables::new(16, 32);
-    let mut allocator = tables.init();
-    reserve(&mut allocator, 5);
-    let before = snapshot(&allocator);
-    let mut budget = WorkBudget::new(limit(&allocator, 2) - 1);
-    let unspent = budget;
-    assert_eq!(
-        allocator.reserve(2, 100, limit(&allocator, 2), &mut budget),
-        Err(ExtentRefusal::BudgetExhausted)
-    );
-    assert_eq!(budget, unspent);
-    assert_eq!(snapshot(&allocator), before);
-    allocator.check(METADATA_UNITS);
+    for fragmented in [false, true] {
+        let mut tables = Tables::new(if fragmented { 64 } else { 16 }, 32);
+        let mut allocator = tables.init();
+        if fragmented {
+            fragment(&mut allocator);
+            assert_eq!(allocator.free_set().len(), 2, "premise: two free runs");
+        } else {
+            reserve(&mut allocator, 5);
+        }
+        let before = snapshot(&allocator);
+        let mut budget = WorkBudget::new(limit(&allocator, 2) - 1);
+        let unspent = budget;
+        assert_eq!(
+            allocator.reserve(2, 100, limit(&allocator, 2), &mut budget),
+            Err(ExtentRefusal::BudgetExhausted),
+            "fragmented: {fragmented}"
+        );
+        assert_eq!(budget, unspent, "fragmented: {fragmented}");
+        assert_eq!(snapshot(&allocator), before, "fragmented: {fragmented}");
+        allocator.check(METADATA_UNITS);
+    }
 }
 
 /// A search that exceeds its work limit refuses `NoFit` before any change and debits the whole limit: a limit of one visit covers the root summary and leaves the index descent unfunded.

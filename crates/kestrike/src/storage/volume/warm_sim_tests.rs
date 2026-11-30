@@ -26,7 +26,7 @@ use super::super::super::recovery::checkpoint::{Checkpoint, encode};
 pub(crate) use super::super::super::recovery::delta_replay::{
     PLANT as REPLAY_PLANT, Plant as ReplayPlant,
 };
-pub(crate) use super::super::super::recovery::suffix::FLOORLESS;
+pub(crate) use super::super::super::recovery::suffix::{FLOORLESS, NO_QUEUE};
 use super::super::super::recovery::{LoadRefusal, session_at};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::TestPlatform;
@@ -40,8 +40,10 @@ use super::super::super::{
 use super::super::bootstrap_tests::submitted;
 use super::super::clock_tests::pair_of;
 use super::super::gate_fixture::{self, Reserving, ZeroClock};
+pub(crate) use super::super::helpers::OVER_RESERVE;
 use super::super::helpers::PARK;
-use super::tests::{live, tick, units};
+pub(in crate::storage::volume) use super::tests::tick;
+use super::tests::{live, units};
 pub(crate) use super::{HOLD_SKIPS_RESTORE, REFUSE_ABSENT, RETAIN_ABSENT};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
@@ -59,7 +61,7 @@ pub(super) fn predecessor_session() -> crate::storage::Session {
 }
 
 /// The metadata prefix of [`storage`]'s volume, in units.
-pub(crate) const PREFIX: u64 = 32;
+pub(crate) const PREFIX: u64 = 40;
 
 /// The records layout over the prefix: three slots of three units, so a slot's entries span two data units, and the
 /// rest the delta region.
@@ -546,7 +548,9 @@ pub(crate) fn object_key(n: u8) -> [u8; 32] {
 /// entries holds [`UNIT_ENTRIES`](crate::failover::records::UNIT_ENTRIES) rows a data unit, after its unit 0.
 pub(crate) fn row_unit(named: NamedCheckpoint, index: usize) -> u32 {
     let data = 1 + index / crate::failover::records::UNIT_ENTRIES as usize;
-    1 + named.slot * layout().slot_units + data as u32
+    crate::failover::records::FIRST_SLOT_UNIT as u32
+        + named.slot * layout().slot_units
+        + data as u32
 }
 
 /// The entries the units of checkpoint `named` of `shard` hold on `store`, in capture order: the named slot's units
@@ -584,7 +588,9 @@ pub(crate) fn checkpoint_entries(
         (no_suffix(), 0, &[]),
     )
     .expect("a decode of the named units");
-    let first = (1 + named.slot as usize * layout().slot_units as usize) * IO_UNIT;
+    let first = (crate::failover::records::FIRST_SLOT_UNIT as usize
+        + named.slot as usize * layout().slot_units as usize)
+        * IO_UNIT;
     let bytes = store.borrow()[first..first + named.units as usize * IO_UNIT].to_vec();
     let window = decode.window(0, named.units, bytes);
     settle(&mut decode, Some(window));
@@ -863,6 +869,24 @@ pub(crate) fn release_capture(storage: &Storage<TestPlatform>) -> bool {
         .is_ok()
 }
 
+/// A planted defect: clears the mark the close's drain set, so the storage admits the next capture start; `false`
+/// when the lock is refused.
+pub(crate) fn forget_drain(storage: &Storage<TestPlatform>) -> bool {
+    let pool = storage.pool();
+    pool.capture_lock()
+        .map(|mut capture| capture.forget_drain())
+        .is_ok()
+}
+
+/// A planted defect: clears the mark an unrecorded fill left on the capture pass in flight, so the storage proves
+/// that pass's cut; `false` when the lock is refused.
+pub(crate) fn forget_join(storage: &Storage<TestPlatform>) -> bool {
+    let pool = storage.pool();
+    pool.capture_lock()
+        .map(|mut capture| capture.forget_join())
+        .is_ok()
+}
+
 /// The keys of `entries` that serve at `Live`, with every other key missing.
 fn hits<'s>(
     storage: &'s Storage<TestPlatform>,
@@ -916,7 +940,10 @@ pub(crate) fn stale_landing(
         capture: 8,
     };
     let units = encode(Crc32c::detect(), earlier, entries, layout().slot_units).unwrap();
-    let prefix = (1 + named.slot as usize * layout().slot_units as usize + unit as usize) * IO_UNIT;
+    let prefix = (crate::failover::records::FIRST_SLOT_UNIT as usize
+        + named.slot as usize * layout().slot_units as usize
+        + unit as usize)
+        * IO_UNIT;
     store.borrow_mut()[prefix..prefix + IO_UNIT].copy_from_slice(&units[unit as usize][..]);
 }
 

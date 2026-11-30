@@ -1,11 +1,11 @@
 //! Replay of committed traces of the watermark-log model, `quint/marklog.qnt`, against the store client over the
 //! file log.
 //!
-//! The traces are written by `bash scripts/tool.sh marklog_fixtures --quint QUINT --output DIR`: directed
-//! recipes and seeded runs of the model's `step`, each naming the model's sha256 and its `steps`, and each
-//! state after the first names the action taken and its arguments. A trace with a mismatched model sha256 or
-//! a state count unequal to `steps + 1` fails before any state replays. The simulated store holds a shard
-//! with three coverage pages, the model's pages 1 to 3 at version 1.
+//! The traces are written by `quint/marklog_fixtures.py`: directed recipes and seeded runs of the model's `step`,
+//! each naming the model's sha256 and its `steps`, and each state after the first names the action taken and its
+//! arguments. A trace with a mismatched model sha256 or a state count unequal to `steps + 1` fails before any
+//! state replays. The simulated store holds a shard with three coverage pages, the model's pages 1 to 3 at
+//! version 1.
 //! The host records the empty watermark in a log file of its own directory, and each client process opens a
 //! [`FileLog`] on that file.
 //!
@@ -23,6 +23,7 @@
 //! the file loads. The committed traces take `init` and every choice of `step` with each way the log records.
 //! A `write` preserves the file's bytes, so each replay state compares the store's page versions with the model's `store`.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -152,25 +153,27 @@ fn pages(argument: &Value) -> Vec<Key> {
         .collect()
 }
 
-/// The directory of the calling thread's replay. Each test thread replays one trace at a time, so the process id
-/// and the thread id isolate each running replay's directory.
-fn directory() -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "marklog-replay-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ))
+thread_local! {
+    /// The directory of the calling thread's newest replay.
+    static NEWEST: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
-/// `Scratch::new` removes any directory left at the replay's [`directory`] and creates it. Dropping the value
-/// attempts to remove the directory, including during panic unwinding, and ignores removal errors.
+/// The directory of the calling thread's newest replay. Each test thread replays one trace at a time.
+fn directory() -> PathBuf {
+    NEWEST
+        .with_borrow(Clone::clone)
+        .expect("a replay ran on this thread")
+}
+
+/// `Scratch::new` creates a directory of its own under the temporary directory and records it as the calling
+/// thread's newest, which [`directory`] returns. Dropping the value attempts to remove the directory, including
+/// during panic unwinding, and ignores removal errors.
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let directory = directory();
-        let _ = std::fs::remove_dir_all(&directory);
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = crate::scratch::own_dir(&std::env::temp_dir(), "marklog-replay", 0o777);
+        NEWEST.set(Some(directory.clone()));
         Self(directory)
     }
 }

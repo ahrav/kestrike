@@ -1,8 +1,8 @@
 //! Delta blocks: the self-validating units of a tenure's mutation suffix, their region of the metadata prefix, and
 //! the record codec that packs membership mutations into them and reads them back.
 //!
-//! - The delta region is the prefix after the checkpoint slots: `J = M - (1 + K·S)` blocks, LSN `L` at prefix unit
-//!   `1 + K·S + (L mod J)`. A unit may hold the block of an earlier LSN, which the identity check refuses.
+//! - The delta region is the prefix after the checkpoint slots: `J = M - (9 + K·S)` blocks, LSN `L` at prefix unit
+//!   `9 + K·S + (L mod J)`. A unit may hold the block of an earlier LSN, which the identity check refuses.
 //! - BLOCK-IDENTITY: block `L` of session `s` is a one-extent record header with key [`key`]`(shard)`, allocation
 //!   and version `L`, session `s` and one chunk crc, so a block of another LSN, session or shard fails as `Header`.
 //! - Payload: `0..8` the first part's sequence, `8..10` the part count, the parts, then zeros. A part is `kind u8,

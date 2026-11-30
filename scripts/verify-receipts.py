@@ -121,10 +121,13 @@ assumptions and bounds the lane states, the completion category, the judged
 execution count, the names executed `ok`, the per-target counts, the replay
 command and the CI run. A miri receipt also carries `controls`, the lane's
 `controls.txt`: one line per inventory control run with its exit and whether
-its diagnostic appeared. The inventory's miri controls credit a record only
-from a line whose exit is failing and outside the interrupted codes with the
-diagnostic found; any other line, or none, is `missing-result`, and a
-completed receipt without the file is also `unbound-input`. The cargo lanes
+its diagnostic appeared, beside the diagnostic and the failed run read from
+that control's own log, `control-N.txt` of its line N. The inventory's miri
+controls credit a record only from a line whose exit is failing and outside
+the interrupted codes, whose log holds the inventory's diagnostic and cargo's
+line for a failed test executable, and whose own flag records the diagnostic
+found; any other line, or none, is `missing-result`, and a completed receipt
+without `controls.txt` or a control's log is also `unbound-input`. The cargo lanes
 complete as `completed`, `timeout`
 (exit 124, 130 or 143, or a cancel marker), `skipped` (no evidence) or `tool
 failure` (a `failure.txt` beside a credited report or no report, an unjudged
@@ -145,7 +148,7 @@ evidence, `ci` aside, or it is `unbound-input`; a cargo lane's is derived
 here and a checker lane's by its judge, which re-judges the recorded
 checker output, a profiled one under the credited profile, so a PR receipt
 never credits the scheduled domain), admits the catalog, then
-judges every record of the job and module (a `scheduled` GenMC, Kani or TLC
+judges every record of the job and module (a `scheduled` GenMC or Kani
 receipt also judges the `pr` records, whose cases its run judges) and writes
 `credit.json` beside the
 receipt: credit needs a catalog that `admit`'s record checks and the census
@@ -167,9 +170,10 @@ declaration and every input the declaration binds (each litmus test the RC11
 declaration lists; the recipe, patches and kernel package the GenMC
 declaration builds), and a `completed`
 lane receipt also names one for the evidence its counts come from (`run.txt`,
-`report.json` and `pins.txt` for a cargo lane, and `controls.txt` as well
+`report.json` and `pins.txt` for a cargo lane, and `controls.txt` and each control's `control-N.txt` as well
 for the Miri lane, `kani-run.json` and each declared batch's command, output and exit code for a Kani
-profile, as `scripts/judge-kani.py` names them, `fuzz.json` and `pins.txt` for the fuzz lanes, a qualified test lane a cargo
+profile, as `scripts/judge-kani.py` names them, `fuzz.json`, `pins.txt`, `exit.txt`, each target's log and
+`campaign-control.txt` for the fuzz lanes, a qualified test lane a cargo
 lane judged under the `qualified` cfg for its own lane, and `list.txt`, `ignored.txt` and `exit.txt` as well for every
 lane whose report `select-tests.py` writes); a missing digest is
 `unbound-input`, and a receipt from another job or module is `unbound-lane`.
@@ -218,10 +222,11 @@ attempt are present and equal the receipt's when the receipt names them,
 whose fields are filled with each admissible value and record subfield,
 whose measurement and deadlines pass the rules `scripts/qualified-envelope.py`
 writes them under (a record of the job's domain with every figure a
-positive number and the peak within its memory, and each deadline a positive
-whole number of minutes at least the lane's own factor times the measured
-seconds), and, for asan, whose selection report attributes at least one
-executed test to each module the inventory's `asan` entry requires. A qemu
+positive number below that script's `FIGURE_BOUND` and the peak within its
+memory, and each deadline a positive whole number of minutes at least the
+lane's own factor times the measured seconds), and, for asan, whose
+selection report attributes at least one executed test to each module the
+inventory's `asan` entry requires. A qemu
 receipt further needs a measurement taken on the envelope's host machine that
 names its runner among the measured registrations, and a guest record of a
 qualified pass at the receipt's CI run and attempt whose initrd digest
@@ -231,7 +236,8 @@ holder refusals, the namespace's claim, bind and release) with the
 controller's IOMMU group, whose `reports_overflow` is `false`, whose
 `console_truncated` is unset, and whose console log is shorter than the
 harness's `CONSOLE_BYTES` and holds the record's reports, in order and at
-most `REPORT_BOUND` of them, with
+most `REPORT_BOUND` of them, one `exit 0` report equal to the record's
+`guest_exit` and one passing test summary, with
 the identity, digested inputs, ready facts naming the guest kernel, modules
 and IOMMU, QEMU version, IOMMU settings, bounds and removed backing
 recorded. A receipt short of any of these is `unqualified`.
@@ -264,8 +270,7 @@ credits the two-reader domain. The advisory ASan lane is judged the same
 way on those events, and the summary reports its reason, but an
 incomplete ASan lane leaves the gate credited.
 A lane is incomplete without its receipt (an unavailable runner, a skipped
-prerequisite, a missing artifact, or a saved receipt that parses and has
-another shape than `receipt_shaped` reads), with a refused credit, a completion
+prerequisite or a missing artifact), with a refused credit, a completion
 other than `completed`, zero executions, executed names other than its
 domain (a count-matched wrong domain included) or a repeated receipt. The
 expected identity is the `--revision`, `--run` and `--run-attempt` the
@@ -279,10 +284,45 @@ judged again in this process from its evidence, with no catalog admission: the
 receipt derived from the evidence, under the run identity the saved receipt
 records, must equal the saved one, or it is `unbound-input`; evidence that
 cannot be read or judged is that lane's `unbound-input`, and its saved
-`credit.json` is left unread. The barrier lane's refusals come from its scan
-report and `identity.json`, and every other lane's from its `credit.json`,
-whose `refusals` must be a list of records that each name a `code`; a saved
-credit of another shape is that lane's `missing-result`.
+`credit.json` is left unread. The barrier lane's credited flag and site
+verdicts come from `scan-barriers.py`'s `judge` run in this process on its
+`extents.json` and the committed declaration: a saved report that refused
+stays refused, a saved positive report that differs from the judgment is
+`raw-scan-mismatch`, a missing or malformed `extents.json` is
+`unbound-input`, and so is a `receipt.json` other than the receipt derived
+from the evidence. `credit --job barriers` writes and judges that receipt the
+same way, and `credit --job barriers --receipt R` judges an imported one.
+A checker lane's credit is judged again in this process by its judge with
+host false, as an imported checker receipt's is: the RC11, GenMC, Kani and
+TLC judges then check the toolchain identity from the record alone and take
+the lane's recorded command paths by their names. The lane's `report.json`
+must be the report that judgment produces and its receipt the derived one,
+or it is `unbound-input`, and the credit is `credit`'s over the derived
+receipt. A fuzz lane's receipt and credit are derived again from its
+`fuzz.json` and raw logs as a selection lane's are. Neither reads its saved
+`credit.json`. A quint lane is judged from the join's shard runs under
+`shards/` in its artifact; an artifact without them holds only the join's
+saved report and manifest and is `saved-join-only`. While the committed
+workflow's `evidence-quint` upload leaves out `shards/`, `admit` reports,
+under `saved-join-only`, the quint records whose lane aggregation therefore
+refuses. A lane of a job no judge here derives is `unbound-lane`.
+A saved receipt, report or scan field is the derived one only as `same_json`
+compares them: equal and of one type at every level, so `false` for a
+derived `0`, `1` for `true` or `1.0` for `1` differs, on import and at
+aggregation alike.
+Aggregation reads and judges each lane in a child process bounded
+by `REJUDGE_SECONDS` and `REJUDGE_BYTES`, and reads a lane's artifact only
+under the guard `scripts/acceptance.py` and credit read lane evidence under,
+`scripts/hit-gate.py`'s `plain_tree`: an artifact that is a symbolic link
+or holds one, a special file, a file over `READ_LIMIT` bytes, more than
+`TREE_ENTRIES` entries or a directory deeper than `TREE_DEPTH` is left
+unread, and its lane is incomplete with the reason. The artifact's name, which the workflow sets
+from its run and attempt, binds the run identity a recomputed credit
+trusts: a receipt whose `ci` run and attempt differ from its artifact's
+name is refused as `identity`. A saved receipt that is no JSON object,
+whose `RECEIPT_SHAPES` field has another type, or that names no job, is the
+incomplete entry of its artifact's lane, and the other lanes are judged; an
+imported receipt of that shape is `unbound-input`.
 Evidence from another run attempt is reported and left unread, so a rerun
 never replaces an earlier attempt's first failure; a rerun of only the
 failed jobs therefore leaves the gate incomplete, and a full rerun credits
@@ -304,9 +344,13 @@ import json
 import math
 import os
 import re
+import resource
+import selectors
+import signal
 import stat
 import subprocess
 import sys
+import time
 from functools import cache, partial
 from pathlib import Path
 from types import MappingProxyType
@@ -324,7 +368,7 @@ COMPLETED, VIOLATION, TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, TOOL_FAILURE, DR
 REFUSALS = {
     "baseline-mismatch", "malformed-record", "duplicate-record", "nonexistent-test", "ignored-required-test",
     "missing-job", "missing-violation", "missing-reference", "gate-structure",
-    "unbound-revision", "unbound-input", "unbound-lane", "selection-refused", "raw-selection-mismatch", "zero-executions", "raw-failed", "identity",
+    "unbound-revision", "unbound-input", "unbound-lane", "selection-refused", "raw-selection-mismatch", "raw-scan-mismatch", "saved-join-only", "zero-executions", "raw-failed", "identity",
     "missing-result", "wrong-violation", "missing-provenance", "uncovered-lane", "incomplete", "unsupported-event", "lane-result", "unqualified", TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, "tool-failure", "correspondence-drift", "census", "intake", "control-ratchet",
 }
 ADMITTED, REFUSED, CRASHED = 0, 1, 2
@@ -340,10 +384,15 @@ FUZZ = tuple(lane for lane, declared in LANES.items() if "target" not in declare
 TAG_COMPARE = ("tag-compare-x86-64", "tag-compare-aarch64")
 # The raw files a selection judge reads: the two listings, the run and its exit code.
 SELECTED = ("list.txt", "ignored.txt", "run.txt", "exit.txt")
+# The raw log of each fuzz target's timed run, as rust-lane.sh's `fuzz` and `target_run` write them.
+FUZZ_LOGS = {"frame": "run.txt", "campaign": "campaign.txt", "record": "record.txt", "wire": "wire.txt"}
+# The raw log of each worker target's seed pass, as rust-lane.sh's `target_seeds` writes it.
+FUZZ_SEEDED = {target: f"{target}-seeded.txt" for target in ("campaign", "record", "wire")}
+FUZZ_LOG_BYTES = 256 << 20
 LANE_EVIDENCE = {
     "workspace": ("report.json", "pins.txt", *SELECTED), "loom": ("report.json", "pins.txt", *SELECTED),
     **{lane: ("report.json", "pins.txt", *SELECTED) for lane in QUALIFIED},
-    **{lane: ("fuzz.json", "pins.txt") for lane in FUZZ},
+    **{lane: ("fuzz.json", "pins.txt", "exit.txt", *FUZZ_LOGS.values(), *FUZZ_SEEDED.values(), "campaign-control.txt") for lane in FUZZ},
     "asan": ("report.json", "pins.txt", "qualified.json", *SELECTED),
     "qemu": ("report.json", "pins.txt", "qualified.json", "guest.json", *SELECTED),
     "miri": ("report.json", "pins.txt", "controls.txt", *SELECTED), "sweep": ("report.json", "pins.txt", *SELECTED),
@@ -363,13 +412,20 @@ CHECKER_JOBS.update({job: ROOT / "verification/tag-compare/expected.json" for jo
 CHECKER_JUDGES = {name: ROOT / ("scripts/scan-tag-compare.py" if name in TAG_COMPARE else f"scripts/judge-{name}.py")
                   for name in CHECKER_JOBS}
 PROFILED = ("genmc", "kani", "tlc")
+# The checker judges whose judgment also reads the lane host's toolchain files or resolves the lane's own paths; each
+# takes `host` false to judge the evidence elsewhere.
+HOSTED = ("rc11", "genmc", "kani", "tlc")
 
 
 def lane_evidence(job, module):
-    """Return the evidence files a completed receipt of `job` and `module` binds: the lane's fixed files, and for a
-    Kani profile also the run record and every batch's command, output and exit code, as its judge declares them."""
+    """Return the evidence files a completed receipt of `job` and `module` binds: the lane's fixed files, for a Kani
+    profile also the run record and every batch's command, output and exit code, as its judge declares them, and for
+    the Miri lane each inventory control's log `control-N.txt`."""
     if job == "kani" and module in checker_declaration("kani")["profiles"]:
         return (*LANE_EVIDENCE[job], *judge_call("kani", lambda judge: judge.evidence_files(judge.declaration(), module)))
+    if job == "miri":
+        controls = read_json(COMMITTED[0])["miri"]["controls"]
+        return (*LANE_EVIDENCE[job], *(control_log(index) for index in range(1, len(controls) + 1)))
     return LANE_EVIDENCE.get(job, ())
 
 
@@ -485,15 +541,20 @@ def checker_declaration(job):
     return read_json(CHECKER_JOBS[job])
 
 
-def derive_checker_receipt(job, module, evidence, revision):
+def derive_checker_receipt(job, module, evidence, revision, ci=None):
     """Return the receipt the checker lane's judge derives from the evidence directory, and whether the lane's
     `report.json` is the report that judgment produces.
 
-    A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile.
+    A profiled (GenMC, Kani or TLC) judgment is derived under `module`, the credited profile. The judgment runs away
+    from the lane's host on import and at aggregation alike: a `HOSTED` judge runs no tool and reads no file that
+    the evidence's identity names (Kani's judgment runs the judging checkout's Git to list its tracked sources), and takes the lane's recorded paths by their names under its checkout and evidence
+    directory. The toolchain files are checked by the lane's own judge step, on the host that ran them. The quint join
+    judges the shard runs of `ci`, the run and attempt the caller expects.
     """
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
-    report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []))
-    return derived, report == read_json(Path(evidence) / "report.json")
+    report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
+                                   **({"host": False} if job in HOSTED else {"ci": ci} if job == "quint" else {}))
+    return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
 def credited_modules(job, module):
@@ -501,14 +562,12 @@ def credited_modules(job, module):
 
     A GenMC, Kani or TLC run judges every test of `profile_cases(module)`, so its receipt also credits each profile
     whose declared tests that run judges: a `scheduled` receipt credits the `pr` records, and a `pr` receipt
-    never credits the scheduled domain. A TLC profile that the runner defines and the declaration omits credits the
-    declared tiers whose cases that run judges. Every other lane credits its own module.
+    never credits the scheduled domain. Every other lane credits its own module.
     """
     if job not in PROFILED:
         return {module}
     expected = checker_declaration(job)
-    if module not in expected["profiles"] and not (
-            job == "tlc" and module in judge_call("tlc", lambda judge: judge.runner().PROFILES)):
+    if module not in expected["profiles"]:
         return {module}
     judged = set(judge_call(job, lambda judge: judge.profile_cases(expected, module)))
     return {name for name, tests in expected["profiles"].items() if set(tests) <= judged}
@@ -519,6 +578,17 @@ def read_json(path):
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         raise Crash(f"unreadable {path}: {error}") from error
+
+
+def same_json(left, right):
+    """Whether `left` and `right` are one JSON value: equal, and of one type at every level. `==` holds `false`
+    equal to `0`, `true` to `1` and `1.0` to `1`, so a saved value compared with it can differ from the derived one
+    in its type alone; a saved receipt or report is the derived one only under this comparison."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(same_json(value, right[key]) for key, value in left.items())
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(same_json, left, right))
+    return type(left) is type(right) and left == right
 
 
 def read_catalog():
@@ -2101,19 +2171,108 @@ def git_revision():
 
 
 def fuzz_rows(record, rows):
-    """Each fuzz row whose run in `record` executed fewer than its executions past its seeds, with the reason."""
+    """Each fuzz row whose run in `record` executed fewer than its executions past its seeds, or ran fewer seconds
+    than the row's budget, with the reason."""
     runs = {"frame": record, "campaign": record.get("campaign") or {}, **record.get("parsers", {})}
-    past = {target: int(run.get("runs", 0)) - int(run.get("seeds", 0)) - 1 for target, run in runs.items()}
-    return [f"{row['id']} ran {max(past.get(row['target'], 0), 0)} inputs past its seeds, declared at least {row['executions']}"
-            for row in rows if past.get(row["target"], 0) < row["executions"]]
+    past = {target: run.get("runs", 0) - run.get("seeds", 0) - 1 for target, run in runs.items()}
+    seconds = {target: run.get("seconds", 0) for target, run in runs.items()}
+    return [*(f"{row['id']} ran {max(past.get(row['target'], 0), 0)} inputs past its seeds, declared at least {row['executions']}"
+              for row in rows if past.get(row["target"], 0) < row["executions"]),
+            *(f"{row['id']} ran {seconds.get(row['target'], 0)} seconds, declared at least {row['seconds']}"
+              for row in rows if seconds.get(row["target"], 0) < row["seconds"])]
 
 
 def fuzz_checkpoints(record):
-    """Each worker target checkpoint `record` leaves unmet: the campaign and each parser must report a positive
-    count of generated inputs the oracle judged a pass."""
+    """Each worker target checkpoint `record` leaves unmet, as `target_run` checks them: the campaign and each parser
+    must report every count `FUZZ_COUNTS` names, an executed count past its seeds and the empty input, a failure
+    count of zero, and a positive count of generated passes no larger than its passes, which are no more than it
+    executed."""
     runs = [("campaign", record.get("campaign") or {}), *sorted(record.get("parsers", {}).items())]
-    return [f"no generated input passed the oracle for {target}" for target, run in runs
-            if not positive(run.get("nonseed_pass"))]
+    unmet = []
+    for target, run in runs:
+        if missing := [key for key in FUZZ_FIELDS if key not in run]:
+            unmet.append(f"{target} reports no {missing} counts")
+            continue
+        if run["executed"] <= run.get("seeds", 0) + 1:
+            unmet.append(f"{target} executed {run['executed']} inputs, not past its {run.get('seeds', 0)} seeds and the empty input")
+        if run["failure"] != 0:
+            unmet.append(f"{target} reports {run['failure']!r} failures")
+        if not 0 < run["nonseed_pass"] <= run["pass"] <= run["executed"]:
+            unmet.append(f"no generated input passed the oracle for {target}" if run["nonseed_pass"] == 0 else
+                         f"{target} reports {run['nonseed_pass']} generated passes, {run['pass']} passes and {run['executed']} executed")
+    return unmet
+
+
+FUZZ_COUNT = 1 << 62
+FUZZ_SEEDS = re.compile(r"seed corpus: files: ([0-9]{1,18}) ", re.M)
+FUZZ_DONE = re.compile(r"^Done ([0-9]{1,18}) runs in ([0-9]{1,18}) second", re.M)
+# The fields of the worker's counts line in the order `crate::sim::fuzz::counts` prints them: the executed count,
+# one count per outcome class and the generated passes.
+FUZZ_FIELDS = ("executed", "pass", "unsuccessful", "invalid", "incomplete", "unsupported", "failure", "nonseed_pass")
+FUZZ_COUNTS = re.compile(r"fuzz: ([a-z]+)" + "".join(rf" {field}=([0-9]{{1,18}})" for field in FUZZ_FIELDS))
+
+
+def fuzz_counts(text, target):
+    """The counts of the last `fuzz: TARGET ` line of `text`, keyed by `FUZZ_FIELDS`, or None when there is none or
+    the line is not exactly the worker's counts line, each field once with an integer of at most 18 digits."""
+    lines = [line for line in text.splitlines() if line.startswith(f"fuzz: {target} ")]
+    match = FUZZ_COUNTS.fullmatch(lines[-1]) if lines else None
+    if match is None or match[1] != target:
+        return None
+    return dict(zip(FUZZ_FIELDS, map(int, match.groups()[1:])))
+
+
+def fuzz_shape_gap(record):
+    """Why `record`, a fuzz lane's fuzz.json, has no fuzz record's shape, or None: an object whose frame, campaign and
+    parser entries are objects, each count among them an integer from 0 below `FUZZ_COUNT`, JSON `true` refused."""
+    if not isinstance(record, dict):
+        return "fuzz.json holds no JSON object"
+    runs = [("frame", {key: record[key] for key in ("seeds", "runs", "seconds") if key in record})]
+    if "campaign" in record:
+        runs.append(("campaign", record["campaign"]))
+    if not isinstance(record.get("parsers", {}), dict):
+        return "fuzz.json's parsers is no object"
+    runs += sorted(record.get("parsers", {}).items())
+    for target, run in runs:
+        if not isinstance(run, dict):
+            return f"fuzz.json's {target} entry is no object"
+        if bad := [key for key, value in run.items() if type(value) is not int or not 0 <= value < FUZZ_COUNT]:
+            return f"fuzz.json's {target} counts {bad} are no integers from 0 below {FUZZ_COUNT}"
+    return None
+
+
+def fuzz_log_gaps(evidence, record):
+    """Each way the lane's raw logs contradict `record`: each target's log must hold the seed count, the run count and
+    seconds `record` states, and each worker target's last counts line, of exactly the worker's shape, its other
+    counts; each worker target's seed-pass log must show every seed of the timed run executed and passed, as
+    `target_seeds` checks it; campaign-control.txt must hold the wrong-byte control's audit before its abort. Each
+    log is read under `FUZZ_LOG_BYTES`."""
+    def log(name):
+        if not (evidence / name).is_file():
+            return ""
+        return bounded_read(os.open(evidence / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), FUZZ_LOG_BYTES).decode(errors="replace")
+
+    gaps = []
+    for target, name in FUZZ_LOGS.items():
+        text = log(name)
+        seeds, done = FUZZ_SEEDS.findall(text), FUZZ_DONE.findall(text)
+        derived = {"seeds": int(seeds[-1]), "runs": int(done[-1][0]), "seconds": int(done[-1][1])} if seeds and done else None
+        if target == "frame":
+            stated = {key: record.get(key) for key in ("seeds", "runs", "seconds")}
+        else:
+            stated = (record.get("campaign") if target == "campaign" else record.get("parsers", {}).get(target)) or {}
+            counts = fuzz_counts(text, target)
+            derived = {**derived, **counts} if derived is not None and counts is not None else None
+            seeded = fuzz_counts(log(FUZZ_SEEDED[target]), target)
+            if seeded is None or seeded["failure"] != 0 or not seeded["executed"] == seeded["pass"] >= stated.get("seeds", 0):
+                gaps.append(f"{FUZZ_SEEDED[target]} shows {seeded}, not every one of the {stated.get('seeds')} seeds passing")
+        if derived != stated:
+            gaps.append(f"{name} shows {derived}, fuzz.json records {stated} for {target}")
+    control = log("campaign-control.txt")
+    audit, crash = control.find("fuzz: audited and tore down planted: planted: complete violation"), control.find("deadly signal")
+    if not 0 <= audit < crash:
+        gaps.append("campaign-control.txt holds no audit before the planted control's abort")
+    return gaps
 
 
 def positive(value):
@@ -2131,9 +2290,13 @@ def fuzz_completion(evidence, failure, exit_code, rows):
         return TIMEOUT, failure or f"the fuzz run exited {exit_code}"
     if failure is not None:
         return TOOL_FAILURE, failure
+    if exit_code is not None and exit_code != 0:
+        return TOOL_FAILURE, f"the fuzz run exited {exit_code}"
     if not (evidence / "fuzz.json").exists():
         return SKIPPED, "the fuzz lane wrote no fuzz.json"
     record = read_json(evidence / "fuzz.json")
+    if (gap := fuzz_shape_gap(record)) is not None:
+        return TOOL_FAILURE, gap
     if "runs" not in record:
         return TOOL_FAILURE, "the run reported no executions"
     if "campaign" not in record:
@@ -2146,6 +2309,8 @@ def fuzz_completion(evidence, failure, exit_code, rows):
     unmet = fuzz_checkpoints(record)
     if unmet:
         return TOOL_FAILURE, f"unmet fuzz checkpoints: {' | '.join(unmet)}"
+    if gaps := fuzz_log_gaps(evidence, record):
+        return TOOL_FAILURE, f"the raw fuzz logs disagree: {' | '.join(gaps)}"
     return COMPLETED, None
 
 
@@ -2180,29 +2345,70 @@ def qualified_record(evidence, name):
         return None
 
 
+# The line cargo prints when the test executable of a `cargo miri test` run exits other than 0.
+CONTROL_FAILED = "error: test failed, to rerun pass "
+
+
+def control_log(index):
+    """The lane's log of the control run on line `index` (from 1) of `controls.txt`."""
+    return f"control-{index}.txt"
+
+
 def control_runs(evidence):
-    """The lane's `controls.txt` as records: each line is a control's test, its exit and `found` or `absent`
-    for its diagnostic; a missing file or a malformed line yields no record for that line."""
+    """The lane's `controls.txt` as records: each line is a control's test, its exit in ASCII digits and `found` or
+    `absent` for its diagnostic; a missing file yields no record, and a malformed line a record of no test. The record's `diagnostic` and
+    `failed` come from the control's own bound log, `control_log` of its line: whether the log holds the inventory's
+    diagnostic for the test and, after it, the line cargo prints for a failed test executable, both from the log's one
+    libtest start line on, which must name the line's test (`named`); a log that shows the test passing or ignored, or
+    a passing summary, holds neither, and so does a missing log. `recorded` is the line's own
+    flag. Every well-formed line yields a record, and only the logs of the inventory's control slots are read, so a
+    log past them binds nothing."""
     path = Path(evidence) / "controls.txt"
+    controls = read_json(COMMITTED[0])["miri"]["controls"]
+    diagnostics = {control["test"]: control["diagnostic"] for control in controls}
     runs = []
-    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+    for index, line in enumerate(path.read_text(encoding="utf-8").splitlines() if path.exists() else [], 1):
         fields = line.split("\t")
-        if len(fields) == 3 and fields[1].isdigit():
-            runs.append({"test": fields[0], "exit": int(fields[1]), "diagnostic": fields[2] == "found"})
+        if len(fields) != 3 or not re.fullmatch(r"[0-9]{1,9}", fields[1]):
+            # A malformed line is a record of no test, which the roster check refuses.
+            runs.append({"test": None, "exit": None, "recorded": False, "named": False, "diagnostic": False, "failed": False})
+        else:
+            log = Path(evidence) / control_log(index)
+            text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() and index <= len(controls) else ""
+            starts = [found for found in re.finditer(r"^test (\S+) \.\.\.", text, re.M)]
+            named = len(starts) == 1 and starts[0].group(1) == fields[0]
+            run = text[starts[0].start():] if named else ""
+            passed = re.search(r"^test \S+ \.\.\. (?:ok|ignored)\s*$|^test result: ok\.", run, re.M) is not None
+            diagnostic = diagnostics.get(fields[0])
+            found, failed = run.find(diagnostic) if diagnostic else -1, run.find(CONTROL_FAILED)
+            runs.append({"test": fields[0], "exit": int(fields[1]), "recorded": fields[2] == "found", "named": named,
+                         "diagnostic": found >= 0 and not passed, "failed": failed >= 0 and not passed and found < failed})
     return runs
 
 
 def control_gaps(receipt, inventory):
-    """Return the inventory's miri controls whose recorded run does not credit them: no line, a passing exit,
-    an interrupted exit, or the diagnostic absent."""
+    """Return the inventory's miri controls whose recorded run does not credit them: no line, a passing exit, an
+    interrupted exit, a log of another test, the diagnostic or the failed test executable absent from the log, or a
+    controls.txt flag that disagrees with it. A controls.txt whose tests are not the inventory's controls in order,
+    each once, is refused whole, since line N names the log control-N.txt of inventory control N."""
+    recorded = [run["test"] for run in receipt.get("controls") or []]
+    declared = [control["test"] for control in inventory["miri"]["controls"]]
+    if recorded != declared[:len(recorded)]:
+        return [f"controls.txt names {recorded}, not a prefix of the inventory's controls {declared}"]
     runs = {run["test"]: run for run in receipt.get("controls") or []}
     gaps = []
     for control in inventory["miri"]["controls"]:
         run = runs.get(control["test"])
         if run is None:
             gaps.append(f"control {control['test']} has no recorded failing run")
+        elif not run.get("named"):
+            gaps.append(f"control {control['test']}'s log holds no single run of that test")
         elif run["exit"] == 0 or run["exit"] in INTERRUPTED or not run["diagnostic"]:
-            gaps.append(f"control {control['test']} exited {run['exit']} with its diagnostic {'found' if run['diagnostic'] else 'absent'}")
+            gaps.append(f"control {control['test']} exited {run['exit']} with its diagnostic {'found' if run['diagnostic'] else 'absent'} in its log")
+        elif not run.get("failed"):
+            gaps.append(f"control {control['test']}'s log shows no failed test executable")
+        elif run.get("recorded") is not True:
+            gaps.append(f"control {control['test']}'s controls.txt line records its diagnostic absent, its log holds it")
     return gaps
 
 
@@ -2223,16 +2429,17 @@ def judged_selection(select, cfg_args, evidence, exit_text):
     """Return the report `select-tests.py run` writes under `cfg_args` for the lane's `SELECTED` files, judged in this process
     against the committed inventory, registry and catalog; the run's parsed summaries, or None when the judgment
     stopped before it parsed the run; and the reasons no judgment ran: a missing file or an exit code that is no
-    integer."""
+    integer. Each path and the exit code reach the judge in their option's own token, as the `cfg_args` do, so an
+    evidence path that starts with `-` is read as a path."""
     unbound = [f"the lane holds no {name} to judge its selection from" for name in SELECTED if not (evidence / name).is_file()]
     if exit_text is not None and not EXIT_CODE.fullmatch(exit_text):
         unbound.append(f"exit.txt holds {exit_text[:40]!r}, which is no exit code")
     if unbound:
         return None, None, unbound
     try:
-        judged, args = select.verdict(["run", *cfg_args, "--list", str(evidence / "list.txt"),
-                                   "--ignored", str(evidence / "ignored.txt"), "--output", str(evidence / "run.txt"),
-                                   "--exit", exit_text])
+        judged, args = select.verdict(["run", *cfg_args, f"--list={evidence / 'list.txt'}",
+                                       f"--ignored={evidence / 'ignored.txt'}", f"--output={evidence / 'run.txt'}",
+                                       f"--exit={exit_text}"])
     except SystemExit as error:
         return None, None, [f"the selection judge refused its arguments {cfg_args}: exit {error.code}"]
     return judged, getattr(args, "summaries", None), []
@@ -2241,7 +2448,8 @@ def judged_selection(select, cfg_args, evidence, exit_text):
 def build_receipt(select, job, module, evidence, revision):
     """Return the receipt of the lane's evidence. A completed lane whose report a selection judge writes takes its
     selection verdict, per-target counts and execution count from `judged_selection`, and records beside them the
-    saved `report.json`'s verdict and the `VERDICT_FIELDS` in which it differs."""
+    saved `report.json`'s verdict and the `VERDICT_FIELDS` in which it differs. A lane that is not judged again
+    counts each target's `executed` of its saved report that is a positive integer; any other value counts nothing."""
     evidence = Path(evidence)
     report = read_json(evidence / "report.json") if (evidence / "report.json").exists() else None
     if report is not None and not isinstance(report, dict):
@@ -2257,7 +2465,8 @@ def build_receipt(select, job, module, evidence, revision):
     executed, failed, executions = [], [], 0
     if job in FUZZ:
         fuzz = read_json(evidence / "fuzz.json") if (evidence / "fuzz.json").exists() else {}
-        executions = int(fuzz.get("runs", 0))
+        runs = dict_of(fuzz).get("runs")
+        executions = runs if type(runs) is int and 0 <= runs < FUZZ_COUNT else 0
     elif (evidence / "run.txt").exists():
         if summaries is None:
             try:
@@ -2271,11 +2480,15 @@ def build_receipt(select, job, module, evidence, revision):
         for summary in summaries.values():
             executed += summary["ok"]
             failed += summary["FAILED"]
-        executions = sum(dict_of(counts).get("executed", 0) for counts in dict_of(basis.get("targets")).values())
+        executions = sum(count for counts in dict_of(basis.get("targets")).values()
+                         if positive(count := dict_of(counts).get("executed")))
     pins = (evidence / "pins.txt").read_text().strip().splitlines() if (evidence / "pins.txt").exists() else []
     lane = f"loom {module}" if job == "loom" else job
     assumptions = ASSUMPTIONS.get(job, [])
     inputs = {name: sha256(evidence / name) for name in INPUTS if (evidence / name).exists()}
+    if job == "miri" or job in FUZZ:
+        inputs.update({name: sha256(evidence / name) for name in lane_evidence(job, module)
+                       if name not in inputs and (evidence / name).is_file()})
     inputs.update(committed_inputs())
     qualified = qualified_record(evidence, "qualified.json") if job in ENVELOPED else None
     field, record = DOMAIN_RECORDS.get(job, (None, None))
@@ -2283,7 +2496,7 @@ def build_receipt(select, job, module, evidence, revision):
                  "module": basis.get("module")}
     if derived:
         saved = report or {}
-        differs = [] if judged is None else [name for name in VERDICT_FIELDS if judged.get(name) != saved.get(name)]
+        differs = [] if judged is None else [name for name in VERDICT_FIELDS if not same_json(judged.get(name), saved.get(name))]
         selection.update(unbound=unbound, report={"credited": bool(saved.get("credited")), "reason": saved.get("reason"),
                                                   "differs": differs})
     return {
@@ -2359,8 +2572,12 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
             refuse("unbound-input", None, f"the receipt binds no digest for {name}")
     repository = {str(path.relative_to(ROOT)) for path in committed}
     for name, digest in inputs.items():
+        if not isinstance(name, str) or Path(name).is_absolute() or ".." in Path(name).parts \
+                or ("/" in name and name not in repository and name not in required):
+            refuse("unbound-input", None, f"the receipt binds {name!r}, no committed or declared input of the lane")
+            continue
         path = ROOT / name if "/" in name or name in repository else Path(evidence) / name
-        if not path.exists() or sha256(path) != digest:
+        if not path.is_file() or not stat.S_ISREG(os.lstat(path).st_mode) or sha256(path) != digest:
             refuse("unbound-input", None, f"{name} changed since the receipt or is missing")
     if completion not in (COMPLETED, VIOLATION):
         code = completion.replace(" ", "-") if completion in (TIMEOUT, EXHAUSTED, UNSUPPORTED, SKIPPED, TOOL_FAILURE, DRIFT) else "tool-failure"
@@ -2386,21 +2603,8 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
         refuse("zero-executions", None, "the receipt counts no executions")
     executed = set(receipt.get("executed", []))
     if job == "qemu":
-        console = Path(evidence) / "run.txt"
-        text = console.read_text() if console.exists() else ""
-        lines = text.splitlines()
-        reports = [line.split("guest-binder: ", 1)[1] for line in lines if "guest-binder: " in line]
-        harness = load_script("guest_binder", ROOT / "scripts/guest-binder.py")
-        for gap in harness.namespace_gaps(reports):
-            refuse("unqualified", None, f"guest console: {gap}")
-        if harness.overflowed(lines):
-            refuse("unqualified", None, f"guest console: the report count exceeded its bound of {harness.REPORT_BOUND}")
-        log = text.partition("\n")[2]
-        if len(log) >= harness.CONSOLE_BYTES:
-            refuse("unqualified", None, f"guest console: the log reached its bound of {harness.CONSOLE_BYTES} characters")
-        recorded = dict_of(receipt.get("guest")).get("reports") or []
-        if harness.console_reports(lines)[:harness.REPORT_BOUND] != recorded:
-            refuse("unqualified", None, "guest console reports differ from the guest record")
+        for reason in console_gaps(receipt, evidence):
+            refuse("unqualified", None, f"guest console: {reason}")
     if job in ENVELOPED:
         for code, reason in qualification_gaps(job, receipt, inventory):
             refuse(code, None, reason)
@@ -2422,15 +2626,46 @@ def credit(catalog, receipt, job, module, revision, evidence, inventory):
     return records, refusals
 
 
+def console_gaps(receipt, evidence):
+    """Why the QEMU lane's bound console, run.txt after its Cargo header line, framed by guest-binder.py's
+    `console_lines` as the live harness reads it, does not support the guest record: namespace witnesses out of
+    order, more reports than the record keeps, a log at its byte bound, reports other than the record's, a handshake
+    missing or other than the record's ready facts, other than one exit 0 report or a guest_exit other than the
+    integer 0, or a summary other than one passing test. A missing console is an empty one."""
+    harness = load_script("guest_binder", ROOT / "scripts/guest-binder.py")
+    console = Path(evidence) / "run.txt"
+    log = (console.read_text() if console.exists() else "").partition("\n")[2]
+    lines = harness.console_lines(log)
+    guest = dict_of(receipt.get("guest"))
+    gaps = harness.namespace_gaps([report for _, report in harness.console_entries(lines)])
+    if harness.overflowed(lines):
+        gaps.append(f"the report count exceeded its bound of {harness.REPORT_BOUND}")
+    if len(log) >= harness.CONSOLE_BYTES:
+        gaps.append(f"the log reached its bound of {harness.CONSOLE_BYTES} characters")
+    if harness.console_reports(lines)[:harness.REPORT_BOUND] != (guest.get("reports") or []):
+        gaps.append("the console's reports differ from the guest record")
+    if (ready := harness.console_ready(lines)) is None or ready != guest.get("ready"):
+        gaps.append(f"the console's handshake {ready!r} differs from the guest record's ready facts")
+    exited = harness.console_exit(lines)
+    if exited != 0:
+        gaps.append(f"the guest reports exit {exited!r}, not one exit 0")
+    elif type(guest.get("guest_exit")) is not int or guest["guest_exit"] != exited:
+        gaps.append("the guest record's exit differs from the console's")
+    if not harness.passing_summary(ran := harness.console_summary(lines)):
+        gaps.append(f"the guest's test summary {ran} is not one passing test")
+    return gaps
+
+
 def raw_gaps(receipt):
     """Return the (code, reason) refusals a completed receipt earns from the selection judged again from its raw
     evidence: `unbound-input` for each raw file that is missing or malformed, `selection-refused` for a saved
     `report.json` that refused, and `raw-selection-mismatch` for a saved positive whose verdict fields differ from
-    the judgment. A saved refusal stays refused whatever the judgment."""
+    the judgment. A saved refusal stays refused whatever the judgment. The judgment writes `unbound` as a list of
+    reasons; an imported receipt's `unbound` that is no list is one reason, its text."""
     selection = dict_of(receipt.get("selection"))
     saved = dict_of(selection.get("report"))
-    if selection.get("unbound"):
-        return [("unbound-input", reason) for reason in selection["unbound"]]
+    if unbound := selection.get("unbound"):
+        return [("unbound-input", str(reason)) for reason in (unbound if isinstance(unbound, list) else [unbound])]
     if not saved.get("credited"):
         return [("selection-refused", saved.get("reason") or "the saved report.json is not credited")]
     if saved.get("differs"):
@@ -2506,6 +2741,8 @@ def guest_gaps(receipt, envelope):
     gaps = []
     if guest.get("outcome") != GUEST_PASS:
         gaps.append(f"the guest run ended {guest.get('outcome')!r}: {guest.get('reason')}")
+    if type(guest.get("qemu_exit")) is not int or guest["qemu_exit"] != 0:
+        gaps.append(f"the guest record's QEMU exit is {guest.get('qemu_exit')!r}, not the integer 0")
     ci = receipt.get("ci") or {}
     ran, run_id = ci.get("GITHUB_RUN_ATTEMPT"), ci.get("GITHUB_RUN_ID")
     if ran is None or run_id is None:
@@ -2569,18 +2806,18 @@ def dict_of(value):
 def lineage_gaps(envelope):
     """Return why the envelope's `native.lineage` differs from the committed install record's identity: the
     record's sha256 when it carries a lineage line, `unrecorded` when it carries none. The record must lie
-    directly under `crates/spdk-sys/src/generated/installs`. An absent `native.lineage` yields no gap here;
+    directly under `crates/spdk-sys/src/generated/installs`, which must resolve to itself, so no link on its path
+    moves the record out of the checkout. An absent `native.lineage` yields no gap here;
     the `ENVELOPE` field check reports it."""
     native = envelope.get("native") if isinstance(envelope.get("native"), dict) else {}
     if native.get("lineage") is None:
         return []
     installs = ROOT / "crates/spdk-sys/src/generated/installs"
     named = Path(str(envelope.get("install")))
-    # A lane that records the absolute path of its own checkout names the record by its place under `installs`,
-    # which is read in the judging checkout.
-    within = named.is_absolute() and named.parts[-6:-1] == installs.relative_to(ROOT).parts
-    record = installs / named.name if within else (ROOT / named).resolve()
-    if record.parent != installs or not record.is_file():
+    # The envelope names the record relative to the repository root; an absolute name is read only when it lies
+    # inside the judging checkout.
+    record = (ROOT / named).resolve()
+    if installs.resolve() != installs or record.parent != installs or not record.is_file():
         return [f"the envelope names install {envelope.get('install')!r}, no committed record under {installs.relative_to(ROOT)}"]
     text = record.read_text(encoding="utf-8")
     expected = sha256(record) if re.search(r"^(Source|Patches|Build inputs|Compilers|Configure|Archive): ", text, re.M) else "unrecorded"
@@ -2712,30 +2949,96 @@ def lane_domains(event, inventory):
     return domains
 
 
+# The barrier lane's raw files: the scan's report, the build identity it embeds, its extents record and its pins.
+BARRIER_EVIDENCE = ("report.json", "identity.json", "extents.json", "pins.txt", "callers.txt", "exit.txt")
+# The scan report fields `scan-barriers.py`'s judgment derives from the extents record.
+SCAN_FIELDS = ("credited", "sha256", "sites", "machine")
+
+
+def judged_scan(evidence):
+    """Return the scan fields `scan-barriers.py`'s `judge` derives in this process from the lane's `extents.json` and
+    the committed declaration, or None with the reason no judgment ran: an extents record that is missing, is no
+    JSON or holds a malformed extent."""
+    scan = load_script("scan_barriers", ROOT / "scripts/scan-barriers.py")
+    try:
+        sites = scan.load_declaration(BARRIERS)
+    except scan.Refusal as error:
+        raise Crash(str(error)) from error
+    try:
+        extents = read_json(evidence / "extents.json")
+        _, judged, credited = scan.judge(extents, sites)
+        return {"credited": credited, "sha256": extents["sha256"], "sites": judged, "machine": extents["machine"]}, None
+    except Crash as error:
+        return None, f"the lane holds no extents.json to judge its scan from: {error}"
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError) as error:
+        return None, f"extents.json is malformed: {error!r}"
+
+
 def barrier_receipt(evidence):
-    """The barrier lane's scan report as a receipt: its passing sites are its executed names, and its build
-    identity's revision and CI run are the revision and run it records. A scan whose own CI record differs from
-    its build identity's is refused: the identity binds the scanned executable to a revision and run. So is a
-    report whose embedded identity differs from the lane's `identity.json`, or that has none to read: the scan
-    embeds the file the build step wrote."""
+    """The barrier lane's scan as a receipt: the credited flag and site verdicts `judged_scan` derives from the
+    lane's extents record, whose passing sites are its executed names, and its build identity's revision and CI
+    run are the revision and run it records. A saved report that refused stays refused as `raw-failed`; a missing or
+    malformed extents record is `unbound-input`; a saved positive report whose `SCAN_FIELDS` differ from the
+    judgment is `raw-scan-mismatch`. A scan whose own CI record differs from its build identity's is refused: the
+    identity binds the scanned executable to a revision and run. So is a report whose embedded identity differs
+    from the lane's `identity.json`, or that has none to read: the scan embeds the file the build step wrote. So is a
+    build identity that records no SHA-256 of the executable, another one than the judged extents record, or another
+    executable path than the report: the identity step hashes the executable the scan reads. A run of the declared
+    callers that `scan-tag-compare.py`'s `callers_gaps` does not show passing each caller once is `raw-failed`: the
+    lane scans only after that run passes."""
     report = read_json(evidence / "report.json")
+    if not isinstance(report, dict):
+        raise Crash(f"{evidence / 'report.json'} holds no JSON object")
     identity = report.get("identity") or {}
-    passed = [site.get("site") for site in report.get("sites", []) if site.get("verdict") == "pass"]
-    refusals = [] if report.get("credited") else [
-        {"code": "raw-failed", "reason": report.get("reason") or "a declared site lacks a sufficient barrier"}]
+    judged, unbound = judged_scan(evidence)
+    passed = [site.get("site") for site in (judged or {}).get("sites", []) if site.get("verdict") == "pass"]
+    refusals = []
+    callers = load_script("scan_tag_compare", ROOT / "scripts/scan-tag-compare.py").callers_gaps(evidence, read_json(BARRIERS)["callers"])
+    if callers:
+        refusals.append({"code": "raw-failed", "record": None, "reason": f"the declared callers' run: {'; '.join(callers)}"})
+    if not report.get("credited"):
+        refusals.append({"code": "raw-failed", "record": None,
+                         "reason": report.get("reason") or "a declared site lacks a sufficient barrier"})
+    elif unbound:
+        refusals.append({"code": "unbound-input", "record": None, "reason": unbound})
+    elif differs := [name for name in SCAN_FIELDS if not same_json((judged or {}).get(name), report.get(name))]:
+        refusals.append({"code": "raw-scan-mismatch", "record": None,
+                         "reason": f"report.json differs from the scan judged again from extents.json in {differs}"})
     if (report.get("ci") or {}) != (identity.get("ci") or {}):
-        refusals.append({"code": "identity",
+        refusals.append({"code": "identity", "record": None,
                          "reason": f"the scan records CI {report.get('ci')}, its build identity {identity.get('ci')}"})
     try:
         recorded = read_json(evidence / "identity.json")
     except Crash as error:
-        refusals.append({"code": "identity", "reason": f"the lane left no build identity to read: {error}"})
+        refusals.append({"code": "identity", "record": None, "reason": f"the lane left no build identity to read: {error}"})
     else:
         if recorded != report.get("identity"):
-            refusals.append({"code": "identity", "reason": "the report's build identity differs from identity.json"})
-    return {"job": "barriers", "module": None, "completion": "completed" if report.get("sites") else "tool failure",
+            refusals.append({"code": "identity", "record": None,
+                             "reason": "the report's build identity differs from identity.json"})
+    if identity.get("sha256") is None or identity.get("sha256") != (judged or {}).get("sha256"):
+        refusals.append({"code": "identity", "record": None,
+                         "reason": f"the build identity hashed {identity.get('sha256')!r}, the extents record {(judged or {}).get('sha256')!r}"})
+    if identity.get("executable") != report.get("executable"):
+        refusals.append({"code": "identity", "record": None,
+                         "reason": f"the build identity names {identity.get('executable')!r}, the scan {report.get('executable')!r}"})
+    inputs = {name: sha256(evidence / name) for name in BARRIER_EVIDENCE if (evidence / name).is_file()}
+    inputs[str(BARRIERS.relative_to(ROOT))] = sha256(BARRIERS)
+    return {"job": "barriers", "module": None, "completion": "completed" if (judged or report).get("sites") else "tool failure",
             "executions": len(passed), "executed": sorted(passed), "ci": identity.get("ci") or {},
-            "revision": identity.get("revision")}, refusals
+            "revision": identity.get("revision"), "inputs": inputs}, refusals
+
+
+def barrier_judgment(evidence, revision, saved=None):
+    """Return the barrier lane's receipt derived from `evidence` by `barrier_receipt` and the refusals credit gives it:
+    the scan's refusals, `unbound-revision` for a scan of another revision than `revision`, the revision the caller
+    expects, and, beside a `saved` receipt, `unbound-input` when the saved receipt differs from the derived one in any
+    member, its `ci` included, which the derived receipt takes from the bound build identity."""
+    derived, refusals = barrier_receipt(evidence)
+    if saved is not None and not same_json(saved, derived):
+        refusals.append({"code": "unbound-input", "record": None, "reason": "the receipt differs from the receipt derived from the evidence"})
+    if derived.get("revision") != revision:
+        refusals.append({"code": "unbound-revision", "record": None, "reason": f"the scan's revision {derived.get('revision')!r}, expected {revision}"})
+    return derived, refusals
 
 
 def identity_gap(receipt, expected):
@@ -2750,71 +3053,256 @@ def identity_gap(receipt, expected):
     return None
 
 
-def recredit(select, catalog, inventory, receipt, evidence, revision):
-    """Return the refusals credit gives a lane whose report a selection judge writes, judged in this process from the
-    lane's evidence at `revision` against the committed catalog, inventory and registry, with no admission. The
-    receipt derived from the evidence carries the saved receipt's `ci`, the run identity the lane recorded, and must
-    equal the saved receipt, or it is `unbound-input`. Evidence that cannot be read or judged is the lane's own
-    `unbound-input`, so the other lanes are still judged. The saved `credit.json` is left unread."""
-    job, module = receipt.get("job"), receipt.get("module")
+# The exceptions malformed lane evidence raises in a judgment; each is that lane's `unbound-input`.
+LANE_FAULTS = (Crash, OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, ArithmeticError, RecursionError)
+
+
+@cache
+def quint_shards_uploaded():
+    """Whether the committed workflow's `evidence-quint` upload carries the join's `shards/` directory, read from
+    `.github/workflows/agent-checks.yml` in this checkout; a workflow whose upload step has another shape is a
+    `Crash`."""
+    found = re.search(r"evidence-quint-\$\{\{ github\.run_id\s*\}\}-\$\{\{ github\.run_attempt \}\}\n\s*path: \|\n((?:[ ]+\$\{\{[^\n]*\n)+)",
+                      WORKFLOW.read_text())
+    if found is None:
+        raise Crash("the committed workflow holds no evidence-quint upload step of the shape this checkout reads")
+    return "/shards" in found.group(1)
+
+
+# The refusal of a quint artifact that holds the join's saved report and manifest and no shard run to judge them from.
+SAVED_JOIN_ONLY = "saved-join-only"
+
+
+def saved_join_only(catalog):
+    """The ids, sorted, of the shape-valid quint records whose lane aggregation refuses as `SAVED_JOIN_ONLY` while the
+    committed workflow's `evidence-quint` upload leaves out `shards/`: every quint record that no external gate
+    withholds, and none once the upload carries the shard runs."""
+    if quint_shards_uploaded():
+        return []
+    records = [record for record in catalog.get("records", []) if check_shape(record) is None and record["job"] == "quint"]
+    blocked = quint_blocks({"records": records})
+    return sorted(record["id"] for record in records if record["id"] not in blocked)
+
+
+def recredit(select, catalog, inventory, receipt, evidence, expected):
+    """Return the refusals credit gives a lane at aggregation, judged in this process from the lane's evidence at the
+    expected revision against the committed catalog, inventory and registry, with no admission. A checker lane's
+    receipt is its judge's derive, run with host false and, for quint, over the shard runs of the expected run and
+    attempt; a fuzz lane's and a selection lane's is `build_receipt`'s. The derived receipt carries the saved receipt's
+    `ci`, the run identity the lane recorded, and the lane's `report.json` must be the derived report and the saved
+    receipt the derived one, or it is `unbound-input`; a refusing report.json therefore stays refused. Evidence that
+    cannot be read or judged is the lane's own `unbound-input`, so the other lanes are still judged.
+
+    A quint artifact without `shards/` holds the join's saved report and manifest and no shard run to judge, and is
+    `SAVED_JOIN_ONLY`. A lane of a job that no judge here derives is `unbound-lane`. Neither reads the saved
+    `credit.json`."""
+    job, module, revision = receipt.get("job"), receipt.get("module"), expected["revision"]
+    if job == "quint" and not (evidence / QUINT_SHARDS).is_dir():
+        return [{"code": SAVED_JOIN_ONLY, "record": None,
+                 "reason": "the quint artifact holds the join's saved report and manifest and no shards directory to judge"}]
+    if job not in CHECKER_JOBS and job not in FUZZ and selection_args(job, module) is None:
+        return [{"code": "unbound-lane", "record": None, "reason": f"no judge in this checkout derives the credit of job {job!r}"}]
     try:
-        derived = {**build_receipt(select, job, module, evidence, revision), "ci": receipt.get("ci")}
+        if job in CHECKER_JOBS:
+            ci = {"GITHUB_RUN_ID": str(expected["run"]), "GITHUB_RUN_ATTEMPT": str(expected["attempt"])}
+            derived, reported = derive_checker_receipt(job, module, evidence, revision, ci)
+        else:
+            derived, reported = build_receipt(select, job, module, evidence, revision), True
+        derived = {**derived, "ci": receipt.get("ci")}
         judged = credit(catalog, derived, job, module, revision, evidence, inventory)[1]
-    except (Crash, OSError, ValueError, KeyError, TypeError, select.Refusal) as error:
+    except (*LANE_FAULTS, select.Refusal) as error:
         return [{"code": "unbound-input", "record": None, "reason": f"the lane's evidence cannot be judged again: {error}"}]
-    refusals = [] if receipt == derived else [
-        {"code": "unbound-input", "record": None, "reason": "the receipt differs from the receipt derived from the evidence"}]
+    refusals = [] if reported else [
+        {"code": "unbound-input", "record": None, "reason": "report.json differs from the report derived from the evidence"}]
+    if not same_json(receipt, derived):
+        refusals.append({"code": "unbound-input", "record": None, "reason": "the receipt differs from the receipt derived from the evidence"})
     return refusals + judged
 
 
-def receipt_shaped(receipt):
-    """Whether a saved receipt has the shape aggregation reads: a JSON object whose `ci` is an object or empty, whose
-    `job` and `module` are text or null and whose `executed` is a list of text."""
-    if not isinstance(receipt, dict) or not isinstance(receipt.get("ci") or {}, dict):
-        return False
-    executed = receipt.get("executed", [])
-    return (all(isinstance(receipt.get(name), (str, type(None))) for name in ("job", "module"))
-            and isinstance(executed, list) and all(isinstance(name, str) for name in executed))
+# The top-level receipt fields aggregation reads from a saved receipt before it judges the lane, each with the types its
+# value may have.
+RECEIPT_SHAPES = {"job": (str,), "module": (str, type(None)), "ci": (dict,), "completion": (str,), "revision": (str, type(None)),
+                  "executed": (list,), "executions": (int,)}
 
 
-def saved_refusals(path):
-    """The refusals of the lane's saved `credit.json` at `path`: its `refusals`, a list of records that each name
-    their `code` as text. A missing file or a document of another shape is one `missing-result` refusal."""
-    refusals = dict_of(read_json(path)).get("refusals") if path.is_file() else None
-    if isinstance(refusals, list) and all(isinstance(dict_of(refusal).get("code"), str) for refusal in refusals):
-        return refusals
-    reason = "credit.json holds no list of refusals" if path.is_file() else "no credit.json"
-    return [{"code": "missing-result", "reason": reason}]
+def receipt_shape_gap(receipt):
+    """Why a saved receipt has no shape aggregation and import read, or None: no JSON object, a `RECEIPT_SHAPES`
+    field of another type (a boolean count included), no `job` or an empty one, which names no lane to list the
+    receipt under, an executed name or a `ci` member that is no string or null."""
+    if not isinstance(receipt, dict):
+        return f"receipt.json holds {type(receipt).__name__}, no JSON object"
+    for field, kinds in RECEIPT_SHAPES.items():
+        value = receipt.get(field)
+        if field in receipt and (not isinstance(value, kinds) or isinstance(value, bool)):
+            return f"the receipt's {field} is {type(value).__name__}, not {' or '.join(kind.__name__ for kind in kinds)}"
+    if not receipt.get("job"):
+        return "the receipt names no job"
+    if not all(isinstance(name, str) for name in receipt.get("executed", [])):
+        return "the receipt's executed names hold a value that is no string"
+    if not all(value is None or isinstance(value, str) for value in receipt.get("ci", {}).values()):
+        return "the receipt's ci holds a value that is no string or null"
+    return None
+
+
+@cache
+def lane_guards():
+    """The link and size guards `scripts/acceptance.py` reads lane evidence under: `scripts/hit-gate.py`'s
+    `plain_tree` and its `Refusal`."""
+    return load_script("hit_gate", ROOT / "scripts/hit-gate.py")
+
+
+# The directory of the quint join's raw shard runs inside its artifact.
+QUINT_SHARDS = "shards"
+# The bounds of one lane artifact's reading and of its re-judgment at aggregation: the wall time and the address space,
+# beyond the aggregating process's own, of the child process that runs it.
+REJUDGE_SECONDS = 300
+REJUDGE_BYTES = 4 << 30
+# The largest result one child returns to the aggregating parent; a receipt and its refusals fit well inside it.
+RESULT_BYTES = 64 << 20
+# The wall time one aggregate spends reading and judging lanes: the rust-gate job's 15 minutes less five for the
+# checkout, the artifact download and the steps after it.
+AGGREGATE_SECONDS = 600
+
+
+def contained(call, what, seconds=None):
+    """Return the JSON value of `call()`, run in a forked child process limited to `seconds` (`REJUDGE_SECONDS` when
+    the caller passes none) of wall time and
+    `REJUDGE_BYTES` of address space beyond this process's, or raise `Crash` with the reason it returned none: an
+    exception of any class, a child that ran past the deadline or wrote more than `RESULT_BYTES` and was killed, or
+    one that ended without a result."""
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(reader)
+        code = 1
+        try:
+            pages = int(Path("/proc/self/statm").read_text().split()[0])
+            hard = resource.getrlimit(resource.RLIMIT_AS)[1]
+            soft = pages * os.sysconf("SC_PAGE_SIZE") + REJUDGE_BYTES
+            resource.setrlimit(resource.RLIMIT_AS, (soft if hard == resource.RLIM_INFINITY else min(soft, hard), hard))
+            payload = json.dumps({"value": call()})
+            code = 0
+        except BaseException as error:
+            payload = json.dumps({"fault": f"{type(error).__name__}: {str(error)[:2000]}"})
+        try:
+            with os.fdopen(writer, "w", encoding="utf-8") as pipe:
+                pipe.write(payload)
+        finally:
+            os._exit(code)
+    os.close(writer)
+    seconds = REJUDGE_SECONDS if seconds is None else seconds
+    chunks, read, deadline = [], 0, time.monotonic() + seconds
+    with os.fdopen(reader, "rb") as pipe, selectors.DefaultSelector() as waiting:
+        waiting.register(pipe, selectors.EVENT_READ)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0 or not waiting.select(left):
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                raise Crash(f"{what} ran past {seconds:.0f} s")
+            chunk = os.read(pipe.fileno(), 1 << 16)
+            if not chunk:
+                break
+            read += len(chunk)
+            if read > RESULT_BYTES:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+                raise Crash(f"{what} returned more than {RESULT_BYTES} bytes")
+            chunks.append(chunk)
+    _, status = os.waitpid(pid, 0)
+    try:
+        result = json.loads(b"".join(chunks))
+    except ValueError as error:
+        raise Crash(f"{what} ended with wait status {status} and no result") from error
+    if "fault" in result:
+        raise Crash(f"{what} failed: {result['fault']}")
+    return result["value"]
+
+
+def ingest(evidence, expected):
+    """Read one lane artifact for aggregation: the artifact under `lane_guards`' checks, then the barrier lane's
+    judgment, which derives its receipt, or the saved receipt, whose refusals `recredit` gives later. Return
+    `{"refused": reason}` for an artifact left unread, `{"unread": True}` for one without a receipt, or the receipt
+    and its refusals, None until judged."""
+    guards = lane_guards()
+    try:
+        guards.plain_tree(evidence, f"lane evidence {evidence.name!r}")
+    except guards.Refusal as error:
+        return {"refused": str(error)}
+    present = (evidence / "receipt.json").is_file()
+    saved = read_json(evidence / "receipt.json") if present else None
+    barrier = evidence.name.startswith("evidence-barriers-") or dict_of(saved).get("job") == "barriers"
+    if barrier and (evidence / "report.json").is_file():
+        receipt, refusals = barrier_judgment(evidence, expected["revision"], saved)
+        if (gap := receipt_shape_gap(receipt)) is not None:
+            return {"refused": f"the receipt derived from the barrier lane's evidence: {gap}"}
+        if present and saved is None:
+            refusals.append({"code": "unbound-input", "record": None, "reason": "the lane's receipt.json holds null"})
+        return {"receipt": receipt, "refusals": refusals}
+    if saved is None:
+        return {"unread": True}
+    if (gap := receipt_shape_gap(saved)) is not None:
+        return {"refused": gap}
+    if barrier:
+        return {"receipt": saved, "refusals": [{"code": "unbound-input", "record": None,
+                                                "reason": "the barrier lane's artifact holds no report.json to judge its scan from"}]}
+    return {"receipt": saved, "refusals": None}
+
+
+def rejudged(select, catalog, inventory, receipt, evidence, expected, seconds=None):
+    """`recredit`'s refusals for one lane, run under `contained`'s bounds for at most `seconds`; a judgment that
+    returns none, or no time left to judge, is the lane's own `unbound-input`."""
+    if seconds is not None and seconds <= 0:
+        return [{"code": "unbound-input", "record": None, "reason": f"the aggregate's {AGGREGATE_SECONDS} s ran out before the lane was judged"}]
+    try:
+        return contained(lambda: recredit(select, catalog, inventory, receipt, evidence, expected), f"judging {evidence.name}",
+                         None if seconds is None else min(REJUDGE_SECONDS, seconds))
+    except Crash as error:
+        return [{"code": "unbound-input", "record": None, "reason": f"the lane's evidence cannot be judged again: {error}"}]
 
 
 def aggregate(lanes, event, expected, inventory):
     """The aggregate verdict over the lane evidence under `lanes`: per lane, its executed domain or why it is incomplete.
 
     `expected` holds the `revision`, `run` and `attempt` the workflow passed; a receipt of another attempt is listed
-    and left unread, and one of this attempt credits only when it records all three."""
+    and left unread, and one of this attempt credits only when it records all three. Reading and judging share
+    `AGGREGATE_SECONDS`: each child runs for the smaller of `REJUDGE_SECONDS` and the time left, and an artifact or
+    lane reached after the time ran out is that lane's own refusal, so the report is still written."""
     if not all(expected.get(name) for name in ("revision", "run", "attempt")):
         raise ValueError(f"the aggregate needs a nonempty expected revision, run and attempt: {expected}")
     attempt = expected["attempt"]
     domains = lane_domains(event, inventory)
     select, catalog = load_select_tests(), read_catalog()
-    found, other, unread = {}, [], []
+    found, other, unread, refused = {}, [], [], {}
+    ends = time.monotonic() + AGGREGATE_SECONDS
+    lane_guards()
+    if lanes.is_symlink():
+        raise Crash(f"the lane collection {str(lanes)!r} is a symbolic link")
     for evidence in sorted(path for path in lanes.iterdir() if path.is_dir()) if lanes.is_dir() else []:
-        if (evidence / "receipt.json").is_file():
-            receipt, refusals = read_json(evidence / "receipt.json"), None
-            if not receipt_shaped(receipt):
-                unread.append(evidence.name)
-                continue
-        elif evidence.name.startswith("evidence-barriers-") and (evidence / "report.json").is_file():
-            receipt, refusals = barrier_receipt(evidence)
-        else:
+        left = ends - time.monotonic()
+        if left <= 0:
+            refused[evidence.name] = f"the aggregate's {AGGREGATE_SECONDS} s ran out before the artifact was read"
+            continue
+        try:
+            read = contained(lambda evidence=evidence: ingest(evidence, expected), f"reading {evidence.name}",
+                             min(REJUDGE_SECONDS, left))
+        except Crash as error:
+            refused[evidence.name] = str(error)
+            continue
+        if "refused" in read:
+            refused[evidence.name] = read["refused"]
+            continue
+        if "unread" in read:
             unread.append(evidence.name)
             continue
+        receipt, refusals = read["receipt"], read["refusals"]
         ran = (receipt.get("ci") or {}).get("GITHUB_RUN_ATTEMPT")
         if ran is not None and str(ran) != str(attempt):
             other.append({"lane": evidence.name, "attempt": ran})
             continue
-        if refusals is None and selection_args(receipt.get("job"), receipt.get("module")) is None:
-            refusals = saved_refusals(evidence / "credit.json")
+        if not evidence.name.endswith(f"-{(receipt.get('ci') or {}).get('GITHUB_RUN_ID')}-{ran}"):
+            refusals = [*(refusals or []), {"code": "identity", "record": None,
+                        "reason": f"the artifact {evidence.name} is not of the run and attempt its receipt records"}]
         key = (receipt.get("job"), receipt.get("module"))
         found.setdefault(key, []).append((evidence, receipt, refusals))
     lanes_out, complete = [], True
@@ -2829,7 +3317,9 @@ def aggregate(lanes, event, expected, inventory):
         elif not entries:
             prefix = f"evidence-{job}-{module}-" if job == "loom" else f"evidence-{job}-"
             held = [artifact for artifact in unread if artifact.startswith(prefix)]
-            reason = (f"the lane ran, and its artifact {held[0]} holds no receipt" if held else
+            unsafe = [artifact for artifact in refused if artifact.startswith(prefix)]
+            reason = (f"the lane's artifact {unsafe[0]} is left unread: {refused[unsafe[0]]}" if unsafe else
+                      f"the lane ran, and its artifact {held[0]} holds no receipt" if held else
                       "no receipt: the lane did not run (an unavailable runner, a skipped prerequisite or a missing artifact)")
         elif len(entries) > 1:
             reason = f"{len(entries)} receipts: {[entry[0].name for entry in entries]}"
@@ -2840,7 +3330,7 @@ def aggregate(lanes, event, expected, inventory):
                 reason = gap
             elif receipt.get("completion") != COMPLETED:
                 reason = f"completion {receipt.get('completion')}"
-            elif (refusals := recredit(select, catalog, inventory, receipt, evidence, expected["revision"])
+            elif (refusals := rejudged(select, catalog, inventory, receipt, evidence, expected, ends - time.monotonic())
                   if refusals is None else refusals):
                 reason = f"credit refused: {sorted({refusal['code'] for refusal in refusals})}"
             elif not receipt.get("executions"):
@@ -2884,7 +3374,7 @@ def aggregate_command(lanes, event, expected):
         lines.extend(blocked_lines(entry.get("blocked", {})))
     lines += [f"- `{item['lane']}`: attempt {item['attempt']}, kept and not read" for item in other]
     if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", errors="backslashreplace") as summary:
             summary.write("\n".join(lines) + "\n")
     print("\n".join(lines), file=sys.stderr)
     refusals = [{"code": "incomplete", "record": entry["lane"], "reason": entry["reason"]}
@@ -2932,14 +3422,14 @@ def main(argv=None):
         try:
             expected = {"revision": args.revision, "run": args.run, "attempt": args.run_attempt}
             return aggregate_command(Path(args.lanes), args.event, expected)
-        except (Crash, OSError, ValueError, KeyError, TypeError) as error:
+        except LANE_FAULTS as error:
             print(json.dumps({"command": "aggregate", "code": CRASHED, "credited": False, "refusals": [], "crash": f"{type(error).__name__}: {error}"}))
             return CRASHED
     if args.command != "admit" and (args.job is None or args.evidence is None):
         parser.error(f"{args.command} needs --job and --evidence")
     if args.job in ("loom", *PROFILED) and args.module is None:
         parser.error(f"the {args.job} job needs --module")
-    refusal_types = (Crash, OSError, ValueError, KeyError, TypeError)
+    refusal_types = LANE_FAULTS
     try:
         select = load_select_tests()
         refusal_types += (select.Refusal,)
@@ -2953,32 +3443,77 @@ def main(argv=None):
         if args.command == "admit":
             intake, opened = intake_judgment(catalog, INTAKE)
             ratchet, listed = ratchet_judgment(catalog, CONTROL_LESS)
+            joined = saved_join_only(catalog)
+            if joined:
+                print(f"verify-receipts: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {len(joined)} "
+                      "records, because the evidence-quint upload carries no shard run", file=sys.stderr)
             return emit("admit", admission + intake + ratchet,
                         {"records": len(catalog.get("records", [])), "census_needs_kernel": reported,
-                         "control_less": listed, **opened})
+                         "control_less": listed, SAVED_JOIN_ONLY: joined, **opened})
         revision = args.revision or git_revision()
         if args.read_only and not (args.command == "credit" and args.receipt):
             parser.error("--read-only judges an imported receipt: it needs credit --receipt")
         if not args.read_only:
             Path(args.evidence).mkdir(parents=True, exist_ok=True)
-        imported = []
+        imported, scanned, fallback = [], [], None
+        guards = lane_guards()
+        refusal_types += (guards.Refusal,)
+        if Path(args.evidence).exists():
+            guards.plain_tree(args.evidence, f"lane evidence {args.evidence!r}")
         if args.receipt:
-            receipt = read_json(args.receipt)
-            if args.job in LANE_EVIDENCE:
+            # The imported receipt may lie outside the evidence tree, so its own read refuses a link, a special file
+            # and a file past the guard's byte limit before it parses.
+            try:
+                linked = stat.S_ISLNK(os.lstat(args.receipt).st_mode)
+            except OSError as error:
+                raise Crash(f"unreadable {args.receipt}: {error}") from error
+            if linked:
+                raise guards.Refusal(f"the imported receipt {args.receipt!r} is a symbolic link")
+            try:
+                receipt = json.loads(guards.read_file(args.receipt, "the imported receipt").decode("utf-8"))
+            except (ValueError, RecursionError) as error:
+                raise Crash(f"unreadable {args.receipt}: {error}") from error
+            if (gap := receipt_shape_gap(receipt)) is not None:
+                imported.append({"code": "unbound-input", "record": None, "reason": f"the imported receipt has no receipt's shape: {gap}"})
+                receipt = {}
+            if args.job == "barriers":
+                _, scanned = barrier_judgment(Path(args.evidence), revision, receipt)
+            elif args.job in LANE_EVIDENCE:
                 if args.job in CHECKER_JOBS:
                     derived, reported = derive_checker_receipt(args.job, args.module, args.evidence, revision)
                     if not reported:
                         imported.append({"code": "unbound-input", "record": None, "reason": "report.json differs from the report derived from the evidence"})
                 else:
                     derived = build_receipt(select, args.job, args.module, args.evidence, revision)
-                if {k: v for k, v in receipt.items() if k != "ci"} != {k: v for k, v in derived.items() if k != "ci"}:
+                if not same_json({k: v for k, v in receipt.items() if k != "ci"}, {k: v for k, v in derived.items() if k != "ci"}):
                     imported.append({"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"})
+                if shaped := [name for name, value in receipt.items() if name in derived and value is not None
+                              and derived[name] is not None and type(value) is not type(derived[name])]:
+                    # The refusal keeps the import refused; the records are judged over the receipt the evidence derives.
+                    imported.append({"code": "unbound-input", "record": None, "reason": f"the imported receipt's {shaped} have another shape than the derived receipt's"})
+                    receipt = {**derived, "ci": dict_of(receipt.get("ci"))}
+                fallback = {**derived, "ci": dict_of(receipt.get("ci"))} if imported else None
+        elif args.job == "barriers":
+            receipt, scanned = barrier_judgment(Path(args.evidence), revision)
+            if (gap := receipt_shape_gap(receipt)) is not None:
+                raise Crash(f"the receipt derived from the barrier lane's evidence: {gap}")
+            guards.write_receipt(Path(args.evidence) / "receipt.json", json.dumps(receipt, indent=2, sort_keys=True) + "\n")
         else:
             receipt = build_receipt(select, args.job, args.module, args.evidence, revision)
-            (Path(args.evidence) / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+            guards.write_receipt(Path(args.evidence) / "receipt.json", json.dumps(receipt, indent=2, sort_keys=True) + "\n")
         if args.command == "receipt":
             return emit("receipt", [], {"receipt": str(Path(args.evidence) / "receipt.json"), "completion": receipt["completion"]})
-        records, refusals = ([], admission) if admission else credit(catalog, receipt, args.job, args.module, revision, args.evidence, inventory)
+        if admission or args.job == "barriers":
+            records, refusals = [], admission or scanned
+        else:
+            try:
+                records, refusals = credit(catalog, receipt, args.job, args.module, revision, args.evidence, inventory)
+            except LANE_FAULTS:
+                # An imported receipt that already differs from the derived one and that credit cannot read, a null
+                # nested member for one, is judged over the derived receipt, so the import stays one refusal.
+                if not args.receipt or fallback is None:
+                    raise
+                records, refusals = credit(catalog, fallback, args.job, args.module, revision, args.evidence, inventory)
         refusals = imported + refusals
         extra = {
             "job": args.job, "module": args.module, "obligations": [r["id"] for r in records],
@@ -2988,7 +3523,7 @@ def main(argv=None):
             extra["blocked"] = quint_blocks(catalog)
         if args.read_only:
             return emit("credit", refusals, extra)
-        (Path(args.evidence) / "credit.json").write_text(json.dumps({"refusals": refusals, **extra}, indent=2, sort_keys=True) + "\n")
+        guards.write_receipt(Path(args.evidence) / "credit.json", json.dumps({"refusals": refusals, **extra}, indent=2, sort_keys=True) + "\n")
         lane = f"{args.job} {args.module}" if args.module else args.job
         verdict = f"credited {len(records)}" if not refusals else f"refused {' '.join(sorted({r['code'] for r in refusals}))}; {len(records)} judged"
         if os.environ.get("GITHUB_STEP_SUMMARY"):

@@ -59,6 +59,8 @@ mod disk_contract;
 #[cfg(test)]
 mod disk_contract_control_tests;
 #[cfg(test)]
+mod dropped_posting_tests;
+#[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod fidelity_tests;
@@ -75,13 +77,21 @@ pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
+mod nic_held_return_tests;
+#[cfg(test)]
 mod nic_tests;
+#[cfg(test)]
+mod nvme_status_table_tests;
+#[cfg(test)]
+mod own_record_count_tests;
 mod packet;
 #[cfg(test)]
 mod persistence_contract;
 #[cfg(test)]
 mod persistence_tests;
 mod pool;
+#[cfg(test)]
+mod pool_census_tests;
 #[cfg(test)]
 mod pool_replay_tests;
 #[cfg(test)]
@@ -91,6 +101,8 @@ mod profile;
 mod profile_tests;
 #[cfg(test)]
 mod refused_report_bytes_tests;
+#[cfg(test)]
+mod report_over_bound_tests;
 mod reservation;
 #[cfg(test)]
 mod reserved_completion_tests;
@@ -107,9 +119,23 @@ mod spdk;
 mod status;
 mod table;
 #[cfg(test)]
+mod table_admit_tests;
+#[cfg(test)]
+mod table_cancel_closed_tests;
+#[cfg(test)]
+mod table_capacity_tests;
+#[cfg(test)]
 mod table_charge_tests;
 #[cfg(test)]
+mod table_custody_tests;
+#[cfg(test)]
+mod table_driver_refusal_tests;
+#[cfg(test)]
+mod table_stopped_drain_tests;
+#[cfg(test)]
 mod table_tests;
+#[cfg(test)]
+mod table_unaligned_tests;
 mod torn_write;
 
 pub use arena::{
@@ -146,12 +172,14 @@ pub use profile::{
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;
+pub(crate) use reservation::{
+    AboveBound, held_by_recorded, own_record, parse_above_bound, unheld_among_recorded,
+};
 pub use reservation::{
     EndedPreempt, EndedRefusal, HolderRefusal, LineagePreempt, ReportError, ReservationCommand,
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
-pub(crate) use reservation::{held_by_recorded, own_record, unheld_among_recorded};
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;

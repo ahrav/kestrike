@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -14,7 +15,7 @@ use crate::failover::records::{
 use crate::failover::restart::tests::{shard_now, volume_id};
 use crate::failover::serving::{Cause, Event};
 use crate::failover::takeover::tests::instance_of;
-use crate::host::lane::tests::{Locked, SharedLog, bounds, locked_client};
+use crate::host::lane::tests::{Locked, SharedLog, bounds, landed, landed_or, locked_client};
 use crate::host::lane::{Job, Lane};
 use crate::host::serve::loop_tests::{ROUND_US, Rounds, Stage, TestOwner, staged, staged_over};
 use crate::host::serve::tests::{content, warm_volume_certified};
@@ -1032,8 +1033,8 @@ fn a_view_with_an_unopenable_layout_or_manifest_stops_the_open_with_no_write() {
             match case {
                 "no delta block" => {
                     rewrite::<VolumeRecord>(&store, Key::Volume(volume_id()), |mut volume| {
-                        volume.layout.units = 1 + u64::from(volume.layout.slots)
-                            * u64::from(volume.layout.slot_units);
+                        volume.layout.units = crate::failover::records::FIRST_SLOT_UNIT
+                            + u64::from(volume.layout.slots) * u64::from(volume.layout.slot_units);
                         assert!(volume.layout.check_floor().is_ok());
                         volume
                     });
@@ -1237,19 +1238,22 @@ pub(super) fn on_the_lane_thread(store: &Locked) -> Result<usize, String> {
     }
 }
 
-/// A store that sends on `entered` from the thread that issues a request, then holds the request until `release`
-/// receives `()` or the last sender of `release` drops. The issuing thread panics if `release` stays connected and
-/// receives no signal for `limit`.
+/// A store that sends on `entered` and then raises `holding` from the thread that issues a request, then holds the
+/// request until `release` receives `()` or the last sender of `release` drops. The issuing thread panics if `release`
+/// stays connected and receives no signal for `limit`.
 struct Gated {
     inner: Locked,
     entered: mpsc::Sender<()>,
+    holding: Arc<AtomicBool>,
     release: mpsc::Receiver<()>,
     limit: Duration,
 }
 
 impl Gated {
     fn hold(&self) {
+        // `entered` is sent first, so a wait that `holding` ends finds the entry already on the channel.
         let _ = self.entered.send(());
+        self.holding.store(true, Ordering::Release);
         let held = self.release.recv_timeout(self.limit);
         assert_ne!(held, Err(mpsc::RecvTimeoutError::Timeout), "a held request");
     }
@@ -1309,9 +1313,11 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
         let storage = stage.storage;
         let (entered, entries) = mpsc::channel();
         let (release, held) = mpsc::channel();
+        let holding = Arc::new(AtomicBool::new(false));
         let gated = Gated {
             inner: store.clone(),
             entered,
+            holding: Arc::clone(&holding),
             release: held,
             limit: Duration::from_secs(60),
         };
@@ -1326,7 +1332,11 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
             .unwrap();
             let mut duties = duties_over(lane);
             let served = gets_while_held(&mut stage, (entries, release), |owner, now| {
-                duties.turn(owner, now)
+                let exit = duties.turn(owner, now);
+                // Until the store holds the lane's first request, the turn ends once the lane thread has landed
+                // every job it holds, so the stage's turn bound counts the duties' steps.
+                landed_or(&duties.lane, || holding.load(Ordering::Acquire));
+                exit
             });
             assert_eq!(served, (Exit::Stopped, true, GETS));
             drop(duties.end());
@@ -1337,24 +1347,11 @@ fn gets_are_answered_while_the_lane_holds_a_store_request() {
 
 #[test]
 fn a_threaded_lane_runs_the_whole_open_on_the_lane_thread() {
-    type Turn = (
-        u64,
-        bool,
-        Open,
-        Option<Result<bool, crate::storage::CaptureError>>,
-        bool,
-    );
-    let inline = std::env::var_os("DUTIES_DIAG_INLINE").is_some();
-    let turns: RefCell<Vec<Turn>> =
-        RefCell::new(vec![(u64::MAX, true, Open::Viewing, None, true); 1 << 14]);
-    let count = Cell::new(0_usize);
-    let script_turn = Cell::new((0_u64, false));
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = Locked::of(&stage.store);
         let storage = stage.storage;
         let opened = Cell::new(false);
         std::thread::scope(|scope| {
-            let was = crate::storage::INLINE_RECOVERY.with(|cell| cell.replace(inline));
             let lane = Lane::start(
                 &HostGate::qualified(),
                 scope,
@@ -1363,44 +1360,23 @@ fn a_threaded_lane_runs_the_whole_open_on_the_lane_thread() {
                 CpuSet::current().unwrap(),
             )
             .unwrap();
-            crate::storage::INLINE_RECOVERY.with(|cell| cell.set(was));
             let mut duties = duties_over(lane);
             let (served, _) = stage.serve_until(
-                |_, turn, stop| {
-                    let set = opened.get();
+                |_, _, stop| {
                     if opened.get() {
                         stop.store(true, Ordering::Release);
                     }
-                    script_turn.set((turn, set));
                 },
                 |owner, now| {
                     let exit = duties.turn(owner, now);
-                    let open = duties.open;
-                    let read =
-                        (open == Open::Opened).then(|| storage.with_suffix(|log| log.is_open()));
-                    opened.set(open == Open::Opened && matches!(read, Some(Ok(true))));
-                    let (turn, set) = script_turn.get();
-                    if let Some(slot) = turns.borrow_mut().get_mut(count.get()) {
-                        *slot = (turn, set, open, read, opened.get());
-                    }
-                    count.set(count.get() + 1);
+                    // The turn ends once the lane thread has landed every job it holds, so the stage's turn bound
+                    // counts the open's steps and the read below finds the `capture` mutex free.
+                    landed(&duties.lane);
+                    let log = storage.with_suffix(|log| log.is_open());
+                    let log = log.expect("the capture mutex of a lane between jobs");
+                    opened.set(duties.open == Open::Opened && log);
                     exit
                 },
-            );
-            let mut seen_true = false;
-            let mut false_after_true = false;
-            turns.borrow_mut().truncate(count.get());
-            for (turn, set, open, read, flag) in turns.borrow().iter() {
-                eprintln!(
-                    "DIAG turn={turn} stop_set={set} open={open:?} read={read:?} flag={flag}"
-                );
-                false_after_true |= seen_true && !flag;
-                seen_true |= *flag;
-            }
-            eprintln!(
-                "DIAG exit={:?} inline={inline} turns={} false_after_true={false_after_true}",
-                served.exit,
-                count.get()
             );
             assert_eq!(served.exit, Exit::Stopped);
             drop(duties.end());
@@ -1429,6 +1405,7 @@ fn a_store_call_on_the_owner_thread_answers_no_get_while_the_store_holds_it() {
         let gated = Gated {
             inner: store.clone(),
             entered,
+            holding: Arc::default(),
             release: held,
             limit: Duration::from_millis(50),
         };

@@ -30,7 +30,7 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::storage::gate_fixture::Ticking;
 use crate::storage::gate_fixture::{arena_with, bounds_of, bounds_with, limits};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
-use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
+use crate::storage::store::{Client, Item, Key, Outcome, Store, Tracked, Unavailable, Write};
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::layout;
@@ -43,6 +43,8 @@ struct Logged {
     fail_volume: Rc<Cell<bool>>,
     /// Reads of existing records of the selected kind return malformed bytes at the next version.
     undecodable: Rc<Cell<Option<Undecodable>>>,
+    /// Reads of the selected kind find no record.
+    absent: Rc<Cell<Option<Undecodable>>>,
     shard_reads: Rc<RefCell<Vec<(u64, bool)>>>,
     /// The shard-record write requests the store received, refused ones included.
     shard_writes: Rc<Cell<usize>>,
@@ -78,7 +80,11 @@ impl Store for Logged {
             (key, self.undecodable.get()),
             (Key::Volume(_), Some(Undecodable::Volume)) | (Key::Shard(_), Some(Undecodable::Shard))
         );
-        let item = self.inner.read(key)?;
+        let absent = matches!(
+            (key, self.absent.get()),
+            (Key::Volume(_), Some(Undecodable::Volume)) | (Key::Shard(_), Some(Undecodable::Shard))
+        );
+        let item = self.inner.read(key)?.filter(|_| !absent);
         Ok(match item {
             Some(item) if undecodable => Some(Item {
                 version: item.version.next().expect("a version below the maximum"),
@@ -124,7 +130,7 @@ impl Listing {
         self.0.lock().unwrap().0 = listed;
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.0.lock().unwrap().1
     }
 }
@@ -166,6 +172,7 @@ fn view_duties<'w>(stage: &Stage<'w>, plane: Option<Listing>) -> (ViewDuties<'w>
         fail: Rc::default(),
         fail_volume: Rc::default(),
         undecodable: Rc::default(),
+        absent: Rc::default(),
         shard_reads: Rc::default(),
         shard_writes: Rc::default(),
         before_shard_write: Rc::default(),
@@ -753,12 +760,13 @@ fn periods_refuse_a_listing_held_for_the_settle_floor() {
 fn periods_refuse_a_view_that_outlasts_the_serving_window() {
     let report_us = limits().report_timeout();
     let windowed = |window| bounds_with(limits(), window, 0);
-    let behind_a_listing = report_us + 2_500 + 1_000 + 2 * 500;
+    // A listing deadline of 1_000 above the two volume reads' 800: the listing is the job ahead of the view.
+    let behind_a_listing = report_us + 2_500 + 1_000 + 2 * 400;
     assert_eq!(
-        Periods::new(&windowed(behind_a_listing), 2_500, 60_000, (500, 1_000)),
+        Periods::new(&windowed(behind_a_listing), 2_500, 60_000, (400, 1_000)),
         Err(PeriodRefusal::Window)
     );
-    assert!(Periods::new(&windowed(behind_a_listing + 1), 2_500, 60_000, (500, 1_000)).is_ok());
+    assert!(Periods::new(&windowed(behind_a_listing + 1), 2_500, 60_000, (400, 1_000)).is_ok());
     let behind_a_write_and_a_drop = report_us + 2_500 + 2 * 700 + 2 * 700;
     assert_eq!(
         Periods::new(
@@ -1402,6 +1410,213 @@ fn a_view_record_that_does_not_decode_ends_the_tenure() {
             );
         });
     }
+}
+
+/// A view of an opened tenure whose store read holds no volume record, or no shard record, ends the tenure with
+/// `Rerun(Withdrawn)` on the first such view.
+#[test]
+fn an_absent_view_record_ends_the_tenure() {
+    let mut outcomes = Vec::new();
+    for record in [Undecodable::Volume, Undecodable::Shard] {
+        staged(|mut stage| {
+            let (mut duties, store) = view_duties(&stage, None);
+            let (absent, reads) = (Rc::clone(&store.absent), Rc::clone(&store.shard_reads));
+            let mut from = None;
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    if from.is_some_and(|from| reads.borrow().len() >= from + 4) {
+                        return Some(Exit::Stopped);
+                    }
+                    let idle = duties.open == Open::Opened && duties.viewing.is_none();
+                    if from.is_none() && idle {
+                        absent.set(Some(record));
+                        from = Some(reads.borrow().len());
+                    }
+                    duties.turn(owner, now)
+                },
+            );
+            let from = from.expect("the record went absent");
+            outcomes.push((record, served.exit, reads.borrow().len() - from));
+        });
+    }
+    let withdrawn = Exit::Rerun(Rerun::Withdrawn);
+    let expected = [
+        (Undecodable::Volume, withdrawn.clone(), 1),
+        (Undecodable::Shard, withdrawn, 1),
+    ];
+    assert_eq!(outcomes, expected, "the first such view ended the tenure");
+}
+
+/// A first view whose store read holds no volume record, or no shard record, on a lane client that holds no mark for
+/// the shard yet, ends the tenure with `Rerun(Withdrawn)` before the open builds its set.
+#[test]
+fn a_record_absent_from_the_first_view_ends_the_tenure() {
+    let mut outcomes = Vec::new();
+    for record in [Undecodable::Volume, Undecodable::Shard] {
+        staged(|mut stage| {
+            let (mut duties, store) = view_duties(&stage, None);
+            let reads = Rc::clone(&store.shard_reads);
+            store.absent.set(Some(record));
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    if reads.borrow().len() >= 4 {
+                        return Some(Exit::Stopped);
+                    }
+                    duties.turn(owner, now)
+                },
+            );
+            outcomes.push((record, served.exit, reads.borrow().len(), duties.open));
+        });
+    }
+    let withdrawn = Exit::Rerun(Rerun::Withdrawn);
+    let expected = [
+        (Undecodable::Volume, withdrawn.clone(), 1, Open::Stopped),
+        (Undecodable::Shard, withdrawn, 1, Open::Stopped),
+    ];
+    assert_eq!(outcomes, expected, "the first view ended the tenure");
+}
+
+/// A first view whose shard record sits below the tenure's `(g, E)`, read by a lane client that holds no mark for
+/// the shard, adopted on the turn a force detach withdrew the authority, keeps the flip request: the tenure parks
+/// with `Exit::Retire` and `has_successor` stays false.
+#[test]
+fn a_regressed_first_view_after_a_force_detach_keeps_the_retirement() {
+    staged(|mut stage| {
+        let (mut duties, _) = view_duties(&stage, None);
+        let mut client = store_client(&stage.store);
+        let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        assert!(
+            read.value().attempts > 0,
+            "the staged tenure took over at least once"
+        );
+        let lower = ShardRecord {
+            attempts: read.value().attempts - 1,
+            ..*read.value()
+        };
+        let key = Key::Shard(shard());
+        let value = lower.encoded(&key).unwrap();
+        let expect = read.version();
+        let written = stage
+            .store
+            .clone()
+            .write(&key, &Write::Exact { expect, value });
+        assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+        let (mut detached, mut ended) = (false, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                if !detached && duties.viewing.is_some() {
+                    owner.authority_event(Event::Withdraw(Cause::ForceDetach), now);
+                    detached = true;
+                }
+                let exit = duties.turn(owner, now);
+                if exit.is_some() {
+                    let flip = owner.authority_flip().is_some();
+                    ended = Some((owner.has_successor(), flip, exit.clone()));
+                }
+                exit
+            },
+        );
+        assert!(detached, "the force detach preceded the view's adoption");
+        let (successor, flip, turned) = ended.expect("the turn returned the exit");
+        assert_eq!((successor, flip), (false, true), "the flip request stands");
+        assert_eq!(
+            turned,
+            Some(served.exit.clone()),
+            "the turn names the tenure's exit"
+        );
+        assert!(matches!(served.exit, Exit::Retire(_)), "{:?}", served.exit);
+    });
+}
+
+/// A view whose snapshot holds the own pair's holding Report, taken before a deadline sample recorded a clock fault,
+/// and whose volume read ends the own attach: the poll withdraws on the record, and the withdrawal cause reads the
+/// snapshot as no Report, so the tenure withdraws with `Cause::Unheld` and the view returns no exit.
+#[test]
+fn a_view_across_a_clock_fault_takes_its_withdrawal_cause_from_no_report() {
+    viewed_across_a_fault(false);
+}
+
+#[test]
+#[should_panic(expected = "the view's copy taken before the fault chose no withdrawal cause")]
+fn negative_control_a_view_across_a_clock_fault_keeps_its_copy_for_the_cause() {
+    viewed_across_a_fault(true);
+}
+
+/// The history of a view submitted before a clock fault and adopted after it. `planted` sets the planted defect
+/// under which `Duties::viewed` keeps its snapshot's copy of the Report across the fault.
+fn viewed_across_a_fault(planted: bool) {
+    struct Backward(u64);
+    impl crate::storage::ServingClock for Backward {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0)
+        }
+    }
+    crate::storage::fault_plant::KEEP_COPY.set(planted);
+    staged(|mut stage| {
+        let (mut duties, _) = view_duties(&stage, None);
+        let shared = stage.store.clone();
+        let host = records().holder.host;
+        let (mut phase, mut adopted) = (0, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                match phase {
+                    0 if duties.open == Open::Opened && duties.viewing.is_none() => {
+                        rewrite_volume(&shared, |record| {
+                            let entry = (record.events.iter_mut())
+                                .rfind(|event| event.host == host)
+                                .unwrap();
+                            entry.kind = EventKind::Ended;
+                        });
+                        duties.lane.inline_mut().hold();
+                        phase = 1;
+                    }
+                    1 if duties.viewing.is_some() => {
+                        let (polled, ..) = duties.viewing.as_ref().unwrap();
+                        let polled = polled.as_ref().expect("the snapshot holds a parsed Report");
+                        assert!(
+                            polled.report().entries.iter().any(|entry| entry.holder),
+                            "the own pair holds in the snapshot's Report"
+                        );
+                        let sample = owner.serving_sample();
+                        assert!(polled.report().submitted_at <= sample && sample > 0);
+                        owner.set_serving_clock(Box::new(Backward(sample - 1)));
+                        phase = 2;
+                    }
+                    _ => {}
+                }
+                if phase == 2 {
+                    while duties.lane.inline_mut().release() {}
+                }
+                let exit = duties.turn(owner, now);
+                if phase == 2 && duties.viewing.is_none() {
+                    adopted = Some((exit.clone(), owner.authority_report()));
+                    return Some(Exit::Stopped);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (exit, report) = adopted.expect("the view over the snapshot was adopted");
+        assert_eq!(
+            report.refusal,
+            Some(crate::storage::AuthorityRefusal::Clock),
+            "a deadline sample recorded the clock fault before the view was adopted"
+        );
+        assert_eq!(
+            report.state,
+            State::Withdrawn,
+            "the ended own attach withdrew the tenure"
+        );
+        assert_eq!(
+            (report.withdrawal, exit),
+            (Some(Cause::Unheld), None),
+            "the view's copy taken before the fault chose no withdrawal cause"
+        );
+    });
 }
 
 #[test]

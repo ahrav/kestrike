@@ -6,9 +6,9 @@ use std::rc::Rc;
 use crate::storage::owner_fixture::{
     Device, Fault, Plant, QuiesceMode, SimControl, SimDisk, TestPlatform, arena, forge, invalidate,
     last_read, narrow, one_chain_storage, publish, publish_sequence, reserve, sequence_storage,
-    storage,
+    storage, write_tokens,
 };
-use crate::storage::{BufferArena, CacheVersion, EngineBudget, Storage};
+use crate::storage::{BufferArena, CacheVersion, EngineBudget, QuiesceProgress, Storage};
 use crate::storage::{
     HeaderMismatch, LookupError, ReadRefusal, ReadStatus, Refusal, RefusalReason, SubmitRefusal,
 };
@@ -17,12 +17,12 @@ use super::adapters::fills_written;
 use super::auth::{KeyEntry, KeyError};
 use super::client::{Client, ClientConfig, ClientMemory, SessionState};
 use super::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
-use super::fetch::{FetchConfig, Outcome, Releases};
+use super::fetch::{Decider, FetchConfig, Outcome, Releases};
 use super::frame::{MAX_WINDOW, Status};
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{
-    Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError, TurnSources,
-    lookup_status, read_status, refusal_status,
+    Blockers, Bundle, Keys, MAINTAIN_REST_US, Owner, OwnerConfig, OwnerError, OwnerRekeyError,
+    TurnSources, lookup_status, read_status, refusal_status,
 };
 use super::pace::Shaper;
 pub(crate) use super::packet::test_arena as packet_arena;
@@ -770,17 +770,24 @@ fn a_get_on_a_volume_that_reads_ahead_submits_a_command_ahead_and_delivers_every
     }
 }
 
-/// Submitting a read's last command ends its grant demand even when the volume has spare read-ahead depth; the grant pass stays idle while that command is outstanding.
+/// Submitting a read's last command ends its grant demand even when the volume has spare read-ahead depth; the grant pass stays idle while that command is outstanding. One read command covers the object, so the volume answers the read's grant Exhausted: over a hold of 20 turns and one of 64 on another link seed, no turn schedules a grant pass, the held command stays the device's last read, the volume submits nothing ahead and the GET stays undecided. The hold of no turn is the control: the same GET, its command released at once, completes with the same bytes.
 #[test]
 fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
     let object = payload(4_000, 9);
-    for ahead in [1, 3] {
+    for (held_turns, seed, ahead) in [
+        (20, 15, 1),
+        (20, 15, 3),
+        (64, 16, 1),
+        (64, 16, 3),
+        (0, 15, 1),
+        (0, 15, 3),
+    ] {
         let storage = crate::storage::owner_fixture::storage_reading_ahead_by(8, ahead);
         let buffers = arena(4 * (2 + u32::from(ahead)));
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 15, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -800,7 +807,7 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             .get(key(1), 64, 1 << 20, turn * 100, 5_000_000)
             .unwrap();
         let (token, mut turn) = hold_next_read(&mut client, &mut owner, &control, &net, turn);
-        for _ in 0..20 {
+        for held in 0..held_turns {
             round(&mut [
                 Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(turn)),
                 Act::new(Actor::Client(0), &mut || {
@@ -810,10 +817,25 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             ]);
             assert!(
                 !owner.grant_pending(),
-                "the grant pass idles while the last command is held, {ahead} ahead"
+                "the grant pass idles while the last command is held, after held turn {held} of {held_turns}, {ahead} ahead"
             );
             turn += 1;
         }
+        assert_eq!(
+            last_read(&control),
+            Some(token),
+            "the read's one command stays the last read through {held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(
+            owner.volume_report().reads_ahead,
+            0,
+            "the volume has no command ahead to add for a one-command object, {held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(
+            client.outcome(id),
+            None,
+            "the GET is undecided while its command is held, {held_turns} held turns, {ahead} ahead"
+        );
         control.release(token);
         let mut bytes = Vec::new();
         drive(
@@ -829,8 +851,12 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
             },
         );
         collect(&mut client, id, &mut bytes);
-        assert_eq!(client.outcome(id), Some(Outcome::Complete), "{ahead} ahead");
-        assert_eq!(bytes, object, "{ahead} ahead");
+        assert_eq!(
+            client.outcome(id),
+            Some(Outcome::Complete),
+            "{held_turns} held turns, {ahead} ahead"
+        );
+        assert_eq!(bytes, object, "{held_turns} held turns, {ahead} ahead");
     }
 }
 
@@ -909,9 +935,49 @@ pub(super) fn read_custody(buffers: &BufferArena<TestPlatform>) -> u32 {
     report.count - report.free - report.retired
 }
 
-/// A chunk the receipt passed stays retained while the link holds a reference to it, so with every return withheld a read stops at two buffers, holding no more than two at any turn, whatever the client acknowledged. Once the link returns its references with no further ACK or receive, the owner drops the chunks in its next turns, grants the read's next command and finishes the GET with exact bytes and one version; the request then drains.
+/// Drives the scene from `turn`, for at most 2,000 turns, until the owner holds no live request, no read-response buffer is out of the free stack and the device holds no command, and requires all three. Returns the turn it reached. A scene calls it before its owner closes: `Owner::close` ends every live request and the volume's close ends its waiting reads, so a drain after the close cannot show what a request left held.
+fn settled_with_nothing_held<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    owner: &mut TestOwner<'_, '_, '_>,
+    control: &SimControl,
+    nets: &[Rc<RefCell<Net<'_>>>],
+    buffers: &BufferArena<TestPlatform>,
+    turn: u64,
+) -> u64 {
+    let held = |owner: &TestOwner<'_, '_, '_>| {
+        (
+            owner.census().live(),
+            read_custody(buffers),
+            control.outstanding(),
+        )
+    };
+    let mut turn = turn;
+    for _ in 0..2_000 {
+        if held(owner) == (0, 0, 0) {
+            break;
+        }
+        turn = drive(&mut [&mut *client], owner, control, nets, turn, 1, |_| {
+            false
+        });
+    }
+    assert_eq!(
+        held(owner),
+        (0, 0, 0),
+        "no request is live, no read buffer is in custody and the device holds no command"
+    );
+    turn
+}
+
+/// A chunk the receipt passed stays retained while the link holds a reference to it, so with every return withheld a read stops at two buffers, holding no more than two at any turn and taking no further command, whatever the client acknowledged. Once the link returns its references with no further ACK or receive, the owner drops the chunks in its next turns, grants the read's next command and finishes the GET with exact bytes and one version; the request then drains.
 #[test]
 fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
+    for at_delivery_before_the_turn in [true, false] {
+        a_withheld_return_stops_the_read(at_delivery_before_the_turn);
+    }
+}
+
+/// The run of the test above. The link goes back to returning at delivery before the one observed owner turn when `at_delivery_before_the_turn`, and otherwise after it, so that the turn's own sends are withheld too and return with a second release.
+fn a_withheld_return_stops_the_read(at_delivery_before_the_turn: bool) {
     use super::link::TxRelease;
     let object = payload(45_000, 31);
     let storage = storage(8);
@@ -936,14 +1002,28 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
         .unwrap();
     let mut bytes = Vec::new();
     let mut most = 0;
-    // Shorter than the client's retry budget, so the client still waits.
+    // Three hundred turns are shorter than the client's retry budget, so the client still waits.
     let turn = drive(
         &mut [&mut client],
         &mut owner,
         &control,
         &nets,
         turn,
-        300,
+        200,
+        |clients| {
+            collect(clients[0], id, &mut bytes);
+            most = most.max(read_custody(&buffers));
+            false
+        },
+    );
+    let midway = last_read(&control);
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        100,
         |clients| {
             collect(clients[0], id, &mut bytes);
             most = most.max(read_custody(&buffers));
@@ -961,18 +1041,29 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
         "at most two buffers, both retained for the device"
     );
     assert!(
+        nets[0].borrow().nic_held() > 0,
+        "the link holds references to the acknowledged DATA"
+    );
+    assert!(
         !bytes.is_empty() && bytes.len() < object.len(),
         "the client took what the two buffers held"
     );
     let pending = nets[0].borrow().pending(1);
+    let received = owner.report().received;
     let before = last_read(&control);
+    assert_eq!(
+        before, midway,
+        "the read took no command during the last hundred withheld turns"
+    );
     nets[0].borrow_mut().release_tx();
-    nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    if at_delivery_before_the_turn {
+        nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    }
     // The returns alone restart the read: the owner's next turn drops both chunks and grants the next command before any frame arrives.
     owner.poll(turn * 100);
     assert_eq!(
-        nets[0].borrow().pending(1),
-        pending,
+        (nets[0].borrow().pending(1), owner.report().received),
+        (pending, received),
         "no frame reached the owner"
     );
     assert_ne!(
@@ -981,6 +1072,10 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
         "a dropped chunk let the read's next command go out"
     );
     assert!(read_custody(&buffers) <= 2);
+    if !at_delivery_before_the_turn {
+        nets[0].borrow_mut().release_tx();
+        nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    }
     drive(
         &mut [&mut client],
         &mut owner,
@@ -1013,6 +1108,7 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
         0,
         "the request drained by turn {turn}"
     );
+    assert_eq!(owner.census().live(), 0);
     assert_eq!(read_custody(&buffers), 0);
 }
 
@@ -1203,10 +1299,52 @@ fn a_draining_request_waits_for_its_error_its_read_and_its_device_returns() {
     }
 }
 
-/// A read error with device references out ends the request with a queued ERROR; the request keeps draining while the ERROR waits and while the device holds the chunk, and drains once both end.
-#[test]
-fn a_read_error_with_device_references_out_keeps_the_request_draining() {
-    use super::link::TxRelease;
+/// The owner's requests and the client peer's share after one wait of a read-error run, with the transmit references the link withholds and the client's outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadErrorCheckpoint {
+    requests: super::requests::RequestCensus,
+    share: super::requests::PeerCensus,
+    withheld: usize,
+    outcome: Option<Outcome>,
+}
+
+/// What one read-error run showed: the checkpoint with the ERROR queued, the one after the ERROR was sent, the one after the link returned every transmit reference it withheld, and the read buffers the device or a request still held at the end.
+#[derive(Debug)]
+struct ReadErrorRun {
+    queued: ReadErrorCheckpoint,
+    sent: ReadErrorCheckpoint,
+    returned: ReadErrorCheckpoint,
+    read_custody: u32,
+}
+
+/// Drives the scene for 400 turns from `turn` and reads the checkpoint the wait reached.
+fn read_error_checkpoint<'m>(
+    client: &mut Client<'m, LinkEnd<'m>>,
+    owner: &mut TestOwner<'_, '_, '_>,
+    control: &SimControl,
+    nets: &[Rc<RefCell<Net<'_>>>],
+    id: RequestId,
+    turn: &mut u64,
+) -> ReadErrorCheckpoint {
+    *turn = drive(
+        &mut [&mut *client],
+        owner,
+        control,
+        nets,
+        *turn,
+        400,
+        |_| false,
+    );
+    ReadErrorCheckpoint {
+        requests: owner.census(),
+        share: owner.peer_census(PeerId(0)),
+        withheld: nets[0].borrow().withheld(),
+        outcome: client.outcome(id),
+    }
+}
+
+/// Serves the first chunk of a multi-chunk object under `release`, fails the read's next command with `Kernel(-EIO)` while both link directions block, and reads the three checkpoints, each after 400 turns. The run drops every fixture before it returns, so a test asserts with none alive.
+fn read_error_run(release: super::link::TxRelease) -> ReadErrorRun {
     let object = payload(45_000, 52);
     let storage = storage(8);
     let buffers = arena(8);
@@ -1224,8 +1362,8 @@ fn a_read_error_with_device_references_out_keeps_the_request_draining() {
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net];
     let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    nets[0].borrow_mut().set_tx_release(TxRelease::Withheld);
-    client
+    nets[0].borrow_mut().set_tx_release(release);
+    let id = client
         .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
         .unwrap();
     let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
@@ -1243,52 +1381,121 @@ fn a_read_error_with_device_references_out_keeps_the_request_draining() {
         Fault::Status(crate::storage::DeviceStatus::Kernel(-libc::EIO)),
     );
     control.release(second);
-    let turn = drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        400,
-        |_| false,
-    );
-    assert_eq!(
-        owner.census().draining,
-        1,
-        "the ERROR is queued and the device holds the first chunk"
-    );
-    let queued = owner.census().live();
+    let mut turn = turn;
+    let queued = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
     nets[0].borrow_mut().set_faults(0, Faults::default());
-    let turn = drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        400,
-        |_| false,
+    let sent = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
+    nets[0].borrow_mut().release_tx();
+    let returned = read_error_checkpoint(&mut client, &mut owner, &control, &nets, id, &mut turn);
+    ReadErrorRun {
+        queued,
+        sent,
+        returned,
+        read_custody: read_custody(&buffers),
+    }
+}
+
+/// The census of one draining request and the peer share it holds, or with `draining` 0 the census of no live request and a free share.
+fn read_error_census(
+    draining: u32,
+) -> (super::requests::RequestCensus, super::requests::PeerCensus) {
+    (
+        super::requests::RequestCensus {
+            active: 0,
+            draining,
+            retired: 0,
+        },
+        super::requests::PeerCensus {
+            active: 0,
+            draining,
+        },
+    )
+}
+
+/// Whether a GET ended with the device error, after the first chunk's bytes or before any.
+fn ended_device_error(outcome: Option<Outcome>) -> bool {
+    matches!(
+        outcome,
+        Some(Outcome::Incomplete(Status::DeviceError) | Outcome::Failed(Status::DeviceError))
+    )
+}
+
+/// A read error with device references out ends the request with a queued ERROR; the request keeps draining while the ERROR waits and while the device holds the chunk, and drains once both end. With the NIC's references to the first chunk's DATA withheld, the request keeps its slot and its peer's share while its ERROR is queued and after the ERROR was sent, and frees both once the NIC returns them.
+#[test]
+fn a_read_error_with_device_references_out_keeps_the_request_draining() {
+    let seen = read_error_run(super::link::TxRelease::Withheld);
+    assert!(
+        seen.queued.withheld > 0 && seen.sent.withheld > 0,
+        "the NIC holds the first chunk's DATA while the ERROR is queued and after it was sent: {seen:?}"
     );
     assert_eq!(
-        owner.census().draining,
-        1,
-        "the ERROR went out; the device still holds the chunk"
+        seen.queued.outcome, None,
+        "the ERROR is queued: the client has no ending yet"
     );
-    let sent = owner.census().live();
-    nets[0].borrow_mut().release_tx();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        400,
-        |_| false,
+    assert!(
+        ended_device_error(seen.sent.outcome),
+        "the ERROR was sent: the client's GET ended with the device error: {seen:?}"
     );
-    assert_eq!(owner.census().draining + owner.census().active, 0);
-    let verdict =
-        super::oracle_endpoint_tests::draining_share([queued, sent, owner.census().live()]);
+    assert_eq!(
+        (seen.queued.requests, seen.queued.share),
+        read_error_census(1),
+        "the ERROR is queued and the device holds the first chunk: the request drains with its slot and share"
+    );
+    assert_eq!(
+        (seen.sent.requests, seen.sent.share),
+        read_error_census(1),
+        "the ERROR went out; the device still holds the chunk: the request keeps its slot and share"
+    );
+    assert_eq!(
+        seen.returned.withheld, 0,
+        "the link returned every reference"
+    );
+    assert_eq!(
+        (seen.returned.requests, seen.returned.share),
+        read_error_census(0),
+        "the NIC returned the chunk: the request drained and its share is free"
+    );
+    let verdict = super::oracle_endpoint_tests::draining_share([
+        seen.queued.requests.live(),
+        seen.sent.requests.live(),
+        seen.returned.requests.live(),
+    ]);
     assert!(verdict.satisfies(&[Resources]), "{verdict:?}");
-    assert_eq!(read_custody(&buffers), 0);
+    assert_eq!(seen.read_custody, 0, "no read buffer is held at the end");
+}
+
+/// The sibling of the run above: with each transmit reference returned at delivery, no device holds the chunk once the ERROR was sent, and the request drains then. The share the first run keeps after its ERROR is therefore held for the NIC's reference.
+#[test]
+fn an_errored_read_whose_data_returned_drains_once_its_error_is_sent() {
+    let seen = read_error_run(super::link::TxRelease::AtDelivery);
+    assert_eq!(
+        (seen.queued.withheld, seen.sent.withheld),
+        (0, 0),
+        "the link withholds no reference"
+    );
+    assert_eq!(
+        seen.queued.outcome, None,
+        "the ERROR is queued: the client has no ending yet"
+    );
+    assert_eq!(
+        (seen.queued.requests, seen.queued.share),
+        read_error_census(1),
+        "the request drains with its slot and share while its ERROR is queued"
+    );
+    assert!(
+        ended_device_error(seen.sent.outcome),
+        "the ERROR was sent: the client's GET ended with the device error: {seen:?}"
+    );
+    assert_eq!(
+        (seen.sent.requests, seen.sent.share),
+        read_error_census(0),
+        "the ERROR was sent and no device holds the chunk: the request drained"
+    );
+    assert_eq!(
+        (seen.returned.requests, seen.returned.share),
+        read_error_census(0)
+    );
+    assert_eq!(seen.read_custody, 0, "no read buffer is held at the end");
 }
 
 /// One controller round at `turn`: the link, the client, the device and the owner, in that order. Returns the kinds of the frames queued toward the owner after the client's poll, which the owner's poll receives later in the same round, and the read the owner's poll submitted, if any; holding that read before the device's next tick keeps it outstanding.
@@ -2647,7 +2854,7 @@ fn a_read_before_invalidation_finishes_and_the_next_get_looks_up_afresh() {
     assert_eq!(bytes, object, "the acquired version");
 }
 
-/// An empty object completes with no bytes, and a header corrupted on its way from the device ends the GET with an integrity error and no byte exposed.
+/// An empty object completes with no bytes, and a header corrupted on its way from the device ends the GET with an integrity error and no byte exposed, counted as neither a false positive nor a defect. The refused entry stays in the index: the next GET of the key, its read unharmed, completes with the object's bytes. Each GET retires after its outcome. With the owner still open, no request is then live, no read buffer is in custody and the device holds no command, so the refusal left nothing held; the owner then closes, drains and shuts down.
 #[test]
 fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     let storage = storage(8);
@@ -2685,6 +2892,7 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     );
     assert_eq!(client.outcome(empty), Some(Outcome::Complete));
     assert!(bytes.is_empty());
+    assert!(client.retire(empty), "the GET retires after its outcome");
     let corrupt = client
         .get(key(2), 0, 1 << 20, turn * 100, 30_000_000)
         .unwrap();
@@ -2692,7 +2900,7 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     control.fault(token, Fault::CorruptSuccess);
     control.release(token);
     let mut bytes = Vec::new();
-    drive(
+    let turn = drive(
         &mut [&mut client],
         &mut owner,
         &control,
@@ -2711,24 +2919,117 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     assert!(bytes.is_empty(), "no byte of a corrupt record is exposed");
     assert_eq!(
         (owner.report().false_positives, owner.report().defects),
+        (0, 0),
+        "the corrupted header is refused for a cause other than its key"
+    );
+    assert!(client.retire(corrupt), "the GET retires after its outcome");
+    let again = client
+        .get(key(2), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let mut bytes = Vec::new();
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        5_000,
+        |clients| {
+            collect(clients[0], again, &mut bytes);
+            clients[0].outcome(again).is_some()
+        },
+    );
+    assert_eq!(client.outcome(again), Some(Outcome::Complete));
+    assert!(
+        bytes == object,
+        "the second GET, its read unharmed, completes with the object's bytes"
+    );
+    assert_eq!(
+        (owner.report().false_positives, owner.report().defects),
         (0, 0)
+    );
+    assert!(client.retire(again), "the GET retires after its outcome");
+    // Before the close, which would end a request or a read the refusal left behind.
+    let turn = settled_with_nothing_held(&mut client, &mut owner, &control, &nets, &buffers, turn);
+    let _ = owner.close(turn * 100);
+    assert!(
+        shut_down(owner, &mut [&mut client], &control, &nets, turn).is_some(),
+        "the owner drained and shut down"
     );
 }
 
-/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect.
-#[test]
-fn a_fingerprint_false_positive_answers_missing() {
-    let object = payload(5_000, 12);
-    let storage = one_chain_storage();
+/// What a GET reads and what the device holds for it.
+#[derive(Debug, Clone, Copy)]
+enum KeyRead {
+    /// A one-extent object; the index gives a stranger key that object's fingerprint, and the GET names the stranger key, so the key mismatch is at the first extent.
+    FirstExtentStranger,
+    /// The same one-extent object with no forged fingerprint, read under its own key.
+    FirstExtentOwnKey,
+    /// A three-extent object whose second extent's header names another key, read under its own key, so the key mismatch is at a later extent.
+    LaterExtentStranger,
+    /// The same three-extent object with every header naming its key.
+    EveryExtentOwnKey,
+    /// A three-extent object whose first extent is sealed under another allocation word, read under its own key, so its first header names the key and is refused for another cause.
+    FirstExtentAllocation,
+}
+
+/// What one GET of a key read showed: its outcome, the bytes the client was handed, and the owner's false-positive and defect counts once it ended.
+type KeyGet = (Option<Outcome>, Vec<u8>, (u64, u64));
+
+/// [`key_reads`] for one GET: its outcome, the bytes the client was handed, the object on the device, and the owner's false-positive and defect counts.
+fn key_read(read: KeyRead) -> (Option<Outcome>, Vec<u8>, Vec<u8>, (u64, u64)) {
+    let (mut gets, object) = key_reads(read, 1);
+    let (outcome, bytes, counted) = gets.remove(0);
+    (outcome, bytes, object, counted)
+}
+
+/// Publishes `read`'s object, starts an owner over it with the client endpoint as its one peer and serves `gets` GETs of the whole object, one after the other, each retired once it ended. With the owner still open, no request is then live, no read buffer is in custody and the device holds no command. Returns what each GET showed and the object on the device, after the owner closed, drained and shut down.
+///
+/// Each test serves its GETs from one storage: `publish_sequence` writes its extents' headers under the fixture's constant session, which is the session of the first storage a test's thread opens, and a second storage in the same test would refuse those headers at the first extent.
+fn key_reads(read: KeyRead, gets: usize) -> (Vec<KeyGet>, Vec<u8>) {
+    let sequence = matches!(
+        read,
+        KeyRead::LaterExtentStranger | KeyRead::EveryExtentOwnKey | KeyRead::FirstExtentAllocation
+    );
+    let storage = if sequence {
+        sequence_storage()
+    } else {
+        one_chain_storage()
+    };
     let buffers = arena(8);
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let (client_end, owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
-    let (owner_key, stranger) = (key(0x11), key(0x12));
     let mut device = Device::new(&storage, &buffers);
-    publish(&storage, &mut device, &owner_key, 0, &object);
-    forge(&storage, &owner_key, &stranger);
+    let (owner_key, stranger) = (key(0x11), key(0x12));
+    let (asked, object) = match read {
+        KeyRead::FirstExtentStranger | KeyRead::FirstExtentOwnKey => {
+            let object = payload(5_000, 12);
+            publish(&storage, &mut device, &owner_key, 0, &object);
+            if matches!(read, KeyRead::FirstExtentOwnKey) {
+                (owner_key, object)
+            } else {
+                forge(&storage, &owner_key, &stranger);
+                (stranger, object)
+            }
+        }
+        KeyRead::LaterExtentStranger
+        | KeyRead::EveryExtentOwnKey
+        | KeyRead::FirstExtentAllocation => {
+            let plant = match read {
+                KeyRead::LaterExtentStranger => {
+                    Some(Plant::Identity(1, |identity| identity.key[0] ^= 1))
+                }
+                KeyRead::FirstExtentAllocation => {
+                    Some(Plant::Identity(0, |identity| identity.allocation ^= 1))
+                }
+                _ => None,
+            };
+            let object = publish_sequence(&storage, &mut device, &owner_key, 3, 0, plant);
+            (owner_key, object)
+        }
+    };
     let Device { volume, control } = device;
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -2755,29 +3056,76 @@ fn a_fingerprint_false_positive_answers_missing() {
     .unwrap();
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net];
-    let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    let id = client
-        .get(stranger, 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    let mut bytes = Vec::new();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        5_000,
-        |clients| {
-            collect(clients[0], id, &mut bytes);
-            clients[0].outcome(id).is_some()
-        },
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let mut seen = Vec::new();
+    for _ in 0..gets {
+        let id = client
+            .get(asked, 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            60_000,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        let outcome = client.outcome(id);
+        assert!(
+            outcome.is_none() || client.retire(id),
+            "the GET retires after its outcome"
+        );
+        let report = owner.report();
+        seen.push((outcome, bytes, (report.false_positives, report.defects)));
+    }
+    // Before the close, which would end a request or a read a GET left behind.
+    let turn = settled_with_nothing_held(&mut client, &mut owner, &control, &nets, &buffers, turn);
+    let _ = owner.close(turn * 100);
+    assert!(
+        shut_down(owner, &mut [&mut client], &control, &nets, turn).is_some(),
+        "the owner drained and shut down"
     );
-    assert_eq!(client.outcome(id), Some(Outcome::Missing));
-    assert!(bytes.is_empty());
-    assert_eq!(
-        (owner.report().false_positives, owner.report().defects),
-        (1, 0)
-    );
+    (seen, object)
+}
+
+/// A lookup that finds another key's object through a shared fingerprint ends `Missing` with no byte exposed, counted as a false positive and not a defect. A second GET of the stranger key ends the same way and counts a second false positive.
+#[test]
+fn a_fingerprint_false_positive_answers_missing() {
+    let (gets, _) = key_reads(KeyRead::FirstExtentStranger, 2);
+    for (at, (outcome, bytes, counted)) in gets.into_iter().enumerate() {
+        assert_eq!(outcome, Some(Outcome::Missing), "GET {at}");
+        assert!(bytes.is_empty(), "GET {at}");
+        assert_eq!(counted, (at as u64 + 1, 0), "GET {at}");
+    }
+}
+
+/// A first-extent header sealed under another allocation word names the object's key and is refused for another cause: each of two GETs ends `IntegrityError` with no byte handed out, counted as neither a false positive nor a defect. Only a first header that names another key answers `Missing`.
+#[test]
+fn a_first_header_sealed_under_another_allocation_ends_integrity_error_twice() {
+    let (gets, _) = key_reads(KeyRead::FirstExtentAllocation, 2);
+    for (at, (outcome, bytes, counted)) in gets.into_iter().enumerate() {
+        assert_eq!(
+            outcome,
+            Some(Outcome::Failed(Status::IntegrityError)),
+            "GET {at}"
+        );
+        assert!(bytes.is_empty(), "GET {at}");
+        assert_eq!(counted, (0, 0), "GET {at}");
+    }
+}
+
+/// The same one-extent object with no forged fingerprint, read under its own key, completes with the whole object handed out and neither a false positive nor a defect counted.
+#[test]
+fn the_same_one_extent_get_with_no_key_mismatch_completes_and_counts_nothing() {
+    let (outcome, bytes, object, counted) = key_read(KeyRead::FirstExtentOwnKey);
+    assert_eq!(outcome, Some(Outcome::Complete));
+    assert!(bytes == object, "the whole object");
+    assert_eq!(counted, (0, 0));
 }
 
 /// A GET of an object whose second extent is sealed under another key
@@ -2787,68 +3135,23 @@ fn a_fingerprint_false_positive_answers_missing() {
 /// extent, not a fingerprint collision.
 #[test]
 fn a_wrong_key_at_a_later_extent_answers_integrity_error_after_the_first_extent() {
-    let storage = sequence_storage();
-    let buffers = arena(8);
-    let receive = pool();
-    let client_pool = pool();
-    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
-    let mut device = Device::new(&storage, &buffers);
-    let plant = Plant::Identity(1, |identity| identity.key[0] ^= 1);
-    let payload = publish_sequence(&storage, &mut device, &key(1), 3, 0, Some(plant));
-    let Device { volume, control } = device;
-    let cache = storage.issue_cache().unwrap();
-    let registration = cache.register().unwrap();
-    let keys = Keys {
-        principals: &PRINCIPALS[..1],
-        entries: &entries()[..1],
-        epoch: 1,
-        put: &[],
-    };
-    let bundle = Bundle {
-        cache,
-        registration,
-        volume,
-    };
-    let mut owner = Owner::start(
-        OWNER,
-        bundle,
-        keys,
-        Mux::new(vec![owner_end]),
-        &receive,
-        &mut EngineBudget::new(1 << 26),
-    )
-    .map_err(|refused| refused.error)
-    .unwrap();
-    let mut client = client(0, &client_pool, &releases, client_end);
-    let nets = [net];
-    let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    let id = client
-        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    let mut bytes = Vec::new();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        20_000,
-        |clients| {
-            collect(clients[0], id, &mut bytes);
-            clients[0].outcome(id).is_some()
-        },
-    );
-    assert_eq!(
-        client.outcome(id),
-        Some(Outcome::Incomplete(Status::IntegrityError))
-    );
+    let (outcome, bytes, object, counted) = key_read(KeyRead::LaterExtentStranger);
+    assert_eq!(outcome, Some(Outcome::Incomplete(Status::IntegrityError)));
     let first = crate::storage::EXTENT_PAYLOAD as usize;
-    assert!(bytes == payload[..first], "the first extent alone");
-    assert_eq!(
-        (owner.report().false_positives, owner.report().defects),
-        (0, 0)
+    assert!(
+        object.len() > first && bytes == object[..first],
+        "the first extent alone"
     );
+    assert_eq!(counted, (0, 0));
+}
+
+/// The same three-extent object with every header naming its key completes with the whole object handed out and neither a false positive nor a defect counted.
+#[test]
+fn the_same_three_extent_get_with_no_key_mismatch_completes_and_counts_nothing() {
+    let (outcome, bytes, object, counted) = key_read(KeyRead::EveryExtentOwnKey);
+    assert_eq!(outcome, Some(Outcome::Complete));
+    assert!(bytes == object, "the whole object");
+    assert_eq!(counted, (0, 0));
 }
 
 /// A volume lost under a GET answers it `OwnerUnavailable`, closes admission so a later GET is refused the same way without a read, and counts no defect.
@@ -3175,6 +3478,63 @@ fn storage_outcomes_map_to_their_wire_statuses() {
             ReadStatus::HeaderMismatch(HeaderMismatch::ForeignSession {
                 found: 1 << 32 | 6,
                 reader: 1 << 32 | 4,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::Truncated { len: 8, needed: 64 }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::Version { found: 9 }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::Lengths {
+                metadata_len: 1,
+                body_len: 2,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::ExtentLength {
+                expected: 4_096,
+                found: 512,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::ChunkParameters {
+                chunk_len: 3,
+                chunk_count: 5,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::HeaderCrc {
+                stored: 1,
+                computed: 2,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::ExtentIndex {
+                expected: 0,
+                found: 1,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::Offset {
+                expected: 0,
+                found: 4_096,
+            }),
+            Status::IntegrityError,
+        ),
+        (
+            ReadStatus::HeaderMismatch(HeaderMismatch::ContextCrc {
+                stored: 1,
+                computed: 2,
             }),
             Status::IntegrityError,
         ),
@@ -4351,62 +4711,302 @@ fn shutdown_from_every_state_releases_only_after_the_drain() {
     }
 }
 
+/// The rounds a shutdown run turns after the close where its test names no other count, 100 us apiece.
+const SHUTDOWN_ROUNDS: u64 = 1_000;
+
+/// What one shutdown run saw after the close and its rounds.
+#[derive(Debug)]
+struct ShutdownSeen {
+    /// `Owner::blockers` before the shutdown call.
+    blocked: Option<Blockers>,
+    /// The commands the device held before the shutdown call.
+    held_before: usize,
+    /// The proof `Owner::shutdown` returned with the driver.
+    returned: Option<crate::storage::Quiesced>,
+    /// The blockers `Owner::shutdown` refused with, and whether the owner it handed back reports the same.
+    refused: Option<(Blockers, bool)>,
+    /// The commands the device held after the shutdown call.
+    held_after: usize,
+}
+
+/// Starts an owner over a simulated device, opens one session, sends one GET and holds the GET's device read at the device; the object and the link draw from `seed`.
+/// The run then sets the device's quiesce mode to `mode`, closes the owner, turns the link, the client, the device and the owner for `rounds` rounds and calls `Owner::shutdown`; `returns` releases the held read after the close, so the device completes it.
+/// Each run reduces what it saw to a `ShutdownSeen` value and lets its fixtures go before any assertion runs.
+fn shutdown_with_a_held_get(
+    seed: u64,
+    rounds: u64,
+    mode: QuiesceMode,
+    returns: bool,
+) -> ShutdownSeen {
+    let object = payload(30_000, seed);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    client
+        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    control.set_quiesce(mode);
+    let _ = owner.close(turn * 100);
+    if returns {
+        control.release(token);
+    }
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        rounds,
+        |_| false,
+    );
+    read_shutdown(owner, &control)
+}
+
+/// Runs the close and `SHUTDOWN_ROUNDS` rounds under `mode` on an owner that has no request: the owner opens no session, a local fill streams through it and the fill's first write is held at the device.
+fn shutdown_without_a_request(mode: QuiesceMode) -> ShutdownSeen {
+    let filled = payload(9_000, 43);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let (_client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    let nets = [net];
+    let mut fill = reserve(&storage, &key(2), 0, filled.len()).expect("a fill");
+    let written = write_tokens(&control).len();
+    let mut taken = 0;
+    while write_tokens(&control).len() == written {
+        assert!(taken < filled.len(), "premise: the fill submits a write");
+        let took = owner
+            .receive_fill(
+                &mut fill,
+                &filled[taken..(taken + 4096).min(filled.len())],
+                &mut crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX),
+            )
+            .expect("the fill takes its bytes");
+        // No turn runs between the calls, so a call that takes nothing is never followed by progress.
+        assert!(
+            took > 0,
+            "premise: the fill takes bytes until it submits a write"
+        );
+        taken += took;
+    }
+    control.hold(write_tokens(&control)[written]);
+    control.set_quiesce(mode);
+    let _ = owner.close(0);
+    drive(
+        &mut [],
+        &mut owner,
+        &control,
+        &nets,
+        1,
+        SHUTDOWN_ROUNDS,
+        |_| false,
+    );
+    let seen = read_shutdown(owner, &control);
+    fill.abort();
+    seen
+}
+
+/// Reads the owner's blockers and the device, calls `Owner::shutdown` and reads the device again.
+fn read_shutdown(owner: TestOwner<'_, '_, '_>, control: &SimControl) -> ShutdownSeen {
+    let blocked = owner.blockers();
+    let held_before = control.pending();
+    let (returned, refused) = match owner.shutdown() {
+        Ok(shutdown) => {
+            let _driver: SimDisk = shutdown.disk;
+            (Some(shutdown.proof), None)
+        }
+        Err(kept) => {
+            let (owner, blockers) = *kept;
+            let whole = owner.blockers() == Some(blockers);
+            (None, Some((blockers, whole)))
+        }
+    };
+    ShutdownSeen {
+        blocked,
+        held_before,
+        returned,
+        refused,
+        held_after: control.pending(),
+    }
+}
+
+/// Checks a run whose device kept the held read and never proved its stop: `Owner::shutdown` must return `Err` with the owner whole, the request still counted live, a progress short of `Quiesced`, and the command still at the device.
+/// The held read keeps its request live, and a live request refuses the shutdown whatever the device answered; the mode decides the progress the owner records, which the caller names as `progress`.
+fn a_held_get_refuses_the_driver(
+    seed: u64,
+    rounds: u64,
+    mode: QuiesceMode,
+    progress: QuiesceProgress,
+) {
+    let seen = shutdown_with_a_held_get(seed, rounds, mode, false);
+    assert!(
+        seen.returned.is_none(),
+        "{mode:?}: Owner::shutdown returned the driver with the proof {:?} while the device held {} \
+         command(s) and had not proven its stop: {seen:?}",
+        seen.returned,
+        seen.held_after,
+    );
+    let blocked = seen
+        .blocked
+        .unwrap_or_else(|| panic!("{mode:?}: the owner stays blocked after the close: {seen:?}"));
+    assert_eq!(
+        blocked.census.live(),
+        1,
+        "{mode:?}: the held request is still counted live: {seen:?}"
+    );
+    assert!(
+        !matches!(blocked.quiesce, Some(QuiesceProgress::Quiesced(_))),
+        "{mode:?}: the progress stays short of Quiesced: {seen:?}"
+    );
+    assert_eq!(
+        blocked.quiesce,
+        Some(progress),
+        "{mode:?}: the progress is the one this mode's quiesce leaves: {seen:?}"
+    );
+    assert_eq!(
+        seen.refused,
+        Some((blocked, true)),
+        "{mode:?}: the refusal names the same blockers and hands the owner back whole: {seen:?}"
+    );
+    assert!(
+        seen.held_before >= 1 && seen.held_after >= 1,
+        "{mode:?}: the device still holds the command: {seen:?}"
+    );
+}
+
+/// Shutdown returns the driver only after quiescence, preserving device and arena lifetime ordering: a device that fails its quiesce and keeps the held read gets no driver back.
+#[test]
+fn a_failed_quiesce_never_returns_the_driver_while_the_device_holds_a_command() {
+    a_held_get_refuses_the_driver(
+        41,
+        SHUTDOWN_ROUNDS,
+        QuiesceMode::Failed(Some(libc::EIO)),
+        QuiesceProgress::Unproven {
+            outstanding: 1,
+            code: Some(libc::EIO),
+        },
+    );
+}
+
+/// The same for a device that never proves its quiesce.
+#[test]
+fn an_unproven_quiesce_never_returns_the_driver_while_the_device_holds_a_command() {
+    a_held_get_refuses_the_driver(
+        41,
+        SHUTDOWN_ROUNDS,
+        QuiesceMode::Unproven,
+        QuiesceProgress::Draining { outstanding: 1 },
+    );
+}
+
+/// Checks a run with no request whose device kept the held write and never proved its stop: the quiesce refuses with nothing else in its way.
+/// `Owner::blockers` must still name the owner blocked, with no request live and the progress `progress`, and `Owner::shutdown` must return `Err` with the owner whole and the write still at the device.
+fn the_quiesce_alone_refuses_the_driver(mode: QuiesceMode, progress: QuiesceProgress) {
+    let seen = shutdown_without_a_request(mode);
+    assert!(
+        seen.returned.is_none(),
+        "{mode:?}: Owner::shutdown returned the driver with the proof {:?} while the device held {} \
+         command(s) and had not proven its stop: {seen:?}",
+        seen.returned,
+        seen.held_after,
+    );
+    let blocked = seen.blocked.unwrap_or_else(|| {
+        panic!("{mode:?}: the unproven quiesce keeps the owner blocked: {seen:?}")
+    });
+    assert_eq!(
+        (blocked.open, blocked.census.live()),
+        (false, 0),
+        "{mode:?}: premise: the owner is closed and counts no request: {seen:?}"
+    );
+    assert_eq!(
+        blocked.quiesce,
+        Some(progress),
+        "{mode:?}: the progress is the one this mode's quiesce leaves: {seen:?}"
+    );
+    assert_eq!(
+        seen.refused,
+        Some((blocked, true)),
+        "{mode:?}: the refusal names the same blockers and hands the owner back whole: {seen:?}"
+    );
+    assert!(
+        seen.held_before >= 1 && seen.held_after >= 1,
+        "{mode:?}: the device still holds the write: {seen:?}"
+    );
+}
+
+#[test]
+fn a_failed_quiesce_alone_never_returns_the_driver_of_an_owner_with_no_request() {
+    the_quiesce_alone_refuses_the_driver(
+        QuiesceMode::Failed(Some(libc::EIO)),
+        QuiesceProgress::Unproven {
+            outstanding: 1,
+            code: Some(libc::EIO),
+        },
+    );
+}
+
+#[test]
+fn an_unproven_quiesce_alone_never_returns_the_driver_of_an_owner_with_no_request() {
+    the_quiesce_alone_refuses_the_driver(
+        QuiesceMode::Unproven,
+        QuiesceProgress::Draining { outstanding: 1 },
+    );
+}
+
+/// The counterpart: the same steps with a held GET on a device that returns the command, the hold released after the close.
+/// `Owner::shutdown` must return the driver with the proof `Quiesced::AllReturned` once the device holds nothing.
+#[test]
+fn a_device_that_returns_the_command_hands_back_the_driver_with_a_quiesce_proof() {
+    let seen = shutdown_with_a_held_get(41, SHUTDOWN_ROUNDS, QuiesceMode::AllReturned, true);
+    assert_eq!(
+        seen.blocked, None,
+        "nothing blocks the owner once the device returned the command: {seen:?}"
+    );
+    assert_eq!(
+        seen.held_before, 0,
+        "the device holds no command before the shutdown: {seen:?}"
+    );
+    assert_eq!(
+        seen.returned,
+        Some(crate::storage::Quiesced::AllReturned),
+        "the shutdown returns the driver with its proof: {seen:?}"
+    );
+    assert_eq!(seen.refused, None, "{seen:?}");
+}
+
 /// A quiesce the device never proves, or one it fails, leaves the owner blocked with every custody kept: the held request stays live, the progress stays short of `Quiesced`, and release never runs.
 #[test]
 fn a_failed_quiesce_reports_its_blockers_and_keeps_custody() {
-    for mode in [QuiesceMode::Unproven, QuiesceMode::Failed(Some(libc::EIO))] {
-        let object = payload(30_000, 25);
-        let storage = storage(8);
-        let buffers = arena(8);
-        let receive = pool();
-        let client_pool = pool();
-        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 25, [Faults::default(); 2]);
-        let (mut owner, control) = start(
-            &storage,
-            &buffers,
-            &receive,
-            &[(key(1), 0, &object)],
-            vec![owner_end],
-        );
-        let mut client = client(0, &client_pool, &releases, client_end);
-        let nets = [net];
-        let turn = open(&mut client, &mut owner, &control, &nets, 0);
-        client
-            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-            .unwrap();
-        let (_token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
-        control.set_quiesce(mode);
-        let _ = owner.close(turn * 100);
-        let turn = drive(
-            &mut [&mut client],
-            &mut owner,
-            &control,
-            &nets,
-            turn,
-            200,
-            |_| false,
-        );
-        let blockers = owner.blockers().expect("the owner stays blocked");
-        assert_eq!(
-            blockers.census.active + blockers.census.draining,
-            1,
-            "{mode:?}: the held request keeps its custody"
-        );
-        assert!(
-            !matches!(
-                blockers.quiesce,
-                Some(crate::storage::QuiesceProgress::Quiesced(_))
-            ),
-            "{mode:?}: {blockers:?}"
-        );
-        let (owner, again) = *owner
-            .shutdown()
-            .err()
-            .expect("release never runs before a proven drain");
-        assert_eq!(again.census, blockers.census);
-        drop((owner, turn));
-    }
+    a_held_get_refuses_the_driver(
+        25,
+        200,
+        QuiesceMode::Unproven,
+        QuiesceProgress::Draining { outstanding: 1 },
+    );
+    a_held_get_refuses_the_driver(
+        25,
+        200,
+        QuiesceMode::Failed(Some(libc::EIO)),
+        QuiesceProgress::Unproven {
+            outstanding: 1,
+            code: Some(libc::EIO),
+        },
+    );
 }
 
 /// A warm re-key of a quiescent owner keeps its bundle, its charges and its PUT grant: the old key's session no longer serves, a client under the new key bootstraps, and a resident object serves again; a re-key with a live request is refused.
@@ -5081,11 +5681,11 @@ fn a_cold_restart_changes_the_session_and_starts_cold() {
     );
 }
 
-/// With maintenance funded, the first turn runs one storage maintenance call within its work steps; a call that finds no more work rests the stage for `MAINTAIN_REST_US` microseconds of turn time, an invalidation forwarded through the owner ends the rest so the next turn calls again, and zero work keeps the stage idle.
+/// With maintenance funded, the first turn runs one storage maintenance call within its work steps; a call that finds no more work rests the stage for `MAINTAIN_REST_US` microseconds of turn time, an invalidation forwarded through the owner, inside the first rest or a later one, clears the rest deadline so the next turn, still inside the rest, calls again, and zero work keeps the stage idle.
 #[test]
 fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
     let object = payload(900, 31);
-    for funded in [true, false] {
+    for (funded, invalidates_in_the_first_rest) in [(true, false), (true, true), (false, false)] {
         let storage = storage(8);
         let buffers = arena(8);
         let receive = pool();
@@ -5143,10 +5743,48 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
             now += 100;
         }
         let rested_at = rested_at.expect("the storage reports no more work within twenty turns");
-        assert!(rested_at >= 100, "the first turn calls");
         let calls = owner.report().maintained;
+        assert!(rested_at >= 100 && calls >= 1, "the first turn calls");
         // The clean call ran on the turn before the first rested one.
         let rest_ends = rested_at - 100 + MAINTAIN_REST_US;
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            Some(rest_ends),
+            "the rest runs MAINTAIN_REST_US from the last call's turn"
+        );
+        assert!(
+            rested_at + 100 < rest_ends,
+            "the next turn lies inside the rest"
+        );
+        if invalidates_in_the_first_rest {
+            owner
+                .invalidate(&key(1), 2, &mut crate::storage::WorkBudget::new(1024))
+                .expect("the object is resident");
+            assert_eq!(
+                owner.maintain_rest_until_us(),
+                None,
+                "a successful owner-forwarded invalidation clears the first rest's deadline"
+            );
+            owner.poll(rested_at + 100);
+            assert_eq!(
+                owner.report().maintained,
+                calls + 1,
+                "an invalidation inside the first rest ends it: the next turn calls"
+            );
+            assert_eq!(owner.report().maintenance_refused, 0);
+            continue;
+        }
+        owner.poll(rested_at + 100);
+        assert_eq!(
+            owner.report().maintained,
+            calls,
+            "the next turn, inside the rest, makes no call"
+        );
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            Some(rest_ends),
+            "the rest deadline stands"
+        );
         owner.poll(rest_ends - 1);
         assert_eq!(
             owner.report().maintained,
@@ -5168,6 +5806,11 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
         owner
             .invalidate(&key(1), 2, &mut crate::storage::WorkBudget::new(1024))
             .expect("the object is resident");
+        assert_eq!(
+            owner.maintain_rest_until_us(),
+            None,
+            "a successful owner-forwarded invalidation clears the rest deadline"
+        );
         owner.poll(rest_ends + 2);
         assert_eq!(
             owner.report().maintained,
@@ -5483,76 +6126,90 @@ fn a_read_past_a_released_request_slot_keeps_its_grants() {
 }
 
 /// A re-handshake under the client's same boot nonce replaces its session, and the client ends the replaced session's requests without a CANCEL, so the owner ends them too: the request whose read the device holds turns draining, the drain then frees its slot, and a GET under the new session on the same wire slot completes.
+/// The replaced request's end is the client's own: its terminal names the session as its decider and is censored. The history runs for a 30,000-byte and for a 900-byte object.
 #[test]
 fn a_same_boot_session_replacement_ends_the_replaced_requests() {
-    let object = payload(30_000, 31);
-    let storage = storage(8);
-    let buffers = arena(8);
-    let receive = pool();
-    let client_pool = pool();
-    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
-    let (mut owner, control) = start(
-        &storage,
-        &buffers,
-        &receive,
-        &[(key(1), 0, &object)],
-        vec![owner_end],
-    );
-    let mut client = client(0, &client_pool, &releases, client_end);
-    let nets = [net];
-    let turn = open(&mut client, &mut owner, &control, &nets, 0);
-    let replaced = client
-        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
-    let turn = open(&mut client, &mut owner, &control, &nets, turn);
-    assert_eq!(
-        client.outcome(replaced),
-        Some(Outcome::Failed(Status::SessionMismatch))
-    );
-    assert_eq!(
-        owner.census().active,
-        0,
-        "the replaced session's request ended"
-    );
-    assert_eq!(
-        owner.census().draining,
-        1,
-        "the held read keeps its custody"
-    );
-    control.release(token);
-    let turn = drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        50,
-        |_| false,
-    );
-    assert_eq!(owner.census().active + owner.census().draining, 0);
-    assert!(client.retire(replaced));
-    let successor = client
-        .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
-        .unwrap();
-    assert_eq!(successor.slot(), replaced.slot());
-    let mut bytes = Vec::new();
-    drive(
-        &mut [&mut client],
-        &mut owner,
-        &control,
-        &nets,
-        turn,
-        5_000,
-        |clients| {
-            collect(clients[0], successor, &mut bytes);
-            clients[0].outcome(successor).is_some()
-        },
-    );
-    collect(&mut client, successor, &mut bytes);
-    assert_eq!(client.outcome(successor), Some(Outcome::Complete));
-    assert_eq!(bytes, object);
+    for size in [30_000, 900] {
+        let object = payload(size, 31);
+        let storage = storage(8);
+        let buffers = arena(8);
+        let receive = pool();
+        let client_pool = pool();
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+        let (mut owner, control) = start(
+            &storage,
+            &buffers,
+            &receive,
+            &[(key(1), 0, &object)],
+            vec![owner_end],
+        );
+        let mut client = client(0, &client_pool, &releases, client_end);
+        let nets = [net];
+        let turn = open(&mut client, &mut owner, &control, &nets, 0);
+        let replaced = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+        assert_eq!(
+            client.terminal(replaced),
+            None,
+            "the request is undecided while the device holds its read"
+        );
+        let turn = open(&mut client, &mut owner, &control, &nets, turn);
+        assert_eq!(
+            client.outcome(replaced),
+            Some(Outcome::Failed(Status::SessionMismatch))
+        );
+        let terminal = client.terminal(replaced).unwrap();
+        assert_eq!(
+            (terminal.attempt, terminal.decided_by, terminal.censored()),
+            (replaced, Decider::Session, true),
+            "the client's session ended the request while the owner's work for it went on"
+        );
+        assert_eq!(
+            owner.census().active,
+            0,
+            "the replaced session's request ended"
+        );
+        assert_eq!(
+            owner.census().draining,
+            1,
+            "the held read keeps its custody"
+        );
+        control.release(token);
+        let turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            50,
+            |_| false,
+        );
+        assert_eq!(owner.census().active + owner.census().draining, 0);
+        assert!(client.retire(replaced));
+        let successor = client
+            .get(key(1), 0, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        assert_eq!(successor.slot(), replaced.slot());
+        let mut bytes = Vec::new();
+        drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            5_000,
+            |clients| {
+                collect(clients[0], successor, &mut bytes);
+                clients[0].outcome(successor).is_some()
+            },
+        );
+        collect(&mut client, successor, &mut bytes);
+        assert_eq!(client.outcome(successor), Some(Outcome::Complete));
+        assert_eq!(bytes, object);
+    }
 }
 
 #[test]
@@ -5743,9 +6400,15 @@ fn a_leaked_lease_blocks_finalization_after_shutdown() {
     }
 }
 
-/// A re-key discards the bootstrap replies still waiting for a blocked transport and the count the reply round stops on with them, so an idle re-keyed owner's reply round ends at once.
-#[test]
-fn a_rekey_discards_waiting_replies_with_their_count() {
+/// Makes a CHALLENGE wait in the owner's bootstrap reply slot behind a link that would block toward the client, retires the peer with `retire`, and requires the reply and the count the reply round stops on to be gone at once and after one more poll, with nothing queued toward the client.
+/// With `unblocked` the link takes frames again before that poll, so a reply the retirement kept would reach the link's queue.
+/// The client does not poll after its HELLO and the link is not advanced, so the owner receives nothing new: a datagram toward the client after the retirement can only be the reply of the retired handshake.
+fn a_retirement_discards_the_waiting_reply(
+    retire: impl FnOnce(&mut TestOwner<'_, '_, '_>),
+    unblocked: bool,
+) {
+    /// The link end of the client, whose direction the scenario blocks.
+    const TOWARD_CLIENT: usize = 0;
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
@@ -5769,16 +6432,62 @@ fn a_rekey_discards_waiting_replies_with_their_count() {
         Act::new(Actor::Link(0), &mut || net.borrow_mut().advance(0)),
         Act::new(Actor::Owner(0), &mut || owner.poll(0)),
     ]);
-    assert_eq!(owner.waiting_replies(), 1, "the CHALLENGE waits");
-    let new_key = [0x7E; 32];
-    let new_entries = [KeyEntry {
-        principal: PRINCIPALS[0],
-        key: &new_key,
-    }];
-    owner.rekey(&new_entries, 2, 100).unwrap();
-    assert_eq!(owner.waiting_replies(), 0, "the re-key discards the reply");
+    assert_eq!(
+        (owner.waiting_replies(), net.borrow().pending(TOWARD_CLIENT)),
+        (1, 0),
+        "unblocked {unblocked}: the CHALLENGE waits and the link carries nothing toward the client"
+    );
+    retire(&mut owner);
+    assert_eq!(
+        owner.waiting_replies(),
+        0,
+        "unblocked {unblocked}: the retirement discards the reply"
+    );
+    if unblocked {
+        net.borrow_mut()
+            .set_faults(TOWARD_CLIENT, Faults::default());
+    }
     owner.poll(200);
-    assert_eq!(owner.waiting_replies(), 0);
+    assert_eq!(
+        owner.waiting_replies(),
+        0,
+        "unblocked {unblocked}: no reply waits after the poll"
+    );
+    assert_eq!(
+        net.borrow().pending(TOWARD_CLIENT),
+        0,
+        "unblocked {unblocked}: the retired handshake's reply never reaches the link"
+    );
+}
+
+/// A re-key discards the bootstrap replies still waiting for a blocked transport and the count the reply round stops on with them, so an idle re-keyed owner's reply round ends at once: over the link still blocked, and over the link unblocked before the poll, where a reply the re-key kept would be sent.
+#[test]
+fn a_rekey_discards_waiting_replies_with_their_count() {
+    for unblocked in [false, true] {
+        a_retirement_discards_the_waiting_reply(
+            |owner| {
+                let new_key = [0x7E; 32];
+                let new_entries = [KeyEntry {
+                    principal: PRINCIPALS[0],
+                    key: &new_key,
+                }];
+                owner.rekey(&new_entries, 2, 100).unwrap();
+            },
+            unblocked,
+        );
+    }
+}
+
+/// A close discards the waiting bootstrap replies and their count as a re-key does.
+/// A closed owner sends nothing, so the waiting count judges the close; the link's empty queue shows only that the closed owner's poll sent nothing.
+#[test]
+fn a_close_discards_waiting_replies_with_their_count() {
+    a_retirement_discards_the_waiting_reply(
+        |owner| {
+            let _ = owner.close(100);
+        },
+        true,
+    );
 }
 
 #[test]
@@ -6324,6 +7033,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_draining_request_waits_for_its_error_its_read_and_its_device_returns,
     a_failed_transport_call_counts_its_frames_failed_and_retries_recover,
     a_fingerprint_false_positive_answers_missing,
+    a_first_header_sealed_under_another_allocation_ends_integrity_error_twice,
     a_get_whose_first_command_waits_still_reads_ahead_and_completes,
     a_hello_flood_delays_no_other_peer,
     a_local_fill_publishes_during_another_transfer,
@@ -6342,6 +7052,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_window_of_one_command_still_reads_ahead_and_delivers_every_byte,
     a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns,
     an_empty_object_completes_and_a_corrupt_header_succeeds_never,
+    an_errored_read_whose_data_returned_drains_once_its_error_is_sent,
     an_invalidated_and_republished_key_serves_each_version_whole,
     an_unreported_allowance_count_is_read_once_per_control_interval,
     an_unwound_turn_poisons_admission_and_keeps_custody,
@@ -6990,6 +7701,12 @@ fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
             owner.serve_report().errors_by_status[Status::TimedOut as usize - 1],
             u64::from(count)
         );
+        let terminal = client.terminal(id).unwrap();
+        assert_eq!(
+            (terminal.attempt, terminal.decided_by, terminal.censored()),
+            (id, Decider::Owner, false),
+            "the owner's own timeout is its terminal observation, not a censored end"
+        );
         assert!(client.retire(id));
         assert_eq!(owner.census().draining, count);
     }
@@ -7012,6 +7729,12 @@ fn timed_out_reads_fill_the_peer_share_after_their_wire_bindings_free() {
     assert_eq!(
         client.outcome(replacing),
         Some(Outcome::Pressure(Status::RequestPressure))
+    );
+    let terminal = client.terminal(replacing).unwrap();
+    assert_eq!(
+        (terminal.attempt, terminal.decided_by, terminal.censored()),
+        (replacing, Decider::Owner, false),
+        "the owner's refusal is its terminal observation, not a censored end"
     );
     assert_eq!(owner.serve_report().refused_pressure.peer, 1);
     assert_eq!(owner.serve_report().refused_pressure.busy, 0);
@@ -7126,6 +7849,318 @@ fn a_complete_frees_the_wire_binding_while_the_nic_keeps_custody() {
     assert_eq!(owner.census().live(), 0);
 }
 
+/// Turns each GET of a run of reuses gets to reach its outcome.
+const REUSE_TURNS: u64 = 5_000;
+
+/// What the owner and the link showed once one GET of a run of reuses reached its outcome.
+#[derive(Debug)]
+struct ReusedGet {
+    /// The wire slot and generation the GET's frames carried.
+    wire: Option<(u16, u64)>,
+    outcome: Option<Outcome>,
+    /// Whether the bytes the client collected are the object's.
+    exact: bool,
+    /// The owner's draining records.
+    draining: u32,
+    /// Device references the link holds.
+    nic: usize,
+    /// Refusals the owner counted for a wire slot that was still bound.
+    busy: u64,
+    /// Refusals the owner counted for a peer at its share.
+    peer: u64,
+}
+
+/// What a whole run of reuses did.
+#[derive(Debug)]
+struct ReusedGets {
+    gets: Vec<ReusedGet>,
+    /// Device references the link holds after it returned every withheld one.
+    nic_after: usize,
+    /// The owner's live requests after that return.
+    live_after: u32,
+}
+
+/// Issues `OWNER.peer_requests + 1` GETs of one object from client 0, each retired before the next is issued, so each takes the wire slot the one before it used under a higher generation, over a link whose device returns follow `release`; then has the link return what it withholds.
+/// The run reads what the scene did into a value and lets the scene go before its caller asserts, so a failure ends in the test's own result line.
+fn reuse_one_wire_slot(release: super::link::TxRelease) -> ReusedGets {
+    let object = payload(900, 31);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    nets[0].borrow_mut().set_tx_release(release);
+    let mut gets = Vec::new();
+    for _ in 0..=OWNER.peer_requests {
+        let Ok(id) = client.get(key(1), 0, 1 << 20, turn * 100, REUSE_CLIENT_WAIT_US) else {
+            break;
+        };
+        let wire = wire_of(client.get_wire(id));
+        let mut bytes = Vec::new();
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            REUSE_TURNS,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        let outcome = client.outcome(id);
+        let _ = client.retire(id);
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            REUSE_SETTLE,
+            |_| false,
+        );
+        let report = owner.serve_report();
+        gets.push(ReusedGet {
+            wire,
+            outcome,
+            exact: bytes == object,
+            draining: owner.census().draining,
+            nic: nets[0].borrow().nic_held(),
+            busy: report.refused_pressure.busy,
+            peer: report.refused_pressure.peer,
+        });
+    }
+    let withheld = nets[0].borrow().withheld();
+    for _ in 0..withheld {
+        nets[0].borrow_mut().return_tx(0);
+    }
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50,
+        |_| false,
+    );
+    ReusedGets {
+        gets,
+        nic_after: nets[0].borrow().nic_held(),
+        live_after: owner.census().live(),
+    }
+}
+
+/// The premise of both tests: every GET was issued, and each after the first carried the first one's wire
+/// slot under a higher generation than the GET before it.
+fn assert_one_slot_reused(observed: &ReusedGets) {
+    assert_eq!(
+        observed.gets.len(),
+        OWNER.peer_requests as usize + 1,
+        "premise: every GET was issued: {observed:?}"
+    );
+    for pair in observed.gets.windows(2) {
+        let (Some((slot, generation)), Some((next_slot, next_generation))) =
+            (pair[0].wire, pair[1].wire)
+        else {
+            panic!("premise: every GET carried a wire identity: {observed:?}");
+        };
+        assert_eq!(
+            next_slot, slot,
+            "premise: each GET reused the wire slot: {observed:?}"
+        );
+        assert!(
+            next_generation > generation,
+            "premise: each reuse carried a higher generation: {observed:?}"
+        );
+    }
+}
+
+/// When the owner's COMPLETE is reported sent, the ended request's wire binding is cleared and its record stays, holding its table slot and its peer's share until its operation releases custody.
+/// Over a link that withholds its device returns, the NIC keeps a reference to each served GET's DATA buffer, so each record drains after its COMPLETE. Each later GET is admitted while every earlier record still drains, and it completes with the object's bytes. Once the draining records hold the peer's whole share, the next reuse of the wire slot is refused RequestPressure and counted under `refused_pressure.peer`. No refusal is ever counted under `refused_pressure.busy`, the count of a wire slot that is still bound. After the link returns its references the owner holds no request.
+#[test]
+fn a_get_reusing_the_wire_slot_of_a_sent_complete_is_admitted_while_the_record_drains() {
+    let observed = reuse_one_wire_slot(super::link::TxRelease::Withheld);
+    assert_one_slot_reused(&observed);
+    let share = OWNER.peer_requests as usize;
+    for (at, get) in observed.gets[..share].iter().enumerate() {
+        assert_eq!(
+            (get.outcome, get.exact),
+            (Some(Outcome::Complete), true),
+            "GET {at} was admitted and served whole: {observed:?}"
+        );
+        assert_eq!(
+            (get.draining as usize, get.nic),
+            (at + 1, at + 1),
+            "GET {at} drains beside every earlier one while the NIC holds its DATA: {observed:?}"
+        );
+        assert_eq!(
+            (get.busy, get.peer),
+            (0, 0),
+            "no reuse was refused before the share filled: {observed:?}"
+        );
+    }
+    let last = &observed.gets[share];
+    assert_eq!(
+        last.outcome,
+        Some(Outcome::Pressure(Status::RequestPressure)),
+        "the reuse past the peer's share is refused: {observed:?}"
+    );
+    assert_eq!(
+        (last.busy, last.peer),
+        (0, 1),
+        "the refusal counts the peer's share and no bound wire slot: {observed:?}"
+    );
+    assert_eq!(
+        last.draining as usize, share,
+        "the draining records hold the peer's whole share: {observed:?}"
+    );
+    assert_eq!(
+        (observed.nic_after, observed.live_after),
+        (0, 0),
+        "the records release once the device returns its references: {observed:?}"
+    );
+}
+
+/// The counterpart: the same GETs over a link that returns each reference at delivery. No record drains, the share never fills, and every GET completes.
+#[test]
+fn the_same_gets_over_a_link_that_returns_at_delivery_all_complete() {
+    let observed = reuse_one_wire_slot(super::link::TxRelease::AtDelivery);
+    assert_one_slot_reused(&observed);
+    for (at, get) in observed.gets.iter().enumerate() {
+        assert_eq!(
+            (get.outcome, get.exact),
+            (Some(Outcome::Complete), true),
+            "GET {at} was served whole: {observed:?}"
+        );
+        assert_eq!(
+            (get.draining, get.nic),
+            (0, 0),
+            "no record drains once its DATA returned: {observed:?}"
+        );
+        assert_eq!(
+            (get.busy, get.peer),
+            (0, 0),
+            "no GET was refused: {observed:?}"
+        );
+    }
+    assert_eq!(
+        (observed.nic_after, observed.live_after),
+        (0, 0),
+        "the owner holds no request at the end: {observed:?}"
+    );
+}
+
+/// A GET of one read buffer whose every transmit completion the link withholds from the start: the client has every byte and its outcome, so the owner's request ended, and the request stays in its peer's census, with its chunk's buffer out of the pool, at every turn while the link holds a reference to its DATA. It leaves the census once the link returned them.
+#[test]
+fn an_ended_request_stays_in_the_peers_census_until_the_link_returns_its_chunk() {
+    use super::link::TxRelease;
+    let object = payload(3_000, 47);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 47, [Faults::default(); 2]);
+    net.borrow_mut().set_tx_release(TxRelease::Withheld);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 10, &object)],
+        vec![owner_end],
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+    let id = client
+        .get(key(1), 64, 1 << 20, turn * 100, 30_000_000)
+        .unwrap();
+    let mut bytes = Vec::new();
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        2_000,
+        |clients| {
+            collect(clients[0], id, &mut bytes);
+            clients[0].outcome(id).is_some()
+        },
+    );
+    collect(&mut client, id, &mut bytes);
+    assert_eq!(
+        (client.outcome(id), bytes == object),
+        (Some(Outcome::Complete), true),
+        "the client is done with every completion still withheld"
+    );
+    // The owner's request ended with its last receipt, and the link still holds the DATA.
+    let peer = |owner: &TestOwner<'_, '_, '_>| {
+        let census = owner.peer_census(PeerId(0));
+        census.active + census.draining
+    };
+    let mut link_held = true;
+    let (mut fewest, mut most, mut fewest_out) = (u32::MAX, 0, u32::MAX);
+    let mut turn = turn;
+    for _ in 0..400 {
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            1,
+            |_| false,
+        );
+        link_held &= nets[0].borrow().nic_held() > 0;
+        fewest = fewest.min(peer(&owner));
+        most = most.max(peer(&owner));
+        fewest_out = fewest_out.min(read_custody(&buffers));
+    }
+    assert!(
+        link_held,
+        "the link held a reference at every turn of the wait"
+    );
+    assert_eq!(
+        (fewest, most, fewest_out),
+        (1, 1, 1),
+        "the ended request stays in its peer's census with its buffer out while the link holds its chunk"
+    );
+    nets[0].borrow_mut().release_tx();
+    nets[0].borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        400,
+        |_| false,
+    );
+    assert_eq!(
+        (
+            peer(&owner),
+            owner.census().live(),
+            read_custody(&buffers),
+            nets[0].borrow().nic_held(),
+        ),
+        (0, 0, 0, 0),
+        "the request leaves the census once the link returned its references"
+    );
+}
+
 #[test]
 fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
     let object = payload(900, 29);
@@ -7222,6 +8257,325 @@ fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
     assert_eq!(bytes, object);
 }
 
+/// Microseconds the owner lets a GET wait: 50 turns of 100 us.
+const REUSE_MAX_WAIT_US: u64 = 5_000;
+
+/// Microseconds the client lets each GET wait, far past the owner's.
+const REUSE_CLIENT_WAIT_US: u64 = 30_000_000;
+
+/// Turns the scene runs so a frame the client queued reaches the owner and the owner acts on it.
+const REUSE_SETTLE: u64 = 8;
+
+/// How the first GET ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstEnd {
+    /// The owner's deadline passes and the owner sends ERROR `TimedOut`.
+    OwnerTimeout,
+    /// The client cancels before the owner's deadline; the owner sends no terminal.
+    ClientCancel,
+}
+
+/// What the client, the owner and the device showed.
+#[derive(Debug)]
+struct Reused {
+    /// The wire slot and generation the first GET's frames carried.
+    first_wire: Option<(u16, u64)>,
+    first_outcome: Option<Outcome>,
+    /// Whether the client retired the first GET before issuing the second.
+    first_retired: bool,
+    /// ERROR frames the owner had sent when the second GET was issued, and those of them `TimedOut`.
+    errors_before_reuse: u64,
+    timeouts_before_reuse: u64,
+    /// The owner's draining records when the second GET was issued.
+    draining_before_reuse: u32,
+    /// The wire slot and generation the second GET's frames carried.
+    second_wire: Option<(u16, u64)>,
+    second_outcome: Option<Outcome>,
+    /// Whether the bytes the client collected for the second GET are the object's.
+    exact: bool,
+    /// The owner's draining records when the second GET reached its outcome.
+    draining_at_outcome: u32,
+    /// Refusals the owner counted for a wire slot that was still bound, and for a peer at its share.
+    busy: u64,
+    peer: u64,
+    /// The owner's live and draining records after the second GET was retired, the first read still held.
+    live_while_held: u32,
+    draining_while_held: u32,
+    /// The owner's live records after the held read was released.
+    live_after_release: u32,
+}
+
+fn wire_of(wire: Option<u64>) -> Option<(u16, u64)> {
+    wire.map(RequestId::from_wire)
+        .map(|wire| (wire.slot(), wire.generation()))
+}
+
+/// On an owner whose `serve.max_wait_us` is short and that holds one object: issues a GET whose read the device holds, ends it as `first_end` says, retires it, issues at once a second GET of the same object, which takes the same wire slot under a higher generation, and releases the held read after the second GET's outcome. The scene is dropped before its caller asserts.
+fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
+    let object = payload(900, 37);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 37, [Faults::default(); 2]);
+    let (mut owner, control) = start_over(
+        OwnerConfig {
+            serve: ServeConfig {
+                max_wait_us: REUSE_MAX_WAIT_US,
+                ..OWNER.serve
+            },
+            ..OWNER
+        },
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 0, &object)],
+        Mux::new(vec![owner_end]),
+    );
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let turn = open(&mut client, &mut owner, &control, &nets, 0);
+
+    let first = client
+        .get(key(1), 0, 1 << 20, turn * 100, REUSE_CLIENT_WAIT_US)
+        .unwrap();
+    let first_wire = wire_of(client.get_wire(first));
+    let (token, turn) = hold_next_read(&mut client, &mut owner, &control, &nets[0], turn);
+    let turn = match first_end {
+        FirstEnd::OwnerTimeout => drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            4 * REUSE_MAX_WAIT_US / 100,
+            |clients| clients[0].outcome(first).is_some(),
+        ),
+        FirstEnd::ClientCancel => {
+            client.cancel(first);
+            drive(
+                &mut [&mut client],
+                &mut owner,
+                &control,
+                &nets,
+                turn,
+                REUSE_SETTLE,
+                |_| false,
+            )
+        }
+    };
+    let first_outcome = client.outcome(first);
+    let first_retired = client.retire(first);
+    let report = owner.serve_report();
+    let errors_before_reuse = report.errors;
+    let timeouts_before_reuse = report.errors_by_status[Status::TimedOut as usize - 1];
+    let draining_before_reuse = owner.census().draining;
+
+    let second = client
+        .get(key(1), 0, 1 << 20, turn * 100, REUSE_CLIENT_WAIT_US)
+        .ok();
+    let second_wire = second.and_then(|id| wire_of(client.get_wire(id)));
+    let mut bytes = Vec::new();
+    let mut turn = turn;
+    if let Some(id) = second {
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            4 * REUSE_MAX_WAIT_US / 100,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+    }
+    let second_outcome = second.and_then(|id| client.outcome(id));
+    let draining_at_outcome = owner.census().draining;
+    let report = owner.serve_report();
+    let (busy, peer) = (report.refused_pressure.busy, report.refused_pressure.peer);
+    if let Some(id) = second {
+        let _ = client.retire(id);
+    }
+    let turn = drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        REUSE_SETTLE,
+        |_| false,
+    );
+    let census = owner.census();
+    let (live_while_held, draining_while_held) = (census.live(), census.draining);
+
+    control.release(token);
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        50,
+        |_| false,
+    );
+    Reused {
+        first_wire,
+        first_outcome,
+        first_retired,
+        errors_before_reuse,
+        timeouts_before_reuse,
+        draining_before_reuse,
+        second_wire,
+        second_outcome,
+        exact: bytes == object,
+        draining_at_outcome,
+        busy,
+        peer,
+        live_while_held,
+        draining_while_held,
+        live_after_release: owner.census().live(),
+    }
+}
+
+/// The premise of both tests: the first GET was retired while the owner's record of it still drained, and
+/// the second GET carried the first one's wire slot under a higher generation.
+fn assert_the_slot_was_reused_under_a_draining_record(observed: &Reused) {
+    assert!(
+        observed.first_retired,
+        "premise: the client retired the first GET: {observed:?}"
+    );
+    assert_eq!(
+        observed.draining_before_reuse, 1,
+        "premise: the first GET's record drains while its read is held: {observed:?}"
+    );
+    let (Some((slot, generation)), Some((next_slot, next_generation))) =
+        (observed.first_wire, observed.second_wire)
+    else {
+        panic!("premise: both GETs carried a wire identity: {observed:?}");
+    };
+    assert_eq!(
+        next_slot, slot,
+        "premise: the second GET reused the wire slot: {observed:?}"
+    );
+    assert!(
+        next_generation > generation,
+        "premise: the reuse carried a higher generation: {observed:?}"
+    );
+}
+
+#[test]
+fn a_get_reusing_the_wire_slot_of_a_sent_timeout_error_is_admitted_while_the_record_drains() {
+    let observed = reuse_the_wire_slot_after(FirstEnd::OwnerTimeout);
+    assert_eq!(
+        observed.first_outcome,
+        Some(Outcome::Failed(Status::TimedOut)),
+        "premise: the client received the owner's ERROR TimedOut: {observed:?}"
+    );
+    assert_eq!(
+        (observed.errors_before_reuse, observed.timeouts_before_reuse),
+        (1, 1),
+        "premise: the owner sent one ERROR, the timeout: {observed:?}"
+    );
+    assert_the_slot_was_reused_under_a_draining_record(&observed);
+    assert_eq!(
+        (observed.second_outcome, observed.exact),
+        (Some(Outcome::Complete), true),
+        "the GET reusing the wire slot is admitted and served whole: {observed:?}"
+    );
+    assert_eq!(
+        (observed.busy, observed.peer),
+        (0, 0),
+        "the sent ERROR freed the binding, so no reuse was refused: {observed:?}"
+    );
+    assert_eq!(
+        observed.draining_at_outcome, 1,
+        "the old record still drained when the second GET completed: {observed:?}"
+    );
+    assert_eq!(
+        (observed.live_while_held, observed.draining_while_held),
+        (1, 1),
+        "the old record keeps its table record while its read is held: {observed:?}"
+    );
+    assert_eq!(
+        observed.live_after_release, 0,
+        "the old record leaves the census once its read is released: {observed:?}"
+    );
+}
+
+#[test]
+fn a_get_reusing_the_wire_slot_of_a_silently_cancelled_get_is_refused_busy() {
+    let observed = reuse_the_wire_slot_after(FirstEnd::ClientCancel);
+    assert_eq!(
+        observed.first_outcome,
+        Some(Outcome::Failed(Status::Cancelled)),
+        "premise: the client cancelled the first GET: {observed:?}"
+    );
+    assert_eq!(
+        (observed.errors_before_reuse, observed.timeouts_before_reuse),
+        (0, 0),
+        "premise: the owner sent no terminal for the cancelled GET: {observed:?}"
+    );
+    assert_the_slot_was_reused_under_a_draining_record(&observed);
+    assert_eq!(
+        observed.second_outcome,
+        Some(Outcome::Pressure(Status::RequestPressure)),
+        "a silent cancel keeps its binding, so the reuse is refused: {observed:?}"
+    );
+    assert_eq!(
+        (observed.busy, observed.peer),
+        (1, 0),
+        "the refusal counts the bound wire slot and not the peer's share: {observed:?}"
+    );
+    assert_eq!(
+        (observed.live_while_held, observed.draining_while_held),
+        (1, 1),
+        "the cancelled record drains while its read is held: {observed:?}"
+    );
+    assert_eq!(
+        observed.live_after_release, 0,
+        "the cancelled record leaves the census once its read is released: {observed:?}"
+    );
+}
+
+/// The tenure client observes the newer coverage page version while the owner's fencing retains the earlier
+/// version. This mismatch makes the next conditional page write fail and triggers a reread.
+fn held_entry_under_a_later_page_version(
+    scene: &mut super::put_tests::Scene<'_, '_>,
+) -> (
+    crate::storage::store::sim::Shared,
+    crate::storage::store::Client<
+        crate::storage::store::sim::Shared,
+        crate::storage::store::sim::MemLog,
+    >,
+    crate::storage::store::Key,
+) {
+    use super::put_tests::fenced_coverage;
+    use crate::failover::records::CoveragePage;
+    use crate::storage::page_coverage::{Interval, page_of};
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, record_under, seeded_under};
+    use crate::storage::{CacheVersion, WorkBudget};
+    let store = seeded_under(scene.owner.tenure());
+    let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
+    scene.owner.install_coverage(fencing).unwrap();
+    let mut budget = WorkBudget::new(1 << 12);
+    let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
+    (scene.owner)
+        .invalidate_interval(&key(1), versions, 4, &mut budget)
+        .unwrap();
+    let record = record_under(scene.owner.tenure());
+    let page = Key::Page(record.shard, page_of(&key(1), record.pages));
+    let mut other = client(&store);
+    let read = other.read::<CoveragePage>(page).unwrap();
+    let rewritten = read.value().clone();
+    other.replace(&read, rewritten).unwrap();
+    tenure.read::<CoveragePage>(page).unwrap();
+    (store, tenure, page)
+}
+
 /// Another client has committed a later version of the held entry's page, and the tenure's client has recorded it,
 /// while the fencing still knows the earlier one. The page write fails its condition and the fencing reads the page
 /// again. The store answers that read with the page's previous version, below the client's watermark. The call
@@ -7230,37 +8584,20 @@ fn a_silent_cancel_keeps_its_wire_binding_until_the_read_drains() {
 /// next, and keeps the owner's sent count where it was.
 #[test]
 fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_call() {
-    use super::put_tests::{fenced_coverage, scene};
-    use crate::failover::records::CoveragePage;
+    use super::put_tests::scene;
     use crate::failover::serving::{Cause, State};
-    use crate::storage::page_coverage::{Interval, Withdraw, page_of};
+    use crate::storage::page_coverage::Withdraw;
     use crate::storage::store::sim::Arm;
-    use crate::storage::store::{Key, Regression, StoreError};
-    use crate::storage::store_tests::{client, record_under, seeded_under};
-    use crate::storage::{CacheVersion, WorkBudget};
+    use crate::storage::store::{Regression, StoreError};
     scene(&PRINCIPALS, |mut scene| {
-        let store = seeded_under(scene.owner.tenure());
-        let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-        scene.owner.install_coverage(fencing).unwrap();
-        let mut budget = WorkBudget::new(1 << 12);
-        let versions = Interval::new(CacheVersion(1), CacheVersion(1)).unwrap();
-        (scene.owner)
-            .invalidate_interval(&key(1), versions, 4, &mut budget)
-            .unwrap();
+        let (store, mut tenure, page) = held_entry_under_a_later_page_version(&mut scene);
+        let report = scene.owner.authority_report();
         assert_eq!(
-            scene.owner.authority_report().state,
-            State::Serving,
+            (report.state, report.withdrawal),
+            (State::Serving, None),
             "the owner serves while it holds the entry"
         );
         assert!(scene.owner.session_epoch(PeerId(0)).is_some());
-
-        let record = record_under(scene.owner.tenure());
-        let page = Key::Page(record.shard, page_of(&key(1), record.pages));
-        let mut other = client(&store);
-        let read = other.read::<CoveragePage>(page).unwrap();
-        let rewritten = read.value().clone();
-        other.replace(&read, rewritten).unwrap();
-        tenure.read::<CoveragePage>(page).unwrap();
 
         store.schedule(Arm::Pass);
         store.schedule(Arm::StaleCurrentRead);
@@ -7303,12 +8640,54 @@ fn a_store_regression_observed_while_covering_withdraws_the_authority_in_that_ca
             acknowledged.is_empty(),
             "no later call acknowledges the dropped entry"
         );
+        let report = scene.owner.authority_report();
+        assert_eq!(
+            (
+                report.state,
+                report.withdrawal,
+                scene.owner.session_epoch(PeerId(0)),
+                scene.owner.held_invalidations(),
+            ),
+            (State::Withdrawn, Some(Cause::Regression), None, 0),
+            "the later call leaves the withdrawal as the first call left it"
+        );
         scene.polls(4);
         assert_eq!(
             scene.owner.report().sent,
             sent,
             "nothing is sent after the withdrawal"
         );
+    });
+}
+
+#[test]
+fn a_current_read_while_covering_keeps_the_serving_authority_and_the_entry() {
+    use super::put_tests::scene;
+    use crate::failover::serving::State;
+    scene(&PRINCIPALS, |mut scene| {
+        let (_store, mut tenure, _page) = held_entry_under_a_later_page_version(&mut scene);
+        assert_eq!(scene.owner.held_invalidations(), 1);
+        let mut acknowledged = Vec::new();
+        let now = scene.turn * 100;
+        for call in ["first", "second"] {
+            let covered = (scene.owner).cover_pending(&mut tenure, &mut acknowledged, now);
+            assert_eq!(covered, Ok(()), "the {call} call withdraws nothing");
+            let report = scene.owner.authority_report();
+            assert_eq!(
+                (report.state, report.withdrawal),
+                (State::Serving, None),
+                "the authority serves after the {call} call"
+            );
+            assert!(
+                scene.owner.session_epoch(PeerId(0)).is_some(),
+                "peer 0's session stays after the {call} call"
+            );
+            assert_eq!(
+                scene.owner.held_invalidations() + acknowledged.len(),
+                1,
+                "the entry is acknowledged or still held after the {call} call"
+            );
+        }
     });
 }
 

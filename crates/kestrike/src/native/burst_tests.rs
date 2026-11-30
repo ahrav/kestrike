@@ -1647,6 +1647,47 @@ fn source_ports_follow_the_request_slot() {
     );
 }
 
+/// A sent frame takes its source port from a wire slot only when its header holds one. Over four source ports, a header of 57 bytes, one short of a slot, leaves from the base port whatever its bytes, and a header of exactly 58 bytes whose slot is 6 leaves from the base port plus two; the report counts one datagram for each of the two ports.
+#[test]
+fn a_sent_frame_reads_its_wire_slot_only_from_a_header_of_58_bytes() {
+    let local = Station { ports: 4, ..LOCAL };
+    let mut f = fixture_over(
+        mock::arena(),
+        Wire::new(local, &PEERS, &mut EngineBudget::unlimited()).unwrap(),
+        Box::new(iova),
+        Box::new(|| true),
+    );
+    let mut shortest_with_a_slot = vec![0xff; 58];
+    shortest_with_a_slot[56..58].copy_from_slice(&6u16.to_be_bytes());
+    let mut left = Vec::new();
+    for header in [vec![0xff; 57], shortest_with_a_slot] {
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: &header,
+            payload: [Payload::Inline(b"s"), Payload::EMPTY],
+        };
+        assert_eq!(
+            f.burst.send(&[datagram]),
+            Ok(1),
+            "a header of {} bytes",
+            header.len()
+        );
+        let frame = bytes(*f.burst.port_mut().held.last().unwrap());
+        left.push(u16::from_be_bytes([frame[34], frame[35]]));
+        f.burst.port_mut().complete();
+    }
+    assert_eq!(
+        left,
+        [7000, 7002],
+        "headers of 57 and 58 bytes on a host with four source ports"
+    );
+    assert_eq!(
+        f.burst.report().sources,
+        [1, 0, 1, 0, 0, 0, 0, 0],
+        "datagrams per source port"
+    );
+}
+
 /// A packed datagram leaves from the source port its first frame's wire slot selects. Over eight source ports, a
 /// header of two 192-byte frames whose wire slots are 3 and 6 leaves from the base port plus 3, and the report counts
 /// one datagram for that port alone.
@@ -2189,13 +2230,14 @@ fn a_failed_recheck_or_restart_leaves_the_link_down() {
     assert_nothing_held(&f);
 }
 
-/// A restart refills the receive ring from the receive pool and a stop returns every posted buffer; with the application holding two buffers the pool is short, so the restart fails and the link goes down with every buffer the device held back.
+/// A restart refills the receive ring from the receive pool and records no restart error, and a stop returns every posted buffer; with the application holding two buffers the pool is short, so the restart fails and the link goes down with every buffer the device held back.
 #[test]
 fn recovery_reposts_receive_buffers_and_fails_short() {
     let mut f = fixture();
     f.burst.port_mut().reset = true;
     f.burst.reclaim();
     assert_eq!(f.burst.link(), Link::Up);
+    assert_eq!(f.burst.report().restart_error, None);
     assert_eq!(f.arena.report(PoolKind::PacketReceive).free, COUNT - 7);
     let (frame, meta) = mock::inbound(&LOCAL, &PEER, b"held");
     let first = arrive(&f, &frame, meta, std::ptr::null_mut());
@@ -2853,8 +2895,8 @@ fn a_pending_reset_whose_watchdog_cannot_arm_leaves_the_link_lost_with_everythin
     a_refused_arm_stays_closed(&mut f, &containment, &rechecks, false);
 }
 
-/// A fault-free recovery runs every stage under its watchdog and disarms it: one recovery, the link up, every
-/// stage in order and no expiry or containment.
+/// A fault-free recovery runs every stage under its watchdog and disarms it: one recovery, the link up, no restart
+/// error, every stage in order and no expiry or containment.
 #[test]
 fn a_fault_free_recovery_runs_every_stage_and_disarms_its_watchdog() {
     let (clock, containment) = (StallClock::default(), Containment::verifying());
@@ -2871,6 +2913,7 @@ fn a_fault_free_recovery_runs_every_stage_and_disarms_its_watchdog() {
         }
     );
     assert_eq!((report.resets, report.recoveries), (1, 1));
+    assert_eq!(report.restart_error, None);
     assert_eq!(f.burst.link(), Link::Up);
     assert_eq!(containment.count(), 0);
     let port = f.burst.port_mut();
@@ -5361,8 +5404,8 @@ fn left(burst: &Burst<'static, MockPort>) -> (Vec<RecoveryStage>, Link, Option<i
 
 /// A function reset that fails with `ENODEV` ends the restart at that stage: the port's stage record is the stop,
 /// the reset and a second stop, and its start count stays zero. The report holds `ENODEV` as the restart error and
-/// zero recoveries, and the proven second stop leaves the link down, with that stop as the episode's last stage
-/// and its expiry unset.
+/// zero recoveries, and the proven second stop leaves the link down, with that stop as the episode's last stage,
+/// its expiry unset and no containment requested.
 #[test]
 fn a_failed_reset_begins_no_later_restart_stage_and_a_proven_stop_leaves_the_link_down() {
     let mut f = pending(fixture(), RecoveryStage::Reset, libc::ENODEV);
@@ -5386,16 +5429,17 @@ fn a_failed_reset_begins_no_later_restart_stage_and_a_proven_stop_leaves_the_lin
         (
             report.recoveries,
             report.episode.reached,
-            report.episode.expired_at
+            report.episode.expired_at,
+            report.episode.containment_requested
         ),
-        (0, Some(RecoveryStage::Stop), None)
+        (0, Some(RecoveryStage::Stop), None, false)
     );
 }
 
 /// A re-initialization that fails with `ENOMEM` after the reset succeeded ends the restart at that stage: the
 /// port's stage record is the stop, the reset, the re-initialization and a second stop, and its start count stays
 /// zero. The report holds `ENOMEM` as the restart error and zero recoveries, and the proven second stop leaves
-/// the link down, with that stop as the episode's last stage and its expiry unset.
+/// the link down, with that stop as the episode's last stage, its expiry unset and no containment requested.
 #[test]
 fn a_failed_reinitialization_begins_no_start_and_a_proven_stop_leaves_the_link_down() {
     let mut f = pending(fixture(), RecoveryStage::Reinitialize, libc::ENOMEM);
@@ -5420,20 +5464,34 @@ fn a_failed_reinitialization_begins_no_start_and_a_proven_stop_leaves_the_link_d
         (
             report.recoveries,
             report.episode.reached,
-            report.episode.expired_at
+            report.episode.expired_at,
+            report.episode.containment_requested
         ),
-        (0, Some(RecoveryStage::Stop), None)
+        (0, Some(RecoveryStage::Stop), None, false)
     );
 }
 
 /// An unproven stop after a failed reset or re-initialization loses the link, since the device may still reach
-/// memory. The report still holds the failed stage's error number, that stop is the last stage in the port's
-/// record, and the port's start count stays zero.
+/// memory. The port's stage record is the stages up to the failed one and that stop alone after it, and its start
+/// count stays zero. The report still holds the failed stage's error number and zero recoveries, with that stop
+/// as the episode's last stage, its expiry unset and no containment requested.
 #[test]
 fn an_unproven_stop_after_a_failed_reset_or_reinitialization_loses_the_link() {
-    for (stage, code) in [
-        (RecoveryStage::Reset, libc::ENODEV),
-        (RecoveryStage::Reinitialize, libc::ENOMEM),
+    for (stage, code, through) in [
+        (
+            RecoveryStage::Reset,
+            libc::ENODEV,
+            &[RecoveryStage::Stop, RecoveryStage::Reset][..],
+        ),
+        (
+            RecoveryStage::Reinitialize,
+            libc::ENOMEM,
+            &[
+                RecoveryStage::Stop,
+                RecoveryStage::Reset,
+                RecoveryStage::Reinitialize,
+            ][..],
+        ),
     ] {
         let mut f = pending(fixture(), stage, code);
         f.burst.port_mut().proven_stops = 1;
@@ -5444,20 +5502,47 @@ fn an_unproven_stop_after_a_failed_reset_or_reinitialization_loses_the_link() {
             (Link::Lost, Some(code), 0),
             "{stage:?}: the error is recorded and the unproven stop loses the link"
         );
-        assert_eq!(stages.last(), Some(&RecoveryStage::Stop));
-        assert!(!stages.contains(&RecoveryStage::Restart));
+        assert_eq!(
+            stages,
+            [through, &[RecoveryStage::Stop]].concat(),
+            "{stage:?}: the second stop is the only stage after the failed one"
+        );
+        let report = f.burst.report();
+        assert_eq!(
+            (
+                report.recoveries,
+                report.episode.reached,
+                report.episode.expired_at,
+                report.episode.containment_requested
+            ),
+            (0, Some(RecoveryStage::Stop), None, false),
+            "{stage:?}"
+        );
     }
 }
 
 /// A stall inside a failing reset or re-initialization holds the owner thread there until the watchdog expires on
 /// its own clock and asks to contain. The expiry ends the attempt at that stage: the link is lost, the restart
-/// error stays unset, the stalled stage is the last in the port's record, the start count stays zero, and the
-/// episode records that stage as the last begun and as the expiry's, with the containment requested.
+/// error stays unset, no recovery is counted, the port's stage record ends at the stalled stage, the start count
+/// stays zero, and the episode records that stage as the last begun and as the expiry's, with the containment
+/// requested. The supervisor's count of one request is read once the burst and its port are dropped.
 #[test]
 fn a_watchdog_expired_by_the_return_of_a_failed_reset_or_reinitialization_records_no_error() {
-    for (stage, code) in [
-        (RecoveryStage::Reset, libc::ENODEV),
-        (RecoveryStage::Reinitialize, libc::ENOMEM),
+    for (stage, code, through) in [
+        (
+            RecoveryStage::Reset,
+            libc::ENODEV,
+            &[RecoveryStage::Stop, RecoveryStage::Reset][..],
+        ),
+        (
+            RecoveryStage::Reinitialize,
+            libc::ENOMEM,
+            &[
+                RecoveryStage::Stop,
+                RecoveryStage::Reset,
+                RecoveryStage::Reinitialize,
+            ][..],
+        ),
     ] {
         let (clock, containment) = (StallClock::default(), Arc::new(Containment::default()));
         let mut f = pending(
@@ -5476,17 +5561,18 @@ fn a_watchdog_expired_by_the_return_of_a_failed_reset_or_reinitialization_record
         f.burst.port_mut().stall = Some((stage, Box::new(stall)));
         f.burst.reclaim();
         let (stages, link, error, starts) = left(&f.burst);
+        let report = f.burst.report();
+        drop(f);
         assert_eq!(
             (link, error, starts),
             (Link::Lost, None, 0),
             "{stage:?}: the expiry ends the attempt before the stage's error is read"
         );
         assert_eq!(
-            stages.last(),
-            Some(&stage),
-            "no stage begins after the expiry"
+            stages, through,
+            "{stage:?}: no stage begins after the expiry"
         );
-        let episode = f.burst.report().episode;
+        let episode = report.episode;
         assert_eq!(
             (
                 episode.reached,
@@ -5494,6 +5580,15 @@ fn a_watchdog_expired_by_the_return_of_a_failed_reset_or_reinitialization_record
                 episode.containment_requested
             ),
             (Some(stage), Some(stage), true)
+        );
+        assert_eq!(
+            report.recoveries, 0,
+            "{stage:?}: an expired attempt counts no recovery"
+        );
+        assert_eq!(
+            containment.count(),
+            1,
+            "{stage:?}: the watchdog asked to contain once"
         );
     }
 }

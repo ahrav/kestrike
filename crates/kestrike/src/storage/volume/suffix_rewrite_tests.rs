@@ -54,8 +54,8 @@ const LIMITS: SuffixLimits = SuffixLimits {
     uncertified: 16,
 };
 
-/// The first prefix unit of `layout`'s delta region, `1 + K * S`, which holds the block of LSN 0.
-const DELTA: u64 = 1 + 3 * 3;
+/// The first prefix unit of `layout`'s delta region, `9 + K * S`, which holds the block of LSN 0.
+const DELTA: u64 = crate::failover::records::FIRST_SLOT_UNIT + 3 * 3;
 
 /// The LSN of the tenure's first block.
 const LSN: u64 = 0;

@@ -548,7 +548,7 @@ fn a_reply_naming_another_key_is_ignored() {
     );
 }
 
-/// After AUTHORITY binds a serial, a serial-0 refusal may answer an earlier BEGIN, so the bound attempt keeps waiting for its own terminal.
+/// After AUTHORITY binds a serial, a serial-0 refusal may answer an earlier BEGIN, so the bound attempt keeps waiting for its own terminal. That holds for the refusal's status whatever it is, `UnknownOutcome` apart: a table-pressure refusal and the `ConflictingRequest` the owner answers a frame that conflicts with its record both decide nothing.
 #[test]
 fn a_serial_zero_refusal_after_authority_keeps_the_upload() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
@@ -575,12 +575,17 @@ fn a_serial_zero_refusal_after_authority_keeps_the_upload() {
     assert!(core.receive(&mut requests, SESSION, &authority, 10));
     core.prepare(&mut requests, id, 0, 0, TTL_MS).unwrap();
     assert_eq!(sent(&mut core, &mut requests, 20), [Kind::PutPrepare]);
-    let stale = reply(id, &requests, Kind::PutError, |reply| {
-        reply.allocation = 0;
-        reply.status = Status::RequestPressure as u16;
-    });
-    assert!(!core.receive(&mut requests, SESSION, &stale, 30));
-    assert_eq!(core.outcome(&requests, id), None, "the bound attempt stays");
+    let [stale, conflicting] =
+        [Status::RequestPressure, Status::ConflictingRequest].map(|status| {
+            reply(id, &requests, Kind::PutError, |reply| {
+                reply.allocation = 0;
+                reply.status = status as u16;
+            })
+        });
+    for refusal in [&stale, &conflicting] {
+        assert!(!core.receive(&mut requests, SESSION, refusal, 30));
+        assert_eq!(core.outcome(&requests, id), None, "the bound attempt stays");
+    }
     let forgotten = reply(id, &requests, Kind::PutError, |reply| {
         reply.allocation = 0;
         reply.status = Status::UnknownOutcome as u16;
@@ -1950,18 +1955,50 @@ fn unpressured_publication_polls(batch: u32) -> u64 {
     scene_with_client(owner, client, 4, &PRINCIPALS, |mut scene| {
         let object = payload(6 * FRAGMENT, 77);
         let id = upload(&mut scene, 6, &object, 30_000_000);
-        let mut next = 0;
+        let crc = Crc32c::detect();
+        let (mut next, mut data_sent, mut due_polls) = (0, 0u32, 0u32);
         while scene.clients[0].put_outcome(id).is_none() {
             assert!(polls < 2_000, "the unpressured upload ends");
-            scene.turn_with(&mut [(Actor::Client(0), &mut |clients, _, now| {
-                next = supply_from(&mut clients[0], id, &object, next);
-                let _ = clients[0].poll(now);
+            scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
+                let client = &mut clients[0];
+                next = supply_from(client, id, &object, next);
+                let (_, _, grant) = client.put_receipt(id).unwrap();
+                let due = data_sent < next.min(grant);
+                let _ = client.poll(now);
+                let mut data_now = 0;
+                nets[0].borrow_mut().retain(1, |bytes| {
+                    let header = parse(crc, bytes, false).unwrap().header();
+                    assert_ne!(header.kind, Kind::Get, "no GET is in flight");
+                    if header.kind == Kind::PutData {
+                        assert_eq!(header.index, data_sent, "fragments go out once, in order");
+                        data_sent += 1;
+                        data_now += 1;
+                    }
+                    true
+                });
+                due_polls += u32::from(due);
+                assert!(
+                    !due || data_now > 0,
+                    "a due fragment waited at turn {now} with no GET in flight"
+                );
             })]);
             polls += 1;
         }
         assert_eq!(
             scene.clients[0].put_outcome(id),
             Some(UploadOutcome::Published)
+        );
+        assert_eq!(data_sent, 6);
+        assert!(
+            due_polls >= 3,
+            "{due_polls} polls started with a fragment due"
+        );
+        drive(&mut scene, 40);
+        assert!(scene.clients[0].retire(id));
+        assert_eq!(
+            scene.fetch(6),
+            object,
+            "the owner holds the exact supplied bytes"
         );
     });
     polls
@@ -1988,6 +2025,9 @@ fn publish_beside_gets(batch: u32, b_put_send: u64, lag: u64) {
         let (mut put_frames, mut pressured_polls) = (0, 0);
         // Consecutive polls that started with a fragment due and sent no DATA, and that started with GET frames due and sent none.
         let (mut data_wait, mut get_wait) = (0, 0);
+        let (mut contested, mut alternations, mut first_gets) = (0u32, 0u32, 0u32);
+        // Whether the previous poll started with a fragment due, and whether it sent DATA.
+        let mut previous = None;
         while scene.clients[0].put_outcome(id).is_none() {
             assert!(
                 polls < b_put_publish,
@@ -2011,12 +2051,12 @@ fn publish_beside_gets(batch: u32, b_put_send: u64, lag: u64) {
                     .count();
                 pressured_polls += u64::from(due_gets >= 2);
                 let _ = client.poll(now);
-                let (mut data_now, mut gets_now) = (0, 0);
+                let (mut data_now, mut gets_now, mut first_now) = (0, 0, 0);
                 nets[0].borrow_mut().retain(1, |bytes| {
                     let header = parse(crc, bytes, false).unwrap().header();
                     match header.kind {
                         Kind::Get => {
-                            sent_gets.insert(header.request);
+                            first_now += u32::from(sent_gets.insert(header.request));
                             gets_now += 1;
                         }
                         Kind::PutData => {
@@ -2038,6 +2078,33 @@ fn publish_beside_gets(batch: u32, b_put_send: u64, lag: u64) {
                     get_wait < b_put_send,
                     "{due_gets} due GETs waited {get_wait} polls at turn {now}"
                 );
+                if !due {
+                    previous = None;
+                    return;
+                }
+                contested += 1;
+                first_gets += first_now;
+                if batch == 1 {
+                    assert_eq!(
+                        data_now + first_now,
+                        1,
+                        "the lone send at turn {now} carries a fragment or a GET's first frame"
+                    );
+                    if let Some(data_before) = previous {
+                        alternations += 1;
+                        assert_ne!(
+                            data_before,
+                            data_now > 0,
+                            "the lone send went to one core in two polls in a row, the second at turn {now}"
+                        );
+                    }
+                } else {
+                    assert!(
+                        data_now > 0 && first_now > 0,
+                        "the poll at turn {now} sent {data_now} DATA and {first_now} first GET frames"
+                    );
+                }
+                previous = Some(data_now > 0);
             })]);
             polls += 1;
         }
@@ -2052,6 +2119,21 @@ fn publish_beside_gets(batch: u32, b_put_send: u64, lag: u64) {
             pressured_polls, polls,
             "every poll started with two due GETs"
         );
+        assert!(
+            contested >= 4,
+            "{contested} polls started with a fragment due"
+        );
+        if batch == 1 {
+            assert!(
+                alternations >= 3 && first_gets >= 3,
+                "{alternations} adjacent contested polls and {first_gets} first GET frames"
+            );
+        } else {
+            assert!(
+                first_gets >= contested,
+                "{first_gets} first GET frames in {contested} contested polls"
+            );
+        }
         drive(&mut scene, 40);
         assert!(scene.clients[0].retire(id));
         for get in gets {
@@ -2856,20 +2938,20 @@ fn a_receipt_mask_bit_keeps_its_slot_until_the_base_passes() {
 }
 
 #[derive(Default)]
-struct Oracle {
+pub(super) struct Oracle {
     published: std::collections::BTreeMap<u8, Vec<u8>>,
     absent: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Breach {
+pub(super) enum Breach {
     Altered(u64),
     Wrong(u8, Option<super::fetch::Outcome>),
     Present(u8, Option<super::fetch::Outcome>),
 }
 
 impl Oracle {
-    fn record(&mut self, name: u8, object: &[u8], outcome: Option<UploadOutcome>) {
+    pub(super) fn record(&mut self, name: u8, object: &[u8], outcome: Option<UploadOutcome>) {
         match outcome {
             Some(UploadOutcome::Published) => {
                 self.published.insert(name, object.to_vec());
@@ -2879,7 +2961,7 @@ impl Oracle {
         }
     }
 
-    fn check(&self, scene: &mut Scene<'_, '_>) -> Result<(), Breach> {
+    fn unaltered(scene: &Scene<'_, '_>) -> Result<(), Breach> {
         let altered: u64 = scene
             .nets
             .iter()
@@ -2892,6 +2974,11 @@ impl Oracle {
         if altered > 0 {
             return Err(Breach::Altered(altered));
         }
+        Ok(())
+    }
+
+    pub(super) fn check(&self, scene: &mut Scene<'_, '_>) -> Result<(), Breach> {
+        Self::unaltered(scene)?;
         for (&name, object) in &self.published {
             let (outcome, bytes) = scene.read(1, name, 1 << 16);
             if outcome != Some(super::fetch::Outcome::Complete) || bytes != *object {
@@ -2904,7 +2991,8 @@ impl Oracle {
                 return Err(Breach::Present(name, outcome));
             }
         }
-        Ok(())
+        // The read-back's datagrams cross the same links.
+        Self::unaltered(scene)
     }
 }
 
@@ -3168,22 +3256,21 @@ fn a_short_write_cancel_and_invalidation_leave_their_keys_absent() {
             scene.clients[0]
                 .supply(id, 1, fragment(&object, 1))
                 .unwrap();
-            // The short-write case faults each write right after the owner's
-            // poll submits it, before a device tick can run it. A write the
-            // device's profile qualifies lands whole or not at all, so the
-            // device fails it with an error status in place of a short count.
+            // The short-write case gives a short count to each write the
+            // device's profile lets land in part, right after the owner's poll
+            // submits it and before a device tick can run it. A write the
+            // profile qualifies lands whole or not at all, and the case leaves
+            // it alone, so a short count is the only failure the owner sees.
             let mut seen = scene.control.events().len();
             let (mut held, mut held_seen) = (Vec::new(), seen);
+            let mut shortened = 0u32;
             let mut short = |control: &SimControl| {
                 let events = control.events();
                 for event in &events[seen..] {
                     if let Event::Submitted(token, Operation::Write) = *event
-                        && control.try_fault(token, Fault::Short { units: 1 }).is_err()
+                        && control.try_fault(token, Fault::Short { units: 1 }).is_ok()
                     {
-                        control.fault(
-                            token,
-                            Fault::Status(crate::storage::DeviceStatus::Kernel(-5)),
-                        );
+                        shortened += 1;
                     }
                 }
                 seen = events.len();
@@ -3220,6 +3307,7 @@ fn a_short_write_cancel_and_invalidation_leave_their_keys_absent() {
                         drive_then(&mut scene, 1, &mut |control, _| short(control));
                     }
                     drive(&mut scene, 1);
+                    assert!(shortened > 0, "the case gives a write a short count");
                 }
                 1 => {
                     scene.clients[0].cancel(id);
@@ -3373,26 +3461,42 @@ fn resent_fragments_add_no_credit() {
     });
 }
 
+/// Uploads a three-fragment object under key 6, supplies every fragment and turns until the owner's volume has a
+/// write submitted and not done. The supplied fragments hold source slots once supplied and, under the fixture's
+/// listed order, still at that turn.
+fn upload_with_a_write_in_flight(scene: &mut Scene<'_, '_>) -> RequestId {
+    let object = payload(3 * FRAGMENT, 83);
+    let id = upload(scene, 6, &object, 30_000_000);
+    for index in 0..3u32 {
+        scene.clients[0]
+            .supply(id, index, fragment(&object, index))
+            .unwrap();
+    }
+    assert!(held(scene) > 0, "the supplied fragments hold source slots");
+    let mut writing = false;
+    for _ in 0..20 {
+        drive(scene, 1);
+        let volume = scene.owner.volume_report();
+        if volume.writes_submitted > volume.writes_done {
+            writing = true;
+            break;
+        }
+    }
+    assert!(writing, "the owner's volume has a write in flight");
+    // A generated order may deliver the receipts that free the slots before the first write is seen in flight.
+    if crate::sim::round::legacy() {
+        assert!(
+            held(scene) > 0,
+            "source slots are still held at the turn of the write in flight"
+        );
+    }
+    id
+}
+
 #[test]
 fn an_owner_close_during_writes_ends_the_upload_unknown_and_frees_its_slots() {
     scene(&PRINCIPALS, |mut scene| {
-        let object = payload(3 * FRAGMENT, 83);
-        let id = upload(&mut scene, 6, &object, 30_000_000);
-        for index in 0..3u32 {
-            scene.clients[0]
-                .supply(id, index, fragment(&object, index))
-                .unwrap();
-        }
-        let mut writing = false;
-        for _ in 0..20 {
-            drive(&mut scene, 1);
-            let volume = scene.owner.volume_report();
-            if volume.writes_submitted > volume.writes_done {
-                writing = true;
-                break;
-            }
-        }
-        assert!(writing, "the owner closes during writes");
+        let id = upload_with_a_write_in_flight(&mut scene);
         scene.owner.close(scene.turn * 100);
         for _ in 0..2_000 {
             drive(&mut scene, 1);
@@ -3416,6 +3520,32 @@ fn an_owner_close_during_writes_ends_the_upload_unknown_and_frees_its_slots() {
         drive(&mut scene, 4);
         assert_eq!(held(&scene), 0);
         assert!(scene.clients[0].retire(id));
+    });
+}
+
+/// The control for the close: the same upload with the owner left open publishes, and `retire` releases it with
+/// no abandon, so the `Unknown` outcome and the held retirement above are the close's.
+#[test]
+fn the_same_upload_with_the_owner_open_publishes_and_retires_with_no_abandon() {
+    scene(&PRINCIPALS, |mut scene| {
+        let id = upload_with_a_write_in_flight(&mut scene);
+        for _ in 0..2_000 {
+            drive(&mut scene, 1);
+            if scene.clients[0].put_outcome(id).is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            scene.clients[0].put_outcome(id),
+            Some(UploadOutcome::Published),
+            "with the owner open the upload publishes"
+        );
+        assert!(
+            scene.clients[0].retire(id),
+            "a published upload retires with no abandon"
+        );
+        drive(&mut scene, 4);
+        assert_eq!(held(&scene), 0, "every source slot is free");
     });
 }
 
@@ -3612,6 +3742,45 @@ fn a_reordered_ack_below_the_base_resends_nothing() {
         ..newer
     };
     assert!(core.receive(&mut requests, SESSION, &older, 20));
+    assert_eq!(staged(&mut core, &mut requests, 8), []);
+}
+
+/// The same two ACKs in the order the owner sent them. The ACK at base 0 arrives at the upload's base, so its mask is applied: fragments 0 and 1, its holes, are resent and fragment 2, which it names, is not. The ACK at base 1 then names fragment 2, and fragment 1 was marked due within the last retry interval, so nothing is due.
+#[test]
+fn an_ack_at_the_base_applies_its_mask() {
+    let shared = arena(8);
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut requests = ClientRequests::new(
+        RequestTable::new(4, 1, 4),
+        &releases,
+        &mut EngineBudget::new(1 << 20),
+    )
+    .unwrap();
+    let mut core = sourced_core(&shared, &mut requests);
+    let id = ready(&mut core, &mut requests, 6, 3);
+    let object = payload(3 * 8192, 99);
+    for index in 0..3u32 {
+        let start = index as usize * 8192;
+        core.supply(&mut requests, id, index, &object[start..start + 8192])
+            .unwrap();
+    }
+    let wire = requests.upload(id).unwrap().wire();
+    assert_eq!(staged(&mut core, &mut requests, 8).len(), 3);
+    let older = Header {
+        allocation: 5,
+        index: 0,
+        offset: 0b10,
+        grant: 3,
+        ..manifest_reply(Kind::PutAck, wire, key(6), 3 * 8192)
+    };
+    assert!(core.receive(&mut requests, SESSION, &older, 10));
+    assert_eq!(staged(&mut core, &mut requests, 8), [(wire, 0), (wire, 1)]);
+    let newer = Header {
+        index: 1,
+        offset: 0b1,
+        ..older
+    };
+    assert!(core.receive(&mut requests, SESSION, &newer, 20));
     assert_eq!(staged(&mut core, &mut requests, 8), []);
 }
 
@@ -5738,6 +5907,28 @@ enum OwnUploads {
     Unretired,
 }
 
+fn retire_the_scenes_get(scene: &mut Scene<'_, '_>) {
+    let probe = RequestId::from_wire(request(0, 0));
+    drive(scene, 200);
+    assert!(
+        scene.clients[0].outcome(probe).is_some(),
+        "the scene's GET decided"
+    );
+    assert!(scene.clients[0].retire(probe));
+    let (census, _) = scene.clients[0].admission_state();
+    assert_eq!(census.live(), 0);
+}
+
+fn kinds_toward_owner(scene: &Scene<'_, '_>) -> Vec<Kind> {
+    let crc = Crc32c::detect();
+    let mut kinds = Vec::new();
+    scene.nets[0].borrow_mut().retain(1, |bytes| {
+        kinds.push(parse(crc, bytes, false).unwrap().header().kind);
+        true
+    });
+    kinds
+}
+
 /// Cancels client 0's upload `id` and drives the scene until the upload has an outcome.
 fn decide(scene: &mut Scene<'_, '_>, id: RequestId) {
     scene.clients[0].cancel(id);
@@ -5753,25 +5944,38 @@ fn decide(scene: &mut Scene<'_, '_>, id: RequestId) {
     );
 }
 
-/// Fills client 0's request slots with its own uploads, checks that three GETs are refused locally with the
-/// census and the wire generation unchanged, then retires one decided upload and checks that its slot admits the
-/// next GET with the generation advanced by one.
+/// When client 0's uploads occupy all its request slots, client 0 rejects GETs locally and preserves the census
+/// and wire generation. Retiring one decided upload lets its slot admit the next GET with the generation
+/// advanced by one.
 fn own_uploads_fill_the_slots(plant: OwnUploads) {
     scene(&PRINCIPALS, |mut scene| {
-        let probe = RequestId::from_wire(request(0, 0));
-        drive(&mut scene, 200);
-        assert!(
-            scene.clients[0].outcome(probe).is_some(),
-            "the scene's GET decided"
-        );
-        assert!(scene.clients[0].retire(probe));
-        let (census, _) = scene.clients[0].admission_state();
-        assert_eq!(census.live(), 0);
+        retire_the_scenes_get(&mut scene);
         let now = scene.turn * 100;
         let mut uploads = Vec::new();
-        while let Ok(id) = scene.clients[0].put(key(6), CacheVersion(0), now, 30_000_000) {
-            uploads.push(id);
-        }
+        let refused = loop {
+            match scene.clients[0].put(key(6), CacheVersion(0), now, 30_000_000) {
+                Ok(id) => uploads.push(id),
+                Err(refused) => break refused,
+            }
+        };
+        assert_eq!(
+            refused,
+            PutRefused::RequestPressure,
+            "the upload past the slot cap is refused"
+        );
+        let before = scene.clients[0].admission_state();
+        assert_eq!(
+            scene.clients[0].get(key(1), 0, 1 << 20, now, 30_000_000),
+            Err(GetRefused::RequestPressure),
+            "a GET asked before any upload sent a frame is refused"
+        );
+        assert_eq!(scene.clients[0].admission_state(), before);
+        let report = scene.clients[0].poll(now);
+        let begun = kinds_toward_owner(&scene);
+        assert!(
+            report.sent > 0 && begun.iter().all(|kind| *kind == Kind::PutBegin),
+            "the poll after the refused GET sends the uploads' BEGINs alone: {begun:?}"
+        );
         drive(&mut scene, 6);
         let (census, _) = scene.clients[0].admission_state();
         let cap = super::owner_tests::client_config(0).caps.slots;
@@ -5818,19 +6022,58 @@ fn own_uploads_fill_the_slots(plant: OwnUploads) {
                 "the transport queue toward the owner is empty"
             );
         }
-        assert_eq!(scene.clients[0].refusals().request_pressure, 3);
+        assert_eq!(scene.clients[0].refusals().request_pressure, 4);
         let retiring = uploads[0];
         decide(&mut scene, retiring);
         let (before, next) = scene.clients[0].admission_state();
+        let now = scene.turn * 100;
+        assert_eq!(
+            scene.clients[0].get(key(1), 0, 1 << 20, now, 30_000_000),
+            Err(GetRefused::RequestPressure),
+            "a decided upload holds its slot until it retires"
+        );
+        assert_eq!(scene.clients[0].admission_state(), (before, next));
         if plant != OwnUploads::Unretired {
             assert!(scene.clients[0].retire(retiring));
         }
-        let now = scene.turn * 100;
         let admitted = scene.clients[0].get(key(1), 0, 1 << 20, now, 30_000_000);
         assert!(admitted.is_ok(), "the retired upload's slot admits the GET");
         let (after, issued) = scene.clients[0].admission_state();
         assert_eq!(after.live(), before.live());
         assert_eq!(issued, next.map(|next| next + 1));
+        assert_eq!(
+            scene.clients[0].refusals().request_pressure,
+            5,
+            "the admitted GET counts no refusal"
+        );
+        let _ = scene.clients[0].poll(now);
+        let gets = kinds_toward_owner(&scene)
+            .iter()
+            .filter(|kind| **kind == Kind::Get)
+            .count();
+        assert_eq!(gets, 1, "the admitted GET puts one GET frame on the link");
+    });
+}
+
+#[test]
+fn one_free_slot_admits_the_clients_get_beside_its_uploads() {
+    scene(&PRINCIPALS, |mut scene| {
+        retire_the_scenes_get(&mut scene);
+        let cap = super::owner_tests::client_config(0).caps.slots;
+        let now = scene.turn * 100;
+        for _ in 1..cap {
+            scene.clients[0]
+                .put(key(6), CacheVersion(0), now, 30_000_000)
+                .unwrap();
+        }
+        assert_eq!(scene.clients[0].admission_state().0.live(), cap - 1);
+        let admitted = scene.clients[0].get(key(1), 0, 1 << 20, now, 30_000_000);
+        assert!(
+            admitted.is_ok(),
+            "the free slot admits the GET: {admitted:?}"
+        );
+        assert_eq!(scene.clients[0].admission_state().0.live(), cap);
+        assert_eq!(scene.clients[0].refusals().request_pressure, 0);
     });
 }
 

@@ -155,10 +155,7 @@ fn incomplete_sections_are_refused() {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("mappings-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::scratch::own_dir(&std::env::temp_dir(), &format!("mappings-{name}"), 0o777)
 }
 
 #[test]

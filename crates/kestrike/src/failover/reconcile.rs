@@ -41,7 +41,8 @@
 //!   and its attach event exist before the attach and the retired state before the detach or delete. The new owner's
 //!   first command needs the shard record the flip wrote.
 //! - STANDBY-WRITE-ORDER: the caller makes a standby's attach request only after it holds the volume's
-//!   [`StandbyRecorded`] or a volume record read that shows the host's live entry bound to the requested instance,
+//!   [`StandbyRecorded`] or a volume record read that shows the host's live entry bound to the requested instance and
+//!   passes `bindings_hold`,
 //!   and the standby issues Register only after [`enroll_standby`] returns, for the pair it
 //!   returns, which its durable local record carries. The attach entry [`Reconciler::record_standby`] writes binds the
 //!   host's verified instance, and the same write binds each live entry that binds none, so every judge of OWNER-EVENTS
@@ -127,9 +128,10 @@ use crate::failover::report::HostReport;
 use crate::failover::retire::{Retirement, Role, Target};
 use crate::failover::standbys::{
     ActiveVolume, Attach, Census, Entry, Population, Refusal as PopulationRefusal, Slot, Zone,
-    standby_ended,
+    own_entry_closed, standby_ended,
 };
-use crate::net::ownership::{ActivatedEpoch, Shard};
+use crate::net::ownership::Shard;
+use crate::storage::Session;
 use crate::storage::store::{
     Alarm, Client, Flipped, Key, Read, Refusal, Store, StoreError, Tally, Tracked, WatermarkLog,
 };
@@ -400,13 +402,13 @@ pub enum StandbyRefusal {
 ///
 /// # Errors
 ///
-/// In check order: `Records`, `Tenure`, `Enrollment(Unattached)`, `Enrollment(Full)`, `Enrollment(Key)` for an
-/// unenrolled host whose key lookup returns `None`, `Enrollment(Shared)` for an unenrolled host whose derived key a
-/// recorded pair holds, `Persist`, `Binding`, the
-/// other `Enrollment` refusals of [`VolumeRecord::enroll`], `Write`, and, with the enrollment written, `Records`
-/// and `Tenure` from the shard record and page 0 read after the write.
-/// `Binding` for a live attach entry bound to an instance other than the holder's follows `Enrollment(Unattached)`
-/// and precedes `Enrollment(Full)` and `persist`.
+/// In check order: `Records`, `Tenure`, `Enrollment(Unattached)`, `Binding` for a live attach entry bound to an
+/// instance other than the holder's, `Enrollment(Full)`, `Enrollment(Key)` for an unenrolled host whose key lookup
+/// returns `None`, `Enrollment(Shared)` for an unenrolled host whose derived key a recorded pair holds, `Persist`,
+/// `Binding` for a persisted record whose instance or volume differs from the holder's, the other `Enrollment`
+/// refusals of [`VolumeRecord::enroll`], `Write`, and, with the enrollment written, `Records` and `Tenure` from the
+/// shard record and page 0 read after the write. A full record whose live attach entry binds another instance than
+/// the holder's so refuses `Binding`.
 pub fn enroll_standby<S: Store, L: WatermarkLog>(
     _gate: &StandbyGate,
     shard: Shard,
@@ -681,8 +683,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// Appends the attach entry of standby `host` at era `era`, bound to `binding.instance`, to the record of the
     /// shard's active volume, before the standby's attach request (STANDBY-WRITE-ORDER), and binds in the same write
     /// the instance `binding.unbound` names for each live entry that binds none. A retry that finds the host's live
-    /// entry at `era` bound to the same instance, on a record that still passes STANDBY-TENURE and `serving`, returns
-    /// its witness with no write. When the record holds [`MAX_EVENTS`] entries, the write removes the lowest-numbered
+    /// entry at `era` bound to the same instance, on a record that still passes STANDBY-TENURE, `serving` and
+    /// `bindings_hold`, returns its witness with no write. When the record holds [`MAX_EVENTS`] entries, the write removes the lowest-numbered
     /// gone entry that `removable_gone` yields for `host` and whose instance is absent from the complete
     /// `binding.listing`; a gone entry with no instance stays. The write preserves live and ended entries.
     /// After the write, a shard record read must still pass STANDBY-TENURE and `serving`, or the step conflicts with
@@ -693,7 +695,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The store client's errors; [`ReconcileError::Conflict`] when the shard record fails STANDBY-TENURE, when the
     /// volume record fails the `serving` check, which requires a provisioned, unmodified fresh or active volume with
     /// the owner's pair recorded and coverage page 0 fenced in the shard record's generation, when `host`'s live entry
-    /// differs in era or instance or binds none, when a retry's live entry does not read [`Attach::Live`], or when a
+    /// differs in era or instance or binds none, when a retry's record fails `bindings_hold` or its live entry does
+    /// not read [`Attach::Live`], or when a
     /// new attach does not read [`Attach::Open`], at the first check `Closed::of` names: `host` holds an ended entry
     /// or its latest event is a detach or force-detach (ATTACH-AFTER-GONE), the record is at `MAX_ATTACHED` live
     /// attaches, or at `MAX_EVENTS` entries with no gone entry `removable_gone` yields, its next sequence number has
@@ -729,6 +732,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         {
             return (latest.era == era
                 && latest.instance == Some(binding.instance)
+                && bindings_hold(held)
                 && Attach::of(held, host, bounds) == Attach::Live)
                 .then_some(StandbyRecorded { volume, host })
                 .ok_or(ReconcileError::Conflict);
@@ -768,9 +772,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// A live entry that binds no instance keeps its slot until a [`Reconciler::record_standby`] write binds it,
     /// because the detach and the gone mark check listings against the entry's instance. A live entry keeps its slot
-    /// when its recorded pair's key differs from [`attachment_key`] of its number and is no spent key, an epoch-1 key of
-    /// a number below `next` that no live attach holds: once such a pair dropped, a later attach could take its key
-    /// (KEY-PER-ATTACH).
+    /// when its recorded pair's key differs from [`attachment_key`] of its number and is no spent key. A spent key
+    /// (`VolumeRecord::spent_key`) is the [`attachment_key`] of a number below `next` that no live attach holds and
+    /// whose retained event, when the record keeps one, is an attach, ended or gone entry; the key of a retained
+    /// detach or force-detach event's number and a key of another epoch are no spent keys. Once its pair drops, a late
+    /// Register under a spent key reads as an ended attach's ([`VolumeRecord::registrant`], ENDED-NEVER-RETIRES), and
+    /// KEY-PER-ATTACH gives the key to no later attach; a late Register under any other key reads `Unknown`, and the
+    /// key of a number at or above `next` is one a later attach derives.
     ///
     /// The binding write records another host's attach, which needs a free live slot. At `MAX_ATTACHED` live
     /// attaches an unbound entry therefore keeps its slot until another live attach of the volume ends.
@@ -824,13 +832,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
 
     /// DETACH-AFTER-DROP: the witness a control-plane detach of `host`'s attachment of `volume` requires, from a read
     /// of the volume record that shows the host's latest entry ended, bound to an instance, with no pair recorded
-    /// for it. An unenrolled attach passes at once. A caller can read the witness before it holds the gate; the
+    /// for it, and its instance bound by no other attach entry and by no other entry that holds a recorded pair. An
+    /// unenrolled attach passes at once. A caller can read the witness before it holds the gate; the
     /// detach call that takes the witness runs under [`StandbyGate`].
     ///
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] when the host's latest entry is not ended, binds no
-    /// instance, or still has its pair recorded.
+    /// instance or still has its pair recorded, or when another attach entry, or another entry with a recorded pair,
+    /// binds its instance.
     pub fn detachable(
         &mut self,
         volume: VolumeId,
@@ -869,8 +879,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance detached (GONE-AFTER-CLEAN-LISTINGS): the host's latest entry is still that entry, ended with no
     /// recorded pair; `listings` holds exactly two listings, in either order, at least `timing.settle` apart; the
     /// earlier listing falls at least `timing.settle` after `timing.requested`; and both listings show the instance
-    /// absent ([`Listing`]). A retry that finds that entry gone writes nothing. The gone mark writes the volume record
-    /// alone.
+    /// absent ([`Listing`]). A retry that finds that entry gone and bound to the witnessed instance writes nothing.
+    /// The gone mark writes the volume record alone.
     ///
     /// An owner's poll retires on a listed instance of a gone entry as a late-landing attach (ATTACH-AFTER-GONE), and
     /// judges a cached listing beside a volume read that follows it. The gap from that listing's request to that
@@ -882,9 +892,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] with no write when the host's latest entry is another
-    /// entry, or is the witnessed entry neither ended with no pair nor gone; or when `timing.settle` is zero, the
-    /// listings are not two, lie less than `timing.settle` apart, the earlier precedes
-    /// `timing.requested + timing.settle`, or a listing contains the instance.
+    /// entry, or is the witnessed entry neither ended with no pair nor gone, or binds another instance than the
+    /// witness's; when another attach entry, or another entry with a recorded pair, binds the instance, as for
+    /// [`Reconciler::detachable`]; or when `timing.settle` is zero, the listings are not two, lie less than
+    /// `timing.settle` apart, the earlier precedes `timing.requested + timing.settle`, or a listing contains the
+    /// instance or holds a row that [`InstanceId::new`] refuses, since an unreadable row may name the instance.
     pub fn release_attach(
         &mut self,
         _gate: &StandbyGate,
@@ -931,19 +943,27 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(())
     }
 
-    /// Reserves the census slot of `shard` in `zone` for designating `candidate`'s writer at the `(g, owner, E)` the
-    /// shard record holds, under `population`'s cap (POPULATION-CAP, ONE-HOST-PER-SLOT, FEASIBLE-SLOT), with `lost`
-    /// the caller's evidence that a host is gone. It reads the census, then the shard record, then the record of its
-    /// active volume for the candidate's [`Attach`], so the entry it writes never names an earlier `(g, owner, E)`
-    /// than the entry it read; it creates the census when the AZ has none, and writes the reservation by an
+    /// Reserves the census slot of `shard` in `zone` for designating `candidate`'s writer at `target`, the
+    /// `(g, owner, E)` the caller judged the candidate for, under `population`'s cap (POPULATION-CAP,
+    /// ONE-HOST-PER-SLOT, FEASIBLE-SLOT), with `lost` the caller's evidence that a host is gone. It reads the census,
+    /// then the shard record, which must hold `target`, then the record of its active volume for the candidate's
+    /// [`Attach`], so the entry it writes names the judged `(g, owner, E)` and never an earlier one than the entry it
+    /// read; it creates the census when the AZ has none, and writes the reservation by an
     /// exact-version write. A census that already lists the slot for this host takes no write, so a retry after an
     /// unknown outcome or a restart converges. The caller supplies a report it accepted and bounds its age, and
     /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::of`] shares with
-    /// [`Reconciler::record_standby`].
+    /// [`Reconciler::record_standby`]. [`Population::admit`] counts `host` as lost when `lost(host)` returns true or
+    /// when either [`standby_ended`] or [`own_entry_closed`] holds for `host`. `known` gives the generation and active
+    /// volume of each other shard's record the caller read, and `None` for a shard whose record it did not read.
+    /// HEADROOM ([`Census::pending`]) credits a census entry of another shard on the candidate's host only when
+    /// `known` returns that shard's active volume at the entry's generation or a later one and `candidate` lists the
+    /// shard as a standby on that volume, so an entry of a shard the caller did not read counts against the
+    /// attachment headroom of a candidate whose attach reads [`Attach::Open`].
     ///
     /// # Errors
     ///
     /// The store client's errors, a lost version condition included, after which the caller retries on a fresh read;
+    /// [`ReconcileError::Stale`] before any write when the shard record holds another `(g, owner, E)` than `target`;
     /// [`ReconcileError::Conflict`] before any write when the active volume's record shows a creation other than
     /// provisioning, a lineage, a modification, a layout below the floor or a state other than fresh or active, which
     /// no designation accepts; [`ReconcileError::Population`] when [`Population::admit`] refuses.
@@ -955,6 +975,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         bounds: &Bounds,
         zone: Zone,
         shard: Shard,
+        target: Target,
         candidate: &HostReport,
         known: impl Fn(Shard) -> Option<ActiveVolume>,
         lost: impl Fn(Host) -> bool,
@@ -965,6 +986,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             held => Some(held?),
         };
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        if Target::of(record.value()) != target {
+            return Err(ReconcileError::Stale);
+        }
         let volume = self
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
@@ -975,7 +999,11 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let attach = Attach::of(held_volume, candidate.writer.host, bounds);
         let empty = Census::empty(zone);
         let census = held.as_ref().map_or(&empty, |r| r.value());
-        let lost = |host| lost(host) || standby_ended(record.value(), held_volume, host);
+        let lost = |host| {
+            lost(host)
+                || standby_ended(record.value(), held_volume, host)
+                || own_entry_closed(held_volume, host)
+        };
         let admitted = population.admit(census, record.value(), candidate, attach, known, lost);
         let listed = match (admitted, held) {
             (Err(refusal), held) => {
@@ -1942,16 +1970,7 @@ fn standby_successor(
             .iter_mut()
             .rfind(|event| event.seq == seq)?
             .instance = Some(binding.instance);
-        let mut instances: Vec<InstanceId> = next
-            .events
-            .iter()
-            .filter(|event| matches!(event.kind, EventKind::Attach | EventKind::Ended))
-            .filter_map(|event| event.instance)
-            .collect();
-        let count = instances.len();
-        instances.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-        instances.dedup();
-        (instances.len() == count).then_some(next)
+        bindings_hold(&next).then_some(next)
     };
     if held.events.len() < MAX_EVENTS {
         return successor(None);
@@ -1964,6 +1983,26 @@ fn standby_successor(
                 .is_some_and(|gone| !listed.contains(&gone))
         })
         .find_map(|at| successor(Some(at)))
+}
+
+/// BIND-AT-ATTACH over the whole of `held`: every live attach binds an instance, and instance bindings are unique
+/// across the attach and ended entries. Every successor [`standby_successor`] returns passes. The retry of
+/// [`Reconciler::record_standby`] and the zone loop's attach request each require it of the record they read.
+pub(crate) fn bindings_hold(held: &VolumeRecord) -> bool {
+    let live_bound = held.live_attaches().all(|(seq, _)| {
+        held.event(seq)
+            .is_some_and(|event| event.instance.is_some())
+    });
+    let mut instances: Vec<InstanceId> = held
+        .events
+        .iter()
+        .filter(|event| matches!(event.kind, EventKind::Attach | EventKind::Ended))
+        .filter_map(|event| event.instance)
+        .collect();
+    let count = instances.len();
+    instances.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+    instances.dedup();
+    live_bound && instances.len() == count
 }
 
 /// What the shard record `tenure` and the volume record `held` decide of [`enroll_standby`]'s precondition for
@@ -1999,7 +2038,8 @@ fn owner_recorded(held: &VolumeRecord, tenure: &ShardRecord) -> bool {
 }
 
 /// Whether `held` passes [`owner_recorded`] and page 0's fence supplies activation evidence: its high word matches
-/// the tenure's generation and its low word is nonzero.
+/// the tenure's generation and the fence is a session [`Session::activate`] returns ([`Session::is_activated`]),
+/// so a generation of `2^32 - 1` or a low word that is no activated epoch shows no serving owner.
 fn serving<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     held: &VolumeRecord,
@@ -2013,8 +2053,7 @@ fn serving<S: Store, L: WatermarkLog>(
         .value()
         .fence;
     let generation = tenure.generation.get();
-    let epoch = ActivatedEpoch::new(fence as u32);
-    Ok(fence >> 32 == generation && epoch.is_some_and(ActivatedEpoch::is_activated))
+    Ok(fence >> 32 == generation && Session::is_activated(fence))
 }
 
 fn named(record: &ShardRecord, volume: VolumeId) -> bool {

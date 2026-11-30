@@ -18,7 +18,9 @@ counts a suspend, and a stop leaves only while the two clocks have moved within 
 run's start. `roles.json` holds the SHA-256 of the `--package` bytes, which the judge requires `DIR/package.json` to
 hold: the operator copies the package there first. The operator file, the snapshot and the reviewed record stay outside
 DIR, where the judge admits no file outside its layout. Marks need Linux: DIR's file system takes unnamed files
-(`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name.
+(`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name. The operator keeps DIR on a file system that serves
+`O_DIRECT` reads (a disk file system; tmpfs from Linux 6.6 on): `seal` reads each file there past the page cache and
+refuses a DIR whose file system refuses such a read.
 
 The operator file, kept outside the repository:
   {region, identity, approval, instances, snapshot, snapshot_max_age_seconds, alarms, effect_timeout_seconds,
@@ -97,17 +99,19 @@ was sent, one was sent and answered, or one may have left with its outcome unkno
 with `; restoration steps sha256 ` and the SHA-256 of the restoration steps text this run prints, and then
 `stopped.json` when the stop was shown. It reads the target's status once when a request may have left, prints that
 read and GD-2's restoration steps from the catalog, and exits 1. It sends no call that changes an instance, and the
-controller holds no call that starts one. A signal raises only before `injection/` is made (exit 2; one that arrives
-before step 1 waits for it) and in steps 3 to 7 (the abort path); during a mark's write it waits for the write's end,
-and during the abort path and the final `stopped.json` it is left unraised. In `restore` a signal raises during the
-poll; in `seal` it raises from the lock to the mark's write, which writes nothing (exit 2), and waits for that write.
+controller holds no call that starts one. A signal raises only before `run` starts to make `injection/` (exit 2; one
+that arrives before step 1 waits for it) and in steps 3 to 7 (the abort path); during a mark's write it waits for the
+write's end, and during the abort path and the final `stopped.json` it is left unraised. In `restore` a signal raises
+during the poll; in `seal` it raises from the lock to the mark's write, which writes nothing (exit 2), and waits for
+that write.
 
 `restore`, run by the operator after starting the instance themselves, refuses: an empty evidence path; an evidence root
 or `injection/` that is a link, no directory or one that takes no unnamed file; a missing or malformed `stop.json`, or
 one of another instance or identity than the approval's target and the operator file's `identity`; an existing
-`restoration.json`; evidence a run or restore still holds; a `restoration.json`, `stopped.json` or `abort.json` whose
-lookup fails, which leaves unknown whether the mark stands; neither `stopped.json` nor `abort.json` (a run that ended
-unrecorded, whose outcome is unknown); a `roles.json` of another package than the approval's; a `stopped.json` that does
+`restoration.json`; evidence a run, restore or seal still holds; a `restoration.json`, `stopped.json`, `abort.json` or
+`collected.json` whose lookup fails, which leaves unknown whether the mark stands; neither `stopped.json` nor
+`abort.json` (a run that ended unrecorded, whose outcome is unknown); a `roles.json` of another package than the
+approval's; a `stopped.json` that does
 not show this stop read from the request's time to restore's start; with no abort, a `--reviewed`; with `abort.json`
 standing, an abort dated before the stop, an abort mark whose detail does not end with its run's steps digest, a
 missing, mismatched or future `--reviewed`, or one inside DIR; and a wrong caller. It reads `stopped.json` before
@@ -136,9 +140,9 @@ launch is admitted and the time is the abort's. The judge ends its observation a
 window's start to less than the package's `clock_error_seconds` after its end (its `ends_observation`), and `time` may
 precede the start by 2 * SKEW_SECONDS and the second `LaunchTime` leaves out, so a start less than that plus
 `clock_error_seconds` after the run window's end may end it; `run` prints that bound. `restore` reads and writes the
-marks by the pathname `DIR/injection`: its lock excludes a run and another restore of the directory it opened, keeping
-that directory under that name until `restore` ends is the operator's, and exit 0 says the mark stands in the directory
-so named when the mark was linked.
+marks by the pathname `DIR/injection`: its lock excludes a run, a seal and another restore of the directory it opened,
+keeping that directory under that name until `restore` ends is the operator's, and exit 0 says the mark stands in the
+directory so named when the mark was linked.
 
 `seal`, run by the operator once the run window has ended and every collection named in `DIR/coverage.json` is in DIR,
 makes no AWS call and refuses: an empty evidence path; an evidence root or `injection/` that is a link, no directory or
@@ -147,23 +151,30 @@ that is a link or no directory; a `package.json` whose SHA-256 is not the approv
 simulation export seals its own files), or a `roles.json` of another package; a wall clock before the package's run
 window ends; an entry of DIR, `records/` or `injection/` outside the judge's layout, or a file of the layout missing,
 which it refuses once `package.json` is read and before it reads any other file, as the judge lists them before it
-reads; a file or directory sync that fails; and any evidence the judge's `load_evidence` refuses, run over the bytes it
-read with the mark it would write: a `coverage.json` off the judge's layout or naming other files than the package's
-collected files (the judge's `collected`: each `records/` file, `activations.jsonl`, `witness.jsonl` and each
-observation file of its world), a collected file malformed, holding another line count than its coverage entry or
-spanned past the seal's time. The judge's witness checks against `roles.json` run in the judge alone. It reads every
-file relative to the descriptor of its directory, following no link, and syncs each file it reads, then `records/`,
-`injection/` and DIR, before the mark. It writes `collected.json` {time, files}: `time` the wall clock read at its
-start, at or after the run window's end, and `files` the SHA-256 of `coverage.json`, of each collected file and of each
-mark that stands in `injection/`, the bytes as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark
-it linked whose sync then failed, which stands or may stand again after a crash. The judge refuses a file whose bytes
-differ from that digest, a named file that is missing and a mark the seal does not name (a restoration that ends no
-observation excepted, one dated at or after the run window's end plus `clock_error_seconds`), so a row removed from a
-collection after the seal, with its count lowered to match, and an abort or restoration mark removed or, with that
-exception, added after it are refused. A collection short before the seal stays the collector's declaration, and a seal
-removed and written again reads as the first, so the operator keeps the printed digest, which the judge's record
-carries. `seal` checks for an existing mark and links its own by the pathname `DIR/injection`, as `restore` does, and
-keeping DIR under that name until `seal` ends is the operator's.
+reads; a file or directory sync that fails; a file whose bytes, read again past the page cache after its sync, differ
+from its first read; and any evidence the judge's `load_evidence` refuses, run over the bytes it read with the mark it
+would write: a `coverage.json` off the judge's layout or naming other files than the package's collected files (the
+judge's `collected`: each `records/` file, `activations.jsonl`, `witness.jsonl` and each observation file of its
+world), a collected file malformed, holding another line count than its coverage entry or spanned past the seal's time.
+The judge's witness checks against `roles.json` run in the judge alone. It reads every file relative to the descriptor
+of its directory, following no link. It reads each file, syncs it and reads it again past the page cache (`O_DIRECT`
+set on the same descriptor), so a file whose writeback failed under an earlier seal, and whose cached bytes a later
+sync acknowledges, is refused while storage returns other bytes, whoever maps its pages. A refusal leaves the cached
+bytes in place, so a seal repeated over the file as it stands is refused again while they stay cached. A refused sync
+or read-back asks for the file to be written again from its source before another seal. A file system that refuses an
+`O_DIRECT` read is refused by that cause; one that answers a direct read from its cache (tmpfs, ext4 mounted
+`data=journal`) shows the second read no more than the first. It then syncs `records/`, `injection/` and DIR, before
+the mark. It writes `collected.json` {time, files}: `time` the wall clock read at its start, at or after the run
+window's end, and `files` the SHA-256 of `coverage.json`, of each collected file and of each mark that stands in
+`injection/`, the bytes as it read them; it prints the mark's own SHA-256, also (exit 1) for a mark it linked whose
+sync then failed, which stands or may stand again after a crash. The judge refuses a file whose bytes differ from that
+digest, a named file that is missing and a mark the seal does not name (a restoration that ends no observation
+excepted, one dated at or after the run window's end plus `clock_error_seconds`), so a row removed from a collection
+after the seal, with its count lowered to match, and an abort or restoration mark removed or, with that exception,
+added after it are refused. A collection short before the seal stays the collector's declaration, and a seal removed
+and written again reads as the first, so the operator keeps the printed digest, which the judge's record carries.
+`seal` checks for an existing mark and links its own by the pathname `DIR/injection`, as `restore` does, and keeping
+DIR under that name until `seal` ends is the operator's.
 
 The marks, in the judge's field names, each written once by `publish`: an unnamed file in `injection/`, synced, linked
 to the mark's name (failing when an entry stands there), synced again, then the directory synced; when a sync after
@@ -189,9 +200,9 @@ holds a read field off its type counts as a failed call, whose outcome is unknow
 Exit 0: a run ended with the restoration pending, a restoration written, or a seal written. 1: an abort, a
 restoration not shown within its bound, cut by a signal or unwritten, a restoration written after the seal that ends
 observation, which stands and which a later `restore` refuses as existing, or a seal unwritten or left standing with
-its durability unknown, which a later `seal` refuses as existing and the judge reads. 2: a refusal or a signal
-before `roles.json` stands, which leave no mark, or a failure the controller did not foresee, whose message names the
-marks that stand.
+its durability unknown, which a later `seal` refuses as existing and the judge reads. 2: a refusal, a signal before
+`run` starts to make `injection/` or a signal in `seal` before its mark's write is held, each of which writes no
+mark, or a failure the controller did not foresee, whose message names the marks that stand.
 """
 
 import argparse
@@ -706,8 +717,10 @@ class Controller:
 
     A signal raises Interrupted only while `armed` and no mark is `held`; otherwise it waits in `pending`, and a hold
     ends by raising it only while armed. `armed` stands only inside code whose caller turns Interrupted into its end:
-    the steps before `injection/` is made, `inject`, the restoration's poll and a seal's reads, so the abort path and
-    every mark's write run unarmed."""
+    the steps before `run` starts to make `injection/`, `inject`, the restoration's poll and a seal's reads, so the
+    abort path and the writes of `abort.json`, `stopped.json`, `restoration.json` and `collected.json` run unarmed.
+    `inject` writes `roles.json` and `stop.json` armed and held, so a signal that arrives during either write raises
+    when that write's hold ends."""
 
     def __init__(self, operator, gd2, call, clock, sleep, elapsed):
         self.operator, self.gd2, self.call, self.clock, self.sleep = operator, gd2, call, clock, sleep
@@ -1207,8 +1220,9 @@ class Controller:
     def sealing(self, evidence):
         """Returns 0 with collected.json written, or 1 with none written or with one that stands with its durability
         unknown, or raises a Refusal, or Interrupted before the mark's write. Every file is read relative to the
-        descriptor of the directory it stands in, following no link, and synced before the mark; the mark is checked
-        first by the judge's own loader over the bytes it seals. The digest of a mark it linked is printed."""
+        descriptor of the directory it stands in, following no link, synced and read again past the page cache before
+        the mark; the mark is checked first by the judge's own loader over the bytes it seals. The digest of a mark it
+        linked is printed."""
         need(evidence != "", "no evidence directory is named")
         now, root = self.clock(), Path(evidence)
         injection = root / "injection"
@@ -1364,7 +1378,12 @@ def main(argv=None, call=aws_cli, clock=time.time, sleep=time.sleep, elapsed=tim
     except Refusal as error:
         say(f"host-stop-controller: refused: {error}" + ("" if error.written else "; nothing written"), err=True)
     except Interrupted as interrupted:
-        say(f"host-stop-controller: signal {interrupted} before any mark; nothing written", err=True)
+        # A signal raises to here only from `run` before it makes `injection/` and from `seal` before its mark's write
+        # is held, both after the arguments are read. One pending when `seal` arms raises before the seal looks for a
+        # standing `collected.json`, so the words name this seal's mark alone: an earlier seal's may stand.
+        end = ("before the seal's mark; this seal wrote no collected.json and the run's marks stand as they were"
+               if args.command == "seal" else "before any mark; nothing written")
+        say(f"host-stop-controller: signal {interrupted} {end}", err=True)
     except Exception as error:
         written = f"marks written: {controller.written}" if controller.written else "nothing written"
         say(f"host-stop-controller: {type(error).__name__}: {error}; {written}", err=True)

@@ -89,8 +89,9 @@ module standbys {
   /// `DesignatedIsEnrolled`, until an enrollment of that host, a designation of another host or a flip), the ends that
   /// landed on the shard's owner (`endedOwners`, for `OwnerHoldsItsAttach`), and for witnesses the shards on which a
   /// reservation or an attach record refused because the volume record admitted no new attach (`closed`), the closed
-  /// shards an end then reopened (`reopenable`), and whether a release dropped the entry of a host whose attach ended
-  /// (`releasedEnded`).
+  /// shards an end then reopened (`reopenable`), and whether the census write that committed last dropped the entry
+  /// of a host whose attach ended (`releasedEnded`). A flip clears the shard's ends, closures and reopenings with the
+  /// displaced volume.
   type Ends = {
     ending: Set[(int, int, int, int)], ended: Set[(int, int)], raced: Set[(int, int)], endedOwners: Set[(int, int)],
     closed: Set[int], reopenable: Set[int], releasedEnded: bool
@@ -266,7 +267,10 @@ module standbys {
     else if (q.op == "designate") designation(q)
     else if (q.op == "record") recordChecks(q)
     else enrollChecks(q)
-  /// The process after its next read returns what the store holds.
+  /// The process after its next read returns what the store holds. A volume record admits a new attach of the judged
+  /// host while it holds fewer than `VOLMAX` live attaches and the host keeps no attachment of the volume whose attach
+  /// ended: an end that lands on the owner leaves the owner its attachment and its entry ended, and that entry blocks
+  /// a new attach of the host (ATTACH-AFTER-GONE).
   pure def readNext(s: State, ps: int -> Proc, r: int, p: Proc): Proc = {
     val k = keyOf(p)
     val vol = s.volumes.get(p.s)
@@ -276,7 +280,8 @@ module standbys {
         named: if (p.op == "reserve") others(c, p.h, p.s) else Set()}
       else if (k == "shard") {...p, rec: s.shards.get(p.s)}
       else {...p, vver: vol.ver, vgen: if (p.op == "record" or p.op == "enroll") s.shards.get(p.s).g else 0,
-        live: vol.live.contains(judged), enrolled: vol.enrolled.contains(judged), open: vol.live.size() < VOLMAX}
+        live: vol.live.contains(judged), enrolled: vol.enrolled.contains(judged),
+        open: vol.live.size() < VOLMAX and (vol.live.contains(judged) or not(s.attached.contains((p.s, judged))))}
     checked(s, ps, r, {...q, pc: q.pc + 1}, k)
   }
   /// The write the process issues at its next request, each at the version the operation read: the census write of
@@ -334,15 +339,15 @@ module standbys {
           recorded: s.recorded.union(Set((w.s, w.host)))}
       else {...s, volumes: s.volumes.set(w.s, {...v, enrolled: v.enrolled.union(Set(w.host)), ver: v.ver + 1})}
     }
-  /// The attach ends after write `w` commits over state `s`: a release that drops the entry of a host whose attach
-  /// ended, on the grounds that it shows no live attach, is recorded; a designation ends the race of the standby it
-  /// replaces and is itself in a race with an end when its volume read showed the host's attach live and enrolled
-  /// and the volume record no longer does, whichever process or held write carries it and whether or not a new
-  /// attach of the host was recorded since; and an enrollment ends the race of its host.
+  /// The attach ends after write `w` commits over state `s`: a census write records whether it is a release that drops
+  /// the entry of a host whose attach ended, on the grounds that it shows no live attach; a designation ends the race
+  /// of the standby it replaces and is itself in a race with an end when its volume read showed the host's attach live
+  /// and enrolled and the volume record no longer does, whichever process or held write carries it and whether or not a
+  /// new attach of the host was recorded since; and an enrollment ends the race of its host.
   pure def endsAfter(s: State, e: Ends, w: Write): Ends = {
     val old = s.census.get(w.z).slots.get(w.s)
-    if (w.key == "census") {...e, releasedEnded: e.releasedEnded or (old.on and not(w.entry.on)
-      and w.why == "unattached" and e.ended.contains((w.s, old.host)))}
+    if (w.key == "census") {...e, releasedEnded: old.on and not(w.entry.on) and w.why == "unattached"
+      and e.ended.contains((w.s, old.host))}
     else if (w.key == "shard") {
       val v = s.volumes.get(w.s)
       {...e, raced: e.raced.filter(a => a._1 != w.s).union(
@@ -594,7 +599,8 @@ module standbys {
     }
   }
   /// The flip to the next generation on a new volume that host `h`, the spare's host, owns and alone attaches; the
-  /// displaced volume's attaches and failures stay with it, and an end decided on it lands nowhere.
+  /// displaced volume's attaches, failures, ends, closures and reopenings stay with it, and an end decided on it lands
+  /// nowhere.
   action flip(s: int, h: int): bool = {
     val r = st.shards.get(s)
     all {count, SHARDS.contains(s), HOSTS.contains(h), r.g < GMAX, h != r.owner, not(st.gone.contains(h)),
@@ -602,7 +608,8 @@ module standbys {
         volumes: st.volumes.set(s, {live: Set(h), enrolled: Set(h), ver: st.volumes.get(s).ver + 1}),
         attached: st.attached.filter(a => a._1 != s).union(Set((s, h))), failed: st.failed.filter(a => a._1 != s)},
       en' = {...en, ending: en.ending.filter(a => a._1 != s), raced: en.raced.filter(a => a._1 != s),
-        endedOwners: en.endedOwners.filter(a => a._1 != s)},
+        endedOwners: en.endedOwners.filter(a => a._1 != s), ended: en.ended.filter(a => a._1 != s),
+        closed: en.closed.exclude(Set(s)), reopenable: en.reopenable.exclude(Set(s))},
       procs' = procs, ev' = env("flip", 0, s, h)
     }
   }
@@ -636,6 +643,9 @@ module standbys {
     r.e > 0 implies ((st.volumes.get(s).live.contains(r.owner) and st.volumes.get(s).enrolled.contains(r.owner))
       or en.endedOwners.contains((s, r.owner)))
   })
+  /// Every pair a volume record enrolls belongs to a live attach of that volume, as `VolumeRecord::enrolled` gives a
+  /// pair only for a live attach.
+  val EnrolledIsLive = SHARDS.forall(s => st.volumes.get(s).enrolled.subseteq(st.volumes.get(s).live))
   /// A planned transfer writes an attempt below `EMAX`, so the owner it names holds an attempt for its own bump.
   val TransferLeavesBump = ev.act == "transfer" implies st.shards.get(ev.s).e < EMAX
   val AttachFollowsReservation = st.recorded.subseteq(st.reserved)
@@ -695,7 +705,8 @@ module standbys {
   /// A release drops the entry of a host whose attach of the shard's volume ended, on the grounds that it shows no
   /// live attach.
   val witnessReleasedAfterEnd = ev.res == "released" and en.releasedEnded
-  /// An attach record completes on a shard whose volume record refused a new attach before an end landed there.
+  /// An attach record completes on a shard whose active volume's record refused a new attach before an end landed on
+  /// that volume.
   val witnessReopenedAfterEnd = ev.res == "recorded" and en.reopenable.contains(ev.s)
   /// A designation commits naming a host whose attach ended after the designation's volume read.
   val witnessNamedEnded = ev.note == "named" and en.raced.contains((ev.s, st.shards.get(ev.s).standby))
@@ -732,8 +743,8 @@ module standbys {
   val witnessRedesignatedOverNewOwner = ev.note == "named" and st.shards.get(ev.s).owner != OWNER.get(ev.s)
   val safety = CensusUnderCap and StandbyCovered and StandbysUnderCap and SlotMovesOnlyOnEvidence
     and NewerDesignationStands and EntryTargetAdvances and FeasibleSlot and DesignatedIsEnrolled
-    and OwnerHoldsItsAttach and TransferLeavesBump and AttachFollowsReservation and HostAttachmentsWithinLimit
-    and StandbyRolesWithinHostLimit
+    and OwnerHoldsItsAttach and EnrolledIsLive and TransferLeavesBump and AttachFollowsReservation
+    and HostAttachmentsWithinLimit and StandbyRolesWithinHostLimit
   action beginStep = {
     nondet r = RECS.oneOf()
     nondet op = OPS.oneOf()

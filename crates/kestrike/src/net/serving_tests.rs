@@ -1,7 +1,9 @@
 //! At most one `Serving` holds the SIGTERM disposition: while one is live, a
 //! second `Serving::start` panics before it installs a handler or clears the
 //! live loop's close request, and a start after the first is dropped
-//! succeeds.
+//! succeeds. The live loop reads its close request through `Serving::keep`
+//! and `Serving::signalled`, so a refused start leaves the loop ending on the
+//! SIGTERM it took. The control runs the same steps with no second start.
 
 use std::panic::catch_unwind;
 use std::time::Duration;
@@ -11,10 +13,19 @@ use super::serving::Serving;
 /// The libtest ID of `a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was`, under which a child process runs that test's body.
 const ID: &str =
     "net::serving_tests::a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was";
+/// The libtest ID of `a_live_serving_that_took_sigterm_keeps_it_until_its_drop`, under which a child process runs that test's body.
+const CONTROL: &str =
+    "net::serving_tests::a_live_serving_that_took_sigterm_keeps_it_until_its_drop";
+const OWNERSHIP: &str = "one serving loop owns SIGTERM at a time";
+/// Far past a child's deadline, so only a close request ends a loop.
 const LIMIT: Duration = Duration::from_secs(600);
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// A SIGTERM action as comparable parts: handler, flags and the mask's membership of signals 1 through 64.
+type Action = (libc::sighandler_t, libc::c_int, Vec<bool>);
 
 /// The process's SIGTERM action as comparable parts: handler, flags and the mask's membership of signals 1 through 64, the signal range of x86-64 and aarch64 Linux.
-fn sigterm_action() -> (libc::sighandler_t, libc::c_int, Vec<bool>) {
+fn sigterm_action() -> Action {
     // SAFETY: a zeroed `sigaction` is a valid out-parameter, a null new action reads the disposition without changing it, and `sigismember` reads the mask `sigaction` filled.
     unsafe {
         let mut action: libc::sigaction = std::mem::zeroed();
@@ -58,26 +69,76 @@ fn refused_start() -> String {
         .to_owned()
 }
 
-/// In a process of its own, one live `Serving` holds SIGTERM: a second start panics with the ownership message and leaves the installed action and the live loop's pending close request as they were, twice over; dropping the first restores the inherited action, and a later start then succeeds and installs the same handler again.
+/// A start in a process with no live `Serving`, which then takes one SIGTERM: the guard and the action read while it holds SIGTERM.
+/// The premises of both tests are checked here: the start replaced the inherited handler with no request pending, and the raised SIGTERM set the close request and left the action alone.
+fn live_serving_with_a_request(inherited: &Action) -> (Serving, Action) {
+    let serving = Serving::start(LIMIT);
+    let held = sigterm_action();
+    assert_ne!(
+        held.0, inherited.0,
+        "the live Serving installed its handler"
+    );
+    assert!(
+        !Serving::requested(),
+        "a first start has no request pending"
+    );
+    // SAFETY: raises SIGTERM on this thread; the handler `Serving::start` installed, checked above, takes it.
+    assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+    assert!(Serving::requested(), "the live loop saw its close request");
+    assert_eq!(
+        sigterm_action(),
+        held,
+        "taking SIGTERM leaves the action installed"
+    );
+    (serving, held)
+}
+
+/// The end of a live loop's turn and what follows it: the loop ends on its pending request, its drop restores `inherited`, and a later start installs `held`'s handler again with no request pending. Returns the later `Serving`, live.
+fn turn_ends_and_a_later_start_owns(
+    mut first: Serving,
+    inherited: &Action,
+    held: &Action,
+) -> Serving {
+    assert!(
+        !first.keep(),
+        "the live loop ends on its pending close request"
+    );
+    assert!(
+        first.signalled(),
+        "the live loop reports that SIGTERM ended it"
+    );
+    drop(first);
+    assert_eq!(
+        &sigterm_action(),
+        inherited,
+        "dropping the one Serving restores the inherited action"
+    );
+    assert!(
+        Serving::requested(),
+        "the request is still set when the later start runs, so the start is what clears it"
+    );
+    let later = Serving::start(LIMIT);
+    assert_eq!(
+        &sigterm_action(),
+        held,
+        "a start after the drop holds SIGTERM again"
+    );
+    assert!(!Serving::requested(), "a new loop starts with no request");
+    later
+}
+
+/// In a process of its own, one live `Serving` holds SIGTERM: a second start panics with the ownership message and leaves the installed action and the live loop's pending close request as they were, twice over, and the live loop then ends on that request; dropping the first restores the inherited action, and a later start then succeeds, installs the same handler again and is the one owner in its turn.
 #[test]
 fn a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was() {
-    crate::exact_child::run(ID, Duration::from_secs(30), || {
+    crate::exact_child::run(ID, DEADLINE, || {
         reinstall_inherited();
         let inherited = sigterm_action();
-        let first = Serving::start(LIMIT);
-        let held = sigterm_action();
-        assert_ne!(
-            held.0, inherited.0,
-            "the live Serving installed its handler"
-        );
-        // SAFETY: raises SIGTERM on this thread, whose handler `Serving::start` installed.
-        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-        assert!(Serving::requested(), "the live loop saw its close request");
+        let (first, held) = live_serving_with_a_request(&inherited);
 
         for attempt in 0..2 {
             let message = refused_start();
             assert!(
-                message.contains("one serving loop owns SIGTERM at a time"),
+                message.contains(OWNERSHIP),
                 "attempt {attempt} panicked with `{message}`"
             );
             assert_eq!(
@@ -91,24 +152,57 @@ fn a_second_start_beside_a_live_serving_panics_and_leaves_sigterm_as_it_was() {
             );
         }
 
-        drop(first);
-        assert_eq!(
-            sigterm_action(),
-            inherited,
-            "dropping the one Serving restores the inherited action"
+        let mut later = turn_ends_and_a_later_start_owns(first, &inherited, &held);
+        assert!(
+            refused_start().contains(OWNERSHIP),
+            "the later Serving is the one owner in its turn"
         );
-        let later = Serving::start(LIMIT);
         assert_eq!(
             sigterm_action(),
             held,
-            "a start after the drop holds SIGTERM again"
+            "the start refused beside the later Serving left its action as it was"
         );
-        assert!(!Serving::requested(), "a new loop starts with no request");
         assert!(
-            refused_start().contains("one serving loop owns SIGTERM at a time"),
-            "the later Serving is the one owner in its turn"
+            !Serving::requested(),
+            "the start refused beside the later Serving raised no request"
+        );
+        assert!(
+            later.keep(),
+            "the later Serving runs on: no request and no limit reached"
         );
         drop(later);
         assert_eq!(sigterm_action(), inherited);
+    });
+}
+
+/// The control: the same steps with no start beside the live `Serving`. The action and the close request stay through two reads, the loop ends on the request, its drop restores the inherited action, and a later start installs the same handler with no request pending and runs on.
+#[test]
+fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
+    crate::exact_child::run(CONTROL, DEADLINE, || {
+        reinstall_inherited();
+        let inherited = sigterm_action();
+        let (first, held) = live_serving_with_a_request(&inherited);
+        for read in 0..2 {
+            assert_eq!(
+                sigterm_action(),
+                held,
+                "read {read}: the action stays while the Serving lives"
+            );
+            assert!(
+                Serving::requested(),
+                "read {read}: the close request stays pending"
+            );
+        }
+        let mut later = turn_ends_and_a_later_start_owns(first, &inherited, &held);
+        assert!(
+            later.keep(),
+            "the later loop runs on: no request and no limit reached"
+        );
+        drop(later);
+        assert_eq!(
+            sigterm_action(),
+            inherited,
+            "the later Serving's drop restores the inherited action"
+        );
     });
 }

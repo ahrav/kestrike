@@ -1,14 +1,20 @@
-//! A read's next command and its command ahead when the submit is refused for good: a command ahead refused `DeviceGone` loses the volume, ends the attempt and keeps the read's grant for its next command; a read whose later command is granted after the serving window expired, on a volume that stays open, ends `Quiesced` with no later byte.
+//! A read's next command and its command ahead when the submit is refused for good, and the grant a command ahead takes: a command ahead refused `DeviceGone` loses the volume, ends the attempt and keeps the read's grant for its next command; a command ahead the device accepts spends the grant, so once it and the current command have handed off no further command reaches the device until the next grant, which admits one; a read whose later command is granted after the serving window expired, on a volume that stays open, ends `Quiesced` with no later byte.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::super::device::{Admission, PoolKind, RefusalReason, SubmitRefusal};
+use super::super::device::sim::SimControl;
+use super::super::device::{
+    Admission, BufferArena, CommandToken, Operation, PoolKind, RefusalReason, SubmitRefusal,
+};
+use super::super::owner::Storage;
+use super::super::test_platform::TestPlatform;
 use super::authority_tests::Clock;
 use super::lifecycle_tests::dones;
+use super::read_ahead_tests::{Seen, record_events};
 use super::volume_tests::{
-    CHUNK, SESSION, TICK, TestVolume, arena, arena_with_read_len, attach, last_submitted, place,
-    record, storage, storage_reading_ahead,
+    CHUNK, Record, SESSION, TICK, TestVolume, arena, arena_with_read_len, attach, last_submitted,
+    place, record, storage, storage_reading_ahead,
 };
 use super::{Grant, ReadEvent, ReadOp, ReadStatus};
 use crate::failover::serving::Event;
@@ -28,18 +34,17 @@ fn device_gone() -> SubmitRefusal {
     }
 }
 
-/// A read of a five-chunk body over two-chunk response buffers on a volume that reads one command ahead, its
-/// current command held at the device, is granted while the device refuses the next submit `DeviceGone`. The
-/// refusal loses the volume and leaves no command ahead, and the read keeps the grant. After the current command's
-/// terminal, a tick ends the read `Lost`.
-#[test]
-fn a_command_ahead_refused_as_device_gone_loses_the_volume_and_keeps_the_grant() {
-    use super::lifecycle_tests::step;
-    let storage = storage_reading_ahead(2);
-    let arena = arena_with_read_len(2 * CHUNK);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
+/// Attaches a volume to `storage`, which reads one command ahead, over `arena`'s two two-chunk response buffers,
+/// admits a read of a five-chunk body and holds its current command at the device. The read then holds no grant
+/// and one response buffer is free for its command ahead. Returns the volume, the device's control, the record,
+/// the read and the held command's token.
+fn read_with_its_command_held<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (TestVolume<'s, 'a>, SimControl, Record, ReadOp, CommandToken) {
+    let (mut volume, control) = attach(storage, arena, TICK);
     let placed = record(0, 0, 5 * CHUNK, SESSION, 1);
-    place(&storage, &control, &placed);
+    place(storage, &control, &placed);
     let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
     let current = last_submitted(&control);
     control.hold(current);
@@ -49,6 +54,20 @@ fn a_command_ahead_refused_as_device_gone_loses_the_volume_and_keeps_the_grant()
         1,
         "one free response buffer for the command ahead"
     );
+    (volume, control, placed, op, current)
+}
+
+/// A read of a five-chunk body over two-chunk response buffers on a volume that reads one command ahead, its
+/// current command held at the device, is granted while the device refuses the next submit `DeviceGone`. The
+/// refusal loses the volume and leaves no command ahead, and the read keeps the grant. After the current command's
+/// terminal, a tick ends the read `Lost`. The device accepts no read from the grant to the read's end.
+#[test]
+fn a_command_ahead_refused_as_device_gone_loses_the_volume_and_keeps_the_grant() {
+    use super::lifecycle_tests::step;
+    let storage = storage_reading_ahead(2);
+    let arena = arena_with_read_len(2 * CHUNK);
+    let (mut volume, control, _, op, current) = read_with_its_command_held(&storage, &arena);
+    let accepted = control.accepted(Operation::Read);
     assert!(volume.can_read_ahead(op.slot) && !volume.is_lost());
 
     control.refuse_next(device_gone());
@@ -58,6 +77,11 @@ fn a_command_ahead_refused_as_device_gone_loses_the_volume_and_keeps_the_grant()
         (volume.table_report().pending, volume.report().reads_ahead),
         (1, 0),
         "the device refused the command ahead"
+    );
+    assert_eq!(
+        control.accepted(Operation::Read),
+        accepted,
+        "the device accepted no read at the grant"
     );
     assert_eq!(
         kept(&volume, op),
@@ -83,26 +107,127 @@ fn a_command_ahead_refused_as_device_gone_loses_the_volume_and_keeps_the_grant()
         ended.extend(dones(&mut out));
     }
     assert_eq!(ended, [(op, ReadStatus::Lost)]);
+    assert_eq!(
+        control.accepted(Operation::Read),
+        accepted,
+        "the kept grant submitted no command on the lost volume"
+    );
 }
 
 /// The contrast: the same grant with no refusal submits its command ahead and spends the grant, so the kept grant
-/// above is the refusal's doing.
+/// above is the refusal's doing. The device accepts exactly that one read, which takes the last free response
+/// buffer, and admission stays open.
 #[test]
 fn a_command_ahead_the_device_accepts_spends_the_grant() {
     let storage = storage_reading_ahead(2);
     let arena = arena_with_read_len(2 * CHUNK);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
-    let placed = record(0, 0, 5 * CHUNK, SESSION, 1);
-    place(&storage, &control, &placed);
-    let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
-    control.hold(last_submitted(&control));
+    let (mut volume, control, _, op, _) = read_with_its_command_held(&storage, &arena);
+    let accepted = control.accepted(Operation::Read);
     assert_eq!(volume.grant_read(op), Ok(Grant::Added));
     assert!(!volume.is_lost());
+    assert_eq!(volume.table_report().admission, Admission::Open);
     assert_eq!(
         (volume.table_report().pending, volume.report().reads_ahead),
         (2, 1)
     );
+    assert_eq!(
+        control.accepted(Operation::Read) - accepted,
+        1,
+        "the device accepted the command ahead"
+    );
+    assert_eq!(
+        arena.report(PoolKind::ReadResponse).free,
+        0,
+        "the command ahead holds the response buffer that was free"
+    );
     assert_eq!(kept(&volume, op), Some(false));
+}
+
+/// The payload bytes of `trace`'s chunks, in delivery order, and the statuses of its `Done`s.
+fn bytes_and_ends(trace: &[Seen]) -> (Vec<u8>, Vec<ReadStatus>) {
+    let (mut bytes, mut ends) = (Vec::new(), Vec::new());
+    for seen in trace {
+        match seen {
+            Seen::Chunk(_, chunk) => bytes.extend_from_slice(chunk),
+            Seen::Done(_, status) => ends.push(*status),
+        }
+    }
+    (bytes, ends)
+}
+
+/// The grant an accepted command ahead spent admits nothing more. Once the current command and the command ahead
+/// have reached their terminals and handed off their chunks, the device has accepted no third command, the read
+/// holds no kept grant, and it stays open with a proper prefix of its payload handed off. The next grant is
+/// `Added` and admits exactly one command, and with one more grant before each later round the read ends
+/// `Complete` with its whole payload.
+#[test]
+fn after_an_accepted_command_ahead_the_next_command_waits_for_its_own_grant() {
+    use super::lifecycle_tests::step;
+    let storage = storage_reading_ahead(2);
+    let arena = arena_with_read_len(2 * CHUNK);
+    let (mut volume, control, placed, op, current) = read_with_its_command_held(&storage, &arena);
+    let accepted = control.accepted(Operation::Read);
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    assert_eq!(
+        control.accepted(Operation::Read) - accepted,
+        1,
+        "premise: the device accepted the command ahead"
+    );
+
+    control.release(current);
+    let (mut out, mut trace) = (Vec::with_capacity(16), Vec::new());
+    for _ in 0..8 {
+        step(&mut volume, &control, 0, &mut out);
+        record_events(&mut out, &mut trace);
+    }
+    assert_eq!(
+        (volume.table_report().pending, control.outstanding()),
+        (0, 0),
+        "premise: every submitted command reached its terminal"
+    );
+    assert_eq!(
+        (
+            kept(&volume, op),
+            control.accepted(Operation::Read) - accepted
+        ),
+        (Some(false), 1),
+        "with the grant spent, no further command reaches the device until the next grant"
+    );
+    let (handed, early) = bytes_and_ends(&trace);
+    assert_eq!(early, [], "the read is still open");
+    assert!(
+        !handed.is_empty()
+            && handed.len() < placed.payload.len()
+            && placed.payload.starts_with(&handed),
+        "the two commands handed off a proper prefix of the payload: {} of {} bytes",
+        handed.len(),
+        placed.payload.len()
+    );
+
+    assert_eq!(
+        (
+            volume.grant_read(op),
+            control.accepted(Operation::Read) - accepted
+        ),
+        (Ok(Grant::Added), 2),
+        "the next grant finds no kept grant and admits one command"
+    );
+    trace.clear();
+    for _ in 0..32 {
+        step(&mut volume, &control, 0, &mut out);
+        record_events(&mut out, &mut trace);
+        if trace.iter().any(|seen| matches!(seen, Seen::Done(..))) {
+            break;
+        }
+        let _ = volume.grant_read(op);
+    }
+    let (rest, ended) = bytes_and_ends(&trace);
+    assert_eq!(ended, [ReadStatus::Complete]);
+    assert_eq!(
+        [handed, rest].concat(),
+        placed.payload,
+        "the read handed off its payload"
+    );
 }
 
 /// A read of several commands whose next command is granted after the serving window expired, on a volume that stays
@@ -151,7 +276,7 @@ fn later_command_granted(refused: Refused) {
     let first = record.layout.chunk(1).expect("in range").end as usize;
     assert_eq!(bytes, record.payload[..first], "the first command's chunks");
     assert!(first < record.payload.len(), "a later command remains");
-    let submitted = control.accepted(super::super::device::Operation::Read);
+    let submitted = control.accepted(Operation::Read);
     assert_eq!(volume.reads.live(), 1, "the read waits for its grant");
 
     match refused {
@@ -191,7 +316,7 @@ fn later_command_granted(refused: Refused) {
     }
     assert!(out.is_empty(), "nothing follows the Done");
     assert_eq!(
-        control.accepted(super::super::device::Operation::Read),
+        control.accepted(Operation::Read),
         submitted,
         "the refused command never reached the device"
     );

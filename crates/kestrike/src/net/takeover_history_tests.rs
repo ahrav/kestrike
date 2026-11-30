@@ -960,6 +960,12 @@ struct Serving<'w> {
     /// The exit the duties named. The duties then take no further turn, and their last observations stay for the
     /// owner's status.
     duty_exit: Option<crate::host::Exit>,
+    /// What the shard's records showed in the turn whose duties named `duty_exit`: the `(g, 2 * attempts)` of the
+    /// stored shard record and whether a pair other than the tenure's own held the shared reservation. `None` for an
+    /// exit no duties turn named.
+    exit_seen: Option<((u64, u64), bool)>,
+    /// The world's shard records, which `exit_seen` reads with no store request.
+    records: Shared,
     client: Client<'w, LinkEnd<'w>>,
     net: Rc<RefCell<Net<'w>>>,
     control: SimControl,
@@ -995,6 +1001,22 @@ struct Serving<'w> {
 }
 
 impl<'w> Serving<'w> {
+    /// The shard's records as they stand now, for `exit_seen`: the stored shard record's `(g, 2 * attempts)`, read with
+    /// no store request, and whether a pair other than the tenure's own holds the shared reservation.
+    fn records_seen(&self) -> ((u64, u64), bool) {
+        let store = self.records.0.borrow();
+        let item = store.current(&crate::storage::store::Key::Shard(self.shard));
+        let record = ShardRecord::decode(&item.expect("the shard's record").value);
+        let record = record.expect("a stored shard record");
+        let named = (record.generation.get(), u64::from(record.attempts) * 2);
+        let reservation = self.reservation.borrow();
+        let entries = reservation.entries.iter();
+        let other = entries
+            .into_iter()
+            .any(|entry| entry.holder && entry.pair != self.own);
+        (named, other)
+    }
+
     /// Whether a takeover's preempt removed the tenure's registration.
     fn deposed(&self) -> bool {
         let reservation = self.reservation.borrow();
@@ -1307,17 +1329,44 @@ impl<'w> Serving<'w> {
         world: &mut World,
         n: u8,
         version: crate::storage::CacheVersion,
-        mut step: impl FnMut(&mut Self),
+        step: impl FnMut(&mut Self),
     ) -> bool {
-        let label = first(n);
-        let payload = content(n, label);
         let (metadata, body) = (METADATA as usize, BODY as usize);
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::reserve_at(self.storage, &key, version, metadata, body);
-        let Ok(mut fill) = reserved else {
+        let Ok(fill) = reserved else {
             return false;
         };
+        self.stream(world, n, fill, step)
+    }
+
+    /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
+    /// as on a shard with no free fill record.
+    fn try_fill(&mut self, world: &mut World, n: u8) -> bool {
+        let (metadata, body) = (METADATA as usize, BODY as usize);
+        let key = object_key(n);
+        let reserved =
+            crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
+        reserved.is_some_and(|fill| {
+            self.stream(world, n, fill, |serving| {
+                serving.step();
+            })
+        })
+    }
+
+    /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
+    /// between its writes, and publishes it when every write completed, which records the tenure's publication.
+    /// `step` polls the owner once. Returns whether it published.
+    fn stream(
+        &mut self,
+        world: &mut World,
+        n: u8,
+        mut fill: crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
+        mut step: impl FnMut(&mut Self),
+    ) -> bool {
+        let label = first(n);
+        let payload = content(n, label);
         let mut taken = 0;
         for _ in 0..400 {
             if self.owner.fill_progress(&fill).is_ready() {
@@ -1697,6 +1746,8 @@ impl<'w> Serving<'w> {
             owner,
             duties: None,
             duty_exit: None,
+            exit_seen: None,
+            records: world.records.clone(),
             client,
             net,
             control,
@@ -2619,7 +2670,9 @@ fn control_a_reused_capture_identity_restores_an_entry_the_cut_never_captured_an
         let (row, _) = world.units(world.objects[last].n);
         let mut earlier = world.a.entries.clone();
         earlier[last].key = object_key(200);
-        let data_unit = row - 1 - world.a.named.slot * layout().slot_units;
+        let data_unit = row
+            - crate::failover::records::FIRST_SLOT_UNIT as u32
+            - world.a.named.slot * layout().slot_units;
         let landed = match arm {
             Arm::EarlierCapture => {
                 let (media, named) = (&world.a.media, world.a.named);
@@ -2793,9 +2846,11 @@ fn suffixed(evictions: u8, suffix: Suffix, chain: Chain) -> (World, Appended) {
 }
 
 /// A takeover replays the checkpoint and the suffixes. Object 2 serves the bytes of the label that replaced the
-/// captured one, the evicted object 3 misses and is no member of the retained set, and every other object serves;
-/// a removal record on the media excludes its object whether or not the store certified its suffix. When the
-/// removal record never reached the media, object 3 stays in the retained set and serves.
+/// captured one, the evicted object 3 misses and is no member of the retained set, and every other object serves
+/// under its first label; a removal record on the media excludes its object whether or not the store certified its
+/// suffix. When the removal record never reached the media, object 3 stays in the retained set and serves. Over
+/// certified suffixes the warm load installs the three entries they leave, and the tenure that opens accepts no
+/// device write and leaves the record's manifest and every unit of the media as the takeover found them.
 #[test]
 fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_entry() {
     for suffix in [Suffix::Certified, Suffix::Landed, Suffix::Unwritten] {
@@ -2804,16 +2859,37 @@ fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_ent
             appended.unreserved.is_none() && appended.blocks.len() == 1,
             "{suffix:?}"
         );
+        let found = (world.evidence().0, world.a.media.borrow().clone());
         let served = serve_taken(&mut world, c_host(), |world, serving, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open, "{suffix:?}");
+            if suffix == Suffix::Certified {
+                assert_eq!(serving.owner.recovery_report().warm.installed, 3);
+                assert_eq!(serving.control.accepted(Operation::Write), 0);
+                assert_eq!(world.evidence().0, found.0, "the manifest is kept");
+                assert!(
+                    *world.a.media.borrow() == found.1,
+                    "every unit of the media is as the takeover found it"
+                );
+            }
             serving.read_all(world)
         });
         assert!(
             world.served_label(2, SECOND),
             "{suffix:?}: object 2 serves its second label"
         );
+        for n in [1, 4] {
+            assert!(
+                world.served_label(n, first(n)),
+                "{suffix:?}: object {n} serves its first label"
+            );
+        }
         let kept = if suffix == Suffix::Unwritten { 4 } else { 3 };
         assert_eq!(served.contains(&3), kept == 4, "{suffix:?}: {served:?}");
+        assert_eq!(
+            world.missed(3),
+            kept == 3,
+            "{suffix:?}: the GET of the evicted object answers that it is missing"
+        );
         let account = account(world.judged());
         assert_eq!(
             (account.members, account.served),
@@ -2827,19 +2903,28 @@ fn a_takeover_replays_the_suffixes_and_a_removal_that_never_landed_keeps_its_ent
 /// A qualification failure, kept as a test of the present behavior. The accepted suffix contract loses to a damaged
 /// delta block only the entries that depend on it. Here one certified delta block is damaged and recorded as an
 /// injected fault: A's removal of object 3, on which no member of the retained set depends, or the earlier tenure's
-/// replacement of object 2. The warm load refuses the whole slot, restores nothing, and the history fails "a
-/// retained entry outside every damage set was lost on host loss" for the pair of objects 1 and 4, which no
-/// damaged unit holds. The volume, the record and every other unit stay as they were.
+/// replacement of object 2. The warm load refuses the whole slot, installs and restores nothing, and the history
+/// fails "a retained entry outside every damage set was lost on host loss" for the pair of objects 1 and 4, which
+/// no damaged unit holds. The volume, the record and every unit of the media, the damaged one with its damaged
+/// bytes, stay as the takeover found them.
 #[test]
 fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_fails_fault_local_retention() {
     let lost = "a retained entry outside every damage set was lost on host loss";
     use crate::storage::warm_sim::{block_unit, region};
     for lsn in [2 * region() - 1, region()] {
-        let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
+        let (mut world, appended) = suffixed(1, Suffix::Certified, Chain::Short);
+        assert!(
+            appended.unreserved.is_none() && appended.blocks.len() == 1,
+            "block {lsn}: the store recorded A's suffix and its log sealed one removal block"
+        );
+        let intact = world.a.media.borrow().clone();
         world.corrupt(block_unit(lsn));
         let before = world.evidence();
+        let damaged = world.a.media.borrow().clone();
+        assert!(damaged != intact, "block {lsn}: the flip changed the media");
         let outcome = serve_taken(&mut world, c_host(), |world, serving, outcome| {
             assert!(serving.resident().is_empty(), "nothing was restored");
+            assert_eq!(serving.owner.recovery_report().warm.installed, 0);
             assert_eq!(serving.control.accepted(Operation::Write), 0);
             let recovered = Step::Recovered {
                 tenure: serving.tenure,
@@ -2860,6 +2945,10 @@ fn a_damaged_certified_suffix_block_refuses_the_whole_load_and_fails_fault_local
             world.evidence().0,
             before.0,
             "the record keeps its manifest"
+        );
+        assert!(
+            *world.a.media.borrow() == damaged,
+            "block {lsn}: every unit of the media is as the takeover found it"
         );
         assert_eq!(
             violated(world.judged_group(&[1, 4])),
@@ -3353,4 +3442,145 @@ fn a_pause_advances_true_time_and_skips_the_owner() {
         });
         assert!(world.judged().is_ok(), "{strategy:?}");
     }
+}
+
+/// The entry `serving`'s owner builds over the shard view the store holds now and an empty driver part.
+fn owner_entry(world: &World, serving: &mut Serving<'_>) -> crate::failover::report::VolumeEntry {
+    use crate::failover::records::VolumeRecord;
+    use crate::storage::store::Key;
+    let mut reads = store_client(&world.records);
+    let shard = reads.read::<ShardRecord>(Key::Shard(world.shard));
+    let shard = shard.expect("the shard record");
+    let active = shard.value().active;
+    let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
+    let now = serving.time();
+    (serving.owner).observe_shard_view(active, Some(&shard), volume.as_ref(), None, now);
+    let observed = crate::failover::report::Observed::UNAVAILABLE;
+    (serving.owner.report_entry(now, &observed)).expect("an entry once the view names the volume")
+}
+
+/// The owner entry reads a warm load's result from the owner's own state. A load that commits reads metadata open,
+/// no load refusal and the retention account of its four installed entries. A load over one damaged row unit reads
+/// that unit and its first damage in the account beside the entries it installed. A load refused for a damaged
+/// certified suffix block reads metadata unloadable, the refusal, and the account its stage recorded.
+#[test]
+fn the_owner_entry_reads_a_warm_loads_retention_account_and_its_refusal() {
+    use crate::failover::report::{Damage, Metadata, Retention};
+    use crate::storage::warm_sim::{block_unit, region};
+    let empty = Retention {
+        first_damage: None,
+        installed: 0,
+        omitted: 0,
+        held_units: 0,
+        failed_units: 0,
+        unread_units: 0,
+        suffix_damage: 0,
+        suffix_tails: 0,
+        suffix_dropped: 0,
+        suffix_unread: 0,
+        slot_superseded: 0,
+        slot_withheld: 0,
+    };
+    let loaded = |world: &mut World| {
+        serve_taken(world, c_host(), |world, serving, outcome| {
+            let entry = owner_entry(world, serving);
+            (outcome, entry.metadata, entry.load_refusal, entry.retention)
+        })
+    };
+    let mut world = World::new(4, false);
+    let committed = Retention {
+        installed: 4,
+        held_units: 4,
+        ..empty
+    };
+    assert_eq!(
+        loaded(&mut world),
+        (
+            MetadataOutcome::Open,
+            Some(Metadata::Open),
+            None,
+            Some(committed)
+        ),
+        "a load that commits"
+    );
+    let mut world = World::new(50, false);
+    let last = world.objects.last().expect("an object").n;
+    let (row, _) = world.units(last);
+    let kept = 50 - world.on_unit(row).len() as u64;
+    assert!((1..50).contains(&kept), "the row unit holds some objects");
+    world.corrupt(row);
+    let damaged = Retention {
+        first_damage: Some(Damage::Header),
+        installed: kept,
+        held_units: kept,
+        failed_units: 1,
+        ..empty
+    };
+    assert_eq!(
+        loaded(&mut world),
+        (
+            MetadataOutcome::Open,
+            Some(Metadata::Open),
+            None,
+            Some(damaged)
+        ),
+        "a load over one damaged row unit"
+    );
+    let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
+    world.corrupt(block_unit(region()));
+    let refusal = LoadRefusal::StaleWrite;
+    let refused = Retention {
+        suffix_damage: 1,
+        ..empty
+    };
+    assert_eq!(
+        loaded(&mut world),
+        (
+            MetadataOutcome::Unloadable(refusal),
+            Some(Metadata::Unloadable),
+            Some(refusal),
+            Some(refused)
+        ),
+        "a load refused for a damaged certified suffix block"
+    );
+}
+
+/// The owner entry reads the registrant judgment and the hold of the last Report the authority evaluated. A warm
+/// takeover's tenure reads the sole registrant and no hold. Once the reservation table shows the own pair
+/// registered and nobody holding, the next Report withdraws the tenure with no flip request, and the entry reads
+/// the not-holder judgment, the hold and the unheld withdrawal.
+#[test]
+fn the_owner_entry_reads_the_last_reports_registrant_judgment_and_hold() {
+    use crate::failover::report::{Hold, Registrants, Withdrawal};
+    let mut world = World::new(4, false);
+    world.set_moving_clock(STRATEGIES[0]);
+    serve_taken(&mut world, c_host(), |world, c, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open);
+        let serving = owner_entry(world, c);
+        assert_eq!(
+            (serving.registrants, serving.hold, serving.withdrawal),
+            (Some(Registrants::Sole), Some(Hold::Clear), None),
+            "the takeover's gate Report"
+        );
+        for entry in &mut c.registry.borrow_mut().entries {
+            entry.holder = false;
+        }
+        for _ in 0..64 {
+            if c.owner.authority_report().withdrawal.is_some() {
+                break;
+            }
+            c.step_without_client();
+        }
+        let held = owner_entry(world, c);
+        assert_eq!(
+            (held.registrants, held.hold, held.withdrawal, held.flip),
+            (
+                Some(Registrants::NotHolder),
+                Some(Hold::Held),
+                Some(Withdrawal::Unheld),
+                false
+            ),
+            "a Report with nobody holding"
+        );
+    });
 }

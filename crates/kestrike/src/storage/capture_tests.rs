@@ -279,6 +279,56 @@ fn a_removal_walk_panic_during_unwinding_poisons_the_gate_and_capture_serializat
     assert!(s.pool().capture_membership_lock().is_ok());
 }
 
+/// A removal with no pass in flight copies no entry and takes no pool hold: the member leaves the membership through `capture_unpublish` under the capture mutex alone, after its mapping ended. A member whose locator names neither an extent nor a sequence panics there, in `capture_rows`, and the interrupted membership change leaves capture serialization poisoned, on a thread that is not unwinding and in a removal made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop.
+#[test]
+fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding() {
+    use super::held::{DIRECT_UNITS, Held};
+    type Fixture = super::owner::Storage<super::test_platform::TestPlatform>;
+    struct RemovesOnDrop<'a>(&'a Fixture, super::AllocationId, &'a std::cell::Cell<bool>);
+    impl Drop for RemovesOnDrop<'_> {
+        fn drop(&mut self) {
+            let (s, a) = (self.0, self.1);
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                s.remove(&key(1), a, TRIES, &mut budget())
+            }));
+            let in_rows = caught.is_err_and(|payload| {
+                payload.downcast_ref::<&str>().is_some_and(|text| {
+                    *text == "a member's locator names neither an extent nor a sequence"
+                })
+            });
+            self.2.set(in_rows);
+        }
+    }
+    for unwinding in [false, true] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let a = completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+        let record = &s.pool().records()[a.slot_index()];
+        let neither =
+            super::ExtentLocator::new(record.locator().start_unit(), DIRECT_UNITS + 1).unwrap();
+        assert_eq!(Held::decode(neither), None, "premise");
+        record.set_locator(neither);
+        let in_rows = std::cell::Cell::new(false);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let remover = RemovesOnDrop(&s, a, &in_rows);
+            if unwinding {
+                panic!("an unrelated panic with a live remover");
+            }
+            drop(remover);
+        }));
+        assert_eq!(outcome.is_err(), unwinding, "premise");
+        assert!(
+            in_rows.get(),
+            "premise: the removal panics in capture_rows, unwinding={unwinding}"
+        );
+        assert_eq!(
+            s.pool().capture_lock().err(),
+            Some(GateError::Poisoned),
+            "unwinding={unwinding}"
+        );
+        assert!(s.pool().capture_membership_lock().is_ok());
+    }
+}
+
 /// The removal ends its mapping under the key's shard gate, so the same panic poisons that gate as well (`gate.rs`: "A holder that panics poisons the gate on release"), on a thread that is not unwinding and in a removal made by a destructor while its thread unwinds from another panic: the shard guard, taken during the unwind, would release open on drop.
 #[test]
 fn a_removal_walk_panic_poisons_the_shard_gate_even_during_unwinding() {

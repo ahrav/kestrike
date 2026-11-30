@@ -112,7 +112,8 @@ class Tree:
 
     def __init__(self, need: int | None = None, confidence: object = None, threshold: dict | None = None,
                  row=None) -> None:
-        self.scratch = Path(tempfile.mkdtemp(prefix="chaos-ordering-"))
+        # A judge refuses a receipt path that passes through a link, so the tree stands under a resolved path.
+        self.scratch = Path(tempfile.mkdtemp(prefix="chaos-ordering-")).resolve()
         self.top = self.scratch / "tree"
         (self.top / "chaos").mkdir(parents=True)
         shutil.copytree(CHAOS / "judges", self.top / "chaos" / "judges", ignore=shutil.ignore_patterns("__pycache__"))

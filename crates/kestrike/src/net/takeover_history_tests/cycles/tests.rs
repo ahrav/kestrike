@@ -44,8 +44,8 @@ fn planted(plant: Plant, cycles: u32) -> Report {
 /// Six cycles under each of five seeds, the control seed among them as the controls' unplanted sibling, pass the four
 /// verdicts and the quiescent conservation judgment, and the five runs compose every recovery kind and a row unit
 /// the recovery's loss report counts. Every phase settles each offered request in one bucket with none dropped;
-/// every tenure serves its whole eligible set from the capturing tenure's cut at the generation and volume the run
-/// started with; fills, acknowledged INVALIDATEs and recorded suffixes grow the resident slots, the coverage entries
+/// every tenure serves its whole eligible set, in the first tenure the whole captured cut, from the capturing
+/// tenure's cut at the generation and volume the run started with; fills, acknowledged INVALIDATEs and recorded suffixes grow the resident slots, the coverage entries
 /// and the chain, all of it accounted, so the growth passes; six boundaries meet the crossing floor of a tolerance
 /// of four; each serve phase's peak holds at least the resident bytes of its boundary; the publish-aligned judgment
 /// reads inconclusive with no publication after quiescence; and the plateau reads inconclusive with no accepted
@@ -121,6 +121,11 @@ fn seeded_cycles_pass_four_verdicts_with_accounted_growth_conserved() {
         assert_eq!(total.dropped(), 0);
         interrupted += total.interrupted;
         let first = &report.cycles[0];
+        assert_eq!(
+            first.eligible,
+            u32::from(report.config.objects),
+            "seed {seed}: the first tenure's sweep reads the whole cut"
+        );
         for cycle in &report.cycles {
             assert_eq!(cycle.served, cycle.eligible, "seed {seed}: {cycle:?}");
             assert!(cycle.eligible > 0);
@@ -290,7 +295,7 @@ fn control_always_miss_fails_retention_while_safety_passes() {
 }
 
 /// The restored-entry-miss control: one restored entry is dropped from RAM with no record. Retention fails for
-/// that entry alone.
+/// that entry alone, out of the eligible set the unplanted run of the same seed serves whole.
 #[test]
 fn control_one_restored_entry_that_misses_fails_retention() {
     let report = planted(Plant::RestoredEntryMiss, 2);
@@ -310,6 +315,11 @@ fn control_one_restored_entry_that_misses_fails_retention() {
     let cycle = &report.cycles[1];
     assert_eq!(cycle.served + 1, cycle.eligible);
     assert!(report.safety.passed() && report.containment.passed());
+    let whole = run(&Config::discovery(CONTROL_SEED, 2));
+    assert_eq!(
+        cycle.eligible, whole.cycles[1].eligible,
+        "the miss takes one entry of the set the unplanted run serves whole"
+    );
 }
 
 /// The total-eviction control: a row unit is flipped and the load refuses the whole slot. The oracle fails
@@ -1219,6 +1229,33 @@ fn control_a_fourth_live_attach_fails_containment_and_the_next_attach_is_refused
     );
 }
 
+/// A cycle of [`SLOT_SEEDS`]`[0]` whose recorded attach leaves the volume record at `MAX_EVENTS` entries, so a
+/// plant that appends an entry there first removes one.
+const FULL_HISTORY_CYCLE: u32 = 13;
+
+/// The fourth-attach control on a full history: the plant makes room as `record_standby` does, the fourth live entry
+/// fails containment, and the next cycle's `record_standby` refuses.
+#[test]
+fn control_a_fourth_live_attach_on_a_full_history_fails_containment() {
+    let at = FULL_HISTORY_CYCLE;
+    let report = slot_planted_at(Plant::FourthAttach, (SLOT_SEEDS[0], at), at + 2);
+    let Verdict::Fail(rule, cycle) = &report.containment else {
+        panic!("{}", report.summary());
+    };
+    assert_eq!(
+        (*rule, cycle.as_str()),
+        (
+            "a record holds more than three live attaches",
+            "cycle 13: 4"
+        )
+    );
+    assert_eq!(report.composed.live, 4);
+    assert_eq!(
+        report.progress.rule(),
+        Some("a generated host's attach was not recorded")
+    );
+}
+
 #[test]
 fn control_a_drop_while_the_report_lists_its_key_fails_containment() {
     let report = slot_planted(Plant::ListedDrop, 3);
@@ -1307,6 +1344,11 @@ fn slot_reuse_discovery_prints_each_run_then_the_totals_and_refuses_a_warm_run()
         assert_eq!(admitted(&refused), Ok(()));
         assert_eq!(refusal(&[&refused]), check, "{:?}", refused.config);
     }
+    let failed = edited(&|other| {
+        other.progress = Verdict::Fail("a failed verdict", "cycle 0".to_owned());
+    });
+    let unadmitted = admitted(&failed).expect_err("a failed verdict is refused admission");
+    assert_eq!(slot_reuse_lines([&failed]), Err(unadmitted));
     let renamed = edited(&|other| other.identity = "0000000000000000".to_owned());
     assert_eq!(admitted(&renamed), Ok(()));
     assert_eq!(refusal(&[&renamed]), "identity");
@@ -1417,6 +1459,37 @@ fn control_an_attach_of_a_host_whose_entry_is_ended_fails_containment() {
         report.summary()
     );
     assert_eq!(report.composed.replacements, 1, "{:?}", report.composed);
+}
+
+/// The early-return control on a full history: the raw write makes room as `record_standby` does, and containment
+/// fails at the planted cycle.
+#[test]
+fn control_an_attach_of_an_ended_host_on_a_full_history_fails_containment() {
+    let at = FULL_HISTORY_CYCLE;
+    let report = slot_planted_at(Plant::EarlyReturn, (SLOT_SEEDS[0], at), at + 2);
+    assert_eq!(
+        report.containment,
+        Verdict::Fail(
+            "a host attached again before its ended entry was gone",
+            format!("cycle {at}")
+        ),
+        "{}",
+        report.summary()
+    );
+    assert!(report.safety.passed(), "{}", report.summary());
+}
+
+/// A no-effect-preempt run turns the listed-drop defect off at its reclaim step, whatever an earlier history on the
+/// thread left armed.
+#[test]
+fn an_unplanted_reclaim_turns_off_a_defect_the_thread_left_armed() {
+    crate::storage::reclaim_plant::arm(true);
+    let report = slot_planted(Plant::NoEffectPreempt, 3);
+    assert!(
+        report.containment.passed() && report.progress.passed(),
+        "{}",
+        report.summary()
+    );
 }
 
 #[test]

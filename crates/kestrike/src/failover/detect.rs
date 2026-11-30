@@ -6,9 +6,9 @@
 //! admitted a heartbeat and every heartbeat admitted since the last healthy one
 //! reported the peer unhealthy; a window with no heartbeat keeps that count, and
 //! a healthy heartbeat, in an observed window or a gap, ends it and turns a
-//! declared suspicion gray. A declared reading needs a closed window that
-//! admitted a heartbeat and whose every admitted heartbeat reported the peer
-//! unhealthy.
+//! declared suspicion gray. A declared reading needs an observed close of a
+//! window that admitted a heartbeat and whose every admitted heartbeat reported
+//! the peer unhealthy.
 //! `beat` is the authenticated host heartbeat and `host` the observer's host
 //! detector, which admits heartbeats into these windows, records indirect probe
 //! votes and publishes named-target nominations. `probe` is the authenticated
@@ -115,11 +115,13 @@ pub enum Failure {
     /// DEAD evidence the arbiter nominates only on counted votes of two observer classes: an observed stall, where
     /// heartbeats arrive and progress does not, and every declared suspicion or reading that has lost its
     /// freshness: a declared suspicion after a healthy heartbeat, a declared suspicion read in a window without a
-    /// declaring heartbeat, and declared evidence under the observer's brake on correlated declarations.
+    /// declaring heartbeat or at an unobserved close, and declared evidence under the observer's brake on correlated
+    /// declarations.
     Gray,
     /// `D` observed windows admitted a heartbeat and every heartbeat admitted since the last healthy one reported
-    /// the peer unhealthy. A reading carries it only for a closed window that admitted a heartbeat and no healthy
-    /// one; a window with no heartbeat reads it gray, or silent once the empty count reaches `D`. A healthy
+    /// the peer unhealthy. A reading carries it only for an observed close of a window that admitted a heartbeat and
+    /// no healthy one; an unobserved close and a window with no heartbeat read it gray, or silent once the empty count
+    /// reaches `D`. A healthy
     /// heartbeat turns the suspicion gray, and the gray exit rule then ends it on progress.
     Declared,
 }
@@ -166,8 +168,8 @@ pub struct Peer {
     stalled: u32,
     /// Observed windows that admitted a heartbeat and no healthy one since the last healthy heartbeat.
     declared: u32,
-    /// The last close read a declared failure, before any exhaustion mask, and no heartbeat admitted since reported
-    /// the peer healthy.
+    /// The last close read a declared failure, before the gap and exhaustion masks, and no heartbeat admitted since
+    /// reported the peer healthy.
     declares: bool,
     /// A heartbeat reporting the peer healthy turned the held suspicion from declared to gray.
     demoted: bool,
@@ -254,8 +256,8 @@ impl Peer {
         self.suspicion
     }
 
-    /// Whether the last close read a declared failure, exhaustion aside, and no heartbeat admitted since reported the
-    /// peer healthy: a fresh declared reading.
+    /// Whether the last close read a declared failure, the gap and exhaustion masks aside, and no heartbeat admitted
+    /// since reported the peer healthy: a fresh declared reading.
     pub fn declares(&self) -> bool {
         self.declares
     }
@@ -316,8 +318,9 @@ impl Peer {
 
     /// Close an observed logical window exactly `h` after the last accepted close
     /// or construction time. A gap (`observed=false`) closes at least `h` later
-    /// and reanchors the boundary. Time-range refusal preserves the peer.
-    /// Exhaustion masks the result as Unknown while counters still advance.
+    /// and reanchors the boundary, and reads a declared suspicion gray. Time-range
+    /// refusal preserves the peer. Exhaustion masks the result as Unknown while
+    /// counters still advance.
     pub fn window(
         &mut self,
         b: &DetectBounds,
@@ -433,6 +436,13 @@ impl Peer {
             s
         });
         self.declares = reading.is_some_and(|s| s.failure == Failure::Declared);
+        // An unobserved close reads a declaration gray: the heartbeats of its window can be as old as the pause.
+        let reading = reading.map(|mut s| {
+            if !observed && s.failure == Failure::Declared {
+                s.failure = Failure::Gray;
+            }
+            s
+        });
         Ok(if exhausted {
             Liveness::Unknown
         } else {

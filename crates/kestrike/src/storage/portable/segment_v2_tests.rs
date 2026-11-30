@@ -6,7 +6,8 @@ use super::clock::{ClockScale, Reading, Trust, Untrusted};
 use super::expiry::NANOS_PER_SECOND;
 use super::plant::{Plant, plant};
 use super::segment_v2::{
-    BODY_LEN, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, Reader, SegmentV2Error, body, header,
+    Attempt, BODY_LEN, Body, ClockId, HEADER_LEN, Header, Host, MARKER_LEN, Reader, SegmentV2Error,
+    body, header,
 };
 
 const REAL: u64 = 1_700_000_000 * NANOS_PER_SECOND;
@@ -72,6 +73,8 @@ pub(super) struct Fake {
     clocks: [VecDeque<u64>; 3],
     last: [u64; 3],
     segment_reads: usize,
+    /// The offset and the length of each segment read, in order.
+    reads: Vec<(u64, usize)>,
     /// `true` means the reader can observe the segment writer's body stores before its odd generation store.
     unordered: bool,
 }
@@ -117,6 +120,7 @@ impl Fake {
 impl Host for Fake {
     fn segment(&mut self, at: u64, bytes: &mut [u8]) -> Option<usize> {
         self.segment_reads += 1;
+        self.reads.push((at, bytes.len()));
         if let Some(next) = self.images.pop_front() {
             self.current = next;
         }
@@ -357,7 +361,7 @@ fn an_unordered_writer_withholds_trust_after_every_other_cause() {
     );
 }
 
-/// Bracketing generations that differ, are odd or are zero refuse the body, so a first read with no snapshot reads untrusted; a short read fails its attempt and, with no snapshot, reads the segment missing.
+/// Bracketing generations that differ, or of which either is odd or zero, refuse the body, so a first read with no snapshot reads untrusted; a short read fails its attempt and, with no snapshot, reads the segment missing.
 #[test]
 fn a_torn_wiped_or_short_body_fails_its_attempt() {
     let torn = |first: u16, last: u16| {
@@ -373,7 +377,22 @@ fn a_torn_wiped_or_short_body_fails_its_attempt() {
             })),
         ]
     };
-    for (first, last) in [(4, 6), (5, 5), (0, 0)] {
+    // Unequal even generations in either order, across the top of the range and differing in the high byte alone; an odd generation at both ends or at one; zero at both ends or at one.
+    let refused = [
+        (4, 6),
+        (6, 4),
+        (2, 0xFFFE),
+        (0xFFFE, 2),
+        (4, 0x0104),
+        (5, 5),
+        (0xFFFF, 0xFFFF),
+        (5, 6),
+        (4, 5),
+        (0, 0),
+        (0, 4),
+        (4, 0),
+    ];
+    for (first, last) in refused {
         let mut host = Fake::holding(Fields {
             generation: 1,
             ..SYNCED
@@ -385,7 +404,11 @@ fn a_torn_wiped_or_short_body_fails_its_attempt() {
         for _ in 0..2 {
             reader.host_mut().then(torn(first, last));
         }
-        assert_eq!(cause(reader.read()), Some(Untrusted::NoSnapshot));
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoSnapshot),
+            "generations {first:#x} and {last:#x}"
+        );
     }
     let mut short = Fake::holding(SYNCED);
     short.current = Some(image(SYNCED)[..40].to_vec());
@@ -395,6 +418,107 @@ fn a_torn_wiped_or_short_body_fails_its_attempt() {
     absent.current = None;
     let mut reader = Reader::new(absent, ClockScale::UtcSmeared, 2, LIMIT).unwrap();
     assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
+}
+
+/// An even nonzero generation at both ends accepts the body whatever its bytes: one whose low byte is zero and the largest one read trusted.
+#[test]
+fn an_even_nonzero_generation_with_a_zero_low_byte_or_at_the_top_of_the_range_is_trusted() {
+    for generation in [0x0100, 0xFFFE] {
+        let read = reader(Fields {
+            generation,
+            ..SYNCED
+        })
+        .read();
+        assert_eq!(cause(read), None, "generation {generation:#x}");
+        assert_eq!(
+            (read.earliest, read.latest),
+            (REAL - 550_000, REAL + 550_000),
+            "generation {generation:#x}"
+        );
+    }
+}
+
+/// One attempt between two headers of different even generations is a retry that is not short, whether the body between them is the new update's or is torn between the old update and the new; one between two headers of one even nonzero generation returns that generation and the body's fields.
+#[test]
+fn an_attempt_retries_between_unequal_generations_and_returns_the_body_between_equal_ones() {
+    let mut reader = reader(SYNCED);
+    assert_eq!(cause(reader.read()), None);
+    let newer = Fields {
+        generation: 6,
+        void_after: SYNCED.void_after + NANOS_PER_SECOND,
+        bound: 900_000,
+        ..SYNCED
+    };
+    // The daemon finishes update 6 between the two header reads.
+    reader
+        .host_mut()
+        .then([Some(image(SYNCED)), Some(image(newer)), Some(image(newer))]);
+    assert_eq!(reader.attempt(), Attempt::Retry { short: false });
+    // The body read lands inside the update: the body's first half is the new update's, with its void-after, and its second half the old one's, with its bound.
+    let mut midway = image(newer);
+    midway[48..].copy_from_slice(&image(SYNCED)[48..]);
+    assert_ne!(midway[16..], image(SYNCED)[16..]);
+    assert_ne!(midway[16..], image(newer)[16..]);
+    reader
+        .host_mut()
+        .then([Some(image(SYNCED)), Some(midway), Some(image(newer))]);
+    assert_eq!(reader.attempt(), Attempt::Retry { short: false });
+    // Update 6 stands: both headers and the body come from it.
+    assert_eq!(
+        reader.attempt(),
+        Attempt::Fresh(
+            6,
+            Body {
+                as_of: SYNCED.as_of,
+                void_after: newer.void_after,
+                bound: 900_000,
+                marker: MARKER,
+                drift_ppb: 50_000,
+                status: 1,
+                disruption_support: true,
+            }
+        )
+    );
+}
+
+/// A reading whose attempts all straddle an update keeps the cached snapshot's body, not the body read between the two generations. A reading whose first attempt straddles two updates and whose second reads the last one whole comes from that last body alone.
+#[test]
+fn a_body_read_between_two_generations_is_never_adopted() {
+    let mut reader = reader(SYNCED);
+    let cached = reader.read();
+    assert_eq!(
+        (cause(cached), cached.latest),
+        (None, REAL + 550_000),
+        "premise: generation 4 is trusted with its bound of 500,000 ns"
+    );
+    let update = |generation: u16, bound: i64| {
+        Some(image(Fields {
+            generation,
+            bound,
+            ..SYNCED
+        }))
+    };
+    // Three attempts, each between generation 4 and generation 6 around the body of update 6.
+    for _ in 0..3 {
+        reader
+            .host_mut()
+            .then([update(4, 500_000), update(6, 900_000), update(6, 900_000)]);
+    }
+    assert_eq!(
+        reader.read(),
+        cached,
+        "the reading adopted the body read between generations 4 and 6"
+    );
+    // Header 6, the body of update 8, header 10; then update 10 whole.
+    reader
+        .host_mut()
+        .then([update(6, 900_000), update(8, 800_000), update(10, 700_000)]);
+    let reading = reader.read();
+    assert_eq!(
+        (cause(reading), reading.earliest, reading.latest),
+        (None, REAL - 750_000, REAL + 750_000),
+        "the reading comes from the attempt between two headers of generation 10"
+    );
 }
 
 /// An odd generation during a write fails every attempt of the reading, which then re-evaluates the cached snapshot: still trusted while its void-after holds, and stale once it passes.
@@ -411,8 +535,14 @@ fn odd_generations_retry_then_reevaluate_the_cached_snapshot() {
         .host_mut()
         .then((0..9).map(|_| Some(writing.clone())));
     assert_eq!(cause(reader.read()), None);
-    // Three attempts of three reads each.
+    // Three attempts of three reads each: the header, the body and the header again.
     assert_eq!(reader.host_mut().segment_reads - before, 9);
+    let attempt = [
+        (0, HEADER_LEN),
+        (HEADER_LEN as u64, BODY_LEN),
+        (0, HEADER_LEN),
+    ];
+    assert_eq!(reader.host_mut().reads[before..], [attempt; 3].concat());
     reader.host_mut().at(MONO + 10 * NANOS_PER_SECOND + 1);
     assert_eq!(cause(reader.read()), Some(Untrusted::Stale));
 }
@@ -512,8 +642,7 @@ fn production_reading_of_a_fresh_segment() -> Reading {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = std::env::temp_dir().join(format!("segment-v2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2", 0o777);
     let (segment, marker) = (dir.join("shm0"), dir.join("vmclock0"));
     let mut device = [0; MARKER_LEN];
     device[..4].copy_from_slice(&0x4B4C_4356_u32.to_le_bytes());
@@ -558,8 +687,7 @@ fn a_reader_over_absent_files_constructs_and_reads_missing() {
     use super::clock::PhysicalClock;
     use super::segment_v2::SegmentV2;
 
-    let dir = std::env::temp_dir().join(format!("segment-v2-absent-{}", std::process::id()));
-    std::fs::create_dir(&dir).expect("a fresh, empty test directory");
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "segment-v2-absent", 0o777);
     let mut reader = SegmentV2::open(
         &dir.join("shm0"),
         &dir.join("vmclock0"),

@@ -12,15 +12,21 @@ Pull requests and pushes to `main` run, in dependency order:
    lane cancellation tests, and pinned stable rustfmt over every tracked Rust
    file, including the Verus, GenMC, and fuzz sources outside the workspace.
 2. The small RC11 checker after step 1. Native preflight starts independently
-   on the build runners.
+   on the build runners, so a busy fast runner does not leave them idle.
 3. The workspace after native preflight: format, check, clippy, the ordinary
    test suite, the atomic-site census self-test
    `scripts/test-classify-atomics.py`, which runs
    here because the `mc-atomic-classification` record's credit needs the
-   census the lane's witness tests validate, and the simulation worker's
+   census the lane's witness tests validate, the bound on the library test
+   process's peak resident memory, and the simulation worker's
    protocol contract case under `--cfg protocol_contract`, in its own target
    directory, which feeds each worker output form the supervisor's parser
-   reads through that parser.
+   reads through that parser. Cargo starts each test binary of the suite
+   through `scripts/peak-rss.py`, which records the binary's peak resident
+   memory in `peak-rss.txt` in the evidence; the lane fails when the
+   library's test process, `kestrike-<hash>`, peaked above
+   `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
+   threads), and the message names the figure.
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -77,8 +83,8 @@ when the step's test selection or the nightly pin changes.
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
   `pr` profile holds 45 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
-  CPU-seconds. The
-  longest harness is the ownership round-trip proof,
+  CPU-seconds. In that run the
+  longest harness was the ownership round-trip proof,
   `net::ownership::verification::ownership_fields_round_trip_at_every_byte_and_close_flags_state_and_reserved_bytes`,
   at 96 seconds and a peak of 4.2 GiB. The lane's CBMC argument keeps that
   proof inside the profile: its 65-byte body is one element past CBMC's
@@ -89,9 +95,10 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  225 harnesses. At three workers under the four-CPU quota with a 40 GiB
-  memory maximum the command over 222 of them, build included, took 184
-  minutes, its
+  226 harnesses, the deploy gate's `room` harness among them, which verifies
+  in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
+  with a 40 GiB memory maximum the command over 222 of them, build included,
+  took 184 minutes, its
   verification 32,267 CPU-seconds, and it peaked at 14.6 GiB; at four
   workers with no quota and no memory bound it took 136 minutes. The largest
   CBMC process of the lane takes 5.3 GiB. `kani-driver` keeps every finished
@@ -153,7 +160,13 @@ when the step's test selection or the nightly pin changes.
   limits, alone on a 32-vCPU Graviton4 share, three runs peaked at 8.63,
   7.15 and 7.14 GiB in 931, 833 and 829 seconds with no memory-high event;
   the first built the crate inside its memory scope and the other two ran
-  with the build cached. A `pr` run above the
+  with the build cached. No time of a single harness inside those runs is
+  recorded here. Measured alone, the CBMC process of the pending-count proof
+  took 256 seconds, and those of its role-only control, its inverted-role
+  control and the last-free-slot proof took 133, 123 and 100 seconds (the
+  record `census-pending-count-exempts-the-standby-role-verified` of
+  `verification/obligations.json`), each more than the 96 seconds the
+  ownership proof took inside the 42-harness run. A `pr` run above the
   line needs a smaller `pr` budget first, measured in three runs. The lane runs each
   profile in the batches that
   `verification/kani/expected.json` declares through its `batch_budget`
@@ -162,12 +175,17 @@ when the step's test selection or the nightly pin changes.
   budget, one `cargo kani` process a batch, in order, in one target
   directory, under one shared deadline. A harness weighs 1 unless it
   declares a weight. A harness whose CBMC process reaches 2 GiB resident, or
-  whose CBMC result reaches 1 GB of JSON, weighs the `scheduled` budget and
-  runs alone. Measure both from the CBMC command Kani prints for the harness
-  under `cargo kani -p kestrike --exact --harness NAME --verbose` (the
-  `[Kani] Running: cbmc ...` line): run that command as
-  `/usr/bin/time -f %M COMMAND` for the peak resident set in KiB, and as
-  `COMMAND --json-ui | wc -c` for the result's bytes. The judge reads only
+  whose CBMC result reaches 1 GB of JSON, weighs the `scheduled` budget, so
+  it runs alone in a `scheduled` batch; the `pr` budget is larger, and a `pr`
+  batch can hold several such harnesses beside weight-1 ones. Measure both
+  from the CBMC command Kani prints for the harness under the lane's own
+  CBMC arguments, which `python3 scripts/judge-kani.py arguments` prints:
+  `cargo kani -p kestrike --exact --harness NAME --verbose -Z unstable-options --cbmc-args ARGUMENTS`,
+  with `--cbmc-args` and its arguments last. The `[Kani] Running: cbmc ...`
+  line names the command, which holds those arguments and ends with
+  `--json-ui`. Run that command once as `/usr/bin/time -f %M COMMAND > /dev/null`
+  for the peak resident set in KiB, and once as `COMMAND | wc -c` for the
+  result's bytes. The judge reads only
   Kani's terse output, which names neither size, so the weights rest on
   this measurement and on the declaration's review. A heavy harness left at
   weight 1 shows as a memory-high event or a kill in its batch when the
@@ -294,7 +312,9 @@ when the step's test selection or the nightly pin changes.
   280 cases before that withdrawal took 12,613 case-seconds on that host
   under those builds, the 49 free-scheduler cases at seven workers two at a
   time and the rest at three workers five at a time, 489 of them in the 20
-  cases the arm adds, and 132 of whose 134 cases from `reclaimInit` took 2,409
+  arm cases then registered and measured, before the arm's later merges
+  and review registered more, and 132 of whose 134 cases from
+  `reclaimInit` took 2,409
   case-seconds after #263's review fixes at three workers four at a time
   on that host under those builds with Node.js v24.22.3,
   the 384 tenure cases with the handoff schedule, whose 365 cases before
@@ -422,7 +442,7 @@ when the step's test selection or the nightly pin changes.
 The Rust gate requires every selected lane except the advisory ASan lane to
 succeed and checks that unselected heavy lanes are skipped on pull requests and
 pushes. It runs after failed dependencies, but a cancelled pull-request run does
-not queue a gate job. A cancelled pull-request run provides
+not queue a gate job on the fast runner. A cancelled pull-request run provides
 no passing gate or successful receipt aggregation: its gate job is skipped.
 GitHub reports a skipped job as a successful required status check, so the
 merge rule in [Concurrency](#concurrency) reads the run's conclusion, and a
@@ -722,24 +742,55 @@ named source or as an open gap with its owner; `floors` names the floors, the
 classes of item an exception never covers, and each item names its floor;
 `waves` names the az-color unit and the fields a wave's authorization names,
 and `authority` the launch and risk roles, all null.
-`docs/runbooks/failover/index.json` lists one entry per runbook slug: an
+`docs/runbooks/failover/index.json` lists in `sections`, for each section of
+`docs/runbooks/failover/README.md` that cites a production source file, that
+file with one declaration of it, and one entry per runbook slug: an
 entry's `id` is the slug an alarm catalog row names in `runbook`, and its
 `file` is the runbook under `docs/runbooks/failover/`. One file may serve
-several slugs, one entry each. Every alarm catalog `runbook` slug needs an
+several slugs, one entry each, and `check` refuses entries of one file that
+differ in their actions, their verification or their rehearsal. Every alarm
+catalog `runbook` slug needs an
 entry, and an entry no row names holds no alarms, of either kind. An entry's
 `executor` and `author` are opaque handles copied from a rehearsal record that
 stays outside the repository; `check` compares the handles and reads no record.
 `check` refuses an item with no criterion or of a kind its class excludes, a
 runbook slug off its form, an unresolved runbook action anchor (naming the
-runbook STALE), an action anchor in test code, a runbook file outside
+runbook STALE), an action anchor in test code, a runbook that cites a
+production `.rs` or `.py` file, by its path or by a tail of it, that no action
+of its entry anchors, a cited tail that several production sources share, a
+cited Rust file that the check cannot place in a build, a local link to a
+`.rs` or `.py` path where git tracks no file, a line that names a
+source file outside plain text, a runbook file outside
 `docs/runbooks/failover/` or in another spelling, rehearsal `paths` that name
 no anchor of the file, an index entry whose alarms are not the present
 catalog's rows that link it, a VERIFIED entry without a MET tabletop rehearsal
 naming at least one path, or without each action source's SHA-256, and a
-rehearsal executed by its author. It lists a runbook whose bytes, or whose action source's bytes,
-changed after verification as STALE, a VERIFIED WITH LIMITATIONS entry with its
-limitations and a catalog row with no index entry as open under `runbooks`,
-where a standing reason also stays while the gate is unlifted, since `check`
+rehearsal executed by its author, and a paging catalog row whose `runbook`
+names no index entry. It lists a runbook whose bytes, or whose action source's bytes,
+changed after verification as STALE, and so one whose linked sections of
+`docs/runbooks/failover/README.md` changed or whose linked README anchor is
+gone, since the verified digest covers the runbook and the README sections it
+links. The digest also holds the SHA-256 of each production source file those
+sections cite, with the declaration each such section anchors in it, so a
+change to such a file after an entry's rehearsal, or a declaration moved to
+another section, reads that entry STALE; `check` refuses a README that cites a production source the
+`sections` list does not anchor, and a listed source its section does not
+cite. The digest covers the whole README for a link that names no section.
+While the README leaves the form its own section on changing a runbook states
+(`sectioned` in `scripts/readiness.py`), no link to one of its anchors
+resolves, and each rehearsed entry with such a link reads STALE. It lists a
+VERIFIED WITH LIMITATIONS entry with its
+limitations and a ticket row with no index entry as open under `runbooks`,
+and with them each entry that is neither DRAFT nor STALE, that the README's
+rung rule holds to the `isolated-live` or `game-day` rung and that lists
+neither: an entry a paging row names, a procedure the row's guide reaches for
+that alarm, an entry whose file names IRREVERSIBLE or HIGH-BLAST-RADIUS
+anywhere, an entry whose header states no READ-ONLY or REVERSIBLE effect in
+the README's header table, and an entry whose header states one over text
+the check does not read in full (an HTML tag or comment outside a code span,
+a fence off the first column, a link other than a plain inline link, a
+character outside ASCII). A tabletop alone lifts no gate for such an entry.
+A standing reason also stays while the gate is unlifted, since `check`
 holds no inventory of operator actions; `judge` grades a lift of `runbooks`
 against the runbook and operator-procedures items. It lists each null
 `max_age_days` as POLICY UNDEFINED under `evidence-age`, each not-applicable
@@ -780,7 +831,9 @@ the injection (a fault-injection profile by its name in
 `scripts/fis-profiles.json` where one applies), an oracle that shows the
 intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
-EXECUTION`. Budgets stay null until the owner sets them. The catalog's
+EXECUTION`. A prerequisite names the environment or a capability the runbooks
+mark blocked; the access a runbook step states for itself is the runbook's.
+Budgets stay null until the owner sets them. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -791,7 +844,8 @@ a package whose prerequisites are not as many distinct texts as
 `GAMEDAY_PREREQUISITES` counts (a met prerequisite stays listed without the
 marker), a bounded clause that grades a floor item, a package whose safety
 floor items are not the ones `GAMEDAY_SAFETY` fixes, a tabletop item without
-the `runbook` invalidator, a package item without the `guardrail` invalidator
+the `runbook` invalidator, an item without it whose package's oracle reads the
+runbook index, a package item without the `guardrail` invalidator
 or, where its package names a profile, the `manifest` one, and a package that
 stops or restarts hosts, a partition or an AZ (GD-2 to GD-5, GD-7, GD-10, GD-12
 and GD-13) without the guardrails against a generation change and a
@@ -828,7 +882,26 @@ naming both verdicts. Either seal refusal reads MISSING; a record that differs
 from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING
 otherwise. Absent evidence, or evidence the game-day judge refuses, leaves a
 HELD record UNVERIFIED with that reason. For every other package `judge` reads
-the record's verdict as its producer attests it. Each grade read
+the record's verdict as its producer attests it, and a package with no owning
+judge is never VERIFIED. Each entry of `verification/readiness/gamedays.json`
+names its owning judge under `judge`: the script whose rules re-derive the
+package's result from its run records, `scripts/gameday-judge.py` for GD-2 and
+null for every other package today. `check` refuses a catalog whose `judge`
+differs from the script `GAMEDAY_JUDGES` in `scripts/readiness.py` fixes, and
+the script refuses to load unless `GAMEDAY_JUDGES` names a package exactly
+where `GAMEDAY_CONFIRMS` holds the function that confirms its run record by
+the judge's rerun. A run record reads VERIFIED only through that function, so
+a package gains a judge in the field and in the grader's rerun together. A run
+record of a package whose `judge` is null that would read VERIFIED after aging
+reads UNVERIFIED instead, marked `unjudged` in the receipt and in the class
+cells that cite it, with a reason naming the producer's verdict ("GD-14 reads
+MET, unjudged: ..."); its other grades stand. An unjudged item is unresolved,
+so it holds the verdict at NOT READY on a floor item and needs an accepted
+exception elsewhere, and a lifted `gamedays` gate is contradicted until every
+package that grades an applicable item has its judge. A package whose items
+all read not applicable with an approver has no run record graded and needs
+none. The package digest leaves `judge` out, so a package
+that gains a judge stales no run record. Each grade read
 from a run record is marked `run_record_graded`. A reviewer entry names the release
 revision it graded and reads STALE under another. The inputs name each
 runbook's rehearsal record by its file, and `judge` compares the SHA-256 of
@@ -935,7 +1008,10 @@ fixtures, `scripts/readiness.py` or a script it loads or hashes at import,
 `scripts/fis-profiles.json`,
 `verification/readiness/gamedays.json`, a file that declares one of its
 `FLEET_BOUNDS` or
-`verification/readiness/failover.json`. No CI job runs it yet: the line that
+`verification/readiness/failover.json`. For a file other than the judge and
+its self-test it runs it only at a tip that holds the self-test; a change to
+the judge or its self-test runs it at any tip, so a push that removes the
+self-test fails on the missing file. No CI job runs it yet: the line that
 adds it to the "Script self-checks" step after `python3 scripts/readiness.py
 check` waits for a login with the `workflow` scope, so a clone without the
 hook runs it by hand.
@@ -1076,7 +1152,7 @@ of DIR, checked for shape: a seal removed and written again over changed files, 
 reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
 The inputs file of `readiness.py judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
 refuses a record or a directory whose seal differs from it, so a second seal over changed files is told from the first
-there. The run's producers write every file of DIR,
+there, and a record of the judge run alone establishes no origin of DIR. The run's producers write every file of DIR,
 so a directory with a shard, a row or a date left out or changed reads as an honest one does, and a `HELD` record states
 that the evidence delivered meets GD-2's oracle. The record's `package_sha256` covers `package.json` alone (the lists,
 the revision and the date): `readiness.py judge` compares it with its inputs entry, which binds them when that entry's
@@ -1334,10 +1410,16 @@ also for a mark it linked whose sync then failed (exit 1), since that mark
 stands or may stand again after a crash. It makes no AWS call. It lists DIR, `records/` and `injection/` as the judge
 does and refuses an entry outside the layout before it reads any file but
 `package.json`. It reads each file relative to the descriptor of its
-directory, following no link, syncs each file, then `records/`, `injection/` and DIR, and runs
+directory, following no link, syncs each file and reads it again past the
+page cache (`O_DIRECT`), refusing a file whose second read differs from its
+first and asking for it to be written again from its source, then syncs
+`records/`, `injection/` and DIR, and runs
 the judge's loader over the bytes it seals with the mark it would write, so
 it refuses evidence the loader would refuse; the judge's witness checks
-against `roles.json` run in the judge alone. The seal names a restoration
+against `roles.json` run in the judge alone. Keep a game-day run's evidence
+directory on a file system that serves `O_DIRECT` reads (a disk file system,
+or tmpfs from Linux 6.6 on): `seal` refuses a DIR whose file system refuses
+such a read. The seal names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
 before any call, refuses a package other than the approval's and any evidence
@@ -1434,11 +1516,10 @@ reaches, so a refused record in a commit the destination holds refuses no
 later push. The header of `scripts/pre-push-checks.py` lists
 the exact inputs, records and number forms.
 
-Before the worktree checks, the hook runs
-`bash scripts/tool.sh scan-weakened-tests` over the pushed commits. The scan
-reads Git objects and has no worktree, so the hook
-runs the launcher beside `scripts/pre-push-checks.py`, which builds the tool of
-the invoking checkout. CI runs the same scanner in the `Weakened-test scan` step of
+Before the worktree checks, the hook runs `scripts/scan-weakened-tests.py` over
+the pushed commits. The scan reads Git objects and has no worktree, so the hook
+runs the copy of the scanner beside `scripts/pre-push-checks.py` in the
+invoking checkout. CI runs the same scanner in the `Weakened-test scan` step of
 the `comment-policy` job, after `Obligation catalog admission`. On a pull
 request that step scans from the first parent of the test merge, so its range
 holds the pull request's commits alone. The hook's range starts at the remote
@@ -1482,6 +1563,13 @@ pull request that cites a mutation report, follow
   cancelled lane step records exit 143 and its receipt completes as `timeout`.
   An earlier failure stays under the flaky-test policy until its reproduction
   is cited.
+- A lane writes into `EVIDENCE`, by default `evidence` under the directory it
+  starts in. `scripts/rust-lane.sh` anchors a relative value to that
+  directory and folds its leading `..` steps, so `EVIDENCE=../name` names a
+  sibling of the checkout. The judges and scans write through
+  `scripts/hit-gate.py`'s `write_receipt`, which refuses a path that holds a
+  `..` step and a directory that is a link: give an absolute `EVIDENCE`, and a
+  tool's own `--output` or `--evidence`, without `..`.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `scripts/verify-receipts.py admit` refuses a record with neither as
@@ -1659,7 +1747,7 @@ a temporary worktree of the head commit, and writes
 `target/mutants/<run id>/report.json`:
 
 ```sh
-bash scripts/tool.sh mutants-diff --base BASE --head HEAD
+python3 scripts/mutants-diff.py --base BASE --head HEAD
 ```
 
 It prints the result line, then one `missed:` line per survivor (missed
@@ -1672,8 +1760,7 @@ mutants: HEAD against BASE on aarch64: N listed, C caught, M missed, T timeout, 
 HEAD and BASE there are the first 12 characters of the two commit ids;
 `report.json` holds the full ids.
 
-`bash scripts/tool.sh mutants-diff --help` states the runner's options, the report
-fields and the exit codes.
+The script's header states its options, the report fields and the exit codes.
 The run needs a native aarch64 Linux host whose CPU reports every feature the
 `isa-aarch64` entry of `scripts/test-inventory.json` declares, so the library
 tests run the aarch64 kernels. The host also needs the `STABLE` toolchain of
@@ -1763,16 +1850,15 @@ records with `"outcome": "timeout"`, without a class:
 
 ## Runner roles
 
-- GitHub-hosted `ubuntu-24.04`: comment policy, lane scripts, rustfmt and the
-  Rust gate on every event, and reviews, one fresh machine per job.
+- `kestrike-ci-fast` (Hetzner): pull-request and push comment policy, lane
+  scripts, rustfmt, RC11, and the Rust gate.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
-  legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new
-  builds select only the Linux VM and queue while it is offline.
-- `kestrike-ci-heavy`: RC11 on every event, whose runner carries the pinned
-  `herd7`, and every other schedule and manual job, on the two registrations
-  of the second Linux VM, plus the pending x86-64 tag comparison once
-  activated. Jobs queue while Linux is
+  legacy label `kestrike-ci-build` stays on Linux and Hetzner while old jobs
+  drain; new builds select only the Linux VM and queue while it is offline.
+- `kestrike-ci-heavy`: every schedule and manual job, including prerequisites
+  and the Rust gate, on the two registrations of the second Linux VM, plus the
+  pending x86-64 tag comparison once activated. Jobs queue while Linux is
   offline.
 - `kestrike-hardware` and `kestrike-fis`: the hardware and FIS jobs, each on a
   host provisioned with its inputs. The hardware job runs one leg per
@@ -1792,16 +1878,9 @@ records with `"outcome": "timeout"`, without a class:
   native AArch64 Linux machine and has no fallback registration. The barrier
   job is disabled with no coverage credit until this runner is provisioned.
 
-The review workflow uses the `pull_request_target` trigger, so each review runs
-the base branch's copy of the workflow, and it runs for pull requests into
-`main` from branches of this repository. Its model token is a secret of the
-`claude-review` environment, which admits `main` and no other ref. A pull
-request stacked on another branch is reviewed when it is retargeted to `main`.
-`.github/CODEOWNERS` names the owner of `.github/`, and a ruleset on `main`
-requires that owner's review of a change under it.
-
-Keep the build roles on separate registrations. Each registration takes one
-job at a time; there is no shared job-level lock. Preserve legacy labels while old jobs drain, then
+Reviews use `kestrike-review` on Hetzner. Keep the three build roles on
+separate registrations. Each registration takes one job at a time; there is no
+shared job-level lock. Preserve legacy labels while old jobs drain, then
 retire them after verifying that no queued workflow needs them. Cancel no
 other runs to complete the transition. Adding labels does not create capacity.
 
@@ -1825,14 +1904,18 @@ refuses every other mount configuration and umask.
 Each Linux VM has eight vCPUs, 32 GiB RAM, and a 256 GiB disk. Each of its two
 runner services uses a separate non-admin account and work directory, a
 four-CPU quota, and a 12 GiB memory maximum, with autostart enabled. Each job
-uses four Cargo workers and four Rust test threads. Miri runs single-threaded;
+uses four Cargo workers and four Rust test threads, except the qualified lanes
+of a libtest target, which `rust-lane.sh` runs on one test thread so libtest
+prints each case's start line. Miri runs single-threaded;
 Loom admits at most two matrix jobs at once; TLC and Quint's TLC runs declare
 eight workers and a 4 GiB Java heap within the same limits. Measure TLC,
 Quint, and Kani against their deadlines under these limits before activating
 routing.
 
-Separate registrations reserve job slots without guaranteeing resource
-fairness.
+Hetzner keeps the root-owned aggregate limit of six CPUs and 12 GiB across all
+runner services; each service keeps its 11 GiB memory-high threshold, 12 GiB
+maximum, and six-CPU cap. Separate registrations reserve job slots without
+guaranteeing resource fairness.
 
 Keep personal homes, data, model credentials, and Tailscale state out of the
 VMs. Restrict guest networking from the host, home LAN, and Tailscale; allow
@@ -1841,16 +1924,18 @@ Keep fork pull-request workflows disabled and preserve the same-repository
 event guards. Labels alone do not isolate untrusted code.
 
 Every x64 registration that runs preflight, workspace, heavy, hardware, or FIS
-jobs needs the portable SPDK install at
+jobs, Hetzner's included, needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Build native
-dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
+dependencies inside the guests for their architecture; reuse no host-native
+binaries from Hetzner. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
 lanes, and the envelope and receipt scripts verify it. Provision the install
 before a registration takes jobs; the first job that reads it fails otherwise.
 
-Before activating routing, verify that all four Linux registrations are online, native preflight succeeds on the new runners,
+Before activating routing, verify that all four Linux registrations and the
+Hetzner registrations are online, native preflight succeeds on the new runners,
 and concurrent short, build, and nightly work respects the resource and network
 limits. Verify actual GitHub runner assignment and the required workflow result
 before claiming the migration complete.

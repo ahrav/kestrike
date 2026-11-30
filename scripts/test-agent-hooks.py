@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,69 @@ def hook_module():
             sys.dont_write_bytecode = writes
         sys.modules["pre_push_checks"] = module
     return sys.modules["pre_push_checks"]
+
+
+def index_and_worktree(repo, env):
+    """Return HEAD, every index entry and its flags, the staged and unstaged diffs, the status, the stash
+    list, and the mode and content of every worktree file of `repo`."""
+    def git(*args):
+        return subprocess.run(("git", *args), cwd=repo, env=env, capture_output=True, check=True).stdout
+
+    state = {name: git(*args) for name, args in (
+        ("HEAD", ("rev-parse", "HEAD")),
+        ("index", ("ls-files", "--stage", "-z")),
+        ("flags", ("ls-files", "-v", "-z")),
+        ("staged", ("diff", "--cached", "--binary")),
+        ("unstaged", ("diff", "--binary")),
+        ("status", ("status", "--porcelain=v2", "-z", "--untracked-files=all")),
+        ("stashes", ("stash", "list")),
+    )}
+    for folder, folders, files in os.walk(repo):
+        if Path(folder) == repo:
+            folders.remove(".git")
+        for path in (Path(folder, name) for name in folders + files):
+            mode = path.lstat().st_mode
+            link, file = stat.S_ISLNK(mode), stat.S_ISREG(mode)
+            content = os.readlink(bytes(path)) if link else path.read_bytes() if file else b""
+            state[f"./{path.relative_to(repo)}"] = oct(mode).encode() + b" " + content
+    return state
+
+
+def changed(before, after):
+    """Return the names of the parts that differ between two results of `index_and_worktree`."""
+    return [part for part in {**before, **after} if before.get(part) != after.get(part)]
+
+
+def split_hunks(repo, env, staged, unstaged):
+    """Write and stage `staged`, then write `unstaged` over it, each a map of path to content. Write the
+    untracked file `untracked.txt` and flag the tracked `flagged.txt` assume-unchanged and skip-worktree."""
+    def git(*args):
+        subprocess.run(("git", *args), cwd=repo, env=env, capture_output=True, check=True)
+
+    for path, content in staged.items():
+        (repo / path).write_text(content)
+        git("add", "--", path)
+    for path, content in unstaged.items():
+        (repo / path).write_text(content)
+    (repo / "untracked.txt").write_text("untracked\n")
+    for flag in ("--assume-unchanged", "--skip-worktree"):
+        git("update-index", flag, "--", "flagged.txt")
+
+
+# RECORDS and CASES are long enough that an edit at the start and one at the end form separate diff hunks.
+RECORDS = "[\n" + "".join(f'  {{"id": "r{i}"}},\n' for i in range(12)) + '  {"id": "last"}\n]\n'
+CASES = "".join(f"def test_{i}():\n    pass\n\n\n" for i in range(8))
+
+
+def hunks(staged_line):
+    """Return the staged and the worktree contents of RECORDS and CASES; `staged_line` opens the staged hunk
+    of CASES."""
+    records = RECORDS.replace('[\n', '[\n  {"id": "staged"},\n', 1)
+    cases = f"{staged_line}\n{CASES}"
+    staged = {"obligations.json": records, "test_cases.py": cases}
+    unstaged = {"obligations.json": records.replace('{"id": "last"}', '{"id": "unstaged"}'),
+                "test_cases.py": cases + "def test_unstaged():\n    pass\n"}
+    return staged, unstaged
 
 class AgentHooks(unittest.TestCase):
     def setUp(self):
@@ -148,6 +212,48 @@ class AgentHooks(unittest.TestCase):
         result = self.run_command("bash", str(ROOT / ".githooks/pre-commit"))
         self.assertEqual(result.returncode, 1)
 
+    def test_a_refused_commit_leaves_the_index_and_the_worktree_as_they_were(self):
+        scripts = self.repo / "scripts"
+        scripts.mkdir()
+        (scripts / "forbid-comment-markers.sh").symlink_to(ROOT / "scripts/forbid-comment-markers.sh")
+        self.env.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+        self.stage("obligations.json", RECORDS)
+        self.stage("test_cases.py", CASES)
+        self.stage("flagged.txt", "flagged\n")
+        self.run_command("git", "commit", "-q", "-m", "base", check=True)
+        self.run_command("git", "config", "core.hooksPath", str(ROOT / ".githooks"), check=True)
+        failing = self.repo / "failing-tools"
+        failing.mkdir()
+        (failing / "awk").write_text("#!/bin/sh\nexit 3\n")
+        (failing / "awk").chmod(0o755)
+        refusals = (
+            ("marker", f"# {MARKER}", {}, "forbidden comment marker in staged changes"),
+            ("tool failure", "# A staged case.", {"PATH": f"{failing}:{self.env['PATH']}"},
+             "forbid-comment-markers: awk failed with exit 3"),
+        )
+        commits = (
+            ("git", "commit", "-q", "-m", "m"),
+            ("git", "commit", "-q", "-a", "-m", "m"),
+            ("git", "commit", "-q", "-m", "m", "--only", "--", "test_cases.py"),
+            ("git", "commit", "-q", "-m", "m", "--include", "--", "obligations.json"),
+            ("git", "commit", "-q", "--amend", "-m", "m"),
+        )
+        for refusal, staged_line, env, reason in refusals:
+            for argv in commits:
+                with self.subTest(refusal=refusal, command=" ".join(argv[2:])):
+                    self.run_command("git", "reset", "-q", "--hard", check=True)
+                    split_hunks(self.repo, self.env, *hunks(staged_line))
+                    before = index_and_worktree(self.repo, self.env)
+                    self.assertTrue(before["staged"] and before["unstaged"])
+                    self.assertIn(b"s flagged.txt\0", before["flags"])
+                    result = subprocess.run(argv, cwd=self.repo, env=dict(self.env, **env), text=True,
+                                            capture_output=True)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(reason, result.stderr)
+                    after = index_and_worktree(self.repo, self.env)
+                    self.assertEqual(changed(before, after), [])
+
     def test_pre_push_preserves_global_guard_arguments_input_and_failure(self):
         hooks = self.repo / "shared hooks"
         hooks.mkdir()
@@ -163,7 +269,11 @@ class AgentHooks(unittest.TestCase):
                 else:
                     included = self.repo / "included-config"
                     self.run_command("git", "config", "--file", str(included), "core.hooksPath", str(hooks), check=True)
-                    key = "include.path" if mode == "include" else f"includeIf.gitdir:{self.repo}/.path"
+                    # Git compares a `gitdir` pattern with the resolved path of the Git directory. It tries the path
+                    # under $PWD too, but the hook's $PWD never names this repository through a link, so the pattern
+                    # names the repository by its resolved path.
+                    pattern = f"gitdir:{os.path.realpath(self.repo)}/"
+                    key = "include.path" if mode == "include" else f"includeIf.{pattern}.path"
                     self.run_command("git", "config", "--global", key, str(included), check=True)
                 result = self.run_command(
                     "bash", str(ROOT / ".githooks/pre-push"), "origin", "remote-url",
@@ -289,6 +399,44 @@ class PrePushChecks(unittest.TestCase):
         self.assertEqual(self.ran(), [
             "test-select-tests.py", "verify-receipts.py admit", "judge-verus.py reconcile",
         ])
+
+    def test_a_refused_push_leaves_the_index_and_the_worktree_as_they_were(self):
+        base = self.commit({"obligations.json": RECORDS, "test_cases.py": CASES, "flagged.txt": "flagged\n"})
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        head = self.commit({"scripts/test-inventory.json": '{"rows": []}'})
+        remote = Path(self.temp.name) / "remote.git"
+        self.git("init", "-q", "--bare", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("config", "core.hooksPath", str(ROOT / ".githooks"))
+        guard = Path(self.temp.name) / "user hooks"
+        guard.mkdir()
+        (guard / "pre-push").write_text("#!/bin/sh\ncat > /dev/null\necho user guard refused >&2\nexit 37\n")
+        (guard / "pre-push").chmod(0o755)
+        global_config = Path(self.env["GIT_CONFIG_GLOBAL"])
+        refusals = (
+            ("a check fails", "", {"STUB_TEST_SELECT_TESTS": "3"}, "failed: python3 scripts/test-select-tests.py"),
+            ("the user-wide hook refuses", str(guard), {}, "user guard refused"),
+            ("the user-wide hook path is this one", str(ROOT / ".githooks"), {},
+             "global hook path points back to this hook"),
+            ("the user-wide hook is missing", str(Path(self.temp.name) / "missing"), {},
+             "missing/pre-push: No such file or directory"),
+        )
+        for refusal, hooks_path, env, reason in refusals:
+            with self.subTest(refusal=refusal):
+                global_config.write_text(f'[core]\n\thooksPath = "{hooks_path}"\n' if hooks_path else "")
+                self.git("reset", "-q", "--hard", head)
+                split_hunks(self.repo, self.env, *hunks("# A staged case."))
+                before = index_and_worktree(self.repo, self.env)
+                self.assertTrue(before["staged"] and before["unstaged"])
+                self.assertIn(b"s flagged.txt\0", before["flags"])
+                result = subprocess.run(("git", "push", "-q", "origin", "HEAD:refs/heads/x"), cwd=self.repo,
+                                        env=dict(self.env, **env), text=True, capture_output=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(reason, result.stderr)
+                after = index_and_worktree(self.repo, self.env)
+                self.assertEqual(changed(before, after), [])
+        self.assertEqual(subprocess.run(("git", "--git-dir", str(remote), "for-each-ref"), env=self.env, text=True,
+                                        capture_output=True, check=True).stdout, "")
 
     def links(self):
         """Commit a model links registry that enrolls `tla/M.tla` and cites `crates/cited.rs`, with the check and
@@ -545,16 +693,19 @@ class PrePushChecks(unittest.TestCase):
                   and [getattr(target, "id", None) for target in node.targets] == ["OWNING"]]
         self.assertEqual(len(owning), 1)
         self.assertGreaterEqual(len(owning[0]), 9)
-        self.assertEqual({f"scripts/{name}" for name in owning[0]} & set(hook.GAMEDAY_OWN),
-                         {"scripts/gameday-judge.py"})
-        for name in owning[0]:
+        # A change to `scripts/gameday-judge.py` runs the self-test at any tip, so a push that removes the self-test
+        # fails. A change to any other script of the tuple runs the self-test only when the tip contains the self-test.
+        own = [name for name in owning[0] if f"scripts/{name}" in hook.GAMEDAY_OWN]
+        self.assertEqual(own, ["gameday-judge.py"])
+        for name in own:
+            with self.subTest(judge_own=name):
+                self.assertEqual(hook.checks_for([f"scripts/{name}"], set(), set(), gameday_held=False,
+                                                 host_stop_held=False), list(hook.GAMEDAY_TEST))
+        for name in (name for name in owning[0] if name not in own):
             with self.subTest(readiness_hashes=name):
                 self.assertIn(hook.GAMEDAY_TEST[0], hook.checks_for([f"scripts/{name}"], set(), set()))
-                unheld = hook.checks_for([f"scripts/{name}"], set(), set(), gameday_held=False)
-                if f"scripts/{name}" in hook.GAMEDAY_OWN:
-                    self.assertIn(hook.GAMEDAY_TEST[0], unheld)
-                else:
-                    self.assertNotIn(hook.GAMEDAY_TEST[0], unheld)
+                self.assertNotIn(hook.GAMEDAY_TEST[0],
+                                 hook.checks_for([f"scripts/{name}"], set(), set(), gameday_held=False))
 
     def test_a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks(self):
         gameday = "test-gameday-judge.py"
@@ -1048,9 +1199,9 @@ class PrePushChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('blocks ignore-existing:crates/plain.rs churn: not ignored -> #[ignore = "slow"]',
                       result.stderr)
-        self.assertIn(f"failed: scripts/tool.sh scan-weakened-tests --base {existing} --head {head}", result.stderr)
+        self.assertIn(f"failed: scripts/scan-weakened-tests.py --base {existing} --head {head}", result.stderr)
         self.assertEqual(self.ran(), ["test-select-tests.py", "verify-receipts.py admit"])
-        self.assertLess(result.stderr.index("tool.sh scan-weakened-tests --base"),
+        self.assertLess(result.stderr.index("scan-weakened-tests.py --base"),
                         result.stderr.index(f"pre-push: {head[:12]}: python3 scripts/test-select-tests.py"))
 
     def test_a_blocking_finding_on_the_second_ref_line_fails_the_push(self):
@@ -1059,8 +1210,8 @@ class PrePushChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('reports ignore-new:crates/plain.rs churn: absent -> #[ignore = "slow"]', result.stderr)
         self.assertIn("blocks ignore-existing:crates/plain.rs churn", result.stderr)
-        self.assertIn(f"failed: scripts/tool.sh scan-weakened-tests --base {existing} --head {head}", result.stderr)
-        self.assertNotIn(f"failed: scripts/tool.sh scan-weakened-tests --base {self.base}", result.stderr)
+        self.assertIn(f"failed: scripts/scan-weakened-tests.py --base {existing} --head {head}", result.stderr)
+        self.assertNotIn(f"failed: scripts/scan-weakened-tests.py --base {self.base}", result.stderr)
         self.assertEqual(self.ran(), ["test-select-tests.py", "verify-receipts.py admit"])
 
     def test_the_pushed_tip_and_not_the_checkout_is_scanned(self):
@@ -1077,7 +1228,7 @@ class PrePushChecks(unittest.TestCase):
         result = self.push(head, budget)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("blocks budget-lowered:crates/plain.rs SEEDS at line 1: 12 -> 11", result.stderr)
-        self.assertIn(f"failed: scripts/tool.sh scan-weakened-tests --base {budget} --head {head}", result.stderr)
+        self.assertIn(f"failed: scripts/scan-weakened-tests.py --base {budget} --head {head}", result.stderr)
         self.assertEqual(self.ran(), [])
 
     def test_an_inherited_step_summary_is_left_alone(self):
@@ -1144,7 +1295,7 @@ class PrePushChecks(unittest.TestCase):
         head = self.commit({"scripts/test-inventory.json": "not json"})
         result = self.push(head, self.base)
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn(f"failed: scripts/tool.sh scan-weakened-tests --base {self.base} --head {head}", result.stderr)
+        self.assertIn(f"failed: scripts/scan-weakened-tests.py --base {self.base} --head {head}", result.stderr)
         self.assertEqual(self.ran(), ["test-select-tests.py", "verify-receipts.py admit"])
 
     def test_an_acknowledged_ignore_of_an_existing_test_passes_the_push(self):
@@ -1183,24 +1334,13 @@ class ChaosReceiptReplay(unittest.TestCase):
     def test_a_receipt_passes_until_its_outcome_build_or_out_of_scope_list_is_edited(self):
         temp = tempfile.TemporaryDirectory(prefix="kestrike-replay-")
         self.addCleanup(temp.cleanup)
-        tree = Path(temp.name)
+        # A judge refuses a receipt path that passes through a link, so the tree is named by its resolved path.
+        tree = Path(os.path.realpath(temp.name))
         (tree / "chaos").mkdir()
         for name in ("ledger.json", "project.yaml", "judges"):
             source = ROOT / "chaos" / name
             (shutil.copytree if source.is_dir() else shutil.copy)(source, tree / "chaos" / name)
         shutil.copytree(ROOT / "chaos/tests/runs/fixture-upload-live", tree / "chaos/runs/fixture-upload-live")
-        # The validity judge holds a run only while its `scenario_row` is the digest of the scenario's row in the
-        # tree's ledger. The recorded run names `recorded` for `ks-upload-no-fault` and `chaos/ledger.json` gives
-        # `current`, so the copy names `current` and the judge writes the outcome `held`, which the held-receipt
-        # case requires. If the ledger row's digest differs from `current`, the judge writes `invalid` and that
-        # case fails.
-        recorded = "55b2c9cdf9b08a7be0ee2dcecac61ecb817747764a235bc4bfc22fe448d436d5"
-        current = "6733940892ad59f1e0cbf5747a891123187c1998b4412c59fe023675d7c61a31"
-        run = tree / "chaos/runs/fixture-upload-live/run.json"
-        record = json.loads(run.read_text())
-        if record["scenario_row"] == recorded:
-            record["scenario_row"] = current
-            run.write_text(json.dumps(record))
         (tree / "chaos/receipts/fixture-upload-live").mkdir(parents=True)
         receipt = tree / "chaos/receipts/fixture-upload-live/ks-upload-no-fault.json"
         subprocess.run([sys.executable, "-I", "-B", "chaos/judges/core/validity.py", "ks-upload-no-fault", "--evidence",
@@ -1277,6 +1417,25 @@ class ChaosReceiptReplay(unittest.TestCase):
         if wait is None:
             self.fail("chaos/harness/run_scenario.py states no JUDGE_WAIT_S")
         self.assertEqual(module.JUDGE_WAIT_S, int(wait.group(1)))
+
+
+class LinkedTemporaryDirectory(unittest.TestCase):
+    """The cases that name a path under the temporary directory to Git or to a chaos judge pass where a symbolic
+    link leads to that directory."""
+
+    def test_the_cases_that_name_a_temporary_path_to_git_or_a_judge_pass_under_a_linked_temporary_directory(self):
+        # Git compares an `includeIf.gitdir` pattern with the resolved path of the Git directory, and a chaos judge
+        # refuses a receipt path that passes through a link. A child interpreter runs both cases with TMPDIR set to
+        # a link made here, so a path under the temporary directory differs from its resolved path on every host.
+        cases = (AgentHooks.test_pre_push_preserves_global_guard_arguments_input_and_failure,
+                 ChaosReceiptReplay.test_a_receipt_passes_until_its_outcome_build_or_out_of_scope_list_is_edited)
+        with tempfile.TemporaryDirectory(prefix="kestrike-linked-") as top:
+            Path(top, "real").mkdir()
+            Path(top, "link").symlink_to("real")
+            done = subprocess.run(
+                (sys.executable, str(ROOT / "scripts/test-agent-hooks.py"), *(case.__qualname__ for case in cases)),
+                env={**os.environ, "TMPDIR": str(Path(top, "link"))}, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":

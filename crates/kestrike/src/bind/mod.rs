@@ -114,13 +114,21 @@ pub(crate) mod authority_tests;
 mod binder;
 #[cfg(test)]
 mod binder_tests;
+#[cfg(test)]
+mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
 #[cfg(test)]
 mod cut_tests;
+#[cfg(test)]
+mod derived_flags_tests;
 mod eni;
 #[cfg(test)]
+mod eni_preflight_tests;
+#[cfg(test)]
 mod eni_tests;
+#[cfg(test)]
+mod expected_identity_tests;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
@@ -135,6 +143,10 @@ mod identity;
 #[cfg(test)]
 mod identity_tests;
 mod lock;
+#[cfg(test)]
+mod lock_contention_tests;
+#[cfg(test)]
+mod lock_link_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
@@ -144,14 +156,32 @@ mod metadata_tests;
 #[cfg(test)]
 mod network_tests;
 #[cfg(test)]
+mod next_hop_recheck_tests;
+#[cfg(test)]
+mod next_hop_refusal_tests;
+#[cfg(test)]
+mod other_format_tests;
+#[cfg(test)]
 mod reading_order_tests;
+#[cfg(test)]
+mod record_removal_tests;
 pub(crate) mod record_step;
+#[cfg(test)]
+mod release_replay_tests;
+#[cfg(test)]
+mod release_retry_record_tests;
+#[cfg(test)]
+mod reloaded_module_tests;
 #[cfg(test)]
 mod rename_tests;
 #[cfg(test)]
 mod replay_control;
 #[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod restore_second_read_tests;
+#[cfg(test)]
+mod restore_target_tests;
 mod rings;
 #[cfg(test)]
 mod rings_tests;
@@ -167,7 +197,25 @@ mod walk;
 mod walk_thread_capability_tests;
 mod wc;
 #[cfg(test)]
+mod wc_bar_rows_tests;
+#[cfg(test)]
+mod wc_first_check_tests;
+#[cfg(test)]
+mod wc_kernel_release_tests;
+#[cfg(test)]
+mod wc_loaded_tests;
+#[cfg(test)]
+mod wc_manifest_link_tests;
+#[cfg(test)]
+mod wc_module_digest_tests;
+#[cfg(test)]
+mod wc_module_srcversion_tests;
+#[cfg(test)]
+mod wc_repeated_module_tests;
+#[cfg(test)]
 mod wc_tests;
+#[cfg(test)]
+mod wc_value_equals_tests;
 
 pub use authority::FreshRecords;
 #[cfg(test)]
@@ -185,6 +233,7 @@ pub(crate) use identity::ControllerIdentity;
 pub use identity::{Controller, IdentityError};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OwnerLock};
+pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use wc::{WcError, WcManifest, WcModule};

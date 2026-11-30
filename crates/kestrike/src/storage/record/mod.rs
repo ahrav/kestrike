@@ -38,14 +38,24 @@ mod header_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod inspect;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod inspect_read_error_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_replaced_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod inspect_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod inspect_unit_advance_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod inspect_verified_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod inspect_window_end_tests;
 #[cfg(test)]
 mod key_bits_tests;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod layout_total_tests;
 mod predicate;
 #[cfg(test)]
 mod predicate_tests;
@@ -62,6 +72,8 @@ mod window_tests;
 #[cfg(test)]
 pub(crate) use crc32c::take_zero_run_builds;
 pub use crc32c::{Crc32c, RunningCrc, ZeroRun, ZeroRuns};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use header::HEADER_VERSION;
 #[cfg(test)]
 pub(crate) use header::{ChunkMismatch, EncodeError, claim_header, framing};
 pub(crate) use header::{

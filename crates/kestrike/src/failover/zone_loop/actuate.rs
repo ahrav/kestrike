@@ -42,11 +42,15 @@
 //!   host at the step's target, and a complete survey listing of the volume that omits the host's instance. The
 //!   attach request follows, in the same step, a shard record read at the step's target and active volume, a census
 //!   read that lists the slot for the host at that target, a volume record read that shows the host's live entry
-//!   unenrolled and bound to its directory instance, and a volume listing that omits the instance. The volume record
+//!   unenrolled and bound to its directory instance and passes `reconcile::bindings_hold`, and a volume listing that
+//!   omits the instance. The volume record
 //!   supplies the same evidence as the `StandbyRecorded` witness of `Reconciler::record_standby`, so a restarted
 //!   loop requests from the stored record. `designate` follows a census read that lists the slot at the step's
 //!   target; `Reconciler::designate` rereads the census after the shard record and requires the host's enrolled
 //!   pair. Each check holds for the records at its read; a write that commits later is the next tick's to read.
+//!   When an enrolled host passes the binding check, the attach step returns `(Verdict::Advance, None)` and `designate`
+//!   names the host standby. The binding check compares the host's live entry with its directory instance, and an
+//!   entry with a matching instance or `None` passes.
 //! - REQUEST-RETURNED: the loop reads a request as returned at the first survey after the call that sent it. The
 //!   attach and detach calls are synchronous and a survey follows the previous `actuate` on the same loop, so a
 //!   survey time that the caller reads at the survey's entry is at or after the request's return or deadline,
@@ -68,7 +72,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Peer, Unlisted};
 use crate::failover::loss::Provider;
-use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, reservable};
+use crate::failover::reconcile::{Binding, ReconcileError, StandbyGate, bindings_hold, reservable};
 use crate::failover::records::{
     EventKind, Host, MAX_EVENTS, MIN_ERA, ShardRecord, VolumeId, VolumeRecord,
 };
@@ -81,10 +85,12 @@ use crate::failover::standbys::{
 use crate::failover::zone_loop::ZoneLoop;
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::observe::{Observation, ShardRecords, ZoneView};
-use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending, unreleased};
+use crate::failover::zone_loop::observe::{
+    Observation, ShardRecords, ShardView, ZoneView, active_in,
+};
+use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending};
 use crate::failover::zone_loop::replace::Replaced;
-use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher};
+use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::Shard;
 use crate::storage::store::{Key, Refusal, Store, StoreError, WatermarkLog};
@@ -131,7 +137,8 @@ pub enum Reason {
     Settling,
     /// The control plane refused the attach request.
     AttachRefused(AttachRefusal),
-    /// The host's live entry binds no instance or another instance than the directory's, or the survey's listing
+    /// The host's live entry binds no instance or an instance other than the directory entry's, the volume record
+    /// the attach step reads fails `reconcile::bindings_hold`, or the survey's listing
     /// shows the host's instance while the volume record holds no live entry of the host.
     Binding,
     /// The host's accepted report names a binary era below [`MIN_ERA`].
@@ -332,11 +339,14 @@ impl Budget {
     }
 }
 
-/// What the steps of one actuation share: the survey's view and time, the call's time, the loop's first survey time,
-/// the attaches this call ended, and, per volume, the instance identifiers the listings read by this call's attach
-/// and detach steps returned.
+/// What the steps of one actuation share: the survey's view and time, the view's shards in ascending order, the
+/// call's time, the loop's first survey time, the attaches this call ended, and, per volume, the instance
+/// identifiers the listings read by this call's attach and detach steps returned.
 pub(super) struct Tick<'a> {
     pub(super) view: &'a ZoneView,
+    /// The view's shards, ascending by shard, which the Reserve step's standby credit looks a shard's record up in,
+    /// as the plan's does.
+    pub(super) ordered: Vec<&'a ShardView>,
     pub(super) now_us: u64,
     pub(super) surveyed_us: u64,
     pub(super) started_us: u64,
@@ -347,14 +357,10 @@ pub(super) struct Tick<'a> {
 impl Tick<'_> {
     fn lost(&self, shard: Shard, host: Host) -> bool {
         let held = records(self.view, shard).map(|held| &held.active);
-        let ended = held.is_some_and(|held| unreleased(held, host));
         let entry = self.view.directory.host(host);
         let retiring = entry.is_some_and(|entry| entry.state != DirectoryState::Active);
         let unattached = held.is_some_and(|held| held.live(host).is_none());
-        lost(self.view, host)
-            || ended
-            || (retiring && unattached)
-            || self.ended.contains(&(shard, host))
+        lost(self.view, host) || (retiring && unattached) || self.ended.contains(&(shard, host))
     }
 }
 
@@ -369,7 +375,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         survey: &Survey,
         now_us: u64,
-        effects: &mut (impl Attacher + ControlPlane + Provider),
+        effects: &mut (impl Attacher + ControlPlane + Provider + RequestSink),
     ) -> Result<Vec<Outcome>, Discard> {
         let (surveyed_us, started_us) = self.admits(survey, now_us)?;
         self.actuated = survey.status.tick;
@@ -380,8 +386,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let settle_us = self.bounds.config().detach_settle_us;
         let settling = |returned: u64| surveyed_us < returned.saturating_add(settle_us);
         (self.detached).retain(|_, sent| sent.returned_us.is_none_or(settling));
+        let mut ordered: Vec<&ShardView> = view.shards.iter().collect();
+        ordered.sort_by_key(|shard| shard.shard);
         let mut tick = Tick {
             view,
+            ordered,
             now_us,
             surveyed_us,
             started_us,
@@ -456,6 +465,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             });
         }
         self.retire_displaced(view, &mut budget);
+        self.deploy(survey, now_us, effects);
         Ok(outcomes.into_iter().flatten().collect())
     }
 
@@ -474,7 +484,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Feeds one step's reservation, attach record, attach request and reclamation results to the status's events.
     /// Each counts the step's result, which includes a result another loop's write already satisfied. `replace`
     /// counts its own decisions, creates and attach records; each `Reconciler` step's error counts where the step
-    /// returns it (`ZoneLoop::failed`).
+    /// returns it (`ZoneLoop::failed`), a store read's error and a `Conflict` the step turns into a wait included.
     fn count(
         &mut self,
         step: Step,
@@ -698,6 +708,31 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         requested.chain(sighted).chain(attached).collect()
     }
 
+    /// The live, unenrolled entries of named standbys whose first attach request is `attach_stuck_us` old at
+    /// `now_us`. The attach step requests a named standby's attach past that bound, so its last request stays
+    /// recent and [`Self::stuck`] leaves the entry out. The plan reads this set in `Zone::holds_slot` alone, where it
+    /// returns the in-flight unit of the standby's census slot to the tick's other starts.
+    pub(super) fn overdue(
+        &self,
+        observation: &Observation,
+        now_us: u64,
+    ) -> BTreeSet<(VolumeId, u32)> {
+        let Ok(view) = &observation.zone else {
+            return BTreeSet::new();
+        };
+        let stuck_us = self.bounds.config().attach_stuck_us;
+        let read = (view.shards.iter()).filter_map(|held| held.records.as_ref().ok()?.as_ref());
+        read.filter_map(|records| {
+            let volume = &records.active;
+            let standby = records.record.standby?;
+            let enrolled = volume.enrolled(standby).is_some();
+            let entry = (volume.volume, volume.live(standby).filter(|_| !enrolled)?);
+            let first_us = self.requests.get(&entry)?.first_us;
+            (now_us.saturating_sub(first_us) >= stuck_us).then_some(entry)
+        })
+        .collect()
+    }
+
     fn admits(&self, survey: &Survey, now_us: u64) -> Result<(u64, u64), Discard> {
         let Some((tick, started_us, surveyed_us)) = self.survey.times() else {
             return Err(Discard::Superseded);
@@ -770,14 +805,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let zone = self.bounds.config().zone;
         let view = tick.view;
         match step {
-            Step::Reserve { shard, host, .. } => {
+            Step::Reserve {
+                shard,
+                host,
+                target,
+            } => {
                 let Some(report) = report(view, host) else {
                     return (Verdict::Wait(Reason::Unreported), None, None);
                 };
                 let cap = self.bounds.config().population_cap;
                 let population = Population { cap };
                 let bounds = self.bounds.bounds();
-                let known = |held| view.active(held);
+                let known = |held| active_in(&tick.ordered, held);
                 let lost = |host| tick.lost(shard, host);
                 budget.writes -= 1;
                 let reserved = (self.reconciler).reserve(
@@ -786,6 +825,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     bounds,
                     zone,
                     shard,
+                    target,
                     report,
                     known,
                     lost,
@@ -864,7 +904,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn slot(&mut self, shard: Shard, host: Host, target: Target) -> Result<Slot, Verdict> {
         let zone = self.bounds.config().zone;
         let census = self.reconciler.read_census(zone);
-        let census = census.map_err(|error| verdict_of(error.into()))?;
+        let census = census.map_err(|error| self.failed(error.into()))?;
         let slot = Slot::held(&census, shard, host).filter(|slot| slot.target() == target);
         slot.ok_or(Verdict::Wait(Reason::Moved))
     }
@@ -932,7 +972,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         match self.reconciler.standby_ready(shard, volume, host) {
             Ok(true) => {}
             Ok(false) => return (Verdict::Wait(Reason::OwnerNotReady), false),
-            Err(error) => return (verdict_of(error.into()), false),
+            Err(error) => return (self.failed(error.into()), false),
         }
         let unbound: Vec<Peer> = (view.directory.zone_hosts())
             .map(|entry| Peer {
@@ -952,7 +992,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let full = held.events.len() >= MAX_EVENTS && held.live(host).is_none();
         match recorded {
             Ok(_) => (Verdict::Advance, full),
-            Err(ReconcileError::Conflict) => (Verdict::Wait(Reason::OwnerNotReady), false),
+            Err(ReconcileError::Conflict) => {
+                self.telemetry.events.failed(ReconcileError::Conflict);
+                (Verdict::Wait(Reason::OwnerNotReady), false)
+            }
             Err(error) => (self.failed(error), false),
         }
     }
@@ -971,7 +1014,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let (volume, instance) = (records.record.active, entry.instance);
         let tenure = match self.reconciler.read::<ShardRecord>(Key::Shard(shard)) {
             Ok(read) => read.into_value(),
-            Err(error) => return (verdict_of(error.into()), None),
+            Err(error) => return (self.failed(error.into()), None),
         };
         if Target::of(&tenure) != target || tenure.active != volume {
             return (Verdict::Wait(Reason::Moved), None);
@@ -981,7 +1024,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         let read = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
             Ok(read) => read,
-            Err(error) => return (verdict_of(error.into()), None),
+            Err(error) => return (self.failed(error.into()), None),
         };
         let held = read.value();
         if !reservable(held) {
@@ -997,7 +1040,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if held.enrolled(host).is_some() {
             return (Verdict::Advance, None);
         }
-        if bound.is_none() {
+        if bound.is_none() || !bindings_hold(held) {
             return (Verdict::Alarm(Reason::Binding), None);
         }
         let listed = effects.attachments(&volume);
@@ -1082,7 +1125,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let read = match self.reconciler.read::<VolumeRecord>(Key::Volume(volume)) {
             Ok(read) => read.into_value(),
-            Err(error) => return verdict_of(error.into()),
+            Err(error) => return self.failed(error.into()),
         };
         let bound = (read.live(host)).and_then(|seq| read.event(seq)?.instance);
         if bound.is_some_and(|bound| bound != entry.instance) {

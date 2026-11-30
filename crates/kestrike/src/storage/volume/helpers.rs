@@ -62,7 +62,7 @@ fn over_reserve() -> bool {
 #[cfg(test)]
 thread_local! {
     /// A planted defect: a reservation ignores the job and byte bounds.
-    pub(super) static OVER_RESERVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static OVER_RESERVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Output bytes a slot-window job's charge reserves for each byte it reads ([`Charge::decode`]). The reader budgets the

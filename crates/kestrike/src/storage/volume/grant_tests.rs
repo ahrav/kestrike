@@ -75,6 +75,11 @@ fn three_commands() -> Record {
     record(0, 0, 4 * CHUNK, SESSION, 21)
 }
 
+/// A record whose payload spans seven windows, so its read takes four commands: three of two windows, then one of one window.
+fn four_commands() -> Record {
+    record(0, 0, 6 * CHUNK, SESSION, 41)
+}
+
 /// The response pool's buffers by custody: free, application, storage and quarantined.
 fn census(
     arena: &super::super::device::BufferArena<super::super::test_platform::TestPlatform>,
@@ -226,14 +231,22 @@ fn every_header_failure_carries_no_info_and_exposes_no_byte() {
 /// later command waits outside the tick's work until one grant, which
 /// submits it at once; a grant while that command is outstanding is kept and
 /// spent by the tick that verified its bytes on the command after it, so a
-/// second kept grant adds nothing; a grant while the last command is
-/// outstanding admits nothing; and a grant after the outcome is stale.
+/// second and a third kept grant add nothing and the command after that one
+/// waits for a grant of its own; a grant while the last command is
+/// outstanding admits nothing; and a grant after the outcome is stale. The
+/// volume has two operation slots or one.
 #[test]
 fn each_later_command_waits_for_one_grant_and_a_kept_grant_admits_one() {
-    let storage = storage(2);
+    for slots in [2, 1] {
+        each_later_command_waits_for_one_grant(slots);
+    }
+}
+
+fn each_later_command_waits_for_one_grant(slots: u32) {
+    let storage = storage(slots);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let record = three_commands();
+    let record = four_commands();
     place(&storage, &control, &record);
     let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
     let first = first_tick(&mut volume, &control, 0);
@@ -253,7 +266,7 @@ fn each_later_command_waits_for_one_grant_and_a_kept_grant_admits_one() {
     );
     assert!(!volume.read_drained(op));
     let allocations = crate::instrument::allocations();
-    volume.grant_read(op).expect("live");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
     assert_eq!(
         submits(&control),
         2,
@@ -264,12 +277,18 @@ fn each_later_command_waits_for_one_grant_and_a_kept_grant_admits_one() {
         0,
         "a reading record has no tick work"
     );
-    volume
-        .grant_read(op)
-        .expect("a grant during the command is kept");
-    volume
-        .grant_read(op)
-        .expect("a second kept grant is accepted");
+    assert_eq!(
+        volume.grant_read(op),
+        Ok(Grant::Added),
+        "a grant during the command is kept"
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            volume.grant_read(op),
+            Ok(Grant::Merged),
+            "a further kept grant is accepted and adds nothing"
+        );
+    }
     assert!(!volume.read_drained(op));
     assert_eq!(
         crate::instrument::allocations(),
@@ -281,6 +300,14 @@ fn each_later_command_waits_for_one_grant_and_a_kept_grant_admits_one() {
         2,
         "kept grants submit nothing by themselves"
     );
+    // Nor do ticks while the device holds the command the grants wait on.
+    let second = last_submitted(&control);
+    control.hold(second);
+    for _ in 0..4 {
+        assert!(tick(&mut volume, &control, 0).is_empty());
+    }
+    assert_eq!(submits(&control), 2);
+    control.release(second);
     let mut out = Vec::with_capacity(2);
     let mut report = None;
     turn_until(|| {
@@ -299,7 +326,22 @@ fn each_later_command_waits_for_one_grant_and_a_kept_grant_admits_one() {
     );
     assert!(matches!(out.as_slice(), [ReadEvent::Chunk { .. }]));
     out.clear();
-    assert_eq!(submits(&control), 3, "two kept grants admitted one command");
+    assert_eq!(
+        submits(&control),
+        3,
+        "three kept grants admitted one command"
+    );
+    // The third command hands off its chunk, and the fourth waits for a
+    // grant of its own: the kept grants are spent.
+    let third = first_tick(&mut volume, &control, 0);
+    assert!(matches!(third.as_slice(), [ReadEvent::Chunk { .. }]));
+    drop(third);
+    for _ in 0..4 {
+        assert!(tick(&mut volume, &control, 0).is_empty());
+    }
+    assert_eq!(submits(&control), 3, "no grant, no fourth command");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added));
+    assert_eq!(submits(&control), 4, "its own grant submitted the fourth");
     // A grant while the last command is outstanding is kept and admits nothing.
     let last = last_submitted(&control);
     control.hold(last);
@@ -321,7 +363,7 @@ fn each_later_command_waits_for_one_grant_and_a_kept_grant_admits_one() {
         .collect();
     assert_eq!(statuses, [None, Some(ReadStatus::Complete)]);
     drop(events);
-    assert_eq!(submits(&control), 3);
+    assert_eq!(submits(&control), 4);
     assert_eq!(volume.grant_read(op), Err(ControlRefusal::Stale));
 }
 
@@ -467,16 +509,35 @@ fn a_grant_while_reading_is_kept_and_spent_by_the_next_submit() {
     assert_eq!(submits(&control), 2, "the grant was spent");
 }
 
+/// The statuses of the `Done` events among `events`, in order.
+fn statuses(events: &[ReadEvent<'_>]) -> Vec<ReadStatus> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            ReadEvent::Chunk { .. } => None,
+            ReadEvent::Done { status, .. } => Some(*status),
+        })
+        .collect()
+}
+
 /// A cancel ends a read waiting for its grant and
 /// clears a kept grant, so no later command is submitted; a deadline ends a
-/// waiting read although no tick work names it; and after `close` a grant
-/// refuses `Closed` while the waiting read ends `Quiesced`.
+/// waiting read although no tick work names it, and clears a kept grant
+/// while the device still holds the read's command; and after `close` a
+/// grant refuses `Closed` while the waiting read ends `Quiesced`. The read is
+/// of three commands on a volume of two operation slots, and of four on a
+/// volume of one.
 #[test]
 fn cancel_deadline_and_close_end_a_read_waiting_for_its_grant() {
-    let storage = storage(2);
+    for (slots, record) in [(2, three_commands()), (1, four_commands())] {
+        cancel_deadline_and_close_end_a_waiting_read(slots, record);
+    }
+}
+
+fn cancel_deadline_and_close_end_a_waiting_read(slots: u32, record: Record) {
+    let storage = storage(slots);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let record = three_commands();
     place(&storage, &control, &record);
     // Cancel while waiting.
     let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
@@ -494,17 +555,21 @@ fn cancel_deadline_and_close_end_a_read_waiting_for_its_grant() {
     drop(done);
     assert_eq!(volume.grant_read(op), Err(ControlRefusal::Stale));
     assert!(volume.read_drained(op));
-    // Cancel clears a kept grant.
+    // Cancel clears a kept grant: the outcome is decided at the cancel, so
+    // a grant after it is stale, and the read ends `Cancelled` once.
     let before = submits(&control);
     let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
     let token = last_submitted(&control);
     control.hold(token);
-    volume.grant_read(op).expect("kept");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added), "kept");
     volume.cancel_read(op).expect("live");
+    assert_eq!(volume.grant_read(op), Err(ControlRefusal::Stale));
     control.release(token);
+    let mut ended = Vec::new();
     for _ in 0..4 {
-        drop(tick(&mut volume, &control, 0));
+        ended.extend(statuses(&tick(&mut volume, &control, 0)));
     }
+    assert_eq!(ended, [ReadStatus::Cancelled]);
     assert_eq!(submits(&control), before + 1, "only the first command");
     assert!(volume.read_drained(op));
     // A deadline ends a waiting read.
@@ -525,6 +590,28 @@ fn cancel_deadline_and_close_end_a_read_waiting_for_its_grant() {
         }]
     ));
     drop(done);
+    assert!(volume.read_drained(op));
+    // A deadline clears a kept grant: the `Done` is delivered while the
+    // device still holds the first command, a grant after it is stale, and
+    // the command's late terminal submits nothing.
+    let before = submits(&control);
+    let op = volume.read_raw(&record.read, 20).expect("admitted");
+    let token = last_submitted(&control);
+    control.hold(token);
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added), "kept");
+    assert!(tick(&mut volume, &control, 19).is_empty());
+    assert_eq!(
+        statuses(&tick(&mut volume, &control, 20)),
+        [ReadStatus::TimedOut]
+    );
+    assert_eq!(volume.grant_read(op), Err(ControlRefusal::Stale));
+    control.release(token);
+    let mut ended = Vec::new();
+    for _ in 0..4 {
+        ended.extend(statuses(&tick(&mut volume, &control, 21)));
+    }
+    assert_eq!(ended, [], "the read ended once, at its deadline");
+    assert_eq!(submits(&control), before + 1, "only the first command");
     assert!(volume.read_drained(op));
     // Close ends a waiting read.
     let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
@@ -647,19 +734,30 @@ fn a_read_freed_at_its_done_leaves_no_ready_bit_and_no_deadline() {
 /// A grant kept while a command is outstanding admits nothing once the
 /// volume closed: the command's terminal still hands off its verified
 /// chunks, and the next tick ends the read `Quiesced` without a submit, a
-/// refused submit or a held buffer.
+/// refused submit or a held buffer. The read is of three commands on a volume
+/// of two operation slots, and of four on a volume of one.
 #[test]
 fn a_kept_grant_submits_nothing_after_close() {
-    let storage = storage(2);
+    for (slots, record) in [(2, three_commands()), (1, four_commands())] {
+        kept_grant_submits_nothing_after_close(slots, record);
+    }
+}
+
+fn kept_grant_submits_nothing_after_close(slots: u32, record: Record) {
+    let storage = storage(slots);
     let arena = arena();
     let (mut volume, control) = attach(&storage, &arena, TICK);
-    let record = three_commands();
     place(&storage, &control, &record);
     let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
     let token = last_submitted(&control);
     control.hold(token);
-    volume.grant_read(op).expect("kept");
+    assert_eq!(volume.grant_read(op), Ok(Grant::Added), "kept");
     let _ = volume.close();
+    assert_eq!(
+        volume.grant_read(op),
+        Err(ControlRefusal::Closed),
+        "a grant after close is refused while the kept grant's command is outstanding"
+    );
     control.release(token);
     let chunk = first_tick(&mut volume, &control, 0);
     assert!(

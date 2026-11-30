@@ -40,7 +40,7 @@ thread_local! {
     pub(super) static REPLACE_AFTER_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Poisons capture serialization while the table walk it guards unwinds, as [`Capture::poison`] does. A mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop, so the retirement, the removal, the fill publication and the warm install's fold arm this over their capture guards and disarm it once the walk returns; `capture_visit` catches its walk's panic and runs `Capture::poison` itself.
+/// Poisons capture serialization while the table walk or the membership change it guards unwinds, as [`Capture::poison`] does. A mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop, so the retirement, the fill publication and the warm install's fold arm this over their capture guards and disarm it once the walk returns, and the removal arms it from its commit until its membership change returns; `capture_visit` catches its walk's panic and runs `Capture::poison` itself.
 pub(in crate::storage) struct PoisonOnUnwind<'g, 'c>(
     pub(in crate::storage) &'g mut MutexGuard<'c, Capture>,
 );
@@ -84,7 +84,7 @@ impl Pool {
         }
         Ok(capture)
     }
-    /// One nonblocking try at the `capture` mutex for a membership change. A mutex whose holder called `Capture::poison` is poisoned here as well. A poisoned mutex yields its guard with the in-flight pass abandoned and the suffix log closed, its open block dropped and its sealed blocks still draining, and stays poisoned, so captures remain terminal while publication, removal and retirement continue; a required log stays required, so its FILLs and logical removals refuse `History` while an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix.
+    /// One nonblocking try at the `capture` mutex for a membership change. A mutex whose holder called `Capture::poison` is poisoned here as well. A poisoned mutex yields its guard with the in-flight pass abandoned, that pass's [hold](super::recovery::suffix::SuffixLog::hold) of the suffix log ended and the log closed, its open block dropped and its sealed blocks still draining, and stays poisoned, so captures remain terminal while publication, removal and retirement continue; a log that a warm install, a proof or an open required stays required, so its FILLs and logical removals refuse `History` while an unrequired log's FILLs and removals proceed unrecorded, as they do with no suffix.
     ///
     /// # Errors
     ///
@@ -101,6 +101,8 @@ impl Pool {
         };
         capture.abandon();
         capture.suffix.close();
+        // No pass starts or proves under a poisoned mutex, so no cut can omit a change the ended hold lets through.
+        capture.suffix.hold(false);
         Ok(capture)
     }
     /// `slot`'s checkpoint entry, copied from the tables under the caller's pool hold.
@@ -334,7 +336,7 @@ impl<P: Platform> Storage<P> {
     ///
     /// - `SlotBoundExceeded` when the pool has more slots than `policy.slot_bound()`, checked before the mutex with `policy` unchanged.
     /// - `Unavailable` for contention on the `capture` mutex or while an attached volume's gate runs or its load is unfinished, `Poisoned` for a poisoned `capture` mutex, or `Closed` during finalization.
-    /// - Every `Capture::start` error: `InFlight`, `NoFreeCheckpointSlot`, `TooManyEntries` (`eligible > policy.n_max()`), `InvalidConfig`, `CounterExhausted`, `Allocation`.
+    /// - Every `Capture::start` error: `Drained` once the close's drain ended a mapping, `InFlight`, `NoFreeCheckpointSlot`, `TooManyEntries` (`eligible > policy.n_max()`), `InvalidConfig`, `CounterExhausted`, `Allocation`.
     pub fn try_start_capture(
         &self,
         policy: &mut super::recovery::CapturePolicy,
@@ -572,9 +574,11 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The tenure's suffix backlog under one try of the `capture` mutex, with the oldest pending block aged at a
-    /// platform clock sample taken under that guard only while a block is pending; `None` when the pool is closed, the
-    /// try finds the mutex held or poisoned, or admission is closed. The try holds the mutex for the read, so a
-    /// concurrent taker's own single try can find it held and retry on its next call.
+    /// platform clock sample taken under that guard only while a block is pending; `None` during finalization, when
+    /// the try finds the mutex held or poisoned, or while the suffix log's own admission is closed, before the log
+    /// opens and after it closes. The storage's admission flag, which [`close`](Self::close) sets, is a separate
+    /// cutoff: an open log keeps reporting after it. The try holds the mutex for the read, so a concurrent taker's own
+    /// single try can find it held and retry on its next call.
     pub(crate) fn suffix_backlog(&self) -> Option<super::recovery::suffix::SuffixBacklog> {
         let pool = self.live_pool()?;
         let capture = pool.capture_lock().ok()?;

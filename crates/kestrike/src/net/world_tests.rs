@@ -522,14 +522,13 @@ impl Geometry {
 
     fn storage(self) -> Storage<TestPlatform> {
         use crate::storage::owner_fixture::{
-            CHUNK_LEN, sequence_storage_shaped, storage_filling, storage_reading_one_command,
-            storage_shaped_as, storage_warm_as,
+            CHUNK_LEN, sequence_storage_shaped, storage_filling, storage_prefixed_as,
+            storage_reading_one_command, storage_shaped_as, storage_warm_as,
         };
         let (shape, chunk_len) = self.shape();
         match self {
-            Self::Fixture | Self::Scaled | Self::Cramped | Self::WideUnit => {
-                storage_shaped_as(shape, chunk_len)
-            }
+            Self::Fixture | Self::Scaled | Self::Cramped => storage_shaped_as(shape, chunk_len),
+            Self::WideUnit => storage_prefixed_as(shape, chunk_len),
             Self::Warm => storage_warm_as(shape, chunk_len),
             Self::Sequenced => {
                 assert_eq!(chunk_len, CHUNK_LEN, "the sequence storage's chunk length");
@@ -1400,6 +1399,18 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
             .evict_step(&mut budget(), |_, _| true)
             .ok()
             .and_then(|report| report.commit)
+    }
+
+    /// One expiry step on the owner's storage: whether it removed a
+    /// resident, whether it found no clock sample, and the slots it
+    /// visited; `None` when the step was refused.
+    fn expire_once(&self) -> Option<(bool, bool, usize)> {
+        let report = self.storage().expire_step(&mut budget()).ok()?;
+        Some((
+            removed(report.commit),
+            report.clock_unavailable,
+            report.visited,
+        ))
     }
 
     /// Fails a collected publication the client still holds and does not
@@ -2954,17 +2965,12 @@ fn mixed_with(
     ran
 }
 
-/// A scratch directory beside the worker, new for each process, for the
+/// A scratch directory beside the worker, new for each call, for the
 /// cases that write bundles and run fresh worker processes.
 pub(crate) fn scratch(name: &str) -> Result<std::path::PathBuf, String> {
     let worker = std::env::current_exe().map_err(|error| error.to_string())?;
-    let dir = worker
-        .parent()
-        .ok_or("the worker has no directory")?
-        .join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    Ok(dir)
+    let beside = worker.parent().ok_or("the worker has no directory")?;
+    Ok(crate::scratch::own_dir(beside, name, 0o777))
 }
 
 /// The files under the directory `root` whose bytes hold `needle`, text and

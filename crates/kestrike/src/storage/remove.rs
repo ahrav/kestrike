@@ -785,18 +785,24 @@ fn clear_member(
     let mut capture = pool.capture_membership_lock().map_err(Refusal::from)?;
     let saving = capture.needs_save(pool.capture_step(&capture, slot), slot);
     let cause = step.cause().filter(|_| capture.suffix.required());
+    // Every returning path below ends the pool hold through `release`, so the hold's drop is a panic under it, in the identity read, the commit or the entry copy, and that drop poisons the gate also when a thread that was already unwinding took it.
     let mut access = ((saving || cause.is_some())
-        .then(|| pool.try_lock_quiet())
+        .then(|| {
+            pool.try_lock_quiet()
+                .map(|access| access.poison_on_unwind())
+        })
         .transpose())
     .map_err(Refusal::from)?;
     let removal = cause
         .zip(access.as_mut())
         .map(|(cause, access)| (pool.capture_identity(&access.tables(), id), cause));
     // The mapping names the member under the shard gate, so its identity stays fixed after the pool hold ends.
-    if !saving {
-        access = None;
+    if !saving && let Some(access) = access.take() {
+        access.release();
     }
     let recorded = removal.is_some();
+    // From the commit on, a panic under the capture guard interrupts a membership change: after the suffix append the record names a removal whose mapping may still stand, and after the commit the member's step word may still be set. The walk guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex. Every path below returns through `returned`.
+    let walk = PoisonOnUnwind(&mut capture);
     let cleared = clear(tables, found, step, joint, budget, || {
         let Some((identity, cause)) = &removal else {
             return Ok(());
@@ -804,23 +810,28 @@ fn clear_member(
         let Some(now) = now() else {
             return Err(Ending::History);
         };
-        (pool.capture_record(&mut capture, now, Some((identity, *cause)), None))
+        (pool.capture_record(&mut *walk.0, now, Some((identity, *cause)), None))
             .map_err(|_| Ending::History)
-    })?;
-    if let Some(id) = cleared.removed {
-        match access {
-            Some(access) => {
-                // A panic in the entry copy leaves the mapping ended and the member's step word set. The copy's return ends the pool hold through `release`, so from here the hold's drop is that panic: it poisons the gate, and the walk guard the capture, also when a thread that was already unwinding took them.
-                let mut access = access.poison_on_unwind();
-                let walk = PoisonOnUnwind(&mut capture);
-                pool.capture_remove(&mut access.tables(), walk.0, id.slot_index(), recorded);
-                walk.returned();
-                access.release();
-            }
-            None => pool.capture_unpublish(&mut capture, id.slot_index(), recorded),
-        }
+    });
+    let removed = match &cleared {
+        Ok(cleared) => cleared.removed,
+        Err(_) => None,
+    };
+    // The drain keeps the entry in the recoverable set, so a later pass's cut would omit it.
+    if removed.is_some() && step.cause().is_none() {
+        walk.0.drained();
     }
-    Ok(cleared)
+    match (removed, access) {
+        (Some(id), Some(mut access)) => {
+            pool.capture_remove(&mut access.tables(), walk.0, id.slot_index(), recorded);
+            access.release();
+        }
+        (Some(id), None) => pool.capture_unpublish(walk.0, id.slot_index(), recorded),
+        (None, Some(access)) => access.release(),
+        (None, None) => {}
+    }
+    walk.returned();
+    cleared
 }
 
 /// Whether the chain behind emptied overflow bucket `overflow`, from its
