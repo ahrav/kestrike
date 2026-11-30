@@ -399,7 +399,7 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
     ] {
         assert_eq!(supported(os, arch), admitted, "{os} on {arch}");
     }
-    let target = Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned());
+    let target = Err("the tool runs on 64-bit Linux for x86-64 and aarch64 alone".to_owned());
     let none: [OsString; 0] = [];
     assert_eq!(admit("macos", "aarch64", &none, arguments), target);
     assert_eq!(admit("linux", "riscv64", &none, arguments), target);
@@ -605,7 +605,53 @@ fn a_usage_fault_exits_2_with_no_output() {
     assert!(text.contains("--workload is missing"), "{text}");
 }
 
+fn unlinked(path: &Path, directory: bool) -> Result<(), String> {
+    let kind = fs::symlink_metadata(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .file_type();
+    match (kind.is_symlink(), directory) {
+        (true, _) => Err(format!("{} is a symbolic link", path.display())),
+        (false, true) if kind.is_dir() => Ok(()),
+        (false, false) if kind.is_file() => Ok(()),
+        _ => Err(format!(
+            "{} is no regular file or directory",
+            path.display()
+        )),
+    }
+}
+
+fn walked(root: &Path) -> Result<Vec<PathBuf>, String> {
+    unlinked(root, true)?;
+    let (mut pending, mut files) = (vec![root.to_path_buf()], Vec::new());
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).map_err(|error| error.to_string())? {
+            let path = entry.map_err(|error| error.to_string())?.path();
+            let kind = fs::symlink_metadata(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?
+                .file_type();
+            if kind.is_dir() {
+                pending.push(path);
+            } else {
+                unlinked(&path, false)?;
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn sealed_text(top: &Path, path: &str) -> String {
+    let full = top.join(path);
+    unlinked(&full, false).unwrap_or_else(|reason| panic!("{reason}"));
+    let real = fs::canonicalize(&full).expect("the path resolves");
+    let expected = fs::canonicalize(top).expect("the top resolves").join(path);
+    assert_eq!(real, expected, "{path} stands behind no link");
+    String::from_utf8(read(&full)).expect("UTF-8")
+}
+
 fn sealed_in(dir: &Path) -> Result<Vec<String>, String> {
+    unlinked(dir, true)?;
     let mut paths = Vec::new();
     for entry in fs::read_dir(dir).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
@@ -863,7 +909,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "mod.rs defines accessors"
     );
     for path in &paths {
-        let text = String::from_utf8(read(&top.join(path))).expect("UTF-8");
+        let text = sealed_text(&top, path);
         assert_eq!(scanned(&text, &file(path)), Ok(()), "{path}");
         let planted = format!("use crate::json;\n{text}");
         let refusal = Err("line 1 names crate::json".to_owned());
@@ -1068,31 +1114,22 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
     let sealed = sealed();
     let mut types = Vec::new();
     for path in &sealed {
-        let text = String::from_utf8(read(&top.join(path))).expect("UTF-8");
+        let text = sealed_text(&top, path);
         types.extend(impls::declared(&text, &["struct", "enum"]).expect("the file lexes"));
     }
     assert!(types.iter().any(|name| name == "Workload"), "{types:?}");
-    let mut pending = vec![package().join("src")];
     let mut files = 0;
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(&directory).expect("the directory lists") {
-            let entry = entry.expect("the entry reads");
-            let path = entry.path();
-            if entry.file_type().expect("the entry's type reads").is_dir() {
-                pending.push(path);
-                continue;
-            }
-            let inside = path.strip_prefix(package()).expect("a path of the package");
-            let name = format!("crates/kestrike-tools/{}", inside.display());
-            if !name.ends_with(".rs") || sealed.contains(&name) {
-                continue;
-            }
-            let text = String::from_utf8(read(&path)).expect("UTF-8");
-            if types.iter().any(|name| text.contains(name.as_str())) {
-                assert_eq!(impls::outside(&text, &types), Ok(()), "{name}");
-            }
-            files += 1;
+    for path in walked(&package().join("src")).unwrap_or_else(|reason| panic!("{reason}")) {
+        let inside = path.strip_prefix(package()).expect("a path of the package");
+        let name = format!("crates/kestrike-tools/{}", inside.display());
+        if !name.ends_with(".rs") || sealed.contains(&name) {
+            continue;
         }
+        let text = String::from_utf8(read(&path)).expect("UTF-8");
+        if types.iter().any(|name| text.contains(name.as_str())) {
+            assert_eq!(impls::outside(&text, &types), Ok(()), "{name}");
+        }
+        files += 1;
     }
     assert!(files > sealed.len(), "{files} files read");
     let json = String::from_utf8(read(&package().join("src/json.rs"))).expect("UTF-8");
@@ -1204,4 +1241,78 @@ fn the_made_workload_lists_every_sealed_file_by_path() {
         .collect();
     paths.sort();
     assert_eq!(paths, sealed());
+}
+
+#[test]
+fn the_seal_walks_refuse_links_and_special_entries_by_path_with_no_open() {
+    let dir = scratch();
+    let made = |path: &Path, text: &str| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("the file is made");
+        std::io::Write::write_all(&mut file, text.as_bytes()).expect("the file is written");
+    };
+    let measure = dir.join("measure");
+    let elsewhere = dir.join("elsewhere");
+    fs::create_dir(&measure).expect("the directory is made");
+    fs::create_dir(&elsewhere).expect("the directory is made");
+    made(&measure.join("tape.rs"), "pub struct Tape;\n");
+    made(&elsewhere.join("other.rs"), "impl Workload {}\n");
+    assert!(sealed_in(&measure).is_ok());
+    std::os::unix::fs::symlink(elsewhere.join("other.rs"), measure.join("linked.rs"))
+        .expect("the file link is made");
+    assert_eq!(
+        sealed_in(&measure),
+        Err("linked.rs is no regular file".to_owned())
+    );
+    fs::remove_file(measure.join("linked.rs")).expect("the link is removed");
+    std::os::unix::fs::symlink(&elsewhere, measure.join("beside")).expect("the link is made");
+    assert_eq!(
+        sealed_in(&measure),
+        Err("beside is no regular file".to_owned())
+    );
+    assert!(walked(&measure).is_err_and(|reason| reason.ends_with("beside is a symbolic link")));
+    fs::remove_file(measure.join("beside")).expect("the link is removed");
+    let linked_root = dir.join("linked-root");
+    std::os::unix::fs::symlink(&measure, &linked_root).expect("the root link is made");
+    assert!(walked(&linked_root).is_err_and(|reason| reason.ends_with("is a symbolic link")));
+    assert!(sealed_in(&linked_root).is_err());
+    let pipe = fifo(&measure, "waiting.rs");
+    let refused = walked(&measure).expect_err("a FIFO in the tree is refused");
+    assert!(
+        refused.ends_with("waiting.rs is no regular file or directory"),
+        "{refused}"
+    );
+    for path in [&pipe, &linked_root] {
+        fs::remove_file(path).expect("the entry is removed");
+    }
+    fs::remove_file(measure.join("tape.rs")).expect("the file is removed");
+    fs::remove_file(elsewhere.join("other.rs")).expect("the file is removed");
+    for path in [&measure, &elsewhere, &dir] {
+        fs::remove_dir(path).expect("the directory is removed");
+    }
+}
+
+#[test]
+fn a_type_nested_past_the_bound_is_refused_and_the_scan_returns() {
+    let types = vec!["Workload".to_owned()];
+    let nested = |depth: usize| {
+        format!(
+            "impl Marker for {}Workload{} {{}}\n",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        )
+    };
+    let within = impls::outside(&nested(64), &types);
+    assert_eq!(within, Err("line 1: an impl of Workload".to_owned()));
+    for depth in [66, 10_000] {
+        let past = impls::outside(&nested(depth), &types);
+        assert_eq!(
+            past,
+            Err("line 1: a type nests deeper than 64 groups".to_owned()),
+            "{depth}"
+        );
+    }
 }

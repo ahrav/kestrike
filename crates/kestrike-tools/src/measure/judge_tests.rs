@@ -257,7 +257,7 @@ fn a_quantile_whose_bound_has_no_rank_prints_no_line_and_names_its_count() {
     );
     assert!(noted(
         &verdict,
-        "hit-latency-p50: 5 rows give no lower order rank at 95 percent"
+        "hit-latency-p50: 5 rows give no lower or upper order rank at 95 percent"
     ));
     assert!(noted(
         &verdict,
@@ -613,7 +613,7 @@ fn targets_of_another_kind_are_refused_by_select_an_empty_list_included() {
     ] {
         let targets = Targets::read(text.as_bytes(), "other").expect("the targets read");
         let verdict = made().verdict().expect("judged");
-        assert_eq!(verdict.select(&targets), Err(Refusal::Kind));
+        assert_eq!(verdict.select(&targets), Err(Refusal::TargetsKind));
     }
 }
 
@@ -729,5 +729,33 @@ fn a_saturation_fill_that_answers_a_miss_reads_and_leaves_hit_throughput_to_the_
     assert_eq!(
         line_of(&after, "hit-throughput"),
         line_of(&before, "hit-throughput")
+    );
+}
+
+#[test]
+fn origin_load_reads_0_for_a_span_of_misses_and_failed_gets_alone() {
+    let mut made = made();
+    *made.rows(3) = vec![
+        row(7_000_100, 7_100_000, "get", 3, LARGE, "miss"),
+        row(7_000_100, 7_200_000, "get", 4, LARGE, "refused"),
+        row(7_000_100, 7_300_000, "get", 5, LARGE, "error"),
+    ];
+    let verdict = made.verdict().expect("judged");
+    assert_eq!(line_of(&verdict, "origin-load"), (0, 0, 0));
+}
+
+#[test]
+fn a_row_ending_on_an_interior_part_edge_counts_in_the_part_it_opens() {
+    let mut made = made();
+    made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
+    made.phases[2].2 = r#"{"phase":"saturation","end_us":5000010}"#.to_owned();
+    *made.rows(2) = [5_000_000, 5_000_001]
+        .into_iter()
+        .map(|end| row(5_000_000, end, "get", 0, 100, "hit"))
+        .collect();
+    let verdict = made.verdict().expect("judged");
+    assert_eq!(
+        line_of(&verdict, "hit-throughput"),
+        (20_000_000, 0, 100_000_000)
     );
 }

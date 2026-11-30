@@ -1,7 +1,5 @@
-#[cfg(target_os = "linux")]
 use std::fs;
 use std::path::Path;
-#[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -54,10 +52,8 @@ fn stderr(run: &Output) -> String {
     String::from_utf8_lossy(&run.stderr).into_owned()
 }
 
-#[cfg(target_os = "linux")]
 struct Scratch(PathBuf);
 
-#[cfg(target_os = "linux")]
 impl Scratch {
     fn new() -> Scratch {
         Scratch(super::scratch())
@@ -75,7 +71,6 @@ impl Scratch {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for Scratch {
     fn drop(&mut self) {
         let removed = fs::read_dir(&self.0).and_then(|entries| {
@@ -132,7 +127,7 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
     assert!(line("origin-load").ends_with(&load), "{lines}");
     let text = stderr(&first);
     let steady_hits = counted(phase(&samples, PhaseName::Steady), Op::Get, Outcome::Hit);
-    let ranked = format!("hit-latency-p50: {steady_hits} rows give no lower order rank");
+    let ranked = format!("hit-latency-p50: {steady_hits} rows give no lower or upper order rank");
     assert!(text.contains(&ranked), "{text}");
     let refill = phase(&samples, PhaseName::Refill);
     let mut keys: Vec<u64> = refill
@@ -181,7 +176,6 @@ fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
     assert!(!text.contains("filename") && !text.contains("size="));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     let scratch = Scratch::new();
@@ -202,7 +196,6 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     assert_eq!(unflushed, plain);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let scratch = Scratch::new();
@@ -225,7 +218,6 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     assert!(run.stdout.is_empty());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_target_the_word_does_not_compute_is_passed_over() {
     let scratch = Scratch::new();
@@ -275,7 +267,6 @@ fn fio_job_to_a_pipe_with_no_reader_exits_3() {
     assert!(stderr(&run).contains("not written whole"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_refused_input_exits_1_with_no_line() {
     let scratch = Scratch::new();
@@ -447,7 +438,6 @@ fn samples_to_a_pipe_with_no_reader_exits_3() {
     assert!(stderr(&run).contains("not written whole"));
 }
 
-#[cfg(target_os = "linux")]
 fn refused_unopened(name: &str, run: impl FnOnce(&str) -> Output) {
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
@@ -466,7 +456,9 @@ fn refused_unopened(name: &str, run: impl FnOnce(&str) -> Output) {
     let reader =
         std::os::unix::fs::OpenOptionsExt::custom_flags(reader.read(true), libc::O_NONBLOCK)
             .open(&fifo);
-    writer.join().expect("the writer ends");
+    if reader.is_ok() {
+        writer.join().expect("the writer ends");
+    }
     drop(reader);
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
@@ -482,7 +474,6 @@ fn refused_unopened(name: &str, run: impl FnOnce(&str) -> Output) {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
     refused_unopened("samples.fifo", |named| {
@@ -496,7 +487,6 @@ fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
     });
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it() {
     refused_unopened("workload.fifo", |named| {
@@ -504,7 +494,6 @@ fn a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it() {
     });
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn both_words_refuse_a_workload_whose_class_takes_no_whole_percent() {
     let scratch = Scratch::new();
@@ -530,7 +519,6 @@ fn both_words_refuse_a_workload_whose_class_takes_no_whole_percent() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filter() {
     let scratch = Scratch::new();
@@ -554,7 +542,6 @@ fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filt
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_sparse_file_past_its_limit_is_refused_by_its_length_before_it_is_read() {
     use std::time::{Duration, Instant};

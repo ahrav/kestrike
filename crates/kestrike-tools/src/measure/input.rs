@@ -39,7 +39,11 @@ pub fn flags<'a, const N: usize>(
 }
 
 pub fn supported(os: &str, arch: &str) -> bool {
-    os == "linux" && matches!(arch, "x86_64" | "aarch64")
+    target(os, arch, usize::BITS)
+}
+
+pub fn target(os: &str, arch: &str, pointer_bits: u32) -> bool {
+    os == "linux" && matches!(arch, "x86_64" | "aarch64") && pointer_bits == 64
 }
 
 /// `admit` calls `arguments(args)` on Linux for x86-64 and aarch64, and returns `Err` on every
@@ -52,7 +56,7 @@ pub fn admit<T>(
 ) -> Result<T, String> {
     match supported(os, arch) {
         true => arguments(args),
-        false => Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned()),
+        false => Err("the tool runs on 64-bit Linux for x86-64 and aarch64 alone".to_owned()),
     }
 }
 
@@ -64,6 +68,16 @@ fn regular(meta: fs::Metadata, refusal: &'static str) -> io::Result<()> {
 }
 
 pub fn open_regular(path: &Path) -> io::Result<File> {
+    open_on(path, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn open_on(path: &Path, os: &str, arch: &str) -> io::Result<File> {
+    if !supported(os, arch) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the open flags are Linux's on x86-64 and aarch64 alone",
+        ));
+    }
     let mut options = OpenOptions::new();
     let flags = O_NONBLOCK | O_NOCTTY;
     let file = options.read(true).custom_flags(flags).open(path)?;
@@ -86,9 +100,11 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         .and_then(|meta| regular(meta, "the path names no regular file"))
         .and_then(|()| open_regular(path))
         .and_then(|file| {
-            if file.metadata()?.len() > limit {
+            let length = file.metadata()?.len();
+            if length > limit {
                 return Err(longer());
             }
+            bytes.reserve_exact(usize::try_from(length).map_err(|_| longer())? + 1);
             let length = file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
             match length as u64 > limit {
                 true => Err(longer()),
@@ -97,3 +113,7 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         });
     read.map(|()| bytes).map_err(|error| error.to_string())
 }
+
+#[cfg(test)]
+#[path = "input_tests.rs"]
+mod tests;
