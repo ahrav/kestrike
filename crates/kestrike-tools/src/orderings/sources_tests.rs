@@ -3480,6 +3480,21 @@ fn every_spelling_of_a_path_attribute_is_held_to_the_checkout() {
     asked.borrow_mut().clear();
     assert_eq!(
         super::module_file("m::t", &root, &read).expect("both spellings reach one file"),
+        None,
+        "two spellings of one file record two names"
+    );
+    assert_eq!(*asked.borrow(), [module]);
+
+    written(
+        &root.join(super::CRATE),
+        &[(
+            "mod.rs",
+            "#[cfg(a)]\n#[path = \"m.rs\"]\nmod m;\n#[cfg(not(a))]\n#[path = \"m.rs\"]\nmod m;\n",
+        )],
+    );
+    asked.borrow_mut().clear();
+    assert_eq!(
+        super::module_file("m::t", &root, &read).expect("one spelling stands inside"),
         Some((model.to_owned(), "// the model\n".to_owned()))
     );
     assert!(asked.borrow().iter().any(|path| path == model));
@@ -4206,7 +4221,91 @@ fn the_lookup_counts_each_place_of_a_module() {
                 (model, ""),
             ],
             "m::t",
+            Ok(None),
+        ),
+        (
+            "a suffixed raw target",
+            vec![
+                (TREE, "#[path = r#\"model.rs\"#x]\nmod m;\n"),
+                (m, ""),
+                (model, ""),
+            ],
+            "m::t",
+            Ok(None),
+        ),
+        (
+            "a path attribute without a value",
+            vec![(TREE, "#[path]\nmod m;\n"), (m, ""), (model, "")],
+            "m::t",
+            Ok(None),
+        ),
+        (
+            "the unsuffixed target",
+            vec![
+                (TREE, "#[path = \"model.rs\"]\nmod m;\n"),
+                (m, ""),
+                (model, ""),
+            ],
+            "m::t",
+            found(model),
+        ),
+        (
+            "a malformed path attribute under cfg_attr",
+            vec![
+                (TREE, "#[cfg_attr(loom, path = \"model.rs\"x)]\nmod m;\n"),
+                (m, ""),
+                (model, ""),
+            ],
+            "m::t",
             found(m),
+        ),
+        (
+            "two spellings of one target under opposite cfgs",
+            vec![
+                (
+                    TREE,
+                    "#[cfg(a)]\n#[path = \"./model.rs\"]\nmod m;\n#[cfg(not(a))]\n#[path = \"model.rs\"]\nmod m;\n",
+                ),
+                (model, ""),
+            ],
+            "m::t",
+            Ok(None),
+        ),
+        (
+            "one spelling of one target under opposite cfgs",
+            vec![
+                (
+                    TREE,
+                    "#[cfg(a)]\n#[path = \"model.rs\"]\nmod m;\n#[cfg(not(a))]\n#[path = \"model.rs\"]\nmod m;\n",
+                ),
+                (model, ""),
+            ],
+            "m::t",
+            found(model),
+        ),
+        (
+            "two spellings of one target under an inline module",
+            vec![
+                (
+                    TREE,
+                    "mod g {\n#[cfg(a)]\n#[path = \"./x.rs\"]\nmod m;\n#[cfg(not(a))]\n#[path = \"x.rs\"]\nmod m;\n}\n",
+                ),
+                ("crates/kestrike/src/g/x.rs", ""),
+            ],
+            "g::m::t",
+            Ok(None),
+        ),
+        (
+            "one spelling of one target under an inline module",
+            vec![
+                (
+                    TREE,
+                    "mod g {\n#[cfg(a)]\n#[path = \"x.rs\"]\nmod m;\n#[cfg(not(a))]\n#[path = \"x.rs\"]\nmod m;\n}\n",
+                ),
+                ("crates/kestrike/src/g/x.rs", ""),
+            ],
+            "g::m::t",
+            found("crates/kestrike/src/g/x.rs"),
         ),
         (
             "a file reached under an inline module",
@@ -4353,10 +4452,119 @@ fn the_lookup_counts_each_place_of_a_module() {
             "a::c::b::t",
             Ok(None),
         ),
+        (
+            "an inner path attribute atop a file an outer path chose",
+            vec![
+                (TREE, "#[path = \"models/a.rs\"]\nmod a;\n"),
+                (
+                    "crates/kestrike/src/models/a.rs",
+                    "#![path = \"x\"]\nmod b;\n",
+                ),
+                ("crates/kestrike/src/models/b.rs", ""),
+                (b, ""),
+                ("crates/kestrike/src/models/x/b.rs", ""),
+            ],
+            "a::b::t",
+            found("crates/kestrike/src/models/b.rs"),
+        ),
+        (
+            "an inner cfg_attr path atop a file an outer path chose",
+            vec![
+                (TREE, "#[path = \"models/a.rs\"]\nmod a;\n"),
+                (
+                    "crates/kestrike/src/models/a.rs",
+                    "#![cfg_attr(loom, path = \"x\")]\nmod b;\n",
+                ),
+                ("crates/kestrike/src/models/b.rs", ""),
+                (b, ""),
+            ],
+            "a::b::t",
+            found("crates/kestrike/src/models/b.rs"),
+        ),
+        (
+            "an inner path attribute atop a file a bare declaration chose",
+            vec![
+                (TREE, "mod a;\n"),
+                (a, "#![path = \"x\"]\nmod b;\n"),
+                (b, ""),
+            ],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "a relative target below a moved inline module beside an inline twin",
+            vec![(
+                TREE,
+                "#[path = \"deep/nested\"]\nmod a { #[cfg(x)] #[path = \"../../../../../m.rs\"] mod b; #[cfg(not(x))] mod b {} }\n",
+            )],
+            "a::b::t",
+            Ok(None),
+        ),
+        (
+            "an absolute target below a moved inline module beside an inline twin",
+            vec![(
+                TREE,
+                "#[path = \"deep\"]\nmod a { #[cfg(x)] #[path = \"/nowhere/m.rs\"] mod b; #[cfg(not(x))] mod b {} }\n",
+            )],
+            "a::b::t",
+            absolute(2, "/nowhere/m.rs"),
+        ),
+        (
+            "an absolute target of a name outside ASCII beside another such name",
+            vec![(
+                TREE,
+                "#[path = \"/nowhere/m.rs\"]\nmod \u{e9};\nmod \u{fc};\n",
+            )],
+            "\u{e9}::t",
+            absolute(1, "/nowhere/m.rs"),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
     }
+}
+
+#[test]
+fn a_refused_root_leaves_its_path_include_unreadable() {
+    let include = "crates/kestrike/src/planted_sub/planted_extra.rs";
+    let scratch = planted_package(&[include], None);
+    let classify = |end: &str| {
+        let root = format!(
+            "{}#[path = \"planted_sub/planted_extra.rs\"]\nmod planted;\n{end}\n",
+            committed(TREE)
+        );
+        let read = reader(vec![
+            (TREE, text(root.clone())),
+            (include, text(String::new())),
+        ]);
+        let scope = scope_files(
+            &package_of(&scratch),
+            &root_of(&scratch),
+            &read,
+            &top(),
+            &package_sources,
+        )
+        .expect("the scope reads");
+        let refusals: Vec<String> = messages(scope.refusals())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        (
+            root,
+            scope.included().contains(&include.to_owned()),
+            refusals,
+        )
+    };
+    let (root, included, refusals) = classify("/* open");
+    let refusal = crate::rust_tokens::read(&root).expect_err("the comment stays open");
+    assert!(!included);
+    assert_eq!(
+        refusals,
+        [format!("{TREE}:{}: {}", refusal.line(), refusal.reason())]
+    );
+    let (_, included, refusals) = classify("// open");
+    assert!(included);
+    assert_eq!(refusals, Vec::<String>::new());
 }
 
 #[test]

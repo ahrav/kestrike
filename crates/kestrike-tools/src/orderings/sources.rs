@@ -40,6 +40,7 @@
 //! refuses a path outside the checkout gives the error of [`Outside::into_error`], which no function
 //! here reads as a missing file.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -407,11 +408,14 @@ struct Declaration {
     body: Option<usize>,
     /// Its outer path attributes in source order.
     paths: Vec<PathAttribute>,
-    /// True for a declaration among a module's items.
+    malformed: bool,
+    /// True where every group enclosing the declaration, up to the file's top, is an inline module's
+    /// body.
     scoped: bool,
 }
 
-/// What a group's direct entries are: a module's items, code, or an attribute's arguments.
+/// What a group's direct entries are: a module's items (the file's top, or the body of an inline
+/// module that stands among items), code, or an attribute's arguments.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reach {
     Items,
@@ -620,6 +624,12 @@ fn declaration_at(
             break;
         }
     }
+    let malformed = attributes.iter().any(|&(_, group)| {
+        let held = direct(tokens, Some(group));
+        held.first()
+            .is_some_and(|(_, name)| ident(source, name) == Some("path"))
+            && path_value(source, &held).is_none()
+    });
     let paths = attributes
         .into_iter()
         .rev()
@@ -632,6 +642,7 @@ fn declaration_at(
         name,
         body,
         paths,
+        malformed,
         scoped,
     })
 }
@@ -770,6 +781,13 @@ fn declarations(
     Ok(found)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Full,
+    Live,
+    Lookup,
+}
+
 #[derive(Default)]
 struct Modules {
     loads: Loads,
@@ -778,6 +796,8 @@ struct Modules {
     names: BTreeSet<String>,
     moved: bool,
     in_macros: BTreeSet<String>,
+    recorded: BTreeMap<String, String>,
+    bare: BTreeSet<String>,
 }
 
 fn modules(
@@ -785,15 +805,17 @@ fn modules(
     module: &str,
     child: &str,
     source: &str,
-    live: bool,
-    lookup: bool,
+    reading: Reading,
 ) -> Result<Modules, rust_tokens::Refusal> {
-    let (text, mut view) = if live {
-        blanked(source)
+    let live = reading == Reading::Live;
+    let lookup = reading == Reading::Lookup;
+    let (text, mut view): (Cow<'_, str>, String) = if live {
+        let (text, view) = blanked(source);
+        (Cow::Owned(text), view)
     } else {
-        (source.to_owned(), code(source))
+        (Cow::Borrowed(source), code(source))
     };
-    let read = declarations(source, live.then_some(text.as_str()))?;
+    let read = declarations(source, live.then_some(&*text))?;
     let mut found = Modules {
         moved: read.inner.contains(&None),
         ..Modules::default()
@@ -844,11 +866,16 @@ fn modules(
         let mut names = inside.clone();
         names.push(declaration.name.clone());
         let name = names.join("::");
-        found.names.insert(name.clone());
+        if lookup {
+            found.names.insert(name.clone());
+        }
         if let Some(body) = declaration.body {
             let pathed = found.inline.entry(name).or_default();
             *pathed |= !declaration.paths.is_empty() || read.inner.contains(&Some(body));
             continue;
+        }
+        if declaration.malformed {
+            found.undecided.insert(name.clone());
         }
         if let Some(at) = declaration
             .paths
@@ -856,14 +883,20 @@ fn modules(
             .position(|attribute| attribute.direct)
         {
             let target = &declaration.paths[at].target;
-            if declaration.paths[..at]
-                .iter()
-                .any(|attribute| attribute.target != *target)
+            let spelling = under(&spelled, target);
+            let differs = found
+                .recorded
+                .insert(name.clone(), spelling.clone())
+                .is_some_and(|first| first != spelling);
+            if differs
+                || declaration.paths[..at]
+                    .iter()
+                    .any(|attribute| attribute.target != *target)
             {
                 found.undecided.insert(name.clone());
             }
-        }
-        if !declaration.paths.iter().any(|attribute| attribute.direct) {
+        } else {
+            found.bare.insert(name.clone());
             let home = joined(child, &nested);
             let file = &declaration.name;
             found
@@ -913,7 +946,7 @@ fn modules(
             spellings.push((under(&spelled, target), place));
         }
     }
-    if path_attributes(&view).len() != paired || read.attributes != paired {
+    if !lookup && (path_attributes(&view).len() != paired || read.attributes != paired) {
         found.loads.refusals.push(Refusal::scope(format!(
             "{module} holds a path attribute the scope rule cannot read"
         )));
@@ -930,14 +963,17 @@ fn no_rust(file: &str, refusal: &rust_tokens::Refusal) -> Unread {
     }
 }
 
+fn refused(module: &str, refusal: &rust_tokens::Refusal) -> Loads {
+    Loads {
+        refusals: vec![Refusal::scope(no_rust(module, refusal).to_string())],
+        ..Loads::default()
+    }
+}
+
 fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
-    modules(root, module, child, source, live, false).map_or_else(
-        |refusal| Loads {
-            refusals: vec![Refusal::scope(no_rust(module, &refusal).to_string())],
-            ..Loads::default()
-        },
-        |found| found.loads,
-    )
+    let reading = if live { Reading::Live } else { Reading::Full };
+    modules(root, module, child, source, reading)
+        .map_or_else(|refusal| refused(module, &refusal), |found| found.loads)
 }
 
 pub fn module_file(
@@ -963,7 +999,7 @@ pub fn module_file(
         if names.is_empty() {
             return Ok(Some((path, text)));
         }
-        let declared = modules(root, &path, &home, &text, false, true)
+        let declared = modules(root, &path, &home, &text, Reading::Lookup)
             .map_err(|refusal| no_rust(&path, &refusal))?;
         let mut pathed = declared.moved && !by_path;
         let mut prefix: Vec<&str> = Vec::new();
@@ -1004,8 +1040,8 @@ pub fn module_file(
             }
             let spelled_otherwise = declared
                 .names
-                .iter()
-                .filter_map(|name| name.strip_prefix(&head))
+                .range(head.clone()..)
+                .map_while(|name| name.strip_prefix(&head))
                 .any(|name| {
                     let folded = |name: &str| name.replace('\u{212a}', "K");
                     !name.contains("::")
@@ -1019,10 +1055,7 @@ pub fn module_file(
             if declared.undecided.contains(&key) {
                 return Ok(None);
             }
-            let bare = declared.loads.bare.contains(&joined(
-                &joined(&home, &prefix.join("/")),
-                &format!("{first}.rs"),
-            ));
+            let bare = declared.bare.contains(&key);
             match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
                 0 if !prefix.is_empty() => return Ok(Some((path, text))),
                 1 if !declared.in_macros.contains(&key) => {}
@@ -1666,11 +1699,14 @@ impl Classifier<'_> {
             let Some(Source::Text(text)) = self.texts.get(module) else {
                 unreachable!("a module file is parsed after its text is read");
             };
-            let found = loads(self.root, module, child, text, live);
-            let empty = found.bare.is_empty() && found.written.is_empty();
-            if empty && found.refusals.len() == 1 && rust_tokens::read(text).is_err() {
-                self.scope.unread.insert(module.to_owned());
-            }
+            let reading = if live { Reading::Live } else { Reading::Full };
+            let found = match modules(self.root, module, child, text, reading) {
+                Ok(found) => found.loads,
+                Err(refusal) => {
+                    self.scope.unread.insert(module.to_owned());
+                    refused(module, &refusal)
+                }
+            };
             for refusal in found.refusals.clone() {
                 self.once(refusal.message);
             }
