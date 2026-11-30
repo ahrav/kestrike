@@ -3,13 +3,13 @@ use std::sync::LazyLock;
 use super::measure;
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::Derived;
 use crate::measurement_frame::measure_support::{
-    Comparison, HORIZON, Valued, noise, regressing, scored,
+    Comparison, HORIZON, evidence, noise, regressing, scored,
 };
 use crate::measurement_frame::numbers_support::{Comparison as Arm, comparison, meets};
 use crate::measurement_frame::records::RecordKind;
-use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::test_support::{Opens, items, members};
+use crate::measurement_frame::{Derived, block_contrast};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -101,11 +101,43 @@ fn unread(sentence: &Text) -> String {
     })
 }
 
-fn valued(name: &str) -> Valued {
+type Function = Box<dyn Fn(&str, char, usize, usize) -> Value>;
+
+fn censored(value: f64) -> Value {
+    let mut object = Object::new();
+    object.insert("censored", Value::Float(value));
+    Value::Object(object)
+}
+
+fn valued(name: &str) -> Function {
     match name {
-        "noise" => noise,
-        "regressing" => regressing,
-        other => panic!("a value function of the support, not {other}"),
+        "noise" => Box::new(|set, arm, i, slot| Value::Float(noise(set, arm, i, slot))),
+        "regressing" => Box::new(|set, arm, i, slot| Value::Float(regressing(set, arm, i, slot))),
+        "timeouts" => Box::new(|set, arm, i, slot| {
+            let value = regressing(set, arm, i, slot);
+            if set == "held-out" && arm == 'B' && i < 6 {
+                censored(value)
+            } else {
+                Value::Float(value)
+            }
+        }),
+        "slow baseline" => Box::new(|set, arm, i, slot| {
+            let value = noise(set, arm, i, slot);
+            if set == "held-out" && arm == 'A' {
+                censored(value)
+            } else {
+                Value::Float(value)
+            }
+        }),
+        "censored pilot" => Box::new(|set, arm, i, slot| {
+            let value = noise(set, arm, i, slot);
+            if set == "pilot" && arm == 'A' && slot == 0 {
+                censored(value * 60.0)
+            } else {
+                Value::Float(value)
+            }
+        }),
+        other => panic!("a value function of the recorder, not {other}"),
     }
 }
 
@@ -194,7 +226,7 @@ fn campaign(recipe: &Object, frame: &Value, place: &Scratch) -> Value {
         built.blocks(
             word(set),
             n,
-            valued(word(value)),
+            &valued(word(value)),
             word(class),
             word(posture),
         );
@@ -202,6 +234,11 @@ fn campaign(recipe: &Object, frame: &Value, place: &Scratch) -> Value {
     let mut value = built.value();
     for step in items(field("edits")) {
         let step = items(step);
+        if word(&step[0]) == "write" {
+            let data = string(&step[2]).to_string();
+            evidence(&place.0, word(&step[1]), data.as_bytes());
+            continue;
+        }
         let argument = step
             .get(2)
             .map(|argument| replaced(argument, &Text::from(DIR), &shown));
@@ -224,7 +261,41 @@ fn member<'a>(row: &'a Object, key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("the row holds {key}: {row:?}"))
 }
 
+fn hosts(listed: &Value) -> Object {
+    let mut hosts = Object::new();
+    for host in items(listed) {
+        let [name, clock, admitted] = items(host) else {
+            panic!("a name, a clock and an admission, not {host:?}");
+        };
+        let name = word(name);
+        let Value::Bool(admitted) = admitted else {
+            panic!("an admission is a boolean, not {admitted:?}");
+        };
+        let mut entry = Object::new();
+        entry.insert("instance", Value::String(Text::from(format!("i-{name}"))));
+        entry.insert("cpu_family", Value::String(Text::from("Graviton")));
+        entry.insert("clock", clock.clone());
+        let reasons = if *admitted {
+            Vec::new()
+        } else {
+            vec![Value::String(Text::from(format!(
+                "host {name} runs more jobs than its physical cores"
+            )))]
+        };
+        entry.insert("reasons", Value::Array(reasons));
+        entry.insert("admitted", Value::Bool(*admitted));
+        hosts.insert(name, Value::Object(entry));
+    }
+    hosts
+}
+
 fn run(row: &Object) -> (Text, Measured) {
+    run_with(row, &|_, _| {})
+}
+
+type Change<'a> = &'a dyn Fn(&mut Value, &mut Value);
+
+fn run_with(row: &Object, change: Change<'_>) -> (Text, Measured) {
     let (records, _) = scored(None, &["warm-takeover/idle"]);
     let frame = records.get(RecordKind::Frame).document();
     let policy = records.get(RecordKind::Policy).document();
@@ -235,7 +306,7 @@ fn run(row: &Object) -> (Text, Measured) {
     }
     let place = Scratch::new("measure");
     let shown = shown(&place);
-    let part = campaign(members(member(row, "recipe")), frame, &place);
+    let mut part = campaign(members(member(row, "recipe")), frame, &place);
     let written = json::dump(&replaced(&part, &shown, &Text::from(DIR)));
     assert_eq!(
         hexdigest(written.as_bytes()),
@@ -243,10 +314,9 @@ fn run(row: &Object) -> (Text, Measured) {
         "the support builds the recorder's campaign for {:?}",
         member(row, "name")
     );
-    let Value::Object(hosts) = replaced(member(row, "hosts"), &Text::from(DIR), &shown) else {
-        panic!("the hosts are an object");
-    };
+    let hosts = hosts(member(row, "hosts"));
     let seed = string(member(row, "seed"));
+    change(&mut part, &mut statistics);
     (
         shown,
         measure(&part, seed, &hosts, frame, &statistics, policy),
@@ -282,6 +352,12 @@ fn same(expected: &Value, got: &Value, key: Option<&Text>, arm: Arm, at: &str) {
     match (expected, got) {
         (Value::String(expected), Value::String(got)) => {
             assert_eq!(unread(got), unread(expected), "{at}");
+            if unread(expected) != expected.to_string() {
+                assert!(
+                    unread(got).len() < got.len(),
+                    "{at}: {got} names the error of its open"
+                );
+            }
         }
         (Value::Array(expected), Value::Array(got)) => {
             assert_eq!(got.len(), expected.len(), "{at}: {got:?}");
@@ -373,7 +449,12 @@ fn every_recorded_campaign_gives_the_recorded_section_and_controls() {
         controls(&expected, &derived, name);
         outcomes[0] += 1;
     }
-    assert!(outcomes[0] > 30 && outcomes[1] == 2, "{outcomes:?}");
+    let raising = rows()
+        .iter()
+        .filter(|row| members(row).get("raises").is_some())
+        .count();
+    assert_eq!(outcomes, [rows().len() - raising, raising]);
+    assert!(outcomes[0] > 40 && outcomes[1] > 2, "{outcomes:?}");
 }
 
 #[test]
@@ -451,12 +532,12 @@ fn each_fault_of_a_block_and_each_reason_of_the_section_fires_alone_beside_a_tak
         (
             "an evidence digest of no file",
             "taken",
-            &[(&format!("held-out block 5 {stratum} run "), 1)],
+            &[(" is not the file its SHA-256 names", 1)],
         ),
         (
             "an absent evidence file",
             "taken",
-            &[(&format!("held-out block 0 {stratum} run "), 1)],
+            &[("/absent' is unreadable: ", 1)],
         ),
         (
             "an outcome no contrast reads",
@@ -467,8 +548,37 @@ fn each_fault_of_a_block_and_each_reason_of_the_section_fires_alone_beside_a_tak
             "a repeated evidence file",
             "taken",
             &[
-                (&format!("held-out block 7 {stratum} run "), 1),
-                (&format!("pilot block 0 {stratum} run "), 1),
+                (
+                    &format!("held-out block 7 {stratum} run run-89 names evidence another "),
+                    1,
+                ),
+                (
+                    &format!("pilot block 0 {stratum} run run-49 names evidence another "),
+                    1,
+                ),
+            ],
+        ),
+        (
+            "one evidence content under two paths",
+            "taken",
+            &[
+                (
+                    &format!("held-out block 7 {stratum} run run-89 names evidence another "),
+                    1,
+                ),
+                (
+                    &format!("pilot block 0 {stratum} run run-49 names evidence another "),
+                    1,
+                ),
+            ],
+        ),
+        (
+            "a host fault and a position fault on one block",
+            "taken",
+            &[
+                (&format!("held-out block 4 {stratum} ran on h9, "), 1),
+                (&format!("held-out block 4 {stratum} carries run "), 1),
+                (&format!("held-out block 5 {stratum} carries run "), 1),
             ],
         ),
         (
@@ -687,6 +797,7 @@ fn groups_and_strata_take_their_sorted_order_whatever_order_the_campaign_lists_t
 fn a_campaign_without_blocks_reads_as_one_whose_list_of_blocks_is_empty() {
     assert_eq!(section("no blocks key"), section("an empty list of blocks"));
     assert!(entries(&section("no blocks key")).is_empty());
+    assert!(!entries(&section("a group of one usable block")).is_empty());
 }
 
 #[test]
@@ -727,7 +838,211 @@ fn a_full_campaign_of_the_support_is_the_recorded_taken_campaign() {
         member(recipe, "revision").clone(),
         Some(member(recipe, "baseline").clone()),
     );
-    built.full(noise, "warm-takeover", "idle");
+    built.full(&valued("noise"), "warm-takeover", "idle");
     let written = json::dump(&replaced(&built.value(), &shown, &Text::from(DIR)));
     assert_eq!(hexdigest(written.as_bytes()), word(member(taken, "digest")));
+}
+
+#[test]
+fn a_null_block_of_the_cold_class_in_a_class_contrast_is_taken() {
+    let taken = section("the cold control in the null set");
+    assert_eq!(
+        blocks(entry(&taken, "volume-loss-control/idle/rto")),
+        [1, 0, 0]
+    );
+    let refused = section("the cold control as arm B");
+    assert_eq!(
+        blocks(entry(&refused, "volume-loss-control/idle/rto")),
+        [0, 0, 0]
+    );
+}
+
+#[test]
+fn a_block_degrades_where_any_one_of_its_hosts_has_an_untrusted_clock() {
+    let full = [u64::from(HORIZON), 3, u64::from(HORIZON)];
+    let trusted = section("blocks on two trusted hosts");
+    let untrusted = section("blocks on two hosts, one untrusted");
+    assert_eq!(blocks(entry(&trusted, "warm-takeover/idle/rto")), full);
+    assert_eq!(blocks(entry(&untrusted, "warm-takeover/idle/rto")), [0; 3]);
+    assert_eq!(
+        blocks(entry(&untrusted, "warm-takeover/idle/origin_demand")),
+        full
+    );
+}
+
+fn bounds_without_reasons(section: &Object) -> Vec<(String, Vec<(Text, Value)>)> {
+    entries(section)
+        .into_iter()
+        .map(|(key, entry)| {
+            let kept = entry
+                .iter()
+                .filter(|(name, _)| *name != "reasons")
+                .cloned()
+                .collect();
+            (key, kept)
+        })
+        .collect()
+}
+
+#[test]
+fn the_per_tail_level_splits_over_the_campaign_s_strata_where_the_statistics_declare_none() {
+    let declared = bounds_without_reasons(&section("two postures"));
+    for name in [
+        "no declared strata over two postures",
+        "an empty list of declared strata over two postures",
+    ] {
+        assert_eq!(bounds_without_reasons(&section(name)), declared, "{name}");
+    }
+    let floor =
+        |name: &str| member(entry(&section(name), "warm-takeover/idle/rto"), "floor").clone();
+    assert_eq!(
+        floor("no declared strata over two postures"),
+        floor("two postures")
+    );
+    assert_ne!(
+        floor("no declared strata over two postures"),
+        floor("no declared strata")
+    );
+}
+
+#[test]
+fn a_host_fault_of_a_block_stands_ahead_of_its_positions_faults() {
+    let found = section("a host fault and a position fault on one block");
+    let reasons = reasons(member(&found, "reasons"));
+    let at = |words: &str| {
+        reasons
+            .iter()
+            .position(|reason| reason.starts_with(words))
+            .unwrap_or_else(|| panic!("{words} in {reasons:?}"))
+    };
+    let stratum = "of warm-takeover/idle";
+    assert!(
+        at(&format!("held-out block 4 {stratum} ran on h9"))
+            < at(&format!("held-out block 4 {stratum} carries run"))
+    );
+}
+
+#[test]
+fn a_censored_value_of_the_support_reaches_its_position_and_its_contrast() {
+    let (records, _) = scored(None, &["warm-takeover/idle"]);
+    let frame = records.get(RecordKind::Frame).document();
+    let place = Scratch::new("measure-censored");
+    let recipe = members(member(row("taken"), "recipe"));
+    let mut built = Comparison::new(
+        &place.0,
+        frame,
+        string(member(recipe, "seed")),
+        "revision",
+        member(recipe, "revision").clone(),
+        Some(member(recipe, "baseline").clone()),
+    );
+    built.blocks(
+        "pilot",
+        1,
+        &valued("censored pilot"),
+        "warm-takeover",
+        "idle",
+    );
+    let Some(Value::Array(blocks)) = built.campaign_mut().get("blocks") else {
+        panic!("the campaign holds blocks");
+    };
+    let block = &blocks[0];
+    let first = &items(member(members(block), "positions"))[0];
+    let outcome = member(members(member(members(first), "outcomes")), "rto");
+    let expected = match member(members(first), "arm") {
+        Value::String(arm) if *arm == "A" => censored(noise("pilot", 'A', 0, 0) * 60.0),
+        _ => Value::Float(noise("pilot", 'B', 0, 0)),
+    };
+    assert_eq!(outcome, &expected);
+    let (_, _, cut) = block_contrast(
+        block,
+        &Text::from("rto"),
+        None,
+        &Value::String(Text::from("lower")),
+    )
+    .expect("the block is of the shape")
+    .expect("the block holds a contrast");
+    assert_eq!(cut, matches!(outcome, Value::Object(_)));
+}
+
+#[test]
+fn a_value_outside_the_campaign_shape_faults_with_the_library_s_sentence() {
+    let cases: [(&str, Change<'_>); 4] = [
+        ("the campaign's blocks 'x' are no list", &|part, _| {
+            edit(
+                part,
+                "set",
+                &[Value::String(Text::from("blocks"))],
+                Some(&Value::String(Text::from("x"))),
+            );
+        }),
+        ("the block's class 7 is no text", &|part, _| {
+            let path = ["blocks", "0", "class"].map(step);
+            edit(
+                part,
+                "set",
+                &path,
+                Some(&Value::Integer(json::Integer::from(7_u64))),
+            );
+        }),
+        ("the block's hosts 'h1' are no list", &|part, _| {
+            let path = ["blocks", "0", "hosts"].map(step);
+            edit(part, "set", &path, Some(&Value::String(Text::from("h1"))));
+        }),
+        ("the comparison strata 'x' are no list", &|_, statistics| {
+            let path = [step("comparison_strata")];
+            edit(
+                statistics,
+                "set",
+                &path,
+                Some(&Value::String(Text::from("x"))),
+            );
+        }),
+    ];
+    for (sentence, change) in cases {
+        let refusal = run_with(row("taken"), change).1.expect_err(sentence);
+        assert_eq!(refusal.kind(), Kind::Fault, "{sentence}");
+        assert_eq!(refusal.sentence().to_string(), sentence);
+    }
+    assert!(run(row("taken")).1.is_ok());
+}
+
+fn step(name: &str) -> Value {
+    match name.parse::<u64>() {
+        Ok(at) => Value::Integer(json::Integer::from(at)),
+        Err(_) => Value::String(Text::from(name)),
+    }
+}
+
+#[test]
+fn a_measure_opens_each_position_s_evidence_and_the_calibration_s_two_files_once() {
+    let taken = row("taken");
+    let (records, _) = scored(None, &["warm-takeover/idle"]);
+    let frame = records.get(RecordKind::Frame).document();
+    let statistics = records.get(RecordKind::Statistics).document();
+    let policy = records.get(RecordKind::Policy).document();
+    let place = Scratch::new("measure-opens");
+    let part = campaign(members(member(taken, "recipe")), frame, &place);
+    let mut opens = Opens::of(&place.0);
+    assert_eq!(
+        opens.opened(),
+        Vec::<String>::new(),
+        "the build's writes open nothing for reading"
+    );
+    measure(
+        &part,
+        string(member(taken, "seed")),
+        &hosts(member(taken, "hosts")),
+        frame,
+        statistics,
+        policy,
+    )
+    .expect("the taken campaign is measured");
+    let mut opened = opens.opened();
+    opened.sort();
+    let runs = 4 * (2 * HORIZON + 3);
+    let mut expected: Vec<String> = (1..=runs).map(|run| format!("run-{run}")).collect();
+    expected.extend(["calibration-end".to_owned(), "calibration-start".to_owned()]);
+    expected.sort();
+    assert_eq!(opened, expected);
 }

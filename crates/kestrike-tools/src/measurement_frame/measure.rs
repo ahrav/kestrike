@@ -21,6 +21,10 @@ use crate::text::{Text, text};
 const ONE_BUILD: &str = "the baseline is the campaign's own revision, so both arms run one build and no \
                          bound is a revision effect";
 
+const NULL: &str = SETS[0];
+
+const HELD_OUT: &str = SETS[2];
+
 const UNFIXED: &str = "the statistics version declares no comparison strata, so the per-tail level has no fixed family";
 
 /// `Groups` maps each `(class, posture, set)` key to its blocks in campaign order.
@@ -98,7 +102,6 @@ pub fn measure(
         (&runs, &files),
         &mut reasons,
     )?;
-    let fields = index(frame, "frame", "fields")?;
     let mut reads: BTreeMap<&Text, BTreeSet<Text>> = BTreeMap::new();
     let mut named = BTreeSet::new();
     for block in blocks {
@@ -111,6 +114,7 @@ pub fn measure(
             }
         };
         for position in positions(block)? {
+            let fields = index(frame, "frame", "fields")?;
             let keys = outcome_keys(fields, index(position, "position", "outcomes")?)?;
             named.extend(keys.difference(read).cloned());
         }
@@ -149,7 +153,7 @@ pub fn measure(
     )?;
     let strata: BTreeSet<(&Text, &Text)> = groups
         .keys()
-        .filter(|(class, _, _)| CLASSES.iter().any(|&(known, _)| **class == known))
+        .filter(|(class, _, _)| known(class))
         .map(|&(class, posture, _)| (class, posture))
         .collect();
     let listed: Vec<Text> = strata
@@ -157,15 +161,15 @@ pub fn measure(
         .map(|(class, posture)| text!(class, "/", posture))
         .collect();
     let declared = index(statistics, "statistics", "comparison_strata")?;
-    let family = match declared {
-        Value::Null => vec![Text::from(UNFIXED)],
+    let (family, count) = match declared {
+        Value::Null => (vec![Text::from(UNFIXED)], strata.len()),
         Value::Array(items) => {
             let mut sorted = items
                 .iter()
                 .map(|item| word(item, "declared stratum").cloned())
                 .collect::<Result<Vec<_>, _>>()?;
             sorted.sort();
-            if sorted == listed {
+            let family = if sorted == listed {
                 Vec::new()
             } else {
                 vec![text!(
@@ -174,7 +178,13 @@ pub fn measure(
                     " are not the declared comparison strata ",
                     repr(&texts(&sorted))
                 )]
-            }
+            };
+            let count = if items.is_empty() {
+                strata.len()
+            } else {
+                items.len()
+            };
+            (family, count)
         }
         other => {
             return Err(fault(text!(
@@ -184,12 +194,7 @@ pub fn measure(
             )));
         }
     };
-    let count = match declared {
-        Value::Array(items) if !items.is_empty() => items.len(),
-        _ => strata.len(),
-    };
     let tail = level(statistics, policy)?.1 / count.max(1) as f64;
-    let outcomes = index(policy, "policy", "outcomes")?;
     let empty = Sets::default();
     let mut classes: BTreeMap<&Text, Object> = BTreeMap::new();
     for &(class, posture) in &strata {
@@ -209,15 +214,15 @@ pub fn measure(
         } else {
             Vec::new()
         };
-        let held_out = Text::from(SETS[2]);
+        let held_out = Text::from(HELD_OUT);
         let supplied = groups.get(&(class, posture, &held_out)).map_or(0, Vec::len);
         let mut rows = Object::new();
         for key in member_keys(frame, &Value::String(class.clone()), contrast)? {
             let (member, at) = partition(&key)?;
-            let field = object(fields, "frame's fields")?
+            let field = object(index(frame, "frame", "fields")?, "frame's fields")?
                 .get_text(&member)
                 .ok_or_else(|| fault(text!("the frame's fields hold no ", member)))?;
-            let row = object(outcomes, "policy's outcomes")?
+            let row = object(index(policy, "policy", "outcomes")?, "policy's outcomes")?
                 .get_text(&member)
                 .ok_or_else(|| fault(text!("the policy's outcomes hold no ", member)))?;
             let levels = match object(field, "frame's field")?
@@ -323,13 +328,25 @@ fn judge_blocks<'a>(
                 " holds a lone surrogate"
             ))
         })?;
-        for (i, (&block, slots)) in group.iter().zip(plan.as_chunks::<4>().0).enumerate() {
+        let (slots, rest) = plan.as_chunks::<4>();
+        if slots.len() != group.len() || !rest.is_empty() {
+            return Err(fault(text!(
+                "the plan of the cell ",
+                cell,
+                " holds ",
+                plan.len(),
+                " slots, not four for each of its ",
+                group.len(),
+                " blocks"
+            )));
+        }
+        for (i, (&block, slots)) in group.iter().zip(slots).enumerate() {
             let name = text!(set, " block ", i, " of ", class, "/", posture);
             let order = Text::from(slots.iter().map(|slot| slot.arm.name()).collect::<String>());
             let mut faults = Vec::new();
-            if !CLASSES.iter().any(|&(known, _)| *class == known) {
+            if !known(class) {
                 faults.push(text!(name, " names no class"));
-            } else if class_contrast && *set != SETS[0] && *class == COLD {
+            } else if class_contrast && *set != NULL && *class == COLD {
                 faults.push(text!(
                     name,
                     " runs the cold control as arm B, which a class contrast keeps for a treatment"
@@ -402,6 +419,10 @@ fn judge_blocks<'a>(
         }
     }
     Ok(usable)
+}
+
+fn known(class: &Text) -> bool {
+    CLASSES.iter().any(|&(known, _)| *class == known)
 }
 
 fn admitted(hosts: &Object, host: &Text) -> Result<bool, Refusal> {

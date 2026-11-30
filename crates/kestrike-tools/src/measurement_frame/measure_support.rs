@@ -5,7 +5,7 @@ use std::path::Path;
 use super::records::Records;
 use super::records_support::{Edit, build, object};
 use super::test_support::members;
-use super::vocabulary::{COLD, FAMILY, READERS, WARM_ONLY};
+use super::vocabulary::{COLD, FAMILY, READERS, WARM_ONLY, string as word};
 use crate::hit_gate::{Counts, schedule};
 use crate::json::{Integer, Object, Value};
 use crate::python::{hexdigest, str_of};
@@ -15,11 +15,7 @@ use crate::text::Text;
 pub(crate) const HORIZON: u32 = 12;
 
 /// A position's value at its set, arm, block index and slot.
-pub(crate) type Valued = fn(&str, char, usize, usize) -> f64;
-
-fn word(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
+pub(crate) type Valued<'a> = &'a dyn Fn(&str, char, usize, usize) -> Value;
 
 fn whole(count: u64) -> Value {
     Value::Integer(Integer::from(count))
@@ -41,7 +37,7 @@ fn next_version(record: &mut Object) {
     record.insert("version", Value::Integer(next));
 }
 
-pub(crate) fn read() -> impl Iterator<Item = &'static str> {
+pub(crate) fn block_members() -> impl Iterator<Item = &'static str> {
     FAMILY
         .into_iter()
         .filter(|member| !READERS.contains(member))
@@ -49,9 +45,9 @@ pub(crate) fn read() -> impl Iterator<Item = &'static str> {
 
 /// The committed records under the next statistics and policy versions: the statistics accept alpha
 /// and power and declare the horizon [`HORIZON`], a drift band of 0.1 and `strata`; the policy gives
-/// every member of [`read`] a smallest effect of 10, F's percentile 0.99, a readiness band of 0.1 over
-/// 1 s, a foreground reservation of 0.5 and a campaign authority. `scored` then applies `policy` if
-/// supplied.
+/// every member of [`block_members`] a smallest effect of 10, F's percentile 0.99, a readiness band of
+/// 0.1 over 1 s, a foreground reservation of 0.5 and a campaign authority. `scored` then applies
+/// `policy` if supplied.
 pub(crate) fn scored(policy: Edit<'_>, strata: &[&str]) -> (Records, Value) {
     let statistics = |document: &mut Value| {
         let record = object(document);
@@ -68,7 +64,7 @@ pub(crate) fn scored(policy: Edit<'_>, strata: &[&str]) -> (Records, Value) {
         let record = object(document);
         next_version(record);
         let outcomes = member(record, "outcomes");
-        for name in read() {
+        for name in block_members() {
             member(outcomes, name).insert("smallest_effect", Value::Float(10.0));
         }
         member(record, "f").insert("percentile", Value::Float(0.99));
@@ -103,25 +99,25 @@ pub(crate) fn regressing(set: &str, arm: char, i: usize, slot: usize) -> f64 {
     }
 }
 
-pub(crate) fn outcomes(frame: &Value, x: f64, cold: bool) -> Value {
+pub(crate) fn outcomes(frame: &Value, x: &Value, cold: bool) -> Value {
     let fields = members(
         members(frame)
             .get("fields")
             .expect("the frame holds fields"),
     );
     let mut table = Object::new();
-    for name in read().filter(|name| !(cold && WARM_ONLY.contains(name))) {
+    for name in block_members().filter(|name| !(cold && WARM_ONLY.contains(name))) {
         let field = members(fields.get(name).expect("the frame holds each read member"));
         let value = match field.get("levels") {
             Some(Value::Array(levels)) => {
                 let mut at = Object::new();
                 for level in levels {
-                    at.insert(str_of(level), Value::Float(x));
+                    at.insert(str_of(level), x.clone());
                 }
                 Value::Object(at)
             }
             Some(other) => panic!("the levels of {name} are a list, not {other:?}"),
-            None => Value::Float(x),
+            None => x.clone(),
         };
         table.insert(name, value);
     }
@@ -142,6 +138,9 @@ pub(crate) fn evidence(directory: &Path, name: &str, data: &[u8]) -> Value {
 /// The comparison part of a campaign: its `contrast`, `revision`, `baseline` where one is given, a
 /// calibration on host `h1` and the blocks [`Comparison::blocks`] adds. Every evidence file it names
 /// stands under `directory`, and its runs count from 1 across the calls of [`Comparison::blocks`].
+/// [`evidence`] creates each file exclusively: `new` panics where `directory` already holds
+/// `calibration-start` or `calibration-end`, and [`Comparison::blocks`] where it holds the `run-<k>`
+/// it creates.
 pub(crate) struct Comparison<'a> {
     directory: &'a Path,
     frame: &'a Value,
@@ -154,6 +153,8 @@ pub(crate) struct Comparison<'a> {
 impl<'a> Comparison<'a> {
     /// `new` writes the calibration's evidence files `calibration-start` and `calibration-end`, and
     /// assigns each term in the frame's `calibration` a value of 100 at `start` and 101 at `end`.
+    /// `seed` determines each block's order; `measure` checks the blocks against the seed its caller
+    /// passes, the campaign's id.
     pub(crate) fn new(
         directory: &'a Path,
         frame: &'a Value,
@@ -207,7 +208,14 @@ impl<'a> Comparison<'a> {
     /// position takes the next run `run-<k>`, an evidence file of that name holding `k` and a newline,
     /// and [`outcomes`] at `value(set, arm, i, slot)`, with `cold` true when `class` is [`COLD`] or the
     /// contrast is `"class"`.
-    pub(crate) fn blocks(&mut self, set: &str, n: u32, value: Valued, class: &str, posture: &str) {
+    pub(crate) fn blocks(
+        &mut self,
+        set: &str,
+        n: u32,
+        value: Valued<'_>,
+        class: &str,
+        posture: &str,
+    ) {
         let cell = [set, class, posture].map(Text::from);
         let counts = Counts {
             null_blocks: 0,
@@ -229,7 +237,7 @@ impl<'a> Comparison<'a> {
                 position.insert("run", word(&run));
                 position.insert("evidence", evidence(self.directory, &run, data.as_bytes()));
                 let x = value(set, arm, i, slot);
-                position.insert("outcomes", outcomes(self.frame, x, cold));
+                position.insert("outcomes", outcomes(self.frame, &x, cold));
                 positions.push(Value::Object(position));
             }
             let mut block = Object::new();
@@ -247,10 +255,14 @@ impl<'a> Comparison<'a> {
         }
     }
 
-    pub(crate) fn full(&mut self, value: Valued, class: &str, posture: &str) {
+    pub(crate) fn full(&mut self, value: Valued<'_>, class: &str, posture: &str) {
         for (set, n) in [("null", HORIZON), ("pilot", 3), ("held-out", HORIZON)] {
             self.blocks(set, n, value, class, posture);
         }
+    }
+
+    pub(crate) fn campaign_mut(&mut self) -> &mut Object {
+        &mut self.value
     }
 
     pub(crate) fn value(self) -> Value {
