@@ -2958,9 +2958,15 @@ fn a_loom_model_source_follows_inline_and_path_declared_modules() {
     let stale = "crates/kestrike/src/storage/fill_model_stale.rs";
     let stale_live =
         "#[cfg(all(test, loom))]\n#[path = \"fill_model_stale.rs\"]\nmod stale_model;\n";
-    for decoy in [
-        "macro_rules! decoy {\n    () => {\n#[path = \"fill_model_stale.rs\"]\nmod fill_model;\n    };\n}\n",
-        "/*\n#[path = \"fill_model_stale.rs\"]\nmod fill_model;\n*/\n",
+    for (decoy, expected) in [
+        (
+            "macro_rules! decoy {\n    () => {\n#[path = \"fill_model_stale.rs\"]\nmod fill_model;\n    };\n}\n",
+            None,
+        ),
+        (
+            "/*\n#[path = \"fill_model_stale.rs\"]\nmod fill_model;\n*/\n",
+            Some(committed(fill_model)),
+        ),
     ] {
         let decoyed = reader(vec![
             (
@@ -2969,11 +2975,7 @@ fn a_loom_model_source_follows_inline_and_path_declared_modules() {
             ),
             (stale, text("// A stale model.\n".to_owned())),
         ]);
-        assert_eq!(
-            module_source(test, &decoyed),
-            Some(committed(fill_model)),
-            "{decoy}"
-        );
+        assert_eq!(module_source(test, &decoyed), expected, "{decoy}");
     }
     let unexpanded = reader(vec![(
         STORAGE,

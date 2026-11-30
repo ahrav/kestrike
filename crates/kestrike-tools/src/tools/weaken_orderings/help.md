@@ -165,6 +165,8 @@ tokens hold stands for a module of that name, of a name equal to it once
 U+212A reads as `K`, and of any name outside ASCII where it is one. A
 macro defined in another file, and an invocation inside a function body
 or another block of code, name none. The lookup gives no model source
+for a module sought in a module file that defines a `macro_rules!` whose
+tokens hold `mod`,
 for a module counted other than once, for one whose path attribute holds
 an escape, for one with a direct path attribute whose value is other than
 one unsuffixed string literal, for one whose first direct path attribute

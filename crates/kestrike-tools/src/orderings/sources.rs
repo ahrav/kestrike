@@ -416,6 +416,8 @@ struct Declarations {
     /// The groups whose direct entries hold an inner path attribute; `None` stands for the top.
     inner: BTreeSet<Option<usize>>,
     in_macros: BTreeMap<String, bool>,
+    /// True where the tokens of a `macro_rules!` definition hold the keyword `mod`.
+    defines: bool,
 }
 
 fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
@@ -725,6 +727,8 @@ fn declarations(
                     {
                         defined.entry(name).or_default().extend(named);
                     }
+                    let module = |&index: &usize| keyword(source, &entries[index], "mod");
+                    found.defines |= held == at + 3 && inside.iter().any(module);
                     let marked = inside.iter().any(|&index| {
                         let entry = &entries[index];
                         if keyword(source, entry, "mod") {
@@ -810,6 +814,7 @@ struct Modules {
     names: BTreeSet<String>,
     moved: bool,
     in_macros: BTreeMap<String, bool>,
+    defines: bool,
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
@@ -977,6 +982,7 @@ fn modules(
         )));
     }
     found.in_macros = read.in_macros;
+    found.defines = read.defines;
     Ok(found)
 }
 
@@ -1083,7 +1089,7 @@ pub fn module_file(
                 }
                 return Ok(None);
             }
-            if declared.undecided.contains(&key) {
+            if declared.undecided.contains(&key) || declared.defines {
                 return Ok(None);
             }
             let bare = declared.bare.contains(&key);

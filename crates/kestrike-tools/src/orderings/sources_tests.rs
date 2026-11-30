@@ -245,7 +245,7 @@ fn a_loom_model_source_follows_inline_and_path_declared_modules() {
             "a path declaration among a macro's tokens",
             vec![(STORAGE, text(in_macro)), stale_model()],
             FILL_MODEL,
-            Some(committed("crates/kestrike/src/storage/fill_model.rs")),
+            None,
         ),
         (
             "a path declaration in a comment",
@@ -4949,7 +4949,7 @@ fn the_lookup_counts_each_place_of_a_module() {
                 "macro_rules! declare { ($n:ident) => { mod $n {} }; }\nmod g { declare!(model); }\n",
             )],
             "g::model::t",
-            found(TREE),
+            Ok(None),
         ),
         (
             "a macro of the file that declares a file, invoked under an inline module",
@@ -4967,7 +4967,7 @@ fn the_lookup_counts_each_place_of_a_module() {
                 "macro_rules! d { () => { mod model {} }; }\nmod g { d!(); }\n",
             )],
             "g::model::t",
-            found(TREE),
+            Ok(None),
         ),
         (
             "a path declaration beside another spelling outside ASCII among a macro's tokens",
@@ -5000,7 +5000,7 @@ fn the_lookup_counts_each_place_of_a_module() {
                 (model, ""),
             ],
             "model::t",
-            found(model),
+            Ok(None),
         ),
         (
             "a declaration beside its name among a macro's tokens inside a function body",
@@ -5008,21 +5008,87 @@ fn the_lookup_counts_each_place_of_a_module() {
             "a::t",
             found(a),
         ),
+        (
+            "a macro of the file that declares its argument by a path, under an inline module",
+            vec![
+                (
+                    TREE,
+                    "macro_rules! declare { ($n:ident) => { #[path = \"real.rs\"] mod $n; }; }\n\
+                     mod g { #[cfg(not(loom))] mod model; #[cfg(loom)] declare!(model); }\n",
+                ),
+                ("crates/kestrike/src/g/model.rs", ""),
+            ],
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a macro of the file that declares its argument by a path, at the file's top",
+            vec![
+                (
+                    TREE,
+                    "macro_rules! declare { ($n:ident) => { #[path = \"real.rs\"] mod $n; }; }\n\
+                     #[cfg(not(loom))]\nmod model;\n#[cfg(loom)]\ndeclare!(model);\n",
+                ),
+                (model, ""),
+            ],
+            "model::t",
+            Ok(None),
+        ),
+        (
+            "a macro of the file named with U+212A and invoked with `K`",
+            vec![(
+                TREE,
+                "macro_rules! ma\u{212a}e { () => { #[path = \"actual.rs\"] mod model; }; }\n\
+                 mod group { maKe!(); }\n",
+            )],
+            "group::model::t",
+            Ok(None),
+        ),
+        (
+            "a macro of the file that declares an optional argument by a path",
+            vec![(
+                TREE,
+                "macro_rules! declare { ($($n:ident)?) => { #[path = \"real.rs\"] mod $($n)?; }; }\n\
+                 mod g { declare!(model); }\n",
+            )],
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a declaration in a file that defines no macro",
+            vec![(TREE, "mod model;\n"), (model, "")],
+            "model::t",
+            found(model),
+        ),
+        (
+            "a declaration beside a macro of the file whose tokens hold no `mod`",
+            vec![
+                (
+                    TREE,
+                    "macro_rules! emit { () => { fn made() {} }; }\nemit!();\nmod model;\n",
+                ),
+                (model, ""),
+            ],
+            "model::t",
+            found(model),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
     }
-    let emitted = |invoked: &str| {
+    let emitted = |held: &str, invoked: &str| {
         let declared = format!(
-            "macro_rules! emit {{ () => {{ mod model {{}} }}; }}\n#[cfg(loom)]\n{invoked}!();\n\
+            "macro_rules! emit {{ () => {{ {held} }}; }}\n#[cfg(loom)]\n{invoked}!();\n\
              #[cfg(not(loom))]\nmod model;\n"
         );
         recorded(vec![(TREE, declared.leak()), (model, "")], "model::t")
     };
-    let (found, asked) = emitted("emit");
-    assert_eq!(found, Ok(None));
-    assert_eq!(asked, [TREE]);
-    let (found, asked) = emitted("other");
+    for invoked in ["emit", "other"] {
+        let (found, asked) = emitted("mod model {}", invoked);
+        assert_eq!(found, Ok(None), "{invoked}");
+        assert_eq!(asked, [TREE], "{invoked}");
+    }
+    let (found, asked) = emitted("fn made() {}", "emit");
     assert_eq!(found, Ok(Some(model.to_owned())));
     assert!(asked.iter().any(|path| path == model), "{asked:?}");
     let (_scratch, root, crate_dir) = scratch_crate("sources-climbing");
