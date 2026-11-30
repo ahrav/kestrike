@@ -213,6 +213,7 @@ fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
     let scratch = kestrike_tools::temp_dir::make_temp_dir("kestrike-tools-measure-", &parent)
         .expect("the scratch directory is made");
     let made = read(&golden("workload.json"));
+    let mut runs = Vec::new();
     for (name, length, status) in [("edge.json", 1 << 20, 0), ("past.json", (1 << 20) + 1, 1)] {
         let path = scratch.join(name);
         let mut bytes = made.clone();
@@ -224,10 +225,16 @@ fn the_read_limit_admits_a_file_at_one_mebibyte_and_refuses_one_byte_more() {
             .and_then(|mut file| std::io::Write::write_all(&mut file, &bytes))
             .expect("the padded file is written");
         let run = tape_of(&path, SEED);
-        assert_eq!(run.status.code(), Some(status), "{name}");
         fs::remove_file(&path).expect("the padded file is removed");
+        runs.push((name, status, run));
     }
     fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    for (name, status, run) in runs {
+        assert_eq!(run.status.code(), Some(status), "{name}");
+        let text = String::from_utf8_lossy(&run.stderr);
+        let refused = text.contains("longer than 1048576 bytes");
+        assert_eq!(refused, status == 1, "{name}: {text}");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -309,6 +316,9 @@ fn a_usage_fault_exits_2_with_no_output() {
             "{args:?}: {text}"
         );
     }
+    let run = tool(&["tape", "--seed", SEED, "--workload", "--seed"]);
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(text.contains("\"--workload\" takes a value"), "{text}");
 }
 
 fn sealed() -> Vec<String> {
@@ -347,7 +357,14 @@ fn identifier(text: &str) -> String {
 fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Result<(), String> {
     let stem = file.strip_suffix(".rs").expect("a Rust file");
     let submodule = file != "mod.rs" && file != "measure_tape.rs";
-    let mut words = vec!["extern crate", "super::super", "#[path", "include!"];
+    let mut words = vec![
+        "extern crate",
+        "super::super",
+        "#[path",
+        "include!",
+        "include_str!",
+        "include_bytes!",
+    ];
     if !submodule {
         words.push("super::");
     }
@@ -377,9 +394,19 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
             }
         }
         let code = line.trim_start();
-        let os = ["target_os", "target_family", "unix", "windows"];
-        let cfg = code.contains("cfg") && os.iter().any(|word| code.contains(word));
-        let declared = code.strip_prefix("pub mod ").or(code.strip_prefix("mod "));
+        let targets = ["target_os", "target_family", "target_vendor", "target_env"];
+        let os = ["unix", "windows"];
+        let cfg = targets.iter().any(|word| code.contains(word))
+            || (code.contains("cfg") && os.iter().any(|word| code.contains(word)));
+        let visible = match code.strip_prefix("pub(") {
+            Some(rest) => rest.split_once(") ").map_or(rest, |(_, item)| item),
+            None => code.strip_prefix("pub ").unwrap_or(code),
+        };
+        let used = identifier(visible.strip_prefix("use ").unwrap_or(""));
+        if outside.contains(&used) {
+            return Err(format!("line {number} uses the crate {used}"));
+        }
+        let declared = visible.strip_prefix("mod ");
         let module = declared
             .and_then(|rest| rest.strip_suffix(';'))
             .is_some_and(|name| {
@@ -428,6 +455,13 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "extern crate libc;",
         "let x = crate::args::Reader::new();",
         "mod json;",
+        "pub(crate) mod helper;",
+        "use regex as re;",
+        "use sha2 as digest;",
+        "    target_os = \"linux\",",
+        "use libc;",
+        "pub(crate) use sha2;",
+        "include_str!(\"../../Cargo.toml\");",
     ] {
         assert!(scanned(planted, "tape.rs").is_err(), "{planted}");
     }

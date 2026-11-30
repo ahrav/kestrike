@@ -39,7 +39,10 @@ fn classes(weights: &[u64]) -> impl Fn(u64, u64) -> usize {
         })
         .collect();
     let total = running[running.len() - 1];
-    move |seed, key| running.partition_point(|&sum| sum <= draw(seed, 4, key) % total)
+    move |seed, key| {
+        let point = draw(seed, 4, key) % total;
+        running.partition_point(|&sum| sum <= point)
+    }
 }
 
 fn open_rows(workload: &Workload) -> u64 {
