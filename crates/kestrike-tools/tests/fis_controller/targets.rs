@@ -52,7 +52,7 @@ fn answer(row: &Object) -> Answer {
         Some("<unset>") => None,
         Some("<absent>") => Some(path.as_os_str()),
         written => {
-            let default = format!("format=3\nnvme.volume={VOLUME}\n");
+            let default = format!("format=4\nnvme.volume={VOLUME}\n");
             scratch.file("mappings", written.unwrap_or(&default).as_bytes());
             Some(path.as_os_str())
         }
@@ -445,7 +445,7 @@ fn check(
     let scratch = Scratch::new("targets-check");
     let mappings = scratch.file(
         "mappings",
-        format!("format=3\nnvme.volume={VOLUME}\n").as_bytes(),
+        format!("format=4\nnvme.volume={VOLUME}\n").as_bytes(),
     );
     let operator = check_operator(contract).expect("the contract is admitted");
     let profile = member(file, &["profiles", name]);
@@ -799,7 +799,7 @@ fn describe_under(
     let scratch = Scratch::new("targets-under");
     let mappings = scratch.file(
         "mappings",
-        format!("format=3\nnvme.volume={VOLUME}\n").as_bytes(),
+        format!("format=4\nnvme.volume={VOLUME}\n").as_bytes(),
     );
     let operator = check_operator(contract).expect("the contract is admitted");
     let file = profiles();

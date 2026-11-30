@@ -219,7 +219,7 @@ impl Scene {
         let scratch = Scratch::new(label);
         let mappings = scratch.file(
             "mappings",
-            format!("format=3\nnvme.volume={VOLUME}\nnvme.bdf=0000:00:1f.0\n").as_bytes(),
+            format!("format=4\nnvme.volume={VOLUME}\nnvme.bdf=0000:00:1f.0\n").as_bytes(),
         );
         let mut profiles = profiles();
         if let Value::Object(file) = &mut profiles

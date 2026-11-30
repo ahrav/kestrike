@@ -281,7 +281,7 @@ impl Fixture {
         plant(&bin.join("python3"), "python3", &starts);
         scratch.file(
             "mappings",
-            format!("format=3\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n").as_bytes(),
+            format!("format=4\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n").as_bytes(),
         );
         let mut hardware =
             value(&fs::read_to_string(hardware_manifest()).expect("the manifest reads"));

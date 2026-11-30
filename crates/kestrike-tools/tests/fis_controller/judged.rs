@@ -184,7 +184,7 @@ fn a_credited_lane_receipt_holds_only_when_the_judge_validates_it_under_the_laun
     let mappings = object(vec![
         ("path", string(&mappings_path)),
         ("sha256", string(&"0".repeat(64))),
-        ("format", string("3")),
+        ("format", string("4")),
     ]);
     let shown = format!(
         "records mappings {}, not the launched",
