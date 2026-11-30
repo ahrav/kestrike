@@ -19,7 +19,7 @@ fn each_condition_refuses_the_frame_alone() {
     let qualification = qualification();
     check_frame(&mut tree.sources(), frame(), &qualification)
         .unwrap_or_else(|refusal| panic!("the committed frame checks: {refusal}"));
-    for row in rows("conditions") {
+    for row in rows("conditions").iter().chain(rows("parts")) {
         let mut document = frame().clone();
         edited(
             &mut document,

@@ -117,10 +117,10 @@ fn listed(texts: impl IntoIterator<Item = Text>) -> String {
     ))
 }
 
-/// `check_term` requires `term` to hold every key of [`TERM_KEYS`] and only keys of `keys`, which
-/// the caller gives in ascending order. It then checks the unit, estimand, and evidence kinds,
-/// refuses a timing unit paired with simulation evidence, requires one source for each kind and
-/// checks each source in document order with [`source_problem`].
+/// `check_term` requires `term` to hold every key of [`TERM_KEYS`] and only keys of `keys`. It then
+/// checks the unit, estimand, and evidence kinds, refuses a timing unit paired with simulation
+/// evidence, requires one source for each kind and checks each source in document order with
+/// [`source_problem`].
 ///
 /// # Errors
 ///
@@ -132,6 +132,15 @@ pub fn check_term(
     term: &Value,
     keys: &[&str],
 ) -> Result<(), Refusal> {
+    checked_term(sources, name, term, keys).map(|_| ())
+}
+
+fn checked_term<'a>(
+    sources: &mut Sources,
+    name: &Text,
+    term: &'a Value,
+    keys: &[&str],
+) -> Result<&'a Object, Refusal> {
     let members = object(term).filter(|members| {
         members
             .iter()
@@ -142,7 +151,7 @@ pub fn check_term(
         return Err(malformed(&text!(
             name,
             " has other keys than ",
-            listed(keys.iter().map(|key| Text::from(*key))),
+            listed(sorted(keys).into_iter().map(Text::from)),
             " or lacks one"
         )));
     };
@@ -194,7 +203,14 @@ pub fn check_term(
             return Err(malformed(&text!(name, " ", kind, " source: ", problem)));
         }
     }
-    Ok(())
+    Ok(members)
+}
+
+fn sorted<'a>(keys: &[&'a str]) -> Vec<&'a str> {
+    let mut sorted = keys.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
 }
 
 /// `kinds` returns the evidence kinds of a nonempty list of distinct texts drawn from [`EVIDENCE`].
@@ -282,7 +298,10 @@ pub fn check_frame(
         })?;
     let (n_max, e_max_of) = (at(recovery, "n_max"), at(recovery, "e_max"));
     need(
-        equal(at(envelope, "n_max"), n_max) && equal(e_max, e_max_of),
+        equal(
+            &Value::Array(vec![at(envelope, "n_max").clone(), e_max.clone()]),
+            &Value::Array(vec![n_max.clone(), e_max_of.clone()]),
+        ),
         || {
             text!(
                 "the envelope's n_max and e_max differ from the qualification's ",
@@ -294,11 +313,14 @@ pub fn check_frame(
     )?;
     let mut bad = Vec::new();
     for (key, value) in envelope.iter() {
+        if matches!(value, Value::Null) {
+            continue;
+        }
         let test = key
             .to_str()
             .and_then(|key| VALUES.get(key))
             .ok_or_else(|| Refusal::fault(text!("no value test holds the key ", key.repr())))?;
-        if !matches!(value, Value::Null) && !test(value) {
+        if !test(value) {
             bad.push(key.clone());
         }
     }
@@ -319,15 +341,18 @@ pub fn check_frame(
             "the population is no object with a manifest",
         )));
     };
-    if !matches!(manifest, Value::Null) {
-        populated(sources, manifest, at(envelope, "workload_sha256"))?;
+    let workload = at(envelope, "workload_sha256");
+    match manifest {
+        Value::Null => need(
+            matches!(workload, Value::Null),
+            said(
+                "the envelope declares a workload_sha256 without a population manifest that holds it",
+            ),
+        )?,
+        _ => check_population(sources, manifest, workload)?,
     }
-    need(
-        !matches!(manifest, Value::Null) || matches!(at(envelope, "workload_sha256"), Value::Null),
-        said("the envelope declares a workload_sha256 without a population manifest that holds it"),
-    )?;
-    terms(sources, frame)?;
-    tables(document, frame, qualification)?;
+    let fields = check_terms(sources, frame)?;
+    check_tables(document, frame, fields, qualification)?;
     let mut items: Vec<Text> = envelope
         .iter()
         .filter(|(_, value)| matches!(value, Value::Null))
@@ -365,17 +390,19 @@ fn classed(classes: &Value) -> bool {
         && classes
             .iter()
             .zip(CLASSES)
-            .all(|((name, class), (_, role))| {
-                object(class).is_some_and(|class| {
-                keys_are(class, &["cold", "meaning", "role"])
-                    && matches!(at(class, "cold"), Value::Bool(cold) if *cold == (*name == COLD))
-                    && equal(at(class, "role"), &string(role))
-                    && text(at(class, "meaning"))
-            })
-            })
+            .all(|((name, class), (_, role))| class_of(class, *name == COLD, role))
 }
 
-fn populated(sources: &Sources, manifest: &Value, workload: &Value) -> Result<(), Refusal> {
+fn class_of(class: &Value, cold: bool, role: &str) -> bool {
+    object(class).is_some_and(|class| {
+        keys_are(class, &["cold", "meaning", "role"])
+            && matches!(at(class, "cold"), Value::Bool(found) if *found == cold)
+            && equal(at(class, "role"), &string(role))
+            && text(at(class, "meaning"))
+    })
+}
+
+fn check_population(sources: &Sources, manifest: &Value, workload: &Value) -> Result<(), Refusal> {
     let named = object(manifest)
         .filter(|manifest| keys_are(manifest, &["path", "sha256"]))
         .and_then(|manifest| match manifest.get("path") {
@@ -411,7 +438,7 @@ fn populated(sources: &Sources, manifest: &Value, workload: &Value) -> Result<()
     )
 }
 
-fn terms(sources: &mut Sources, frame: &Object) -> Result<(), Refusal> {
+fn check_terms<'a>(sources: &mut Sources, frame: &'a Object) -> Result<&'a Object, Refusal> {
     let censoring = object(&RULES).map_or(&Value::Null, |rules| at(rules, "censoring"));
     let arrival = object(at(frame, "arrival")).is_some_and(|arrival| {
         keys_are(arrival, &ARRIVAL_KEYS)
@@ -449,8 +476,7 @@ fn terms(sources: &mut Sources, frame: &Object) -> Result<(), Refusal> {
         need(SNAKE.fullmatch(name), || {
             text!("field name ", name.repr(), " is not lower snake case")
         })?;
-        check_term(sources, name, field, &FIELD_KEYS)?;
-        let field = checked(field)?;
+        let field = checked_term(sources, name, field, &FIELD_KEYS)?;
         let direction = at(field, "direction");
         need(
             equal(direction, &string("lower")) || equal(direction, &string("higher")),
@@ -471,8 +497,8 @@ fn terms(sources: &mut Sources, frame: &Object) -> Result<(), Refusal> {
             )
         })?;
     }
-    let levels = checked(at(fields, RETAINED))?;
-    need(equal(at(levels, "levels"), &levels_of()), || {
+    let levels = object(at(fields, RETAINED)).map_or(&Value::Null, |field| at(field, "levels"));
+    need(equal(levels, &levels_of()), || {
         text!(RETAINED, " levels are not [50, 90, 99]")
     })?;
     let stages =
@@ -481,8 +507,8 @@ fn terms(sources: &mut Sources, frame: &Object) -> Result<(), Refusal> {
         return Err(malformed(&text!("the stages are not ", STAGES_WRITTEN)));
     };
     for (name, stage) in stages.iter() {
-        check_term(sources, name, stage, &TERM_KEYS)?;
-        need(equal(at(checked(stage)?, "unit"), &string("s")), || {
+        let stage = checked_term(sources, name, stage, &TERM_KEYS)?;
+        need(equal(at(stage, "unit"), &string("s")), || {
             text!("stage ", name, " is not in seconds")
         })?;
     }
@@ -497,27 +523,21 @@ fn terms(sources: &mut Sources, frame: &Object) -> Result<(), Refusal> {
         need(SNAKE.fullmatch(name), || {
             text!("calibration term ", name.repr(), " is not lower snake case")
         })?;
-        check_term(sources, name, term, &TERM_KEYS)?;
-        need(
-            equal(at(checked(term)?, "evidence"), &strings(&["hardware"])),
-            || {
-                text!(
-                    "calibration term ",
-                    name,
-                    " is measured on other evidence than hardware"
-                )
-            },
-        )?;
+        let term = checked_term(sources, name, term, &TERM_KEYS)?;
+        need(equal(at(term, "evidence"), &strings(&["hardware"])), || {
+            text!(
+                "calibration term ",
+                name,
+                " is measured on other evidence than hardware"
+            )
+        })?;
     }
     let mut terms = fields.clone();
     for (name, stage) in stages.iter() {
         terms.insert(name.clone(), stage.clone());
     }
-    check_comparison(at(frame, "comparison"), &terms)
-}
-
-fn checked(term: &Value) -> Result<&Object, Refusal> {
-    object(term).ok_or_else(|| Refusal::fault(Text::from("a checked term is no object")))
+    check_comparison(at(frame, "comparison"), &terms)?;
+    Ok(fields)
 }
 
 fn levels_of() -> Value {
@@ -541,22 +561,22 @@ fn controlled(controls: &Value) -> bool {
     let Some(controls) = object(controls) else {
         return false;
     };
-    let Some(rows) = controls
-        .iter()
-        .map(|(_, control)| object(control))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return false;
-    };
     controls.len() == CONTROLS.len()
+        && controls
+            .iter()
+            .all(|(_, control)| object(control).is_some_and(|control| text(at(control, "meaning"))))
         && CONTROLS.iter().all(|(name, expected)| {
             object(at(controls, name))
                 .is_some_and(|control| equal(at(control, "expected"), &string(expected)))
         })
-        && rows.iter().all(|control| text(at(control, "meaning")))
 }
 
-fn tables(document: &Value, frame: &Object, qualification: &Value) -> Result<(), Refusal> {
+fn check_tables(
+    document: &Value,
+    frame: &Object,
+    fields: &Object,
+    qualification: &Value,
+) -> Result<(), Refusal> {
     let floors = object(at(frame, "floors")).filter(|floors| {
         keys_are(floors, &["edge", "example", "quantile", "quantiles"])
             && object(&FLOORS).is_some_and(|counts| {
@@ -597,7 +617,7 @@ fn tables(document: &Value, frame: &Object, qualification: &Value) -> Result<(),
         text!("the retired axes are not ", RETIRED_WRITTEN)
     })?;
     let mut hits = Vec::new();
-    for (name, _) in checked(at(frame, "fields"))?.iter() {
+    for (name, _) in fields.iter() {
         let name_of = name
             .to_str()
             .ok_or_else(|| Refusal::fault(text!("the field name ", name.repr(), " is no UTF-8")))?;
@@ -621,11 +641,7 @@ fn tables(document: &Value, frame: &Object, qualification: &Value) -> Result<(),
         text!("the frame pins another hit gate than ", repr(&expected))
     })?;
     let found = fixed(RecordKind::Frame, document)?;
-    let pinned = FIXED
-        .iter()
-        .find(|(kind, _)| *kind == RecordKind::Frame.name())
-        .map(|(_, digest)| *digest)
-        .ok_or_else(|| Refusal::fault(Text::from("no fixed digest names the frame")))?;
+    let pinned = FIXED[RecordKind::Frame as usize].1;
     need(found == pinned, || {
         text!(
             "the frame changes content this script fixes: it hashes to ",

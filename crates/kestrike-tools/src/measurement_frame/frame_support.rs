@@ -135,7 +135,7 @@ pub(crate) fn records(row: &Value) -> (Records, Value) {
     (records, log)
 }
 
-fn next_version(document: &mut Value) {
+pub(crate) fn next_version(document: &mut Value) {
     let version = object(document)
         .get_mut("version")
         .expect("the record holds a version");
@@ -147,7 +147,7 @@ fn next_version(document: &mut Value) {
     );
 }
 
-fn at_path<'a>(document: &'a mut Value, path: &[&str]) -> &'a mut Object {
+pub(crate) fn at_path<'a>(document: &'a mut Value, path: &[&str]) -> &'a mut Object {
     path.iter().fold(object(document), |parent, key| {
         object(
             parent
@@ -157,15 +157,15 @@ fn at_path<'a>(document: &'a mut Value, path: &[&str]) -> &'a mut Object {
     })
 }
 
-fn float(value: f64) -> Value {
+pub(crate) fn float(value: f64) -> Value {
     Value::Float(value)
 }
 
-fn integer(value: u64) -> Value {
+pub(crate) fn integer(value: u64) -> Value {
     Value::Integer(Integer::from(value))
 }
 
-fn text_value(text: &str) -> Value {
+pub(crate) fn text_value(text: &str) -> Value {
     Value::String(Text::from(text))
 }
 
@@ -219,6 +219,7 @@ pub(crate) struct Tree {
     _scratch: Scratch,
     root: PathBuf,
     stand_ins: Replayed,
+    replied: Vec<String>,
 }
 
 fn made(directory: &Path) {
@@ -305,6 +306,7 @@ impl Tree {
         made(&root);
         let stand_ins = replayed(&scratch.0);
         let mut manifests = BTreeSet::new();
+        let mut replied = Vec::new();
         for (path, symbols) in anchors(frame) {
             let mut content = format!("{path}\n");
             for symbol in &symbols {
@@ -312,6 +314,7 @@ impl Tree {
                 content.push('\n');
             }
             let digest = hexdigest(content.as_bytes());
+            replied.push(digest.clone());
             let extra = rows
                 .iter()
                 .filter(|(at, _)| *at == path)
@@ -353,7 +356,24 @@ impl Tree {
             _scratch: scratch,
             root,
             stand_ins,
+            replied,
         }
+    }
+
+    pub(crate) fn unread(&self) -> Vec<String> {
+        let mut listed = String::new();
+        for log in [&self.stand_ins.rust_log, &self.stand_ins.python_log] {
+            match std::fs::read_to_string(log) {
+                Ok(text) => listed.push_str(&text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("{}: {error}", log.display()),
+            }
+        }
+        self.replied
+            .iter()
+            .filter(|digest| !listed.lines().any(|line| line == digest.as_str()))
+            .cloned()
+            .collect()
     }
 
     pub(crate) fn committed(rows: &[(&str, &str)], files: &[(&str, &[u8])]) -> Self {
@@ -383,9 +403,9 @@ pub(crate) fn name(row: &Value) -> String {
 }
 
 /// `expected` writes the row's recorded refusal with `{qualification}` as [`canonical`] of
-/// `qualification`. When the resulting sentence contains `{found}`, `expected` replaces `{found}`
-/// and `{fixed}`, respectively, with the fixed digest of the row's edited record in `records` and
-/// that kind's digest in [`FIXED`].
+/// `qualification`. When the resulting sentence contains `{found}`, `expected` asserts that the
+/// fixed digest of the row's edited record in `records` is the row's recorded `found`, then
+/// replaces `{found}` and `{fixed}` with that digest and that kind's digest in [`FIXED`].
 pub(crate) fn expected(row: &Value, records: &Records, qualification: &Value) -> String {
     let members = members(row);
     let recorded = string(members.get("refusal").expect("a row records its refusal")).to_string();
@@ -396,10 +416,9 @@ pub(crate) fn expected(row: &Value, records: &Records, qualification: &Value) ->
             .find(|kind| members.get(kind.name()).is_some())
             .expect("the row edits a record");
         let found = fixed(kind, records.get(kind).document()).expect("the edited record is fixed");
-        let (_, pinned) = FIXED
-            .iter()
-            .find(|(named, _)| *named == kind.name())
-            .expect("each kind has a fixed digest");
+        let script = string(members.get("found").expect("the row records its digest")).to_string();
+        assert_eq!(found, script, "{}: the fixed digest", name(row));
+        let pinned = FIXED[kind as usize].1;
         sentence = sentence
             .replace("{found}", &found)
             .replace("{fixed}", pinned);
