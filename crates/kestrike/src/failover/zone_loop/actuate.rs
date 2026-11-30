@@ -9,9 +9,13 @@
 //!   together; an attach or detach step spends a call only when it sends a request, and a replacement's create
 //!   spends one write and one call before its provider call. An attachment listing read
 //!   (`ControlPlane::attachments`) spends no call. A step past a budget waits for the next tick. After the planned
-//!   steps `actuate` repeats the unfinished retirement of each volume a flip of this loop displaced
-//!   (RETIRE-DISPLACED in `zone_loop::replace`), one write each from the tick's remaining writes, under either zone
-//!   hold and with no `Outcome`.
+//!   steps of the view's shards `actuate` repeats the unfinished retirement of each volume a flip of this loop
+//!   displaced (RETIRE-DISPLACED in `zone_loop::replace`), one write each from the tick's remaining writes, under
+//!   either zone hold and with no `Outcome`.
+//!   The release the plan gives a census entry outside the view (DIRECTORY-SCOPE in `zone_loop::plan`) runs after
+//!   those retirements, so it takes a write only when the view's shards and the retirements leave one, and waits
+//!   with `Budget` otherwise. The census keeps some of these entries for good, and their release then waits on
+//!   every tick.
 //!   The write of a correlated hold (`plan::hold_due`) is the write budget's exception: it consumes one write if
 //!   available and proceeds even at zero.
 //! - WRITE-YIELD: a write step that was charged a write and did not advance is tried. In a call whose plan holds
@@ -25,7 +29,8 @@
 //!   or behind its shard's stop stays. The tried steps are process memory, so the first call of a process runs in
 //!   plan order. A shard that enrolls for a fresh need yields nothing: its write steps keep their plan positions,
 //!   ahead of the write steps the plan puts behind them, so its write that fails on every tick takes a write on
-//!   every tick.
+//!   every tick. The release of a census entry outside the view is no step of this rule: it is not counted among
+//!   the plan's write steps, is never a tried step, and runs last in every call.
 //! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then every other attach
 //!   of a fresh need and every detach; then every other attach. Within a band the step whose last request is
@@ -83,12 +88,11 @@ use crate::failover::standbys::{
     Attach, Entry, Need, Population, Refusal as PopulationRefusal, Slot,
 };
 use crate::failover::zone_loop::ZoneLoop;
-use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{
     Observation, ShardRecords, ShardView, ZoneView, active_in,
 };
-use crate::failover::zone_loop::plan::{Step, Survey, displaced, hold_due, pending};
+use crate::failover::zone_loop::plan::{Step, Survey, displaced, drained, hold_due, pending};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::{AttachRefusal, AttachReply, Attacher, RequestSink};
 use crate::failover::zone_loop::status::ShardState;
@@ -311,6 +315,13 @@ fn writes(step: &Step) -> bool {
     !matches!(step, Step::Attach { .. } | Step::Detach { .. })
 }
 
+/// Whether `step` is the release the plan gives a census entry whose shard is outside `view` (DIRECTORY-SCOPE in
+/// `zone_loop::plan`). The plan releases a shard of the view only by the shard's read records.
+fn outside(view: &ZoneView, step: &Step) -> bool {
+    let listed = |shard: Shard| view.shards.iter().any(|held| held.shard == shard);
+    matches!(step, Step::Release { shard, .. } if !listed(*shard))
+}
+
 /// The tick's remaining store-writing steps and its remaining attach and detach requests.
 pub(super) struct Budget {
     writes: u32,
@@ -355,12 +366,13 @@ pub(super) struct Tick<'a> {
 }
 
 impl Tick<'_> {
+    /// The loss evidence a reservation or a release of `shard`'s census entry takes for `host`: the host reads
+    /// `Lost`, the survey's records of the shard show that it yields the slot (DRAIN-YIELDS, `plan::drained`), or
+    /// this call ended its attach of the shard's active volume.
     fn lost(&self, shard: Shard, host: Host) -> bool {
-        let held = records(self.view, shard).map(|held| &held.active);
-        let entry = self.view.directory.host(host);
-        let retiring = entry.is_some_and(|entry| entry.state != DirectoryState::Active);
-        let unattached = held.is_some_and(|held| held.live(host).is_none());
-        lost(self.view, host) || (retiring && unattached) || self.ended.contains(&(shard, host))
+        let held = records(self.view, shard);
+        let yields = held.is_some_and(|held| drained(self.view, held, host));
+        lost(self.view, host) || yields || self.ended.contains(&(shard, host))
     }
 }
 
@@ -407,7 +419,19 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut outcomes: Vec<Option<Outcome>> = vec![None; steps.len()];
         self.tried.retain(|(tried, _)| steps.contains(tried));
         let order = self.order(survey, view);
-        for at in self.yielding(survey, order) {
+        let (last, first): (Vec<usize>, Vec<usize>) = (self.yielding(survey, view, order))
+            .into_iter()
+            .partition(|&at| outside(view, &steps[at]));
+        // `None` is the place of RETIRE-DISPLACED: behind the steps of the view's shards and ahead of the release of
+        // a census entry outside the view, which so takes a write only when both leave one.
+        let run = (first.into_iter().map(Some))
+            .chain([None])
+            .chain(last.into_iter().map(Some));
+        for at in run {
+            let Some(at) = at else {
+                self.retire_displaced(view, &mut budget);
+                continue;
+            };
             let step = steps[at];
             let shard = step.shard();
             let spent = match step {
@@ -444,7 +468,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 (verdict, reply, reclaim, None)
             };
             self.count(step, verdict, reply, reclaim);
-            if ran && writes(&step) {
+            if ran && writes(&step) && !outside(view, &step) {
                 self.tried.retain(|(tried, _)| *tried != step);
                 if budget.writes < left && verdict != Verdict::Advance {
                     self.tried.push((step, survey.status.tick));
@@ -464,7 +488,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
-        self.retire_displaced(view, &mut budget);
         self.deploy(survey, now_us, effects);
         Ok(outcomes.into_iter().flatten().collect())
     }
@@ -528,11 +551,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// WRITE-YIELD: `order` with the yielding write steps moved after every other step, when the plan holds more
     /// write steps than `writes_per_tick`. A shard yields from its first tried write step on: that step and the
     /// shard's later write steps, in plan order. Yielding shards run in the order of the last charged call of
-    /// their first tried step, the least recent first. A shard that enrolls for a fresh need keeps its places.
-    fn yielding(&self, survey: &Survey, order: Vec<usize>) -> Vec<usize> {
+    /// their first tried step, the least recent first. A shard that enrolls for a fresh need keeps its places. The
+    /// release of a census entry outside `view` is no write step of this count.
+    fn yielding(&self, survey: &Survey, view: &ZoneView, order: Vec<usize>) -> Vec<usize> {
         let steps = &survey.plan.steps;
         let budget = self.bounds.config().writes_per_tick as usize;
-        if self.tried.is_empty() || steps.iter().filter(|step| writes(step)).count() <= budget {
+        let counted = |step: &&Step| writes(step) && !outside(view, step);
+        if self.tried.is_empty() || steps.iter().filter(counted).count() <= budget {
             return order;
         }
         let mut yields: BTreeMap<Shard, (u64, usize)> = BTreeMap::new();

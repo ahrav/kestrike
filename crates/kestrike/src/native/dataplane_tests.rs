@@ -9,7 +9,9 @@ use super::dataplane::{
 use super::dma::{DmaMode, DmaReport, IovaMode};
 use super::ena::{Llq, PortReport};
 use super::env::PciAddress;
-use crate::bind::{Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, WcManifest, WcModule};
+use crate::bind::{
+    DeviceKind, Eni, EniBinding, Host, Mappings, NetState, NvmeBinding, WcManifest, WcModule,
+};
 use crate::net::envelope::{HostBudget, OwnerDemand, Supported, check};
 
 fn mappings(volume: bool) -> Mappings {
@@ -35,6 +37,9 @@ fn mappings(volume: bool) -> Mappings {
             capacity: 1 << 30,
             original_driver: "nvme".into(),
             original_override: None,
+            kind: DeviceKind::Ebs,
+            serial: "vol0123".into(),
+            pci: (0x1d0f, 0x8061),
         }),
         eni: Some(EniBinding {
             eni: Eni {
