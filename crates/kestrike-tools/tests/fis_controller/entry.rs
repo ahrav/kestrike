@@ -231,6 +231,81 @@ fn a_custody_directory_whose_group_and_other_bits_are_set_is_accepted_and_the_ru
     drop(holder);
 }
 
+fn spelled(args: &mut [OsString], option: &str, path: OsString) {
+    let at = args
+        .iter()
+        .position(|arg| arg == option)
+        .expect("the words name the option");
+    args[at + 1] = path;
+}
+
+#[test]
+fn the_files_the_entry_opens_are_named_in_their_pure_form() {
+    let fixture = Fixture::new("entry-pure");
+    let dir = fixture.state.display().to_string();
+    let environ = fixture.environ(&[("KESTRIKE_HARDWARE_PLATFORM", Some("none".into()))]);
+    let platform = enter(&table_args(&fixture, &Inputs::base()), &environ);
+    assert_eq!(platform.code, Some(2), "{platform:?}");
+    for (option, name) in [
+        ("--operator", "operator.json"),
+        ("--manifest", "fis-profiles.json"),
+        ("--hardware-manifest", "hardware-profiles.json"),
+    ] {
+        for path in [
+            format!("{dir}/./{name}"),
+            format!("{dir}//{name}"),
+            format!("{dir}/{name}/"),
+        ] {
+            let mut args = table_args(&fixture, &Inputs::base());
+            spelled(&mut args, option, path.clone().into());
+            let entered = enter(&args, &environ);
+            assert_eq!(entered, platform, "{option} {path}");
+        }
+    }
+    let environ = fixture.environ(&[]);
+    for (option, shown) in [
+        ("--operator", None),
+        ("--manifest", None),
+        ("--hardware-manifest", Some(())),
+    ] {
+        let mut args = table_args(&fixture, &Inputs::base());
+        spelled(&mut args, option, format!("{dir}/./missing.json").into());
+        let entered = enter(&args, &environ);
+        let named = format!("No such file or directory: '{dir}/missing.json'");
+        let expected = match shown {
+            None => format!("rejected input: FileNotFoundError: [Errno 2] {named}\n"),
+            Some(()) => format!(
+                "rejected input: Rejected: the hardware manifest {dir}/./missing.json is unusable: \
+                 [Errno 2] {named}\n"
+            ),
+        };
+        assert_eq!(
+            (entered.code, entered.out.as_str()),
+            (Some(2), expected.as_str()),
+            "{option}"
+        );
+        no_call(&fixture, option);
+    }
+    let custody = fixture.at("custody");
+    fs::create_dir(&custody).expect("the custody directory is made");
+    let holder = fs::File::create(custody.join("fis.lock")).expect("the lock opens");
+    holder.lock().expect("the lock is taken");
+    let mut args = table_args(&fixture, &Inputs::base());
+    spelled(&mut args, "--custody", format!("{dir}/./custody").into());
+    let entered = enter(&args, &environ);
+    assert_eq!(
+        (entered.code, entered.out.as_str()),
+        (
+            Some(4),
+            format!(
+                "another sweep or FIS controller holds this host through {dir}/custody/fis.lock\n"
+            )
+            .as_str()
+        )
+    );
+    drop(holder);
+}
+
 #[test]
 fn a_signal_recorded_before_a_rejection_stays_in_the_record_and_the_rejection_exits_2() {
     let fixture = Fixture::new("entry-signal-rejected");
@@ -273,6 +348,62 @@ fn help_ahead_of_the_command_s_word_exits_0_with_the_help_on_standard_output() {
     assert_eq!(
         entered.error_line(),
         Some("argument command: invalid choice: 'sweep' (choose from 'episode', 'campaign')")
+    );
+}
+
+#[test]
+fn a_separator_ahead_of_the_command_s_word_is_read_as_the_word() {
+    let invalid = "argument command: invalid choice: '--' (choose from 'episode', 'campaign')";
+    let rows: [(&[&str], &str); 5] = [
+        (
+            &["--", "episode", "--operator", "x", "--profile", "p"],
+            invalid,
+        ),
+        (&["--", "campaign", "--operator", "x"], invalid),
+        (&["--", "--"], invalid),
+        (
+            &["-x", "--", "episode", "--operator", "x", "--profile", "p"],
+            invalid,
+        ),
+        (&["--"], "the following arguments are required: command"),
+    ];
+    for (words, line) in rows {
+        let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        let entered = enter(&args, &Vec::new());
+        assert_eq!(entered.code, Some(2), "{words:?}");
+        assert_eq!(entered.out, "", "{words:?}");
+        assert_eq!(entered.error_line(), Some(line), "{words:?}");
+    }
+}
+
+#[test]
+fn a_budget_spelled_in_other_decimal_digits_reads_as_its_ascii_twin() {
+    let fixture = Fixture::new("entry-budget-digits");
+    let environ = fixture.environ(&[]);
+    let mut inputs = Inputs::base();
+    inputs.names = vec![Text::from("fis-read-latency"), Text::from("fis-pause")];
+    let mut ran = Vec::new();
+    for spelled in ["1", "\u{661}", "\u{967}"] {
+        let mut args = table_args(&fixture, &inputs);
+        args.extend(["--budget-seconds".into(), spelled.into()]);
+        let entered = enter(&args, &environ);
+        assert_eq!(entered.code, Some(2), "{spelled}: {entered:?}");
+        assert!(
+            entered.out.ends_with(" s, past the 1 s budget\n"),
+            "{spelled}: {entered:?}"
+        );
+        no_call(&fixture, spelled);
+        ran.push(entered);
+    }
+    assert_eq!(ran[0], ran[1]);
+    assert_eq!(ran[0], ran[2]);
+    let mut args = table_args(&fixture, &inputs);
+    args.extend(["--budget-seconds".into(), "1x".into()]);
+    let entered = enter(&args, &environ);
+    assert_eq!(entered.code, Some(2));
+    assert_eq!(
+        entered.error_line(),
+        Some("argument --budget-seconds: invalid int value: '1x'")
     );
 }
 

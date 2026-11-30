@@ -15,7 +15,7 @@ use super::profiles::{Manifest, check_attachments, check_episode, check_manifest
 use super::seam::Seam;
 use super::seconds::Seconds;
 use super::system::Real;
-use super::whole::make_directory;
+use super::whole::{make_directory, pure};
 use crate::args::Parsed;
 use crate::environ::{self, Environ};
 use crate::hardware_host::{
@@ -173,24 +173,24 @@ fn checked<S: Seam>(
             format!("{nanoseconds:.0}")
         )
     });
-    let manifest_path = Path::new(&command.manifest);
+    let manifest_path = pure(Path::new(&command.manifest));
     let manifest_bytes =
-        fs::read(manifest_path).map_err(|error| system(&error, &[manifest_path]))?;
+        fs::read(&manifest_path).map_err(|error| system(&error, &[&manifest_path]))?;
     let document = decoded(&manifest_bytes)?;
     let profiles_sha256 = hexdigest(&manifest_bytes);
-    let operator_path = Path::new(&command.operator);
+    let operator_path = pure(Path::new(&command.operator));
     let operator_bytes =
-        fs::read(operator_path).map_err(|error| system(&error, &[operator_path]))?;
+        fs::read(&operator_path).map_err(|error| system(&error, &[&operator_path]))?;
     let operator_document = json::parse(utf8(&operator_bytes)?)
         .map_err(|error| Ended::Rejected(text!("JSONDecodeError: ", error.to_string())))?;
     let operator = check_operator(&operator_document).map_err(rejected)?;
     let manifest = check_manifest(&document).map_err(rejected)?;
     check_episode(&episode_name, &manifest).map_err(rejected)?;
-    let hardware_manifest = Path::new(&command.hardware_manifest);
-    let platforms = read_manifest(hardware_manifest).map_err(|error| {
+    let hardware_manifest = pure(Path::new(&command.hardware_manifest));
+    let platforms = read_manifest(&hardware_manifest).map_err(|error| {
         let reason = match error {
             hardware_lane::Error::System(cause) => {
-                SystemError::of(&cause, &[hardware_manifest]).to_string()
+                SystemError::of(&cause, &[&hardware_manifest]).to_string()
             }
             other => other.to_string(),
         };
@@ -219,8 +219,10 @@ fn checked<S: Seam>(
         ))
     };
     make_directory(files, custody).map_err(|error| unusable(error.to_string()))?;
-    fs::read_dir(custody)
-        .map_err(|error| unusable(SystemError::of(&error, &[custody]).to_string()))?;
+    let listing = |error: io::Error| unusable(SystemError::of(&error, &[custody]).to_string());
+    for entry in fs::read_dir(custody).map_err(listing)? {
+        entry.map_err(listing)?;
+    }
     if !writable_and_searchable(&command.custody) {
         return Err(sentence(text!(
             "the custody directory ",
@@ -229,7 +231,7 @@ fn checked<S: Seam>(
              leave no marker"
         )));
     }
-    let lock = custody.join("fis.lock");
+    let lock = pure(&custody.join("fis.lock"));
     let Some(reservation) = reserve_host(custody).map_err(|error| system(&error, &[&lock]))? else {
         let line = text!(
             "another sweep or FIS controller holds this host through ",
@@ -295,7 +297,7 @@ impl Admitted<'_> {
             self.operator,
             command.aws_seconds,
             command.kill_grace_seconds,
-            Path::new(&command.hardware_manifest),
+            &pure(Path::new(&command.hardware_manifest)),
         )
         .map_err(bound)
     }
@@ -403,7 +405,7 @@ impl Admitted<'_> {
             )));
         }
         self.check_bounds(&chosen)?;
-        let hardware_manifest = Path::new(&command.hardware_manifest);
+        let hardware_manifest = pure(Path::new(&command.hardware_manifest));
         let mut needed = 0.0;
         for name in &chosen {
             let profile = self.manifest.profile(name).map_err(rejected)?;
@@ -411,7 +413,7 @@ impl Admitted<'_> {
                 profile,
                 self.operator,
                 command.aws_seconds,
-                hardware_manifest,
+                &hardware_manifest,
             )
             .map_err(bound)?;
         }
