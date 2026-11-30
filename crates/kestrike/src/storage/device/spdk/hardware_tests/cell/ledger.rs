@@ -1,18 +1,22 @@
 //! The ledger starts with a header line and records each acknowledgment in a synced line. `Ledger::parse` reads only newline-terminated lines.
+//!
+//! `Book::create` publishes the header by a hard link from a synced staged file, so the ledger's name holds a whole header from its first moment. `Book::append` requires each line to pass `admissible` and the resulting ledger length to stay at or below `MAX_LEDGER` bytes.
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use super::ops::Op;
 use super::owner::FORM;
 use super::state;
+use crate::storage::Session;
 
 pub(crate) const LEDGER: &str = "ledger";
-const MAX_LEDGER: u64 = 1 << 32;
+pub(crate) const MAX_LEDGER: u64 = 1 << 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,67 +40,81 @@ impl Header {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Each `Line` records one acknowledged fill or invalidation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
-    seq: u64,
-    op: String,
-    key: u64,
-    version: u64,
-    session: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Line {
     pub(crate) seq: u64,
+    #[serde(with = "word")]
     pub(crate) op: Op,
     pub(crate) key: u64,
     pub(crate) version: u64,
     pub(crate) session: u64,
 }
 
+mod word {
+    use serde::de::Error;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::Op;
+
+    pub(super) fn serialize<S: Serializer>(op: &Op, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(op.word())
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Op, D::Error> {
+        match <&str>::deserialize(deserializer)? {
+            "fill" => Ok(Op::Fill),
+            "invalidate" => Ok(Op::Invalidate),
+            other => Err(D::Error::custom(format!("the op {other:?}"))),
+        }
+    }
+}
+
+fn admissible(line: &Line, keys: u64) -> bool {
+    line.key < keys && line.version != 0 && Session::is_activated(line.session)
+}
+
+fn object<'a, T: Deserialize<'a>>(row: &'a str) -> Result<T, String> {
+    if !row.starts_with('{') {
+        return Err("it is no JSON object".to_owned());
+    }
+    serde_json::from_str(row).map_err(|error| error.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Ledger {
     pub(crate) header: Header,
     pub(crate) lines: Vec<Line>,
-    whole: usize,
 }
 
 impl Ledger {
+    /// Parses the lines of `text` up to its last line feed and ignores the unterminated rest.
+    ///
+    /// # Errors
+    ///
+    /// `parse` requires a whole header row. Each whole row decodes as a JSON object of `Header` or `Line`. The header matches `FORM` and, when supplied, `expected`. Each line's `seq` equals its index and `admissible(&line, header.keys)` holds.
     pub(crate) fn parse(text: &str, expected: Option<&Header>) -> Result<Self, String> {
         let whole = text.rfind('\n').map_or(0, |at| at + 1);
         let mut rows = text[..whole].lines();
         let first = rows.next().ok_or("the ledger holds no header line")?;
         let header: Header =
-            serde_json::from_str(first).map_err(|error| format!("the ledger's header: {error}"))?;
+            object(first).map_err(|error| format!("the ledger's header: {error}"))?;
         if header.form != FORM || expected.is_some_and(|expected| *expected != header) {
             return Err("the ledger is of another form, run, cycle, seed or key count".to_owned());
         }
         let mut lines = Vec::new();
         for (at, row) in rows.enumerate() {
-            let wire: Wire = serde_json::from_str(row)
-                .map_err(|error| format!("the ledger's line {at}: {error}"))?;
-            let op = match wire.op.as_str() {
-                "fill" => Op::Fill,
-                "invalidate" => Op::Invalidate,
-                _ => return Err(format!("the ledger's line {at}: the op {:?}", wire.op)),
-            };
-            if wire.seq != at as u64 || wire.key >= header.keys || wire.version == 0 {
-                return Err(format!("the ledger's line {at}: its seq, key or version"));
+            let line: Line =
+                object(row).map_err(|error| format!("the ledger's line {at}: {error}"))?;
+            if line.seq != at as u64 || !admissible(&line, header.keys) {
+                return Err(format!(
+                    "the ledger's line {at}: its seq, key, version or session"
+                ));
             }
-            lines.push(Line {
-                seq: wire.seq,
-                op,
-                key: wire.key,
-                version: wire.version,
-                session: wire.session,
-            });
+            lines.push(line);
         }
-        Ok(Self {
-            header,
-            lines,
-            whole,
-        })
+        Ok(Self { header, lines })
     }
 
     pub(crate) fn last(&self, key: u64) -> Option<&Line> {
@@ -104,98 +122,138 @@ impl Ledger {
     }
 }
 
+/// `cap` limits the returned buffer; `read_capped` reads at most one extra byte to detect overflow.
+///
+/// # Errors
+///
+/// `read_capped` propagates read errors and returns `FileTooLarge` if `reader` yields a byte past `cap`.
+pub(crate) fn read_capped(reader: impl Read, cap: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > cap {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(bytes)
+}
+
+/// `lock_refusal` reports `WouldBlock` as writer contention and identifies other lock errors by `ErrorKind`.
+pub(crate) fn lock_refusal(error: TryLockError) -> String {
+    match error {
+        TryLockError::WouldBlock => "the ledger has another writer".to_owned(),
+        TryLockError::Error(error) => format!("the ledger's lock: {:?}", error.kind()),
+    }
+}
+
+/// A `Book` from `create` or `open` holds an exclusive lock on the ledger's descriptor for its lifetime, so one writer assigns sequence numbers.
 pub(crate) struct Book {
     file: File,
     next: u64,
     keys: u64,
+    len: u64,
     failed: bool,
 }
 
 impl Book {
-    pub(crate) fn over(file: File, keys: u64) -> Self {
+    fn over(file: File, keys: u64, len: u64) -> Self {
         Self {
             file,
             next: 0,
             keys,
+            len,
             failed: false,
         }
     }
 
-    fn locked(file: &File) -> Result<(), String> {
-        file.try_lock()
-            .map_err(|error| format!("the ledger has another writer: {error:?}"))
+    /// `unlocked` lets tests exercise append error handling with a `File` of `len` bytes that rejects writes.
+    #[cfg(test)]
+    pub(crate) fn unlocked(file: File, keys: u64, len: u64) -> Self {
+        Self::over(file, keys, len)
     }
 
+    /// The hard link makes the complete, synced `header` visible at `dir.join(LEDGER)` in one step, under the lock the returned book holds.
+    ///
+    /// # Errors
+    ///
+    /// `create` returns `Err` if `header.form != FORM`, serialization fails, or a file operation fails. An existing `dir.join(LEDGER)` causes the link to fail and retains its contents. A staged-name removal or directory sync error can occur after publication.
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
-        let failed = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
+        let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if header.form != FORM {
             return Err("the ledger's header is of another form".to_owned());
         }
+        let line = serde_json::to_string(header).map_err(|error| error.to_string())? + "\n";
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let staged = dir.join(format!("{LEDGER}.{}.{nanos}.staged", std::process::id()));
         let mut file = OpenOptions::new()
+            .read(true)
             .append(true)
             .create_new(true)
             .mode(0o600)
-            .open(dir.join(LEDGER))
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&staged)
             .map_err(failed)?;
-        Self::locked(&file)?;
-        if file.metadata().map_err(failed)?.len() != 0 {
-            return Err("the ledger gained a writer during its creation".to_owned());
-        }
-        let line = serde_json::to_string(header).map_err(|error| error.to_string())?;
-        file.write_all(format!("{line}\n").as_bytes())
-            .and_then(|()| file.sync_all())
-            .and_then(|()| state::sync_directory(dir))
-            .map_err(failed)?;
-        Ok(Self::over(file, header.keys))
+        let published = file.try_lock().map_err(lock_refusal).and_then(|()| {
+            (file.write_all(line.as_bytes()))
+                .and_then(|()| file.sync_all())
+                .and_then(|()| std::fs::hard_link(&staged, dir.join(LEDGER)))
+                .map_err(failed)
+        });
+        let removed = std::fs::remove_file(&staged).map_err(failed);
+        published?;
+        removed?;
+        state::sync_directory(dir).map_err(failed)?;
+        Ok(Self::over(file, header.keys, line.len() as u64))
     }
 
-    /// Opens a standing ledger once, reads it through that descriptor and truncates the file at its last line feed. Returns `None` for an absent ledger.
+    /// `open` returns `Ok(None)` if `dir.join(LEDGER)` is missing. On success, the returned book holds the lock on the file it validated. Recovery discards only the bytes after the last line feed and syncs the file and `dir`.
+    ///
+    /// # Errors
+    ///
+    /// `open` requires `expected.form == FORM`, an exclusive lock, and a regular file of at most `MAX_LEDGER` bytes. Before truncation, `open` validates the complete-line prefix as UTF-8 and parses it against `expected`. The prefix must contain a line-feed-terminated header. If any check fails, `open` preserves the file contents. A sync error can follow successful truncation.
     pub(crate) fn open(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
-        let failed = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
+        let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
+        if expected.form != FORM {
+            return Err("the ledger's header is of another form".to_owned());
+        }
         let opened = OpenOptions::new()
             .read(true)
-            .write(true)
+            .append(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(dir.join(LEDGER));
         let mut file = match opened {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(failed(error)),
         };
-        Self::locked(&file)?;
+        file.try_lock().map_err(lock_refusal)?;
         let meta = file.metadata().map_err(failed)?;
         if !meta.file_type().is_file() || meta.len() > MAX_LEDGER {
             return Err("the ledger is no regular file of a ledger's size".to_owned());
         }
-        let mut text = String::new();
-        file.read_to_string(&mut text).map_err(failed)?;
-        if !text.contains('\n') {
-            let line = serde_json::to_string(expected).map_err(|error| error.to_string())?;
-            let line = format!("{line}\n");
-            if !line.starts_with(&text) {
-                return Err("the ledger holds no header line of this exercise".to_owned());
-            }
-            text = line;
-            file.set_len(0)
-                .and_then(|()| file.seek(SeekFrom::Start(0)))
-                .and_then(|_| file.write_all(text.as_bytes()))
-                .and_then(|()| file.sync_all())
-                .map_err(failed)?;
+        let bytes = read_capped(&mut file, MAX_LEDGER).map_err(failed)?;
+        let whole = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |at| at + 1);
+        let text = std::str::from_utf8(&bytes[..whole])
+            .map_err(|_| "the ledger's lines are no UTF-8 text".to_owned())?;
+        let ledger = Ledger::parse(text, Some(expected))?;
+        if whole != bytes.len() {
+            file.set_len(whole as u64).map_err(failed)?;
         }
-        let ledger = Ledger::parse(&text, Some(expected))?;
-        if ledger.whole != text.len() {
-            file.set_len(ledger.whole as u64)
-                .and_then(|()| file.sync_all())
-                .map_err(failed)?;
-        }
-        file.seek(SeekFrom::End(0)).map_err(failed)?;
         file.sync_all().map_err(failed)?;
         state::sync_directory(dir).map_err(failed)?;
-        let mut book = Self::over(file, ledger.header.keys);
+        let mut book = Self::over(file, ledger.header.keys, whole as u64);
         book.next = ledger.lines.len() as u64;
         Ok(Some((ledger, book)))
     }
 
+    /// `append` advances the sequence number only after `sync_data` succeeds.
+    ///
+    /// # Errors
+    ///
+    /// `append` rejects `Op::Get`, lines that fail `admissible`, and rows that would exceed `MAX_LEDGER` before writing. A write or sync failure returns the I/O error kind and causes every later `append` on the same book to fail before writing.
     pub(crate) fn append(
         &mut self,
         op: Op,
@@ -206,35 +264,30 @@ impl Book {
         if self.failed {
             return Err("the ledger's earlier write or sync failed".to_owned());
         }
-        if key >= self.keys || version == 0 {
-            return Err("the ledger holds no line of that key or version".to_owned());
+        if op == Op::Get {
+            return Err("the ledger holds no line for a read".to_owned());
         }
-        let wire = Wire {
+        let line = Line {
             seq: self.next,
-            op: match op {
-                Op::Fill => "fill",
-                Op::Invalidate => "invalidate",
-                Op::Get => return Err("the ledger holds no line for a read".to_owned()),
-            }
-            .to_owned(),
+            op,
             key,
             version,
             session,
         };
-        let line = serde_json::to_string(&wire).map_err(|error| error.to_string())?;
-        let written = (self.file.write_all(format!("{line}\n").as_bytes()))
-            .and_then(|()| self.file.sync_data());
+        if !admissible(&line, self.keys) {
+            return Err("the ledger holds no line of that key, version or session".to_owned());
+        }
+        let row = serde_json::to_string(&line).map_err(|error| error.to_string())? + "\n";
+        let len = (self.len.checked_add(row.len() as u64))
+            .filter(|len| *len <= MAX_LEDGER)
+            .ok_or("the line would take the ledger past its size")?;
+        let written = (self.file.write_all(row.as_bytes())).and_then(|()| self.file.sync_data());
         if let Err(error) = written {
             self.failed = true;
             return Err(format!("the ledger: {:?}", error.kind()));
         }
         self.next += 1;
-        Ok(Line {
-            seq: wire.seq,
-            op,
-            key,
-            version,
-            session,
-        })
+        self.len = len;
+        Ok(line)
     }
 }
