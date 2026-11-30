@@ -885,10 +885,10 @@ fn a_host_loss_log_with_a_generation_raised_after_the_loss_fails_the_volume_chec
     assert_eq!(rule, Some(moved));
 }
 
-/// The host-share controls of the host loss over its root-1 evidence: a host with two roles whose share is built
-/// over one owner, as plant `WholeShare` builds it, fails by the roles rule, and that host's peak reads raised past
-/// twice its share, as plant `UnchargedRead` charges them, fail by the reads rule. The scheduled case runs the live
-/// plants ([`host_share_controls_on`]) on root 1.
+/// The host-share controls of the host loss over its root-1 evidence, at H3, which takes s0 and s1 over and holds
+/// three roles: its shares built over one owner, as plant `WholeShare` builds them at member 3, fail by the roles
+/// rule at H3, and its peak reads raised past twice its share, as plant `UnchargedRead` charges them at member 3,
+/// fail by the reads rule at H3. The scheduled case runs the live plants ([`host_share_controls_on`]) on root 1.
 #[test]
 fn host_loss_controls_fail_the_host_share_by_its_roles_and_by_its_reads() {
     let report = passing(&Config::host_loss(1));
@@ -896,13 +896,16 @@ fn host_loss_controls_fail_the_host_share_by_its_roles_and_by_its_reads() {
     let judged = |edit: &dyn Fn(&mut oracles::HostUse)| {
         let mut used = report.evidence.host_use.clone();
         assert_eq!(oracles::within_share(&used), Verdict::Pass);
-        let roles = used.iter_mut().find(|used| used.roles > 1);
-        edit(roles.expect("a host with two roles"));
-        oracles::within_share(&used).rule()
+        let taker = used.iter_mut().find(|used| used.host.get() == H3);
+        edit(taker.expect("H3's use"));
+        oracles::within_share(&used)
     };
     let roles = "a host's roles exceed the owners its recovery share divides over";
     let whole = judged(&|used| used.shares.iter_mut().for_each(|share| share.owners = 1));
-    assert_eq!(whole, Some(roles));
+    assert_eq!(
+        whole,
+        Verdict::Fail(roles, "host 1004 roles 3 owners 1".into())
+    );
     let uncharged = judged(&|used| {
         let most = used
             .shares
@@ -912,19 +915,28 @@ fn host_loss_controls_fail_the_host_share_by_its_roles_and_by_its_reads() {
             .unwrap_or(0);
         used.peak_bytes = most.saturating_mul(2) + 1;
     });
+    let reads = "a host's recovery reads passed twice its share";
     assert_eq!(
         uncharged,
-        Some("a host's recovery reads passed twice its share")
+        Verdict::Fail(reads, "host 1004 read 8388609 of 4194304".into())
     );
 }
 
-/// The live host-share and twin-start controls of the host loss on `root`.
+/// The live host-share and twin-start controls of the host loss on `root`. Both host-share plants name member 3,
+/// which is H3, and each fails its rule at H3.
 pub(super) fn host_share_controls_on(root: u64) {
     let config = Config::host_loss(root);
     let whole = hostile(config, Plant::WholeShare, 3);
-    assert_eq!(whole.verdicts.within_share.rule(), Some(oracles::ROLES));
+    assert_eq!(
+        whole.verdicts.within_share,
+        Verdict::Fail(oracles::ROLES, "host 1004 roles 3 owners 1".into())
+    );
     let uncharged = hostile(config, Plant::UnchargedRead, 3);
-    assert_eq!(uncharged.verdicts.within_share.rule(), Some(oracles::READS));
+    let Verdict::Fail(rule, at) = &uncharged.verdicts.within_share else {
+        panic!("{}", uncharged.summary());
+    };
+    assert_eq!(*rule, oracles::READS);
+    assert!(at.starts_with("host 1004 read "), "{at}");
     twin_start_on(root);
 }
 
@@ -938,10 +950,12 @@ fn twin_start_on(root: u64) {
 
 /// Fast witnesses of the host loss's retention, untouched-shard and removed-crash controls, each the root-1 report
 /// altered as its plant alters a run: s1's sweep after its takeover one object short (`RestoredEntryMiss`) fails the
-/// retained-set check, that sweep skipped (`SkippedSweep`) reads it `Unrun` and so the credit, one neighbour GET
-/// refused (`NeighborRefusal`) fails the untouched-shard check, and no host loss and no takeover (`NoCrashEpisode`)
-/// leaves the credit `Unrun` on the takeover witness. The scheduled case runs the live controls
-/// ([`host_loss_retention_controls_on`]) on root 1.
+/// retained-set check; that sweep skipped, with the history's judgment that no GET served a retained entry
+/// (`SkippedSweep`), reads the check `Unrun` and so the credit; one neighbour GET refused (`NeighborRefusal`) fails
+/// the untouched-shard check; and no crash, no host loss, no takeover and no neighbour GET (`NoCrashEpisode`) reads
+/// the volume check and the untouched-shard check `Unrun` and leaves the credit `Unrun` on the takeover witness,
+/// which the credit reads ahead of those two. The scheduled case runs the live controls
+/// ([`host_loss_retention_controls_on`]) on root 1 and asserts what each plant stores.
 #[test]
 fn host_loss_controls_fail_retention_and_untouched_shards_and_a_removed_crash_reads_unrun() {
     let report = passing(&Config::host_loss(1));
@@ -967,7 +981,10 @@ fn host_loss_controls_fail_retention_and_untouched_shards_and_a_removed_crash_re
         format!("shard 2 served {} of {eligible}", eligible - 1),
     );
     assert_eq!(missed.verdicts.retained, unserved);
-    let skipped = judged(&|report| *last_sweep(report) = None);
+    let skipped = judged(&|report| {
+        *last_sweep(report) = None;
+        report.evidence.retention[1].judged = oracles::Judged::Unserved(NEVER_SERVED);
+    });
     let unswept = Verdict::Unrun("the retained-set sweep did not run");
     assert_eq!(skipped.verdicts.retained, unswept);
     assert_eq!(skipped.credit(), unswept);
@@ -981,7 +998,14 @@ fn host_loss_controls_fail_retention_and_untouched_shards_and_a_removed_crash_re
         report.hosts.takeovers.clear();
         report.hosts.host_losses = 0;
         report.takeovers = 0;
+        report.crashes = 0;
+        report.evidence.neighbour_gets.clear();
+        report.evidence.overlapped = 0;
     });
+    let no_crash = Verdict::Unrun("no crash episode ran");
+    assert_eq!(none.verdicts.keeps_volume, no_crash);
+    let no_neighbour = Verdict::Unrun("no request reached an untouched shard during a recovery");
+    assert_eq!(none.verdicts.untouched, no_neighbour);
     assert_eq!(none.credit(), Verdict::Unrun("witness takeovers missing"));
 }
 
@@ -995,6 +1019,9 @@ pub(super) fn host_loss_retention_controls_on(root: u64) {
     );
     assert_eq!(missed.verdicts.retained, unserved);
     let skipped = hostile(config, Plant::SkippedSweep, 1);
+    // The skipped sweep leaves s1's retained entries unserved in its history, and the check reads the sweep first.
+    let never_served = oracles::Judged::Unserved(NEVER_SERVED);
+    assert_eq!(skipped.evidence.retention[1].judged, never_served);
     let unswept = Verdict::Unrun("the retained-set sweep did not run");
     assert_eq!(skipped.verdicts.retained, unswept);
     assert_eq!(skipped.credit(), unswept);
@@ -1005,8 +1032,14 @@ pub(super) fn host_loss_retention_controls_on(root: u64) {
     assert_eq!(rule, Some(unserved));
 
     let none = run(&config.hostile(Plant::NoCrashEpisode, 0)).unwrap();
+    // Two verdicts stay open behind the missing takeover witness, which the credit reads first.
+    let no_crash = Verdict::Unrun(oracles::NO_CRASH);
+    assert_eq!(none.verdicts.keeps_volume, no_crash);
+    let no_neighbour = Verdict::Unrun(oracles::NO_NEIGHBOUR);
+    assert_eq!(none.verdicts.untouched, no_neighbour);
     assert_eq!(none.credit(), Verdict::Unrun("witness takeovers missing"));
     assert_eq!((none.takeovers, none.hosts.host_losses), (0, 0));
+    assert_eq!(none.evidence.overlapped, 0);
 }
 
 /// A host-loss tape replayed under a shape of more objects is refused at its first changed candidate set, on root 1;
@@ -3852,10 +3885,12 @@ fn a_restart_that_ends_in_a_rerun_exit_runs_again_and_serves_after_the_outage() 
 }
 
 /// A restart whose own record read fails ends with the production rerun exit and runs again: H3, the owner of s3
-/// alone, crashes and returns two rounds later. Its requests take queued arms: the six record views of its boot and both reads of its restart's role read pass, and the restart's own first read of the
-/// shard record inside `host::recover` is unavailable. `host::recover` ends the incarnation `Rerun::Records`, whose
-/// blocker names the check (`Records`, not the role read's `Unavailable`), no held entry appears, the host loop counts
-/// one refused rerun, and the next incarnation restarts s3 warm on H3 with no takeover.
+/// alone, crashes and returns two rounds later. Its requests take queued arms: the six record views of its boot,
+/// both reads of its restart's role read and the restart's own read of the volume record pass, and the restart's
+/// own first read of the shard record inside `host::recover` is unavailable. `host::recover` ends the incarnation
+/// `Rerun::Records`, whose blocker names the check (`Records`, not the role read's `Unavailable`), no held entry
+/// appears, the host loop counts one refused rerun, and the next incarnation restarts s3 warm on H3 with no
+/// takeover.
 #[test]
 fn a_restart_whose_own_record_read_fails_reruns_through_its_production_exit_and_serves() {
     let mut script = Scenario::HostLoss.episodes(false);
@@ -3863,7 +3898,7 @@ fn a_restart_whose_own_record_read_fails_reruns_through_its_production_exit_and_
     script[0].heal = Some(2);
     let down =
         |fleet: &Fleet<'_>| (fleet.hosts.get(3)).is_some_and(|host| host.up == hosts::Up::Down);
-    let passes = 6 + 2;
+    let passes = 6 + 2 + 1;
     for n in 0..=passes {
         let arm = if n == passes {
             Arm::Unavailable
@@ -4652,14 +4687,23 @@ fn emit_once_fleet(config: &Config) -> (Fleet<'_>, Draws) {
     (fleet, draws)
 }
 
-/// The `EmitOnce` control's unplanted sibling: the agents re-send the kept nomination, so H5 takes s2 again within
-/// the 600 rounds.
+/// The `EmitOnce` control's unplanted sibling: H5's first takeover of s2 is refused at its timed-out
+/// compare-and-swap, the agents re-send the kept nomination, and H5 takes s2 again within the 600 rounds.
 pub(super) fn an_agent_that_resends_a_kept_nomination_takes_the_retaken_shard_within_the_horizon_on(
     root: u64,
 ) {
     let (resent, _) = emit_once_played(root, false);
     let resent = resent.expect("the unplanted run settles within 600 rounds");
     assert_eq!(taken(&resent), [(1, H3), (2, H3), (3, H5)]);
+    let s2: Vec<_> = (resent.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == 3)
+        .map(|attempt| attempt.refused.as_deref())
+        .collect();
+    assert_eq!(
+        s2,
+        [Some("TakeOver"), None],
+        "the timed-out takeover, then the takeover on the second witness"
+    );
 }
 
 /// `AgentPlant::fired` reads true for a run only while a guard arms an agent plant on the thread, for a
@@ -7278,21 +7322,23 @@ fn a_hosts_store_outage_stops_the_record_views_of_its_boot_tenure() {
 /// actors, every running host, every tenure that steps and every running reconciler, as one forced decision at
 /// `draws::ACTORS`. The host-loss recording replays to an equal report. Control: the same tape replayed under a
 /// script that also crashes H1, which holds no tenure, so its crash opens no loss and draws nothing, is refused with
-/// `Candidates` in the round after the crash, before any actor of that round steps. The scheduled case runs the
-/// equal replay and the sibling (`actor_replay_siblings_on`): with the actor decision off in the recording and in
-/// the replay, the same extra crash replays with no refusal, so the refusal comes from the actor decision and from no
-/// other draw. The candidates are those three kinds: a standby's, an unnamed host's or a park's wait and the owner
-/// processes the host loop runs between rounds (a queued takeover, restart or rerun, a fresh activation) are not among
-/// them, so this test shows no refusal for a change in those alone.
+/// `Candidates` in round 5, whose turn the crash fires ahead of, before any actor of that round steps: the host
+/// loop ends in the round the crash fired in. The scheduled case runs the equal replay and the sibling
+/// (`actor_replay_siblings_on`): with the actor decision off in the recording and in the replay, the same extra
+/// crash replays with no refusal, so the refusal comes from the actor decision and from no other draw. The
+/// candidates are those three kinds: a standby's, an unnamed host's or a park's wait and the owner processes the
+/// host loop runs between rounds (a queued takeover, restart or rerun, a fresh activation) are not among them, so
+/// this test shows no refusal for a change in those alone.
 #[test]
 fn a_tape_recorded_with_another_set_of_runnable_actors_is_refused_before_its_round_steps() {
     let (recorded, played) = actor_tape(1);
-    let refused = played(Draws::replay(recorded.tape.clone()), actor_script(), true);
+    let (refused, ended) = played(Draws::replay(recorded.tape.clone()), actor_script(), true);
     let Err(Stopped::Choice(refusal)) = refused.map(|report| report.summary()) else {
         panic!("another set of runnable actors replays");
     };
     assert_eq!(refusal.error, crate::sim::choice::ChoiceError::Candidates);
-    assert!(refusal.applied < recorded.decisions, "{refusal:?}");
+    // H1's crash fires ahead of round 5's turn, and the refused turn leaves the host loop in that round.
+    assert_eq!(ended, (5, Some(5)), "{refusal:?}");
 }
 
 /// The host-loss script with a crash of H1, which holds no tenure, at round 5.
@@ -7307,8 +7353,12 @@ fn actor_script() -> Vec<Episode> {
     script
 }
 
+/// How a host-loss run ended, with the round its host loop returned in and the round its script's last episode
+/// fired in, both counted from the hosts' start.
+type ActorEnd = (Result<Report, Stopped>, (u64, Option<u64>));
+
 /// A host-loss run on `root` that plays `script` from `draws`, recording each round's runnable actors when `actors`.
-type ActorPlay = Box<dyn Fn(Draws, Vec<Episode>, bool) -> Result<Report, Stopped>>;
+type ActorPlay = Box<dyn Fn(Draws, Vec<Episode>, bool) -> ActorEnd>;
 
 /// The host-loss run on `root` with its actor decisions recorded, and the player the replays use.
 fn actor_tape(root: u64) -> (Report, ActorPlay) {
@@ -7321,10 +7371,17 @@ fn actor_tape(root: u64) -> (Report, ActorPlay) {
             fleet.alarms.scripted = true;
             fleet.record_actors = actors;
             let _inline = Inline::set();
-            fleet.play_script(draws)
+            let mut ended = (0, None);
+            let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+                let ran = fleet.run_hosts(live, slots);
+                let last = fleet.faults.fired.last().copied().flatten();
+                ended = (fleet.round - fleet.host_start, last.map(|(at, _)| at));
+                ran
+            });
+            (ran, ended)
         },
     );
-    let recorded = played(
+    let (recorded, _) = played(
         Draws::record(config.root),
         Scenario::HostLoss.episodes(false),
         true,
@@ -7339,10 +7396,12 @@ fn actor_tape(root: u64) -> (Report, ActorPlay) {
 }
 
 /// The actor-replay control's unplanted siblings: the recording replays to an equal digest, and with the actor
-/// decision off in the recording and in the replay the extra crash replays with no refusal.
+/// decision off in the recording and in the replay the extra crash replays with no refusal. The recording with the
+/// decision off holds every decision of the first but its runnable-actor decisions, and its replay under the
+/// extra crash counts one crash and one host loss more, at round 5.
 pub(super) fn actor_replay_siblings_on(root: u64) {
     let (recorded, played) = actor_tape(root);
-    let replayed = played(
+    let (replayed, _) = played(
         Draws::replay(recorded.tape.clone()),
         Scenario::HostLoss.episodes(false),
         true,
@@ -7352,23 +7411,34 @@ pub(super) fn actor_replay_siblings_on(root: u64) {
         Ok(recorded.digest())
     );
     let config = Config::host_loss(root);
-    let unrecorded = played(
+    let (unrecorded, _) = played(
         Draws::record(config.root),
         Scenario::HostLoss.episodes(false),
         false,
     );
     let unrecorded = unrecorded.expect("a run inside the limits");
     assert_eq!(unrecorded.actor_turns, 0);
-    let unrefused = played(
+    assert_eq!(
+        unrecorded.decisions + recorded.actor_turns,
+        recorded.decisions
+    );
+    let (unrefused, _) = played(
         Draws::replay(unrecorded.tape.clone()),
         actor_script(),
         false,
     );
-    assert!(
-        unrefused.is_ok(),
-        "{:?}",
-        unrefused.map(|report| report.summary())
+    let unrefused = match unrefused {
+        Ok(report) => report,
+        Err(stopped) => {
+            panic!("the extra crash is refused with the actor decision off: {stopped:?}")
+        }
+    };
+    assert_eq!(unrefused.crashes, unrecorded.crashes + 1);
+    assert_eq!(
+        unrefused.hosts.host_losses,
+        unrecorded.hosts.host_losses + 1
     );
+    assert_eq!(unrefused.hosts.fired.last(), Some(&Some(5)));
 }
 
 /// The declared-hold cases' judgment: the silent host is nominated while two declarations stand, so declarations
@@ -7378,13 +7448,13 @@ pub(super) const DECLARED_COUNTED: &str =
     "two standing declarations and a silent host put the observers in self-suspicion";
 pub(super) const DECLARED_UNBRAKED: &str = "a detector nominated while three declarations stood";
 
-/// The rounds since the hosts started at which the declared-hold script's volumes stalled and healed, at which a
-/// detector first published a nomination (`ReconLog::first_nomination`), and, when the script crashes a host, at
-/// whose start a witness for s5 first waited in its standby's queue and at whose start such a witness first waited
-/// while the agents of s3's and s4's owners both read their hosts unhealthy on a hold. The last round lies past
-/// twice the stall's length when no witness waited under both declarations before it. A script with no crash
-/// records the round at whose start the three stalled shards' owners had all declared (`three_declared`), which
-/// lies past twice the stall's length when they never did.
+/// The rounds since the hosts started at which the declared-hold script's volumes stalled and healed and at which a
+/// detector first published a nomination (`ReconLog::first_nomination`), and the rounds the script's markers read:
+/// under `Holds::TwoAndSilent` the first at whose start a witness for s5 waited in its standby's queue and the first
+/// at whose start such a witness waited while the agents of s3's and s4's owners both read their hosts unhealthy on
+/// a hold, and under `Holds::Three` the first at whose start the three stalled shards' owners had all declared
+/// (`three_declared`). A marked round is `None` when its marker fired on its fallback: no such round came within
+/// twice the stall's length of the stall.
 pub(super) struct Declared {
     pub(super) report: Report,
     pub(super) stalled: u64,
@@ -7414,26 +7484,32 @@ impl std::fmt::Debug for Declared {
     }
 }
 
-/// Runs `small` under `Config::stall(root)`, with two GETs a loss, under a script that stalls the volumes of the shards
-/// at `stalled` (each owner's restart then ends `Exit::Held` and its agent declares its host unhealthy) and crashes
-/// the hosts at `crashed`, all once every owner acknowledged its workload. When the script crashes a host (s5's
-/// owner, the one crash scripted here), two last episodes with no effect mark rounds: one fires at the first round a
+/// The two scripts of the declared-hold cases. Their markers read the cells of s3, s4 and s5, so these are the
+/// only scripts [`declared`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Holds {
+    /// s3's and s4's volumes stall, and H4, s5's owner, crashes.
+    TwoAndSilent,
+    /// s3's, s4's and s5's volumes stall together, and no host crashes.
+    Three,
+}
+
+/// Runs `small` under `Config::stall(root)`, with two GETs a loss, under the script of `holds`: it stalls the volumes
+/// of s3 and s4, and under `Holds::Three` of s5 (each owner's restart then ends `Exit::Held` and its agent declares
+/// its host unhealthy), and under `Holds::TwoAndSilent` it crashes s5's owner, all once every owner acknowledged its
+/// workload. Under `Holds::TwoAndSilent` two last episodes with no effect mark rounds: one fires at the first round a
 /// witness for s5 waits in its standby's queue, and the other at the first round such a witness waits while the
-/// agents of s3's and s4's owners both read their hosts unhealthy on a hold, or once the hosts ran twice the stall's
-/// length. A script with no crash (the three-declarations case) marks one round the same way: the first at whose
-/// start the agents of s3's, s4's and s5's owners all read their hosts unhealthy on a hold, or once the hosts ran
-/// twice the stall's length. Each marker fires in every run of its script. With `defect`, the detector runs with
-/// that planted defect of `failover::detect` for the whole run.
+/// agents of s3's and s4's owners both read their hosts unhealthy on a hold. `Holds::Three` marks one round the same
+/// way: the first at whose start the agents of s3's, s4's and s5's owners all read their hosts unhealthy on a hold.
+/// Each marker has a fallback, so it fires in every run whose stall fired and the fault script settles: it fires once
+/// more than twice the stall's length has passed since the stall, a stall's length past the heal. A marker that
+/// fired later than twice the stall's length after the stall's episode marks no round (`None` in [`Declared`]).
+/// With `defect`, the detector runs with that planted defect of `failover::detect` for the whole run.
 ///
 /// The losses the stalls and the crash open together each owe s2's owner H0 two GETs; a GET past one peer's
 /// allowance in flight waits for one to settle (`Fleet::neighbour_gets`), so H0 answers every GET and the untouched
 /// check judges them all.
-pub(super) fn declared(
-    root: u64,
-    stalled: &[usize],
-    crashed: &[usize],
-    defect: Option<&'static str>,
-) -> Declared {
+pub(super) fn declared(root: u64, holds: Holds, defect: Option<&'static str>) -> Declared {
     fn up(fleet: &Fleet<'_>) -> bool {
         fleet.booted_all() && fleet.cells.iter().all(|cell| cell.acknowledged)
     }
@@ -7449,10 +7525,14 @@ pub(super) fn declared(
             agent.is_some_and(|agent| !agent.healthy(0))
         })
     }
-    // The hosts ran twice the stall's length. As an alternative of a marker's trigger it lets the episode fire in
-    // every run, so the fault script settles.
+    // More than twice the stall's length has passed since the last stall (`VolumeLog::faulted_at`). As an alternative
+    // of a marker's trigger it lets the episode fire in every run whose stall fired, so the fault script settles.
     fn late(fleet: &Fleet<'_>) -> bool {
-        fleet.round - fleet.host_start > 2 * hosts::STALL_ROUNDS
+        let stalled = fleet.volumes.faulted_at;
+        stalled.is_some_and(|at| fleet.round > at + 2 * hosts::STALL_ROUNDS)
+    }
+    fn s5_witnessed_or_late(fleet: &Fleet<'_>) -> bool {
+        s5_witnessed(fleet) || late(fleet)
     }
     fn s5_witnessed_under_two(fleet: &Fleet<'_>) -> bool {
         (s5_witnessed(fleet) && declared_by(fleet, &[3, 4])) || late(fleet)
@@ -7460,6 +7540,10 @@ pub(super) fn declared(
     fn three_declared(fleet: &Fleet<'_>) -> bool {
         declared_by(fleet, &[3, 4, 5]) || late(fleet)
     }
+    let (stalled, crashed): (&[usize], &[usize]) = match holds {
+        Holds::TwoAndSilent => (&[3, 4], &[4]),
+        Holds::Three => (&[3, 4, 5], &[]),
+    };
     let mut script: Vec<Episode> = (stalled.iter())
         .map(|&at| Episode {
             trigger: Trigger::When(up),
@@ -7476,9 +7560,9 @@ pub(super) fn declared(
             heal: None,
         });
     }
-    let markers: &[fn(&Fleet<'_>) -> bool] = match crashed.is_empty() {
-        true => &[three_declared],
-        false => &[s5_witnessed, s5_witnessed_under_two],
+    let markers: &[fn(&Fleet<'_>) -> bool] = match holds {
+        Holds::Three => &[three_declared],
+        Holds::TwoAndSilent => &[s5_witnessed_or_late, s5_witnessed_under_two],
     };
     for &marker in markers {
         script.push(Episode {
@@ -7496,10 +7580,12 @@ pub(super) fn declared(
     };
     let fired = &report.hosts.fired;
     let stalled = fired[0].expect("the stalls fired");
-    let last = fired[fired.len() - 1];
-    let (s5_witnessed, s5_under_two, three_declared) = match crashed.is_empty() {
-        true => (None, None, last),
-        false => (fired[fired.len() - 2], last, None),
+    // A fallback fires more than twice the stall's length after the stall, so a marker fired later marks no round.
+    let marked = |at: usize| fired[at].filter(|round| *round <= stalled + 2 * hosts::STALL_ROUNDS);
+    let last = fired.len() - 1;
+    let (s5_witnessed, s5_under_two, three_declared) = match holds {
+        Holds::Three => (None, None, marked(last)),
+        Holds::TwoAndSilent => (marked(last - 1), marked(last), None),
     };
     Declared {
         healed: stalled + hosts::STALL_ROUNDS,
@@ -7534,7 +7620,8 @@ pub(super) fn two_declared_judged(run: &Declared) -> Result<(), &'static str> {
 
 /// Whether the brake's judgment holds for three declarations: no nomination is published while all three stand. A
 /// first nomination breaks it when it comes at or after the round in which all three owners had declared and before
-/// the stall's heal.
+/// the stall's heal. A run with no such round gives the brake nothing to hold, so the judgment passes it; the
+/// three-declarations case asserts that round itself.
 pub(super) fn three_declared_judged(run: &Declared) -> Result<(), &'static str> {
     let standing = run.three_declared.zip(run.nominated);
     match standing
@@ -7556,7 +7643,7 @@ pub(super) fn three_declared_judged(run: &Declared) -> Result<(), &'static str> 
 pub(super) fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_the_silent_one_on(
     root: u64,
 ) {
-    let run = declared(root, &[3, 4], &[4], None);
+    let run = declared(root, Holds::TwoAndSilent, None);
     let report = &run.report;
     assert_eq!(two_declared_judged(&run), Ok(()), "{run:?}");
     assert_eq!(report.hosts.exempt, BTreeSet::from([4, 5]));
@@ -7600,8 +7687,8 @@ fn held_once_by(report: &Report, shard: u32, holders: [u64; 2]) {
 
 /// The fleet checks that judge a declared-hold script: one owner per tenure, the volume check, the retained set, the
 /// host share and the untouched shards. The stall scenario's credit judges each stalled volume and excuses the shard
-/// of a crashed owner, so the two-held case also earns it; the three-declarations case moves no stalled shard and
-/// reads the stall scenario's takeover witness missing.
+/// of a crashed owner, so the two-held case also earns it; the three-declarations case moves no stalled shard, and
+/// it asserts that its credit reads the stall scenario's takeover witness missing.
 fn passes_its_fleet_checks(report: &Report) {
     let verdicts = &report.verdicts;
     let judged = [
@@ -7620,15 +7707,20 @@ fn passes_its_fleet_checks(report: &Report) {
 
 /// The control of the two-held case: with fresh declarations counted toward self-suspicion (`declared-counts`), the
 /// two declarations and the silent host reach the threshold, the observers suspect themselves and report repair
-/// demands, and no nomination comes while the declarations stand: s3 never moves, and s5 is taken over only after
-/// the stalls heal and the held owners recover.
+/// demands, and no nomination comes while the declarations stand: s3 never moves, the first nomination and the
+/// first witness for s5 come at or after the heal, and s5 is taken over only after the stalls heal and the held
+/// owners recover.
 pub(super) fn the_two_held_case_fails_when_declarations_count_on(root: u64, rule: &'static str) {
     assert_eq!(rule, DECLARED_COUNTED);
-    let run = declared(root, &[3, 4], &[4], Some("declared-counts"));
+    let run = declared(root, Holds::TwoAndSilent, Some("declared-counts"));
     assert_eq!(two_declared_judged(&run), Err(rule), "{run:?}");
     assert!(run.report.hosts.repair_demands > 0);
     assert!(
         run.nominated.is_some_and(|round| round >= run.healed),
+        "{run:?}"
+    );
+    assert!(
+        run.s5_witnessed.is_some_and(|round| round >= run.healed),
         "{run:?}"
     );
     assert_eq!(shard_owner_changes(&run.report)[3], 0, "s3 never moves");
@@ -7642,9 +7734,14 @@ pub(super) fn the_two_held_case_fails_when_declarations_count_on(root: u64, rule
 /// declarations end together, no detector nominates any of the three owners after the heal either, and each owner
 /// serves its own shard again. The control, run by the scheduled case, plants `unbraked`.
 pub(super) fn three_declaring_hosts_nominate_none_on_declared_evidence_on(root: u64) {
-    let run = declared(root, &[3, 4, 5], &[], None);
+    let run = declared(root, Holds::Three, None);
     let report = &run.report;
     assert_eq!(three_declared_judged(&run), Ok(()), "{run:?}");
+    // The three declarations stood together inside the stall, so the judgment above had its premise.
+    assert!(
+        (run.three_declared).is_some_and(|round| run.stalled < round && round < run.healed),
+        "{run:?}"
+    );
     assert_eq!(report.hosts.exempt, BTreeSet::from([4, 5, 6]));
     assert_eq!(report.hosts.repair_demands, 0);
     assert_eq!(run.nominated, None, "{run:?}");
@@ -7664,6 +7761,13 @@ pub(super) fn three_declaring_hosts_nominate_none_on_declared_evidence_on(root: 
         );
     }
     passes_its_fleet_checks(report);
+    // No stalled shard changed hands, so the stall scenario's takeover witness is the first the credit misses.
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(hosts::STALLED_TAKEOVER),
+        "{}",
+        report.summary()
+    );
 }
 
 /// The control of the three-declarations case: with the brake removed (`unbraked`), the detectors nominate the three
@@ -7673,7 +7777,7 @@ pub(super) fn the_three_declarations_case_fails_without_the_brake_on(
     rule: &'static str,
 ) {
     assert_eq!(rule, DECLARED_UNBRAKED);
-    let run = declared(root, &[3, 4, 5], &[], Some("unbraked"));
+    let run = declared(root, Holds::Three, Some("unbraked"));
     assert_eq!(three_declared_judged(&run), Err(rule), "{run:?}");
     assert!(run.nominated.is_some_and(|round| round < run.healed));
     assert_eq!(shard_owner_changes(&run.report), [0, 0, 0, 1, 1, 1]);
@@ -7689,7 +7793,12 @@ pub(super) fn the_three_declarations_case_fails_without_the_brake_on(
 /// runnable-actor decisions stay as they were before the turn. The tape replayed with every host stopped, a round
 /// with no runnable actor, is refused the same way. Sibling: the tape replayed with every host running steps the
 /// round, so the round count, the report count and the period count all rise, the decision count rises by one, and
-/// the four counts can tell a stepped round from a refused one.
+/// the four counts can tell a stepped round from a refused one; the replay ends on the recorded tape, so the
+/// stepped round read every recorded decision.
+///
+/// A round with no runnable actor records a candidate of its own. The round recorded with every host stopped
+/// replays, with every host stopped, to its own tape with no refusal and one decision counted, and the same tape
+/// replayed with H0 alone running is refused with `Candidates`: the idle round's value is no host's.
 #[test]
 fn a_refused_runnable_actor_decision_steps_no_actor_of_its_round() {
     let config = Config::host_loss(1);
@@ -7698,18 +7807,25 @@ fn a_refused_runnable_actor_decision_steps_no_actor_of_its_round() {
         (fleet.round, fleet.log.reports, periods, fleet.actor_turns)
     };
     let _inline = Inline::set();
-    let (mut fleet, draws) = hosted(&config);
-    fleet.draws = Some(draws);
-    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
-    let before = stepped(&fleet);
-    fleet.turn(&mut live);
-    assert_eq!(fleet.draw_refusal, None);
-    assert_eq!(fleet.actor_turns, 1);
-    let draws = fleet.draws.take().expect("the round's decisions");
-    let tape = draws.finish().expect("a recorded tape");
-
-    let replayed = |stopped: &[usize]| {
-        let mut draws = Draws::replay(tape.clone());
+    // One recorded round of the fleet with the hosts of `stopped` down: the counts before its turn and its tape.
+    let recorded = |stopped: &[usize]| {
+        let (mut fleet, draws) = hosted(&config);
+        for &member in stopped {
+            fleet.hosts[member].up = hosts::Up::Down;
+        }
+        fleet.draws = Some(draws);
+        let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+        let before = stepped(&fleet);
+        fleet.turn(&mut live);
+        assert_eq!(fleet.draw_refusal, None);
+        assert_eq!(fleet.actor_turns, 1);
+        let draws = fleet.draws.take().expect("the round's decisions");
+        (before, draws.finish().expect("a recorded tape"))
+    };
+    // One round replayed from `tape` with the hosts of `stopped` down: its refusal, the counts after its turn and
+    // the tape the replay ends on, or the error of a tape with decisions left.
+    let replayed = |tape: &[u8], stopped: &[usize]| {
+        let mut draws = Draws::replay(tape.to_vec());
         let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
         let mut fleet = seeded.expect("the recorded topology");
         fleet.start_hosts();
@@ -7718,41 +7834,69 @@ fn a_refused_runnable_actor_decision_steps_no_actor_of_its_round() {
         }
         fleet.draws = Some(draws);
         let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
-        assert_eq!(stepped(&fleet), before);
+        let before = stepped(&fleet);
         fleet.turn(&mut live);
+        let draws = fleet.draws.take().expect("the round's decisions");
         (
             fleet.draw_refusal.map(|refusal| refusal.error),
-            stepped(&fleet),
+            (before, stepped(&fleet)),
+            draws.finish().map_err(|refusal| refusal.error),
         )
     };
     let candidates = Some(crate::sim::choice::ChoiceError::Candidates);
     let every: Vec<usize> = (0..config.shape.hosts as usize).collect();
+    let (before, tape) = recorded(&[]);
     for stopped in [&[1][..], &every[..]] {
-        let (refusal, after) = replayed(stopped);
+        let (refusal, counts, _) = replayed(&tape, stopped);
         assert_eq!(refusal, candidates, "hosts {stopped:?} stopped");
-        assert_eq!(after, before, "a refused round stepped or was counted");
+        assert_eq!(counts, (before, before), "hosts {stopped:?} stopped");
     }
 
-    let (refusal, after) = replayed(&[]);
-    assert_eq!(refusal, None);
+    let (refusal, (start, after), finished) = replayed(&tape, &[]);
+    assert_eq!((refusal, start), (None, before));
     assert_eq!(after.0, before.0 + 1);
     assert!(after.1 > before.1 && after.2 > before.2, "{after:?}");
     assert_eq!(after.3, before.3 + 1);
+    assert_eq!(finished, Ok(tape));
+
+    let (idle_before, idle) = recorded(&every);
+    assert_eq!(idle_before, before);
+    let (refusal, (start, after), finished) = replayed(&idle, &every);
+    assert_eq!(
+        (refusal, start),
+        (None, before),
+        "an idle round replayed idle"
+    );
+    assert_eq!((after.0, after.3), (before.0 + 1, before.3 + 1));
+    assert_eq!(finished.as_ref(), Ok(&idle));
+    let (refusal, counts, _) = replayed(&idle, &every[1..]);
+    assert_eq!(
+        refusal, candidates,
+        "an idle round replayed with H0 running"
+    );
+    assert_eq!(counts, (before, before), "H0 stepped a refused round");
 }
 
 /// Each kind of runnable actor is a candidate of the round's decision. A booted reconciler fleet records one round,
-/// whose decision names its hosts, its boot tenures and its reconciler. With every host running, the tape replayed
-/// with s3's boot tenure out of its slot is refused with `Candidates`, and so is the tape replayed with the
-/// reconciler down; each refused round leaves the round count and the reconcilers' call count as they were. Sibling:
-/// the unaltered replay is refused nowhere and steps the round.
+/// a tick round, whose decision names its hosts, its boot tenures and its reconciler. With every host running, the
+/// tape replayed with s3's boot tenure out of its slot is refused with `Candidates`, and so is the tape replayed
+/// with the reconciler down for good and with the reconciler down and its restart due one round on; each refused
+/// round leaves the round count, the reconcilers' call count, the hosts' report count and the count of recorded
+/// runnable-actor decisions as they were, and the refusal ends the replay. Siblings: the unaltered replay is refused
+/// nowhere, steps the round and ends on the recorded tape, and so does the replay whose reconciler is down with
+/// its restart due in this round, which restarts it before it steps.
 #[test]
 fn a_replay_whose_round_lacks_one_tenure_or_one_reconciler_is_refused_with_every_host_running() {
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Lacks {
         Nothing,
         Tenure,
-        Reconciler,
+        /// The reconciler is down, with its restart due this many rounds on or never.
+        Reconciler(Option<u64>),
     }
+    /// The round count, the hosts' report count and the count of recorded runnable-actor decisions; the
+    /// reconcilers' call count; and their restart count.
+    type Counts = ((u64, u32, u64), u32, u32);
     let config = Config::settle(1);
     let round = |draws: Draws, lacks: Lacks| {
         let mut draws = draws;
@@ -7765,38 +7909,59 @@ fn a_replay_whose_round_lacks_one_tenure_or_one_reconciler_is_refused_with_every
         let ran = fleet.play_script_with(draws, |fleet, live, _| {
             let running = (fleet.hosts.iter()).all(|host| host.up == hosts::Up::Running);
             assert!(running && live[3].is_some() && !fleet.reconcilers.is_empty());
+            assert!(fleet.round.is_multiple_of(reconcile::TICK_ROUNDS));
             // The tenure taken out of its slot stays alive until the round ends.
             let _held = match lacks {
                 Lacks::Tenure => live[3].take(),
-                Lacks::Reconciler => {
-                    fleet.reconcilers[0].status = reconcile::Status::Down { until: u64::MAX };
+                Lacks::Reconciler(due) => {
+                    let until = due.map_or(u64::MAX, |rounds| fleet.round + rounds);
+                    fleet.reconcilers[0].status = reconcile::Status::Down { until };
                     None
                 }
                 Lacks::Nothing => None,
             };
-            let before = (fleet.round, fleet.recon.calls);
+            let counts = |fleet: &Fleet<'_>| -> Counts {
+                let recon = &fleet.recon;
+                let stepped = (fleet.round, fleet.log.reports, fleet.actor_turns);
+                (stepped, recon.calls, recon.restarts)
+            };
+            let before = counts(fleet);
             fleet.turn(live);
-            let refusal = fleet.draw_refusal.take().map(|refusal| refusal.error);
-            seen = Some((refusal, before, (fleet.round, fleet.recon.calls)));
-            Ok(())
+            seen = Some((before, counts(fleet)));
+            let refusal = fleet.draw_refusal.take();
+            refusal.map_or(Ok(()), |refusal| Err(Stopped::Choice(refusal)))
         });
         (seen.expect("the round ran"), ran.map(|report| report.tape))
     };
-    let ((refusal, before, after), tape) = round(Draws::record(config.root), Lacks::Nothing);
-    assert_eq!(refusal, None);
-    assert!(after.0 == before.0 + 1 && after.1 > before.1, "{after:?}");
+    // A stepped round raises the round count and the count of recorded decisions by one, and the hosts' report
+    // count and the reconcilers' call count rise.
+    let stepped = |((before, calls, _), (after, called, _)): &(Counts, Counts)| {
+        (after.0, after.2) == (before.0 + 1, before.2 + 1) && after.1 > before.1 && called > calls
+    };
+    let (counts, tape) = round(Draws::record(config.root), Lacks::Nothing);
+    assert!(stepped(&counts), "{counts:?}");
     let tape = tape.expect("a recorded round");
 
-    for lacks in [Lacks::Tenure, Lacks::Reconciler] {
-        let ((refusal, before, after), _) = round(Draws::replay(tape.clone()), lacks);
-        let candidates = Some(crate::sim::choice::ChoiceError::Candidates);
-        assert_eq!(refusal, candidates, "{lacks:?}");
+    let lacking = [
+        Lacks::Tenure,
+        Lacks::Reconciler(None),
+        Lacks::Reconciler(Some(1)),
+    ];
+    for lacks in lacking {
+        let ((before, after), refused) = round(Draws::replay(tape.clone()), lacks);
+        let Err(Stopped::Choice(refusal)) = refused else {
+            panic!("{lacks:?}: a round without the actor replays");
+        };
+        let candidates = crate::sim::choice::ChoiceError::Candidates;
+        assert_eq!(refusal.error, candidates, "{lacks:?}");
         assert_eq!(after, before, "{lacks:?}: a refused round stepped an actor");
     }
-    let ((refusal, before, after), replayed) = round(Draws::replay(tape.clone()), Lacks::Nothing);
-    assert_eq!(refusal, None);
-    assert!(after.0 == before.0 + 1 && after.1 > before.1, "{after:?}");
-    assert_eq!(replayed.ok(), Some(tape));
+    for (lacks, restarts) in [(Lacks::Nothing, 0), (Lacks::Reconciler(Some(0)), 1)] {
+        let (counts, replayed) = round(Draws::replay(tape.clone()), lacks);
+        assert!(stepped(&counts), "{lacks:?}: {counts:?}");
+        assert_eq!(counts.1.2, counts.0.2 + restarts, "{lacks:?}");
+        assert_eq!(replayed.as_ref(), Ok(&tape), "{lacks:?}");
+    }
 }
 
 /// A running reconciler is a candidate of every round, the rounds between its ticks included, and a reconciler that is
