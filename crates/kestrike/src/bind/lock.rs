@@ -2,7 +2,8 @@
 //! owner's binding, release and run share. Owners on one host use distinct
 //! directories, so distinct locks.
 //!
-//! The device locks: one exclusive lock per PCI address. Every holder of a
+//! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
+//! address's canonical sysfs name. Every holder of a
 //! device lock, an owner's bind or release or a running SPDK driver, must use
 //! the same lock directory for host-wide device exclusion. Each acquisition
 //! opens the lock directory once and checks through that descriptor that it
@@ -14,6 +15,12 @@
 //! path, which resolves the descriptor's number in the calling thread's
 //! descriptor table and binds the lookup to the checked directory when
 //! procfs is mounted at `/proc`.
+//! The kernel reports both user IDs in the caller's user namespace, and
+//! every user that namespace leaves unmapped reads as the kernel's overflow
+//! user ID, so `acquire` refuses an expected owner equal to that ID. The
+//! lock directory's mount affects the directory owner reported to the
+//! caller: an ID-mapped mount can show another user's directory with the
+//! caller's owner.
 //! With those bits clear, a process adds, removes or
 //! replaces an entry there only as the directory's owner or with a
 //! capability that overrides file permissions.
@@ -128,7 +135,8 @@ impl OwnerLock {
     }
 }
 
-/// A device's lock, held as long as the open file it was taken on.
+/// A device's lock, held as long as the open file it was taken on. A caller that gives a thread its own descriptor
+/// table drops the guard on that thread, since the file's descriptor stands in that table.
 #[derive(Debug)]
 pub struct DeviceLock {
     _file: File,
@@ -139,25 +147,29 @@ impl DeviceLock {
     /// `/proc/thread-self`.
     ///
     /// If the first directory open fails, `acquire` requests recursive creation with mode `0o700` and retries the
-    /// open after successful creation. The lookup of `<bdf>.lock` starts at the checked directory's descriptor,
-    /// through its `/proc/thread-self/fd` path; `bdf` must be one path component, as a PCI address is.
+    /// open after successful creation. Creation uses the caller's filesystem user ID, and `acquire` applies the same
+    /// type, mode and owner checks to the directory it opens after creation. The lookup of `<bdf>.lock` starts at the
+    /// checked directory's descriptor, through its `/proc/thread-self/fd` path; `bdf` must be one path component, as
+    /// a PCI address is. `acquire` uses the exact text of `bdf` to name `<bdf>.lock`, so every holder of a PCI
+    /// function's lock passes its canonical sysfs name, `dddd:bb:dd.f` in lowercase hexadecimal.
     ///
-    /// Every holder of an address's lock must name the same `dir`. `acquire` checks `dir` alone, so the caller keeps
-    /// `dir` and each directory above it from replacement by another user while any guard of that directory is
-    /// held.
+    /// Every holder of an address's lock must name the same underlying directory. `acquire` checks `dir` alone, so
+    /// the caller keeps `dir` and each directory above it from replacement by another user from the first
+    /// acquisition's open of `dir` until no acquisition of `dir` is in progress and no guard of it is held.
     ///
     /// # Errors
     ///
     /// - The metadata read of `/proc/thread-self` runs before `dir` is touched, and its error propagates, as on a
     ///   host with no procfs mounted at `/proc` or a kernel older than Linux 3.17.
-    /// - Creation errors propagate: an existing regular file, a dangling symlink or a symlink to a non-directory at
-    ///   `dir` yields `AlreadyExists`.
+    /// - Creation errors propagate: an existing regular file, a dangling symlink or a symlink to a non-directory as
+    ///   the final component of `dir` yields `AlreadyExists`. A trailing `/` or `/.` after a symlink makes it a
+    ///   traversed component, which the opens follow, and the checks then judge its target.
+    /// - `PermissionDenied`, before `dir` is touched, when the expected owner is the kernel's overflow user ID, read
+    ///   from `/proc/sys/kernel/overflowuid`; that read's error propagates.
     /// - `PermissionDenied`, before any lock entry is opened or made, when the open after creation finds a
     ///   symlink to a directory as the final component of `dir`, or when the descriptor's metadata shows a
     ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/thread-self`.
-    ///   The
-    ///   owner refusal's message names `dir`, its owner and the expected owner. A trailing `/` or `/.` after a
-    ///   symlink makes it a traversed component, which the open follows, and the checks then judge its target.
+    ///   The owner refusal's message names `dir`, its owner and the expected owner.
     ///   Other errors of the open after creation, and metadata errors, propagate.
     /// - `WouldBlock` while another holder has the lock. `PermissionDenied` for an opened non-regular lock entry
     ///   such as a FIFO with a reader, `ENXIO` for a FIFO without a reader and `ELOOP` for a symlink lock entry;
@@ -168,6 +180,15 @@ impl DeviceLock {
     }
 
     fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
+        if owner == overflow_uid()? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "device lock directory {} refused: expected owner {owner} is the kernel's overflow user ID",
+                    dir.display()
+                ),
+            ));
+        }
         let held = match open_directory(dir) {
             Ok(held) => held,
             Err(_) => {
@@ -206,6 +227,20 @@ impl DeviceLock {
     pub(super) fn acquire_expecting_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
         Self::acquire_for_owner(dir, bdf, owner)
     }
+}
+
+/// Reads the user ID that the kernel reports for every user the caller's user namespace leaves unmapped.
+fn overflow_uid() -> io::Result<u32> {
+    let text = fs::read_to_string("/proc/sys/kernel/overflowuid")?;
+    text.strip_suffix('\n')
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("overflowuid reads {text:?}"),
+            )
+        })
 }
 
 /// Opens `dir` as a path descriptor of a directory: a symlink as the final component of `dir` fails with `ENOTDIR`

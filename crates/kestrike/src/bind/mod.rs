@@ -91,7 +91,9 @@
 //!   A bind takes each device's [`DeviceLock`] once, before it checks the
 //!   other owners' records, and holds it through the record's publication
 //!   and the driver move, and each restore holds it too, so two binds naming
-//!   one device move it at most once. The device lock directory must be
+//!   one device move it at most once when all holders use the same lock
+//!   directory and satisfy the directory-protection contract of
+//!   [`DeviceLock::acquire`]. The device lock directory must be
 //!   owned by the owner of `/proc/thread-self`, which [`DeviceLock::acquire`]
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. A bind refuses a device
@@ -105,13 +107,15 @@
 //!   of the fixed path `/proc/thread-self` and opens its lock entry under
 //!   `/proc/thread-self/fd`, and `Host::netdev_on` reads
 //!   `<attribute>` and `device` through `/proc/self/fd/<n>`, where `<n>` is
-//!   the device directory's file descriptor, and [`Host::in_initial_pid_namespace`]
+//!   the device directory's file descriptor; that path resolves `<n>` in the
+//!   thread-group leader's descriptor table, so it names the opened directory
+//!   while the calling thread shares that table and the leader is live. [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
 //!   determines what the namespace check sees when the host's `proc` root is
-//!   `/proc`. A bind and a release resolve all other paths under `proc`
-//!   and `sys` through [`Host::shown`] and refuse a covered one as
-//!   unreadable. The
+//!   `/proc`. A bind and a release resolve every other path they read under
+//!   `proc` and `sys` through [`Host::shown`] and refuse a covered one as
+//!   unreadable; their writes under `sys` name their paths directly. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes

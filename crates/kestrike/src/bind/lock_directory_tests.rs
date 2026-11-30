@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::fixture::{BDF, Live};
@@ -42,6 +42,7 @@ type Taken = (
 #[derive(Debug, PartialEq, Eq)]
 struct Observed {
     unowned: Vec<Result<(), io::ErrorKind>>,
+    message: Option<String>,
     left: Vec<String>,
     link_placed: bool,
     unowned_at_link: Vec<Result<(), io::ErrorKind>>,
@@ -71,6 +72,9 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
             .collect::<Vec<_>>()
     };
     let unowned = refused(&dir);
+    let message = DeviceLock::acquire_expecting_owner(&dir, BDF, others[0])
+        .err()
+        .map(|error| error.to_string());
     let left = names(&dir);
     let target = dir.join("missing-target");
     let entry = dir.join(format!("{BDF}.lock"));
@@ -95,6 +99,7 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
     fs::remove_dir_all(&dir).unwrap();
     let observed = Observed {
         unowned,
+        message,
         left,
         link_placed,
         unowned_at_link,
@@ -107,6 +112,11 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
         observed,
         Observed {
             unowned: refusals.clone(),
+            message: Some(format!(
+                "device lock directory {} has owner {owner}, expected owner {}",
+                dir.display(),
+                others[0]
+            )),
             left: Vec::new(),
             link_placed: true,
             unowned_at_link: refusals,
@@ -130,10 +140,7 @@ const SEED: &[u8] = b"seed";
 fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
     let base = scratch("lock-directory-states");
     symlink(base.join("absent"), base.join("dangling")).unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(base.join("file"))
+    fs::File::create_new(base.join("file"))
         .unwrap()
         .write_all(SEED)
         .unwrap();
@@ -189,18 +196,18 @@ fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_p
     let base = scratch("lock-directory-long");
     let entry = format!("{BDF}.lock");
     let limit = usize::try_from(libc::PATH_MAX).unwrap();
+    // `PATH_MAX` includes the terminating NUL, leaving `fits` bytes for the pathname; each generated component is no
+    // longer than the scratch directory's own name, which this file system accepted.
+    let fits = limit - 1;
+    let component = base.file_name().unwrap().len();
     let mut dir = base.clone();
-    while dir.as_os_str().len() < limit - 6 {
-        let room = limit - 6 - dir.as_os_str().len() - 1;
-        dir.push("d".repeat(room.clamp(1, 200)));
+    while dir.as_os_str().len() + 2 <= fits {
+        let room = fits - dir.as_os_str().len() - 1;
+        dir.push("d".repeat(room.min(component)));
     }
     let length = dir.as_os_str().len();
     let straddles = length < limit && length + 1 + entry.len() >= limit;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .unwrap();
+    fs::create_dir_all(&dir).unwrap();
     set_mode(&dir, 0o700);
     let by_path = fs::symlink_metadata(dir.join(&entry)).map_err(|error| error.raw_os_error());
     let first = DeviceLock::acquire(&dir, BDF);
@@ -221,7 +228,14 @@ fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_p
     );
 }
 
-const LOCK_SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/bind/lock.rs");
+const LOCK_SOURCE: &str = include_str!("lock.rs");
+
+const OWNER_READ: &str = r#"let owner = fs::metadata("/proc/thread-self")?.uid();
+        Self::acquire_for_owner(dir, bdf, owner)"#;
+
+const META: [&str; 10] = [
+    "let", "meta", "=", "held", ".", "metadata", "(", ")", "?", ";",
+];
 
 const ENTRY_PATH: &str = r#"format!("/proc/thread-self/fd/{}/{bdf}.lock", held.as_raw_fd())"#;
 
@@ -284,16 +298,31 @@ fn count(tokens: &[&str], run: &[&str]) -> usize {
         .count()
 }
 
+fn code_lines(source: &str) -> String {
+    source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn entry_open_findings(source: &str) -> Vec<String> {
+    let code = code_lines(source);
     let tokens = crate::oracle::guard_tests::tokens(source);
     let Some(body) = body(&tokens, "acquire_for_owner") else {
         return vec!["no body of fn acquire_for_owner".to_owned()];
     };
     let mut found = Vec::new();
-    if source.matches(ENTRY_PATH).count() != 1 {
+    if code.matches(OWNER_READ).count() != 1 {
+        found.push("the owner is not read once from /proc/thread-self and passed on".to_owned());
+    }
+    if code.matches(ENTRY_PATH).count() != 1 {
         found.push(format!(
             "the entry path {ENTRY_PATH} stands other than once"
         ));
+    }
+    if count(&body, &["let", "meta"]) != 1 || count(&body, &META) != 1 {
+        found.push("meta is not read once from held's descriptor".to_owned());
     }
     if count(&body, &HELD) != 1 {
         found.push("held is not the open_directory descriptor of dir".to_owned());
@@ -315,17 +344,79 @@ fn entry_open_findings(source: &str) -> Vec<String> {
     found
 }
 
+/// The source check requires `DeviceLock::acquire` to read the owner once from `/proc/thread-self` and pass it on,
+/// and `acquire_for_owner` to read its metadata from the `open_directory(dir)` descriptor and open the entry once
+/// through that descriptor's `/proc/thread-self/fd` path. The source check counts `OWNER_READ` and `ENTRY_PATH` in
+/// the code portion of each line. The test inspects source text because a single call holds both the checks and the
+/// open.
 #[test]
 fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_source() {
-    let source = fs::read_to_string(LOCK_SOURCE).unwrap();
-    let by_path_open = "lock_file(&dir.join(format!(\"{bdf}.lock\")), 0o600)";
-    let planted = source.replace("lock_file(Path::new(&path), 0o600)", by_path_open);
-    assert_eq!(
+    let source = LOCK_SOURCE;
+    let controls = [
         (
-            entry_open_findings(&source),
-            planted != source,
-            entry_open_findings(&planted).is_empty()
+            "lock_file(Path::new(&path), 0o600)",
+            "lock_file(&dir.join(format!(\"{bdf}.lock\")), 0o600)".to_owned(),
         ),
-        (Vec::<String>::new(), true, false)
+        (
+            r#"let path = format!("/proc/thread-self/fd/{}"#,
+            format!("// {ENTRY_PATH}\n        let path = format!(\"/proc/self/fd/{{}}"),
+        ),
+        (
+            r#"let owner = fs::metadata("/proc/thread-self")?"#,
+            format!("// {OWNER_READ}\n        let owner = fs::metadata(\"/proc/self\")?"),
+        ),
+        ("held.metadata()?", "fs::metadata(dir)?".to_owned()),
+    ];
+    let findings = controls.each_ref().map(|(from, to)| {
+        let planted = source.replacen(from, to, 1);
+        (planted != source, entry_open_findings(&planted))
+    });
+    assert_eq!(
+        (entry_open_findings(source), findings),
+        (
+            Vec::<String>::new(),
+            [
+                "lock_file is not called once with Path::new(&path)".to_owned(),
+                format!("the entry path {ENTRY_PATH} stands other than once"),
+                "the owner is not read once from /proc/thread-self and passed on".to_owned(),
+                "meta is not read once from held's descriptor".to_owned(),
+            ]
+            .map(|finding| (true, vec![finding]))
+        )
+    );
+}
+
+#[test]
+fn an_expected_owner_equal_to_the_overflow_user_id_is_refused_before_the_directory_is_touched() {
+    let _live = Live::enter();
+    let base = scratch("lock-directory-overflow");
+    let overflow: u32 = fs::read_to_string("/proc/sys/kernel/overflowuid")
+        .unwrap()
+        .trim_end()
+        .parse()
+        .unwrap();
+    let dir = base.join("absent");
+    let refused = DeviceLock::acquire_expecting_owner(&dir, BDF, overflow)
+        .map(drop)
+        .map_err(|error| (error.kind(), error.to_string()));
+    let absent = matches!(
+        fs::symlink_metadata(&dir),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    );
+    let listed = names(&base);
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (refused, absent, listed),
+        (
+            Err((
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "device lock directory {} refused: expected owner {overflow} is the kernel's overflow user ID",
+                    dir.display()
+                )
+            )),
+            true,
+            Vec::<String>::new()
+        )
     );
 }
