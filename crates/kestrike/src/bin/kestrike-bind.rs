@@ -123,7 +123,8 @@ use std::process::ExitCode;
 
 use kestrike::bind::{
     BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, SysfsKernel,
-    VfioPosture, WcManifest, is_eni_id, is_serial, is_volume_id, prepare_state_dir,
+    VfioPosture, WcManifest, is_cache_volume, is_eni_id, is_serial, is_volume_id,
+    prepare_state_dir,
 };
 
 /// Seconds the metadata session token stays valid: past the slowest bind, whose next-hop solicitations run five rounds of one second.
@@ -254,6 +255,11 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     }
     if stated && volume.is_none() {
         return Err(usage("--kind and --serial need --volume"));
+    }
+    if serial.is_some() && !volume.as_deref().is_some_and(is_cache_volume) {
+        return Err(usage(
+            "--volume with --serial needs vol- and 1 to 17 lowercase hexadecimal digits",
+        ));
     }
     // Every argument is checked before the privilege check and any effect.
     let action = match manifest {

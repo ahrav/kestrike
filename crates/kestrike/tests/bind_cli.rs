@@ -236,6 +236,12 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
             .chain([OsString::from_vec(b"\xff".to_vec())])
             .collect(),
     );
+    cases.push(
+        bind_volume(&["--kind"])
+            .into_iter()
+            .chain([OsString::from_vec(b"\xff".to_vec())])
+            .collect(),
+    );
     let state_arg = || ["--state-dir".into(), state.clone().into_os_string()];
     for extra in [
         &["--release", "--kind", "ebs"][..],
@@ -267,6 +273,24 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
             "--kind",
             "ebs",
         ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--serial",
+            "AWS1",
+            "--volume",
+            "vol-0123456789ABCDEF0",
+        ],
+        &[
+            "--wc-manifest",
+            "m",
+            "--volume",
+            "vol-0123456789abcdef01",
+            "--kind",
+            "nvme",
+            "--serial",
+            "AWS1",
+        ],
     ] {
         cases.push(
             state_arg()
@@ -289,6 +313,21 @@ fn a_kind_or_serial_outside_its_grammar_twice_without_a_volume_or_with_release_e
         if case.iter().any(|arg| arg == "--eni") {
             assert!(
                 stderr.contains("--kind and --serial need --volume"),
+                "{case:?}: {stderr}"
+            );
+        }
+        if case.len() >= 2
+            && case[case.len() - 2] == "--kind"
+            && case[case.len() - 1].to_str().is_none()
+        {
+            assert!(stderr.contains("--kind needs UTF-8"), "{case:?}: {stderr}");
+        }
+        if case
+            .iter()
+            .any(|arg| arg == "vol-0123456789ABCDEF0" || arg == "vol-0123456789abcdef01")
+        {
+            assert!(
+                stderr.contains("--volume with --serial needs"),
                 "{case:?}: {stderr}"
             );
         }

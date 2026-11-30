@@ -150,6 +150,10 @@ fn only_an_id_of_the_active_namespace_list_is_listed() {
         );
     }
     assert!(!namespace_listed(1, 0, list(active)), "an empty list");
+    assert!(
+        !namespace_listed(0, 0, list(active)),
+        "ID 0 over an empty list"
+    );
     let mut steps = 0;
     let stuck = namespace_listed(9, 2, |id| {
         steps += 1;
