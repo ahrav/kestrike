@@ -5875,17 +5875,10 @@ def built_judge():
     return ("sh", "-c", 'binary=$0 top=$1; shift 3; exec "$binary" "$top" "$@"', str(binary), str(ROOT))
 
 
-def launcher_image():
-    """The SHA-256 of the binary a shared start of `scripts/tool.sh` builds and starts:
-    `target/tools/<host>/debug/kestrike-tools`, with the host that `rustup show` names as its default, read as the
-    launcher reads it: from the one line of its standard output that starts with `Default host: `, whatever its exit
-    status. A rerun builds the same sources in a directory of its own, and that build gives the same image."""
-    subprocess.run((*LAUNCHER, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL, capture_output=True,
-                   check=True)
-    shown = subprocess.run(("rustup", "show"), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-    host, = (line.removeprefix("Default host: ") for line in shown.stdout.split("\n")
-             if line.startswith("Default host: "))
-    return sha((ROOT / "target/tools" / host / "debug/kestrike-tools").read_bytes())
+def built_image():
+    """The SHA-256 of the binary `built_judge` built for this test process. A rerun that starts the launcher builds
+    the same sources in a directory of its own, and that build gives the same image."""
+    return sha(Path(built_judge()[3]).read_bytes())
 
 
 def evidence_copy(root, edit=None):
@@ -6021,7 +6014,7 @@ class Admission(unittest.TestCase):
 
     def test_the_judges_held_fixture_is_admitted_on_its_pinned_seal_and_its_rerun(self):
         items, shown = self.admitted(HELD_EVIDENCE, around=self.launcher)
-        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
         self.assertEqual(self.grades(items), {"VERIFIED"}, items)
         self.assertEqual({i["reason"] for i in items.values()}, {"GD-2 reads HELD"})
         self.assertEqual(shown["rerun"], {"seal_sha256": sha((HELD_EVIDENCE / "injection/collected.json").read_bytes()),
@@ -6127,7 +6120,7 @@ class Admission(unittest.TestCase):
         refusal = (f"the game-day judge refuses the evidence directory {str(wrong)!r}: notes.txt is no file of the "
                    "layout")
         self.assertTrue(all(i["reason"] == f"GD-2 reads HELD, but {refusal}" for i in items.values()), items)
-        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
         def oversized(directory):
             os.truncate(directory / "origin.jsonl", (64 << 20) + 1)
 
@@ -6221,7 +6214,7 @@ class Admission(unittest.TestCase):
             self.gone(made, 1)
             held.write_text(json.dumps(held_record(True)))
             self.assertEqual(self.grades(items), {"VERIFIED"}, items)
-            self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+            self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
             arms = {
                 "exit 2 with the tool's refusal line": (
                     f"printf 'sha256 {image}\\n'\necho \"gameday-judge: a refusal in the tool's words; no record "
