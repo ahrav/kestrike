@@ -73,9 +73,9 @@ const PAIR: &str = "host_id=7065727369737465642d657868696421 key=000000010000000
 
 #[test]
 fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver() {
-    let (out, ran) = printing(0, Live::Recorded, "0000:ab:1a.0");
+    let (out, ran) = printing(0, Live::Recorded, "0000:5c:1a.0");
     let expected = [
-        &format!("{INSTANCE} address=0000:ab:1a.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
+        &format!("{INSTANCE} address=0000:5c:1a.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
         "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
         PAIR,
         "S1 completion-without-volatile-cache volatile_write_cache=false",
@@ -136,7 +136,7 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
         ),
     ];
     for (row, kind, model, cache, atomics, ownership) in cases {
-        let bdf = format!("0000:ab:1b.{row}");
+        let bdf = format!("0000:5c:1b.{row}");
         let (out, ran) = printing(row, Live::Recorded, &bdf);
         let expected = [
             format!("{INSTANCE} address={bdf} {kind} nsid=1"),
@@ -168,7 +168,7 @@ fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
 
 #[test]
 fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() {
-    let (out, ran) = printing(0, Live::Serial("vol0fedcba9876543210"), "0000:ab:1c.0");
+    let (out, ran) = printing(0, Live::Serial("vol0fedcba9876543210"), "0000:5c:1c.0");
     assert_eq!(
         out,
         "kestrike-soak: attach: identity part=serial read=\"vol0fedcba9876543210\"\n"
@@ -184,7 +184,7 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
 
 #[test]
 fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_not_verified() {
-    let bdf = "0000:ab:1c.1";
+    let bdf = "0000:5c:1c.1";
     let setup = recorded_attach(0, Live::Recorded, bdf);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let (mut registration, maps) = registration_tests::registered_counted(&env, &arena);
@@ -223,9 +223,9 @@ fn the_step_s_driver_refuses_a_well_formed_read_write_and_reservation_command_no
 
 #[test]
 fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_stops() {
-    let (out, ran) = printing(0, Live::VolatileCache, "0000:ab:1d.0");
+    let (out, ran) = printing(0, Live::VolatileCache, "0000:5c:1d.0");
     let expected = [
-        &format!("{INSTANCE} address=0000:ab:1d.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
+        &format!("{INSTANCE} address=0000:5c:1d.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"),
         "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736",
         PAIR,
         "S1 derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
@@ -261,7 +261,7 @@ impl std::io::Write for Closed {
 
 #[test]
 fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watchdog() {
-    let attached = run(0, Live::Recorded, "0000:ab:1d.1", &mut Closed);
+    let attached = run(0, Live::Recorded, "0000:5c:1d.1", &mut Closed);
     let refusal = Err("standard output: broken pipe".to_owned());
     assert_eq!(attached.printed, refusal);
     assert_eq!(
@@ -274,7 +274,7 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
         "{:?}",
         attached.calls
     );
-    let unsupplied = run(1, Live::Recorded, "0000:ab:1d.2", &mut Closed);
+    let unsupplied = run(1, Live::Recorded, "0000:5c:1d.2", &mut Closed);
     assert_eq!(unsupplied.printed, refusal);
     assert_eq!(
         (unsupplied.judged, unsupplied.stopped),
@@ -286,6 +286,26 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
         "{:?}",
         unsupplied.calls
     );
+}
+
+#[test]
+fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_error() {
+    let setup = recorded_attach(0, Live::DetachRefused, "0000:5c:1d.3");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let (registration, _) = registration_tests::registered_counted(&env, &arena);
+    let stepped = step::<Scripted>(
+        setup.host(),
+        &setup.lock,
+        registration,
+        own(),
+        limits().unwrap(),
+        &mut Closed,
+    );
+    assert_eq!(
+        stepped.err(),
+        Some("standard output: broken pipe; the controller stayed attached".to_owned())
+    );
+    assert_eq!(calls().last(), Some(&Call::Detach));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! The SIGTERM handler sets `REQUESTED` through an async-signal-safe atomic
-//! store. `start` saves the whole inherited `sigaction`, handler, flags and
+//! store. `Serving::installed` saves the inherited `sigaction` with its handler, flags and
 //! mask, and `drop` restores it, so a process that inherited a non-default
 //! action keeps it once the loop ends.
 
@@ -110,7 +110,7 @@ impl Serving {
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        // SAFETY: restores the action `start` replaced, handler, flags and mask alike.
+        // SAFETY: `drop` restores the handler, flags and mask saved by `Serving::installed`.
         unsafe { libc::sigaction(libc::SIGTERM, &self.previous, std::ptr::null_mut()) };
         ACTIVE.store(false, Ordering::Relaxed);
     }

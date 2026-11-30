@@ -740,6 +740,7 @@ pub(crate) enum Live {
     Recorded,
     Serial(&'static str),
     VolatileCache,
+    DetachRefused,
 }
 
 pub(crate) fn recorded_attach(
@@ -749,8 +750,8 @@ pub(crate) fn recorded_attach(
 ) -> crate::bind::authority_tests::Setup {
     let recorded = RECORDED[row];
     let setup = recorded_setup(&recorded, bdf);
-    let live = match live {
-        Live::Recorded => recorded,
+    let scripted = match live {
+        Live::Recorded | Live::DetachRefused => recorded,
         Live::Serial(serial) => Recorded { serial, ..recorded },
         Live::VolatileCache => Recorded {
             fields: Fields {
@@ -761,7 +762,10 @@ pub(crate) fn recorded_attach(
         },
     };
     SCRIPT.take();
-    script_recorded(bdf, &live, super::super::identify_fixture::SECTORS);
+    script_recorded(bdf, &scripted, super::super::identify_fixture::SECTORS);
+    if let Live::DetachRefused = live {
+        SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
+    }
     assert!(attached().remove(bdf));
     setup
 }

@@ -537,6 +537,8 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
     Ok(lock)
 }
 
+/// `recorded` returns the NVMe binding only when both recorded identifiers match the host's current instance and boot.
+///
 /// # Errors
 ///
 /// `lock.mappings()` fails, the host cannot supply both identifiers, the instance or boot differs from the

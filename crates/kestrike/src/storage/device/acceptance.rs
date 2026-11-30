@@ -156,7 +156,7 @@ pub struct OwnershipReading {
     pub extended_host_id: bool,
     /// ONCS bit 5: the controller supports reservations.
     pub reservations: bool,
-    /// Whether the reservation share and its AcceptanceReport buffer fit the queue
+    /// Whether the reservation share and its Report buffer fit the queue
     /// limits the driver derived.
     pub share_fits: bool,
 }
