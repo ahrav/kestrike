@@ -1,15 +1,16 @@
 //! Each test removes its scratch directory before an outcome assertion can panic.
 
 use std::fs;
-use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::fixture::{BDF, Live};
 use super::lock::DeviceLock;
 
 fn scratch(prefix: &str) -> PathBuf {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
+    let base = std::path::absolute(std::env::temp_dir()).unwrap();
+    let dir = crate::scratch::own_dir(&base, prefix, 0o700);
     set_mode(&dir, 0o700);
     dir
 }
@@ -31,14 +32,19 @@ fn kind<T>(result: &io::Result<T>) -> Result<(), io::ErrorKind> {
     result.as_ref().map(drop).map_err(io::Error::kind)
 }
 
-type Taken = (u32, Result<(), io::ErrorKind>, Result<(), io::ErrorKind>);
+type Taken = (
+    u32,
+    Result<(), io::ErrorKind>,
+    Result<(), io::ErrorKind>,
+    Result<(), io::ErrorKind>,
+);
 
 #[derive(Debug, PartialEq, Eq)]
 struct Observed {
-    unowned: Result<(), io::ErrorKind>,
+    unowned: Vec<Result<(), io::ErrorKind>>,
     left: Vec<String>,
     link_placed: bool,
-    unowned_at_link: Result<(), io::ErrorKind>,
+    unowned_at_link: Vec<Result<(), io::ErrorKind>>,
     owned_at_link: Result<(), Option<i32>>,
     target_absent: bool,
     taken: [Taken; 2],
@@ -49,26 +55,36 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
     let _live = Live::enter();
     let dir = scratch("lock-directory-owner");
     let owner = fs::metadata(&dir).unwrap().uid();
-    let other = owner ^ 1;
-    let unowned = kind(&DeviceLock::acquire_expecting_owner(&dir, BDF, other));
+    let others: Vec<u32> = [0, owner.wrapping_add(1)]
+        .into_iter()
+        .filter(|&other| other != owner)
+        .collect();
+    let refused = |dir: &Path| {
+        others
+            .iter()
+            .map(|&other| kind(&DeviceLock::acquire_expecting_owner(dir, BDF, other)))
+            .collect::<Vec<_>>()
+    };
+    let unowned = refused(&dir);
     let left = names(&dir);
     let target = dir.join("missing-target");
     let entry = dir.join(format!("{BDF}.lock"));
     let link_placed = symlink(&target, &entry).is_ok();
-    let unowned_at_link = kind(&DeviceLock::acquire_expecting_owner(&dir, BDF, other));
+    let unowned_at_link = refused(&dir);
     let owned_at_link = DeviceLock::acquire_expecting_owner(&dir, BDF, owner)
         .map(drop)
         .map_err(|error| error.raw_os_error());
-    let target_absent = fs::symlink_metadata(&target).is_err();
-    let _ = fs::remove_file(&entry);
+    let target_absent = matches!(
+        fs::symlink_metadata(&target),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    );
     let taken = [0o700, 0o300].map(|mode| {
+        let _ = fs::remove_file(&entry);
         set_mode(&dir, mode);
+        let listing = kind(&fs::read_dir(&dir));
         let first = DeviceLock::acquire_expecting_owner(&dir, BDF, owner);
         let second = kind(&DeviceLock::acquire_expecting_owner(&dir, BDF, owner));
-        let outcome = (mode, kind(&first), second);
-        drop(first);
-        let _ = fs::remove_file(&entry);
-        outcome
+        (mode, listing, kind(&first), second)
     });
     set_mode(&dir, 0o700);
     fs::remove_dir_all(&dir).unwrap();
@@ -81,27 +97,45 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
         target_absent,
         taken,
     };
+    let refusals = vec![Err(io::ErrorKind::PermissionDenied); others.len()];
+    let listing = |mode| match mode {
+        0o300 if owner != 0 => Err(io::ErrorKind::PermissionDenied),
+        _ => Ok(()),
+    };
     assert_eq!(
         observed,
         Observed {
-            unowned: Err(io::ErrorKind::PermissionDenied),
+            unowned: refusals.clone(),
             left: Vec::new(),
             link_placed: true,
-            unowned_at_link: Err(io::ErrorKind::PermissionDenied),
+            unowned_at_link: refusals,
             owned_at_link: Err(Some(libc::ELOOP)),
             target_absent: true,
-            taken: [0o700, 0o300].map(|mode| (mode, Ok(()), Err(io::ErrorKind::WouldBlock))),
+            taken: [0o700, 0o300].map(|mode| (
+                mode,
+                listing(mode),
+                Ok(()),
+                Err(io::ErrorKind::WouldBlock)
+            )),
         }
     );
 }
 
 const BITS: [u32; 6] = [0o040, 0o020, 0o010, 0o004, 0o002, 0o001];
 
+const SEED: &[u8] = b"seed";
+
 #[test]
 fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
     let base = scratch("lock-directory-states");
     symlink(base.join("absent"), base.join("dangling")).unwrap();
-    fs::write(base.join("file"), "").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(base.join("file"))
+        .unwrap()
+        .write_all(SEED)
+        .unwrap();
     symlink(base.join("file"), base.join("to-file")).unwrap();
     let real = base.join("real");
     fs::create_dir(&real).unwrap();
@@ -118,7 +152,7 @@ fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
         .each_ref()
         .map(|name| kind(&DeviceLock::acquire(&base.join(name), BDF)));
     let listed = names(&base);
-    let file_len = fs::metadata(base.join("file")).unwrap().len();
+    let content = fs::read(base.join("file")).map_err(|error| error.kind());
     let held = names(&real);
     let bit_entries = opened.each_ref().map(|name| names(&base.join(name)));
     fs::remove_dir_all(&base).unwrap();
@@ -137,12 +171,50 @@ fn each_refused_state_of_the_lock_directory_path_keeps_its_code() {
     expected.extend(opened);
     expected.sort();
     assert_eq!(
-        (listed, file_len, held, bit_entries),
+        (listed, content, held, bit_entries),
         (
             expected,
-            0,
+            Ok(SEED.to_vec()),
             Vec::<String>::new(),
             std::array::from_fn(|_| Vec::new())
+        )
+    );
+}
+
+/// The lock directory's path fits `PATH_MAX`, but the joined entry path exceeds it.
+#[test]
+fn the_lock_entry_opens_in_the_checked_directory_where_its_joined_path_exceeds_path_max() {
+    let _live = Live::enter();
+    let base = scratch("lock-directory-long");
+    let entry = format!("{BDF}.lock");
+    let limit = usize::try_from(libc::PATH_MAX).unwrap();
+    let mut dir = base.clone();
+    while dir.as_os_str().len() < limit - 6 {
+        let room = limit - 6 - dir.as_os_str().len() - 1;
+        dir.push("d".repeat(room.clamp(1, 200)));
+    }
+    let length = dir.as_os_str().len();
+    assert!(length < limit && length + 1 + entry.len() >= limit);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .unwrap();
+    set_mode(&dir, 0o700);
+    let by_path = fs::symlink_metadata(dir.join(&entry)).map_err(|error| error.raw_os_error());
+    let first = DeviceLock::acquire(&dir, BDF);
+    let second = kind(&DeviceLock::acquire(&dir, BDF));
+    let listed = names(&dir);
+    let taken = kind(&first);
+    drop(first);
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (by_path.map(drop), taken, second, listed),
+        (
+            Err(Some(libc::ENAMETOOLONG)),
+            Ok(()),
+            Err(io::ErrorKind::WouldBlock),
+            vec![entry]
         )
     );
 }

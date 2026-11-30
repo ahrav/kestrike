@@ -7,9 +7,15 @@
 //! the same lock directory for host-wide device exclusion. Each acquisition
 //! opens the lock directory once and checks through that descriptor that it
 //! is a directory, that its mode has all group and other permission bits
-//! cleared, and that its owner matches the owner of `/proc/self`. It opens
-//! the lock entry through the descriptor's `/proc/self/fd` path, which binds
-//! the lookup to the checked directory where procfs is mounted at `/proc`.
+//! cleared, and that its owner matches the owner of `/proc/self`. procfs
+//! reports the thread-group leader's effective user ID as the owner of the
+//! target of `/proc/self`, so the check compares against the caller's
+//! effective user ID when all threads of the process hold the same
+//! credentials. Each acquisition opens the lock entry through the
+//! descriptor's `/proc/self/fd` path, which binds the lookup to the checked
+//! directory when procfs is mounted at `/proc` and the calling thread
+//! shares the thread-group leader's descriptor table: the path resolves the
+//! descriptor's number in the leader's table.
 //! With those bits clear, a process adds, removes or
 //! replaces an entry there only as the directory's owner or with a
 //! capability that overrides file permissions.
@@ -138,6 +144,10 @@ impl DeviceLock {
     /// open after successful creation. The lookup of `<bdf>.lock` starts at the checked directory's descriptor,
     /// through its `/proc/self/fd` path; `bdf` must be one path component, as a PCI address is.
     ///
+    /// Every holder of an address's lock must name the same `dir`. `acquire` checks `dir` alone, so the caller keeps
+    /// `dir` and each directory above it from replacement by another user while any guard of that directory is
+    /// held.
+    ///
     /// # Errors
     ///
     /// - The metadata read of `/proc/self` runs before `dir` is touched, and its error propagates, as on a host
@@ -145,9 +155,11 @@ impl DeviceLock {
     /// - Creation errors propagate: an existing regular file, a dangling symlink or a symlink to a non-directory at
     ///   `dir` yields `AlreadyExists`.
     /// - `PermissionDenied`, before any lock entry is opened or made, when the open after creation finds a
-    ///   symlink to a directory, or when the descriptor's metadata shows a non-directory, any group or other
-    ///   permission bit, or an owner other than the owner of `/proc/self`. Other errors of the open after creation,
-    ///   and metadata errors, propagate.
+    ///   symlink to a directory as the final component of `dir`, or when the descriptor's metadata shows a
+    ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/self`. The
+    ///   owner refusal's message names `dir`, its owner and the expected owner. A trailing `/` or `/.` after a
+    ///   symlink makes it a traversed component, which the open follows, and the checks then judge its target.
+    ///   Other errors of the open after creation, and metadata errors, propagate.
     /// - `WouldBlock` while another holder has the lock. `PermissionDenied` for an opened non-regular lock entry
     ///   such as a FIFO with a reader, `ENXIO` for a FIFO without a reader and `ELOOP` for a symlink lock entry;
     ///   other open and locking errors propagate.
@@ -162,7 +174,8 @@ impl DeviceLock {
             Err(_) => {
                 DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
                 // Recursive creation can succeed when `dir` is a symlink to a directory. If `open_directory`
-                // encounters a symlink at `dir`, it fails with `ENOTDIR` or `ELOOP`, mapped to `PermissionDenied`.
+                // encounters a symlink as the final component of `dir`, it fails with `ENOTDIR` or `ELOOP`, mapped
+                // to `PermissionDenied`.
                 open_directory(dir).map_err(|error| match error.raw_os_error() {
                     Some(libc::ENOTDIR | libc::ELOOP) => io::ErrorKind::PermissionDenied.into(),
                     _ => error,
@@ -170,8 +183,18 @@ impl DeviceLock {
             }
         };
         let meta = held.metadata()?;
-        if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != owner {
+        if !meta.is_dir() || meta.mode() & 0o077 != 0 {
             return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if meta.uid() != owner {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "device lock directory {} has owner {}, expected owner {owner}",
+                    dir.display(),
+                    meta.uid()
+                ),
+            ));
         }
         let path = format!("/proc/self/fd/{}/{bdf}.lock", held.as_raw_fd());
         let file = lock_file(Path::new(&path), 0o600)?;
@@ -186,7 +209,8 @@ impl DeviceLock {
     }
 }
 
-/// Opens `dir` as a path descriptor of a directory: a symlink at `dir` fails with `ENOTDIR` or `ELOOP`, and
+/// Opens `dir` as a path descriptor of a directory: a symlink as the final component of `dir` fails with `ENOTDIR`
+/// or `ELOOP`, and
 /// `O_PATH` opens a caller's directory whose mode withholds read permission, such as `0o300`. `read(true)`
 /// meets the access mode `OpenOptions` requires; the kernel ignores the access mode under `O_PATH`.
 fn open_directory(dir: &Path) -> io::Result<File> {
