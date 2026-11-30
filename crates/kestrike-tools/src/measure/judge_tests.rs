@@ -633,3 +633,13 @@ fn a_left_out_note_escapes_control_characters_of_the_kind() {
         );
     }
 }
+
+#[test]
+fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
+    let verdict = made().verdict().expect("judged");
+    let text = verdict.text();
+    assert_eq!(text.lines().count(), verdict.lines().len());
+    for (written, line) in text.lines().zip(verdict.lines()) {
+        assert_eq!(written, line.render("made"));
+    }
+}

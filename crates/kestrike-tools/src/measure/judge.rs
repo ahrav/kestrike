@@ -70,6 +70,13 @@ pub struct Verdict {
 impl Verdict {
     accessors!(copied {} borrowed { kind: str, lines: [Line], notes: [String] });
 
+    pub fn text(&self) -> String {
+        let lines = self.lines.iter();
+        lines
+            .map(|line| format!("{}\n", line.render(&self.kind)))
+            .collect()
+    }
+
     /// `select` keeps the lines the targets name and notes each measure they leave out. It returns
     /// `Err(Refusal::Kind)` when the targets name a kind other than the judged workload's, an
     /// empty list included.
@@ -339,6 +346,17 @@ impl Tally {
         let span_s = u128::from(workload.restart_span_s());
         let within = |row: &Row| u128::from(row.end_us()) <= span_end;
         let population = workload.population_objects();
+        let candidates = hits(restart)
+            .filter(|hit| within(hit) && hit.key() < population)
+            .count();
+        let fetched = restart
+            .rows()
+            .iter()
+            .filter(|row| row.op() == Op::Fill && within(row))
+            .count();
+        if candidates as u64 <= self.cap {
+            self.counted("origin-load", fetched)?;
+        }
         let filled = acknowledged(restart, span_end, population);
         let recovered = || {
             hits(restart)
@@ -360,11 +378,6 @@ impl Tally {
                 span_s * MICROS
             }
         };
-        let fetched = restart
-            .rows()
-            .iter()
-            .filter(|row| row.op() == Op::Fill && within(row))
-            .count();
         self.counted("origin-load", fetched)?;
         let inside = restart.rows().iter().filter(|row| within(row)).count();
         let load = fetched as u128;
