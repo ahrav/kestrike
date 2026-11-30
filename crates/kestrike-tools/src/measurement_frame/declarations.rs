@@ -19,7 +19,8 @@ use crate::text::{Text, text};
 /// for each function, asynchronous function and class directly in a visited body it writes the line
 /// `def <name>` or `class <name>` behind the first line `declared`. If `ast.parse` raises
 /// `SyntaxError` or `ValueError`, the program writes `refused` and then the exception's text. It
-/// exits 0 after either reply.
+/// exits 0 after either reply. A source that starts with U+FEFF keeps that code point in the decoded
+/// text, so `ast.parse` refuses it.
 const PROGRAM: &str = r#"import ast, sys
 source = sys.stdin.buffer.read().decode('utf-8')
 try:

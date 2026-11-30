@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "f4add65c51fb87a4273ac672476014ddbb82e10f",
+  "commit": "9f6e1e33df7a45bc0104820a4d625adb8d29394f",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
@@ -863,6 +863,22 @@
         "symbol": "pub fn ghost"
        },
        "problem": "source scratch/main.rs: no `mod main;` line in scratch/lib.rs declares scratch/main.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/fixture.rs",
+        "symbol": "pub fn absent"
+       },
+       "problem": "producer src/fixture.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/orphan.rs",
+        "symbol": "pub fn absent"
+       },
+       "problem": "source src/orphan.rs: no `mod orphan;` line in src/lib.rs or src/main.rs declares src/orphan.rs"
       }
      ]
     }
@@ -4196,10 +4212,33 @@
       [
        "tests/probe.rs",
        "pub fn real() {}\n"
+      ],
+      [
+       "scripts/tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "tests/probe.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "test-tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "tests/notes.md",
+       "fn producer\n"
+      ],
+      [
+       "bom.py",
+       "﻿def real():\n    pass\n"
       ]
      ],
      "links": [],
-     "fifos": [],
+     "fifos": [
+      "pipe.py",
+      "tests/pipe.rs"
+     ],
      "above": [],
      "untracked": [],
      "limit": null,
@@ -4632,6 +4671,149 @@
         "symbol": "pub fn ghost"
        },
        "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "src/lib.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "tool.py",
+        "symbol": "def ghost"
+       },
+       "problem": "tool.py declares no 'def ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "gone.rs",
+        "symbol": "pub fn real"
+       },
+       "upto": "does not resolve",
+       "problem": "path gone.rs does not resolve: [Errno 2] No such file or directory: '<root>/gone.rs'"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "entries"
+         ]
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "bound": [
+          "published"
+         ]
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": "completion-plan U5",
+        "draft": "d"
+       },
+       "problem": "a ticket source names other keys or an owner that is not a #number"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "#12",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published"
+         ],
+         "bound": [
+          "entries",
+          "words"
+         ]
+        }
+       },
+       "problem": "an unowned gap hands off to another owner than completion-plan U5 or without labels"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "scripts/tool.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/probe.py",
+        "symbol": "def real"
+       },
+       "problem": "producer tests/probe.py is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "test-tool.py",
+        "symbol": "def real"
+       },
+       "problem": "producer test-tool.py is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "pipe.py",
+        "symbol": "def real"
+       },
+       "problem": "source pipe.py PosixPath('<root>/pipe.py') is not a regular file"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "gone.rs",
+        "symbol": "real"
+       },
+       "problem": "symbol 'real' is no declaration or enum variant"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/notes.md",
+        "symbol": "fn producer"
+       },
+       "problem": "source tests/notes.md is neither Rust nor Python, the sources this check reads"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/pipe.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "producer tests/pipe.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "bom.py",
+        "symbol": "def real"
+       },
+       "problem": "source bom.py does not parse as Python: invalid non-printable character U+FEFF (<unknown>, line 1)"
       }
      ]
     }
@@ -4944,7 +5126,7 @@
         "symbol": "pub fn real"
        },
        "resolve": {
-        "producer": false,
+        "producer": true,
         "content": "",
         "target": null
        },
@@ -4957,7 +5139,7 @@
         "symbol": "pub fn real"
        },
        "resolve": {
-        "producer": false,
+        "producer": true,
         "content": "",
         "target": null
        },
@@ -4980,6 +5162,14 @@
       ],
       [
        "src/lib.rs",
+       "#[cfg(test)]\nmod fixture;\npub fn real() {}\n"
+      ],
+      [
+       "src/fixture.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "tests/probe.rs",
        "pub fn real() {}\n"
       ],
       [
@@ -5011,6 +5201,18 @@
       [
        "linked.py",
        "<root>/tool.py"
+      ],
+      [
+       "alias_probe.rs",
+       "<root>/tests/probe.rs"
+      ],
+      [
+       "alias_fixture.rs",
+       "<root>/src/fixture.rs"
+      ],
+      [
+       "tests/alias.rs",
+       "<root>/src/lib.rs"
       ]
      ],
      "fifos": [],
@@ -5069,6 +5271,74 @@
         "symbol": "pub fn ghost"
        },
        "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "alias_probe.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "producer alias_probe.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "alias_fixture.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "producer alias_fixture.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/alias.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "extra.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn real() {}\n",
+        "target": "tests/probe.rs"
+       },
+       "problem": "producer src/lib.rs is test code"
+      },
+      {
+       "source": {
+        "path": "tests/probe.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn real() {}\n",
+        "target": "src/lib.rs"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn real() {}\n",
+        "target": "src/fixture.rs"
+       },
+       "problem": "producer src/lib.rs is test code"
       }
      ]
     }
@@ -5078,6 +5348,7 @@
  "rows": {
   "098bef289088929d9bbbc42516e10bf74020db2122174e6de7996adad107fc02": "production\titem\tmod part\nproduction\tpath\tmod part = checks_part.rs\n",
   "0c45d9104f7e07b6045ec5d4d0fdc11db16c4165d15c67d063b5eeb8aced0626": "production\titem\tmod hidden\nproduction\tpath\tmod hidden = orphan.rs\nproduction\tmodule\tmod child\n",
+  "0fd54888f804cbed6bb8397f25cf607d13b48d5c1241bfb265410f89fbe0849d": "gated\tmodule\tmod fixture\nproduction\titem\tpub fn real\n",
   "1ec13c5f236a9d14ca4d70c38630b86cab1dda1d982529f4382ba7cfc05a41ab": "production\titem\tpub fn real\n",
   "2b6c7e5b3a79d145397de539f3ab00a2eb1253b14f6d2d734107dffd60855c19": "production\titem\tmod early\nproduction\tpath\tmod early = shared_part.rs\nproduction\titem\tmod lone\nproduction\tpath\tmod lone = lone_part.rs\n",
   "33cfab5d51fa0b069e21728b1203097dfaad4c6d6057cb589f1bec717d93f6fd": "production\tmodule\tmod part\nproduction\titem\tmod other\nproduction\tpath\tmod other = moved.rs\n",
@@ -5111,6 +5382,7 @@
   "9ede0f6b6d7f5f01c5eb6721bb4cc1b20feeb70fa8c227e959cfa22e344e71f7": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"
  },
  "declared": {
+  "073a34e6c85b5c47450c81032306e993074832cff7bc4654b688da51bb514f3a": "refused\ninvalid non-printable character U+FEFF (<unknown>, line 1)\n",
   "0da1a100a33b2834f7da0ff8417191af7b9fc99da2c502ac41b26fd63cdc443d": "declared\ndef real\n",
   "3cfe7932b3cb00f42366d4343676692f8c7ebd60b88edeedacbd234125adef42": "declared\ndef outer\nclass Judge\ndef real\ndef decide\n",
   "7000b580816af4ade49ad1cacf2ad2e235432375d8313cbc70e3b3f11aeaf077": "declared\ndef real\n",
