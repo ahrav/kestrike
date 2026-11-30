@@ -205,6 +205,15 @@ impl Script {
         }
     }
 
+    /// The walk returns IDs from `active`. Namespace lookup uses `count` as its inclusive upper ID bound; a scripted Identify Controller page reports `count` in `nn`.
+    pub(super) fn list_namespaces(&mut self, active: &[u32], count: u32) {
+        self.active = Some(active.to_vec());
+        self.namespace_count = count;
+        if let Some(page) = self.controller.as_mut() {
+            page.nn = count;
+        }
+    }
+
     /// # Panics
     ///
     /// `names_looked_up` panics if `looked_up` is `None` or `ns.addr()` differs from the recorded address.

@@ -58,7 +58,7 @@ pub(super) fn script_controller(serial: &str, lbads: u32) {
         script.namespace_data = Some(namespace(1 << (30 - lbads), lbads));
         script.pci = Some((0x1d0f, 0x8061));
         script.facts = Some(facts());
-        script.namespace_count = 1;
+        script.list_namespaces(&[1], 1);
         script.feature_host_id = *b"persisted-exhid!";
     });
 }
@@ -200,7 +200,7 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
         script.namespace_data = Some(namespace);
         script.pci = Some(live.pci);
         script.facts = Some(NamespaceFacts { sectors, ..facts() });
-        script.namespace_count = 1;
+        script.list_namespaces(&[1], 1);
         script.feature_host_id = *b"persisted-exhid!";
     });
     assert!(attached().insert(bdf.to_owned()));
@@ -555,8 +555,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             };
             SCRIPT.with_borrow_mut(|script| {
                 if let Some((active, count, ..)) = &listing {
-                    script.active = Some(active.clone());
-                    script.namespace_count = *count;
+                    script.list_namespaces(active, *count);
                 }
                 match absent {
                     Absent::Namespace => script.no_namespace = true,
@@ -1877,8 +1876,7 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
 fn the_scripted_lookup_answers_a_handle_for_an_inactive_id_within_the_namespace_count() {
     SCRIPT.take();
     SCRIPT.with_borrow_mut(|script| {
-        script.active = Some(vec![2, 4]);
-        script.namespace_count = 6;
+        script.list_namespaces(&[2, 4], 6);
     });
     let lookup = |nsid| {
         // SAFETY: `Scripted` treats the dangling controller handle as opaque.
@@ -1908,8 +1906,7 @@ fn the_scripted_namespace_accessors_take_the_handle_of_the_last_successful_looku
     SCRIPT.take();
     script_controller(SERIAL, 9);
     SCRIPT.with_borrow_mut(|script| {
-        script.active = Some(vec![1, 2]);
-        script.namespace_count = 2;
+        script.list_namespaces(&[1, 2], 2);
     });
     let ctrlr = NonNull::<spdk_sys::spdk_nvme_ctrlr>::dangling().as_ptr();
     let data = |ns| {
@@ -1962,8 +1959,7 @@ fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
     SCRIPT.take();
     script_recorded(bdf, &nvme, 1 << 21);
     SCRIPT.with_borrow_mut(|script| {
-        script.active = Some(vec![2, 5, 9]);
-        script.namespace_count = 9;
+        script.list_namespaces(&[2, 5, 9], 9);
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -2012,8 +2008,7 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     SCRIPT.take();
     script_recorded(bdf, &ebs, 1 << 21);
     SCRIPT.with_borrow_mut(|script| {
-        script.active = Some(vec![3, 7]);
-        script.namespace_count = 7;
+        script.list_namespaces(&[3, 7], 7);
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -2052,6 +2047,12 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     assert_eq!(disk.acceptance().identity().nsid, 7);
     assert_eq!(disk.attach_facts().unwrap().identity.nsid, 7);
     assert_eq!(disk.attach_facts().unwrap().identify.raw().record().nsid, 7);
+    let nn = std::mem::offset_of!(spdk_sys::spdk_nvme_ctrlr_data, nn);
+    assert_eq!(
+        disk.attach_facts().unwrap().identify.raw().controller()[nn..nn + 4],
+        7u32.to_le_bytes(),
+        "the captured controller page holds the namespace count the lookup is bounded by"
+    );
     assert_eq!(disk.acceptance().verdicts(), ACCEPTED);
     stop(disk, registration);
 }
