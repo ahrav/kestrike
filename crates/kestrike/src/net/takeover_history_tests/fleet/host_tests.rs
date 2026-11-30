@@ -1235,10 +1235,12 @@ fn every_host_scenario_prints_its_host_line_with_the_exempt_shards() {
     assert!(line.contains(" exempt {2, 5} "), "{line}");
 }
 
-/// The digest of a host run covers every field of its host log: the drawn boot order and arrivals, the round each
-/// episode fired at and the exempt shards by name, beside each count and list the host line already held.
+/// The digest of a host run covers every field of its host log but the dropped targets: the drawn boot order and
+/// arrivals, the round each episode fired at and the exempt shards by name, beside each count and list the host line
+/// already held. A report that lists a dropped target differs from the run's and keeps its host log's `Debug` form
+/// and its digest.
 #[test]
-fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log() {
+fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log_but_the_dropped_targets() {
     let report = passing(&Config::host_loss(1));
     type Edit = fn(&mut hosts::HostLog);
     let edits: [(&str, Edit); 34] = [
@@ -1296,10 +1298,15 @@ fn the_digest_of_a_host_run_changes_with_every_field_of_its_host_log() {
         edited.digest()
     };
     assert_ne!(exempting(4), exempting(5), "which shard is exempt");
+    let mut listed = report.clone();
+    listed.hosts.dropped_targets.push((1, 1, H1, H0));
+    assert_ne!(listed, report);
+    assert_eq!(format!("{:?}", listed.hosts), format!("{:?}", report.hosts));
+    assert_eq!(listed.digest(), report.digest());
 }
 
-/// The digest covers the whole report: each oracle input, a record version's checkpoint included, and whether the
-/// profile's plant changed the run.
+/// The digest covers the whole report outside the host log's dropped targets: each oracle input, a record version's
+/// checkpoint included, and whether the profile's plant changed the run.
 #[test]
 fn the_digest_of_a_run_changes_with_its_oracle_evidence_and_its_planted_flag() {
     let report = passing(&Config::host_loss(1));
@@ -4684,6 +4691,84 @@ fn a_role_read_that_names_no_owner_tenure_logs_no_planted_activation() {
     assert!(!fleet.planted);
 }
 
+/// A park begins in the role its incarnation read, and the fleet's park waits in the restart role alone. s3's record
+/// comes to name H3 owner at attempt counter 0 of a later generation, so H3's role read returns `Role::Fresh`; its
+/// activation refuses with a flip request, `Exit::Retire`, which parks, and the restart fails at the park by the
+/// fresh role.
+#[test]
+#[should_panic(expected = "a park began in the fresh role")]
+fn a_restart_that_parks_after_a_fresh_role_read_fails_by_the_park_s_role() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let _inline = Inline::set();
+    let member = fleet.cells[3].placement.owner;
+    let read = fleet.record_now(3);
+    assert_eq!(read.owner.get(), H3);
+    let generation = crate::net::ownership::ShardGeneration::new(read.generation.get() + 1);
+    let unbumped = ShardRecord {
+        generation: generation.expect("a later generation"),
+        attempts: 0,
+        checkpoint: None,
+        ..read
+    };
+    commit_shard(&fleet, &unbumped);
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _ = fleet.restart_by(&mut live, &mut slots, (3, false, false), member);
+}
+
+/// `Fleet::parked_on` lists the members parked on one cell and no park of another cell: H3's process parks for s3
+/// and H2's for s4.
+#[test]
+fn the_parks_of_a_cell_are_those_of_its_own_processes() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let (h3, h2) = (
+        fleet.cells[3].placement.owner,
+        fleet.cells[4].placement.owner,
+    );
+    assert_ne!(h3, h2);
+    assert!(fleet.parked_on(3).is_empty() && fleet.parked_on(4).is_empty());
+    let retire = |at: usize| {
+        crate::host::Exit::Retire(crate::failover::retire::Target::of(&fleet.record_now(at)))
+    };
+    let (s3, s4) = (retire(3), retire(4));
+    fleet.park_retired((3, h3), &s3, None);
+    fleet.park_retired((4, h2), &s4, None);
+    assert_eq!(fleet.parked_on(3), [h3]);
+    assert_eq!(fleet.parked_on(4), [h2]);
+    assert!(fleet.parked_on(0).is_empty());
+}
+
+/// A fresh activation ends no park and moves its cell's volume, on which a park's view periods wait. With H3's
+/// process parked for s3, s3's fresh activation fails by the park before it installs a replacement.
+#[test]
+#[should_panic(expected = "found its cell's parks of members")]
+fn a_fresh_activation_of_a_cell_that_holds_a_park_fails_by_the_park() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let member = fleet.cells[3].placement.owner;
+    let retire = crate::failover::retire::Target::of(&fleet.record_now(3));
+    fleet.park_retired((3, member), &crate::host::Exit::Retire(retire), None);
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let _ = fleet.activate_fresh(&mut live, &mut slots, 3);
+}
+
 /// A standby period that ends at an exit the fleet does not model fails a host scenario's credit by name, from an
 /// idle period, a period with a witness or an unnamed host's period, and a later period removes no listed exit: a
 /// nomination that acquires the shard follows the listed one and the run still fails. The modeled exits stay off the
@@ -6057,6 +6142,69 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
     );
     let (entry, start, listed, round) = waited(true);
     assert_eq!((entry, start, listed), (Some((round, true)), None, 0));
+}
+
+/// The host log lists a dropped target for a view period that finds both waiting processes on a shard, and for no
+/// other. s2's standby waits while the boot owner holds the cell, and H1 holds a third attach of s2's volume. Under
+/// the seeded record the standby's period runs alone. Under a record that names the waiting host owner and no
+/// standby, that process's period runs alone and reads its role change. Under a record that names the waiting host
+/// owner and H1 standby, the tick is listed with both hosts: H1's period runs in that tick and the next and takes
+/// the cell's waiting entry, the first process reads no role change and queues no next incarnation, and the next
+/// tick finds none to drop.
+#[test]
+fn a_view_period_lists_a_dropped_target_only_when_a_standby_and_a_named_owner_both_wait() {
+    let waited = |owner: bool, other: bool| {
+        let config = Config::attach_survivor(1);
+        let (mut fleet, _draws) = hosted(&config);
+        let at = 2;
+        let read = fleet.record_now(at);
+        let host = read.standby.expect("s2's standby");
+        let member = fleet.member_of(host).expect("the standby's member");
+        let third = (fleet.cells[at].third.as_ref()).map(|(third, ..)| *third);
+        let third = third.expect("s2's third attached host");
+        let h1 = fleet.topology.members[third].host;
+        assert_eq!(h1.get(), H1);
+        fleet.standby_waits();
+        assert_eq!(fleet.cells[at].waiting.map(|(of, ..)| of), Some(member));
+        assert_eq!(fleet.log.dropped_targets, []);
+        if owner {
+            let named = ShardRecord {
+                owner: host,
+                standby: other.then_some(h1),
+                attempts: read.attempts + 1,
+                ..read
+            };
+            commit_shard(&fleet, &named);
+        }
+        fleet.standby_waits();
+        let round = fleet.round - fleet.host_start;
+        let shard = fleet.cells[at].placement.shard.get();
+        let dropped = (round, shard, host.get(), H1);
+        let waiting = fleet.cells[at].waiting.map(|(of, ..)| of);
+        let waiting = waiting.map(|of| fleet.topology.members[of].host);
+        let queued = fleet.refused.contains_key(&(at, member));
+        let first = (fleet.log.dropped_targets.clone(), waiting, queued);
+        fleet.standby_waits();
+        let changes = fleet.log.role_changes.len();
+        let listed = fleet.log.dropped_targets.len();
+        let periods = fleet.cells[at].waits.len();
+        (first, (host, h1), dropped, (changes, listed, periods))
+    };
+    let ((listed, waiting, queued), (standby, _), _, after) = waited(false, false);
+    assert_eq!(
+        (listed, waiting, queued, after),
+        (vec![], Some(standby), false, (0, 0, 3))
+    );
+    let ((listed, waiting, queued), _, _, after) = waited(true, false);
+    assert_eq!(
+        (listed, waiting, queued, after),
+        (vec![], None, true, (1, 0, 2))
+    );
+    let ((listed, waiting, queued), (_, h1), dropped, after) = waited(true, true);
+    assert_eq!(
+        (listed, waiting, queued, after),
+        (vec![dropped], Some(h1), false, (0, 1, 3))
+    );
 }
 
 /// A restart's incarnation whose role read returns the standby role waits as that standby, and its wait publishes

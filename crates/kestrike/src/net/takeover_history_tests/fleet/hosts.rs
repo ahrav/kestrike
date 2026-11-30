@@ -1263,7 +1263,7 @@ impl HostActor {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct HostLog {
     /// The nominations the agents' detectors published, read from each detector's publication count.
     pub(crate) nominations: u32,
@@ -1378,6 +1378,112 @@ pub(crate) struct HostLog {
     /// incarnation: the round since the hosts started, the shard and the host. A wait of a process whose next
     /// incarnation was already queued is not listed.
     pub(crate) role_changes: Vec<(u64, u32, u64)>,
+    /// Each view period of the waits that found two waiting processes on one shard, the running standby the record
+    /// names and a process whose host the record names owner while another member holds the cell: the tick steps
+    /// the standby's wait alone and ends the other's with no role read. Each entry holds the round since the hosts
+    /// started, the shard, the host the record names owner and the standby's host. The `Debug` form leaves the list
+    /// out, so no report line and no digest reads it.
+    pub(crate) dropped_targets: Vec<(u64, u32, u64, u64)>,
+}
+
+/// The derived form less [`HostLog::dropped_targets`]. A report's hash line reads the report's `Debug` form, so a
+/// field printed here is part of every run's digest.
+impl core::fmt::Debug for HostLog {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Self {
+            nominations,
+            published,
+            addressed,
+            addressed_witnesses,
+            vetoes,
+            contested,
+            repair_demands,
+            host_losses,
+            lapsed,
+            lapsed_acted,
+            overlapped,
+            sweeps,
+            unslotted,
+            rerun_dropped,
+            rerun_pending,
+            rerun_displaced,
+            refused_reruns,
+            gray_readings,
+            gray,
+            takeovers,
+            reports,
+            refused,
+            stale_replies,
+            unmatched_probes,
+            arrivals,
+            boot,
+            fired,
+            exempt,
+            loads_beside_service,
+            served_beside_load,
+            twin_started,
+            withdrawals,
+            unwithdrawn,
+            unpublished_waits,
+            forged,
+            stale_hits,
+            stores,
+            headrooms,
+            held,
+            held_recovery,
+            handoffs,
+            parks,
+            parked_published,
+            role_changes,
+            dropped_targets: _,
+        } = self;
+        f.debug_struct("HostLog")
+            .field("nominations", nominations)
+            .field("published", published)
+            .field("addressed", addressed)
+            .field("addressed_witnesses", addressed_witnesses)
+            .field("vetoes", vetoes)
+            .field("contested", contested)
+            .field("repair_demands", repair_demands)
+            .field("host_losses", host_losses)
+            .field("lapsed", lapsed)
+            .field("lapsed_acted", lapsed_acted)
+            .field("overlapped", overlapped)
+            .field("sweeps", sweeps)
+            .field("unslotted", unslotted)
+            .field("rerun_dropped", rerun_dropped)
+            .field("rerun_pending", rerun_pending)
+            .field("rerun_displaced", rerun_displaced)
+            .field("refused_reruns", refused_reruns)
+            .field("gray_readings", gray_readings)
+            .field("gray", gray)
+            .field("takeovers", takeovers)
+            .field("reports", reports)
+            .field("refused", refused)
+            .field("stale_replies", stale_replies)
+            .field("unmatched_probes", unmatched_probes)
+            .field("arrivals", arrivals)
+            .field("boot", boot)
+            .field("fired", fired)
+            .field("exempt", exempt)
+            .field("loads_beside_service", loads_beside_service)
+            .field("served_beside_load", served_beside_load)
+            .field("twin_started", twin_started)
+            .field("withdrawals", withdrawals)
+            .field("unwithdrawn", unwithdrawn)
+            .field("unpublished_waits", unpublished_waits)
+            .field("forged", forged)
+            .field("stale_hits", stale_hits)
+            .field("stores", stores)
+            .field("headrooms", headrooms)
+            .field("held", held)
+            .field("held_recovery", held_recovery)
+            .field("handoffs", handoffs)
+            .field("parks", parks)
+            .field("parked_published", parked_published)
+            .field("role_changes", role_changes)
+            .finish()
+    }
 }
 
 /// The recovery of one entry of [`HostLog::held`]: its kind, outcome, refusing check and next step.

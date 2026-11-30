@@ -995,3 +995,48 @@ fn a_handoff_scripts_its_target_s_role_change_only_on_evidence_that_its_transfer
         );
     }
 }
+
+/// The handoff scenarios and the fault cells on `root`, by name, that listed a dropped target
+/// (`HostLog::dropped_targets`), each with its rows, and those that listed a role change: a waiting process whose
+/// host the record named owner lost its period to the record's standby in the first, and ran it in the second.
+fn dropped_and_changed_on(root: u64) -> (Vec<String>, Vec<&'static str>) {
+    let mut kinds = vec![
+        ("handoff", Config::handoff(root)),
+        ("handoff-ended", Config::handoff_ended(root)),
+        ("planned-handoff", Config::planned_handoff(root)),
+        ("planned-handoff-ended", Config::planned_handoff_ended(root)),
+    ];
+    let cells = handoff_faults::HandoffFault::all().into_iter();
+    kinds.extend(cells.map(|fault| (fault.name(), Config::handoff_fault(root, fault))));
+    let (mut dropped, mut changed) = (Vec::new(), Vec::new());
+    for (kind, config) in kinds {
+        let report = run_shared(&config).expect("a run inside the limits");
+        if !report.hosts.dropped_targets.is_empty() {
+            dropped.push(format!("{kind} {:?}", report.hosts.dropped_targets));
+        }
+        if !report.hosts.role_changes.is_empty() {
+            changed.push(kind);
+        }
+    }
+    (dropped, changed)
+}
+
+/// No handoff scenario and no fault cell drops a waiting target on root 1: no view period of the waits finds the
+/// record naming a running standby beside a waiting process whose host it names owner. The four scenarios and the
+/// two cells whose transfer commits do hold such a waiting process, and its own period reads the role change.
+#[test]
+fn no_handoff_scenario_and_no_fault_cell_drops_a_waiting_target_for_the_record_s_standby() {
+    let (dropped, changed) = dropped_and_changed_on(1);
+    assert_eq!(dropped, [] as [String; 0]);
+    assert_eq!(
+        changed,
+        [
+            "handoff",
+            "handoff-ended",
+            "planned-handoff",
+            "planned-handoff-ended",
+            "transfer-unknown",
+            "crash-after-transfer-request"
+        ]
+    );
+}
