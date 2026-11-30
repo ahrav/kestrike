@@ -1,0 +1,485 @@
+//! This module judges one campaign of a recovery package to its receipt.
+//!
+//! The judgment of [`judge`] depends on its arguments and on the files the campaign's runs name, which
+//! [`admit`] reads, and [`judge`] returns the receipt. A refusal or a fault of the manifest's check, of
+//! the campaign's shape or of its campaign id ends the judgment with no receipt. A refusal or a fault
+//! of one repeat's admission makes that repeat `missing`, and the judgment goes on to the next run.
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use super::{KINDS, MAX_REPEATS, Refusal, Repeat, admit, check, credit, gaps};
+use crate::hit_gate::binding::{got, member, object};
+use crate::hit_gate::judgment::reason;
+use crate::hit_gate::statistics::fault;
+use crate::hit_gate::{Lane, campaign_seed, integer, safety_gaps};
+use crate::json::{self, Integer, Object, Value};
+use crate::measurement_frame::COMMIT;
+use crate::python;
+use crate::text::{Text, text};
+
+pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
+    let mut envelope = Object::new();
+    envelope.insert("version", Value::Integer(Integer::from(1_u64)));
+    envelope.insert("section", string("recovery-packages"));
+    Value::Object(envelope)
+});
+
+pub const CAMPAIGN_KEYS: [&str; 6] = [
+    "campaign", "package", "revision", "runs", "stopped", "safety",
+];
+
+static ONE: LazyLock<Integer> = LazyLock::new(|| Integer::from(1_u64));
+static HIGHEST: LazyLock<Integer> = LazyLock::new(|| Integer::from(MAX_REPEATS));
+
+fn string(text: &str) -> Value {
+    Value::String(Text::from(text))
+}
+
+/// An object holds each key once, so equal counts with every key among `keys` give equal key sets.
+fn exactly<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Object> {
+    match value {
+        Value::Object(object)
+            if object.len() == keys.len()
+                && object
+                    .iter()
+                    .all(|(key, _)| keys.iter().any(|name| *key == *name)) =>
+        {
+            Some(object)
+        }
+        _ => None,
+    }
+}
+
+/// `campaign_id` is `package-` and the first 16 lower-case hexadecimal digits of the SHA-256 of
+/// `<digest>/<package>/<revision>`.
+///
+/// # Errors
+///
+/// `campaign_id` returns a [`Kind::Fault`](super::Kind) where one of the three texts holds a lone
+/// surrogate, which has no UTF-8 bytes to hash.
+pub fn campaign_id(digest: &Text, package: &Text, revision: &Text) -> Result<Text, Refusal> {
+    let seed = campaign_seed(digest, package, revision).ok_or_else(|| {
+        fault(format!(
+            "the campaign id of package {} has no digest: a text holds a lone surrogate",
+            package.repr()
+        ))
+    })?;
+    Ok(Text::from(format!("package-{seed:016x}")))
+}
+
+/// `worst` is the first by code point order of the values that start with `fail`, else the first that
+/// starts with `inconclusive`, else `pass` where there is a value and each is `pass`, else
+/// `inconclusive`.
+#[must_use]
+pub fn worst(values: &[Text]) -> Text {
+    for prefix in ["fail", "inconclusive"] {
+        let prefix = Text::from(prefix);
+        if let Some(first) = values
+            .iter()
+            .filter(|value| value.starts_with(&prefix))
+            .min()
+        {
+            return first.clone();
+        }
+    }
+    let passed = !values.is_empty() && values.iter().all(|value| *value == "pass");
+    Text::from(if passed { "pass" } else { "inconclusive" })
+}
+
+const MANIFEST: &str = "the manifest";
+const PACKAGES: &str = "the manifest.packages";
+
+fn refused(sentence: impl Into<Text>) -> Refusal {
+    Refusal::refused(sentence.into())
+}
+
+struct Run<'a> {
+    repeat: &'a Integer,
+    receipt: &'a Text,
+}
+
+struct Stop<'a> {
+    repeat: &'a Integer,
+    reason: &'a Value,
+}
+
+struct Campaign<'a> {
+    whole: &'a Object,
+    id: &'a Text,
+    name: &'a Text,
+    revision: &'a Text,
+    runs: Vec<Run<'a>>,
+    stopped: Option<Stop<'a>>,
+}
+
+fn run_of(value: &Value) -> Option<Run<'_>> {
+    let run = exactly(value, &["repeat", "receipt"])?;
+    let repeat = got(run, "repeat");
+    match (repeat, got(run, "receipt")) {
+        (Value::Integer(number), Value::String(receipt))
+            if integer(repeat, Some(&ONE), Some(&HIGHEST)) =>
+        {
+            Some(Run {
+                repeat: number,
+                receipt,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn stop_of(value: &Value) -> Option<Stop<'_>> {
+    let stop = exactly(value, &["repeat", "reason"])?;
+    let repeat = got(stop, "repeat");
+    match repeat {
+        Value::Integer(number) if integer(repeat, Some(&ONE), None) => Some(Stop {
+            repeat: number,
+            reason: got(stop, "reason"),
+        }),
+        _ => None,
+    }
+}
+
+/// `shaped` returns the first refusal of the campaign's shape, checking in turn the object and its
+/// members, the revision, the count of runs, each run and the stop.
+fn shaped<'a>(campaign: &'a Value, packages: &Object) -> Result<Campaign<'a>, Refusal> {
+    let named = match campaign {
+        Value::Object(whole)
+            if whole
+                .iter()
+                .all(|(key, _)| CAMPAIGN_KEYS.iter().any(|name| *key == *name)) =>
+        {
+            match (
+                got(whole, "campaign"),
+                got(whole, "package"),
+                got(whole, "runs"),
+            ) {
+                (Value::String(id), Value::String(name), Value::Array(runs))
+                    if packages.get_text(name).is_some() =>
+                {
+                    Some((whole, id, name, runs))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let Some((whole, id, name, runs)) = named else {
+        return Err(refused(
+            "the campaign is not an object naming its id, a declared package and a runs list",
+        ));
+    };
+    let revision = match got(whole, "revision") {
+        Value::String(revision) if COMMIT.fullmatch(revision) => revision,
+        _ => return Err(refused("the campaign names no 40-hex revision")),
+    };
+    if runs.len() as u64 > MAX_REPEATS {
+        return Err(refused(format!(
+            "the campaign lists {} runs, more than the {MAX_REPEATS} repeats a package may declare",
+            runs.len()
+        )));
+    }
+    let runs = runs
+        .iter()
+        .map(run_of)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| refused("a campaign run is not {repeat, receipt}"))?;
+    let stopped = match got(whole, "stopped") {
+        Value::Null => None,
+        value => Some(stop_of(value).ok_or_else(|| refused("the stop is not {repeat, reason}"))?),
+    };
+    Ok(Campaign {
+        whole,
+        id,
+        name,
+        revision,
+        runs,
+        stopped,
+    })
+}
+
+fn counted(count: usize) -> Integer {
+    Integer::from(u64::try_from(count).expect("a shaped campaign lists at most MAX_REPEATS runs"))
+}
+
+struct Tally {
+    reasons: Vec<Text>,
+    bound: BTreeSet<Text>,
+    identity: Option<(Value, String)>,
+    digests: BTreeSet<Text>,
+    kinds: [Vec<Text>; KINDS.len()],
+}
+
+impl Tally {
+    fn missing(&mut self, number: &Integer, stopped: Option<&Stop<'_>>) {
+        if !stopped.is_some_and(|stop| stop.repeat == number) {
+            self.reasons.push(text!(
+                "repeat ",
+                number,
+                " is missing evidence and the campaign records no stop at it"
+            ));
+        }
+        for values in &mut self.kinds {
+            values.push(Text::from("inconclusive"));
+        }
+    }
+
+    fn admitted(
+        &mut self,
+        repeat: &Repeat,
+        number: &Integer,
+        legs: Option<(&Text, &Text)>,
+    ) -> Result<(), Refusal> {
+        self.bound.extend(repeat.bound().iter().cloned());
+        let identity = Value::Object(repeat.identity().clone());
+        let line = json::line_sorted(&identity);
+        match &self.identity {
+            None => self.identity = Some((identity, line)),
+            Some((_, first)) if *first != line => self.reasons.push(text!(
+                "repeat ",
+                number,
+                " ran on another platform row, toolchain, dependency set or build environment than \
+                 the campaign's first admitted repeat"
+            )),
+            Some(_) => {}
+        }
+        if let Some((authority, coverage)) = legs
+            && (repeat.authority() != authority || repeat.coverage() != coverage)
+        {
+            self.reasons.push(text!(
+                "repeat ",
+                number,
+                " recovered under authority ",
+                repeat.authority(),
+                " and coverage ",
+                repeat.coverage(),
+                ", not the declared legs ",
+                authority,
+                " and ",
+                coverage
+            ));
+        }
+        let evidence = [repeat.receipt_digest(), repeat.stderr_digest()];
+        if evidence.iter().any(|digest| self.digests.contains(*digest)) {
+            self.reasons.push(text!(
+                "repeat ",
+                number,
+                " shares a receipt or raw stderr artifact with an earlier repeat"
+            ));
+        }
+        self.digests.extend(evidence.into_iter().cloned());
+        let verdicts = object(
+            member(repeat.record(), "verdicts", "the repeat's record")?,
+            "the repeat's verdicts",
+        )?;
+        for (kind, values) in KINDS.iter().zip(&mut self.kinds) {
+            match member(verdicts, kind, "the repeat's verdicts")? {
+                Value::String(verdict) => values.push(verdict.clone()),
+                other => {
+                    return Err(fault(format!(
+                        "the repeat's verdict of {kind} is no text: {}",
+                        python::repr(other)
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn legs_of(legs: &Value) -> Result<Option<(&Text, &Text)>, Refusal> {
+    let Value::Object(legs) = legs else {
+        return Ok(None);
+    };
+    let leg = |key: &str| match member(legs, key, "the package interface's legs")? {
+        Value::String(word) => Ok(word),
+        other => Err(fault(format!(
+            "the package interface's {key} leg is no text: {}",
+            python::repr(other)
+        ))),
+    };
+    Ok(Some((leg("authority")?, leg("coverage")?)))
+}
+
+fn texts(values: &[Text]) -> Value {
+    Value::Array(values.iter().cloned().map(Value::String).collect())
+}
+
+/// `judge` returns the receipt of `campaign` under the manifest `document` whose bytes have SHA-256
+/// `digest`, as a decoded object with `envelope` first and `verdict` last. It writes `digest`,
+/// `campaign_sha256` (`null` where it is `None`) and `judge_sha256` into the receipt as given. `judge`
+/// calls [`admit`] for each run with the run identity `<campaign>-<package>-r<repeat>` and `lane`.
+pub fn judge(
+    document: &Value,
+    digest: &Text,
+    campaign: &Value,
+    lane: &Lane<'_>,
+    campaign_sha256: Option<&Text>,
+    judge_sha256: &Text,
+) -> Result<Value, Refusal> {
+    check(document)?;
+    let section = member(object(document, MANIFEST)?, "packages", MANIFEST)?;
+    let p = object(section, PACKAGES)?;
+    let packages_path = format!("{PACKAGES}.packages");
+    let packages = object(member(p, "packages", PACKAGES)?, &packages_path)?;
+    let campaign = shaped(campaign, packages)?;
+    let package_path = format!("{packages_path}.{}", campaign.name);
+    let package = packages
+        .get_text(campaign.name)
+        .ok_or_else(|| fault(format!("{package_path} is missing")))?;
+    let package = object(package, &package_path)?;
+    let interface_path = format!("{PACKAGES}.interface");
+    let interface = object(member(p, "interface", PACKAGES)?, &interface_path)?;
+    let field = |key: &str| member(package, key, &package_path).cloned();
+    let mut receipt = Object::new();
+    receipt.insert("envelope", ENVELOPE.clone());
+    receipt.insert("manifest_sha256", Value::String(digest.clone()));
+    let campaign_digest = campaign_sha256.map_or(Value::Null, |sha| Value::String(sha.clone()));
+    receipt.insert("campaign_sha256", campaign_digest);
+    receipt.insert("judge_sha256", Value::String(judge_sha256.clone()));
+    receipt.insert("campaign", Value::String(campaign.id.clone()));
+    receipt.insert("package", Value::String(campaign.name.clone()));
+    for key in ["class", "recovery", "persistence", "authority"] {
+        receipt.insert(key, field(key)?);
+    }
+    receipt.insert("revision", Value::String(campaign.revision.clone()));
+    let open = gaps(section, campaign.name)?;
+    receipt.insert("open", texts(&open));
+    receipt.insert("excluded", member(p, "excluded", PACKAGES)?.clone());
+    receipt.insert("unrun", field("unrun")?);
+    receipt.insert("identity", Value::Null);
+    receipt.insert("repeats", Value::Array(Vec::new()));
+    receipt.insert("reasons", Value::Array(Vec::new()));
+    let mut tally = Tally {
+        reasons: Vec::new(),
+        bound: BTreeSet::new(),
+        identity: None,
+        digests: BTreeSet::new(),
+        kinds: Default::default(),
+    };
+    let reasons = &mut tally.reasons;
+    let expected = campaign_id(digest, campaign.name, campaign.revision)?;
+    if *campaign.id != expected {
+        reasons.push(text!(
+            "the campaign id is not ",
+            expected,
+            ", the one campaign of this manifest, package and revision"
+        ));
+    }
+    let count = campaign.runs.len();
+    let ran = counted(count);
+    let in_order = (campaign.runs.iter().zip(1_u64..)).all(|(run, at)| *run.repeat == at.into());
+    if !in_order {
+        let listed = campaign.runs.iter();
+        let repeats = Value::Array(
+            listed
+                .map(|run| Value::Integer(run.repeat.clone()))
+                .collect(),
+        );
+        reasons.push(text!(
+            "the runs are repeats ",
+            python::repr(&repeats),
+            ", not 1 to ",
+            count,
+            " in order, each once"
+        ));
+    }
+    if let Some(stop) = &campaign.stopped {
+        reasons.push(text!(
+            "the campaign stopped at repeat ",
+            stop.repeat,
+            ": ",
+            python::str_of(stop.reason)
+        ));
+        let roster = member(interface, "stop", &interface_path)?;
+        let on_roster = python::iterated(roster)
+            .is_some_and(|names| names.iter().any(|name| python::equal(name, stop.reason)));
+        if !on_roster {
+            reasons.push(text!(
+                "the stop reason ",
+                python::repr(stop.reason),
+                " is not on the stop roster"
+            ));
+        }
+        if *stop.repeat != ran {
+            reasons.push(text!(
+                "the campaign stopped at repeat ",
+                stop.repeat,
+                " and ran ",
+                count
+            ));
+        }
+    }
+    let declared = member(interface, "repeats", &interface_path)?;
+    if *declared != Value::Null && !python::equal(declared, &Value::Integer(ran.clone())) {
+        reasons.push(text!(
+            "the campaign ran ",
+            count,
+            " repeats, not the declared ",
+            python::str_of(declared)
+        ));
+    }
+    let legs = legs_of(member(interface, "legs", &interface_path)?)?;
+    let mut repeats = Vec::with_capacity(count);
+    for run in &campaign.runs {
+        let id = text!(campaign.id, "-", campaign.name, "-r", run.repeat);
+        let mut entry = Object::new();
+        entry.insert("repeat", Value::Integer(run.repeat.clone()));
+        entry.insert("run", Value::String(id.clone()));
+        let admitted = admit(
+            lane,
+            document,
+            digest,
+            package,
+            &id,
+            run.receipt,
+            campaign.revision,
+        );
+        match admitted {
+            Err(refusal) => {
+                entry.insert("missing", reason(&refusal));
+                tally.missing(run.repeat, campaign.stopped.as_ref());
+            }
+            Ok(repeat) => {
+                tally.admitted(&repeat, run.repeat, legs)?;
+                for (key, value) in repeat.record().iter() {
+                    entry.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        repeats.push(Value::Object(entry));
+    }
+    let safety = got(campaign.whole, "safety");
+    let named = got(campaign.whole, "campaign");
+    let found = safety_gaps(safety, named, &tally.bound);
+    tally.reasons.extend(found);
+    let mut verdicts = Object::new();
+    for (kind, values) in KINDS.iter().zip(&tally.kinds) {
+        verdicts.insert(*kind, Value::String(worst(values)));
+    }
+    let credited = credit(&open, &tally.reasons, &verdicts);
+    let fail = Text::from("fail");
+    let failed = (verdicts.iter()).any(
+        |(_, verdict)| matches!(verdict, Value::String(verdict) if verdict.starts_with(&fail)),
+    );
+    let verdict = if credited {
+        "pass"
+    } else if failed {
+        "fail"
+    } else {
+        "inconclusive"
+    };
+    let identity = tally.identity.map_or(Value::Null, |(identity, _)| identity);
+    receipt.insert("identity", identity);
+    receipt.insert("repeats", Value::Array(repeats));
+    receipt.insert("reasons", texts(&tally.reasons));
+    receipt.insert("verdicts", Value::Object(verdicts));
+    receipt.insert("credited", Value::Bool(credited));
+    receipt.insert("verdict", string(verdict));
+    Ok(Value::Object(receipt))
+}
+
+#[cfg(test)]
+#[path = "judge_tests.rs"]
+mod tests;
