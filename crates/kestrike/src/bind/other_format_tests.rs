@@ -76,7 +76,7 @@ fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(
         &std::env::temp_dir(),
         &format!("mappings-other-format-{name}"),
-        0o777,
+        0o700,
     )
 }
 

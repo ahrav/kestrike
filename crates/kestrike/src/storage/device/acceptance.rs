@@ -449,7 +449,8 @@ impl DeviceAcceptance {
     /// floor.
     pub fn unsupplied(&self) -> bool {
         self.verdicts()
-            .contains(&SupplyVerdict::Refused(SupplyRefusal::NoMechanism))
+            .iter()
+            .any(|verdict| matches!(verdict, SupplyVerdict::Refused(SupplyRefusal::NoMechanism)))
     }
 
     pub fn accepted(&self) -> bool {

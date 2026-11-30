@@ -1134,6 +1134,23 @@ pub(super) fn supply_below(world: &mut Mixed<'_, '_, '_>, object: &[u8], end: u3
     mark(world, "upload DATA supplied")
 }
 
+pub(super) const ENDED_PUBLISHED: &str = "the upload ended published";
+
+/// Collects the decided upload's outcome and lets the upload go, so the
+/// uploading client is idle. The publication is a premise of the steps that
+/// follow: any other outcome ends the run unsuccessful under its witness.
+pub(super) fn ended_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let outcome = world.collect_put(id);
+    let _ = world.scene.clients[0].abandon(id);
+    let _ = world.scene.clients[0].retire(id);
+    premised(
+        world,
+        outcome == Some(UploadOutcome::Published),
+        ENDED_PUBLISHED,
+    )
+}
+
 fn lost_middle() -> Rule {
     let lost = Selector::All(vec![
         Selector::Kind(Kind::PutData),
@@ -6514,6 +6531,343 @@ pub(crate) const RETRIED_PREPARES: [History; 4] = [
     ),
 ];
 
+/// I32: the owner's PUT ACKs name no grant and no receipt base beyond the
+/// fragment count of the upload's manifest. Both histories upload one
+/// object under key 1 with no metadata over a link whose chain only taps
+/// it, so the link records every frame it carries. Once the client holds
+/// the owner's cumulative receipt of every fragment, and before any step
+/// waits for the upload's result, a step compares the receipt the client
+/// holds and the base and grant of every PUT ACK the tap recorded with the
+/// object's fragment count; a base or a grant above the count is the rule.
+/// The count is computed here from the object's length and a fragment
+/// length written out, not through `FragmentGeometry::fragments`, which the
+/// owner, the client and the frame grammar share. The upload then
+/// publishes, and a GET of key 1 reads the object back exactly.
+/// `i32-put-whole-fragments-within-their-count` uploads 32,768 bytes,
+/// exactly four fragments: a length that is a whole number of fragments is
+/// the case in which `length / 8192 + 1` and the ceiling differ, and four
+/// fragments are as many as the owner's PUT window, so READY's grant stays
+/// within the count either way.
+/// `i32-put-short-last-fragment-within-its-count` uploads one byte less,
+/// whose count is four under either way of counting. A premise that fails
+/// to form ends the history unsuccessful under its witness: the receipt of
+/// every fragment, which an upload decided without it leaves unformed, a
+/// PUT ACK on the tap, and the publication.
+/// The comparison has four clauses: the base and the grant of the
+/// client's receipt, and the base and the grant of each ACK on the tap.
+/// Each has a control that runs the first history's steps and fails
+/// through it alone: the control compares its one field with one fragment
+/// fewer than the object holds and the other three with the object's
+/// count. The receipt of every fragment and the ACK that carried it hold
+/// the count in both fields, so the lowered field lies beyond its bound.
+///
+/// Property: the `net::frame` module documentation, "PUT READY carries the
+/// manifest and the initial cumulative grant, at most the count" and "PUT
+/// ACK carries the manifest, the cumulative receipt base, a receipt mask
+/// naming only fragments below the grant, and the cumulative grant, from
+/// the base to the count", and the check of an attempt's owner rows in
+/// `oracle::attempts`, which raises the rule text over every history's
+/// recorded rows; the oracle's test
+/// `an_ack_and_a_fragment_stay_within_the_attempt_manifest` of
+/// `oracle::history_tests::remote_put` holds the oracle to it. The text is
+/// in `narrate/rules.rs`, and the obligation record
+/// `incident-histories-hold-their-witnesses-and-replay` of
+/// `verification/obligations.json` lists it for the four controls.
+const I32_TAPPED: &str = "the link tapped with no rule";
+const I32_RECEIPT: &str = "the client held the receipt of every fragment";
+const I32_CARRIED: &str = "the tap recorded a PUT ACK";
+const I32_WITHIN: &str = "every receipt and ACK stayed within the count";
+
+/// Bytes of one fragment, written out so the count below does not go
+/// through the cache's geometry code.
+const I32_FRAGMENT_BYTES: usize = 8192;
+const _: () = assert!(I32_FRAGMENT_BYTES == FRAGMENT_LEN as usize);
+
+/// The first history's object: exactly four fragments.
+const I32_WHOLE_LEN: usize = 32_768;
+/// The second history's object: one byte shorter, four fragments with a
+/// short last one.
+const I32_SHORT_LEN: usize = I32_WHOLE_LEN - 1;
+
+/// Fragments of an object of `len` bytes: the ceiling of `len / 8192`.
+const fn i32_count(len: usize) -> u32 {
+    let whole = len / I32_FRAGMENT_BYTES;
+    let rest = len % I32_FRAGMENT_BYTES;
+    (whole + if rest == 0 { 0 } else { 1 }) as u32
+}
+
+const _: () = assert!(I32_WHOLE_LEN.is_multiple_of(I32_FRAGMENT_BYTES));
+const _: () = assert!(i32_count(I32_WHOLE_LEN) == 4 && i32_count(I32_SHORT_LEN) == 4);
+
+/// Sets a chain with no rule and one tap, so the link records what it
+/// carries and changes nothing.
+fn i32_tap_only(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let chain = Chain::new(Vec::new(), &[0], &MANIFEST).expect("a bounded chain");
+    world.scene.nets[0].borrow_mut().set_rules(chain);
+    mark(world, I32_TAPPED)
+}
+
+/// Starts the upload of `object` under key 1 and records it as the one
+/// object a later read may return.
+fn i32_begin_with(world: &mut Mixed<'_, '_, '_>, object: Vec<u8>, now: u64) -> u64 {
+    world.history.fragment = 0;
+    world.history.allowed = vec![object.clone()];
+    put_begin_with(world, CacheVersion(0), object, LABEL_B, now)
+}
+
+fn i32_begin_whole(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i32_begin_with(world, payload(I32_WHOLE_LEN, 5), now)
+}
+
+fn i32_begin_short(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    i32_begin_with(world, payload(I32_SHORT_LEN, 5), now)
+}
+
+/// The object the begin step recorded.
+fn i32_uploaded<'w>(world: &'w Mixed<'_, '_, '_>) -> &'w [u8] {
+    world.history.allowed.first().expect("an upload begun")
+}
+
+fn i32_prepare(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let body = i32_uploaded(world).len();
+    prepare_len(world, body)
+}
+
+/// Supplies every fragment, resuming at the first the client refused.
+fn i32_supply(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let object = i32_uploaded(world).to_vec();
+    supply_below(world, &object, i32_count(object.len()))
+}
+
+/// The client holds the owner's cumulative receipt of every fragment of the
+/// object.
+fn i32_every_fragment_acked(world: &Mixed<'_, '_, '_>) -> bool {
+    let fragments = i32_count(i32_uploaded(world).len());
+    world
+        .history
+        .put
+        .and_then(|id| world.scene.clients[0].put_receipt(id))
+        .is_some_and(|(_, base, _)| base >= fragments)
+}
+
+/// The receipt of every fragment arrived, or the upload is decided, after
+/// which no receipt follows: the wait for the receipt ends either way.
+fn i32_acked_or_decided(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    i32_every_fragment_acked(world) || put_decided(world, now)
+}
+
+/// The receipt base and the grant of each PUT ACK the tap recorded.
+fn i32_acks(world: &Mixed<'_, '_, '_>) -> Vec<(Option<u32>, Option<u32>)> {
+    world.scene.nets[0]
+        .borrow()
+        .rules()
+        .captures()
+        .iter()
+        .filter(|capture| capture.kind == Some(Kind::PutAck))
+        .map(|capture| (capture.index, capture.grant))
+        .collect()
+}
+
+/// The bound each field of the comparison is judged against. The passing
+/// histories hold all four at the object's fragment count, and each
+/// control lowers one.
+#[derive(Clone, Copy)]
+struct I32Bounds {
+    receipt_base: u32,
+    receipt_grant: u32,
+    ack_base: u32,
+    ack_grant: u32,
+}
+
+/// The object's fragment count as the bound of every field.
+fn i32_bounds(world: &Mixed<'_, '_, '_>) -> I32Bounds {
+    let count = i32_count(i32_uploaded(world).len());
+    I32Bounds {
+        receipt_base: count,
+        receipt_grant: count,
+        ack_base: count,
+        ack_grant: count,
+    }
+}
+
+/// Forms the premise that the client holds the receipt of every fragment,
+/// then checks the base and the grant of that receipt and of every PUT ACK
+/// the tap recorded, each against its bound in `bounds`. An upload decided
+/// without that receipt ends the run unsuccessful under the premise. The
+/// premise comes first because the rule's kill counts only with the
+/// receipt witnessed.
+fn i32_judge_within(world: &mut Mixed<'_, '_, '_>, bounds: I32Bounds) -> u64 {
+    let id = world.history.put.expect("a PUT");
+    let acked = i32_every_fragment_acked(world);
+    if premised(world, acked, I32_RECEIPT) == 0 {
+        return 0;
+    }
+    let held = world.scene.clients[0].put_receipt(id);
+    let carried = i32_acks(world);
+    let receipt_beyond = held
+        .is_some_and(|(_, base, grant)| base > bounds.receipt_base || grant > bounds.receipt_grant);
+    let ack_beyond = carried.iter().any(|&(base, grant)| {
+        base.is_some_and(|base| base > bounds.ack_base)
+            || grant.is_some_and(|grant| grant > bounds.ack_grant)
+    });
+    if receipt_beyond || ack_beyond {
+        return fail(
+            world,
+            Obligation::History,
+            "an owner row beyond the attempt's manifest",
+        );
+    }
+    if !carried.is_empty() {
+        mark(world, I32_CARRIED);
+    }
+    mark(world, I32_WITHIN)
+}
+
+/// The judgment against the object's fragment count.
+fn i32_receipt_within(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(world, bounds)
+}
+
+/// A control: the base of the client's receipt is judged against one
+/// fragment fewer than the object holds.
+fn i32_receipt_base_one_fewer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(
+        world,
+        I32Bounds {
+            receipt_base: bounds.receipt_base - 1,
+            ..bounds
+        },
+    )
+}
+
+/// A control: the grant of the client's receipt is judged against one
+/// fragment fewer than the object holds.
+fn i32_receipt_grant_one_fewer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(
+        world,
+        I32Bounds {
+            receipt_grant: bounds.receipt_grant - 1,
+            ..bounds
+        },
+    )
+}
+
+/// A control: the base of each PUT ACK on the tap is judged against one
+/// fragment fewer than the object holds.
+fn i32_ack_base_one_fewer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(
+        world,
+        I32Bounds {
+            ack_base: bounds.ack_base - 1,
+            ..bounds
+        },
+    )
+}
+
+/// A control: the grant of each PUT ACK on the tap is judged against one
+/// fragment fewer than the object holds.
+fn i32_ack_grant_one_fewer(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let bounds = i32_bounds(world);
+    i32_judge_within(
+        world,
+        I32Bounds {
+            ack_grant: bounds.ack_grant - 1,
+            ..bounds
+        },
+    )
+}
+
+/// The GET of key 1 reads the uploaded object exactly.
+fn i32_read_back(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let object = i32_uploaded(world).to_vec();
+    fresh_exact_of(world, &object)
+}
+
+const I32_WHOLE: [Step; 9] = [
+    step("set-chain", always, i32_tap_only),
+    step("put-begin", active_put, i32_begin_whole),
+    step("put-prepare", always, i32_prepare),
+    step("put-supply", always, i32_supply),
+    step("receipt", i32_acked_or_decided, i32_receipt_within),
+    step("put-result", put_decided, ended_published),
+    step("key-get", uploader_idle, fresh_get),
+    step("key-read", fresh_decided, i32_read_back),
+    JUDGE,
+];
+
+const I32_SHORT: [Step; 9] = replaced(
+    I32_WHOLE,
+    "put-begin",
+    step("put-begin", active_put, i32_begin_short),
+);
+
+/// The script of a control of the comparison: the first history's steps,
+/// with the receipt step under `name` running `run`.
+const fn i32_judged(name: &'static str, run: fn(&mut Mixed<'_, '_, '_>, u64) -> u64) -> [Step; 9] {
+    replaced(I32_WHOLE, "receipt", step(name, i32_acked_or_decided, run))
+}
+
+const I32_SMALLER_RECEIPT_BASE: [Step; 9] = i32_judged(
+    "receipt-base-judged-by-a-smaller-count",
+    i32_receipt_base_one_fewer,
+);
+const I32_SMALLER_RECEIPT_GRANT: [Step; 9] = i32_judged(
+    "receipt-grant-judged-by-a-smaller-count",
+    i32_receipt_grant_one_fewer,
+);
+const I32_SMALLER_ACK_BASE: [Step; 9] =
+    i32_judged("ack-base-judged-by-a-smaller-count", i32_ack_base_one_fewer);
+const I32_SMALLER_ACK_GRANT: [Step; 9] = i32_judged(
+    "ack-grant-judged-by-a-smaller-count",
+    i32_ack_grant_one_fewer,
+);
+
+const I32_WITNESSES: &[&str] = &[
+    I32_TAPPED,
+    "upload begun",
+    "upload prepared",
+    "upload DATA supplied",
+    I32_RECEIPT,
+    I32_CARRIED,
+    I32_WITHIN,
+    ENDED_PUBLISHED,
+    "qualified exact read",
+];
+
+/// The marks a kill of the rule needs: the tap set and the receipt of every
+/// fragment.
+const I32_PREMISE: &[&str] = &[I32_TAPPED, I32_RECEIPT];
+
+const I32_OBLIGATIONS: &[Obligation] = &[Obligation::History];
+
+/// A control of the comparison: `script` over the whole-fragment object,
+/// declared to fail through the rule under the family's premise.
+const fn i32_control(name: &'static str, script: &'static [Step]) -> History {
+    control(
+        sourcing(
+            uploading(
+                history(
+                    name,
+                    script,
+                    I32_WITNESSES,
+                    I32_OBLIGATIONS,
+                    Expect::Violation(
+                        Obligation::History,
+                        "an owner row beyond the attempt's manifest",
+                    ),
+                ),
+                1,
+            ),
+            I32_WHOLE_LEN as u32,
+        ),
+        I32_PREMISE,
+    )
+}
+
 /// The read of the ready uploads' lanes that a control replaces.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum I10Read {
@@ -10523,6 +10877,61 @@ pub(crate) const SWEEPS_BELOW_A_DEADLINE: [History; 7] = [
     ),
 ];
 
+/// The histories that judge the owner's PUT ACKs against the fragment count
+/// of the upload's manifest, and the four controls of that judgment, one
+/// for each field it compares. They stand apart from `INCIDENTS`, as
+/// `PROVEN_STOP_CLOSES` does.
+pub(crate) const ACKS_WITHIN_THE_MANIFEST: [History; 6] = [
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "i32-put-whole-fragments-within-their-count",
+                    &I32_WHOLE,
+                    I32_WITNESSES,
+                    I32_OBLIGATIONS,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            I32_WHOLE_LEN as u32,
+        ),
+        I32_PREMISE,
+    ),
+    control(
+        sourcing(
+            uploading(
+                history(
+                    "i32-put-short-last-fragment-within-its-count",
+                    &I32_SHORT,
+                    I32_WITNESSES,
+                    I32_OBLIGATIONS,
+                    Expect::Pass,
+                ),
+                1,
+            ),
+            I32_SHORT_LEN as u32,
+        ),
+        I32_PREMISE,
+    ),
+    i32_control(
+        "i32-put-receipt-base-judged-by-a-smaller-count",
+        &I32_SMALLER_RECEIPT_BASE,
+    ),
+    i32_control(
+        "i32-put-receipt-grant-judged-by-a-smaller-count",
+        &I32_SMALLER_RECEIPT_GRANT,
+    ),
+    i32_control(
+        "i32-put-ack-base-judged-by-a-smaller-count",
+        &I32_SMALLER_ACK_BASE,
+    ),
+    i32_control(
+        "i32-put-ack-grant-judged-by-a-smaller-count",
+        &I32_SMALLER_ACK_GRANT,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use crate::oracle::Obligation;
@@ -10534,8 +10943,9 @@ mod tests {
     use super::super::super::replay::{FailureIdentity, Replayed, replay, violated};
     use super::super::Expect;
     use super::{
-        ACKS_AFTER_A_LATER_ONE, CONSUMED_FRAGMENTS_RESENT, DEADLINE_HELD_SOURCES, INCIDENTS,
-        PROVEN_STOP_CLOSES, RESENT_FRAGMENTS, SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
+        ACKS_AFTER_A_LATER_ONE, ACKS_WITHIN_THE_MANIFEST, CONSUMED_FRAGMENTS_RESENT,
+        DEADLINE_HELD_SOURCES, INCIDENTS, PROVEN_STOP_CLOSES, RESENT_FRAGMENTS,
+        SOURCES_PAST_A_LOST_SEND, SWEEPS_BELOW_A_DEADLINE,
     };
     use crate::net::observe::Failure;
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls};
@@ -11455,6 +11865,7 @@ mod tests {
             .chain(DEADLINE_HELD_SOURCES.iter())
             .chain(SOURCES_PAST_A_LOST_SEND.iter())
             .chain(SWEEPS_BELOW_A_DEADLINE.iter())
+            .chain(ACKS_WITHIN_THE_MANIFEST.iter())
     }
 
     /// The passing histories of those arrays.
@@ -11547,6 +11958,99 @@ mod tests {
         }
     }
 
+    /// The mark of the comparison with the fragment count activates History
+    /// by itself, so the histories' declaration does not rest on the exact
+    /// read that follows the comparison.
+    #[test]
+    fn the_ack_comparison_s_mark_activates_history_by_itself() {
+        assert!(super::super::activated(&[super::I32_WITHIN]).contains(&Obligation::History));
+    }
+
+    /// Both histories of the PUT ACKs within the manifest's count pass and
+    /// replay equal under three pinned roots. A run that a limit stops
+    /// before its script ends is no pass here.
+    #[test]
+    fn the_put_acks_stay_within_the_manifest_s_count_at_pinned_roots() {
+        for name in [
+            "i32-put-whole-fragments-within-their-count",
+            "i32-put-short-last-fragment-within-its-count",
+        ] {
+            for root in [1, 250, 500] {
+                passes_at(name, root);
+            }
+        }
+    }
+
+    /// The client supplies every fragment before a turn runs, so it holds
+    /// the whole object at once: each history's source bound is its own
+    /// object's length.
+    #[test]
+    fn each_ack_history_s_source_bound_is_its_object_s_length() {
+        for (name, len) in [
+            (
+                "i32-put-whole-fragments-within-their-count",
+                super::I32_WHOLE_LEN,
+            ),
+            (
+                "i32-put-short-last-fragment-within-its-count",
+                super::I32_SHORT_LEN,
+            ),
+        ] {
+            let history = ACKS_WITHIN_THE_MANIFEST
+                .iter()
+                .find(|h| h.name == name)
+                .expect(name);
+            assert_eq!(history.source_bytes as usize, len, "{name}");
+        }
+    }
+
+    fn cancel_unsupplied(world: &mut super::Mixed<'_, '_, '_>, _: u64) -> u64 {
+        let id = world.history.put.expect("a PUT");
+        world.scene.clients[0].cancel(id);
+        1
+    }
+
+    /// An upload cancelled before any DATA is decided with no receipt of
+    /// its fragments, so the premise `I32_RECEIPT` stays unformed and the
+    /// run reports `Failure::Unsuccessful(I32_RECEIPT)`; it does not wait
+    /// for the receipt until a limit stops it.
+    #[test]
+    fn an_upload_decided_without_its_receipt_ends_unsuccessful_under_the_premise() {
+        const CANCELLED: [super::Step; 9] = super::replaced(
+            super::I32_WHOLE,
+            "put-supply",
+            super::step("put-cancel", super::always, cancel_unsupplied),
+        );
+        assert_eq!(
+            ended_under("i32-put-whole-fragments-within-their-count", &CANCELLED),
+            (End::Done, Some(Failure::Unsuccessful(super::I32_RECEIPT)))
+        );
+    }
+
+    /// The incident family's obligation record lists the rule of each
+    /// control of `ACKS_WITHIN_THE_MANIFEST` under the family's control
+    /// test, so the record names what those controls distinguish.
+    #[test]
+    fn the_family_record_lists_the_rule_of_each_ack_control() {
+        let listed = record_controls(
+            &OBLIGATIONS,
+            "incident-histories-hold-their-witnesses-and-replay",
+        );
+        let test = concat!(
+            "net::world_tests::histories::incidents::tests::",
+            "every_incident_control_fails_through_its_named_check"
+        );
+        let mut controls = 0;
+        for control in &ACKS_WITHIN_THE_MANIFEST {
+            let Expect::Violation(_, rule) = control.expect else {
+                continue;
+            };
+            controls += 1;
+            assert!(listed.contains(&(test, rule)), "{}: {rule}", control.name);
+        }
+        assert_eq!(controls, 4);
+    }
+
     /// Each control of an array that stands apart from `INCIDENTS` ends in
     /// its violation and replays equal under three pinned roots.
     #[test]
@@ -11555,7 +12059,8 @@ mod tests {
             .iter()
             .chain(DEADLINE_HELD_SOURCES.iter())
             .chain(SOURCES_PAST_A_LOST_SEND.iter())
-            .chain(SWEEPS_BELOW_A_DEADLINE.iter());
+            .chain(SWEEPS_BELOW_A_DEADLINE.iter())
+            .chain(ACKS_WITHIN_THE_MANIFEST.iter());
         let mut controls = 0;
         for control in apart {
             let Expect::Violation(obligation, rule) = control.expect else {
@@ -11566,7 +12071,7 @@ mod tests {
                 violates_at(control.name, root, &Failure::Violation(obligation, rule));
             }
         }
-        assert_eq!(controls, 6);
+        assert_eq!(controls, 10);
     }
 
     #[test]
@@ -11932,6 +12437,26 @@ mod tests {
                 "i1-sweep-below-judged-removed",
                 History,
                 "a visibility end by expiry before the deadline",
+            ),
+            (
+                "i32-put-receipt-base-judged-by-a-smaller-count",
+                History,
+                "an owner row beyond the attempt's manifest",
+            ),
+            (
+                "i32-put-receipt-grant-judged-by-a-smaller-count",
+                History,
+                "an owner row beyond the attempt's manifest",
+            ),
+            (
+                "i32-put-ack-base-judged-by-a-smaller-count",
+                History,
+                "an owner row beyond the attempt's manifest",
+            ),
+            (
+                "i32-put-ack-grant-judged-by-a-smaller-count",
+                History,
+                "an owner row beyond the attempt's manifest",
             ),
         ];
         for (name, obligation, rule) in killed {

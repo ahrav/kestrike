@@ -701,6 +701,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
         // SAFETY: the controller's identity data and namespace live as long as it stays attached, and no admin completion runs in this block, so nothing writes either structure during the copy.
+        // The caller must keep the controller exclusive from `N::first_active_namespace` through `N::namespace`: the walk reads the namespace tree, and `N::namespace` can insert a node for an in-range ID.
         let (ns, raw) = unsafe {
             let data = N::controller_data(ctrlr.as_ptr());
             let identity = data.as_ref().ok_or(Identity(IdentityPart::Controller))?;

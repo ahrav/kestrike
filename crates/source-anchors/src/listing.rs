@@ -22,7 +22,7 @@ use syn::{
     Visibility,
 };
 
-use crate::gating::{applied, gated};
+use crate::gating::{applied, gated, is_named};
 use crate::value::integer_arithmetic;
 
 /// One declaration of a source file, displayed as `<build>\t<kind>\t<text>`.
@@ -279,7 +279,7 @@ fn paths(attributes: &[Attribute]) -> Vec<(Option<bool>, Option<String>)> {
     applied(attributes)
         .into_iter()
         .filter_map(|(holds, meta)| match meta {
-            Meta::NameValue(pair) if pair.path.is_ident("path") => {
+            Meta::NameValue(pair) if is_named(&pair.path, "path") => {
                 let file = match pair.value {
                     Expr::Lit(ExprLit {
                         lit: Lit::Str(file),
@@ -376,6 +376,40 @@ mod tests {
                 "production\titem\tpub type Alias",
                 "production\titem\tmod nested_elsewhere",
                 "production\tmodule\tmod elsewhere",
+            ]
+        );
+    }
+
+    /// A raw spelling in a gate or in a `path` attribute reads as its plain
+    /// name: the gated item and module are listed `gated`, and the module
+    /// line's file is the one its `r#path` names.
+    #[test]
+    fn a_raw_spelling_gates_an_item_and_a_module_line_and_names_a_module_file() {
+        let source = r#"
+            #[cfg(r#test)]
+            pub fn only_under_test() {}
+            #[cfg(r#test)]
+            mod cases;
+            #[r#cfg(r#test)]
+            mod inline_cases { pub fn helper() {} }
+            #[r#path = "elsewhere.rs"]
+            mod moved;
+            #[r#cfg_attr(r#test, r#path = "under_test.rs")]
+            mod swapped;
+            pub fn live() {}
+        "#;
+        assert_eq!(
+            lines(source),
+            [
+                "gated\titem\tpub fn only_under_test",
+                "gated\tmodule\tmod cases",
+                "gated\titem\tmod inline_cases",
+                "gated\titem\tpub fn helper",
+                "production\titem\tmod moved",
+                "production\tpath\tmod moved = elsewhere.rs",
+                "production\tmodule\tmod swapped",
+                "gated\tpath\tmod swapped = under_test.rs",
+                "production\titem\tpub fn live",
             ]
         );
     }

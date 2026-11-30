@@ -3,8 +3,8 @@
 
 use sha2::{Digest, Sha256};
 
-use super::GAMMA;
 use super::generator::Generator;
+use super::{Arm, GAMMA};
 use crate::text::Text;
 
 /// `draw` selects request `i`'s record from the first SplitMix64 output of the state `seed + i`, which
@@ -68,7 +68,7 @@ pub struct Position {
     /// The run within the slot, counted from 0.
     pub repeat: u32,
     /// The arm of the slot, `A` or `B`.
-    pub arm: char,
+    pub arm: Arm,
     /// `null` is true for an A/A block.
     pub null: bool,
 }
@@ -81,16 +81,22 @@ pub fn schedule(seed: &Text, cell: [&Text; 3], counts: Counts) -> Option<Vec<Pos
     let [workload, phase, share] = cell;
     let key = Text::join("/", [seed, workload, phase, share]);
     let mut generator = Generator::keyed(key.to_str()?);
-    let mut patterns: Vec<[u8; 4]> = Vec::new();
+    let mut patterns: Vec<[Arm; 4]> = Vec::new();
     for count in [counts.null_blocks, counts.blocks] {
         let start = patterns.len();
-        patterns.extend((0..count).map(|n| if n % 2 == 0 { *b"ABBA" } else { *b"BAAB" }));
+        patterns.extend((0..count).map(|n| {
+            if n % 2 == 0 {
+                [Arm::A, Arm::B, Arm::B, Arm::A]
+            } else {
+                [Arm::B, Arm::A, Arm::A, Arm::B]
+            }
+        }));
         generator.shuffle(&mut patterns[start..]);
     }
     let mut order = Vec::new();
     for (block, pattern) in (0_u64..).zip(patterns) {
         let null = block < u64::from(counts.null_blocks);
-        for (slot, arm) in (0_u8..).zip(pattern.map(char::from)) {
+        for (slot, arm) in (0_u8..).zip(pattern) {
             for repeat in 0..counts.repeats {
                 order.push(Position {
                     block,
