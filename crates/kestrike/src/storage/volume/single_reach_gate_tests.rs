@@ -1,8 +1,8 @@
 use super::super::device::sim::{Origin, SimControl, SimDisk};
 use super::super::readiness::State;
 use super::super::recovery::MetadataOutcome;
-use super::super::volume_fixture::{BUFFER, DEPTH, TICK, device_with, fixture_format};
-use super::bootstrap_tests::{arena, attach_with, read_starts, run, writes};
+use super::super::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, device_with, fixture_format};
+use super::bootstrap_tests::{arena, attach_with, over, read_starts, run, writes};
 use super::fence::{UNGATED, gated};
 use super::gate_fixture::{medium, reserving, ticks};
 use super::volume_tests::storage as plain;
@@ -15,13 +15,11 @@ fn single_reach() -> (SimDisk, SimControl) {
     (disk, control)
 }
 
-#[test]
-fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared() {
+fn passes_then_formats(disk: SimDisk, control: &SimControl) {
     let _gated = gated();
     let (arena, storage) = (arena(), plain(2));
-    let (disk, control) = single_reach();
     let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture());
-    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
+    assert_eq!(run(&mut volume, control), MetadataOutcome::Unformatted);
     assert_eq!(volume.readiness(), State::Loading);
     assert_eq!(
         control.refused(Origin::Model),
@@ -29,13 +27,39 @@ fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared() {
         "no medium command reached the device before the gate's admission"
     );
     assert_eq!(
-        read_starts(&control),
+        read_starts(control),
         [0, 4096],
         "the probes follow the gate"
     );
     volume.format_from(fixture_format).expect("formats");
-    assert_eq!(run(&mut volume, &control), MetadataOutcome::Open);
-    assert_eq!(writes(&control), [0, 4096]);
+    assert_eq!(run(&mut volume, control), MetadataOutcome::Open);
+    assert_eq!(writes(control), [0, 4096]);
+}
+
+#[test]
+fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared() {
+    let (disk, control) = single_reach();
+    passes_then_formats(disk, &control);
+}
+
+const ROOT_SEED: u64 = 0x0705_5eed_0000_0001;
+
+fn arbitrary_roots(seed: u64) -> super::super::device::sim::Media {
+    let store = super::super::device::sim::media(MEDIA);
+    let mut stream = crate::storage::seeded::SplitMix64::new(seed);
+    for word in store.borrow_mut()[..2 * 4096].as_chunks_mut::<8>().0 {
+        *word = stream.next_u64().to_le_bytes();
+    }
+    store
+}
+
+#[test]
+fn a_single_reach_driver_over_root_slots_of_arbitrary_bytes_formats_as_over_zeroed_media() {
+    let store = arbitrary_roots(ROOT_SEED);
+    assert!(store.borrow()[..2 * 4096].iter().any(|&byte| byte != 0));
+    let (disk, control) = over(&store);
+    control.state_single_reach(super::gate_fixture::own());
+    passes_then_formats(disk, &control);
 }
 
 #[test]
@@ -59,6 +83,16 @@ fn a_single_reach_gate_waits_while_the_authority_holds_neither_a_token_nor_a_pen
     let (disk, control) = single_reach();
     let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture_standby());
     ticks(&mut volume, &control, 32);
+    assert!(volume.table.single_reach().is_some());
+    assert_eq!(
+        volume.gate_step(),
+        0,
+        "a gate step under neither a token nor a pending value waits"
+    );
+    assert!(
+        volume.metadata.fenced.is_none(),
+        "a waiting gate mints nothing"
+    );
     assert!(
         !volume.metadata_ready(),
         "a waiting single-reach gate reports no metadata work"
@@ -76,15 +110,29 @@ fn a_driver_that_states_reservation_limits_and_single_reach_ends_unfenced_unsupp
 }
 
 #[test]
-fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_key() {
-    let other = crate::failover::evidence::Pair {
-        key: super::gate_fixture::foreign().key,
-        ..super::gate_fixture::own()
-    };
-    let mut pending = ServingAuthority::fixture_pre_boundary();
-    pending.pending_fence = Some(Fenced::assumed_for(other));
+fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_pair() {
     let own = super::gate_fixture::own();
-    for (authority, stated) in [(pending, own), (ServingAuthority::fixture(), other)] {
+    let foreign = super::gate_fixture::foreign();
+    let other_key = crate::failover::evidence::Pair {
+        key: foreign.key,
+        ..own
+    };
+    let other_host = crate::failover::evidence::Pair {
+        exhid: foreign.exhid,
+        ..own
+    };
+    let pending = |pair| {
+        let mut authority = ServingAuthority::fixture_pre_boundary();
+        authority.pending_fence = Some(Fenced::assumed_for(pair));
+        authority
+    };
+    let cases = [
+        (pending(other_key), own),
+        (pending(other_host), own),
+        (ServingAuthority::fixture(), other_key),
+        (ServingAuthority::fixture(), other_host),
+    ];
+    for (authority, stated) in cases {
         let _gated = gated();
         let (arena, storage) = (arena(), plain(2));
         let (disk, control) = device_with(7, BUFFER);
@@ -92,11 +140,12 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_k
         let mut volume = attach_with(&storage, &arena, disk, authority);
         let stated = volume.table.single_reach().map(|reach| reach.own());
         let token = volume.serving_token().map(|token| (token.exhid, token.key));
+        let pending = volume.authority.pending_fence.as_ref().map(Fenced::own);
         ticks(&mut volume, &control, 32);
         assert_eq!(
             volume.metadata_outcome(),
             MetadataOutcome::Unfenced(GateRefusal::NotHolder),
-            "statement {stated:?}, token {token:?}"
+            "statement {stated:?}, token {token:?}, pending {pending:?}"
         );
         assert!(volume.metadata.fenced.is_none());
         assert_eq!(medium(&control), 0);
@@ -226,4 +275,33 @@ fn the_simulated_disk_keeps_its_medium_closed_after_a_quiesce_or_a_foreign_admis
     foreign.admit_medium(&Fenced::assumed_for(super::gate_fixture::foreign()));
     refuses_both(&mut foreign, device, memory);
     assert_eq!(control.refused(Origin::Model), 2);
+}
+
+#[test]
+fn the_volume_s_sources_only_set_the_fence_value_and_test_its_presence() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/volume");
+    let allowed = [".is_some()", ".is_none()", " = Some("];
+    let (mut sites, mut wrong) = (0, Vec::new());
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for (number, line) in text.lines().enumerate() {
+            for (at, field) in line.match_indices("metadata.fenced") {
+                sites += 1;
+                let rest = &line[at + field.len()..];
+                if !allowed.iter().any(|use_| rest.starts_with(use_)) {
+                    wrong.push(format!("{name}:{}: {}", number + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    assert!(
+        sites >= 8,
+        "the scan read the sites that hold the value: {sites}"
+    );
 }

@@ -65,6 +65,31 @@ const ACCEPTED_S2: SupplyVerdict = ACCEPTED[1];
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
+const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
+
+#[test]
+fn the_record_writes_the_five_facts_on_an_accepted_single_reach_slot_alone() {
+    let facts = facts(EBS);
+    let s3 = |ownership: Option<Mechanism>| {
+        let row = [
+            Some(Mechanism::CompletionWithoutVolatileCache),
+            Some(Mechanism::IdentifyAtomicUnit),
+            ownership,
+            Some(Mechanism::ControlPlaneListing),
+        ];
+        let record = under(row, &facts);
+        let text = record.to_string();
+        let line = text.lines().find(|line| line.starts_with("S3 ")).unwrap();
+        (line.to_owned(), record.ownership().reading().to_string())
+    };
+    let (line, reading) = s3(Some(Mechanism::SingleReach));
+    assert_eq!(line, format!("S3 Mechanism::SingleReach {reading} {FACTS}"));
+    let (line, reading) = s3(None);
+    assert_eq!(line, format!("S3 SupplyRefusal::NoMechanism {reading}"));
+    let (line, reading) = s3(Some(Mechanism::NvmeReservations));
+    assert_eq!(line, format!("S3 Mechanism::NvmeReservations {reading}"));
+}
+
 #[test]
 fn no_mechanism_is_s4_of_nvme_and_hdd_and_no_verdict_of_ebs() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {

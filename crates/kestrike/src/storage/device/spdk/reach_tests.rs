@@ -167,6 +167,91 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectEnd {
+    Attached,
+    Unsupplied,
+    Identity,
+}
+
+#[test]
+fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_one_on_ebs() {
+    let persisted = super::attach_tests::own();
+    assert_ne!(persisted.exhid.bytes(), [0; 16]);
+    let rows = [
+        (0, DeviceKind::Ebs, "vol0fedcba9876543210"),
+        (1, DeviceKind::Nvme, "AWS0000000000000000"),
+        (2, DeviceKind::Hdd, "AWS0000000000000000"),
+        (3, DeviceKind::Hdd, "vol0fedcba9876543210"),
+    ];
+    let ends = [
+        ConnectEnd::Attached,
+        ConnectEnd::Unsupplied,
+        ConnectEnd::Identity,
+    ];
+    let mut wrong = Vec::new();
+    let mut connects = 0;
+    for (row, kind, other_serial) in rows {
+        for (index, end) in ends.into_iter().enumerate() {
+            let local = kind != DeviceKind::Ebs;
+            if !local && end == ConnectEnd::Unsupplied {
+                continue;
+            }
+            let bdf = format!("0000:5e:0{row}.{index}");
+            let live = match end {
+                ConnectEnd::Identity => Live::Serial(other_serial),
+                ConnectEnd::Attached | ConnectEnd::Unsupplied => Live::Recorded,
+            };
+            let setup = recorded_attach(row, live, &bdf);
+            let _assumed = (local && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let mut registration = registration_tests::ready(&env, &arena);
+            let result = if local {
+                attach(&setup, &setup.lock, &mut registration)
+            } else {
+                SpdkDisk::<Scripted>::attach_without_authority(
+                    setup.host(),
+                    &setup.lock,
+                    &mut registration,
+                    CONFIG,
+                    persisted,
+                    limits(),
+                )
+            };
+            let ended = match &result {
+                Ok(_) => ConnectEnd::Attached,
+                Err(SpdkAttachError::Unsupplied(_)) => ConnectEnd::Unsupplied,
+                Err(_) => ConnectEnd::Identity,
+            };
+            let identity = matches!(result, Err(SpdkAttachError::Identity(_)));
+            let host_id = SCRIPT.with_borrow(|script| script.connected.as_ref().map(|(id, _)| *id));
+            let expected = if local {
+                [0; 16]
+            } else {
+                persisted.exhid.bytes()
+            };
+            connects += calls()
+                .iter()
+                .filter(|call| **call == Call::Connect)
+                .count();
+            if ended != end
+                || identity != (end == ConnectEnd::Identity)
+                || host_id != Some(expected)
+            {
+                wrong.push(format!(
+                    "{kind} row {row} {end:?}: ended {:?} with host identifier {host_id:?}",
+                    result.as_ref().err()
+                ));
+            }
+            if let Ok(disk) = result {
+                finish(disk, registration);
+            }
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!(connects, 11, "every case reached its connect");
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Falsified {
     Nothing,
     Verdict,
@@ -381,7 +466,8 @@ fn second_open(bdf: &str, planted: bool) {
     let reason = OpenReason::OwnerLock(std::io::ErrorKind::WouldBlock);
     assert_eq!(reason.to_string(), "OpenReason::OwnerLock error=WouldBlock");
     let other = Setup::new();
-    std::fs::copy(owner.state.join("mappings"), other.state.join("mappings")).unwrap();
+    let mappings = crate::bind::Mappings::read(&owner.state.join("mappings")).unwrap();
+    mappings.write(&other.state.join("mappings")).unwrap();
     let host = if planted {
         bind_driver(other.host(), bdf, crate::bind::VFIO);
         other.host()
@@ -433,6 +519,39 @@ fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
     DeviceLock::acquire(&locks, bdf)
         .map(drop)
         .map_err(|error| error.kind())
+}
+
+#[test]
+fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
+    let bdf = "0000:5d:1f.3";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();
+    SCRIPT.with_borrow_mut(|script| script.registers.clear());
+    assert_eq!(disk.quiesce(), crate::storage::QuiesceStatus::Pending);
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a stopping driver keeps its device lock"
+    );
+    let stopped = (0..4).any(|_| disk.quiesce() == crate::storage::QuiesceStatus::Stopped);
+    assert!(stopped, "the driver stops");
+    assert_eq!(
+        relocked(&setup, bdf),
+        Err(std::io::ErrorKind::WouldBlock),
+        "a stopped driver keeps its device lock until its detach"
+    );
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    assert!(disk.detach(&registration_tests::undone(registration)));
+    assert_eq!(
+        relocked(&setup, bdf),
+        Ok(()),
+        "the detach released the lock"
+    );
 }
 
 #[test]

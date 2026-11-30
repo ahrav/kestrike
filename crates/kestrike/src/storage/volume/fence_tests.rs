@@ -183,3 +183,24 @@ fn judge_maps_a_withheld_report_s_refusal_to_the_gate_verdict() {
         );
     }
 }
+
+#[test]
+fn fenced_single_reach_is_declared_no_wider_than_the_crate() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/volume/fence.rs");
+    let source = std::fs::read_to_string(path).unwrap();
+    let tokens = crate::oracle::guard_tests::tokens(&source);
+    let declarations = tokens
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| *pair == ["fn", "single_reach"])
+        .map(|(at, _)| at)
+        .collect::<Vec<_>>();
+    let [at] = declarations[..] else {
+        panic!("fence.rs declares Fenced::single_reach once: {declarations:?}");
+    };
+    assert_eq!(
+        tokens[at - 4..at],
+        ["pub", "(", "crate", ")"],
+        "Fenced::single_reach is callable inside the crate alone"
+    );
+}

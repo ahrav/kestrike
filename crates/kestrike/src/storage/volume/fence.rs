@@ -49,17 +49,21 @@ use crate::failover::serving::State;
 /// # use kestrike::storage::Fenced;
 /// let defaulted = Fenced::default();
 /// ```
-///
-/// ```compile_fail,E0624
-/// # use kestrike::storage::{Fenced, SingleReach};
-/// fn mint(evidence: &SingleReach<'_>) -> Fenced {
-///     Fenced::single_reach(evidence, todo!())
-/// }
-/// ```
 #[derive(Debug)]
 pub struct Fenced {
     own: Pair,
 }
+
+/// If [`Fenced`] implements `Clone`, two `AmbiguousIfClone` implementations apply and the lookup becomes ambiguous.
+#[cfg(test)]
+const _: () = {
+    trait AmbiguousIfClone<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+    impl<T: Clone> AmbiguousIfClone<u8> for T {}
+    let _ = <Fenced as AmbiguousIfClone<_>>::item;
+};
 
 impl Fenced {
     /// Mints the gate from `report`, which this attach took after its own Register and type-2 Acquire succeeded, for the own pair `own`.
