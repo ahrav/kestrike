@@ -15,6 +15,14 @@ fn row(intended: u64, end: u64, op: &str, key: u64, bytes: u64, outcome: &str) -
     format!("[{intended},{intended},{end},\"{op}\",{key},{bytes},\"{outcome}\"]")
 }
 
+fn miss_of(fill: &str) -> String {
+    let columns: Vec<&str> = fill.trim_matches(['[', ']']).split(',').collect();
+    let [intended, _, _, _, key, bytes, _] = columns[..] else {
+        panic!("{fill} is no row");
+    };
+    format!("[{intended},{intended},{intended},\"get\",{key},{bytes},\"miss\"]")
+}
+
 struct Made {
     header: String,
     phases: Vec<(String, Vec<String>, String)>,
@@ -23,10 +31,14 @@ struct Made {
 impl Made {
     fn text(&self) -> String {
         let mut text = format!("{}\n", self.header);
-        for (open, rows, close) in &self.phases {
+        for (at, (open, rows, close)) in self.phases.iter().enumerate() {
             text.push_str(&format!("{open}\n"));
-            rows.iter()
-                .for_each(|row| text.push_str(&format!("{row}\n")));
+            for row in rows {
+                if (at == 1 || at == 3) && row.contains("\"fill\"") {
+                    text.push_str(&format!("{}\n", miss_of(row)));
+                }
+                text.push_str(&format!("{row}\n"));
+            }
             text.push_str(&format!("{close}\n"));
         }
         text
