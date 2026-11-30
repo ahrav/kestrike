@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-721",
+  "kind": "contract-change",
+  "pull_request": 721,
+  "changed": "A model under tla/ is added: tla/Device.tla with tla/DeviceMC.tla and tla/Device.cfg, the identity of the device behind one single-reach shard across label enrollment, the open's decision on the label and the roots, substitution and return of a device, the successor write and the steps of an old tenure behind it. tla/check.py gains the model's twelve cases, verification/tlc/expected.json their entries with the model's three Safety conjuncts, and verification/obligations.json the record saved-state-is-served-only-on-its-device-in-its-generation. No existing model, invariant, rule text or item that a row of verification/models/links.json cites changes, and the model is enrolled in no row of that registry.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "saved-state-is-served-only-on-its-device-in-its-generation",
+    "reason": "Its invariant states the new contract: every served state was written on the device that serves it and in the generation of the tenure that serves it, a generation serves only the device it enrolled, and no blank device and no device whose roots carry an ID drawn in a lower generation is served. Its tests are the positive case and six witnesses, and its five controls are the mutation cases that each violate one of the three invariants."
+  }
+}
