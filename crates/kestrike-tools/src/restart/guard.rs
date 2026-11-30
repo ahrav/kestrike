@@ -301,6 +301,29 @@ fn a_profile_name_is_passed_over_for_a_regular_file_alone() {
     );
 }
 
+#[test]
+fn the_input_s_listing_changes_with_a_file_s_bytes_its_mode_and_a_link_s_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("listing");
+    let (file, link) = (scratch.0.join("below/file"), scratch.0.join("link"));
+    fs::create_dir(scratch.0.join("below")).expect("the directory is made");
+    fs::write(&file, "ab").expect("the file is written");
+    std::os::unix::fs::symlink("below", &link).expect("the link is made");
+    let stood = tree(&scratch.0);
+    assert_eq!(stood.len(), 3, "the link's target is not walked: {stood:?}");
+    assert_eq!(tree(&scratch.0), stood);
+    fs::write(&file, "cd").expect("the file is rewritten");
+    let rewritten = tree(&scratch.0);
+    assert_ne!(rewritten, stood, "a rewrite of equal length");
+    let mode = fs::metadata(&file).expect("the file has a status").mode();
+    fs::set_permissions(&file, fs::Permissions::from_mode(mode ^ 0o100)).expect("the mode is set");
+    let changed = tree(&scratch.0);
+    assert_ne!(changed, rewritten, "a change of mode");
+    fs::remove_file(&link).expect("the link is removed");
+    std::os::unix::fs::symlink("below/file", &link).expect("the link is made");
+    assert_ne!(tree(&scratch.0), changed, "another target of the link");
+}
+
 const UNGUARDED: &str = "KESTRIKE_TOOLS_RESTART_UNGUARDED";
 const GUARDED: &str = "KESTRIKE_TOOLS_RESTART_GUARDED";
 const MARKED: &str = "KESTRIKE_TOOLS_RESTART_MARKED";
