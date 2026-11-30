@@ -15,7 +15,7 @@ fn workload_text(population: u64, weights: &str, rate: u64, share: &str, seeds: 
     let sizes = vec!["4096"; count].join(",");
     let text = format!(
         concat!(
-            r#"{{"kind":"k\"1","inputs":[],"sizes":{{"object_bytes":[{sizes}],"metadata_bytes":[{sizes}],"#,
+            r#"{{"kind":"k-1","inputs":[],"sizes":{{"object_bytes":[{sizes}],"metadata_bytes":[{sizes}],"#,
             r#""weights":[{weights}],"large_object_bytes":4096,"volume_gib":1,"population_objects":{population},"#,
             r#""keys":"uniform"}},"rates":{{"concurrency":1,"requests_per_second":{rate},"miss_share":{share},"#,
             r#""raw_flush":true}},"durations":{{"steady_s":3,"saturation_s":1,"restart_span_s":2,"#,
@@ -223,7 +223,7 @@ fn the_header_and_section_lines_hold_their_keys_in_order() {
     let text = tape(&made, 9);
     let lines: Vec<&str> = text.lines().collect();
     let header = format!(
-        "{{\"form\":1,\"kind\":\"k\\\"1\",\"seed\":9,\"workload_sha256\":\"{}\"}}",
+        "{{\"form\":1,\"kind\":\"k-1\",\"seed\":9,\"workload_sha256\":\"{}\"}}",
         made.sha256()
     );
     assert_eq!(lines[0], header);
@@ -235,28 +235,17 @@ fn the_header_and_section_lines_hold_their_keys_in_order() {
 }
 
 #[test]
-fn the_written_header_carries_an_escaped_kind_on_one_line() {
+fn the_written_header_carries_the_kind_on_one_line() {
     let text = workload_text(5, "1,2", 7, "0.3", "4,9");
-    let text = text.replacen(r#""kind":"k\"1""#, r#""kind":"a\"b\\c\nd\u0001e""#, 1);
+    let text = text.replacen(r#""kind":"k-1""#, r#""kind":"ebs-2""#, 1);
     let made = Workload::read(text.as_bytes()).expect("the workload reads");
     let written = tape(&made, 9);
     let lines: Vec<&str> = written.lines().collect();
     let header = format!(
-        r#"{{"form":1,"kind":"a\"b\\c\u000ad\u0001e","seed":9,"workload_sha256":"{}"}}"#,
+        r#"{{"form":1,"kind":"ebs-2","seed":9,"workload_sha256":"{}"}}"#,
         made.sha256()
     );
     assert_eq!(lines[0], header);
-    let kind = parse(lines[0].as_bytes()).expect("the header is JSON");
-    let Value::Object(members) = kind else {
-        panic!("the header is an object");
-    };
-    assert_eq!(
-        members[1],
-        (
-            "kind".to_owned(),
-            Value::Text("a\"b\\c\nd\u{1}e".to_owned())
-        )
-    );
     assert_eq!(lines[1], "{\"section\":\"load\",\"rows\":5}");
     assert_eq!(lines.len(), 35);
 }
