@@ -2,8 +2,10 @@
 //! platform rows, an episode name, a seconds value, and the constants of the hardware lane, which is the
 //! program `scripts/hardware-lane.py` that the controller starts.
 //!
-//! A failed rule returns an [`Error`]: the read's system error, text that is no number, or a refusal with
-//! its sentence. Where several checks of a manifest fail, the refusal names the first in the check's
+//! A failed manifest, episode-name or seconds check returns an [`Error`]: the read's system error, text
+//! that is no number, or a refusal with its sentence. A rule over a decoded record returns its fault as
+//! a [`Text`](crate::text::Text).
+//! Where several checks of a manifest fail, the refusal names the first in the check's
 //! order, which visits the platform rows, then the profiles, in document order. Inside a profile the
 //! profile's own checks run before each role and each of its cases; one of them reads the roles in order
 //! up to the first that holds `kill`, so a later role's shape can refuse the profile first.
