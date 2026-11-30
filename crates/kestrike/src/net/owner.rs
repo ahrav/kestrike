@@ -2024,6 +2024,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) {
         let session = self.volume.tenure();
+        let own = match self.volume.window_basis() {
+            Some(crate::storage::Basis::Record) => session.active(),
+            _ => own,
+        };
         if let Some(cause) = self
             .ownership_view
             .observe(session, own, shard, volume, owner, now_us)

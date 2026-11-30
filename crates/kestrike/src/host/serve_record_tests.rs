@@ -987,3 +987,33 @@ fn a_load_that_completes_after_its_last_naming_read_aged_past_the_window_stays_s
         |world| world.timed.latency.set(0),
     );
 }
+
+#[test]
+fn the_live_view_withdraws_on_a_record_naming_the_holders_volume_when_the_bump_committed_another() {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let other = VolumeId::new("vol-0f").unwrap();
+        assert_ne!(
+            owner.tenure().active(),
+            other,
+            "premise: the bump committed another volume"
+        );
+        rewrite(&world.store, |record| record.active = other);
+        let read = world
+            .client()
+            .read::<ShardRecord>(key())
+            .expect("the rewritten record");
+        advance(&mut owner, &world, STEP);
+        owner.observe_shard_view(other, Some(&read), None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Flipped)),
+            "a holder that names the record's volume renews nothing for a tenure bound to another"
+        );
+        assert_eq!(owner.authority_flip(), None);
+    });
+}
