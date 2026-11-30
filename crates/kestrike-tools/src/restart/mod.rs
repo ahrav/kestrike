@@ -1,12 +1,18 @@
 //! The library's unit tests start their own test executable again through [`Start`].
 
 #[cfg(target_os = "linux")]
-mod places;
+mod guard;
+#[cfg(target_os = "linux")]
+#[path = "../../tests/restart/ran.rs"]
+mod ran;
+#[path = "../../tests/restart/token.rs"]
 mod token;
 
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(target_os = "linux")]
+pub(crate) use guard::{role_needs_its_token, runs_its_own_rows};
 pub(crate) use token::started_again;
 use token::{expect_child, unclaimed};
 
@@ -14,6 +20,7 @@ use crate::paths::tests::Scratch;
 
 /// `Start` owns the scratch directory containing a single-use child token.
 /// Dropping a `Start` removes the directory, so the caller holds it until the child has ended.
+#[must_use]
 pub(crate) struct Start {
     variable: String,
     made: Scratch,
@@ -41,14 +48,14 @@ impl Start {
     }
 
     pub(crate) fn taken(&self) -> bool {
-        !unclaimed(&self.made.0)
+        self.made.0.is_dir() && !unclaimed(&self.made.0)
     }
 
     /// With `--nocapture`, [`claimed_line`] confirms that a process claimed the start.
     ///
     /// # Panics
     ///
-    /// `expect_taken` panics while the token stands in the directory.
+    /// `expect_taken` panics if `Start::place` fails the `is_dir` check or the token remains unclaimed.
     pub(crate) fn expect_taken(&self) {
         assert!(
             self.taken(),
@@ -92,8 +99,14 @@ fn a_start_holds_its_token_until_a_claim_and_its_directory_goes_on_drop() {
         "the token names one start"
     );
     drop(start);
-    assert!(
-        std::fs::symlink_metadata(&place).is_err(),
+    assert_eq!(
+        std::fs::symlink_metadata(&place)
+            .map_err(|error| error.kind())
+            .err(),
+        Some(std::io::ErrorKind::NotFound),
         "the directory is gone"
     );
+    let vanished = Start::new("A_UNIT_START");
+    std::fs::remove_dir_all(vanished.place()).expect("the directory is removed");
+    assert!(!vanished.taken(), "a directory that is gone shows no claim");
 }

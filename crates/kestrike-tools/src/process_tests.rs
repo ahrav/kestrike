@@ -4,7 +4,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::{Interrupt, Interrupted, capture};
-use crate::restart::{Start, started_again};
+use crate::restart::{Start, runs_its_own_rows, started_again};
 
 #[test]
 fn a_recorded_signal_kills_a_captured_child_and_returns_the_interruption() {
@@ -1045,6 +1045,17 @@ fn a_blocked_signal_is_recorded_once_the_mask_is_set_back() {
         String::from_utf8_lossy(&output.stderr)
     );
     start.expect_taken();
+}
+
+#[test]
+fn the_blocked_role_runs_only_with_the_token_of_its_start() {
+    runs_its_own_rows(
+        module_path!(),
+        "a_blocked_signal_is_recorded_once_the_mask_is_set_back",
+        BLOCKED_ROLE,
+        &[],
+        1,
+    );
 }
 
 /// A read of the state that fails while the exited child is held unreaped sends SIGKILL to the child's

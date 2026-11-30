@@ -221,6 +221,7 @@ fn a_killed_runner_stops_the_tool() {
 
 /// `start_window` starts this test executable again for the test `name` with `window` in [`ROLE`], in
 /// `cwd` with `env`, and fails the case unless that run passes.
+/// The window must claim its start token for the case to pass.
 fn start_window(name: &str, window: &str, cwd: &Path, env: &fixture::Env) {
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
     command

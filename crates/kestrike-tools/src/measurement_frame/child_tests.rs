@@ -836,9 +836,7 @@ fn in_role(mode: &str, stdin: Stdio) -> (Scratch, std::process::Output) {
             "--test-threads=1",
         ])
         .env(ROLE, &scratch.0)
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdin(stdin);
     let start = Start::of(&mut command, STARTED);
     let output = command.output().expect("the role starts");
     assert!(
@@ -969,4 +967,30 @@ fn a_caller_whose_input_is_a_file_gives_a_child_without_input_the_null_device() 
         "the role's input is the file"
     );
     assert_eq!(result(&scratch), "/dev/null\n");
+}
+
+#[test]
+fn the_isolated_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(
+        module_path!(),
+        "role_of_the_isolated_cases",
+        STARTED,
+        &[ROLE],
+    );
+    for (name, claims) in [
+        (
+            "a_child_stopped_under_trace_is_no_exit_and_ends_by_signal_9_at_the_limit",
+            2,
+        ),
+        (
+            "an_ignored_sigchld_is_a_fault_before_the_spawn_beside_the_default_that_starts",
+            3,
+        ),
+        (
+            "a_caller_whose_input_is_a_file_gives_a_child_without_input_the_null_device",
+            1,
+        ),
+    ] {
+        crate::restart::runs_its_own_rows(module_path!(), name, STARTED, &[ROLE], claims);
+    }
 }

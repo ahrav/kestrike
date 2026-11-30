@@ -20,7 +20,7 @@ pub(crate) const DEEPEST: u32 = 8;
 /// # Panics
 ///
 /// `expect_child` panics if `place` is relative: the child may resolve it from another directory.
-/// On Linux, `expect_child` also panics when [`DEEPEST`] ancestors run the test executable.
+/// On Linux, `expect_child` also panics when [`DEEPEST`] or more ancestors run the test executable.
 /// `expect_child` panics if token creation fails, including when `place` already holds a token.
 pub(crate) fn expect_child(place: &Path) {
     assert!(
@@ -80,6 +80,12 @@ pub(crate) fn started_again(variable: &str) -> Option<PathBuf> {
 }
 
 /// A relative `place` yields `None` and leaves the token untouched.
+/// An absolute `place` yields `Some` only when this call removes the token file from it.
+///
+/// # Panics
+///
+/// For an absolute `place`, `claimed` panics if `remove_file` returns an error other than one `absent`
+/// recognizes.
 pub(crate) fn claimed(place: OsString) -> Option<PathBuf> {
     let place = PathBuf::from(place);
     (place.is_absolute() && removed(&place.join(TOKEN))).then_some(place)
@@ -98,7 +104,8 @@ pub(crate) fn removed(token: &Path) -> bool {
 ///
 /// # Panics
 ///
-/// `bound_the_chain` panics where [`DEEPEST`] ancestors of this process run the test executable.
+/// `bound_the_chain` panics where [`DEEPEST`] or more ancestors of this process run the test executable.
+/// It also panics where [`starts_above`] does.
 #[cfg(target_os = "linux")]
 pub(crate) fn bound_the_chain() {
     let above = starts_above();
@@ -110,6 +117,11 @@ pub(crate) fn bound_the_chain() {
 
 /// Counts the ancestors of this process whose `/proc/<pid>/exe` names this process's executable.
 /// Where an ancestor's `stat` record cannot be read or parsed, the count ends at that ancestor.
+///
+/// # Panics
+///
+/// `starts_above` panics where `/proc/self/exe` cannot be read as a link.
+/// It also panics where `/proc/self/stat` cannot be read or gives no parent id.
 #[cfg(target_os = "linux")]
 pub(crate) fn starts_above() -> u32 {
     let own = fs::read_link("/proc/self/exe")

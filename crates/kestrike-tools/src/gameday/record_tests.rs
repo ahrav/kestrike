@@ -21,7 +21,7 @@ use crate::host_stop::{Disk, Files};
 use crate::json::{Value, parse_strict};
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
-use crate::restart::{Start, started_again};
+use crate::restart::{Start, role_needs_its_token, runs_its_own_rows, started_again};
 use crate::text::Text;
 
 fn held_dir() -> PathBuf {
@@ -397,15 +397,17 @@ fn an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_
     .args(["--test-threads=1", "-q"])
     .env(EMPTY_EVIDENCE_ROLE, &beside.0)
     .current_dir(&working.0)
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    .stdin(Stdio::null());
     let start = Start::of(&mut role, EMPTY_EVIDENCE_STARTED);
     let role = role.output().expect("the role starts");
     let said = String::from_utf8_lossy(&role.stdout) + String::from_utf8_lossy(&role.stderr);
     assert!(
         role.status.success() && said.contains("1 passed"),
         "the role's two refusals hold: {said}"
+    );
+    assert!(
+        start.place().join(REFUSED_TWICE).exists(),
+        "the role reached the end of its refusals: {said}"
     );
     start.expect_taken();
     assert!(names_in(&working.0).is_empty());
@@ -414,12 +416,13 @@ fn an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_
 
 const EMPTY_EVIDENCE_ROLE: &str = "KESTRIKE_TOOLS_GAMEDAY_EMPTY_EVIDENCE_ROLE";
 const EMPTY_EVIDENCE_STARTED: &str = "KESTRIKE_TOOLS_GAMEDAY_EMPTY_EVIDENCE_STARTED";
+const REFUSED_TWICE: &str = "refused-twice";
 
 #[test]
 fn empty_evidence_role() {
-    if started_again(EMPTY_EVIDENCE_STARTED).is_none() {
+    let Some(start) = started_again(EMPTY_EVIDENCE_STARTED) else {
         return;
-    }
+    };
     let beside = std::env::var_os(EMPTY_EVIDENCE_ROLE).expect("the role is given a directory");
     let judging = Judging::blocked_alone();
     let relative = judged_run(&judging, Path::new(""), Path::new("r.json"), &Disk);
@@ -427,6 +430,32 @@ fn empty_evidence_role() {
     let elsewhere = PathBuf::from(beside).join("unnamed.json");
     let unnamed = judged_run(&judging, Path::new(""), &elsewhere, &Disk);
     refused(unnamed, "no evidence directory is named");
+    File::create_new(start.join(REFUSED_TWICE)).expect("the role records its end");
+}
+
+#[test]
+fn the_record_roles_run_only_with_the_token_of_their_start() {
+    role_needs_its_token(
+        module_path!(),
+        "empty_evidence_role",
+        EMPTY_EVIDENCE_STARTED,
+        &[EMPTY_EVIDENCE_ROLE],
+    );
+    role_needs_its_token(module_path!(), "umask_role", UMASK_STARTED, &[UMASK_ROLE]);
+    runs_its_own_rows(
+        module_path!(),
+        "an_existing_record_path_or_one_inside_the_evidence_is_refused_and_left_as_it_stands",
+        EMPTY_EVIDENCE_STARTED,
+        &[EMPTY_EVIDENCE_ROLE],
+        1,
+    );
+    runs_its_own_rows(
+        module_path!(),
+        "the_record_goes_where_the_kernel_resolves_its_path_with_the_umask_mode_and_no_replacement",
+        UMASK_STARTED,
+        &[UMASK_ROLE],
+        2,
+    );
 }
 
 #[test]
@@ -826,9 +855,7 @@ fn the_record_goes_where_the_kernel_resolves_its_path_with_the_umask_mode_and_no
             .args(["--exact", "gameday::judge::record_tests::umask_role"])
             .args(["--test-threads=1", "-q"])
             .env(UMASK_ROLE, &scratch.0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdin(Stdio::null());
         let start = Start::of(&mut role, UMASK_STARTED);
         let role = role.output().expect("the role starts");
         let said = String::from_utf8_lossy(&role.stdout) + String::from_utf8_lossy(&role.stderr);

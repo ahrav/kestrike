@@ -71,6 +71,9 @@ fn alone_within(limit: Duration, case: &str, directory: &Path, setup: Option<&st
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let start = Start::of(&mut command, STARTED);
+    if let Err(reason) = crate::process::refuse_ignored_sigchld() {
+        panic!("the probe {case} is not started: {reason}");
+    }
     let child = command.spawn().expect("the probe starts");
     let output = match captured_within(child, limit, &Interrupt::new()) {
         Ok(Ok(Some(output))) => output,
@@ -307,4 +310,30 @@ fn a_probe_that_blocks_fails_at_the_limit() {
     let message = message.downcast_ref::<String>().expect("a message");
     assert!(message.contains("did not end within 300ms"), "{message}");
     assert!(started.elapsed() < Duration::from_secs(60));
+}
+
+#[test]
+fn claiming_probe() {
+    if let Some(directory) = chosen("hardware_host::probe::claiming_probe") {
+        finished(&directory);
+    }
+}
+
+#[test]
+fn a_probe_started_alone_claims_its_start() {
+    let scratch = crate::paths::tests::Scratch::new("probe-claim");
+    alone("hardware_host::probe::claiming_probe", &scratch.0, None);
+    assert_eq!(crate::paths::tests::names_in(&scratch.0), ["ran"]);
+}
+
+#[test]
+fn a_probe_runs_only_with_the_token_of_its_start() {
+    crate::restart::role_needs_its_token(module_path!(), "claiming_probe", STARTED, &[DIRECTORY]);
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "a_probe_started_alone_claims_its_start",
+        STARTED,
+        &[DIRECTORY],
+        1,
+    );
 }

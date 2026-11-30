@@ -16,7 +16,7 @@ use super::{
 };
 use crate::host_stop::{Delivered, Disk, Record};
 use crate::paths::tests::Scratch;
-use crate::restart::{Start, started_again};
+use crate::restart::{Start, runs_its_own_rows, started_again};
 
 static QUIET: Delivered = Delivered::new();
 
@@ -380,4 +380,15 @@ fn a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_ver
     let (_, small) = place(&scratch, "small");
     write_file(&Disk, &mut Record::new(&QUIET), &small, &"x".repeat(100)).expect("under the limit");
     assert_eq!(fs::read(&small).expect("reads").len(), 100);
+}
+
+#[test]
+fn a_child_case_runs_only_with_the_token_of_its_start() {
+    for name in [
+        "the_partial_file_has_mode_0644_and_keeps_it_at_the_name",
+        "a_relative_path_is_written_from_the_working_directory",
+        "a_write_past_the_file_size_limit_fails_with_efbig_and_leaves_the_previous_version",
+    ] {
+        runs_its_own_rows(module_path!(), name, CHILD, &[], 1);
+    }
 }

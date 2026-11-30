@@ -1162,6 +1162,17 @@ fn a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child() {
     }
 }
 
+#[test]
+fn the_sigchld_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "a_start_under_an_auto_reaped_sigchld_is_refused_before_any_child",
+        SIGCHLD_STARTED,
+        &[SIGCHLD_ROLE],
+        3,
+    );
+}
+
 /// `state` is field 3 of `/proc/<pid>/stat`, or `None` where no process has that id.
 fn state(pid: &str) -> Option<char> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;

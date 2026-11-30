@@ -6,8 +6,9 @@
 //! runs the case's own rows.
 
 #[cfg(target_os = "linux")]
+mod ran;
+#[cfg(target_os = "linux")]
 mod run;
-#[path = "../../src/restart/token.rs"]
 mod token;
 
 use std::fs;
@@ -18,7 +19,9 @@ pub(crate) use run::{
     Start, bounded, own_proc, role_needs_its_token, shell_token, shell_word, started_by_shell,
     without_token, without_token_with, wrapper_starts_its_role,
 };
-pub(crate) use token::{TOKEN, claimed, expect_child, started_again, unclaimed};
+#[cfg(target_os = "linux")]
+pub(crate) use token::{TOKEN, claimed};
+pub(crate) use token::{expect_child, started_again, unclaimed};
 
 #[test]
 fn a_relative_directory_takes_no_token() {

@@ -53,6 +53,15 @@ fn wait_for(path: &Path) {
 const ROLE: &str = "KESTRIKE_WEAKEN_EXECUTE_ROLE";
 const STARTED: &str = "KESTRIKE_WEAKEN_EXECUTE_STARTED";
 
+struct Ended(Child);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A run whose handlers stand gets SIGTERM while its test runs; the test's group is stopped before the
 /// run ends, so no process of it stays, its worker that ignores SIGTERM included. The run is this test
 /// executable started again in that role, with its standard output discarded: the role's test harness
@@ -91,19 +100,20 @@ fn an_interrupted_command_leaves_no_process_behind() {
         .env(ROLE, &scratch.0)
         .stdout(Stdio::null());
     let token = Start::of(&mut command, STARTED);
-    let mut child = command.spawn().expect("the role starts");
+    crate::process::refuse_ignored_sigchld().expect("the role's exit can be read");
+    let mut child = Ended(command.spawn().expect("the role starts"));
     wait_for(&scratch.0.join("leader"));
     let pid = read(&scratch.0.join("leader"));
     let (leader, worker) = (
         Member::watch(&pid, &pid).began(started),
         watched(&scratch.0, started),
     );
-    let role = libc::pid_t::try_from(child.id()).expect("a pid");
+    let role = libc::pid_t::try_from(child.0.id()).expect("a pid");
     // SAFETY: `kill` takes two integers and touches no memory of the caller.
     assert_eq!(unsafe { libc::kill(role, libc::SIGTERM) }, 0);
     let start = Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait().expect("the wait runs") {
+        if let Some(status) = child.0.try_wait().expect("the wait runs") {
             break status;
         }
         assert!(
@@ -120,6 +130,24 @@ fn an_interrupted_command_leaves_no_process_behind() {
     token.expect_taken();
     leader.assert_gone("the test's leader");
     worker.assert_gone("the test's worker, which ignores SIGTERM,");
+}
+
+#[test]
+fn the_run_roles_run_only_with_the_token_of_their_start() {
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "an_interrupted_command_leaves_no_process_behind",
+        STARTED,
+        &[ROLE],
+        1,
+    );
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "a_child_takes_sigxfsz_at_its_default_action",
+        FSIZE_STARTED,
+        &[FSIZE_ROLE],
+        1,
+    );
 }
 
 /// A deadline ends the wait with no exit code, the stop ends the worker that ignores SIGTERM, and the

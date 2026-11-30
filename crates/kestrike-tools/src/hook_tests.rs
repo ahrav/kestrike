@@ -574,3 +574,15 @@ fn a_plan_holds_the_push_environment_and_debug_leaves_it_out() {
     assert!(shown.contains("1 passed"), "{shown}");
     start.expect_taken();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_plan_role_runs_only_with_the_token_of_its_start() {
+    crate::restart::runs_its_own_rows(
+        module_path!(),
+        "a_plan_holds_the_push_environment_and_debug_leaves_it_out",
+        PLAN_ROLE,
+        &[],
+        1,
+    );
+}

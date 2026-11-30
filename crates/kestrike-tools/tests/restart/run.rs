@@ -13,6 +13,7 @@ use kestrike_tools::shell;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
+use super::ran::Ran;
 use super::token::{
     DEEPEST, TOKEN, answered, bound_the_chain, expect_child, parent_in, parent_of, removed,
     started_again, starts_above, unclaimed,
@@ -41,7 +42,8 @@ fn own_view(status: &str, id: u32) -> bool {
 }
 
 /// `Start` owns the directory of one start's token.
-/// The directory goes when the `Start` drops, so the caller keeps the `Start` until the child's claim.
+/// Dropping a `Start` removes the directory, so the caller holds it until the child has ended.
+#[must_use]
 pub(crate) struct Start {
     made: Removed,
     place: PathBuf,
@@ -76,12 +78,12 @@ impl Start {
     }
 
     pub(crate) fn taken(&self) -> bool {
-        !unclaimed(&self.place)
+        self.place.is_dir() && !unclaimed(&self.place)
     }
 }
 
 /// The shell must `exec` the test executable so that `$$` matches the PID used by [`started_by_shell`].
-/// The line exits 125 where `variable` holds a relative path or the token cannot be created.
+/// The shell exits 125 when `variable` expands to an empty string or a relative path.
 pub(crate) fn shell_token(variable: &str) -> String {
     format!(
         "case \"${{{variable}}}\" in /*) : > \"${{{variable}}}/{TOKEN}.$$\" || exit 125 ;; *) exit 125 ;; esac\n"
@@ -105,22 +107,7 @@ fn claimed_by_id(place: PathBuf) -> Option<PathBuf> {
     (place.is_absolute() && removed(&token)).then_some(place)
 }
 
-/// `left` records the entry names in the directory the run's variables named, after the command exits.
-pub(crate) struct Ran {
-    pub(crate) output: Output,
-    pub(crate) shown: String,
-    pub(crate) left: Vec<String>,
-}
-
 impl Ran {
-    pub(crate) fn passed(&self) -> String {
-        let stdout = String::from_utf8_lossy(&self.output.stdout).into_owned();
-        assert!(self.output.status.success(), "{}", self.shown);
-        assert!(stdout.contains("1 passed"), "{}", self.shown);
-        assert_eq!(self.left, Vec::<String>::new(), "{}", self.shown);
-        stdout
-    }
-
     fn refused(&self, sentence: &str) {
         assert_eq!(self.output.status.code(), Some(101), "{}", self.shown);
         assert!(self.shown.contains(sentence), "{}", self.shown);
@@ -227,17 +214,7 @@ fn ran(case: &str, mut command: Command, variables: &[&str]) -> Ran {
     bound_the_chain();
     let output = bounded(command, LIMIT);
     let left = place.entries();
-    let shown = format!(
-        "{case}: {}\n{}{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ran {
-        output,
-        shown,
-        left,
-    }
+    Ran::of(case, output, left)
 }
 
 /// The output of `command`, started as the leader of a process group of its own, which must end
@@ -372,10 +349,16 @@ fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     assert!(start.taken());
     assert_eq!(start.made.entries(), Vec::<String>::new());
     drop(start);
-    assert!(
-        fs::symlink_metadata(&place).is_err(),
+    assert_eq!(
+        fs::symlink_metadata(&place)
+            .map_err(|error| error.kind())
+            .err(),
+        Some(std::io::ErrorKind::NotFound),
         "the directory is gone"
     );
+    let vanished = Start::of(&mut command, "A_START");
+    fs::remove_dir_all(&vanished.place).expect("the directory is removed");
+    assert!(!vanished.taken(), "a directory that is gone shows no claim");
 }
 
 #[test]

@@ -10,7 +10,7 @@ use super::{JUDGE_WAIT, Stopped, replay};
 use crate::json;
 use crate::paths::tests::Scratch;
 use crate::process::{Interrupt, Interrupted};
-use crate::restart::{Start, started_again};
+use crate::restart::{Start, runs_its_own_rows, started_again};
 
 const ROW: &str = "ks-upload-no-fault";
 const RUN: &str = "fixture-upload-live";
@@ -991,12 +991,12 @@ fn a_scratch_parent_that_is_missing_stops_the_replay_with_its_sentence() {
 }
 
 const EMPTY_PARENT_ROLE: &str = "KESTRIKE_CHAOS_REPLAY_EMPTY_PARENT_ROLE";
-const EMPTY_PARENT_UNDER: &str = "KESTRIKE_CHAOS_REPLAY_EMPTY_PARENT_UNDER";
+const EMPTY_PARENT_STARTED: &str = "KESTRIKE_CHAOS_REPLAY_EMPTY_PARENT_STARTED";
 
 #[test]
 fn an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry() {
-    if started_again(EMPTY_PARENT_ROLE).is_some() {
-        let under = std::env::var_os(EMPTY_PARENT_UNDER).expect("the role is given a parent");
+    if started_again(EMPTY_PARENT_STARTED).is_some() {
+        let under = std::env::var_os(EMPTY_PARENT_ROLE).expect("the role is given a parent");
         let here = std::env::current_dir().expect("the working directory");
         let tree = Tree::new("replay-empty-parent");
         tree.stored(&held());
@@ -1038,24 +1038,44 @@ fn an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_e
             std::process::Command::new(std::env::current_exe().expect("the test executable"));
         command
             .args([name.as_str(), "--exact", "--test-threads=1"])
-            .env(EMPTY_PARENT_UNDER, under)
+            .env(EMPTY_PARENT_ROLE, under)
             .current_dir(&scratch.0)
             .stdin(std::process::Stdio::null());
-        let start = Start::of(&mut command, EMPTY_PARENT_ROLE);
+        let start = Start::of(&mut command, EMPTY_PARENT_STARTED);
         let output = command.output().expect("the role runs");
-        start.expect_taken();
         (
             output.status.code(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
+            start,
         )
     };
-    let (code, stderr) = role("");
+    let (code, stderr, start) = role("");
     assert_eq!(code, Some(0), "the empty parent is refused: {stderr}");
-    let (code, stderr) = role(".");
+    start.expect_taken();
+    let (code, stderr, start) = role(".");
     assert_eq!(
         code,
         Some(4),
         "the working directory by its name holds the scratch tree while the judge runs: {stderr}"
+    );
+    start.expect_taken();
+}
+
+#[test]
+fn the_replay_roles_run_only_with_the_token_of_their_start() {
+    runs_its_own_rows(
+        module_path!(),
+        "an_empty_scratch_parent_stops_the_replay_and_the_working_directory_gains_no_entry",
+        EMPTY_PARENT_STARTED,
+        &[EMPTY_PARENT_ROLE],
+        2,
+    );
+    runs_its_own_rows(
+        module_path!(),
+        "a_judge_reads_the_null_device_where_the_caller_s_standard_input_is_closed",
+        CLOSED_STDIN_ROLE,
+        &[],
+        1,
     );
 }
 
