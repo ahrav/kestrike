@@ -300,7 +300,7 @@ use loom::sync::Mutex;
 #[cfg(all(test, loom))]
 use walk_model::{Flag as AtomicBool, Once as OnceLock, Word as AtomicUsize, idle as yield_now};
 
-use super::host::Host;
+use super::host::{Host, STATUS_BYTES};
 
 #[cfg(all(test, not(loom)))]
 mod closing_tests;
@@ -2174,7 +2174,7 @@ impl AsRawFd for Directory {
 /// ID identifies this process's namespace.
 pub(super) fn numbers_tasks_as_kcmp(proc: &Path) -> bool {
     let own = std::process::id().to_string();
-    Host::read(&proc.join("self/status")).is_some_and(|status| {
+    Host::read_within(&proc.join("self/status"), STATUS_BYTES).is_some_and(|status| {
         status
             .lines()
             .find_map(|line| line.strip_prefix("NStgid:"))
@@ -2196,7 +2196,7 @@ fn traces_every_process(proc: &Path) -> bool {
     let initial =
         fs::metadata(proc.join("self/ns/user")).is_ok_and(|meta| meta.ino() == PROC_USER_INIT_INO);
     initial
-        && Host::read(&proc.join("thread-self/status")).is_some_and(|status| {
+        && Host::read_within(&proc.join("thread-self/status"), STATUS_BYTES).is_some_and(|status| {
             status
                 .lines()
                 .find_map(|line| line.strip_prefix("CapEff:"))

@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 
 use spdk_sys as sys;
 
-use crate::bind::Host;
+use crate::bind::{Host, STATUS_BYTES};
 use crate::storage::{LinuxPlatform, Platform};
 
 /// DPDK's effective IOVA mode.
@@ -206,8 +206,6 @@ fn frame_address(entry: u64, va: usize, base_page: usize) -> Option<u64> {
 
 /// When the status read exceeds `STATUS_BYTES`, `thread_status` returns an empty string and `lock_limit` retains the
 /// soft limit.
-const STATUS_BYTES: u64 = 1 << 20;
-
 fn thread_status(source: impl std::io::Read) -> String {
     Host::bounded(source, STATUS_BYTES).unwrap_or_default()
 }
