@@ -956,7 +956,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "use std::io::{self, Write};\nlet out = io::stdout();",
         "use std::{collections::HashSet, fmt};\nlet set = HashSet::<u8>::new();\nlet none = fmt::Error;",
         "enum Kind { First }\nlet kind = Kind::First;",
-        "fn first<T: Default, const N: usize>() -> T { let _ = N::BITS; T::default() }",
+        "fn first<T: Default, const N: usize>() -> T { T::default() }",
         "impl<'v, V: Clone> Holder<V> { fn held() -> V { V::clone(&Self::one()) } }",
         "fn each<F: Fn(u8) -> u8, T: Default>(f: F) -> T { T::default() }",
         "let all = rows.iter().map(u64::from).collect::<Vec<u64>>();",
@@ -985,6 +985,27 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         let refusal = Err(format!("tape.rs: line 1 names {name}"));
         assert_eq!(scanned(planted, "tape.rs"), refusal, "{planted}");
     }
+    let admitted: Vec<&str> = [
+        ("fn sha2() {}\nlet d = sha2::Sha256::digest(bytes);", "sha2"),
+        (
+            "const sha2: u8 = 0;\nlet d = sha2::Sha256::digest(bytes);",
+            "sha2",
+        ),
+        ("static libc: u8 = 0;\nlet flag = libc::O_NONBLOCK;", "libc"),
+        (
+            "fn f() { use std::io as toml; }\nlet t = toml::Value::Integer(1);",
+            "toml",
+        ),
+        ("fn f<const N: usize>() {}\nlet bits = N::BITS;", "N"),
+    ]
+    .into_iter()
+    .filter(|(planted, name)| {
+        assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
+        scanned(planted, "tape.rs") != Err(format!("tape.rs: line 2 names {name}"))
+    })
+    .map(|(planted, _)| planted)
+    .collect();
+    assert!(admitted.is_empty(), "the scan admits {admitted:?}");
     for ungated in [
         "#[path = \"tape_tests.rs\"]\nmod tests;",
         "#[cfg(test)]\nmod tests;",
