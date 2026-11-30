@@ -758,9 +758,10 @@ without it.
 | `ReplacementIsNewGeneration` | A generation serves only the one device it enrolled, and the record never stands below a generation that enrolled a device. So another device is served only under another generation, and that generation is a higher one. |
 | `SupersededNeverServed` | No blank device is served, and no device is served while a root of it carries an ID drawn in a lower generation than the record's at the serve. |
 
-I5 is checked under the provider's statement: every serve in the checked
-model is the owner's, under the record's generation at that serve. Where the
-statement is false, the old owner serves until its next record read. The
+The three invariants are checked under the provider's statement: every serve
+in the checked model is the owner's, under the record's generation at that
+serve. Where the statement is false, the old owner serves until its next
+record read. The
 model has no step for that read: an attach of the old tenure's own device
 ends the tenure, and the model requires no such attach, so under the false
 statement its stale serving has no bound in the model. The
