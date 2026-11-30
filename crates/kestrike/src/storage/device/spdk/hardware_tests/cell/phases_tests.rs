@@ -150,6 +150,10 @@ impl<'a> CellRig<'a> for Watched<'a, '_> {
         self.sim.serial()
     }
 
+    fn cap(&self) -> u64 {
+        self.sim.cap()
+    }
+
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         self.now.set(self.now.get() + PREPARE_US);
         self.sim.authority()
@@ -1028,5 +1032,24 @@ fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
         keys.sort_unstable();
         assert_eq!(keys, (0..8).collect::<Vec<u64>>(), "{text}");
         assert_eq!(phase.rows.len(), 8, "{text}");
+    }
+}
+
+#[test]
+fn command_us_is_the_reading_just_ahead_of_the_open_s_first_attach() {
+    for (plan, tape) in [(plan(), TAPE), (planned(200_000), WARM_TAPE)] {
+        let watch = watched(&plan, tape, &Scratch::new(), Faults::default());
+        assert_eq!(watch.ran.cut, None);
+        let text = watch.ran.samples.text();
+        let (_, _, phases) = form(text);
+        for phase in &phases[3..] {
+            let command_us = phase.command_us.unwrap();
+            let mut attaches = watch.attached_at.iter();
+            let first = attaches.find(|&&at| at > phase.begin_us);
+            assert_eq!(first, Some(&command_us), "{text}");
+            assert!(command_us >= phase.begin_us + PREPARE_US + STEP_US);
+            let read = reading_of(&watch, command_us);
+            assert_eq!(watch.log[read as usize - 2], phase.begin_us);
+        }
     }
 }

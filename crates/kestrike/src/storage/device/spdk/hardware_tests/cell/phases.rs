@@ -80,12 +80,19 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         storages: &'s Storages,
         opens: &mut Vec<OpenRecord>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
-        let command_us = self.now()?;
-        let (record, tenure) = open(self.rig, self.dir, &self.plan.shape, storages);
+        let (mut read, clock) = (None, &mut self.clock);
+        let mut attach = || read = Some(clock());
+        let (shape, dir) = (&self.plan.shape, self.dir);
+        let (record, tenure) = open(self.rig, dir, shape, storages, &mut attach);
         let refused = format!("open {} {}", record.open.word(), record.reason_code);
         opens.push(record);
         let tenure = tenure.ok_or_else(|| Cut::new(refused))?;
-        Ok((tenure, command_us))
+        let command = match read.flatten() {
+            Some(at) if at < self.plan.limit_us => Ok(at),
+            Some(_) => Err(Cut::new("limit")),
+            None => Err(Cut::new("clock")),
+        };
+        self.live(tenure, command)
     }
 
     fn begin<'s>(
