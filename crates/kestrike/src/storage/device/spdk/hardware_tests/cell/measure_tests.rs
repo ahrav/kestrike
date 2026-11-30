@@ -378,7 +378,7 @@ fn the_mappings_file_and_the_identity_record_decide_the_bind() {
     assert_eq!(binding(Some(false), false), Binding::Refuse);
 
     let scratch = Scratch::new();
-    let inputs = inputs(scratch.path());
+    let inputs = inputs(scratch.path()).base();
     let line = identity(&inputs, "vol0abc", "nvme1n1");
     assert_eq!(
         line,

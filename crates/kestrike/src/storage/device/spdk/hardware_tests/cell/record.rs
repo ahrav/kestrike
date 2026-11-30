@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::inputs::Inputs;
+use super::inputs::{Base, Inputs};
 use super::owner::FORM;
 use super::phases::Ran;
 
@@ -31,7 +31,7 @@ pub(crate) fn binding(current: Option<bool>, kernel: bool) -> Binding {
     }
 }
 
-pub(crate) fn identity(inputs: &Inputs, serial: &str, namespace: &str) -> String {
+pub(crate) fn identity(inputs: &Base, serial: &str, namespace: &str) -> String {
     let value = json!({
         "form": FORM,
         "run": inputs.run,

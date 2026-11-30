@@ -20,7 +20,7 @@ const POLL: Duration = Duration::from_millis(5);
 
 pub(crate) type Clock<'c> = (&'c mut dyn FnMut() -> Option<u64>, u64);
 
-fn hex(digest: &[u8]) -> String {
+pub(crate) fn hex(digest: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

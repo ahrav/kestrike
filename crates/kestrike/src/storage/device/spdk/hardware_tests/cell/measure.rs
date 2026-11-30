@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::device::{Spdk, authorities, bound, finish, no_iommu_allowed};
-use super::inputs::{Inputs, USAGE, Workload};
+use super::inputs::{Base, Inputs, USAGE, Workload};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, Provenance, Released, binding, ended, identity};
 use super::state;
@@ -26,7 +26,7 @@ const BLOCK: usize = 4096;
 const NODE_POLL: Duration = Duration::from_millis(50);
 const OPENS: usize = 3;
 
-fn clock_us() -> Option<u64> {
+pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
 }
 
@@ -36,7 +36,7 @@ fn load() -> Option<String> {
     (figures.len() == 3).then(|| figures.join(" "))
 }
 
-fn tagged(tag: &str, text: &str) {
+pub(crate) fn tagged(tag: &str, text: &str) {
     let mut out = std::io::stdout().lock();
     let _ = write!(out, "\n{tag} {text}\n").and_then(|()| out.flush());
 }
@@ -46,14 +46,14 @@ fn usage(why: &str) -> i32 {
     2
 }
 
-struct Device {
-    serial: String,
-    namespace: String,
+pub(crate) struct Device {
+    pub(crate) serial: String,
+    pub(crate) namespace: String,
     size: u64,
     step: Binding,
 }
 
-fn device(inputs: &Inputs, host: &Host) -> Result<Device, String> {
+fn device(inputs: &Base, host: &Host) -> Result<Device, String> {
     let namespace = (inputs.device.file_name())
         .and_then(|name| name.to_str())
         .ok_or("the device's name")?
@@ -104,8 +104,38 @@ fn device(inputs: &Inputs, host: &Host) -> Result<Device, String> {
     })
 }
 
-fn bind(
-    inputs: &Inputs,
+pub(crate) fn rooted(host: &Host) -> bool {
+    // SAFETY: `geteuid` always returns the calling process's effective user ID.
+    let root = unsafe { libc::geteuid() } == 0;
+    root && host.in_initial_pid_namespace().is_ok_and(|own| own)
+}
+
+pub(crate) fn held(inputs: &Base, host: &Host) -> Result<Device, String> {
+    if !rooted(host) {
+        return Err("the command runs as root in the host's PID namespace".to_owned());
+    }
+    prepare_state_dir(&inputs.state, 0).map_err(|error| format!("KESTRIKE_CELL_STATE: {error}"))?;
+    let device = device(inputs, host).map_err(|error| format!("KESTRIKE_CELL_DEVICE: {error}"))?;
+    if inputs
+        .bytes
+        .checked_add(BLOCK as u64)
+        .is_none_or(|end| end > device.size)
+    {
+        return Err("KESTRIKE_CELL_BYTES".to_owned());
+    }
+    let line = identity(inputs, &device.serial, &device.namespace);
+    let failed = |error: std::io::Error| format!("KESTRIKE_CELL_STATE: {error}");
+    match state::read(&inputs.state, super::record::IDENTITY).map_err(failed)? {
+        Some(held) if held == line => Ok(device),
+        None => state::publish(&inputs.state, super::record::IDENTITY, line.as_bytes())
+            .map(|()| device)
+            .map_err(failed),
+        Some(_) => Err("the state directory is of another run, cycle, size or device".to_owned()),
+    }
+}
+
+pub(crate) fn bind(
+    inputs: &Base,
     device: &Device,
     manifest: &WcManifest,
     binder: &Binder<SysfsKernel>,
@@ -174,7 +204,7 @@ fn tenures(
     Ok((ran, teardown))
 }
 
-fn kernel_read(device: &Path, serial: &str, limit_us: u64) -> Result<String, String> {
+pub(crate) fn kernel_read(device: &Path, serial: &str, limit_us: u64) -> Result<String, String> {
     let file = loop {
         let opened = OpenOptions::new()
             .read(true)
@@ -212,7 +242,12 @@ fn kernel_read(device: &Path, serial: &str, limit_us: u64) -> Result<String, Str
     })
 }
 
-fn release(inputs: &Inputs, serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
+pub(crate) fn release(
+    inputs: &Base,
+    serial: &str,
+    binder: &Binder<SysfsKernel>,
+    limit_us: u64,
+) -> Released {
     if let Err(error) = binder.release(&[]) {
         return Released {
             release: Err(format!("release: {error}")),
@@ -306,41 +341,12 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
+    let base = inputs.base();
     let host = Host::system();
-    // SAFETY: The `geteuid` contract permits an unconditional call.
-    if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
-        return usage("measure runs as root in the host's PID namespace");
-    }
-    if let Err(error) = prepare_state_dir(&inputs.state, 0) {
-        return usage(&format!("KESTRIKE_CELL_STATE: {error}"));
-    }
-    let device = match device(&inputs, &host) {
+    let device = match held(&base, &host) {
         Ok(device) => device,
-        Err(error) => return usage(&format!("KESTRIKE_CELL_DEVICE: {error}")),
+        Err(reason) => return usage(&reason),
     };
-    if inputs
-        .bytes
-        .checked_add(BLOCK as u64)
-        .is_none_or(|end| end > device.size)
-    {
-        return usage("KESTRIKE_CELL_BYTES");
-    }
-    let line = identity(&inputs, &device.serial, &device.namespace);
-    match state::read(&inputs.state, super::record::IDENTITY) {
-        Ok(Some(held)) if held == line => {}
-        Ok(None) => {
-            if let Err(error) =
-                state::publish(&inputs.state, super::record::IDENTITY, line.as_bytes())
-            {
-                return usage(&format!("KESTRIKE_CELL_STATE: {error}"));
-            }
-        }
-        Ok(Some(_)) => {
-            return usage("the state directory is of another run, cycle, size or device");
-        }
-        Err(error) => return usage(&format!("KESTRIKE_CELL_STATE: {error}")),
-    }
-
     let manifest = match WcManifest::read(&inputs.wc_manifest) {
         Ok(manifest) => manifest,
         Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error:?}")),
@@ -364,14 +370,14 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         state_dir: inputs.state.clone(),
     };
     let mut now = clock_us;
-    let ran = bind(&inputs, &device, &manifest, &binder).map(|()| {
+    let ran = bind(&base, &device, &manifest, &binder).map(|()| {
         let tape = taped(
             &inputs,
             (&workload.kind, &workload_sha256),
             (&mut now, limit_us),
         );
         let ran = tape.and_then(|tape| tenures(&inputs, &device.serial, &plan, &tape));
-        (ran, release(&inputs, &device.serial, &binder, limit_us))
+        (ran, release(&base, &device.serial, &binder, limit_us))
     });
     let (ran, released) = match ran {
         Ok((ran, released)) => (ran, released),
