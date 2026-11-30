@@ -619,8 +619,9 @@ fn lost_telemetry_failed_restoration_partial_injection_and_failed_start_earn_no_
     );
 }
 
-/// The mappings lose their volume, or the file goes, during the check before the case; the check
-/// after readiness refuses the target as INVALID and nothing is created.
+/// During the pre-launch check, the mappings file loses the volume entry, disappears, or lists a
+/// local NVMe device for the same volume; the check after readiness rejects the target as INVALID
+/// before fault injection.
 #[test]
 fn a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_receipt() {
     for (post, reason) in [
@@ -652,9 +653,10 @@ fn a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_rec
     }
 }
 
-/// The mappings lose their volume, or the file goes, once the case has started and before it is
-/// ready: the launch identity holds the facts of the file as the case started under it, and the check
-/// after readiness reads the file anew and refuses the target as INVALID with nothing created.
+/// Between case start and readiness, the mappings file loses the volume entry, disappears, or lists
+/// a local NVMe device for the same volume. The launch identity records the volume mapping at case
+/// start. The post-readiness check rereads the mappings file and rejects the target as INVALID
+/// before fault injection.
 #[test]
 fn a_mapping_that_goes_missing_behind_the_case_s_start_is_read_anew_after_readiness() {
     for (post, reason) in [

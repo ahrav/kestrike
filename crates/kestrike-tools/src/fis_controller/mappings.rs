@@ -26,7 +26,8 @@ const VOLUME_ID_BINDINGS: [(&str, &str); 2] = [("ebs", "1d0f:8061"), ("hdd", "1d
 /// `VOLUME_ID_BINDINGS`.
 /// `mappings` is the value of `KESTRIKE_MAPPINGS`.
 /// The file opens with `O_NONBLOCK`, so a FIFO opens at once and the regular-file check refuses it.
-/// The extra byte lets `mapped_volume` detect overflow when the read fills the buffer. A short read limits parsing to the returned bytes.
+/// The read takes the open descriptor to its end or to one byte past [`MAPPINGS_BYTES`], and the
+/// extra byte lets `mapped_volume` detect overflow.
 ///
 /// # Errors
 ///
@@ -49,6 +50,10 @@ pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
             error.to_string()
         ))
     })?;
+    record(&data)
+}
+
+fn record(data: &[u8]) -> Result<Text, Rejected> {
     if data.len() > MAPPINGS_BYTES {
         return Err(Rejected::new(text!(
             "the mappings file is larger than ",
@@ -56,16 +61,19 @@ pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
             " bytes"
         )));
     }
-    let decoded = String::from_utf8_lossy(&data);
+    let decoded = String::from_utf8_lossy(data);
     let (mut volume, mut kinds, mut pairs) = (None, Vec::new(), Vec::new());
     for line in Text::from(decoded.into_owned()).splitlines() {
-        let (key, value) = partition(&line);
-        match key.as_str() {
+        let line = line
+            .to_str()
+            .expect("a line of bytes decoded with replacement holds no surrogate");
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        match key {
             "nvme.volume" => {
-                volume.get_or_insert(value);
+                volume.get_or_insert_with(|| Text::from(value));
             }
-            "nvme.kind" => kinds.push(value),
-            "nvme.pci" => pairs.push(value),
+            "nvme.kind" => kinds.push(Text::from(value)),
+            "nvme.pci" => pairs.push(Text::from(value)),
             _ => {}
         }
     }
@@ -111,8 +119,7 @@ fn read_closing(
     read
 }
 
-/// `contents` refuses a file that is no regular file by its open descriptor, then makes one read of up to
-/// [`MAPPINGS_BYTES`] plus one bytes.
+/// `contents` checks the open descriptor's file type, so that [`fill`] reads a regular file alone.
 fn contents(
     file: &mut File,
     path: &Path,
@@ -132,26 +139,24 @@ fn contents(
             &[path],
         ));
     }
-    let mut data = vec![0; MAPPINGS_BYTES + 1];
-    let length = loop {
-        match file.read(&mut data) {
-            Ok(length) => break length,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(SystemError::of(&error, &[])),
-        }
-    };
-    data.truncate(length);
-    Ok(data)
+    fill(file).map_err(|error| SystemError::of(&error, &[]))
 }
 
-fn partition(line: &Text) -> (String, Text) {
-    let decoded = line
-        .to_str()
-        .expect("a line of bytes decoded with replacement holds no surrogate");
-    match decoded.split_once('=') {
-        Some((key, value)) => (key.to_owned(), Text::from(value.to_owned())),
-        None => (decoded.to_owned(), Text::new()),
+/// `fill` accumulates short reads, so that `record` sees every line of a file within [`MAPPINGS_BYTES`].
+/// The extra byte past [`MAPPINGS_BYTES`] tells an oversized file from one of exactly that length.
+fn fill(reader: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut data = vec![0; MAPPINGS_BYTES + 1];
+    let mut length = 0;
+    while length < data.len() {
+        match reader.read(&mut data[length..]) {
+            Ok(0) => break,
+            Ok(read) => length += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
     }
+    data.truncate(length);
+    Ok(data)
 }
 
 #[cfg(test)]

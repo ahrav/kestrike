@@ -541,6 +541,16 @@ def keyed(mappings, key):
     return [line for line in mappings.splitlines() if line.partition("=")[0] == key]
 
 
+def recorded(kind, pair):
+    """The mappings text of the one row of the group `record` whose one `nvme.kind` line is `kind` and whose one
+    `nvme.pci` line is `pair`."""
+    found = [row["mappings"] for row in record_rows() if keyed(row["mappings"], "nvme.kind") == [f"nvme.kind={kind}"]
+             and keyed(row["mappings"], "nvme.pci") == [f"nvme.pci={pair}"]]
+    if len(found) != 1:
+        raise AssertionError(f"one row records {kind} on {pair}: {found}")
+    return found[0]
+
+
 class Controller(unittest.TestCase):
     def setUp(self):
         self.host_custody_existed = Path("/var/tmp/kestrike-hardware-custody").exists()
@@ -3554,17 +3564,14 @@ class Controller(unittest.TestCase):
         """Each row of the group `record` holds one mappings record that names the contract's volume. The reader
         returns the volume for `ebs` and for `hdd` on `1d0f:8061`, and the target check describes it once; every
         other record raises the row's sentence, and the check is INVALID with that sentence and nothing described."""
-        spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = script_module("fis-controller")
         self.manifest(duration_seconds=1)
         args = argparse.Namespace(hardware_manifest=str(self.hardware_manifest), aws="true", aws_seconds=10.0,
                                   poll=0.05, episode="unit", observer=str(self.state / "observer"),
                                   artifacts=str(self.state / "artifacts"), lane="true", manifest="")
         path = self.state / "record-mappings"
         rows = record_rows()
-        self.assertEqual(len(rows), 15)
+        self.assertEqual(len(rows), 18)
         for row in rows:
             want = row["want"]
             with self.subTest(mappings=row["mappings"]):
@@ -3585,18 +3592,39 @@ class Controller(unittest.TestCase):
                        "sentence": run.section["first_failure"], "least": run.least_latency_ms, "calls": calls}
                 self.assertEqual(got, want)
 
+    def test_the_mappings_reader_reads_the_file_to_its_end_across_short_reads(self):
+        """A read of the mappings file that returns fewer bytes than it asked for is followed by more reads to the
+        file's end: a record split across short reads gives its volume, and a second `nvme.kind` line behind a short
+        read is refused with both kinds."""
+        module = script_module("fis-controller")
+        path = self.state / "short-mappings"
+        eligible = f"format=4\nnvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n"
+        real, asked = os.read, []
+
+        def short(descriptor, size):
+            asked.append(size)
+            return real(descriptor, min(size, 16))
+
+        with unittest.mock.patch.dict(os.environ, KESTRIKE_MAPPINGS=str(path)), \
+                unittest.mock.patch.object(module.os, "read", short):
+            path.write_text(eligible)
+            self.assertEqual(module.mapped_volume(), VOLUME)
+            self.assertGreater(len(asked), len(eligible) // 16, "the record came in several reads")
+            path.write_text(eligible + "nvme.kind=nvme\n")
+            with self.assertRaises(module.Rejected) as raised:
+                module.mapped_volume()
+        self.assertEqual(str(raised.exception),
+                         "the mappings record kind ['ebs', 'nvme'] on ['1d0f:8061'], which is no EBS volume")
+
     def test_a_recorded_local_device_ends_the_episode_invalid_with_nothing_described_or_launched(self):
         """A complete record of `nvme` on `1d0f:cd01` or of `hdd` on `1d0f:cd02`, each naming the contract's volume,
         ends the episode INVALID at its first target check with the record's sentence: nothing is described and the
         lane never starts."""
         for kind, pair in (("nvme", "1d0f:cd01"), ("hdd", "1d0f:cd02")):
             with self.subTest(kind=kind, pair=pair):
-                found = [row["mappings"] for row in record_rows()
-                         if keyed(row["mappings"], "nvme.kind") == [f"nvme.kind={kind}"]
-                         and keyed(row["mappings"], "nvme.pci") == [f"nvme.pci={pair}"]]
-                self.assertEqual(len(found), 1, found)
-                self.assertIn(f"\nnvme.volume={VOLUME}\n", found[0])
-                (self.state / "mappings").write_text(found[0])
+                mappings = recorded(kind, pair)
+                self.assertIn(f"\nnvme.volume={VOLUME}\n", mappings)
+                (self.state / "mappings").write_text(mappings)
                 (self.state / "calls.log").unlink(missing_ok=True)
                 code, out, section = self.run_episode()
                 self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
@@ -4145,10 +4173,7 @@ class Controller(unittest.TestCase):
         """The mappings lose their volume, or record a local device, between the pre-run check and the readiness
         check; the repeated target check refuses the target as INVALID, cleanup ends the case, and the episode writes
         its receipt."""
-        found = [row["mappings"] for row in record_rows() if keyed(row["mappings"], "nvme.pci") == ["nvme.pci=1d0f:cd01"]
-                 and keyed(row["mappings"], "nvme.kind") == ["nvme.kind=nvme"]]
-        self.assertEqual(len(found), 1, found)
-        local = found[0]
+        local = recorded("nvme", "1d0f:cd01")
         for knob, reason in (("unmap_at_describe", "record no volume"),
                              ("unlink_mappings_at_describe", "cannot be read"),
                              ("relocal_at_describe",
@@ -4160,7 +4185,7 @@ class Controller(unittest.TestCase):
                 self.assertEqual((code, section.get("verdict")), (2, "INVALID"), out)
                 self.assertIn(reason, section["first_failure"])
                 self.assertIn("case_exit", section, "cleanup ended the case and recorded it")
-                self.assertNotIn("fis create-experiment-template", self.calls(), "nothing was injected")
+                self.assertEqual(self.calls(), ["ec2 describe-volumes"], "the first check alone called the provider")
                 (self.state / "mappings").write_text(f"format=4\nnvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n")
 
     def test_a_failed_or_partial_fault_still_confirms_the_volume_s_restoration(self):

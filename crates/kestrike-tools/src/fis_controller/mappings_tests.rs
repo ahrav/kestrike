@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-use super::read_closing;
+use super::{MAPPINGS_BYTES, fill, read_closing, record};
 use crate::fixtures::close;
 
 fn scratch() -> PathBuf {
@@ -77,4 +77,71 @@ fn a_failed_close_takes_the_place_of_a_refused_file_type() {
         "{directory}"
     );
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+struct Chunks(Vec<Vec<u8>>);
+
+impl io::Read for Chunks {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let Some(chunk) = self.0.first_mut() else {
+            return Ok(0);
+        };
+        if chunk.is_empty() {
+            self.0.remove(0);
+            return Err(io::Error::from_raw_os_error(libc::EINTR));
+        }
+        let length = chunk.len().min(buffer.len());
+        buffer[..length].copy_from_slice(&chunk[..length]);
+        chunk.drain(..length);
+        if chunk.is_empty() {
+            self.0.remove(0);
+        }
+        Ok(length)
+    }
+}
+
+const EBS: &[u8] =
+    b"format=4\nnvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n";
+
+#[test]
+fn a_record_split_across_short_reads_is_judged_whole() {
+    let split = EBS.len() / 2;
+    let mut reader = Chunks(vec![
+        EBS[..split].to_vec(),
+        Vec::new(),
+        EBS[split..].to_vec(),
+    ]);
+    let data = fill(&mut reader).expect("the chunks read");
+    assert_eq!(data, EBS);
+    assert_eq!(
+        record(&data).map(|volume| volume.to_string()),
+        Ok("vol-0123456789abcdef0".to_owned())
+    );
+    let mut reader = Chunks(vec![EBS.to_vec(), b"nvme.kind=nvme\n".to_vec()]);
+    let data = fill(&mut reader).expect("the chunks read");
+    assert_eq!(
+        record(&data).map_err(|refused| refused.to_string()),
+        Err(
+            "the mappings record kind ['ebs', 'nvme'] on ['1d0f:8061'], which is no EBS volume"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn the_read_stops_one_byte_past_the_bound() {
+    let mut reader = Chunks(vec![vec![b'x'; MAPPINGS_BYTES], vec![b'y'; 10]]);
+    let data = fill(&mut reader).expect("the chunks read");
+    assert_eq!(data.len(), MAPPINGS_BYTES + 1);
+    assert_eq!(
+        reader.0,
+        [vec![b'y'; 9]],
+        "nothing past the extra byte is read"
+    );
+    assert_eq!(
+        record(&data).map_err(|refused| refused.to_string()),
+        Err(format!(
+            "the mappings file is larger than {MAPPINGS_BYTES} bytes"
+        ))
+    );
 }

@@ -14,9 +14,9 @@ the volumes and the stop alarms, and a map from volume ID to a list of
 instance IDs for the attachments; any other shape is rejected input before
 any call. Before any injection
 the controller requires the targets to be
-exactly the volume the case's mappings file records, under a recorded kind
-and PCI pair whose serial is the volume id, `ebs` or `hdd` on the EBS
-controller `1d0f:8061`, of a type the action
+exactly the volume the case's mappings file records, under exactly one
+recorded kind and one PCI pair whose serial is the volume id, `ebs` or
+`hdd` on the EBS controller `1d0f:8061`, of a type the action
 supports, tagged `disposable=true`, with every volume's attachments equal to
 the declared set, each in state `attached`. A profile's `attachment` mode,
 which the receipt records, names the volumes it admits: a `single` profile
@@ -303,18 +303,27 @@ def sync_directory(directory):
 def mapped_volume():
     """The value of the first `nvme.volume` line of the mappings file `KESTRIKE_MAPPINGS` names, where the same
     read holds exactly one `nvme.kind` line and exactly one `nvme.pci` line whose values are a pair of
-    `VOLUME_ID_BINDINGS`; any other record raises `Rejected` with the kinds and pairs it holds."""
+    `VOLUME_ID_BINDINGS`. A read with no `nvme.volume` line raises `Rejected` with `the mappings record no
+    volume`; a read that holds one and fails the binding check raises `Rejected` with the kinds and pairs it
+    holds."""
     path = os.environ.get("KESTRIKE_MAPPINGS")
     if not path:
         raise Rejected("KESTRIKE_MAPPINGS names no mappings file")
     try:
-        # O_NONBLOCK opens a FIFO at once, which the regular-file check refuses; the read stops one byte past the
-        # binder's bound.
+        # O_NONBLOCK opens a FIFO at once, which the regular-file check refuses; the reads take the descriptor to its
+        # end or to `MAPPINGS_BYTES + 1` bytes, so a short read hides no later line within the limit.
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise OSError(errno.EINVAL, "not a regular file", path)
-            data = os.read(descriptor, MAPPINGS_BYTES + 1)
+            chunks, size = [], 0
+            while size <= MAPPINGS_BYTES:
+                chunk = os.read(descriptor, MAPPINGS_BYTES + 1 - size)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                size += len(chunk)
+            data = b"".join(chunks)
         finally:
             os.close(descriptor)
     except OSError as error:

@@ -312,8 +312,8 @@ fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target()
         );
         assert!(lines.is_empty(), "row {at}: nothing was described");
     }
-    assert_eq!(eligible, 3, "row count of eligible records");
-    assert_eq!(held.len() - eligible, 12, "row count of refused records");
+    assert_eq!(eligible, 4, "row count of eligible records");
+    assert_eq!(held.len() - eligible, 14, "row count of refused records");
     let scratch = Scratch::new("record");
     for (at, row) in rows("validate", "record") {
         let mappings = text(row.get("mappings").expect("the row holds its mappings"));
@@ -325,13 +325,21 @@ fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target()
         };
         assert_eq!(mapped(&path), expected, "row {at}: the reader's own answer");
     }
+}
+
+#[test]
+fn the_second_reader_of_the_record_rows_defines_its_case() {
     let second = fs::read_to_string(tree().join(SECOND_READER)).expect("the second reader reads");
+    let lines: Vec<&str> = second.lines().map(str::trim_start).collect();
     for name in [
         "def record_rows():",
-        r#"== ("validate", "record")"#,
-        "def test_the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target(",
+        r#"return [row for row in rows if (row["fn"], row["case"]) == ("validate", "record")]"#,
+        "def test_the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target(self):",
     ] {
-        assert!(second.contains(name), "{SECOND_READER} holds {name}");
+        assert!(
+            lines.contains(&name),
+            "{SECOND_READER} holds the line {name}"
+        );
     }
 }
 
