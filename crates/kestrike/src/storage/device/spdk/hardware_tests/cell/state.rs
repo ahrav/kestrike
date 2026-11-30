@@ -6,6 +6,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 pub(crate) const OWNER: &str = "cell-owner";
+pub(crate) const OWNER_LIMIT: usize = 1 << 20;
+pub(crate) const TEXT_LIMIT: usize = 1 << 20;
 
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
@@ -40,8 +42,8 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     sync_directory(dir)
 }
 
-pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
-    let mut file = match OpenOptions::new()
+pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(dir.join(name))
@@ -57,9 +59,25 @@ pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
             format!("{name} is no regular file"),
         ));
     }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(Some(text))
+    let mut bytes = Vec::new();
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}
+
+pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
+    let Some(bytes) = read_bounded(dir, name, TEXT_LIMIT)? else {
+        return Ok(None);
+    };
+    if bytes.len() > TEXT_LIMIT {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{name} is longer than {TEXT_LIMIT} bytes"),
+        ));
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<bool> {

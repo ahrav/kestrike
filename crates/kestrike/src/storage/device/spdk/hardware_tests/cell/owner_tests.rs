@@ -7,8 +7,10 @@ use super::owner::{
 };
 use super::sim::Sim;
 use super::state;
+use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::SimDisk;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::Captured;
 
 pub(crate) struct Scratch(std::path::PathBuf);
 
@@ -269,15 +271,43 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
         (
             OwnerFile {
                 session: u64::MAX,
+                captured: Captured {
+                    named: NamedCheckpoint {
+                        session: u64::MAX,
+                        ..file.captured.named
+                    },
+                    ..file.captured
+                },
                 ..file.clone()
             }
             .line(),
             "Session",
         ),
+        (
+            OwnerFile {
+                session: file.session - 1,
+                ..file.clone()
+            }
+            .line(),
+            "OwnerFile",
+        ),
         (file.line().replace("\"form\":1", "\"form\":2"), "OwnerFile"),
         (format!("{} ", file.line()), "OwnerFile"),
-    ] {
-        state::publish(scratch.path(), state::OWNER, text.as_bytes()).unwrap();
+    ]
+    .map(|(text, label)| (text.into_bytes(), label))
+    .into_iter()
+    .chain([(
+        file.line().replace("vol", "v\u{0}l").into_bytes(),
+        "OwnerFile",
+    )]) {
+        let text = if text.contains(&0) {
+            text.iter()
+                .map(|&byte| if byte == 0 { 0xff } else { byte })
+                .collect()
+        } else {
+            text
+        };
+        state::publish(scratch.path(), state::OWNER, &text).unwrap();
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
         assert_eq!(
@@ -354,6 +384,15 @@ fn an_invalidation_is_acknowledged_and_zeroing_leaves_no_saved_state() {
     assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));
     let payload = rig.media.borrow()[prefix..].to_vec();
     assert!(payload.iter().any(|&byte| byte != 0));
+
+    let whole = rig.media.borrow().to_vec();
+    for bytes in [prefix as u64, prefix as u64 + 1, 0] {
+        let short = Shape { bytes, ..shape() };
+        assert!(zero(&mut rig, scratch.path(), &short).is_err(), "{bytes}");
+        assert!(rig.media.borrow()[..] == whole[..], "{bytes}");
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert!(owner.is_some() && store.is_dir(), "{bytes}");
+    }
 
     zero(&mut rig, scratch.path(), &shape()).unwrap();
     assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));
@@ -457,4 +496,188 @@ fn a_refused_attach_names_the_refusing_error_and_two_seams_share_one_feed() {
     }
     assert_eq!(tenure.marks.feed, 2);
     stop(&mut rig, tenure).unwrap();
+}
+
+/// Zeroing preserves the medium, the owner file and the soak store when it rejects a driver for a capacity mismatch.
+#[test]
+fn zeroing_refuses_a_driver_of_another_capacity_with_nothing_changed() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    let whole = rig.media.borrow().to_vec();
+    let unit = crate::storage::IO_UNIT as u64;
+    for bytes in [unit, shape().bytes + unit] {
+        rig.bytes = bytes;
+        let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+        assert_eq!(cut.what, format!("capacity {bytes}"));
+        assert!(rig.media.borrow()[..] == whole[..], "{bytes}");
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert!(owner.is_some() && store.is_dir(), "{bytes}");
+    }
+}
+
+fn together<'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
+    (shape, requests): (&Shape, &[Request]),
+) -> Vec<Outcome> {
+    let mut ops = Local::new(rig, dir, tenure, SEED, &shape.classes).expect("a reader");
+    let mut outcomes: Vec<_> = (requests.iter().enumerate())
+        .map(|(id, request)| ops.start(id as u64, *request))
+        .collect();
+    assert_eq!(outcomes, vec![None; requests.len()]);
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        ops.step(&mut ended);
+        for (id, outcome) in ended.drain(..) {
+            assert_eq!(outcomes[id as usize].replace(outcome), None, "id {id}");
+        }
+    }
+    (outcomes.into_iter())
+        .map(|outcome| outcome.expect("ended"))
+        .collect()
+}
+
+#[test]
+fn a_tenure_holds_as_many_fills_in_flight_as_its_concurrency() {
+    let wide = Shape {
+        concurrency: 8,
+        ..shape()
+    };
+    let scratch = Scratch::new();
+    let arena = wide.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, wide.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &wide, &storages);
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fills: Vec<_> = (0..8).map(|key| request(Op::Fill, key)).collect();
+    let acked = together(&mut rig, scratch.path(), &mut tenure, (&wide, &fills));
+    assert_eq!(acked, [Outcome::Acked; 8]);
+    let gets = [request(Op::Get, 1); 8];
+    let hits = together(&mut rig, scratch.path(), &mut tenure, (&wide, &gets));
+    assert_eq!(hits, [Outcome::Hit; 8]);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_fill_that_failed_returns_its_record_at_the_next_poll() {
+    let narrow = Shape { keys: 2, ..shape() };
+    let scratch = Scratch::new();
+    let arena = narrow.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, narrow.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &narrow, &storages);
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fills: Vec<_> = (0..12).map(|key| request(Op::Fill, key)).collect();
+    let ended = drive(&mut rig, scratch.path(), &mut tenure, &fills);
+    let refused = ended.iter().filter(|&&outcome| outcome == Outcome::Refused);
+    assert!(refused.count() > narrow.concurrency as usize, "{ended:?}");
+    assert!(ended.contains(&Outcome::Acked), "{ended:?}");
+    let mut ops = Local::new(&mut rig, scratch.path(), &mut tenure, SEED, &narrow.classes).unwrap();
+    ops.step(&mut Vec::new());
+    drop(ops);
+    for key in 20..20 + u64::from(narrow.concurrency) {
+        let granted = tenure.storage.begin_fill(
+            &super::ops::key_bytes(key),
+            crate::storage::CacheVersion(1),
+            super::ops::TRIES,
+            &mut super::ops::budget(),
+        );
+        assert!(granted.is_ok(), "key {key}: {:?}", granted.err());
+    }
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let file = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    let pad = state::OWNER_LIMIT - file.line().len();
+    for (extra, expected) in [
+        (0, (Opened::Warm, "Open", false)),
+        (1, (Opened::Cold, "OwnerFile", true)),
+    ] {
+        rig.serial = format!("{}{}", super::sim::SERIAL, "a".repeat(pad + extra));
+        let line = OwnerFile {
+            serial: rig.serial.clone(),
+            ..file.clone()
+        }
+        .line();
+        assert_eq!(line.len(), state::OWNER_LIMIT + extra);
+        state::publish(scratch.path(), state::OWNER, line.as_bytes()).unwrap();
+        let storages = Storages::default();
+        let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
+        assert_eq!(
+            (record.open, record.reason_code.as_str(), record.fallback),
+            expected
+        );
+        stop(&mut rig, tenure).unwrap();
+    }
+}
+
+#[test]
+fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
+    let body = crate::storage::EXTENT_PAYLOAD as usize;
+    let large = Shape {
+        bytes: 320 << 20,
+        keys: 1100,
+        classes: vec![Class { metadata: 64, body }],
+        concurrency: 2,
+    };
+    assert_eq!(large.large_objects(), Ok(1101));
+    let scratch = Scratch::new();
+    let arena = large.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, large.bytes);
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &large, &storages);
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let fills: Vec<_> = (0..1100)
+        .map(|key| Request {
+            class: 0,
+            ..request(Op::Fill, key)
+        })
+        .collect();
+    let mut ops = Local::new(&mut rig, scratch.path(), &mut tenure, SEED, &large.classes).unwrap();
+    let mut ended = Vec::new();
+    for (id, fill) in fills.iter().enumerate() {
+        let mut outcome = ops.start(id as u64, *fill);
+        while outcome.is_none() {
+            ops.step(&mut ended);
+            outcome = ended.pop().map(|(_, outcome)| outcome);
+        }
+        assert_eq!(outcome, Some(Outcome::Acked), "fill {id}");
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+    let one = Shape {
+        classes: vec![Class {
+            metadata: 64,
+            body: body - 64,
+        }],
+        ..large.clone()
+    };
+    assert_eq!(one.large_objects(), Ok(0));
+    let short = Shape {
+        bytes: 64 << 20,
+        ..large
+    };
+    let prefix = short.layout().unwrap().units * crate::storage::IO_UNIT as u64;
+    let held = (short.bytes - prefix) / crate::storage::EXTENT_PAYLOAD;
+    assert!(held < 1101);
+    assert_eq!(short.large_objects(), Ok(held));
 }

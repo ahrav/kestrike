@@ -39,6 +39,9 @@ pub(super) enum Fault {
     /// An entry at or below the top has the group write bit and [`allowed`] is false for it.
     Unallowed,
     Linked,
+    /// A directory below the top or a Cargo or rustup entry has the group write bit, and
+    /// [`Reading::indistinct_group`] holds for the top's group id.
+    Unmapped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +90,9 @@ pub(super) fn directory(
         Stand::Own => (found.owner != user || found.mode & SHARED != 0).then_some(Fault::Foreign),
         Stand::Below if found.owner != user => Some(Fault::Owned),
         Stand::Below if found.mode & SHARED & !top.mode != 0 => Some(Fault::Wider),
-        Stand::Below => (found.group != top.group).then_some(Fault::Grouped),
+        Stand::Below if found.group != top.group => Some(Fault::Grouped),
+        Stand::Below => (found.mode & GROUP != 0 && reading.indistinct_group(top.group))
+            .then_some(Fault::Unmapped),
         Stand::Outside => (reading.foreign(found.owner, user) || found.mode & SHARED != 0)
             .then_some(Fault::Foreign),
     }
@@ -295,9 +300,12 @@ impl Place {
                 let fault = if self.stand(at) != Stand::Outside && !link.is_symlink() {
                     if facts.owner != user || facts.mode & OTHERS != 0 {
                         Some(Fault::Foreign)
+                    } else if facts.mode & GROUP == 0 {
+                        None
+                    } else if reading.indistinct_group(top.group) {
+                        Some(Fault::Unmapped)
                     } else {
-                        (facts.mode & GROUP != 0 && !self.allows(&entry, user))
-                            .then_some(Fault::Unallowed)
+                        (!self.allows(&entry, user)).then_some(Fault::Unallowed)
                     }
                 } else {
                     let fault = match fs::metadata(&entry) {
@@ -445,6 +453,13 @@ fn clause(kind: Fault, paths: &Text, top: &Text) -> String {
              file, or whose target or route another user owns or can write; put a file of your \
              own in its place, or clear the group and other write bits of its target and of each \
              directory on the way to it"
+        ),
+        Fault::Unmapped => format!(
+            "its group can write {paths}, and the group id of the checkout's top {top} is the \
+             kernel's overflow group id or that id cannot be read from \
+             /proc/sys/kernel/overflowgid, so the id can stand for more than one group of the \
+             host; clear the group write bit of each named path. Where that file can be read, \
+             a checkout whose group id differs from the id in it passes too"
         ),
     }
 }

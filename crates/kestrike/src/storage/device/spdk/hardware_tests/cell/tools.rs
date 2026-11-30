@@ -1,5 +1,6 @@
 //! The two runs of the tools binary (`measure-tape tape`, `measure-judge samples`) under the command's limit.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
@@ -24,12 +25,10 @@ pub(crate) fn hex(digest: &[u8]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub(crate) fn sha256(path: &Path) -> Result<String, String> {
-    let failed = |error: std::io::Error| format!("{}: {:?}", path.display(), error.kind());
-    let mut file = File::open(path).map_err(failed)?;
+pub(crate) fn sha256_through(mut file: &File) -> std::io::Result<String> {
     let (mut hasher, mut block) = (Sha256::new(), vec![0; 65536]);
     loop {
-        match file.read(&mut block).map_err(failed)? {
+        match file.read(&mut block)? {
             0 => return Ok(hex(&hasher.finalize())),
             read => hasher.update(&block[..read]),
         }
@@ -68,11 +67,12 @@ pub(crate) fn tool(
             .map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => {
+                Ok(Some(status)) if clock().is_some_and(|now| now < limit_us) => {
                     return status
                         .code()
                         .ok_or_else(|| format!("{name}: ended by a signal"));
                 }
+                Ok(Some(_)) => return Err(format!("{name}: ended at or past the limit")),
                 Ok(None) if clock().is_some_and(|now| now < limit_us) => std::thread::sleep(POLL),
                 waited => {
                     let _ = child.kill();
@@ -124,8 +124,54 @@ pub(crate) fn taped(
     Ok(tape)
 }
 
+/// `measure` returns the name from a judge line matching `MEASURE {"target": "<kind>.<name>", "value": N, "low": N, "high": N}` with the spacing and key order shown. The numbers must share a decimal precision and satisfy `low <= value <= high`.
+fn measure<'l>(line: &'l str, kind: &str) -> Option<&'l str> {
+    let rest = line.strip_prefix("MEASURE {\"target\": \"")?;
+    let (target, rest) = rest.split_once("\", \"value\": ")?;
+    let (value, rest) = rest.split_once(", \"low\": ")?;
+    let (low, rest) = rest.split_once(", \"high\": ")?;
+    let high = rest.strip_suffix('}')?;
+    let name = target.strip_prefix(kind)?.strip_prefix('.')?;
+    let word = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+    if name.is_empty() || !name.bytes().all(word) {
+        return None;
+    }
+    let (value, low, high) = (decimal(value)?, decimal(low)?, decimal(high)?);
+    let one_form = value.1 == low.1 && low.1 == high.1;
+    (one_form && low.0 <= value.0 && value.0 <= high.0).then_some(name)
+}
+
+/// `decimal` accepts 0, 3, or 6 fractional digits and returns `(scaled, precision)`, where `scaled` is the input value multiplied by `10^precision`.
+fn decimal(text: &str) -> Option<(u128, usize)> {
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) if matches!(fraction.len(), 3 | 6) => (whole, fraction),
+        Some(_) => return None,
+        None => (text, ""),
+    };
+    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let plain = !whole.is_empty() && (whole == "0" || !whole.starts_with('0'));
+    if !plain || !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    let scaled = format!("{whole}{fraction}").parse().ok()?;
+    Some((scaled, fraction.len()))
+}
+
+/// `relayed` returns the judge's output lines in order if every line parses as a measure of `kind` and each name occurs once. A parse failure or repeated name yields `Err`.
+pub(crate) fn relayed(text: &str, kind: &str) -> Result<Vec<String>, String> {
+    let mut names = HashSet::new();
+    for line in text.lines() {
+        let name = measure(line, kind).ok_or_else(|| format!("measure-judge printed {line:?}"))?;
+        if !names.insert(name) {
+            return Err(format!("measure-judge printed {name} twice"));
+        }
+    }
+    Ok(text.lines().map(str::to_owned).collect())
+}
+
 pub(crate) fn judged(
     inputs: &Inputs,
+    kind: &str,
     samples: &Path,
     clock: Clock<'_>,
 ) -> Result<Vec<String>, String> {
@@ -144,9 +190,5 @@ pub(crate) fn judged(
     if code != 0 {
         return Err(format!("measure-judge exited {code}"));
     }
-    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    match lines.iter().find(|line| !line.starts_with("MEASURE {")) {
-        Some(line) => Err(format!("measure-judge printed {line:?}")),
-        None => Ok(lines),
-    }
+    relayed(&text, kind)
 }

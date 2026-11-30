@@ -114,9 +114,11 @@ pub(crate) struct ZoneLog {
     /// Each restart of a returning owner that served: its shard, its host, its tenure, and the shard record's
     /// attempt count read just before the restart.
     pub(crate) restarts: Vec<(u32, u64, Tenure, u32)>,
-    /// Each returning host whose shard record named another owner just before its incarnation: the shard, the host,
-    /// the check, and that record's attempt count. The check is the waiting role from the role read, the refusal's
-    /// blocker, the role read's error, or [`RESTARTED`] for an incarnation that acquired a tenure.
+    /// Each returning host whose shard record named another owner just before its incarnation, one entry for each
+    /// incarnation: the shard, the host, the check, and that record's attempt count. The check is the waiting role
+    /// from the role read, the refusal's blocker, the role read's error, or [`RESTARTED`] for an incarnation that
+    /// acquired a tenure. While a return stays open ([`Fleet::restart_returned`]) each later incarnation under such
+    /// a record adds its entry behind the earlier ones.
     pub(crate) deposed: Vec<(u32, u64, String, u32)>,
     /// The returning tenures that acknowledged a FILL and an INVALIDATE after their sweep.
     pub(crate) acknowledged: u32,
@@ -198,24 +200,26 @@ pub(crate) fn releases_one(before: &VolumeRecord, after: &VolumeRecord) -> bool 
 
 /// The commits a down zone's volume record took during its outage, judged by the zone rule: `versions` holds every
 /// committed version of the record in order, and the first `opened` of them stood when the outage opened. Returns the
-/// count of commits the rule refuses and the host of each leftover end it accepts ([`ends_one_leftover`]), in commit
-/// order. A record the outage created is refused: its first version has no predecessor whose entry it could end.
+/// count of commits the rule refuses, the host of each leftover end it accepts ([`ends_one_leftover`]), in commit
+/// order, and the count of the commits that mark one ended entry gone ([`releases_one`]). The rule accepts such a
+/// release, and the caller holds the count to the `ReleaseAttach` steps the loop logged. A record the outage created
+/// is refused: its first version has no predecessor whose entry it could end.
 pub(crate) fn outage_commits(
     opened: usize,
     versions: &[VolumeRecord],
     roles: &[Option<Host>],
-) -> (usize, Vec<Host>) {
+) -> (usize, Vec<Host>, usize) {
     let mut refused = usize::from(opened == 0 && !versions.is_empty());
-    let mut ends = Vec::new();
+    let (mut ends, mut releases) = (Vec::new(), 0);
     for at in opened.max(1)..versions.len() {
         let (before, after) = (&versions[at - 1], &versions[at]);
         match ends_one_leftover(before, after, roles) {
             Some(host) => ends.push(host),
-            None if releases_one(before, after) => {}
+            None if releases_one(before, after) => releases += 1,
             None => refused += 1,
         }
     }
-    (refused, ends)
+    (refused, ends, releases)
 }
 
 impl Fleet<'_> {
@@ -357,11 +361,9 @@ impl Fleet<'_> {
                 .map(|key| store.commit_count(key))
                 .sum::<usize>()
                 - of.records;
-            let (refused, ends) = outage_commits(of.commits, &versions, &of.roles);
+            let (refused, ends, gone) = outage_commits(of.commits, &versions, &of.roles);
             violations += refused;
-            released += (of.commits.max(1)..versions.len())
-                .filter(|&at| releases_one(&versions[at - 1], &versions[at]))
-                .count();
+            released += gone;
             let ends = ends.into_iter().map(|host| (of.shard, host.get()));
             self.zone_log.down_ends.extend(ends);
         }
@@ -436,11 +438,16 @@ impl Fleet<'_> {
     }
 
     /// `member`'s restart of cell `at` after its return. Its rise carries the return, and once it serves
-    /// [`Fleet::restart_served`] logs it. A restart whose incarnation queued its next one ([`Fleet::queue_rerun`])
-    /// or holds (`Exit::Held`) leaves the return open, and [`Fleet::rerun_refused`] runs the next incarnation
-    /// through this restart again: after a held restart, and after a failed role read under a record that names
-    /// another owner, which the zone log lists with the read's error until the next incarnation's role read lists
-    /// the role it waits in.
+    /// [`Fleet::restart_served`] logs it. A restart whose incarnation queued its next one ([`Fleet::queue_rerun`]),
+    /// or whose hold the cell keeps (`Exit::Held`, [`Fleet::held`]), leaves the return open, and
+    /// [`Fleet::rerun_refused`] runs the next incarnation through this restart again. An incarnation that ends with a
+    /// rerun exit or a failed role read queues the next one under either record. A held process's next incarnation is
+    /// queued once the device of the cell's volume completes commands again ([`Fleet::rerun_held`]), and its return
+    /// stays open across the hold ([`Fleet::held_returns`]); the restart a stall's end queues for the record's owner
+    /// ([`Fleet::restart_named`]) runs such a return through this restart too. Under a record that names another
+    /// owner each incarnation appends its own entry to [`ZoneLog::deposed`]: the refusal's blocker or the read's
+    /// error for the incarnation that ended, and behind it the check of the next incarnation when the record still
+    /// names another owner.
     pub(super) fn restart_returned<'w>(
         &mut self,
         live: &mut Live<'w>,

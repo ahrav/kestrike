@@ -1,4 +1,6 @@
-use super::{CLASSES_MAX, DURATION_MAX_S, POPULATION_MAX, Problem, SEED_LIMIT, Workload};
+use super::{
+    CLASSES_MAX, DURATION_MAX_S, POPULATION_MAX, Problem, SEED_LIMIT, WEIGHT_SUM_MAX, Workload,
+};
 use crate::measure::sha256;
 
 const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -88,10 +90,58 @@ fn sixty_four_classes_read_and_a_digest_of_lowercase_letters_reads() {
 }
 
 #[test]
-fn weights_whose_sum_passes_2_to_the_64_read() {
+fn weights_read_up_to_a_sum_of_2_to_the_32_and_are_refused_above_it() {
+    assert_eq!(WEIGHT_SUM_MAX, 4_294_967_296);
+    let text = changed("\"weights\":[3,1]", "\"weights\":[4294967295,1]");
+    let workload = Workload::read(text.as_bytes()).expect("a sum of 2^32 reads");
+    assert_eq!(workload.weights(), [4_294_967_295, 1]);
+    let refusal = ("sizes.weights".to_owned(), Problem::WeightSum);
+    let text = changed("\"weights\":[3,1]", "\"weights\":[4294967296,1]");
+    assert_eq!(refused(&text), refusal);
+    let quarter = 1u64 << 62;
+    let text = changed(
+        "\"object_bytes\":[4096,65536],\"metadata_bytes\":[64,128],\"weights\":[3,1]",
+        &format!(
+            "\"object_bytes\":[4096,8192,65536],\"metadata_bytes\":[64,64,128],\"weights\":[{quarter},{quarter},{quarter}]"
+        ),
+    );
+    assert_eq!(refused(&text), refusal);
+    let wrapping = "[9223372036854775808,9223372036854775808,5]";
+    let text = text.replacen(&format!("[{quarter},{quarter},{quarter}]"), wrapping, 1);
+    assert_eq!(refused(&text), refusal);
     let text = changed("\"weights\":[3,1]", "\"weights\":[18446744073709551615,1]");
-    let workload = Workload::read(text.as_bytes()).expect("the sum is positive");
-    assert_eq!(workload.weights(), [u64::MAX, 1]);
+    assert_eq!(refused(&text), refusal);
+}
+
+#[test]
+fn large_object_bytes_names_any_one_of_object_bytes() {
+    let text = changed(
+        "\"large_object_bytes\":65536",
+        "\"large_object_bytes\":4096",
+    );
+    let workload = Workload::read(text.as_bytes()).expect("the first class reads as the large one");
+    assert_eq!(workload.object_bytes(), [4096, 65536]);
+    assert_eq!(workload.large_object_bytes(), 4096);
+}
+
+#[test]
+fn each_array_reads_in_the_order_the_file_holds() {
+    let text = changed(
+        "\"object_bytes\":[4096,65536],\"metadata_bytes\":[64,128],\"weights\":[3,1]",
+        "\"object_bytes\":[65536,4096],\"metadata_bytes\":[128,64],\"weights\":[1,3]",
+    );
+    let text = text.replacen("\"seeds\":[1,2]", "\"seeds\":[2,1]", 1);
+    let one = format!("{{\"path\":\"a.rs\",\"sha256\":\"{ZEROS}\"}}");
+    let two = format!("{one},{{\"path\":\"9.rs\",\"sha256\":\"{ZEROS}\"}}");
+    assert_eq!(text.matches(&one).count(), 1);
+    let text = text.replacen(&one, &two, 1);
+    let workload = Workload::read(text.as_bytes()).expect("the file reads");
+    assert_eq!(workload.object_bytes(), [65536, 4096]);
+    assert_eq!(workload.metadata_bytes(), [128, 64]);
+    assert_eq!(workload.weights(), [1, 3]);
+    assert_eq!(workload.seeds(), [2, 1]);
+    let paths: Vec<&str> = workload.inputs().iter().map(|input| input.path()).collect();
+    assert_eq!(paths, ["a.rs", "9.rs"]);
 }
 
 /// `miss_share` uses 10^d as its denominator, where d counts fractional digits, including trailing
@@ -200,13 +250,15 @@ const REFUSALS: &str = r#"
 "object_bytes":[4096,65536] | "object_bytes":[] | sizes.object_bytes: is not 1 to 64 items, one per class
 "object_bytes":[4096,65536] | "object_bytes":[{many}] | sizes.object_bytes: is not 1 to 64 items, one per class
 "sha256":"0 | "sha256":"00 | inputs[0].sha256: is not 64 lowercase hexadecimal digits
+"sha256":"0 | "sha256":"g | inputs[0].sha256: is not 64 lowercase hexadecimal digits
+"object_bytes":[4096,65536],"metadata_bytes":[64,128],"weights":[3,1],"large_object_bytes":65536 | "object_bytes":[65536],"metadata_bytes":[64,128],"weights":[1],"large_object_bytes":65536 | sizes.metadata_bytes: differs in length from sizes.object_bytes
 {"kind" | {"":1,"kind" | "": the key is unknown
 {"kind" | {"rates.concurrency":1,"kind" | "rates.concurrency": the key is unknown
 {"kind" | {"a\nb":1,"kind" | "a\nb": the key is unknown
 "object_bytes":[4096, | "object_bytes":[0, | sizes.object_bytes[0]: is not an integer from 1 to 18446744073709551615
-"metadata_bytes":[64,128] | "metadata_bytes":[64] | sizes.metadata_bytes: is not 2 items, one per item of sizes.object_bytes
-"weights":[3,1] | "weights":[3,1,1] | sizes.weights: is not 2 items, one per item of sizes.object_bytes
-"weights":[3,1] | "weights":[0,0] | sizes.weights: do not sum to a positive value
+"metadata_bytes":[64,128] | "metadata_bytes":[64] | sizes.metadata_bytes: differs in length from sizes.object_bytes
+"weights":[3,1] | "weights":[3,1,1] | sizes.weights: differs in length from sizes.object_bytes
+"weights":[3,1] | "weights":[0,0] | sizes.weights: do not sum to a value from 1 to 4294967296
 "weights":[3,1] | "weights":[3,-1] | sizes.weights[1]: is not an integer from 0 to 18446744073709551615
 "weights":[3,1] | "weights":3 | sizes.weights: is not an array
 "large_object_bytes":65536 | "large_object_bytes":8192 | sizes.large_object_bytes: is none of sizes.object_bytes

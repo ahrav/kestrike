@@ -31,6 +31,7 @@ use super::binder::{
 };
 use super::host::{Host, SysfsKernel, device_number};
 use super::identity::{ControllerIdentity, IdentityError};
+use super::kind::DeviceRequest;
 use super::wc::WcManifest;
 
 fn input(name: &str) -> String {
@@ -132,7 +133,7 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
     let wc = WcManifest::read(Path::new(&input("KESTRIKE_GUEST_WC_MANIFEST"))).unwrap();
 
     let request = BindRequest {
-        volume: Some(&volume),
+        device: Some(DeviceRequest::ebs(&volume)),
         eni: None,
         posture: VfioPosture {
             allow_no_iommu: false,
@@ -148,13 +149,13 @@ fn the_binder_binds_and_releases_the_guest_s_controller() {
     assert!(
         matches!(
             default.bind(&request),
-            Err(BindError::Identity(IdentityError::NotEbs))
+            Err(BindError::Identity(IdentityError::KindModel { .. }))
         ),
         "the EBS identity refuses the guest's controller"
     );
     report("default refused");
     let host = Host::system().expecting(controller);
-    let resolved = host.resolve(&volume).unwrap();
+    let resolved = host.resolve(&DeviceRequest::ebs(&volume)).unwrap();
     let bdf = resolved.bdf.clone();
     assert_eq!(host.driver(&bdf).as_deref(), Some("nvme"));
     let group = std::fs::read_link(host.pci(&bdf).join("iommu_group")).unwrap();

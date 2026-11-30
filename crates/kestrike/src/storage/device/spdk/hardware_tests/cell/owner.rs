@@ -11,6 +11,7 @@ use crate::failover::records::{
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::net::ownership::ShardGeneration;
+use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::capture_tests::drain;
@@ -77,6 +78,31 @@ impl Shape {
         })
     }
 
+    fn payload(&self, layout: &Layout) -> Result<usize, String> {
+        if !self.bytes.is_multiple_of(IO_UNIT as u64) {
+            return Err("bytes: off the unit".to_owned());
+        }
+        let bytes = usize::try_from(self.bytes).map_err(|_| "bytes: past usize")?;
+        let prefix = usize::try_from(layout.units)
+            .ok()
+            .and_then(|units| units.checked_mul(IO_UNIT));
+        let payload = prefix
+            .and_then(|prefix| bytes.checked_sub(prefix))
+            .filter(|&payload| payload > 0)
+            .ok_or("bytes: the metadata prefix fills the volume")?;
+        Ok(payload)
+    }
+
+    /// Each multi-extent object uses one slot and more than `EXTENT_PAYLOAD` bytes, so both the slot count and `payload / EXTENT_PAYLOAD` bound how many a tenure can hold at once.
+    pub(crate) fn large_objects(&self) -> Result<u64, String> {
+        if self.largest()? as u64 <= EXTENT_PAYLOAD {
+            return Ok(0);
+        }
+        let payload = self.payload(&self.layout()?)? as u64;
+        let slots = self.keys.checked_add(1).ok_or("keys: past u64")?;
+        Ok(slots.min(payload / EXTENT_PAYLOAD))
+    }
+
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
         let slots = self.concurrency.max(4) + 4;
         pools_with(platform, (slots, BUFFER), (2 * slots, BUFFER), BUFFER, 2)
@@ -84,11 +110,7 @@ impl Shape {
 
     pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
         let layout = self.layout()?;
-        let bytes = usize::try_from(self.bytes).map_err(|_| "bytes: past usize")?;
-        let payload = bytes
-            .checked_sub(layout.units as usize * IO_UNIT)
-            .filter(|&payload| payload > 0)
-            .ok_or("bytes: the metadata prefix fills the volume")?;
+        let payload = self.payload(&layout)?;
         let largest = self.largest()?;
         let slots = usize::try_from(self.keys).map_err(|_| "keys: past usize")? + 1;
         let mut volume = crate::storage::test_volume_with(payload, layout.units, slots);
@@ -97,7 +119,13 @@ impl Shape {
             crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
         volume.read_ops = self.concurrency.max(2);
         volume.read_commands = 4;
-        volume.block_roots = usize::from(largest as u64 > EXTENT_PAYLOAD);
+        let block = block_bytes(block_order(
+            (largest as u64).div_ceil(EXTENT_PAYLOAD).max(2),
+        ));
+        let roots = (self.large_objects()?.checked_mul(block))
+            .map(|bytes| bytes.div_ceil(ROOT_BYTES))
+            .and_then(|roots| usize::try_from(roots).ok());
+        volume.block_roots = roots.ok_or("classes: the sequence arena")?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         let config = StorageConfig {
@@ -114,7 +142,7 @@ impl Shape {
                     .unwrap_or(0),
             ),
             lease_limit: 2 * self.concurrency as usize + 16,
-            object_rights: 8,
+            object_rights: (self.concurrency as usize + 1).max(8),
             reader_limit: 2,
             volume,
         };
@@ -122,7 +150,7 @@ impl Shape {
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;
         let limits = [slots; SHARDS];
-        let fills = [4; SHARDS];
+        let fills = [self.concurrency.max(1) as usize; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {
@@ -286,7 +314,7 @@ impl OwnerFile {
             session: object.get("session")?.as_u64()?,
             captured: Captured::parse(object.get("checkpoint")?.as_str()?)?,
         };
-        (file.line() == text).then_some(file)
+        (file.session == file.captured.named.session && file.line() == text).then_some(file)
     }
 }
 
@@ -423,11 +451,17 @@ fn standing<'a, R: CellRig<'a>>(
     rig: &R,
     dir: &Path,
 ) -> Result<Option<Result<OwnerFile, &'static str>>, Refused> {
-    let text = state::read(dir, state::OWNER).map_err(|_| Refused::new("owner-file"))?;
-    Ok(text.map(|text| match OwnerFile::parse(&text) {
-        Some(file) if file.serial == rig.serial() => Ok(file),
-        Some(_) => Err("Serial"),
-        None => Err("OwnerFile"),
+    let bytes = state::read_bounded(dir, state::OWNER, state::OWNER_LIMIT)
+        .map_err(|_| Refused::new("owner-file"))?;
+    Ok(bytes.map(|bytes| {
+        let text = (bytes.len() <= state::OWNER_LIMIT)
+            .then(|| std::str::from_utf8(&bytes).ok())
+            .flatten();
+        match text.and_then(OwnerFile::parse) {
+            Some(file) if file.serial == rig.serial() => Ok(file),
+            Some(_) => Err("Serial"),
+            None => Err("OwnerFile"),
+        }
     }))
 }
 
@@ -576,7 +610,11 @@ fn checkpoint<'a, R: CellRig<'a>>(
             entries: entries.len(),
         },
     };
-    state::publish(dir, state::OWNER, file.line().as_bytes()).map_err(failed)?;
+    let line = file.line();
+    if line.len() > state::OWNER_LIMIT {
+        return Err(Cut::new(format!("owner-file {} bytes", line.len())));
+    }
+    state::publish(dir, state::OWNER, line.as_bytes()).map_err(failed)?;
     Ok(file)
 }
 
@@ -587,13 +625,23 @@ pub(crate) fn stop<'a, R: CellRig<'a>>(
     shut(rig, tenure.volume)
 }
 
-/// Zeroing, in order: remove the owner file, attach a driver, write zeros over the metadata units, stop the driver, then rename the soak store's directory aside, sync, and remove it.
+/// A mismatch between `disk.geometry().capacity` and `shape.bytes` preserves the medium, owner file, and soak store.
 pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -> Result<(), Cut> {
-    use crate::storage::{CommandTable, DeviceRange, PoolKind, Terminal};
+    use crate::storage::{CommandTable, DeviceRange, Disk, PoolKind, Terminal};
     let failed = |what: &str, error: std::io::Error| Cut::new(format!("{what} {:?}", error.kind()));
-    state::remove(dir, state::OWNER).map_err(|error| failed("owner-file", error))?;
     let layout = shape.layout().map_err(Cut::new)?;
+    shape.payload(&layout).map_err(Cut::new)?;
     let disk = rig.driver().map_err(|refused| Cut::new(refused.code))?;
+    let capacity = disk.geometry().capacity;
+    let ready = if capacity == shape.bytes {
+        state::remove(dir, state::OWNER).map_err(|error| failed("owner-file", error))
+    } else {
+        Err(Cut::new(format!("capacity {capacity}")))
+    };
+    if let Err(cut) = ready {
+        rig.stop_driver(disk)?;
+        return Err(cut);
+    }
     let arena = rig.arena();
     let mut table = match CommandTable::new(disk, arena, 4, &mut EngineBudget::new(usize::MAX)) {
         Ok(table) => table,

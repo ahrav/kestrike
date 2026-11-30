@@ -286,7 +286,8 @@ nor that a wave is authorized. Every pass prints NOT READY, because a verdict ne
               naming the stated and the rerun's `run_status` and `verdict`. Either seal refusal reads MISSING; a record
               that differs from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING otherwise. A null or
               absent `evidence`, or a directory the game-day judge refuses (its refusal passed on, a wrong-shaped
-              directory or a file over its size limit among them), leaves the record unconfirmed: a grade it would read
+              directory or a file over its size limit among them), or a rerun whose exit contradicts its record's
+              verdict, leaves the record unconfirmed: a grade it would read
               VERIFIED reads UNVERIFIED with that reason. For every other package the record's `verdict` and
               `objectives` are its producer's attestation: the judge checks the record's bindings and reads the outcome
               as stated, and since no script re-derives that outcome, a grade it would read VERIFIED reads UNVERIFIED
@@ -401,6 +402,7 @@ import json
 import os
 import posixpath
 import re
+import selectors
 import shutil
 import signal
 import stat
@@ -568,7 +570,8 @@ RERUN, RERUN_KEYS = "GD-2", {"seal_sha256", "evidence"}
 GAMEDAY_TOOL = "gameday-judge"
 GAMEDAY_COMMAND = ("bash", str(HERE / "tool.sh"))
 IMAGE_LINE = re.compile(rb"sha256 ([0-9a-f]{64})\n")
-REFUSAL_LINE = re.compile(r"gameday-judge: (.*); no record written")
+REFUSAL_LINE = re.compile(r"gameday-judge: (.*); no record written", re.DOTALL)
+REFUSAL_START = re.compile(r"^gameday-judge: ", re.MULTILINE)
 GAMEDAY_JUDGES = {RERUN: GAMEDAY_TOOL}
 if not all(name in (*OWNING, GAMEDAY_TOOL) for name in GAMEDAY_JUDGES.values()):
     raise SystemExit("an owning judge of a game-day package is not a key of the receipt's owning judges: a package "
@@ -2467,7 +2470,8 @@ def confirmation(ev, identity):
     beside the rerun's when a key of the record is absent from the rerun's record, or the reverse, or reads another
     canonical JSON value there. Either seal refusal grades MISSING; a record that differs from the rerun's grades FAILED
     when the rerun reads DISPROVEN and MISSING otherwise. The doubt, which demotes a VERIFIED grade to UNVERIFIED, is
-    the reason no rerun confirms the record: no evidence named, an absent directory, or the judge's refusal of it. A
+    the reason no rerun confirms the record: no evidence named, an absent directory, the judge's refusal of it, or
+    the rerun's exit against its own record's verdict. A
     record the rerun reproduces under the pinned seal gives (None, None)."""
     run, pinned, again = ev["record"], ev["input"]["seal_sha256"], ev["rerun"]
     seal = run.get("seal")
@@ -2500,11 +2504,36 @@ if set(GAMEDAY_CONFIRMS) != set(GAMEDAY_JUDGES):
                      "exactly where a function confirms its run record by that judge's rerun")
 
 
+def exit_code(child, options=0):
+    """The exit code of the started `child`, read by one wait of this process, or None where that wait finds no child:
+    SIGCHLD's disposition discarded the status or another wait took it. `Popen.wait` reads such a child as exit 0.
+    With `options` os.WNOHANG the wait returns at once, and a child that still runs gives None and keeps
+    `child.returncode` None."""
+    try:
+        pid, status = os.waitpid(child.pid, options)
+    except ChildProcessError:
+        child.returncode = 0
+        return None
+    except BaseException:
+        child.kill()
+        child.wait()
+        raise
+    if pid:
+        child.returncode = os.waitstatus_to_exitcode(status)
+    return child.returncode
+
+
 def rerun(evidence, catalog, fis):
     """The game-day judge's record of the evidence directory `evidence` under the parsed game-day catalog and
     fault-injection profiles, as {record, identity, image_sha256}; or {missing: reason} when `evidence` is None or
-    absent, and {missing: reason, image_sha256} when the judge refuses the directory or fails on it, with the judge's
-    refusal passed on. The rerun starts GAMEDAY_COMMAND with no standard input and no deadline and reads the child's
+    absent, and {missing: reason, image_sha256} when the judge refuses the directory, fails on it or exits against its
+    record's verdict. The tool exits 0 on a HELD record and 1 on any other, and a record is admitted at that pair
+    alone. At exit 2 the refusal passed on is the standard error from the first line that starts with
+    `gameday-judge: ` to its end: a name the tool quotes can hold a line feed, and the one line the tool writes
+    ahead of that line, the usage line of a refused command line, quotes no name, so no name moves the refusal's
+    start. The rerun starts GAMEDAY_COMMAND
+    with no standard input, no deadline and neither BASH_ENV nor SHELLOPTS of this process, so the launcher's shell
+    reads no startup file and traces no argument onto standard error, and reads the child's
     wait status itself: a wait that finds no child gives {missing: reason, image_sha256: None}. The launcher builds the
     tool for this call alone, in a directory inside the scratch directory of mode 0700 that this call makes under the
     checkout's `target` and removes; the catalog, the profiles and the tool's record stand there as well.
@@ -2538,25 +2567,28 @@ def rerun(evidence, catalog, fis):
             child = subprocess.Popen((*GAMEDAY_COMMAND, "--fresh-build", build, GAMEDAY_TOOL, f"--evidence={evidence}",
                                       f"--record={written}", f"--catalog={named['catalog']}",
                                       f"--profiles={named['profiles']}", "--identity"),
-                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err)
-            try:
-                child.returncode = code = os.waitstatus_to_exitcode(os.waitpid(child.pid, 0)[1])
-            except ChildProcessError:
-                child.returncode = 0
+                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                     env={name: value for name, value in os.environ.items()
+                                          if name not in ("BASH_ENV", "SHELLOPTS")})
+            if (code := exit_code(child)) is None:
                 return {"missing": "the game-day judge's exit status was lost, so no rerun confirms the record",
                         "image_sha256": None}
             out.seek(0)
             err.seek(0)
-            printed, lines = IMAGE_LINE.fullmatch(out.read()), err.read().decode("utf-8", "backslashreplace").split("\n")
+            printed, said = IMAGE_LINE.fullmatch(out.read()), err.read().decode("utf-8", "backslashreplace")
         image = {"image_sha256": printed.group(1).decode() if printed and code not in (126, 127) else None}
-        if lines[-1] == "":
-            lines.pop()
-        last = lines[-1] if lines else ""
+        said = said[:-1] if said.endswith("\n") else said
+        last = said[said.rfind("\n") + 1:]
         if code == 2:
-            refused = REFUSAL_LINE.fullmatch(last)
+            start = REFUSAL_START.search(said)
+            whole = said[start.start():] if start else last
+            refused = REFUSAL_LINE.fullmatch(whole)
             return {"missing": f"the game-day judge refuses the evidence directory {evidence!r}: "
-                               f"{refused.group(1) if refused else last}", **image}
+                               f"{refused.group(1) if refused else whole}", **image}
         if code in (0, 1) and (record := judged_record(written)):
+            if (code == 0) != (record["verdict"] == "HELD"):
+                return {"missing": f"the game-day judge's exit {code} contradicts its record's verdict "
+                                   f"{record['verdict']}", **image}
             return {"record": record, "identity": {"seal_sha256": record["seal"]["sha256"],
                                                    "run_status": record["run_status"], "verdict": record["verdict"]},
                     **image}
@@ -3267,26 +3299,61 @@ def checkout_commit(lane):
         raise Refusal(f"the checkout's commit cannot be read: {error}") from error
 
 
+def drained(child):
+    """The exit code of the started `child`, as `exit_code` reads it, and the bytes of its standard output and its
+    standard error. The two pipes are read together, each as it has bytes ready, so a child that fills one pipe while
+    the other is read goes on. Once the child has exited, the bytes the pipes hold are taken and the read ends, so a
+    process the child left holding a pipe is not waited for."""
+    pipes, code = (child.stdout, child.stderr), None
+    held = {pipe: bytearray() for pipe in pipes}
+    with selectors.DefaultSelector() as ready:
+        for pipe in pipes:
+            ready.register(pipe, selectors.EVENT_READ)
+        while ready.get_map():
+            if child.returncode is None:
+                code = exit_code(child, os.WNOHANG)
+            keys = ready.select(0.05 if child.returncode is None else 0)
+            for key, _ in keys:
+                if chunk := os.read(key.fd, 1 << 16):
+                    held[key.fileobj] += chunk
+                else:
+                    ready.unregister(key.fileobj)
+            if not keys and child.returncode is not None:
+                break
+    if child.returncode is None:
+        code = exit_code(child)
+    return (code, *(bytes(held[pipe]) for pipe in pipes))
+
+
 def modified_files(root=ROOT):
     """The tracked files of the checkout at `root` that git does not show to hold their commit's bytes: each one that
     differs from the commit in the working tree or in the index, and each one an index flag (assume-unchanged or
     skip-worktree) leaves out of that comparison. Untracked files are left out. A Refusal when git cannot read the
-    checkout."""
+    checkout or the exit status of a git child is lost. Git's two streams are read through pipes until git has exited
+    (`drained`). A name is git's bytes for it turned to text by `os.fsdecode`, so a name that is no UTF-8 is listed,
+    and git's standard error is decoded for a nonzero exit alone, with each byte off UTF-8 escaped."""
     def git(*args):
         try:
-            done = subprocess.run(["git", "--no-optional-locks", "-C", str(root), *args], capture_output=True,
-                                  text=True, check=False)
+            with subprocess.Popen(["git", "--no-optional-locks", "-C", str(root), *args], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as child:
+                try:
+                    code, printed, said = drained(child)
+                except BaseException:
+                    child.kill()
+                    raise
         except OSError as error:
             raise Refusal(f"the checkout's state cannot be read: {error}") from error
-        if done.returncode != 0:
-            raise Refusal(f"the checkout's state cannot be read: git {args[0]} exited {done.returncode}: "
-                          f"{done.stderr.strip()}")
-        return done.stdout
+        if code is None:
+            raise Refusal(f"the checkout's state cannot be read: the exit status of git {args[0]} was lost")
+        if code != 0:
+            raise Refusal(f"the checkout's state cannot be read: git {args[0]} exited {code}: "
+                          f"{said.decode('utf-8', 'backslashreplace').strip()}")
+        return printed
 
     changed = {line[3:] for line in git("status", "--porcelain", "--untracked-files=no").splitlines()}
     # `ls-files -v` tags an entry H when git compares it and with another letter when a flag hides it.
-    hidden = {entry[2:] for entry in git("ls-files", "-v", "-z").split("\0") if entry and entry[0] != "H"}
-    return sorted(changed | hidden)
+    hidden = {entry[2:] for entry in git("ls-files", "-v", "-z").split(b"\0") if entry and entry[:1] != b"H"}
+    return sorted(os.fsdecode(name) for name in changed | hidden)
 
 
 def main(argv=None):

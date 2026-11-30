@@ -25,10 +25,19 @@
 //!   an attach record only while `Zone::opens` admits the host, as `Zone::choose` requires of a new attach; with a
 //!   readable listing the shard otherwise reads `NoEligibleHost` and plans no step.
 //! - ONE-CANDIDATE-PER-SLOT: a census slot keeps its host until that host reads `Lost`, the shard record names it
-//!   owner, or ATTACH-EVIDENCE moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`). `plan` emits
-//!   `Release` for a slot at a stale target when the record names no standby and the slot's host is the record's
-//!   owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume. A live non-owner host with no
-//!   retained `Ended`, `Detach` or `Force` entry keeps the slot.
+//!   owner, or ATTACH-EVIDENCE or DRAIN-YIELDS moves the slot (see ONE-HOST-PER-SLOT in `failover::standbys`).
+//!   `plan` emits `Release` for a slot at a stale target when the record names no standby and the slot's host is
+//!   the record's owner, reads `Lost`, or meets `standbys::own_entry_closed` on the active volume. A live non-owner
+//!   host with no retained `Ended`, `Detach` or `Force` entry keeps the slot.
+//! - DRAIN-YIELDS: the plan gives a draining host no new standby role. `Zone::choose` passes an active host, or the
+//!   draining named standby as the fixed host, which keeps its role and its census entry while it holds a live
+//!   attach. A census slot's host that the directory drains or retires and the record names neither owner nor
+//!   standby takes no attach record, attach request or designation: `Zone::ends` ends its live attach, and the slot
+//!   moves once the end is recorded. Where the host holds no live attach, or one `end_ready` refuses (an entry that
+//!   binds no instance, or a recorded pair under a key other than the entry's that is no spent key), it has failed
+//!   for its slot (`drained`, `Zone::slot_failed`) as a host read `Lost` has: the slot holds no in-flight unit, the
+//!   plan reserves it for another host, or under SLOT-HOST for the live named standby alone, and the attach stays
+//!   live with no end.
 //! - DEVICE-HOLD: `Zone::choose` excludes a host whose report shows a device-failure hold on the shard's active
 //!   volume. A census slot at the record's target that names such a host keeps its in-flight unit, and
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
@@ -40,11 +49,23 @@
 //!   own entry at a new target and a reclaim keep that sum and are held to its entries alone, and a reservation that
 //!   turns the host's designation into its census entry counts once toward each limit.
 //! - DIRECTORY-SCOPE: only directory-listed shards contribute to `inflight`. A census entry of any other shard
-//!   counts toward `Roles::named` for the host it names.
+//!   counts toward `Roles::named` for the host it names. The survey reads the records of listed shards alone, so
+//!   the store judges such an entry: each tick that plans steps gives one of them a `Release` that carries the
+//!   entry as the census holds it, and `Reconciler::release` drops it exactly where `Census::released` does
+//!   (CENSUS-COVERS in `failover::standbys`). The census keeps the entry while the shard's record names a standby
+//!   or holds the entry's `(g, owner, E)`, or while the entry's host, another host than the owner, holds a live
+//!   attach of the active volume and does not read `Lost`. A census holds one entry per shard, so the kept entries
+//!   number at most the shards the directory leaves out. The entries take turns in shard order by the survey's
+//!   tick number, so every entry gets its turn whichever entries the census keeps. `ZoneLoop::actuate` runs the
+//!   release after the steps of the listed shards and after RETIRE-DISPLACED, on a write they leave (ONE-ATTEMPT
+//!   in `zone_loop::actuate`), so a tick charges at most one write for these entries and none that a listed shard
+//!   or a displaced volume's retirement can use. The places FRESH-FIRST counts as freeable are those of listed
+//!   shards.
 //! - ORDER: in-flight steps, fresh need first, by shard; then the `End` and `Detach` steps by shard; then the
 //!   `ReleaseAttach` steps by shard, so each follows every `Attach` and `Detach` of the plan and the listings they
 //!   read; then new reservations, fresh first, then oldest exposure, then the owner with the most shards lacking a
-//!   live named standby, then shard; then releases by shard.
+//!   live named standby, then shard; then releases by shard; then the `Replace` steps (REPLACE); and last the
+//!   release DIRECTORY-SCOPE gives an entry outside the directory, behind every step of a listed shard.
 //! - FRESH-FIRST: `admit` counts a `Need::Fresh` start of a shard with no census entry as refused when the census
 //!   alone stops it: the active volume's health is known, so the start enters the queue; the tick has an in-flight
 //!   unit left under `enroll_inflight_max` when the start is judged; and its candidate passes the tick's tally, the
@@ -112,9 +133,11 @@
 //!   returns on the next tick that counts the neighbor impaired. A hold that outlasts the count is the held
 //!   receipt's, which ONE-STATE reads first.
 //! - HOLDS: the operator hold withholds `RecordAttach`, `Attach` and reservations that need a new attach; the zone
-//!   host hold withholds `RecordAttach` and those reservations. Under either hold a `Replace` runs only when its one
-//!   write is the correlated hold: the start of a held receipt or the latch. A survey whose directory read fails or is refused
-//!   reports the operator hold of the last admitted directory.
+//!   host hold withholds `RecordAttach` and those reservations. Each hold also withholds the `End` by which
+//!   `Zone::crowded` frees a full volume's slot for a new attach; the ends of `Zone::ends` and the steps of
+//!   `Zone::unwinds` run under both. Under either hold a `Replace` runs only when its one write is the correlated
+//!   hold: the start of a held receipt or the latch. A survey whose directory read fails or is refused reports the
+//!   operator hold of the last admitted directory.
 
 use core::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -124,7 +147,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::loss::{self, Decision, Health, Phase, Receipt};
 use crate::failover::reconcile::{end_ready, relist_ready, reservable};
 use crate::failover::records::{
-    EventKind, Host, MAX_ATTACHED, MIN_ERA, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
+    EventKind, Host, MAX_ATTACHED, MIN_ERA, RecordedPair, ShardRecord, VolumeId,
 };
 use crate::failover::report::{
     Gauge, Health as HostHealth, HostReport, Metadata, Phase as OwnerPhase, RecoveryCheck,
@@ -140,7 +163,7 @@ use crate::failover::zone_loop::directory::{
 };
 use crate::failover::zone_loop::evidence::{HostEvidence, VolumeJudgement, loss_run};
 use crate::failover::zone_loop::observe::{
-    Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
+    Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView, active_in,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
@@ -173,7 +196,9 @@ pub enum Step {
         host: Host,
         target: Target,
     },
-    /// `host` and `target` are those of the census entry the plan judged, and `target` differs from the record's.
+    /// `host` and `target` are those of the census entry the plan read. The entry of a shard in the view is one the
+    /// plan judged against the shard's record, whose target differs; the entry of any other shard goes to
+    /// `Reconciler::release` unjudged (DIRECTORY-SCOPE).
     Release {
         shard: Shard,
         host: Host,
@@ -243,6 +268,8 @@ pub struct Plan {
 pub struct Context<'a> {
     pub bounds: &'a ZoneBounds,
     pub now_us: u64,
+    /// The survey's tick number, by which the census entries outside the directory take turns (DIRECTORY-SCOPE).
+    pub tick: u64,
     pub warming: bool,
     pub starts: &'a BTreeMap<(Shard, Host, VolumeId), u64>,
     pub exposure: &'a Exposure,
@@ -287,8 +314,8 @@ fn requests_retirement(entry: &VolumeEntry) -> bool {
 }
 
 /// A recorded-holder hold: a withdrawal for a recorded holder, or a held restart refused `recorded-holder`. A held
-/// attempt of kind `lineage` refused `recorded-holder` failed a device command of the lineage arm, which is a device
-/// hold.
+/// attempt of kind `lineage` refused `recorded-holder` failed a device command of the lineage arm or met a full
+/// registrant table before the arm's bump, which is a device hold.
 fn recorded_holder(entry: &VolumeEntry) -> bool {
     withdrawn(entry.withdrawal) == Withdrawn::RecordedHolder
         || (entry.phase == Some(OwnerPhase::Held)
@@ -412,6 +439,25 @@ pub(super) fn displaced(
     (other && tenure && named()).then_some(slot.host)
 }
 
+/// Whether the directory lists `host` draining or retired.
+fn retiring(view: &ZoneView, host: Host) -> bool {
+    let entry = view.directory.host(host);
+    entry.is_some_and(|entry| entry.state != DirectoryState::Active)
+}
+
+/// DRAIN-YIELDS: whether `host`, draining or retired in the directory, yields the census slot of `records`' shard.
+/// It yields with no live attach of the active volume, and with a live attach that `Zone::ends` would end
+/// (`reclaimable`: the record holds `E > 0` and names the host neither owner nor standby) and `end_ready` refuses,
+/// which takes no end. A live attach `end_ready` admits holds the slot until its end is recorded, and the owner's
+/// and the named standby's live attaches hold it. `Zone::slot_failed` and the reservation's loss evidence
+/// (`Tick::lost` in `zone_loop::actuate`) read this one rule, so the reservation moves the slot the plan read as
+/// failed.
+pub(super) fn drained(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
+    let (record, volume) = (&records.record, &records.active);
+    let unended = reclaimable(record, host) && end_ready(volume, host).is_none();
+    retiring(view, host) && (volume.live(host).is_none() || unended)
+}
+
 fn free(gauge: Gauge) -> u64 {
     match gauge {
         Gauge::Known { used, limit } => limit.get().saturating_sub(used),
@@ -459,6 +505,8 @@ impl Tally {
 
 struct Zone<'a> {
     view: &'a ZoneView,
+    /// The view's shards, ascending by shard, which the standby credit looks a shard's record up in.
+    ordered: &'a [&'a ShardView],
     census: &'a Census,
     bounds: &'a ZoneBounds,
     hosts: BTreeMap<Host, &'a HostView>,
@@ -472,7 +520,12 @@ struct Zone<'a> {
 }
 
 impl<'a> Zone<'a> {
-    fn new(view: &'a ZoneView, census: &'a Census, context: &Context<'a>) -> Self {
+    fn new(
+        view: &'a ZoneView,
+        ordered: &'a [&'a ShardView],
+        census: &'a Census,
+        context: &Context<'a>,
+    ) -> Self {
         let bounds = context.bounds;
         let mut roles: BTreeMap<Host, Roles> = BTreeMap::new();
         for (_, entry) in census.entries() {
@@ -503,6 +556,7 @@ impl<'a> Zone<'a> {
             .collect();
         Self {
             view,
+            ordered,
             census,
             bounds,
             hosts,
@@ -586,7 +640,7 @@ impl<'a> Zone<'a> {
         let owed = || {
             (self
                 .census
-                .pending(shard, report, |held| self.view.active(held)))
+                .pending(shard, report, |held| active_in(self.ordered, held)))
             .saturating_add(tally.owed(view.entry.host))
         };
         let attaches = || room(headroom.attachments, 0) && room(headroom.attachments, owed());
@@ -639,15 +693,12 @@ impl<'a> Zone<'a> {
         })
     }
 
-    fn retiring(&self, host: Host) -> bool {
-        let entry = self.view.directory.host(host);
-        entry.is_some_and(|entry| entry.state != DirectoryState::Active)
-    }
-
-    fn slot_failed(&self, volume: &VolumeRecord, host: Host) -> bool {
+    /// Whether `host` has failed for the census slot of `records`' shard: it reads `Lost`, its own entries close its
+    /// attach of the active volume, or it yields the slot under DRAIN-YIELDS (`drained`).
+    fn slot_failed(&self, records: &ShardRecords, host: Host) -> bool {
         self.lost(host)
-            || standbys::own_entry_closed(volume, host)
-            || (volume.live(host).is_none() && self.retiring(host))
+            || standbys::own_entry_closed(&records.active, host)
+            || drained(self.view, records, host)
     }
 
     /// Whether the shard's census slot holds an in-flight unit of `enroll_inflight_max`: the slot is at the record's
@@ -672,7 +723,7 @@ impl<'a> Zone<'a> {
         };
         self.census.slot(record.shard).is_some_and(|slot| {
             slot.target == Target::of(record)
-                && !self.slot_failed(volume, slot.host)
+                && !self.slot_failed(records, slot.host)
                 && (record.standby != Some(slot.host) || enrolling(slot.host))
                 && !self.stalled(records)
         })
@@ -683,7 +734,7 @@ impl<'a> Zone<'a> {
     fn stalled(&self, records: &ShardRecords) -> bool {
         self.displaced(records).is_some_and(|host| {
             records.active.live(host).is_none()
-                && !self.slot_failed(&records.active, host)
+                && !self.slot_failed(records, host)
                 && (self.choose(records, Need::Standby, Some(host), &Tally::default())).is_err()
         })
     }
@@ -936,7 +987,7 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let volume = &records.active;
         let slot = self.census.slot(record.shard);
-        let failed = |host| self.slot_failed(volume, host) || ends.contains(&host);
+        let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
         let named = (record.standby).filter(|&standby| {
             slot.is_none() && volume.live(standby).is_some() && !self.lost(standby)
         });
@@ -958,7 +1009,7 @@ impl<'a> Zone<'a> {
         let target = Target::of(record);
         let blocked = |state, blocker| (state, Some(blocker), Work::Idle, None);
         let slot = self.census.slot(shard);
-        let failed = |host| self.slot_failed(volume, host) || ends.contains(&host);
+        let failed = |host| self.slot_failed(records, host) || ends.contains(&host);
         let displaced = self.displaced(records);
         let incumbent = self.incumbent(records, ends);
         if incumbent.is_some_and(|host| self.unconfirmed(record, host)) {
@@ -1085,8 +1136,9 @@ impl<'a> Zone<'a> {
         let record = &records.record;
         let shard = record.shard;
         let none = |blocker| (ShardState::NoCandidate, blocker, None);
-        // A draining named standby keeps its role, so it takes back its shard's census entry.
-        let keeps = |host| fixed == Some(host) && record.standby == Some(host);
+        // A draining named standby keeps its role, so it takes back its shard's census entry. DRAIN-YIELDS leaves no
+        // other draining host as `fixed`: such a slot host has failed for its slot or is among the tick's ends.
+        let keeps = |host| fixed == Some(host);
         let mut hosts: Vec<&HostView> = (self.view.hosts.iter())
             .filter(|view| {
                 let state = view.entry.state;
@@ -1162,7 +1214,7 @@ impl<'a> Zone<'a> {
     fn ends(&self, records: &ShardRecords) -> Vec<Host> {
         let record = &records.record;
         let volume = &records.active;
-        let retiring = |host| self.retiring(host);
+        let retiring = |host| retiring(self.view, host);
         (volume.live_attaches())
             .filter(|&(_, host)| reclaimable(record, host))
             .filter(|&(_, host)| self.lost(host) || retiring(host) || self.stuck(records, host))
@@ -1219,7 +1271,7 @@ impl<'a> Zone<'a> {
             let pinned = |held: &RecordedPair| held.host == host && held.attach == seq;
             freed.active.pairs.retain(|held| !pinned(held));
         }
-        let failed = |host| self.slot_failed(volume, host);
+        let failed = |host| self.slot_failed(records, host);
         let slot = self.census.slot(record.shard);
         let displaced = self.displaced(records);
         let incumbent = self.incumbent(records, ends);
@@ -1410,7 +1462,7 @@ impl<'a> Zone<'a> {
         let headroom = report.host.headroom;
         let owed = (self
             .census
-            .pending(shard, report, |held| self.view.active(held)))
+            .pending(shard, report, |held| active_in(self.ordered, held)))
         .saturating_add(extra as u64);
         room(headroom.recovery, 0)
             && room(headroom.attachments, 0)
@@ -1625,6 +1677,25 @@ impl<'a> Zone<'a> {
         }
         steps
     }
+
+    /// DIRECTORY-SCOPE: the release of one census entry whose shard is outside the view, `None` when the view holds
+    /// the shard of every census entry. Of `n` such entries in shard order, the survey of tick number `tick` asks
+    /// for entry `tick % n`, so `n` surveys in a row over one census ask for each entry once.
+    fn release_outside(&self, tick: u64) -> Option<Step> {
+        let listed = |shard: Shard| {
+            (self.ordered)
+                .binary_search_by_key(&shard, |held| held.shard)
+                .is_ok()
+        };
+        let outside = || (self.census.entries()).filter(|&(shard, _)| !listed(shard));
+        let turn = tick.checked_rem(outside().count() as u64)?;
+        let (shard, entry) = outside().nth(turn as usize)?;
+        Some(Step::Release {
+            shard,
+            host: entry.host,
+            target: entry.target,
+        })
+    }
 }
 
 /// What [`Zone::admit`] decided: the attach starts it admitted, the `Need::Fresh` starts the census alone refused,
@@ -1720,7 +1791,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
             return idle(holds, shards.collect(), 0);
         }
     };
-    let zone = Zone::new(view, census, context);
+    let zone = Zone::new(view, &ordered, census, context);
     let slot_held = |shard: Shard| census.slot(shard).is_some_and(|slot| !zone.lost(slot.host));
     let mut inflight = 0;
     let mut bare = 0;
@@ -1891,6 +1962,7 @@ pub fn plan(observation: &Observation, context: &Context<'_>) -> Plan {
     steps.extend(releases);
     let replaces = zone.replacements(&ordered, &shards, (holds, &steps));
     steps.extend(replaces);
+    steps.extend(zone.release_outside(context.tick));
     Plan {
         steps,
         shards,
@@ -1985,6 +2057,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let context = Context {
             bounds: &self.bounds,
             now_us,
+            tick: memory.tick,
             warming,
             starts: &memory.starts,
             exposure: &memory.exposure,

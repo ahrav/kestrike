@@ -84,13 +84,6 @@ impl Deadlines {
     }
 
     /// Sleeps one poll, cut at the earliest of `deadlines` and the run's deadline.
-    ///
-    /// # Errors
-    ///
-    /// A reading's system error, before any sleep; the signal a stored signal under an armed record
-    /// raises, read before the sleep's range is checked; [`Failure::Refused`] for a sleep past
-    /// 2^63 - 1 nanoseconds, the range of the clock's sleep, with no sleep; the signal an armed record
-    /// raised in the sleep.
     pub fn nap(
         &self,
         clocks: &mut impl Clocks,
@@ -108,7 +101,7 @@ impl Deadlines {
         let length = duration(limit);
         record.read()?;
         if length > Duration::from_nanos(i64::MAX.unsigned_abs()) {
-            return Err(Failure::Refused(Text::from(format!(
+            return Err(Failure::Overflow(Text::from(format!(
                 "a sleep of {limit} s passes the range of the clock's sleep"
             ))));
         }
@@ -118,11 +111,6 @@ impl Deadlines {
 
     /// The limit of one call cut at `deadline` and the run's deadline, or none where it is zero or
     /// less.
-    ///
-    /// # Errors
-    ///
-    /// A reading's system error; [`Failure::Refused`] for a limit whose [`duration`] passes
-    /// 2,147,483,647 ms, the range of the call's timeout.
     pub fn limit(
         &self,
         clocks: &impl Clocks,
@@ -140,7 +128,7 @@ impl Deadlines {
         }
         let length = duration(limit);
         if length > Duration::from_millis(CALL_MILLISECONDS) {
-            return Err(Failure::Refused(Text::from(format!(
+            return Err(Failure::Overflow(Text::from(format!(
                 "a call of {limit} s passes the range of the call's timeout"
             ))));
         }
@@ -154,12 +142,15 @@ const CALL_MILLISECONDS: u64 = 2_147_483_647;
 /// Makes one call of `words` through `seam` under [`Deadlines::limit`] at `deadline`: none without a
 /// call where the limit is zero or less, else the seam's reply, with a reply of JSON `null` read as
 /// none. At entry and after [`Deadlines::limit`] returns, an armed `record` raises a stored signal,
-/// taking precedence over a limit error or `Ok(None)` and skipping the seam call.
+/// taking precedence over a limit error or `Ok(None)` and skipping the seam call. For a limit past
+/// the range of the call's timeout, `call` asks [`Seam::starts`]: a start that failed is none, as it
+/// is for every other call, and a child that started is killed and reaped before the limit's
+/// [`Failure::Overflow`] returns.
 ///
 /// # Errors
 ///
-/// `call` propagates the signal raised by `record.read()` and errors from [`Deadlines::limit`] and
-/// [`Seam::call`].
+/// `call` propagates the signal raised by `record.read()` and errors from [`Deadlines::limit`],
+/// [`Seam::starts`] and [`Seam::call`].
 pub fn call(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
@@ -168,9 +159,20 @@ pub fn call(
     deadline: Option<f64>,
 ) -> Result<Option<Value>, Failure> {
     record.read()?;
+    seam.command()?;
     let limit = deadlines.limit(seam.clocks(), deadline);
     record.read()?;
-    let Some(limit) = limit? else {
+    let limit = match limit {
+        Err(overflow @ Failure::Overflow(_)) => {
+            return if seam.starts(record, words)? {
+                Err(overflow)
+            } else {
+                Ok(None)
+            };
+        }
+        limit => limit?,
+    };
+    let Some(limit) = limit else {
         return Ok(None);
     };
     Ok(seam
