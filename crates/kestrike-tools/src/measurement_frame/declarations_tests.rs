@@ -253,25 +253,19 @@ fn a_child_past_its_limit_is_ended_and_reaped() {
     );
     let sources = Sources::new(scratch.0.clone(), scratch.0.clone(), environ())
         .with_python(python.clone().into())
-        .with_limit(Duration::from_millis(300));
+        .with_limit(Duration::from_secs(2));
     let started = Instant::now();
     let found = python_declarations(&sources, "x = 1\n");
     let took = started.elapsed();
     assert_eq!(
         fault(found),
-        format!(
-            "{} did not run: timed out after 0.3 seconds",
-            named(&python)
-        )
+        format!("{} did not run: timed out after 2 seconds", named(&python))
     );
     assert!(
-        took >= Duration::from_millis(300) && took < Duration::from_secs(20),
+        took >= Duration::from_secs(2) && took < Duration::from_secs(20),
         "{took:?}"
     );
-    let ended = pid_in(&pid).expect(
-        "the stand-in wrote its process id before the limit of 300 ms; a start slower than that \
-         under load leaves no id",
-    );
+    let ended = pid_in(&pid).expect("the stand-in wrote its process id before the limit of 2 s");
     assert!(reaped(ended), "the process {ended} is gone and reaped");
     fs::remove_file(&pid).expect("the first process id is removed");
     let mut held = Held(Some(
