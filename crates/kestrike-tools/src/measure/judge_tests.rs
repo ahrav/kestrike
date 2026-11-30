@@ -422,7 +422,16 @@ fn a_measure_of_more_rows_than_its_limit_is_refused_wherever_it_is_counted() {
     made.rows(2).clear();
     assert_eq!(made.within(3), rows("fill-throughput", 8));
     made.rows(0).clear();
-    assert_eq!(made.within(1), rows("first-recovered-hit", 2));
+    assert_eq!(made.within(1), rows("origin-load", 2));
+    assert_eq!(made.within(2), rows("refill-time", 8));
+    let mut hits_alone = self::made();
+    for phase in 0..3 {
+        hits_alone.rows(phase).clear();
+    }
+    *hits_alone.rows(3) = (3..6)
+        .map(|key| row(7_000_100, 7_100_000 + key, "get", key, LARGE, "hit"))
+        .collect();
+    assert_eq!(hits_alone.within(2), rows("first-recovered-hit", 3));
     made.rows(3)
         .push(row(7_000_100, 8_000_000, "fill", 12, LARGE, "refused"));
     assert_eq!(made.within(2), rows("origin-load", 3));
