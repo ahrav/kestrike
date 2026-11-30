@@ -43,7 +43,9 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         let _ = writeln!(err, "{NAME}: {note}");
     }
     let lines = verdict.lines().iter();
-    let text: String = lines.map(|line| format!("{}\n", line.render(&kind))).collect();
+    let text: String = lines
+        .map(|line| format!("{}\n", line.render(&kind)))
+        .collect();
     let written = io::stdout()
         .as_fd()
         .try_clone_to_owned()
@@ -64,15 +66,10 @@ fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
     let workload =
         Workload::read(&bytes).map_err(|refusal| named(&paths.workload, refusal.to_string()))?;
     let targets = match &paths.targets {
-        Some(path) => {
-            let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, &judge::MEASURES)
-                .map_err(|refusal| named(path, refusal.to_string()))?;
-            if targets.kind() != workload.kind() {
-                let reason = "names another kind than the workload file".to_owned();
-                return Err(named(path, reason));
-            }
-            Some(targets)
-        }
+        Some(path) => Some(
+            Targets::read(&read(path, FILE_MAX_BYTES)?, workload.kind())
+                .map_err(|refusal| named(path, refusal.to_string()))?,
+        ),
         None => None,
     };
     let bytes = read(&paths.input, SAMPLES_MAX_BYTES)?;
@@ -81,7 +78,7 @@ fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
     let verdict = judge::judge(&workload, &samples)
         .map_err(|refusal| named(&paths.input, refusal.to_string()))?;
     let verdict = match &targets {
-        Some(targets) => verdict.select(targets, &judge::MEASURES),
+        Some(targets) => verdict.select(targets),
         None => verdict,
     };
     Ok((verdict, workload.kind().to_owned()))

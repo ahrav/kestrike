@@ -52,10 +52,15 @@ impl Scratch {
 #[cfg(target_os = "linux")]
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for entry in fs::read_dir(&self.0).expect("the scratch directory lists") {
-            fs::remove_file(entry.expect("an entry").path()).expect("the file is removed");
+        let removed = fs::read_dir(&self.0).and_then(|entries| {
+            for entry in entries {
+                fs::remove_file(entry?.path())?;
+            }
+            fs::remove_dir(&self.0)
+        });
+        if !std::thread::panicking() {
+            removed.expect("the scratch directory is removed");
         }
-        fs::remove_dir(&self.0).expect("the scratch directory is removed");
     }
 }
 
@@ -87,7 +92,7 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
 fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let scratch = Scratch::new();
     let two = r#"{"kind": "made", "targets": [
-        {"target": "made.origin-load"}, {"target": "made.hit-throughput"}
+        {"target": "made.origin-load"}, {"target": "made.raw-read-p50"}, {"target": "made.hit-throughput"}
     ]}"#;
     let two = scratch.file("two.json", two.as_bytes());
     let run = samples(&["--targets", &two]);
@@ -99,6 +104,7 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
         .collect();
     assert_eq!(targets, ["made.hit-throughput", "made.origin-load"]);
     assert!(stderr(&run).contains("made.refill-time: left out"));
+    assert!(!stderr(&run).contains("raw-read-p50"));
     let empty = scratch.file("empty.json", br#"{"kind": "made", "targets": []}"#);
     let run = samples(&["--targets", &empty]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
