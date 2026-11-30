@@ -4,12 +4,29 @@
 //!
 //! The device locks: one exclusive lock per PCI address. Every holder of a
 //! device lock, an owner's bind or release or a running SPDK driver, must use
-//! the same lock directory for host-wide device exclusion. The directory must
-//! have all group and other permission bits cleared, which restricts
-//! unprivileged directory traversal to the directory's owner.
+//! the same lock directory for host-wide device exclusion. Each acquisition
+//! opens the lock directory once and checks through that descriptor that it
+//! is a directory, that its mode has all group and other permission bits
+//! cleared, and that its owner matches the owner of `/proc/self`. It opens
+//! the lock entry relative to the same descriptor, which binds the lookup to
+//! the checked directory. With those bits clear, a process adds, removes or
+//! replaces an entry there only as the directory's owner or with a
+//! capability that overrides file permissions.
+//!
+//! The type, mode and owner checks cover the lock directory alone and govern
+//! acquisition: a held lock stays held whatever mode or owner the directory
+//! takes while it is held. The caller must protect the lock directory's
+//! ancestors against replacement: a user who can replace an ancestor can
+//! redirect the lock path to another directory, which passes the check only
+//! when its owner matches the owner of `/proc/self` and its group and other
+//! permission bits are clear. A binder and a driver share a lock directory
+//! only when its owner matches each process's `/proc/self` owner. Each
+//! process must satisfy the owner check even when a capability grants it
+//! access to the lock entry.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -109,37 +126,64 @@ pub struct DeviceLock {
 }
 
 impl DeviceLock {
-    /// Takes `bdf`'s lock in `dir` without waiting. A `dir` that is not
-    /// already a directory goes through recursive creation with mode
-    /// `0o700` first.
+    /// Acquires `bdf`'s lock in `dir` if `dir` passes the permission checks and its owner matches the owner of
+    /// `/proc/self`.
+    ///
+    /// If the first directory open fails, `acquire` requests recursive creation with mode `0o700` and retries the
+    /// open after successful creation. The lookup of `<bdf>.lock` starts at the checked directory's descriptor,
+    /// through its `/proc/self/fd` path; `bdf` must be one path component, as a PCI address is.
     ///
     /// # Errors
     ///
-    /// Creation errors propagate before validation: an existing regular
-    /// file, a dangling symlink or a symlink to a non-directory yields
-    /// `AlreadyExists`. Returns `PermissionDenied` when validation finds a
-    /// non-directory, such as a symlink to a directory, or group/other
-    /// permission bits. `WouldBlock` while another holder has the lock.
-    /// `acquire` returns `PermissionDenied` for an opened non-regular lock entry such as a FIFO with a reader, and `ENXIO` for a FIFO without a reader.
-    /// An initial metadata error leads to creation. Metadata errors after
-    /// creation, open errors, and other locking errors propagate; opening a
-    /// symlink lock file yields `ELOOP`.
+    /// - The metadata read of `/proc/self` runs before `dir` is touched, and its error propagates, as on a host
+    ///   with no procfs mounted at `/proc`.
+    /// - Creation errors propagate: an existing regular file, a dangling symlink or a symlink to a non-directory at
+    ///   `dir` yields `AlreadyExists`.
+    /// - `PermissionDenied`, before any lock entry is opened or made, when the open after creation finds a
+    ///   symlink to a directory, or when the descriptor's metadata shows a non-directory, any group or other
+    ///   permission bit, or an owner other than the owner of `/proc/self`. Other errors of the open after creation,
+    ///   and metadata errors, propagate.
+    /// - `WouldBlock` while another holder has the lock. `PermissionDenied` for an opened non-regular lock entry
+    ///   such as a FIFO with a reader, `ENXIO` for a FIFO without a reader and `ELOOP` for a symlink lock entry;
+    ///   other open and locking errors propagate.
     pub fn acquire(dir: &Path, bdf: &str) -> io::Result<Self> {
-        let meta = match fs::symlink_metadata(dir) {
-            Ok(meta) if meta.is_dir() => meta,
-            _ => {
+        let owner = fs::metadata("/proc/self")?.uid();
+        Self::acquire_owned_by(dir, bdf, owner)
+    }
+
+    fn acquire_owned_by(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
+        let held = match open_directory(dir) {
+            Ok(held) => held,
+            Err(_) => {
                 DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-                fs::symlink_metadata(dir)?
+                open_directory(dir).map_err(|error| match error.raw_os_error() {
+                    Some(libc::ENOTDIR | libc::ELOOP) => io::ErrorKind::PermissionDenied.into(),
+                    _ => error,
+                })?
             }
         };
-        if !meta.is_dir() || meta.mode() & 0o077 != 0 {
+        let meta = held.metadata()?;
+        if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != owner {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let mut path = PathBuf::with_capacity(dir.as_os_str().len() + bdf.len() + "/.lock".len());
-        path.push(dir);
-        path.push(bdf);
-        path.as_mut_os_string().push(".lock");
-        let file = lock_file(&path, 0o600)?;
+        let path = format!("/proc/self/fd/{}/{bdf}.lock", held.as_raw_fd());
+        let file = lock_file(Path::new(&path), 0o600)?;
         Ok(Self { _file: file })
     }
+
+    /// [`acquire`](Self::acquire) with `owner` as the expected owner, so a test can exercise owner-mismatch
+    /// rejection on its own directory by supplying a different UID.
+    #[cfg(test)]
+    pub(super) fn acquire_expecting_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
+        Self::acquire_owned_by(dir, bdf, owner)
+    }
+}
+
+/// Opens `dir` as a path descriptor of a directory: a symlink at `dir` fails with `ENOTDIR` or `ELOOP`, and
+/// `O_PATH` opens a caller's directory whose mode withholds read permission, such as `0o300`.
+fn open_directory(dir: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
 }

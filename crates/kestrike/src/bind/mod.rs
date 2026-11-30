@@ -91,8 +91,9 @@
 //!   A bind takes each device's [`DeviceLock`] once, before it checks the
 //!   other owners' records, and holds it through the record's publication
 //!   and the driver move, and each restore holds it too, so two binds naming
-//!   one device move it at most once. The device lock directory must have
-//!   all group and other permission bits cleared. A bind refuses a device
+//!   one device move it at most once. The device lock directory must be
+//!   owned by the owner of `/proc/self`, with all group and other permission
+//!   bits cleared. A bind refuses a device
 //!   that another owner's directory, when given, records. A release takes
 //!   every recorded device's lock, then refuses when a given other owner's
 //!   directory records one of those devices, before it restores anything.
@@ -101,6 +102,10 @@
 //!   container runtime's tmpfs and bind mounts are, shows the mount's text
 //!   or entries there, so a bind and a release resolve every such path
 //!   through [`Host::shown`] and refuse a covered one as unreadable. The
+//!   device lock's two reads, the owner of `/proc/self` and the lock entry
+//!   under `/proc/self/fd`, name `/proc/self` by its fixed path outside
+//!   [`Host::shown`]: a mount over `/proc` determines which owner and lock
+//!   entry the device lock reads. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes
@@ -149,6 +154,8 @@ mod kind_tests;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
+#[cfg(test)]
+mod lock_directory_tests;
 #[cfg(test)]
 mod lock_link_tests;
 mod mappings;

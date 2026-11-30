@@ -94,7 +94,7 @@ pub struct DeviceState {
 /// Why a bind or release refused or failed.
 #[derive(Debug)]
 pub enum BindError {
-    /// Opening the owner lock file fails; a bind, release, or state-directory owner holds the owner lock (`WouldBlock`); another bind holds a requested device's lock; or the device lock directory is a link or grants group or other users access.
+    /// Opening the owner lock file fails; a bind, release, or state-directory owner holds the owner lock (`WouldBlock`); another bind holds a requested device's lock; or the device lock directory is a link, grants group or other users access, or has an owner other than the owner of `/proc/self`.
     Lock(io::Error),
     /// Another owner's state directory records the device at this address.
     OtherOwner {
