@@ -31,8 +31,10 @@ Pull requests and pushes to `main` run, in dependency order:
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
 
-Receipt self-tests run in a pool of at most eight processes, capped by the
-available CPUs; a failed worker or interrupted pool fails the check. Hardware
+Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
+runner's affinity mask. A CPU-time quota leaves that mask and the count as
+they are; `--workers` lowers the count. Each case may start child processes.
+A failed worker or interrupted pool fails the check. Hardware
 harness tests stay serial because their cancellation scenarios create
 independent process sessions. Pull requests and pushes run the hardware
 harness's mappings, host-fact, readiness, and stop-proof smoke checks; the

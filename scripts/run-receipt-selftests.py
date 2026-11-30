@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run receipt self-tests with at most eight concurrent cases and ordered output."""
+"""Run receipt self-tests with at most 8 concurrent cases and ordered output."""
 
 import argparse
 import contextlib
