@@ -1,3 +1,8 @@
+//! A SIGINT, SIGTERM or SIGHUP sent to the tool while a judge runs ends the tool with status 128 plus the
+//! signal's number and both streams empty; the judge ends and its scratch tree is removed. A SIGTERM
+//! pending at the tool's start ends it with 143 ahead of the first judge. A SIGKILL ends the tool alone:
+//! the judge and its scratch tree remain, and the case ends that judge itself.
+
 use std::os::unix::process::CommandExt;
 
 use super::{ANSWER, Judge, Tree, WAIT, Watch, adopting, defaulted, finished, started, waited};

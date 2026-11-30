@@ -1163,20 +1163,41 @@ fn the_legal_profile_admits_no_hostile_kind_and_a_hostile_run_names_its_kind() {
         };
         assert_eq!(refused.map(|_| ()), Err(expected), "{scenario:?}");
     }
+    // A kill arm is a kill fault of the store under each action that carries a store arm: an armed request, an armed
+    // write, and the arm of a host's next owner-process incarnation.
     for arm in [Arm::LostWrite, Arm::DoubleWin, Arm::StaleCurrentRead] {
-        let episode = Episode {
-            trigger: Trigger::AtTime(0),
-            scope: vec![0],
-            action: Action::Store(arm),
-            heal: None,
-        };
-        assert_eq!(Kind::of(&episode), Kind::Hostile(Hostile::StoreKill));
-        let faults = Faults::new(vec![episode], 6);
-        let refused = faults.admit(Profile::Legal).unwrap_err();
-        let kind = Kind::Hostile(Hostile::StoreKill);
-        assert_eq!((refused.episode, refused.kind), (0, kind));
-        assert_eq!(faults.admit(Profile::Arm(Hostile::StoreKill)), Ok(()));
+        for action in [
+            Action::Store(arm),
+            Action::StoreWrite(arm),
+            Action::RestartArm(arm),
+        ] {
+            let episode = Episode {
+                trigger: Trigger::AtTime(0),
+                scope: vec![0],
+                action: action.clone(),
+                heal: None,
+            };
+            let kind = Kind::Hostile(Hostile::StoreKill);
+            assert_eq!(Kind::of(&episode), kind, "{action:?}");
+            let faults = Faults::new(vec![episode], 6);
+            let refused = faults
+                .admit(Profile::Legal)
+                .map_err(|refused| (refused.episode, refused.kind));
+            assert_eq!(refused, Err((0, kind)), "{action:?}");
+            let armed = faults.admit(Profile::Arm(Hostile::StoreKill));
+            assert_eq!(armed, Ok(()), "{action:?}");
+        }
     }
+    // A write arm that kills nothing is a store arm, which the legal profile admits.
+    let timeout = Episode {
+        trigger: Trigger::AtTime(0),
+        scope: vec![0],
+        action: Action::StoreWrite(Arm::Timeout { commit: false }),
+        heal: None,
+    };
+    assert_eq!(Kind::of(&timeout), Kind::StoreArm);
+    let admitted = Faults::new(vec![timeout], 6).admit(Profile::Legal);
+    assert_eq!(admitted, Ok(()), "a write arm that times out");
     for scenario in [
         Scenario::HostLoss,
         Scenario::PartitionLoss,
@@ -3747,8 +3768,9 @@ fn a_crash_that_drops_a_rising_tenure_counts_no_withdrawal() {
 /// completion counters with one command pending while H0 stays healthy and no fault runs. Every other host's detector
 /// reads H0 `Dead` with a gray failure, which needs a second observer class, and the fleet's probers all vote in one
 /// class, so the arbiter declines with `GrayNeedsSecondClass`: no detector publishes a nomination, no takeover starts,
-/// and H0 keeps its three shards. No credit is claimed for gray recovery. Sibling: H0's crash in the host-loss case
-/// nominates and takes the three shards over on the same layout.
+/// and H0 keeps its three shards. No credit is claimed for gray recovery: the counts of repair demands and of refused
+/// inputs stay 0, and the credit reads the takeover witness missing, as it does only while every rule holds. Sibling:
+/// H0's crash in the host-loss case nominates and takes the three shards over on the same layout.
 #[test]
 fn a_flat_progress_owner_reads_gray_and_no_detector_nominates_it() {
     let config = Config::host_loss(1).hostile(Plant::FlatProgress, 0);
@@ -3762,12 +3784,19 @@ fn a_flat_progress_owner_reads_gray_and_no_detector_nominates_it() {
     assert_eq!(log.gray.iter().copied().collect::<Vec<_>>(), gray);
     assert_eq!((log.nominations, log.addressed), (0, 0));
     assert!(log.takeovers.is_empty());
+    assert_eq!((log.repair_demands, log.refused), (0, 0));
     assert!(log.exempt.is_empty(), "H0 stays healthy");
     for at in 0..3 {
         let recoveries = &report.shards[at].recoveries;
         assert_eq!(recoveries.len(), 1, "s{at} keeps its boot tenure");
         assert_eq!(recoveries[0].host.get(), 1001);
     }
+    assert_eq!(
+        report.credit(),
+        Verdict::Unrun(hosts::TAKEOVERS),
+        "{}",
+        report.summary()
+    );
 }
 
 /// The flat-progress plant changes a run only through a tenure status it publishes with frozen counters. H1 owns no
@@ -3801,16 +3830,21 @@ fn h3_takeovers(report: &Report) -> [Recovered; 2] {
 /// passes for both. Both takeovers serve their full sweeps. Roots 1 and 2 give the same result. H3's two loads
 /// overlap: the second bring-up starts while the first is in progress (`overlapped`), and the round loop steps both
 /// in the same rounds. Each owner's limiter drains its own part of the host's share, so each load meets its own
-/// refused charges.
+/// refused charges. H3 loads s0, s1 and s3 once each and its sum of largest loads is 65,536 bytes, twice its share,
+/// and no host's sum is larger. The boot loads of s4 on H2 and s5 on H4, each its host's one owner with the whole
+/// 32 KiB as its part, report a refused window too.
 #[test]
 fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_and_still_loads_warm()
  {
+    const H2: u64 = 1003;
+    const H4: u64 = 1005;
     for root in [1, 2] {
         let limited = passing(&Config::limited(root));
         assert!(limited.hosts.overlapped >= 1, "{}", limited.summary());
         let loads = h3_takeovers(&limited);
         for (at, recovery) in loads.iter().enumerate() {
             assert_eq!(recovery.share.bytes, 32_768, "root {root} s{at}");
+            assert!(recovery.saturated > 0, "root {root} s{at}: {recovery:?}");
             assert!(
                 recovery
                     .sweep
@@ -3822,6 +3856,17 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
         assert_eq!(met, Verdict::Pass, "root {root}");
         let within = &limited.verdicts.within_share;
         assert_eq!(within, &Verdict::Pass, "root {root}");
+        let used = &limited.evidence.host_use;
+        let h3 = used.iter().find(|used| used.host.get() == H3);
+        assert_eq!(h3.map(|used| used.peak_bytes), Some(65_536), "root {root}");
+        let most = used.iter().map(|used| used.peak_bytes).max();
+        assert_eq!(most, Some(65_536), "root {root}: {used:?}");
+        for (at, host) in [(4, H2), (5, H4)] {
+            let boot = limited.shards[at].recoveries[0];
+            let alone = (boot.host.get(), boot.share.owners);
+            assert_eq!(alone, (host, 1), "root {root} s{at}");
+            assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+        }
     }
 }
 
@@ -4326,20 +4371,28 @@ fn a_shard_that_returns_twice_acknowledges_an_invalidate_at_each_return() {
 }
 
 /// Under `Config::host_loss`'s 4 MiB share the limiter admits every charge of the same two takeovers, so each
-/// reports zero windows with a refused charge and fails the limiter check by its rule, on roots 1 and 2. The check
+/// reports zero windows with a refused charge and fails the limiter check by its rule, on roots 1 and 2. A list
+/// that holds one of them beside a refused load of the limited shape fails by the same rule with the unrefused load
+/// first and with it last, and the failure names that load's 4 MiB share, not the refused load's 32 KiB. The check
 /// is unrun over no load.
 #[test]
 fn host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charge() {
     let unrefused = "a recovery load met no share window whose limiter refused a charge";
     for root in [1, 2] {
         let unlimited = passing(&Config::host_loss(root));
+        let [refused, _] = h3_takeovers(&passing(&Config::limited(root)));
+        assert_eq!(refused.share.bytes, 32_768, "root {root}");
+        assert!(refused.saturated > 0, "root {root}: {refused:?}");
+        let rule = Verdict::Fail(unrefused, format!("host {H3} share 4194304 over 3"));
         for (at, free) in h3_takeovers(&unlimited).iter().enumerate() {
-            assert_eq!(free.share.bytes, SHARE_BYTES, "root {root} s{at}");
+            assert_eq!(free.share.bytes, 4_194_304, "root {root} s{at}");
             assert_eq!(free.saturated, 0, "root {root} s{at}: {free:?}");
             let failed = oracles::meets_limiter(std::slice::from_ref(free));
-            let at_host = format!("host {H3} share {SHARE_BYTES} over 3");
-            let rule = Verdict::Fail(unrefused, at_host);
             assert_eq!(failed, rule, "root {root} s{at}");
+            let last = oracles::meets_limiter(&[refused, *free]);
+            assert_eq!(last, rule, "root {root} s{at} after a refused load");
+            let first = oracles::meets_limiter(&[*free, refused]);
+            assert_eq!(first, rule, "root {root} s{at} before a refused load");
         }
     }
     let unrun = Verdict::Unrun("no recovery load was judged against its limiter");
@@ -5225,7 +5278,11 @@ fn unrefused_hold_observed(
 
 /// A returned host's restart that holds queues no next incarnation, so the return reads as still to run
 /// (`Fleet::returning`) only from the round the hold's rerun is queued. H3's restart of s3 after its return holds at
-/// a bump that times out; the rerun's tenure then rises, and the return is complete once its session is active.
+/// a bump that times out. The rerun's first turn finds H3's tenure slot taken: the turn counts as unslotted, and the
+/// rerun stays queued as the return's. At its next turn the rerun's tenure rises, and the return is complete once its
+/// session is active. The zone's settlement follows the same reading, with the fleet's down list empty: the zone
+/// settles while the hold's rerun is still to be queued, waits from the round the rerun is queued, and settles in
+/// the round the rerun ran.
 #[test]
 fn a_returned_host_s_held_restart_reads_as_returning_once_its_rerun_is_queued() {
     let config = Config::host_loss(1);
@@ -5254,14 +5311,38 @@ fn a_returned_host_s_held_restart_reads_as_returning_once_its_rerun_is_queued() 
     returned.expect("a restart that stops on no wait");
     assert!(fleet.cells[at].held.iter().any(|(of, _)| *of == member));
     assert!(fleet.returning.is_empty(), "{:?}", fleet.returning);
+    // The down list is empty, so the queued returns alone decide the settlement, and a hold joins them with its rerun.
+    assert!(fleet.zone_log.down.is_empty());
+    fleet.returned_at = Some(fleet.round);
+    fleet.zone_settled(&live);
+    assert_eq!(fleet.zone_log.settled_in, Some(0));
+    // The log keeps its first settlement; cleared, it shows what each later round reads.
+    fleet.zone_log.settled_in = None;
 
     fleet.rerun_held(at);
     assert!(fleet.returning.contains(&(at, member)));
+    fleet.zone_settled(&live);
+    assert_eq!(fleet.zone_log.settled_in, None, "the rerun is queued");
     fleet.round += 1;
     let due = fleet.refused_due().expect("the held process's rerun");
+    slots.used = vec![true];
+    let unslotted = fleet.rerun_refused(&mut live, &mut slots, due);
+    unslotted.expect("a rerun that stops on no wait");
+    assert_eq!(fleet.log.unslotted, 1);
+    assert!(
+        fleet.returning.contains(&(at, member)),
+        "the rerun that found no slot is still the return's: {:?}",
+        fleet.returning
+    );
+    slots.used = vec![false];
+    fleet.round += 1;
+    let due = fleet.refused_due().expect("the rerun that found no slot");
     let rerun = fleet.rerun_refused(&mut live, &mut slots, due);
     rerun.expect("a rerun that stops on no wait");
     assert!(fleet.returning.is_empty(), "{:?}", fleet.returning);
+    // The rerun ran two rounds after the return.
+    fleet.zone_settled(&live);
+    assert_eq!(fleet.zone_log.settled_in, Some(2));
     // The rerun's tenure rises with the return, and the zone log lists the restart once its session is active.
     assert_eq!((fleet.rises.len(), fleet.zone_log.restarts.len()), (1, 0));
     for _ in 0..64 {
@@ -5651,8 +5732,10 @@ fn a_waiting_incarnation_s_status_names_the_volume_of_the_record_version_it_read
 
 /// A view period's status comes from its role read, the first read of each record in the period. A standby that the
 /// shard record names and the volume record does not enroll calls `enroll_standby` after its role read, which reads
-/// both records again. With the role read's shard read returning the previous version and the later read the
-/// current one, the status carries the target of the version the role read returned.
+/// both records again. Two bumps of the shard record follow the version whose target the status carries before the
+/// period. With the role read's shard read returning the first bump and the later read the second, the status
+/// carries the target of the first bump, which differs from the target it carried before and from the newest
+/// version's.
 #[test]
 fn a_view_period_that_reads_its_records_again_to_enroll_publishes_its_role_read() {
     use crate::failover::retire::Target;
@@ -5676,7 +5759,12 @@ fn a_view_period_that_reads_its_records_again_to_enroll_publishes_its_role_read(
         ..read
     };
     commit_shard(&fleet, &bumped);
-    // The role read's volume read passes and its shard read returns the previous version.
+    let later = ShardRecord {
+        attempts: read.attempts + 2,
+        ..read
+    };
+    commit_shard(&fleet, &later);
+    // The role read's volume read passes and its shard read returns the previous version, the first bump.
     for arm in [Arm::Pass, Arm::StaleCurrentRead] {
         fleet.faults.store.borrow_mut().arm(standby as u32, arm);
     }
@@ -5687,7 +5775,10 @@ fn a_view_period_that_reads_its_records_again_to_enroll_publishes_its_role_read(
         "the period read its records again: {reads}, {writes}"
     );
     assert!(fleet.cells[at].wait_exits.is_empty());
-    assert_eq!(fleet.cells[at].waiting, published);
+    assert_eq!(
+        fleet.cells[at].waiting,
+        Some((standby, Target::of(&bumped), bumped.active))
+    );
 }
 
 /// The fleet runs a wait only for the standby the stored shard record names. Once a committed record names no
@@ -5922,7 +6013,8 @@ fn a_refused_rerun_whose_role_read_fails_under_another_owners_record_runs_again_
 /// while the boot owner holds the cell, so the standby's next period reads the restart role and ends
 /// `Rerun(RoleChanged)`: the host log lists the role change, and the next incarnation is queued from that round with
 /// no loss before it. When the process is already queued after a loss, the period queues nothing: the entry keeps
-/// its round and its loss, and the host log lists no role change.
+/// its round and its loss, and the host log lists no role change. Either way the period that ended the process ends
+/// the `Standby` status it published.
 #[test]
 fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_earlier_one() {
     let waited = |queued: bool| {
@@ -5952,6 +6044,7 @@ fn a_wait_that_reads_its_host_owner_queues_one_next_incarnation_and_keeps_an_ear
             exit: crate::host::Exit::Rerun(crate::host::Rerun::RoleChanged),
         };
         assert_eq!(fleet.cells[at].wait_exits, [changed]);
+        assert_eq!(fleet.cells[at].waiting, None, "queued {queued}");
         let key = (at, member);
         let entry = fleet.refused.get(&key).copied();
         let start = fleet.rerun_starts.get(&key).copied();
@@ -6152,7 +6245,12 @@ fn a_returned_hosts_failed_role_read_under_another_owners_record_completes_its_r
         "{:?}",
         fleet.refused
     );
-    // The zone's settlement waits for the queued incarnation of the return.
+    // The fleet's down list is empty, so the settlement checks no cell and its queue gate alone decides: it waits
+    // for the queued incarnation of the return.
+    assert!(
+        fleet.zone_log.down.is_empty(),
+        "the down list is empty, so the queue gate alone decides the settlement"
+    );
     fleet.returned_at = Some(fleet.round);
     fleet.zone_settled(&live);
     assert_eq!(fleet.zone_log.settled_in, None);
@@ -6174,12 +6272,14 @@ fn a_returned_hosts_failed_role_read_under_another_owners_record_completes_its_r
 }
 
 /// An incarnation that ends with a rerun exit under a record that names another owner still queues its next one.
-/// s3's record names another owner with H3 its standby. H3's role read returns the record's previous version, which
-/// names H3 owner, so the incarnation starts a restart, and that restart's next record read fails: the incarnation
-/// ends `Rerun(Records)`. The attempt reads deposed, since the record names another owner, and the next incarnation
+/// s3's record names another owner with H3 its standby, and H3's process has published `Standby` at that record's
+/// target. H3's role read returns the record's previous version, which names H3 owner, so the incarnation starts a
+/// restart, and that restart's next record read fails: the incarnation ends `Rerun(Records)`, which ends the status
+/// its process published. The attempt reads deposed, since the record names another owner, and the next incarnation
 /// is queued; with no fault left it reads the standby role and waits on its retake.
 #[test]
 fn a_rerun_exit_under_another_owners_record_queues_the_next_incarnation() {
+    use crate::failover::retire::Target;
     let config = Config::host_loss(1);
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
@@ -6217,12 +6317,16 @@ fn a_rerun_exit_under_another_owners_record_queues_the_next_incarnation() {
         used: vec![false],
     };
     let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    fleet.publish_wait(at, member, Target::of(&taken));
+    let published = Some((member, Target::of(&taken), taken.active));
+    assert_eq!(fleet.cells[at].waiting, published);
     let restarted = fleet.restart_by(&mut live, &mut slots, (at, true, false), member);
     let check = match restarted.expect("a restart that stops on no wait") {
         super::volumes::Restarted::Deposed { check, .. } => check,
         _ => panic!("the record names another owner"),
     };
     assert_eq!(check.as_deref(), Some("Records"));
+    assert_eq!(fleet.cells[at].waiting, None);
     assert_eq!(fleet.faults.store.borrow().queued(member as u32), 0);
     assert!(
         fleet.refused.contains_key(&(at, member)),
@@ -6577,7 +6681,8 @@ fn a_fresh_activation_refused_in_a_settled_round_runs_its_retry_once_before_the_
 /// boot tenure on H3 names `Rerun(Withdrawn)` and H3's store requests fail from the step that queues its rerun, so
 /// the rerun is refused. H4 then crashes, which opens a loss with drawn GETs. Two episodes mark rounds: one fires
 /// at the first refused rerun the host loop ran, the other once the open loss has sent every drawn GET. The first
-/// refused rerun runs no earlier than that round.
+/// refused rerun runs no earlier than that round. A refused rerun is due one round after the loss at the earliest,
+/// so the two marks show the wait where the loss draws a GET due after its own round, as root 1 does.
 #[test]
 fn a_refused_rerun_of_a_serving_tenure_waits_for_an_open_losss_drawn_gets() {
     let config = Config::host_loss(1);
@@ -6625,8 +6730,8 @@ fn a_refused_rerun_of_a_serving_tenure_waits_for_an_open_losss_drawn_gets() {
         panic!("every episode fires: {:?}", report.hosts.fired);
     };
     assert!(
-        lost < sent,
-        "the loss's GETs take rounds to send: {lost} and {sent}"
+        lost + 1 < sent,
+        "a drawn GET is due after the loss's round: {lost} and {sent}"
     );
     assert!(
         rerun >= sent,
@@ -7346,11 +7451,83 @@ fn an_unnamed_period_whose_shard_read_regresses_fails_the_run_by_name() {
     };
     commit_shard(&fleet, &bumped);
     fleet.read_record(3, 0);
-    let (volume_read, shard_read) = (Arm::Pass, Arm::StaleRead);
+    let (volume_read, shard_read) = (Arm::Pass, Arm::StaleCurrentRead);
     for arm in [volume_read, shard_read] {
         fleet.faults.store.borrow_mut().arm(3, arm);
     }
     fleet.unnamed_waits();
+}
+
+/// A delayed enrollment write returns an unknown reply and stays in the store until a later request applies it. The
+/// period ends with the host unenrolled, so the cell does not keep the local record the period persisted, and the
+/// write can then enroll the host with no later period to keep that record. The period fails the run by name.
+#[test]
+#[should_panic(expected = "host 3's enrollment write of s0 is deferred past its period")]
+fn an_unnamed_period_whose_enrollment_write_is_delayed_fails_the_run_by_name() {
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    fleet.faults.store.borrow_mut().arm_write(3, Arm::Delay);
+    fleet.unnamed_waits();
+}
+
+/// The store's held and parked writes are every actor's. A parked write of the volume record that enrolls no pair
+/// for the host is not the host's enrollment write: a period whose own write times out uncommitted ends beside it
+/// with the host unenrolled, for a later period to enroll.
+#[test]
+fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_parked_write() {
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    let volume = fleet.volume_now(0);
+    let key = Key::Volume(volume.volume);
+    let stored = (fleet.store.0.borrow().current(&key).cloned()).expect("the volume record");
+    let rewrite = Write::Exact {
+        expect: stored.version,
+        value: volume.encode(),
+    };
+    fleet.store.schedule(Arm::Hold);
+    let parked = Store::write(&mut fleet.store.clone(), &key, &rewrite);
+    assert_eq!(parked, Outcome::Unknown);
+    let lost = Arm::Timeout { commit: false };
+    fleet.faults.store.borrow_mut().arm_write(3, lost);
+    fleet.unnamed_waits();
+    let queued = fleet.faults.store.borrow().queued(3);
+    assert_eq!(queued, 0, "the period's enrollment write took the arm");
+    let host = fleet.topology.members[3].host;
+    assert_eq!(fleet.volume_now(0).enrolled(host), None);
+    let store = fleet.store.0.borrow();
+    assert_eq!(store.deferred(&key).collect::<Vec<_>>(), [&rewrite]);
+}
+
+/// A duplicated enrollment write commits and is acknowledged, and its second delivery is held in the store. The
+/// enrollment reads the shard record after its acknowledged write, and that request applies the held delivery, which
+/// expects the version the first one replaced and commits nothing. The period ends with no write of the volume
+/// record left in the store and the host enrolled under the pair the period persisted. The cell holds no readable
+/// local record of the host when the period starts, so the record it holds afterwards is the one the period kept.
+#[test]
+fn an_unnamed_period_whose_enrollment_write_is_duplicated_keeps_the_record_it_persisted() {
+    use crate::failover::restart::{Local, tests::Stored};
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    fleet.cells[0].standby_local = Stored(Err(Local::Absent));
+    let key = Key::Volume(fleet.volume_now(0).volume);
+    let (commits, applied) = {
+        let store = fleet.store.0.borrow();
+        (store.commit_count(&key), store.drained.len())
+    };
+    fleet.faults.store.borrow_mut().arm_write(3, Arm::Duplicate);
+    fleet.unnamed_waits();
+    let queued = fleet.faults.store.borrow().queued(3);
+    assert_eq!(queued, 0, "the period's enrollment write took the arm");
+    let host = fleet.topology.members[3].host;
+    let enrolled = fleet.volume_now(0).enrolled(host);
+    let (pair, local) = fleet.cells[0].local_of(3).expect("the kept record");
+    assert_eq!(enrolled, Some(pair));
+    assert_eq!(local.0.map(|record| record.pair()), Ok(pair));
+    let store = fleet.store.0.borrow();
+    let refused = Outcome::NotCommitted(crate::storage::store::Refusal::Condition);
+    assert_eq!(store.drained[applied..], [refused], "the second delivery");
+    assert_eq!(store.deferred(&key).count(), 0);
+    assert_eq!(store.commit_count(&key), commits + 1);
 }
 
 /// A seeded fleet of `config` with every episode healed, no loop to age and every zone booted.
@@ -7449,6 +7626,28 @@ fn a_takeover_witness_the_host_loop_still_holds_keeps_the_cycle_boundary_unsampl
     assert!(!fleet.rested(), "a held witness");
     fleet.held_witness = None;
     assert!(fleet.rested(), "an empty inbox");
+}
+
+/// A drawn-cycles boundary samples the fleet at rest (`Fleet::rested`), and a crashed reconciler that is due its
+/// restart keeps it from rest: the next round's episode waits for the boundary, and a drawn crash drops a loop only
+/// on a running reconciler. On the `large` fleet with its hosts started, a crash of reconciler 0 holds the boundary
+/// until the reconciler round that starts its next incarnation, on the first tick `RESTART_ROUNDS` or more after the
+/// crash.
+#[test]
+fn a_crashed_reconciler_due_its_restart_keeps_the_cycle_boundary_unsampled() {
+    use super::reconcile::{RESTART_ROUNDS, TICK_ROUNDS};
+    let config = Config::large(1);
+    let (mut fleet, draws) = hosted(&config);
+    fleet.draws = Some(draws);
+    assert!(fleet.rested(), "every reconciler running");
+    fleet.crash_reconciler(0);
+    assert_eq!(fleet.cycles.reconciler_crashes, 1);
+    assert!(!fleet.rested(), "a reconciler due its restart");
+    // A reconciler round runs on a tick round: the first from the restart's round starts the next incarnation.
+    fleet.round = (fleet.round + RESTART_ROUNDS).next_multiple_of(TICK_ROUNDS);
+    fleet.reconcile_round();
+    assert_eq!(fleet.recon.restarts, 1);
+    assert!(fleet.rested(), "the next incarnation");
 }
 
 /// A drawn span's background workload waits for the boundary before the span's round, as the round's episode does:
@@ -8315,7 +8514,7 @@ fn a_neighbour_get_is_judged_against_its_own_loss_watch() {
 /// returned version fails the run.
 #[test]
 #[should_panic(
-    expected = "host 3's view period of s0 read values the layer cannot decode under their keys"
+    expected = "host 3's view period of s0 read values the layer cannot decode under their keys: [Shard(Shard(1))]"
 )]
 fn an_unnamed_period_over_a_shard_record_that_fails_to_decode_fails_the_run() {
     let config = Config::settle(1);
@@ -8329,7 +8528,7 @@ fn an_unnamed_period_over_a_shard_record_that_fails_to_decode_fails_the_run() {
 /// compares the key each returned record names with the key it was read under, and the mismatch fails the run.
 #[test]
 #[should_panic(
-    expected = "host 3's view period of s0 read values the layer cannot decode under their keys"
+    expected = "host 3's view period of s0 read values the layer cannot decode under their keys: [Shard(Shard(1))]"
 )]
 fn an_unnamed_period_over_a_shard_record_that_names_another_shard_fails_the_run() {
     let config = Config::settle(1);
@@ -8345,7 +8544,7 @@ fn an_unnamed_period_over_a_shard_record_that_names_another_shard_fails_the_run(
 /// version decodes. The period judges the returned version, which fails the run.
 #[test]
 #[should_panic(
-    expected = "host 3's view period of s0 read values the layer cannot decode under their keys"
+    expected = "host 3's view period of s0 read values the layer cannot decode under their keys: [Shard(Shard(1))]"
 )]
 fn an_unnamed_period_whose_stale_read_returns_a_record_that_fails_to_decode_fails_the_run() {
     let config = Config::settle(1);
@@ -8360,12 +8559,34 @@ fn an_unnamed_period_whose_stale_read_returns_a_record_that_fails_to_decode_fail
     fleet.unnamed_waits();
 }
 
+/// A stale volume read, the period's first read, returns a version that fails to decode, while the store's current
+/// version decodes. The client keeps no watermark for a volume record, so the failure is a codec error at any version
+/// and leaves the client in service. The period judges the returned version, and the run fails with the volume key as
+/// the one key listed.
+#[test]
+fn an_unnamed_period_whose_stale_read_returns_a_volume_record_that_fails_to_decode_fails_the_run() {
+    let config = Config::settle(1);
+    let mut fleet = unenrolled(&config);
+    let volume = fleet.volume_now(0);
+    let key = Key::Volume(volume.volume);
+    commit(&fleet, key, vec![0; 4]);
+    commit(&fleet, key, volume.encode());
+    fleet.faults.store.borrow_mut().arm(3, Arm::StaleRead);
+    let period = std::panic::AssertUnwindSafe(|| fleet.unnamed_waits());
+    let failed = std::panic::catch_unwind(period).expect_err("the period fails the run");
+    let listed = format!(
+        "host 3's view period of s0 read values the layer cannot decode under their keys: {:?}",
+        [key]
+    );
+    assert_eq!(failed.downcast_ref::<String>(), Some(&listed));
+}
+
 /// The period's enrollment reads coverage page 0 once the role read's records admit the host. A page version that
 /// fails to decode gives that read a codec error, which leaves the enrollment client in service, and the returned
 /// page fails the run.
 #[test]
 #[should_panic(
-    expected = "host 3's view period of s0 read values the layer cannot decode under their keys"
+    expected = "host 3's view period of s0 read values the layer cannot decode under their keys: [Page(Shard(1), 0)]"
 )]
 fn an_unnamed_period_over_a_coverage_page_that_fails_to_decode_fails_the_run() {
     let config = Config::settle(1);

@@ -223,8 +223,8 @@ pub(crate) enum Plant {
     /// successor and the seeded owner, under an authority `ServingAuthority::fixture_under` builds at the
     /// successor's session.
     TwinStart,
-    /// In a host scenario, the host at the index is charged twice its share and one byte more of device reads on
-    /// each load, reads its storage never charged.
+    /// The host at the index, by member index in a restart run as in a host scenario, is charged twice its share
+    /// and one byte more of device reads on each load, reads its storage never charged.
     UnchargedRead,
     /// Every recovery charge of the run fits its share window: storage's limiter bypass (`recovery::io_share`'s
     /// `IGNORE`, every charge fits) is armed on the run's thread. The plant applies to the whole run and ignores the
@@ -320,8 +320,8 @@ pub(crate) enum Plant {
     /// The restart of the shard at the index whose incarnation ended with a parking exit issues one extended Report
     /// through its host's device double before it parks, and its park issues one more in its first view period.
     ParkedCommand,
-    /// The parked process of the shard at the index publishes a `Withdrawn` status with no volume entry in each
-    /// report period while it parks.
+    /// The parked process of the shard at the index publishes a `Withdrawn` status with no volume entry while it
+    /// parks, at each turn of its host's agent, one a round.
     ParkedWithdraws,
     /// The first read through `Fleet::volume_now` of the volume record of the shard at the index that holds a pair
     /// returns to its caller, and logs, the record without its last pair, as a read of a write that never committed
@@ -663,9 +663,10 @@ pub(crate) enum Profile {
     Legal,
     /// The plant and the zero-based index of the cell it applies to; shard numbers start at one. For
     /// `NeighborRefusal` the index names the crashed shard whose episode sends the refused GET, and in a host
-    /// scenario the lost host by member index, as it does for `WholeShare` and `UnchargedRead`. For `FlatProgress`
-    /// the index names a host by member index, so an index past the last cell plants on a layout with that many
-    /// hosts, as it does for `ForgeUndelivered`. For `StandbyExtraRead` the index packs the reading and the read cell
+    /// scenario the lost host by member index. For `WholeShare` in a host scenario, and for `UnchargedRead`,
+    /// `FlatProgress` and `ForgeUndelivered` in every scenario, the index names a host by member index. An index
+    /// that names a host may lie past the last cell, on a layout with that many hosts: the `tiny`, `az` and `trio`
+    /// layouts place more hosts than shards. For `StandbyExtraRead` the index packs the reading and the read cell
     /// ([`standby_extra_index`]). A plant whose variant doc says it ignores the index plants whatever the index is,
     /// and any other plant with an index past the last cell plants nothing. `Config::identity` encodes the index of
     /// every plant.
@@ -3293,8 +3294,11 @@ struct Fleet<'c> {
     recurred: std::collections::BTreeSet<(usize, usize)>,
     /// The processes whose restart, takeover, standby view period or park ended with an exit that names a rerun
     /// (`host::Exit::Rerun`, or a role read that failed), by cell and member, with the round it ended and whether it
-    /// followed a loss. A standby wait's period that read its host named owner is such a view period. The host loop
-    /// runs the next incarnation from the round after that, as the process's supervisor starts it.
+    /// followed a loss. A standby wait's period that read its host named owner is such a view period. A held process
+    /// (`Exit::Held`) whose next incarnation is a restart joins them once the device of the cell's volume completes
+    /// commands again, with the round before that one ([`Fleet::rerun_held`]), and stays while its rerun finds no
+    /// free tenure slot ([`Fleet::rerun_refused`]). The host loop runs the next incarnation from the round after
+    /// that, as the process's supervisor starts it.
     refused: std::collections::BTreeMap<(usize, usize), (u64, bool)>,
     /// The cells whose named standby waits again as a standby, by that standby's member: `Fleet::retake` records the
     /// wait after the next incarnation of a takeover that ended `Rerun::Takeover`, and after each rerun of a refused

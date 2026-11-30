@@ -67,8 +67,8 @@ use regex::Regex;
 
 use super::sites::{self, Kind, Op, Pin, Strength, body_open, is_rust_space, line_of};
 use super::sources::{
-    INCLUDE, PackageWalk, Reader, References, confined_text, diagnostics, include_defects,
-    mod_keywords, module_source, path_attributes, references, scope_files, stem,
+    INCLUDE, PackageWalk, Reader, References, Unread, confined_text, diagnostics, include_defects,
+    mod_keywords, module_file, path_attributes, references, scope_files, stem,
 };
 use crate::classes::{bounded_iter, compiled};
 use crate::genmc::{self, INCLUDED, no_nul, normalized};
@@ -125,6 +125,7 @@ fn steps(strength: Strength, op: Op) -> &'static [&'static str] {
 struct Refusals {
     listed: Vec<Value>,
     outside: Option<String>,
+    sources: BTreeSet<String>,
 }
 
 impl Refusals {
@@ -133,6 +134,13 @@ impl Refusals {
         entry.insert("refusal", Value::String(Text::from(name)));
         entry.insert("message", Value::String(message));
         self.listed.push(Value::Object(entry));
+    }
+
+    /// `sources` holds each file listed so far, so a file two readers refuse is listed once.
+    fn refuse_source(&mut self, file: &str, line: usize, reason: &str) {
+        if self.sources.insert(file.to_owned()) {
+            self.refuse("scope file", text!(file, ":", line, ": ", reason));
+        }
     }
 
     /// Keeps the sentence of `outside`, the refusal of a path outside the checkout, unless one is kept.
@@ -669,22 +677,32 @@ fn check_failure(
     reading: Reading<'_>,
 ) {
     let name = row.id;
-    let mut sources: Vec<String> = Vec::new();
+    let mut sources: Vec<(String, String)> = Vec::new();
     let mut kernels: Vec<&str> = Vec::new();
+    let mut unread = false;
     for test in tests {
         if lane == "loom" {
-            let source = lookup_name(test).and_then(|test| {
-                module_source(&test, reading.root, reading.read).unwrap_or_else(|outside| {
+            let source = match lookup_name(test)
+                .map(|test| module_file(&test, reading.root, reading.read))
+            {
+                Some(Ok(source)) => source,
+                Some(Err(Unread::Outside(outside))) => {
                     refusals.leave(&outside);
                     None
-                })
-            });
+                }
+                Some(Err(Unread::NoRust { file, line, reason })) => {
+                    refusals.refuse_source(&file, line, &reason);
+                    unread = true;
+                    continue;
+                }
+                None => None,
+            };
             match source {
                 None => refusals.refuse(
                     "reference",
                     text!(name, ": no model source of ", *test, " can be read"),
                 ),
-                Some(text) if !sources.contains(&text) => sources.push(text),
+                Some(source) if !sources.contains(&source) => sources.push(source),
                 Some(_) => {}
             }
         } else {
@@ -703,7 +721,19 @@ fn check_failure(
     };
     let wanted = failure.to_str();
     if lane == "loom" {
-        let messages: Vec<Vec<String>> = sources.iter().map(|text| diagnostics(text)).collect();
+        let mut messages: Vec<Vec<String>> = Vec::new();
+        for (path, text) in &sources {
+            match diagnostics(text) {
+                Ok(held) => messages.push(held),
+                Err(refusal) => {
+                    refusals.refuse_source(path, refusal.line(), &refusal.reason().to_string());
+                    unread = true;
+                }
+            }
+        }
+        if unread {
+            return;
+        }
         if !messages
             .iter()
             .all(|held| wanted.is_some_and(|wanted| is_loom_failure(wanted, held)))
@@ -1356,6 +1386,10 @@ pub fn check(
             }
         };
         let reading = sites::read(path, &text, pins);
+        if let Some(refusal) = reading.refusal() {
+            refusals.refuse_source(path, refusal.line(), &refusal.reason().to_string());
+            continue;
+        }
         for defect in reading.defects() {
             refusals.refuse("spelling", Text::from(defect.as_str()));
         }
