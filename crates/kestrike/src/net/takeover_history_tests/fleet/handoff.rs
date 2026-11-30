@@ -395,8 +395,9 @@ impl<'c> Fleet<'c> {
     }
 
     /// Ends the park at `index` with its last period's `exit`, or with `None` at a crash of its host. The tenure slot
-    /// a parked restart holds is freed before the host loop's next step, and a park that ended with an exit queues
-    /// the process's next incarnation from the round before this one, so the host loop runs it in this round.
+    /// a parked restart holds is freed before the host loop next reads or takes a slot ([`Fleet::free_unparked`]),
+    /// and a park that ended with an exit queues the process's next incarnation from the round before this one, so
+    /// the host loop runs it in this round.
     pub(super) fn leave_park(&mut self, index: usize, exit: Option<Exit>) {
         let parked = self.parks.remove(index);
         let rerun = exit.is_some();
@@ -409,7 +410,10 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Frees the tenure slots of the parks that ended since the host loop last ran.
+    /// Frees the tenure slots of the parks that ended since the last call. A park ends inside a turn or at a crash
+    /// of its host, neither of which holds the slots, so the host loop calls this after each step of a pass in which
+    /// a turn or a crash can run and before it reads or takes a slot: at the top of the pass, after its episodes,
+    /// and after the drains inside a takeover and a volume fault.
     pub(super) fn free_unparked(&mut self, slots: &mut Slots<'_>) {
         for slot in std::mem::take(&mut self.unparked) {
             slots.release_at(slot);
