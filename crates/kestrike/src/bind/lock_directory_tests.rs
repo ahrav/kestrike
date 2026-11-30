@@ -32,6 +32,14 @@ fn kind<T>(result: &io::Result<T>) -> Result<(), io::ErrorKind> {
     result.as_ref().map(drop).map_err(io::Error::kind)
 }
 
+fn overflow_uid() -> u32 {
+    fs::read_to_string("/proc/sys/kernel/overflowuid")
+        .unwrap()
+        .trim_end()
+        .parse()
+        .unwrap()
+}
+
 type Taken = (
     u32,
     Result<(), io::ErrorKind>,
@@ -61,9 +69,10 @@ fn a_lock_directory_another_user_owns_is_refused_before_a_lock_entry_is_opened_o
     fs::remove_dir(&control).unwrap();
     let dir = scratch("lock-directory-owner");
     let owner = fs::metadata(&dir).unwrap().uid();
+    let overflow = overflow_uid();
     let others: Vec<u32> = [0, owner.wrapping_add(1)]
         .into_iter()
-        .filter(|&other| other != owner)
+        .filter(|&other| other != owner && other != overflow)
         .collect();
     let refused = |dir: &Path| {
         others
@@ -301,7 +310,7 @@ fn count(tokens: &[&str], run: &[&str]) -> usize {
 fn code_lines(source: &str) -> String {
     source
         .lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| line.split("//").next().unwrap_or_default())
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -362,6 +371,13 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             format!("// {ENTRY_PATH}\n        let path = format!(\"/proc/self/fd/{{}}"),
         ),
         (
+            &format!("let path = {ENTRY_PATH};"),
+            format!(
+                "let path = {}; // {ENTRY_PATH}",
+                ENTRY_PATH.replace("/proc/thread-self/fd", "/proc/self/fd")
+            ),
+        ),
+        (
             r#"let owner = fs::metadata("/proc/thread-self")?"#,
             format!("// {OWNER_READ}\n        let owner = fs::metadata(\"/proc/self\")?"),
         ),
@@ -378,6 +394,7 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             [
                 "lock_file is not called once with Path::new(&path)".to_owned(),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
+                format!("the entry path {ENTRY_PATH} stands other than once"),
                 "the owner is not read once from /proc/thread-self and passed on".to_owned(),
                 "meta is not read once from held's descriptor".to_owned(),
             ]
@@ -390,11 +407,7 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
 fn an_expected_owner_equal_to_the_overflow_user_id_is_refused_before_the_directory_is_touched() {
     let _live = Live::enter();
     let base = scratch("lock-directory-overflow");
-    let overflow: u32 = fs::read_to_string("/proc/sys/kernel/overflowuid")
-        .unwrap()
-        .trim_end()
-        .parse()
-        .unwrap();
+    let overflow = overflow_uid();
     let dir = base.join("absent");
     let refused = DeviceLock::acquire_expecting_owner(&dir, BDF, overflow)
         .map(drop)
