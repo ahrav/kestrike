@@ -80,6 +80,14 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
         assert_eq!(attaches_kind(kind), !form(kind, EBS).unsupplied(), "{kind}");
     }
     assert!(attaches_kind(DeviceKind::Ebs));
+    for supply in SUPPLIES {
+        let mut row = FULL;
+        row[supply.index()] = None;
+        assert!(
+            under(row, &facts(EBS)).unsupplied(),
+            "a record with a mechanism for every supply but {supply:?} does not attach"
+        );
+    }
 }
 
 #[test]
