@@ -3,16 +3,18 @@
 use super::cap::Capped;
 use super::ops::{Class, Local, Op, Ops, Outcome, Request, content};
 use super::owner::{
-    OpenRecord, Opened, OwnerFile, Shape, Storages, Tenure, clean_stop, open, stop, zero,
+    CellRig, Cut, OpenRecord, Opened, OwnerFile, Refused, Shape, Storages, Tenure, clean_stop,
+    open, stop, zero,
 };
 use super::sim::Sim;
 use super::state;
+use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::records::NamedCheckpoint;
-use crate::storage::device::sim::QuiesceMode;
-use crate::storage::device::sim::SimDisk;
+use crate::storage::device::sim::{Media, QuiesceMode, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, pools_with};
-use crate::storage::warm_cycle::Captured;
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
 
 pub(crate) struct Scratch(std::path::PathBuf);
 
@@ -38,6 +40,116 @@ impl Drop for Scratch {
 
 const SEED: u64 = 6;
 const KEYS: u64 = 12;
+
+fn scripted<T>(
+    outcomes: Vec<(RecordStep, Scripted)>,
+    observe: Box<dyn FnMut(RecordStep)>,
+    act: impl FnOnce() -> T,
+) -> (T, Vec<(RecordStep, Option<Scripted>)>) {
+    let script = Script {
+        outcomes,
+        reached: Vec::new(),
+        observe,
+    };
+    SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
+    let value = act();
+    let script = SCRIPT.with(|slot| slot.borrow_mut().take());
+    (value, script.expect("the script this call set").reached)
+}
+
+fn failing_unlinks<T>(count: usize, act: impl FnOnce() -> T) -> T {
+    let refused = (RecordStep::Unlink, Scripted::Errno(libc::EACCES));
+    let (value, reached) = scripted(vec![refused; count], Box::new(|_| {}), act);
+    let failed = reached
+        .iter()
+        .filter(|step| **step == (refused.0, Some(refused.1)));
+    assert_eq!(failed.count(), count, "{reached:?}");
+    value
+}
+
+fn unlink_views<T>(media: &Media, act: impl FnOnce() -> T) -> (T, Vec<bool>, bool) {
+    let before = media.borrow().clone();
+    let views = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, medium, start) = (views.clone(), media.clone(), before.clone());
+    let observe = move |step| {
+        if step == RecordStep::Unlink {
+            seen.borrow_mut().push(*medium.borrow() == start);
+        }
+    };
+    let (value, _) = scripted(Vec::new(), Box::new(observe), act);
+    let changed = *media.borrow() != before;
+    (value, views.take(), changed)
+}
+
+struct Tight<'a, const POLLS: usize> {
+    sim: Sim<'a>,
+    steps: usize,
+}
+
+impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
+    type Disk = Capped<SimDisk>;
+
+    const PATIENCE: Patience = Patience::Polls(POLLS);
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.steps += 1;
+        self.sim.step(volume, out);
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+impl<'a, const POLLS: usize> CellRig<'a> for Tight<'a, POLLS> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.sim.arena()
+    }
+
+    fn serial(&self) -> &str {
+        self.sim.serial()
+    }
+
+    fn cap(&self) -> u64 {
+        self.sim.cap()
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        self.sim.authority()
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.sim.try_attach(storage, authority)
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.sim.driver()
+    }
+
+    fn service(&mut self) {
+        self.sim.service();
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.sim.stop_driver(disk)
+    }
+}
 
 pub(crate) fn shape() -> Shape {
     Shape {
@@ -755,6 +867,142 @@ fn each_end_of_a_tenure_stops_its_driver() {
     assert_eq!((rig.stops, rig.attached()), (3, false));
 }
 
+/// If owner-file removal fails, a cold open records a session, reports `Opened::Refused` with reason `owner-file`, and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; the owner file remains, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` and `zero` each stop the driver and return a cut whose `what` starts with `owner-file`.
+#[test]
+fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (record, tenure) =
+        failing_unlinks(1, || open(&mut rig, dir, &shape(), &storages, &mut || ()));
+    assert!(tenure.is_none());
+    assert_eq!(
+        (record.open, record.reason_code.as_str()),
+        (Opened::Refused, "owner-file")
+    );
+    assert!(record.session.is_some() && !rig.attached());
+    assert!(rig.media.borrow().iter().all(|&byte| byte == 0));
+
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, dir, &storages);
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, dir, &shape(), tenure).unwrap();
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    let requests = [
+        request(Op::Fill, KEYS + 1),
+        request(Op::Invalidate, 4),
+        request(Op::Get, 4),
+    ];
+    let outcomes = failing_unlinks(2, || drive(&mut rig, dir, &mut tenure, &requests));
+    assert_eq!(outcomes, [Outcome::Error, Outcome::Error, Outcome::Hit]);
+    assert!(!tenure.marks.retired);
+    assert!(state::read(dir, state::OWNER).unwrap().is_some());
+
+    let stops = rig.stops;
+    let cut = failing_unlinks(1, || clean_stop(&mut rig, dir, &shape(), tenure)).unwrap_err();
+    assert!(cut.what.starts_with("owner-file"), "{cut:?}");
+    assert_eq!((rig.stops, rig.attached()), (stops + 1, false));
+    let whole = rig.media.borrow().to_vec();
+    let cut = failing_unlinks(1, || zero(&mut rig, dir, &shape())).unwrap_err();
+    assert!(cut.what.starts_with("owner-file"), "{cut:?}");
+    assert_eq!((rig.stops, rig.attached()), (stops + 2, false));
+    assert!(rig.media.borrow()[..] == whole[..]);
+    assert!(state::read(dir, state::OWNER).unwrap().is_some());
+}
+
+/// A fallback cold open, a warm `Fill`, `clean_stop` after read-only warm access, and `zero` each unlink the owner file once. At unlink, the medium still matches its starting bytes; each operation changes the medium afterward. Warm `Get` requests leave the owner file in place.
+#[test]
+fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let media = rig.media.clone();
+    state::publish(dir, state::OWNER, b"another form\n").unwrap();
+    let storages = Storages::default();
+    let ((record, tenure), views, changed) = unlink_views(&media, || {
+        open(&mut rig, dir, &shape(), &storages, &mut || ())
+    });
+    assert_eq!((record.open, record.fallback), (Opened::Cold, true));
+    assert_eq!((views, changed), (vec![true], true));
+    let mut tenure = tenure.unwrap();
+    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, dir, &shape(), tenure).unwrap();
+
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    let gets = all(Op::Get);
+    let (hits, views, _) = unlink_views(&media, || drive(&mut rig, dir, &mut tenure, &gets));
+    assert!(hits.iter().all(|&outcome| outcome == Outcome::Hit));
+    assert_eq!(views, Vec::<bool>::new());
+    let (stopped, views, changed) =
+        unlink_views(&media, || clean_stop(&mut rig, dir, &shape(), tenure));
+    stopped.unwrap();
+    assert_eq!((views, changed), (vec![true], true));
+
+    let storages = Storages::default();
+    let (warm, mut tenure) = opened(&mut rig, dir, &storages);
+    assert_eq!(warm.open, Opened::Warm);
+    let fill = [request(Op::Fill, KEYS + 1)];
+    let (refused, views, changed) =
+        unlink_views(&media, || drive(&mut rig, dir, &mut tenure, &fill));
+    assert_eq!(refused, [Outcome::Refused]);
+    assert_eq!((views, changed), (vec![true], true));
+    stop(&mut rig, tenure).unwrap();
+
+    let (zeroed, views, changed) = unlink_views(&media, || zero(&mut rig, dir, &shape()));
+    zeroed.unwrap();
+    assert_eq!((views, changed), (vec![true], true));
+}
+
+const COLD_STEPS: usize = 6;
+
+/// On a zeroed device, `COLD_STEPS` polls suffice to observe `Opened::Cold`; one fewer yields `Opened::Refused` with reason `Bootstrapping`.
+#[test]
+fn a_cold_open_reads_the_outcome_of_its_last_allowed_step() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let ample = Scratch::new();
+    let mut rig = Tight::<{ 1 << 20 }> {
+        sim: Sim::new(&arena, shape().bytes),
+        steps: 0,
+    };
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, ample.path(), &shape(), &storages, &mut || ());
+    assert_eq!((record.open, rig.steps), (Opened::Cold, COLD_STEPS));
+    stop(&mut rig, tenure.unwrap()).unwrap();
+
+    let exact = Scratch::new();
+    let mut rig = Tight::<COLD_STEPS> {
+        sim: Sim::new(&arena, shape().bytes),
+        steps: 0,
+    };
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, exact.path(), &shape(), &storages, &mut || ());
+    assert_eq!(
+        (record.open, record.reason_code.as_str()),
+        (Opened::Cold, "Open")
+    );
+    let _ = stop(&mut rig, tenure.unwrap());
+
+    let short = Scratch::new();
+    let mut rig = Tight::<{ COLD_STEPS - 1 }> {
+        sim: Sim::new(&arena, shape().bytes),
+        steps: 0,
+    };
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, short.path(), &shape(), &storages, &mut || ());
+    assert!(tenure.is_none());
+    assert_eq!(
+        (record.open, record.reason_code.as_str()),
+        (Opened::Refused, "Bootstrapping")
+    );
+}
+
 /// A get counts as a hit only with the pattern's bytes: the same records read under another seed each read `error`, and so does each get once every payload byte on the medium is flipped.
 #[test]
 fn a_get_of_other_bytes_or_of_a_damaged_record_reads_error() {
@@ -810,6 +1058,7 @@ fn an_owner_file_that_cannot_be_read_or_removed_refuses_the_open() {
         (record.open, record.reason_code.as_str()),
         (Opened::Refused, "owner-file")
     );
+    assert_eq!((record.owner_file, record.session), (true, None));
     assert!(entry.is_dir());
     assert!(rig.media.borrow().iter().all(|&byte| byte == 0));
     std::fs::remove_dir(&entry).unwrap();
@@ -834,6 +1083,7 @@ fn a_refused_attach_names_the_refusing_error_and_two_seams_share_one_feed() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     rig.bytes += 1;
+    state::publish(scratch.path(), state::OWNER, b"another form\n").unwrap();
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
     assert!(tenure.is_none());
@@ -841,6 +1091,8 @@ fn a_refused_attach_names_the_refusing_error_and_two_seams_share_one_feed() {
         (record.open, record.reason_code.as_str()),
         (Opened::Refused, "Unaligned")
     );
+    assert_eq!((record.owner_file, record.fallback), (true, false));
+    assert_eq!(record.json()["fallback"], serde_json::Value::Null);
     rig.bytes -= 1;
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);

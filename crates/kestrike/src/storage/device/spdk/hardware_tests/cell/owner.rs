@@ -10,7 +10,6 @@ use crate::failover::records::{
     Ancestry, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, prefix_floor, slot_units,
 };
 use crate::index::{IndexConfig, Ratio, ShardLimits};
-use crate::net::ownership::ShardGeneration;
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
@@ -427,18 +426,20 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
     attach();
     let mut volume = rig.try_attach(storage, authority)?;
-    let mut formatted = false;
-    let opened = waited::<R, _>(|| match volume.metadata_outcome() {
-        MetadataOutcome::Open => Some(Ok(())),
-        MetadataOutcome::Unformatted if !formatted => {
-            formatted = true;
-            Some(volume.format().map_err(|outcome| label(&outcome))).filter(Result::is_err)
+    let opened = waited::<R, _>(|| {
+        if volume.metadata_outcome() == MetadataOutcome::Unformatted
+            && let Err(outcome) = volume.format()
+        {
+            return Some(Err(label(&outcome)));
         }
-        MetadataOutcome::Bootstrapping | MetadataOutcome::Unformatted => {
+        if volume.metadata_outcome() == MetadataOutcome::Bootstrapping {
             idle(rig, &mut volume);
-            None
         }
-        outcome => Some(Err(label(&outcome))),
+        match volume.metadata_outcome() {
+            MetadataOutcome::Open => Some(Ok(())),
+            MetadataOutcome::Bootstrapping | MetadataOutcome::Unformatted => None,
+            outcome => Some(Err(label(&outcome))),
+        }
     });
     let refusal = match opened {
         Some(Ok(())) if live(&mut volume) => return Ok(volume),
@@ -468,8 +469,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         return Ok(Err("OwnerFile".to_owned()));
     }
     let record = ShardRecord {
-        generation: ShardGeneration::new(authority.session().generation().get())
-            .ok_or_else(|| Refused::new("store"))?,
+        generation: authority.session().generation(),
         checkpoint: Some(file.captured.named),
         cut: 0,
         ancestry: Ancestry::default(),
@@ -550,7 +550,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         unproven: false,
     };
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
-        let standing = standing(rig, dir)?;
+        let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
         record.owner_file = standing.is_some();
         let layout = shape.layout().map_err(|_| Refused::new("shape"))?;
         let mut authority = rig.authority()?;
@@ -598,7 +598,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     match attempt {
         Ok(tenure) => (record, Some(tenure)),
         Err(refused) => {
-            record.open = Opened::Refused;
+            record.fallback = false;
             record.reason_code = refused.code;
             record.unproven = refused.unproven;
             (record, None)

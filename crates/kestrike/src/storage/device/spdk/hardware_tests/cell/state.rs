@@ -1,19 +1,21 @@
 //! Files of the state directory: published by an exclusive create and a rename, read through one descriptor.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+
+use crate::bind::Mappings;
 
 pub(crate) const OWNER: &str = "cell-owner";
 pub(crate) const OWNER_LIMIT: usize = 1 << 20;
 pub(crate) const TEXT_LIMIT: usize = 1 << 20;
 
 pub(crate) fn sync_directory(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+    Mappings::sync_directory_of(&dir.join(OWNER))
 }
 
-/// Replaces `dir/name` with `bytes` by an exclusive create beside it, a sync and a rename, then syncs `dir`; an entry of that name that is no regular file is refused.
+/// `publish` replaces a regular file in full and returns an error if `dir/name` is a directory or a symbolic link.
 pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let target = dir.join(name);
     if let Ok(meta) = fs::symlink_metadata(&target)
@@ -24,22 +26,7 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
             format!("{} is no regular file", target.display()),
         ));
     }
-    let ticks = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).unwrap_or(0);
-    let staged = dir.join(format!(".{name}.{}.{ticks}.new", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&staged)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&staged, &target));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&staged);
-        return Err(error);
-    }
-    sync_directory(dir)
+    Mappings::write_bytes(&target, bytes)
 }
 
 pub(crate) fn read_bounded(dir: &Path, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
@@ -80,12 +67,9 @@ pub(crate) fn read(dir: &Path, name: &str) -> io::Result<Option<String>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<bool> {
-    match fs::remove_file(dir.join(name)) {
-        Ok(()) => sync_directory(dir).map(|()| true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            sync_directory(dir).map(|()| false)
-        }
-        Err(error) => Err(error),
+pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<()> {
+    match Mappings::discard(&dir.join(name)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => sync_directory(dir),
+        done => done,
     }
 }
