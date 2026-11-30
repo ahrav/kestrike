@@ -3,7 +3,12 @@
 
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
-use crate::bind::ControllerIdentity;
+use crate::bind::{ControllerIdentity, DeviceKind};
+
+/// Even on the EBS controller, attachment requires a recorded kind of `ebs`.
+pub(crate) fn attaches_kind(kind: DeviceKind) -> bool {
+    kind == DeviceKind::Ebs
+}
 
 /// Whether the live controller is the recorded EBS volume: its serial, model
 /// and PCI identity, with the serial and model read by the same rule that
