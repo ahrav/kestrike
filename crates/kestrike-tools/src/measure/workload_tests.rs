@@ -200,12 +200,14 @@ const REFUSALS: &str = r#"
 "object_bytes":[4096,65536] | "object_bytes":[] | sizes.object_bytes: is not 1 to 64 items, one per class
 "object_bytes":[4096,65536] | "object_bytes":[{many}] | sizes.object_bytes: is not 1 to 64 items, one per class
 "sha256":"0 | "sha256":"00 | inputs[0].sha256: is not 64 lowercase hexadecimal digits
+"sha256":"0 | "sha256":"g | inputs[0].sha256: is not 64 lowercase hexadecimal digits
+"object_bytes":[4096,65536],"metadata_bytes":[64,128],"weights":[3,1],"large_object_bytes":65536 | "object_bytes":[65536],"metadata_bytes":[64,128],"weights":[1],"large_object_bytes":65536 | sizes.metadata_bytes: differs in length from sizes.object_bytes
 {"kind" | {"":1,"kind" | "": the key is unknown
 {"kind" | {"rates.concurrency":1,"kind" | "rates.concurrency": the key is unknown
 {"kind" | {"a\nb":1,"kind" | "a\nb": the key is unknown
 "object_bytes":[4096, | "object_bytes":[0, | sizes.object_bytes[0]: is not an integer from 1 to 18446744073709551615
-"metadata_bytes":[64,128] | "metadata_bytes":[64] | sizes.metadata_bytes: is not 2 items, one per item of sizes.object_bytes
-"weights":[3,1] | "weights":[3,1,1] | sizes.weights: is not 2 items, one per item of sizes.object_bytes
+"metadata_bytes":[64,128] | "metadata_bytes":[64] | sizes.metadata_bytes: differs in length from sizes.object_bytes
+"weights":[3,1] | "weights":[3,1,1] | sizes.weights: differs in length from sizes.object_bytes
 "weights":[3,1] | "weights":[0,0] | sizes.weights: do not sum to a positive value
 "weights":[3,1] | "weights":[3,-1] | sizes.weights[1]: is not an integer from 0 to 18446744073709551615
 "weights":[3,1] | "weights":3 | sizes.weights: is not an array

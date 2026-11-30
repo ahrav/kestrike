@@ -34,6 +34,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import typing
 import unittest
@@ -5870,21 +5871,16 @@ def built_judge():
     directory = tempfile.mkdtemp(prefix="readiness-tool-", dir=ROOT / "target")
     atexit.register(shutil.rmtree, directory, True)
     subprocess.run((*LAUNCHER, "--fresh-build", directory, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL,
-                   capture_output=True, check=True)
+                   capture_output=True, check=True,
+                   env={name: value for name, value in os.environ.items() if name != "BASH_ENV"})
     binary, = Path(directory).glob("*/debug/kestrike-tools")
     return ("sh", "-c", 'binary=$0 top=$1; shift 3; exec "$binary" "$top" "$@"', str(binary), str(ROOT))
 
 
-def launcher_image():
-    """The SHA-256 of the binary a shared start of `scripts/tool.sh` builds and starts:
-    `target/tools/<host>/debug/kestrike-tools`, with the host that `rustup show` names as its default. A rerun builds
+def built_image():
+    """The SHA-256 of the binary `built_judge` built for this test process. A rerun that starts the launcher builds
     the same sources in a directory of its own, and that build gives the same image."""
-    subprocess.run((*LAUNCHER, rd.GAMEDAY_TOOL, "--help"), stdin=subprocess.DEVNULL, capture_output=True,
-                   check=True)
-    shown = subprocess.run(("rustup", "show"), stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-    host, = (line.removeprefix("Default host: ") for line in shown.stdout.splitlines()
-             if line.startswith("Default host: "))
-    return sha((ROOT / "target/tools" / host / "debug/kestrike-tools").read_bytes())
+    return sha(Path(built_judge()[3]).read_bytes())
 
 
 def evidence_copy(root, edit=None):
@@ -6020,7 +6016,7 @@ class Admission(unittest.TestCase):
 
     def test_the_judges_held_fixture_is_admitted_on_its_pinned_seal_and_its_rerun(self):
         items, shown = self.admitted(HELD_EVIDENCE, around=self.launcher)
-        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
         self.assertEqual(self.grades(items), {"VERIFIED"}, items)
         self.assertEqual({i["reason"] for i in items.values()}, {"GD-2 reads HELD"})
         self.assertEqual(shown["rerun"], {"seal_sha256": sha((HELD_EVIDENCE / "injection/collected.json").read_bytes()),
@@ -6126,7 +6122,7 @@ class Admission(unittest.TestCase):
         refusal = (f"the game-day judge refuses the evidence directory {str(wrong)!r}: notes.txt is no file of the "
                    "layout")
         self.assertTrue(all(i["reason"] == f"GD-2 reads HELD, but {refusal}" for i in items.values()), items)
-        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+        self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
         def oversized(directory):
             os.truncate(directory / "origin.jsonl", (64 << 20) + 1)
 
@@ -6159,15 +6155,36 @@ class Admission(unittest.TestCase):
             judged(record, ctx, {**inputs, "gamedays": [{**gd9, "seal_sha256": SEAL_PIN, "evidence": None}]}, results)
         judged(record, ctx, {**inputs, "gamedays": [{**gd2, "evidence": None}]}, results)
 
-    def stand_in(self, body):
-        """GAMEDAY_COMMAND patched to a new `sh` script that sets `record`, `catalog` and `profiles` from the paths its
-        arguments name, then runs `body`."""
+    def stand_in(self, body, shell="sh"):
+        """GAMEDAY_COMMAND patched to a new script that `shell` runs, which sets `record`, `catalog` and `profiles`
+        from the paths its arguments name, then runs `body`."""
         descriptor, name = tempfile.mkstemp(prefix="stand-in-", suffix=".sh", dir=self.root)
         os.close(descriptor)
         Path(name).write_text("for arg do\n  case $arg in\n    --record=*) record=${arg#--record=} ;;\n"
                               "    --catalog=*) catalog=${arg#--catalog=} ;;\n"
                               "    --profiles=*) profiles=${arg#--profiles=} ;;\n  esac\ndone\n" + body)
-        return mock.patch.object(rd, "GAMEDAY_COMMAND", ("sh", name))
+        return mock.patch.object(rd, "GAMEDAY_COMMAND", (shell, name))
+
+    @contextmanager
+    def piped_input(self):
+        """This process's standard input is the read end of a pipe inside the block, and what it was before after it,
+        so a child that inherits standard input reads a pipe wherever the self-test runs."""
+        read, write = os.pipe()
+        try:
+            kept = os.dup(0)
+        except OSError:
+            os.close(read)
+            os.close(write)
+            raise
+        os.dup2(read, 0)
+        os.set_inheritable(0, True)
+        try:
+            yield
+        finally:
+            os.dup2(kept, 0)
+            os.close(kept)
+            os.close(read)
+            os.close(write)
 
     @contextmanager
     def scratches(self):
@@ -6199,7 +6216,7 @@ class Admission(unittest.TestCase):
             self.gone(made, 1)
             held.write_text(json.dumps(held_record(True)))
             self.assertEqual(self.grades(items), {"VERIFIED"}, items)
-            self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], launcher_image())
+            self.assertEqual(self.receipt["owning_judges_sha256"]["gameday-judge"], built_image())
             arms = {
                 "exit 2 with the tool's refusal line": (
                     f"printf 'sha256 {image}\\n'\necho \"gameday-judge: a refusal in the tool's words; no record "
@@ -6209,13 +6226,22 @@ class Admission(unittest.TestCase):
                     "refuses", "gameday-judge: the record stands", None),
                 "exit 0 with no record": ("echo 'the last line' >&2\nexit 0\n", "UNVERIFIED", "fails on",
                                           "exit 0: the last line", None),
-                "exit 1 with a record and an image line off its form": (
-                    f"cp '{held}' \"$record\"\nprintf 'sha256 {image.upper()}\\n'\nexit 1\n", "VERIFIED", None, None,
+                "exit 0 with a record and an image line off its form": (
+                    f"cp '{held}' \"$record\"\nprintf 'sha256 {image.upper()}\\n'\nexit 0\n", "VERIFIED", None, None,
                     None),
                 "exit 2 with an earlier refusal line before the last": (
                     "echo 'gameday-judge: an earlier sentence; no record written' >&2\n"
                     "echo 'gameday-judge: the last sentence; no record written' >&2\nexit 2\n", "UNVERIFIED", "refuses",
-                    "the last sentence", None),
+                    "an earlier sentence; no record written\ngameday-judge: the last sentence", None),
+                "exit 2 with a line ahead of a refusal of two lines": (
+                    "echo 'a line of the shell' >&2\nprintf 'gameday-judge: notes\\nold is no file; no record "
+                    "written\\n' >&2\nexit 2\n", "UNVERIFIED", "refuses", "notes\nold is no file", None),
+                "exit 2 with two lines and no line of the tool": (
+                    "echo 'the first line' >&2\necho 'the second line' >&2\nexit 2\n", "UNVERIFIED", "refuses",
+                    "the second line", None),
+                "exit 2 with a line of the tool over two lines and off the refusal's form": (
+                    "echo 'a line of the shell' >&2\nprintf 'gameday-judge: a record\\nmay stand\\n' >&2\nexit 2\n",
+                    "UNVERIFIED", "refuses", "gameday-judge: a record\nmay stand", None),
                 "exit 2 with a refusal that holds a line separator": (
                     "printf 'gameday-judge: notes\\342\\200\\250old is no file of the layout; no record written\\n' >&2\n"
                     "exit 2\n", "UNVERIFIED", "refuses", "notes\u2028old is no file of the layout", None),
@@ -6256,6 +6282,45 @@ class Admission(unittest.TestCase):
                 self.assertEqual(again, {"missing": f"the game-day judge {missing}", "image_sha256": printed})
                 self.gone(made, 1)
 
+    def test_a_record_is_admitted_only_at_the_exit_its_verdict_gives(self):
+        """The tool exits 0 on a HELD record and 1 on any other. The rerun's own records of the held fixture, HELD
+        under HOLDING's budgets and DISPROVEN under `passing()`'s, each at both exits: the pair the tool gives is
+        admitted, and the other is refused with the exit and the verdict and keeps the image digest."""
+        image = "34" * 32
+        for holding, verdict, given in ((True, "HELD", 0), (False, "DISPROVEN", 1), (True, "INCONCLUSIVE", 1)):
+            record = {**held_record(holding), "verdict": verdict} if verdict == "INCONCLUSIVE" else held_record(holding)
+            self.assertEqual(record["verdict"], verdict)
+            written = self.root / f"{verdict}.json"
+            written.write_text(json.dumps(record))
+            for code in (0, 1):
+                with self.subTest(verdict=verdict, code=code), self.scratches() as made, self.stand_in(
+                        f"printf 'sha256 {image}\\n'\ncp '{written}' \"$record\"\nexit {code}\n"):
+                    again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+                    self.gone(made, 1)
+                    if code == given:
+                        self.assertEqual((again["record"], again["image_sha256"]), (record, image))
+                    else:
+                        self.assertEqual(again, {"missing": f"the game-day judge's exit {code} contradicts its "
+                                                            f"record's verdict {verdict}", "image_sha256": image})
+        held = self.root / "HELD.json"
+        items, shown = self.admitted(HELD_EVIDENCE, around=self.stand_in(f"cp '{held}' \"$record\"\nexit 1\n"))
+        self.assertEqual(self.grades(items), {"UNVERIFIED"}, items)
+        self.assertEqual(shown["rerun"]["refused"], "the game-day judge's exit 1 contradicts its record's verdict HELD")
+
+    def test_a_refusal_that_names_an_entry_with_a_line_feed_is_passed_on_whole(self):
+        """The tool's refusal of a stray entry quotes its name, so a name with a line feed spans two lines of
+        standard error. The control is a name with a space in the line feed's place."""
+        for at, name in enumerate(("notes\nold", "notes\ngameday-judge: old", "notes old")):
+            def stray(directory, name=name):
+                (directory / name).write_bytes(b"")
+
+            directory = evidence_copy(self.root / str(at), stray)
+            with self.subTest(name=name):
+                again = rd.rerun(str(directory), LIVE["gamedays"], LIVE["fis"])
+                self.assertEqual(again["missing"], f"the game-day judge refuses the evidence directory "
+                                 f"{str(directory)!r}: {name} is no file of the layout")
+                self.assertRegex(again["image_sha256"], "^[0-9a-f]{64}$")
+
     def test_the_rerun_names_its_files_in_a_directory_it_makes_and_removes(self):
         scratch, seen = self.root / "tmp", self.root / "seen"
         scratch.mkdir()
@@ -6264,7 +6329,8 @@ class Admission(unittest.TestCase):
                 f"{{ stat -c %a \"${{record%/*}}\" \"$2\"; ls -A \"$2\"; }} > '{seen}/modes'\n"
                 f"readlink /proc/self/fd/0 > '{seen}/input'\n"
                 f"cp \"$catalog\" '{seen}/catalog.json'\ncp \"$profiles\" '{seen}/profiles.json'\nexit 2\n")
-        with mock.patch.object(tempfile, "tempdir", str(scratch)), self.scratches() as made, self.stand_in(body):
+        with mock.patch.object(tempfile, "tempdir", str(scratch)), self.scratches() as made, self.stand_in(body), \
+                self.piped_input():
             again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], None)
             control = Path(tempfile.mkdtemp(prefix="control-"))
         arguments = (seen / "arguments").read_text().splitlines()
@@ -6318,14 +6384,42 @@ class Admission(unittest.TestCase):
                                 "image_sha256": None})
         self.gone(made, 2)
 
-    def test_a_startup_file_that_ends_the_shell_with_exit_126_gives_no_digest(self):
-        startup = self.root / "startup.sh"
-        image = "12" * 32
-        for code, printed in ((126, None), (2, image)):
-            startup.write_text(f"printf 'sha256 {image}\\n'\nexit {code}\n")
-            with self.subTest(code=code), mock.patch.dict(os.environ, {"BASH_ENV": str(startup)}), self.launcher:
-                again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
-            self.assertEqual(again["image_sha256"], printed, again)
+    def test_a_startup_file_named_by_bash_env_does_not_run_in_the_reruns_child(self):
+        """A stand-in judge that bash runs, under a BASH_ENV that names a startup file which leaves a mark, prints a
+        digest line and ends the shell with exit 2. The rerun's child runs the stand-in alone; the control starts the
+        same command with this process's environment, and the startup file's mark, digest line and exit stand."""
+        startup, mark, image = self.root / "startup.sh", self.root / "mark", "12" * 32
+        startup.write_text(f": > '{mark}'\nprintf 'sha256 {image}\\n'\nexit 2\n")
+        with self.stand_in("echo 'the stand-in ran' >&2\nexit 3\n", shell="bash"), \
+                mock.patch.dict(os.environ, {"BASH_ENV": str(startup)}):
+            again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
+            ran = mark.exists()
+            control = subprocess.run(rd.GAMEDAY_COMMAND, stdin=subprocess.DEVNULL, capture_output=True, check=False)
+        self.assertEqual(again, {"missing": f"the game-day judge fails on the evidence directory "
+                                            f"{str(HELD_EVIDENCE)!r}: exit 3: the stand-in ran", "image_sha256": None})
+        self.assertFalse(ran)
+        self.assertEqual((control.returncode, control.stdout, mark.exists()), (2, f"sha256 {image}\n".encode(), True))
+
+    def test_a_trace_of_the_launchers_shell_does_not_reach_the_refusal(self):
+        """A stand-in judge that bash runs, which passes its arguments to a command, as the launcher passes them to
+        the tool, and writes one refusal, under an exported SHELLOPTS of xtrace and an evidence directory whose name
+        holds a line feed and then the tool's prefix. The rerun's child takes no SHELLOPTS, so the refusal is the
+        stand-in's own line; the control starts the same command with this process's environment, and the shell's
+        trace of that argument puts a line with the prefix ahead of the stand-in's."""
+        evidence = self.root / "evidence\ngameday-judge: traced"
+        evidence.mkdir()
+        with self.stand_in(': "$@"\necho \'gameday-judge: the tool refuses; no record written\' >&2\nexit 2\n',
+                           shell="bash"), \
+                mock.patch.dict(os.environ, {"SHELLOPTS": "xtrace"}):
+            again = rd.rerun(str(evidence), LIVE["gamedays"], LIVE["fis"])
+            control = subprocess.run((*rd.GAMEDAY_COMMAND, f"--evidence={evidence}"), stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, check=False)
+        self.assertEqual(again, {"missing": f"the game-day judge refuses the evidence directory {str(evidence)!r}: "
+                                            "the tool refuses", "image_sha256": None})
+        first = rd.REFUSAL_START.search(control.stderr)
+        self.assertEqual(control.returncode, 2, control.stderr)
+        self.assertTrue(first and control.stderr[first.start():].startswith("gameday-judge: traced"), control.stderr)
+        self.assertIn("\ngameday-judge: the tool refuses; no record written\n", control.stderr[first.start():])
 
     def test_a_rerun_starts_the_binary_of_its_own_build_and_not_the_one_under_target_tools(self):
         """A copy of the launcher in a scratch tree, with stand-ins for rustup, Cargo and rustc. The stand-in Cargo
@@ -6340,7 +6434,7 @@ class Admission(unittest.TestCase):
         def judge(path, image, verdict):
             record = json.dumps({"run_status": "COMPLETED", "verdict": verdict, "seal": {"sha256": "a seal"}})
             path.write_text("#!/bin/sh\nfor arg do\n  case $arg in --record=*) record=${arg#--record=} ;; esac\ndone\n"
-                            f"printf 'sha256 {image}\\n'\necho '{record}' > \"$record\"\n")
+                            f"printf 'sha256 {image}\\n'\necho '{record}' > \"$record\"\nexit 1\n")
             path.chmod(0o755)
 
         planted = top / "target/tools/stand-in/debug/kestrike-tools"
@@ -6365,7 +6459,7 @@ class Admission(unittest.TestCase):
             shared = subprocess.run((*launcher, rd.GAMEDAY_TOOL, f"--record={written}"), stdin=subprocess.DEVNULL,
                                     capture_output=True, check=False)
             again = rd.rerun(str(HELD_EVIDENCE), LIVE["gamedays"], LIVE["fis"])
-        self.assertEqual((shared.returncode, shared.stdout, shared.stderr), (0, b"sha256 " + b"aa" * 32 + b"\n", b""))
+        self.assertEqual((shared.returncode, shared.stdout, shared.stderr), (1, b"sha256 " + b"aa" * 32 + b"\n", b""))
         self.assertEqual(json.loads(written.read_text())["verdict"], "the binary under target/tools")
         self.assertEqual((again["image_sha256"], again["record"]["verdict"]),
                          ("bb" * 32, "the binary this rerun built"))
@@ -7095,7 +7189,148 @@ class Command(unittest.TestCase):
                 self.assertEqual(rd.modified_files(Path(temp)), [], flag)
             with self.assertRaises(rd.Refusal) as caught:
                 rd.modified_files(Path(temp) / "absent")
-            self.assertIn("cannot be read", str(caught.exception))
+            self.assertIn("cannot be read: git status exited 128: ", str(caught.exception))
+            self.assertIn(str(Path(temp) / "absent"), str(caught.exception))
+            # Calling libc.signal directly leaves Python's recorded SIGCHLD handler unchanged. The kernel then
+            # discards git's exit status because SIG_IGN is the active SIGCHLD disposition.
+            tracked.write_text("edited again\n")
+            libc = ctypes.CDLL(None)
+            libc.signal.restype, libc.signal.argtypes = ctypes.c_void_p, (ctypes.c_int, ctypes.c_void_p)
+            self.assertEqual(rd.modified_files(Path(temp)), ["tracked.txt"])
+            undecodable = os.path.join(os.fsencode(temp), b"\xff")
+            Path(os.fsdecode(undecodable)).write_bytes(b"committed")
+            git("config", "core.quotePath", "false")
+            git("add", "--all")
+            git("commit", "--quiet", "-m", "a name off UTF-8")
+            Path(os.fsdecode(undecodable)).write_bytes(b"edited")
+            previous = signal.getsignal(signal.SIGCHLD)
+            libc.signal(signal.SIGCHLD, 1)
+            try:
+                with self.assertRaises(rd.Refusal) as caught:
+                    rd.modified_files(Path(temp))
+            finally:
+                signal.signal(signal.SIGCHLD, previous)
+            self.assertEqual(str(caught.exception), "the checkout's state cannot be read: the exit status of git "
+                             "status was lost")
+
+    def test_a_wait_that_raises_ends_the_git_child_before_the_error_goes_on(self):
+        """A stand-in git that closes its two streams and sleeps. An interrupt of the wait for it, and an interrupt of
+        the read of its streams, each end the child before the interrupt goes on."""
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            stand_in = Path(temp) / "git"
+            stand_in.write_text(f"#!/bin/sh\nexec {shutil.which('sleep')} 600 >/dev/null 2>&1\n")
+            stand_in.chmod(0o755)
+            started, calls, real_popen, real_wait = [], [], subprocess.Popen, os.waitpid
+
+            def popen(*args, **kwargs):
+                started.append(real_popen(*args, **kwargs))
+                return started[-1]
+
+            def waitpid(pid, options):
+                calls.append(pid)
+                if len(calls) == 1:
+                    raise KeyboardInterrupt
+                return real_wait(pid, options)
+
+            try:
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}), \
+                        mock.patch.object(subprocess, "Popen", popen), mock.patch.object(os, "waitpid", waitpid), \
+                        self.assertRaises(KeyboardInterrupt):
+                    rd.modified_files(Path(temp))
+                child, = started
+                self.assertEqual((calls[0], child.returncode), (child.pid, -signal.SIGKILL))
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}), \
+                        mock.patch.object(subprocess, "Popen", popen), \
+                        mock.patch.object(rd, "drained", side_effect=KeyboardInterrupt), \
+                        self.assertRaises(KeyboardInterrupt):
+                    rd.modified_files(Path(temp))
+                self.assertEqual([child.returncode for child in started], [-signal.SIGKILL] * 2)
+            finally:
+                for child in started:
+                    if child.returncode is None:
+                        child.kill()
+                        child.wait()
+
+    def test_a_checkout_is_read_under_a_file_size_limit_of_zero_bytes(self):
+        """A child of this case loads the script, sets the size limit of the files it and its children write to zero
+        bytes and reads a checkout: git's listing reaches it through pipes, so a clean checkout reads as clean, and
+        the same checkout with an edited file names that file."""
+        script = ("import importlib.util, json, resource, sys\nfrom pathlib import Path\n"
+                  "spec = importlib.util.spec_from_file_location('readiness', sys.argv[1])\n"
+                  "rd = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(rd)\n"
+                  "resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))\n"
+                  "print(json.dumps(rd.modified_files(Path(sys.argv[2]))))\n")
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            tracked = Path(temp) / "tracked.txt"
+            tracked.write_text("committed\n")
+            for args in (("init", "--quiet"), ("add", "tracked.txt"), ("commit", "--quiet", "-m", "one")):
+                subprocess.run(["git", "-C", temp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                               capture_output=True, check=True)
+
+            def limited():
+                child = subprocess.run([sys.executable, "-c", script, str(ROOT / "scripts/readiness.py"), temp],
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+                return child.returncode, child.stdout, child.stderr
+
+            self.assertEqual(limited(), (0, "[]\n", ""))
+            tracked.write_text("edited\n")
+            self.assertEqual(limited(), (0, '["tracked.txt"]\n', ""))
+
+    def test_a_process_that_git_leaves_holding_its_standard_error_is_not_waited_for(self):
+        """A stand-in git that starts a holder, prints one changed file for `status` and exits 0. The holder keeps the
+        stand-in's standard error open while a file of this case stands, for 30 seconds at most. The checkout is read
+        with the printed file inside ten seconds, and both holders still run then."""
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            stand_in, holder = Path(temp) / "git", Path(temp) / "git.holder"
+            live, started = Path(temp) / "git.holder.live", Path(temp) / "git.started"
+            holder.write_text("#!/bin/sh\nn=0\nwhile [ -e \"$0.live\" ] && [ $n -lt 300 ]; do\n"
+                              f"  {shutil.which('sleep')} 0.1\n  n=$((n + 1))\ndone\n")
+            stand_in.write_text("#!/bin/sh\n\"$0.holder\" >/dev/null &\necho $! >>\"$0.started\"\n"
+                                "case \" $* \" in *' status '*) printf ' M seen.txt\\n' ;; esac\n")
+            holder.chmod(0o755)
+            stand_in.chmod(0o755)
+            live.write_text("")
+            try:
+                began = time.monotonic()
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}):
+                    listed = rd.modified_files(Path(temp))
+                took = time.monotonic() - began
+                holders = [int(pid) for pid in started.read_text().split()]
+                self.assertEqual((listed, len(holders)), (["seen.txt"], 2))
+                self.assertLess(took, 10)
+                for pid in holders:
+                    self.assertIsNone(os.kill(pid, 0), "a holder runs on behind the read")
+            finally:
+                live.unlink()
+
+    def test_a_tracked_name_that_is_no_utf8_is_read_as_git_writes_it(self):
+        """A checkout that tracks a file whose name is no UTF-8. Clean, it reads as clean. Edited, `git status` names
+        the file in its quoted form and, with `core.quotePath` off, by its bytes. Hidden by an index flag,
+        `git ls-files` names it by its bytes. A refusal passes git's standard error on with such a byte escaped."""
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            def git(*args):
+                subprocess.run(["git", "-C", temp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                *args], capture_output=True, check=True)
+
+            name = os.fsdecode(b"caf\xe9.txt")
+            named = Path(temp) / name
+            named.write_bytes(b"committed\n")
+            git("init", "--quiet")
+            git("add", "--all")
+            git("commit", "--quiet", "-m", "one")
+            self.assertEqual(rd.modified_files(Path(temp)), [])
+            named.write_bytes(b"edited\n")
+            self.assertEqual(rd.modified_files(Path(temp)), ['"caf\\351.txt"'])
+            git("config", "core.quotePath", "false")
+            self.assertEqual(rd.modified_files(Path(temp)), [name])
+            git("commit", "--quiet", "-am", "two")
+            self.assertEqual(rd.modified_files(Path(temp)), [])
+            git("update-index", "--assume-unchanged", name)
+            self.assertEqual(rd.modified_files(Path(temp)), [name])
+            with self.assertRaises(rd.Refusal) as caught:
+                rd.modified_files(Path(temp) / os.fsdecode(b"absent\xff"))
+            self.assertIn("cannot be read: git status exited 128: ", str(caught.exception))
+            self.assertIn("absent\\xff", str(caught.exception))
 
     def test_judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision(self):
         with tempfile.TemporaryDirectory(prefix="readiness-") as temp:

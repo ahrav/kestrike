@@ -57,7 +57,7 @@ impl fmt::Display for Refusal {
             Problem::Repeated => write!(f, "repeats an earlier item"),
             Problem::Digest => write!(f, "is not 64 lowercase hexadecimal digits"),
             Problem::Classes { low, high } if low == high => {
-                write!(f, "is not {low} items, one per item of sizes.object_bytes")
+                write!(f, "differs in length from sizes.object_bytes")
             }
             Problem::Classes { low, high } => {
                 write!(f, "is not {low} to {high} items, one per class")
