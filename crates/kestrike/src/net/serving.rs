@@ -24,6 +24,7 @@ pub(crate) struct Serving {
     limit: Duration,
     #[cfg(test)]
     reported: bool,
+    signal: libc::c_int,
     previous: libc::sigaction,
 }
 
@@ -85,6 +86,7 @@ impl Serving {
             limit: Duration::MAX,
             #[cfg(test)]
             reported: false,
+            signal,
             previous,
         })
     }
@@ -123,7 +125,7 @@ impl Serving {
 impl Drop for Serving {
     fn drop(&mut self) {
         // SAFETY: `drop` restores the handler, flags and mask saved by `Serving::installed`.
-        unsafe { libc::sigaction(libc::SIGTERM, &self.previous, std::ptr::null_mut()) };
+        unsafe { libc::sigaction(self.signal, &self.previous, std::ptr::null_mut()) };
         ACTIVE.store(false, Ordering::Relaxed);
     }
 }
