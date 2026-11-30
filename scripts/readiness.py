@@ -132,9 +132,10 @@ profile and restores `automatic`, and a package of HOST_STOPS never restores `au
 distinct texts as GAMEDAY_PREREQUISITES counts: a missing one carries `TBD - BLOCKS EXECUTION` and a met one stays
 listed without it; a prerequisite names the environment or a capability the runbooks mark blocked, and the access a
 runbook step states for itself is the runbook's), `runbooks` (index ids), `items` (the items whose source names the
-package) and `judge` (the owning judge: the script whose rules re-derive the package's result from its run records,
-which `judge` reruns over a run's evidence, or null when no script under scripts/ does; it equals the script
-GAMEDAY_JUDGES fixes for the package, and GAMEDAY_JUDGES names a package exactly where GAMEDAY_CONFIRMS holds the
+package) and `judge` (the owning judge, named by its key among the receipt's owning judges: the judge whose rules
+re-derive the package's result from its run records, which `judge` reruns over a run's evidence, or null when none
+does; it equals the key GAMEDAY_JUDGES fixes for the package, and GAMEDAY_JUDGES names a package exactly where
+GAMEDAY_CONFIRMS holds the
 function that confirms its run record by that rerun). A run record reads VERIFIED only through its package's function
 in GAMEDAY_CONFIRMS, so a package with a null `judge` is never VERIFIED: its run record grades at most UNVERIFIED
 marked `unjudged`. A clause with a bound
@@ -272,13 +273,15 @@ nor that a wave is authorized. Every pass prints NOT READY, because a verdict ne
               `id`, `mode`, `revision`, `run_status`, `verdict`, `package_sha256` and `catalog_sha256` (equal to the
               inputs entry's, the latter the package digest `check` reports), optional per-item `objectives` (item ->
               MET, NOT_MET or INVALID) and `date`, and for a tabletop `executor`, who walked it, and `author`, who wrote
-              it, two attested names the judge compares as text. The entry of RERUN (GD-2, the one package
-              `scripts/gameday-judge.py` judges) also holds `seal_sha256`, the SHA-256 of the evidence directory's seal
+              it, two attested names the judge compares as text. The entry of RERUN (GD-2, the one package the tool
+              `gameday-judge` judges) also holds `seal_sha256`, the SHA-256 of the evidence directory's seal
               `injection/collected.json` as the stop controller printed it, and `evidence`, that directory or null,
               which `--output` may not lie inside. The inputs file pins the seal apart from the directory, so a
               directory sealed again after its collection changed no longer matches the pin. For RERUN the judge refuses
-              a record whose `seal.sha256` differs from the pin, runs the game-day judge's loader and rules in this
-              process over `evidence` under the committed catalog and profiles, refuses the evidence when the rerun's
+              a record whose `seal.sha256` differs from the pin, starts `gameday-judge` through `scripts/tool.sh`
+              over `evidence` under the committed catalog and profiles, which it writes with the record into a
+              directory of its own under the checkout's `target` and removes (the launcher builds the tool there, for
+              this rerun alone, from the checkout's sources), refuses the evidence when the rerun's
               seal differs from the pin, and refuses a record whose keys or values differ from the rerun's record,
               naming the stated and the rerun's `run_status` and `verdict`. Either seal refusal reads MISSING; a record
               that differs from the rerun's reads FAILED when the rerun reads DISPROVEN and MISSING otherwise. A null or
@@ -376,9 +379,11 @@ refused too: the judge creates its receipt and replaces no file, so a rerun name
 campaign names in turn (a samples file, a receipt or a raw artifact), which its owning judge alone opens; the operator
 keeps `--output` apart from a path such a campaign names where no file exists. The receipt holds each
 owning judge's script digest read at load, and the run is refused if one changed. The owning judges (OWNING) are the
-scripts this process loads to grade evidence, the game-day judge directly and the others through `acceptance.py` and
-through the hardware lane, and
-`verify-receipts.py`, which the lane runner runs as a command. A lane's `judge_sha256` names `verify-receipts.py`
+scripts this process loads to grade evidence, through `acceptance.py` and through the hardware lane, and
+`verify-receipts.py`, which the lane runner runs as a command. Beside them the receipt's owning judges hold, under
+`gameday-judge`, the SHA-256 of its running image that the tool `gameday-judge` printed when RERUN's rerun started it,
+or null where no tool printed one; the digest identifies the image that ran and is no proof of the revision, which
+the tool's build from the checked checkout's sources binds. A lane's `judge_sha256` names `verify-receipts.py`
 alone, and this list follows it: the checkers that command loads in its own process are outside both, and the check of
 the checkout's tracked files binds them to the revision. The receipt is a recommendation, and its reader is the named
 human who authorizes each writable wave in a separate artifact.
@@ -396,11 +401,13 @@ import json
 import os
 import posixpath
 import re
+import shutil
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import tokenize
-import types
 import unicodedata
 import urllib.parse
 from pathlib import Path
@@ -415,11 +422,6 @@ acc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(acc)
 mf, gate = acc.mf, acc.gate
 Refusal, FAULTS = acc.Refusal, acc.FAULTS
-GJ_SPEC = importlib.util.spec_from_file_location("gameday_judge", HERE / "gameday-judge.py")
-if GJ_SPEC is None or GJ_SPEC.loader is None:
-    raise SystemExit("scripts/gameday-judge.py cannot be loaded")
-gj = importlib.util.module_from_spec(GJ_SPEC)
-GJ_SPEC.loader.exec_module(gj)
 
 
 def parse(data, what):
@@ -547,11 +549,9 @@ STANDING_PINS = {opens: key for key, (_, opens) in PINS.items() if opens in STAN
 ENVELOPE = {"version": 1, "section": "readiness"}
 FIS_ENVELOPE = {"version": 1, "section": "fis"}
 JUDGE_SHA256 = hashlib.sha256(gate.read_file(__file__, "judge")).hexdigest()
-# The scripts whose code grades evidence here: each one this process loads, the game-day judge directly and the
-# others through `acceptance.py` or the hardware lane, and `verify-receipts.py`, which the acceptance judge's lane
-# runner runs as a command.
+# The scripts `owning_digests` hashes for the receipt's owning judges.
 OWNING = ("acceptance.py", "verify-receipts.py", "hit-gate.py", "hardware-lane.py", "recovery-packages.py",
-          "measurement-frame.py", "sizing-worksheet.py", "reproduce-test.py", "select-tests.py", "gameday-judge.py")
+          "measurement-frame.py", "sizing-worksheet.py", "reproduce-test.py", "select-tests.py")
 
 
 def owning_digests():
@@ -562,16 +562,17 @@ def owning_digests():
 OWNING_SHA256 = owning_digests()
 INPUT_KEYS = {"revision", "date", "acceptance", "lanes", "hit_gate", "fis", "gamedays", "runbooks", "reviews",
               "exceptions"}
-# The keys of a `gamedays` inputs entry, and the package whose run record admission confirms by the game-day judge's
-# own rerun with the keys that entry adds: `scripts/gameday-judge.py` judges that package alone.
+# Each `gamedays` entry holds GAMEDAY_INPUT_KEYS; the RERUN entry adds RERUN_KEYS for its rerun.
 GAMEDAY_INPUT_KEYS = {"id", "package_sha256", "catalog_sha256", "record"}
-RERUN, RERUN_KEYS = gj.PACKAGE, {"seal_sha256", "evidence"}
-# The owning judge of each package, the script whose rules re-derive the package's result from its run records and
-# whose verdict `judge` confirms a run record by, through the package's function in GAMEDAY_CONFIRMS; a catalog entry's
-# `judge` names the same script or null.
-GAMEDAY_JUDGES = {RERUN: "scripts/gameday-judge.py"}
-if not all(path.removeprefix("scripts/") in OWNING for path in GAMEDAY_JUDGES.values()):
-    raise SystemExit("an owning judge of a game-day package is not an OWNING script")
+RERUN, RERUN_KEYS = "GD-2", {"seal_sha256", "evidence"}
+GAMEDAY_TOOL = "gameday-judge"
+GAMEDAY_COMMAND = ("bash", str(HERE / "tool.sh"))
+IMAGE_LINE = re.compile(rb"sha256 ([0-9a-f]{64})\n")
+REFUSAL_LINE = re.compile(r"gameday-judge: (.*); no record written")
+GAMEDAY_JUDGES = {RERUN: GAMEDAY_TOOL}
+if not all(name in (*OWNING, GAMEDAY_TOOL) for name in GAMEDAY_JUDGES.values()):
+    raise SystemExit("an owning judge of a game-day package is not a key of the receipt's owning judges: a package "
+                     "names its owning judge by that key")
 GRADES = ("VERIFIED", "FAILED", "STALE", "MISSING", "UNVERIFIED", "NOT APPLICABLE")
 REVIEW_GRADES = GRADES[:-1]
 ORDER = ("VERIFIED", "NOT APPLICABLE", "UNVERIFIED", "MISSING", "STALE", "FAILED")
@@ -2227,7 +2228,8 @@ def check_package(e, budgets, fis, runbooks, ok):
     ok(isinstance(e["runbooks"], list) and all(map(filled, e["runbooks"])) and set(e["runbooks"]) <= runbooks,
        f"{name} names a runbook the index lacks")
     ok(e["judge"] == GAMEDAY_JUDGES.get(name), f"{name} judge is not {GAMEDAY_JUDGES.get(name)!r}, the owning judge "
-       "GAMEDAY_JUDGES fixes: a package names the script `judge` reruns over its records, or null when none does")
+       "GAMEDAY_JUDGES fixes: a package names its owning judge by the receipt's key, that of the judge `judge` reruns "
+       "over its records, or null when none does")
 
 
 def package_digest(e, rule, budgets, fis):
@@ -2500,27 +2502,82 @@ if set(GAMEDAY_CONFIRMS) != set(GAMEDAY_JUDGES):
 
 def rerun(evidence, catalog, fis):
     """The game-day judge's record of the evidence directory `evidence` under the parsed game-day catalog and
-    fault-injection profiles, judged in this process by the judge's own loader and rules, as {record, identity}; or
-    {missing: reason} when `evidence` is None or absent, or when the judge refuses the directory or fails on it, with
-    the judge's refusal passed on. The judge reads the directory and the two Rust files of its FLEET_BOUNDS and
-    writes nothing."""
+    fault-injection profiles, as {record, identity, image_sha256}; or {missing: reason} when `evidence` is None or
+    absent, and {missing: reason, image_sha256} when the judge refuses the directory or fails on it, with the judge's
+    refusal passed on. The rerun starts GAMEDAY_COMMAND with no standard input and no deadline and reads the child's
+    wait status itself: a wait that finds no child gives {missing: reason, image_sha256: None}. The launcher builds the
+    tool for this call alone, in a directory inside the scratch directory of mode 0700 that this call makes under the
+    checkout's `target` and removes; the catalog, the profiles and the tool's record stand there as well.
+    `image_sha256` is the SHA-256 the tool printed of its running image, or None where its standard output is no such
+    line or the exit status is 126 or 127, at which no tool ran."""
     if evidence is None:
         return {"missing": "the inputs entry names no evidence directory, so no rerun of the game-day judge confirms "
                            "the record"}
     if not os.path.lexists(evidence):
         return {"missing": f"the evidence directory {evidence!r} is absent, so no rerun of the game-day judge confirms "
                            "the record"}
+    if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+        return {"missing": "SIGCHLD is ignored, so the game-day judge's exit status cannot be read and no rerun "
+                           "confirms the record"}
+    scratch = None
     try:
-        record = gj.judge(gj.read_evidence(evidence), catalog, fis, types.SimpleNamespace(
-            package_digest=package_digest))
-    except gj.Refusal as error:
-        return {"missing": f"the game-day judge refuses the evidence directory {evidence!r}: {error}"}
-    except Exception as error:
-        # The judge's command line reads any other failure as exit 2 with no record, and so does admission.
-        return {"missing": f"the game-day judge fails on the evidence directory {evidence!r}: "
-                           f"{type(error).__name__}: {error}"}
-    return {"record": record, "identity": {"seal_sha256": record["seal"]["sha256"],
-                                           "run_status": record["run_status"], "verdict": record["verdict"]}}
+        os.makedirs(ROOT / "target", exist_ok=True)
+        mask = os.umask(0o077)
+        try:
+            scratch = tempfile.mkdtemp(prefix="readiness-rerun-", dir=ROOT / "target")
+            os.mkdir(build := os.path.join(scratch, "build"))
+        finally:
+            os.umask(mask)
+        named = {}
+        for name, value in (("catalog", catalog), ("profiles", fis)):
+            named[name] = os.path.join(scratch, f"{name}.json")
+            with open(named[name], "x", encoding="utf-8") as out:
+                json.dump(value, out)
+        written = os.path.join(scratch, "record.json")
+        with tempfile.TemporaryFile(dir=scratch) as out, tempfile.TemporaryFile(dir=scratch) as err:
+            child = subprocess.Popen((*GAMEDAY_COMMAND, "--fresh-build", build, GAMEDAY_TOOL, f"--evidence={evidence}",
+                                      f"--record={written}", f"--catalog={named['catalog']}",
+                                      f"--profiles={named['profiles']}", "--identity"),
+                                     stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+            try:
+                child.returncode = code = os.waitstatus_to_exitcode(os.waitpid(child.pid, 0)[1])
+            except ChildProcessError:
+                child.returncode = 0
+                return {"missing": "the game-day judge's exit status was lost, so no rerun confirms the record",
+                        "image_sha256": None}
+            out.seek(0)
+            err.seek(0)
+            printed, lines = IMAGE_LINE.fullmatch(out.read()), err.read().decode("utf-8", "backslashreplace").split("\n")
+        image = {"image_sha256": printed.group(1).decode() if printed and code not in (126, 127) else None}
+        if lines[-1] == "":
+            lines.pop()
+        last = lines[-1] if lines else ""
+        if code == 2:
+            refused = REFUSAL_LINE.fullmatch(last)
+            return {"missing": f"the game-day judge refuses the evidence directory {evidence!r}: "
+                               f"{refused.group(1) if refused else last}", **image}
+        if code in (0, 1) and (record := judged_record(written)):
+            return {"record": record, "identity": {"seal_sha256": record["seal"]["sha256"],
+                                                   "run_status": record["run_status"], "verdict": record["verdict"]},
+                    **image}
+        return {"missing": f"the game-day judge fails on the evidence directory {evidence!r}: exit {code}: "
+                           f"{last}", **image}
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch)
+
+
+def judged_record(path):
+    """The run record the tool wrote at `path`, or None when it is unreadable, no JSON object, or lacks the seal's
+    digest, `run_status` or `verdict` as text."""
+    try:
+        record = parse(gate.read_file(path, "the game-day judge's record", sys.maxsize), "the game-day judge's record")
+    except FAULTS:
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("seal"), dict):
+        return None
+    texts = (record.get("run_status"), record.get("verdict"), record["seal"].get("sha256"))
+    return record if all(isinstance(t, str) for t in texts) else None
 
 
 def failed_injection(section):
@@ -2957,8 +3014,10 @@ def judge(record, inputs, ctx, judges, record_sha256, inputs_sha256):
     if (owning := owning_digests()) != OWNING_SHA256:
         raise Refusal(f"owning judges {sorted(n for n in OWNING if owning[n] != OWNING_SHA256[n])} changed while the "
                       "judge ran")
+    image = ev["gamedays"].get(RERUN, {}).get("rerun", {}).get("image_sha256")
     return {"envelope": ENVELOPE, "record_sha256": record_sha256, "inputs_sha256": inputs_sha256,
-            "judge_sha256": JUDGE_SHA256, "owning_judges_sha256": owning, "pins": record["pins"],
+            "judge_sha256": JUDGE_SHA256, "owning_judges_sha256": {**owning, GAMEDAY_TOOL: image},
+            "pins": record["pins"],
             "revision": revision, "date": inputs.get("date"),
             "evidence": {"acceptance": evidence_identity(ev["acceptance"], lambda v: {
                              **v["identity"], "evidence": v["receipt"].get("evidence")}),

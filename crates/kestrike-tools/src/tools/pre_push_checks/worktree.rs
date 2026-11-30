@@ -408,6 +408,9 @@ fn unrunnable(check: Check, linux: bool) -> Option<&'static str> {
         Check::HostStop => Some(
             "the host stop controller's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
         ),
+        Check::Gameday => Some(
+            "the game-day judge's cases run on Linux alone, so this host runs none of them; the workspace job runs them",
+        ),
         Check::Replay => {
             Some("the chaos receipt replay runs on Linux alone, so this host does not run it")
         }

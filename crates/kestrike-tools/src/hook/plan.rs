@@ -14,9 +14,7 @@ use super::reads::{
     Probe, Reads, changes_ignore, comparison_base, destination_refs, git, holds_check, links,
     null_id, sources,
 };
-use super::table::{
-    GAMEDAY_OWN, JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own,
-};
+use super::table::{JUDGES_SOURCES, chaos_change, gameday_input, host_stop_input, host_stop_own};
 use super::{Check, Failure, Held, Members, argument, checks_for, short};
 
 /// The note of a ref line with no comparison base; `Display` writes
@@ -160,18 +158,6 @@ impl Plan {
     /// `line` adds one ref line, as the hook's caller decoded it from its input. A line with no comparison
     /// base gives `note` its [`Skipped`] note once the base and the links registry are read, before the
     /// line's later reads.
-    ///
-    /// Each Git read runs in the order and under the conditions stated here, so a failed read ends the push
-    /// with that read's text: the comparison base, the links registry, and then either the presence at the
-    /// tip of the contract (twice), the replay after a held contract, the judges' test, the game-day
-    /// self-test and the host stop controller's cases, or the changed paths, the Verus inventory, the
-    /// changed Rust files, the judges' test where a source it reads changed, the replay, the game-day
-    /// self-test where none of its own scripts changed and another of its inputs did, and the host stop
-    /// cases where no path at or under their own directories changed and a file they read did. Then the
-    /// commits under the record directories that the tip reaches and the destination is not known to
-    /// hold. A presence read, and a read of the inventory or the registry, whose Git command runs and exits
-    /// nonzero reads as an absent file. The probe also runs once the skipped-scan note returns, before the
-    /// next read. A line that returns an error leaves the plan as it stood before the line.
     ///
     /// # Errors
     ///
@@ -340,9 +326,7 @@ fn based_checks(
     let held = Held {
         judges: changed(&JUDGES_SOURCES) && holds_check(reads, local, Check::Judges)?,
         replay: holds_check(reads, local, Check::Replay)?,
-        gameday: !changed(&GAMEDAY_OWN)
-            && any(gameday_input)
-            && holds_check(reads, local, Check::Gameday)?,
+        gameday: any(gameday_input) && holds_check(reads, local, Check::Gameday)?,
         host_stop: !any(host_stop_own)
             && any(host_stop_input)
             && holds_check(reads, local, Check::HostStop)?,

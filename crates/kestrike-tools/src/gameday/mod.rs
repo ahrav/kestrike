@@ -27,6 +27,7 @@ mod package;
 mod parse;
 mod reach;
 mod read;
+mod record;
 mod refusal;
 mod schema;
 mod seal;
@@ -41,7 +42,7 @@ mod window_controls;
 
 pub use crate::decimal::Decimal;
 pub use catalog::gd2_entry;
-pub use constants::{CATALOG, FILE_LIMIT, TBD};
+pub use constants::{CATALOG, FILE_LIMIT, PROFILES, TBD};
 pub use evidence::{
     Evidence, admit, collected, layout_of, load_evidence, package_of, read_evidence,
 };
@@ -59,6 +60,9 @@ pub use parse::{decode, parsed};
 pub use reach::roles_reach;
 pub use read::{ReadError, read_file};
 pub(crate) use read::{SyncSteps, read_file_with};
+pub use record::{
+    Command, RecordFiles, Target, Unrecorded, check_target, command, run, write_record,
+};
 pub use refusal::{Refusal, need};
 pub use schema::{Each, Names, Scalar, Schema, conform, encodable, finite};
 pub use version_rules::{

@@ -1,5 +1,5 @@
 Stop the one declared staging instance of a run of the game-day package GD-2, show the stop by a read apart from
-the stop request, and write the `injection/` marks that `scripts/gameday-judge.py` reads.
+the stop request, and write the `injection/` marks that the tool `gameday-judge` reads.
 
 Usage:
   bash scripts/tool.sh host-stop-controller run --operator F --package F --evidence DIR
