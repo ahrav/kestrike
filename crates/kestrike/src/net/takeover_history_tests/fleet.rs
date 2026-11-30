@@ -37,11 +37,18 @@
 //! decision: the configuration, the recorded placements and the recorded boot order fix which tenures step in them. The
 //! owner processes a host runs beside its serving tenures are outside that decision: the waits a round steps and every
 //! owner process the host loop (`Fleet::run_hosts`) runs between rounds. Each follows its own source: a named standby's
-//! wait the shard record, an unnamed host's wait the volume record's unenrolled attach, a queued takeover an agent's
-//! nomination, a restart its host's return or its volume's cleared stall, a rerun the exit that named it, and a fresh
-//! activation the flip that made its replacement volume active. A replay that differs only in those processes meets no
-//! refused choice; its report differs where the report holds them: each shard's record history, its wait periods' read
-//! and write counts, its wait exits, and the host log.
+//! wait the shard record, an unnamed host's wait the volume record's unenrolled attach, a park's wait the parking exit
+//! that ended its restart or its tenure, a queued takeover an agent's nomination, a restart its host's return, its
+//! volume's cleared stall or its volume's failure (`Fleet::fail_volume`), a rerun the exit that named it or, for a
+//! process that holds, the script's rerun of the hold (`Fleet::rerun_held`), and a fresh activation the flip that made
+//! its replacement volume active and, while it stays due, each retry (`Fleet::fresh_dues`). None of them is a
+//! candidate, so the decision by itself refuses no difference in them. A replay that differs in one is refused where
+//! the difference reaches a recorded decision: a returning host's restart is a choice among the queued ones at
+//! `draws::NEXT` (`Fleet::next_return`), the loss a failed volume opens draws its GETs (`Fleet::open_loss`), and a
+//! tenure a takeover, a restart, a rerun or a fresh activation raises is one of the decision's tenures from the next
+//! round on. A difference that reaches no recorded decision shows in the report alone, in the parts that hold these
+//! processes: each shard's record history, activations and blockers, each volume's record history, the wait periods'
+//! read and write counts and the wait exits, the host log, and the volume, zone, degraded and reconciler logs.
 //!
 //! Once `Live`, every tenure runs the production serving duties, `host::Duties::turn` after each owner poll of a
 //! fleet round over an inline store lane (`host::Lane::inline`) whose client reaches the store through the cell's own
@@ -3352,7 +3359,7 @@ struct Fleet<'c> {
         ),
         u64,
     )>,
-    /// The runnable-actor decisions [`Fleet::runnable`] recorded.
+    /// The runnable-actor decisions [`Fleet::runnable`] recorded. A decision the replay refused is not among them.
     actor_turns: u64,
     /// Whether [`Fleet::runnable`] records the round's runnable actors: true in every run but the replay control's
     /// sibling, which shows the decision is what refuses another set of actors.
@@ -3938,13 +3945,30 @@ impl<'c> Fleet<'c> {
     }
 
     /// Records the round's runnable actors as a forced decision at `draws::ACTORS` ([`Fleet::draws`]): each running
-    /// host by member, each live tenure that steps by `1_000` plus its slot, and each running reconciler by `2_000`
-    /// plus its index; a round with none of them records the one value `3_000`. Returns whether the round runs: a
-    /// replay whose tape names another set refuses the decision, which [`Fleet::draw_refusal`] keeps, and no actor
-    /// of the round steps. [`Fleet::turn`] calls it once the hosts started; a boot round records no decision.
+    /// host by member, each live tenure that steps by `TENURES` (1,000) plus its slot, and each running reconciler by
+    /// `RECONCILERS` (2,000) plus its index; a round with none of them records the one value `IDLE` (3,000). Returns
+    /// whether the round runs: a replay whose tape names another set refuses the decision, which
+    /// [`Fleet::draw_refusal`] keeps, and no actor of the round steps. [`Fleet::turn`] calls it once the hosts
+    /// started; a boot round records no decision.
     fn runnable(&mut self, live: &Live<'_>) -> bool {
+        /// The value of tenure slot 0, above every host's member.
+        const TENURES: u64 = 1_000;
+        /// The value of reconciler 0, above every tenure slot's value.
+        const RECONCILERS: u64 = 2_000;
         /// The candidate of a round with no runnable actor, above every host, tenure and reconciler value.
         const IDLE: u64 = 3_000;
+        // One value names one actor in every fleet inside `bounds::LIMITS`, so two rounds with different actors
+        // never record the same values. A fleet has one host per member of its zones. The live table has one slot
+        // per shard and one more per deposed tenure, and each tenure of a host run took one of the run's tenure
+        // slots for itself, whose count `bounds::tenures` keeps within `LIMITS.tenures`. Each zone has its shape's
+        // reconcilers, and `Plant::WideCap` adds one, so the reconcilers' bound is strict.
+        const _: () = assert!(bounds::LIMITS.zones as u64 * bounds::LIMITS.hosts as u64 <= TENURES);
+        const _: () = assert!(
+            (bounds::LIMITS.shards + bounds::LIMITS.tenures) as u64 <= RECONCILERS - TENURES
+        );
+        const _: () = assert!(
+            (bounds::LIMITS.zones as u64 * bounds::LIMITS.reconcilers as u64) < IDLE - RECONCILERS
+        );
         if self.draw_refusal.is_some() {
             return false;
         }
@@ -3958,8 +3982,10 @@ impl<'c> Fleet<'c> {
             (0..self.hosts.len()).filter(|&member| self.hosts[member].up == hosts::Up::Running);
         let tenures = (0..live.len())
             .filter(|&slot| live[slot].is_some() && self.stepping(slot))
-            .map(|slot| 1_000 + slot);
-        // A reconciler steps when it runs, and one whose restart falls due this tick restarts before it steps.
+            .map(|slot| TENURES + slot as u64);
+        // A reconciler whose status is `Running` is a candidate of every round, and it steps on tick rounds alone. One
+        // that is down is a candidate of the first tick round at or after the round its restart is due in, where
+        // `Fleet::reconcile_round` restarts it before it steps, and of no round before that one.
         let round = self.round;
         let tick = round.is_multiple_of(reconcile::TICK_ROUNDS);
         let running = |r: &usize| match self.reconcilers[*r].status {
@@ -3968,19 +3994,20 @@ impl<'c> Fleet<'c> {
         };
         let reconcilers = (0..self.reconcilers.len())
             .filter(running)
-            .map(|r| 2_000 + r);
-        let mut values: Vec<u64> = (hosts.chain(tenures).chain(reconcilers))
-            .map(|actor| actor as u64)
-            .collect();
+            .map(|r| RECONCILERS + r as u64);
+        let hosts = hosts.map(|member| member as u64);
+        let mut values: Vec<u64> = hosts.chain(tenures).chain(reconcilers).collect();
         // A round with no runnable actor records `IDLE`, so a replay compares that round's set too.
         if values.is_empty() {
             values.push(IDLE);
         }
         let forced = draws.forced(draws::ACTORS, draws::Tag::Actor, &values, 0);
-        self.actor_turns += 1;
         self.draws = Some(draws);
         match forced {
-            Ok(_) => true,
+            Ok(_) => {
+                self.actor_turns += 1;
+                true
+            }
             Err(refusal) => {
                 self.draw_refusal = Some(refusal);
                 false
@@ -4314,6 +4341,9 @@ impl<'c> Fleet<'c> {
     /// # Errors
     ///
     /// `Stopped::Stalled`, naming `shard` and `waited`, when `pending` still holds after the last turn.
+    ///
+    /// `Stopped::Choice`, with the refusal, when a turn's runnable-actor decision or its reconciler-order decision
+    /// was refused; the wait takes no turn after that one.
     fn turns_while(
         &mut self,
         live: &mut Live<'_>,

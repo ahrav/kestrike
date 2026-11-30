@@ -182,13 +182,14 @@ fn the_digest_changes_with_every_part_of_a_report() {
     let report = passing(&Config::six(1));
     let later = Tenure { g: 3, a: 14 };
     type Edit = fn(&mut Report);
-    let edits: [(&str, Edit); 19] = [
+    let edits: [(&str, Edit); 20] = [
         ("the takeovers", |r| r.takeovers += 1),
         ("the crashes", |r| r.crashes += 1),
         ("the rounds", |r| r.rounds += 1),
         ("the reconciler ticks", |r| r.reconciled.ticks += 1),
         ("the unnamed standbys", |r| r.reconciled.unnamed += 1),
         ("the decisions", |r| r.decisions += 1),
+        ("the actor turns", |r| r.actor_turns += 1),
         ("a shard's owner", |r| {
             r.shards[5].owner = r.shards[5].standby
         }),

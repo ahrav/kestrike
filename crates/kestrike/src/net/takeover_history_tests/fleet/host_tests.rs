@@ -6819,9 +6819,9 @@ fn a_hosts_store_outage_stops_the_record_views_of_its_boot_tenure() {
 /// `Candidates` in the round after the crash, before any actor of that round steps. The scheduled case runs the
 /// equal replay and the sibling (`actor_replay_siblings_on`): with the actor decision off in the recording and in
 /// the replay, the same extra crash replays with no refusal, so the refusal comes from the actor decision and from no
-/// other draw. The candidates are those three kinds: a standby's or an unnamed host's wait and the owner processes
-/// the host loop runs between rounds (a queued takeover, restart or rerun, a fresh activation) are not among them,
-/// so this test shows no refusal for a change in those alone.
+/// other draw. The candidates are those three kinds: a standby's, an unnamed host's or a park's wait and the owner
+/// processes the host loop runs between rounds (a queued takeover, restart or rerun, a fresh activation) are not among
+/// them, so this test shows no refusal for a change in those alone.
 #[test]
 fn a_tape_recorded_with_another_set_of_runnable_actors_is_refused_before_its_round_steps() {
     let (recorded, played) = actor_tape(1);
@@ -6869,6 +6869,10 @@ fn actor_tape(root: u64) -> (Report, ActorPlay) {
     );
     let recorded = recorded.expect("a run inside the limits");
     assert!(recorded.actor_turns > 0);
+    // The counts line, the third of the report's lines, prints the count.
+    let counts = &recorded.lines()[2];
+    let printed = format!(" actor-turns {} ", recorded.actor_turns);
+    assert!(counts.contains(&printed), "{counts}");
     (recorded, played)
 }
 
@@ -7217,18 +7221,19 @@ pub(super) fn the_three_declarations_case_fails_without_the_brake_on(
     }
 }
 
-/// A refused runnable-actor decision steps no actor of its round. One recorded round of the host-loss fleet names
-/// every host. The same tape replayed with H1 stopped keeps a `Candidates` refusal, and the round count, the hosts'
-/// report count and the standby waits' period count stay as they were before the turn. The tape replayed with every
-/// host stopped, a round with no runnable actor, is refused the same way. Sibling: the tape replayed with every host
-/// running steps the round, so the round count, the report count and the period count all rise and the three counts
-/// can tell a stepped round from a refused one.
+/// A refused runnable-actor decision steps no actor of its round and is not counted as recorded. One recorded round
+/// of the host-loss fleet names every host. The same tape replayed with H1 stopped keeps a `Candidates` refusal, and
+/// the round count, the hosts' report count, the standby waits' period count and the count of recorded
+/// runnable-actor decisions stay as they were before the turn. The tape replayed with every host stopped, a round
+/// with no runnable actor, is refused the same way. Sibling: the tape replayed with every host running steps the
+/// round, so the round count, the report count and the period count all rise, the decision count rises by one, and
+/// the four counts can tell a stepped round from a refused one.
 #[test]
 fn a_refused_runnable_actor_decision_steps_no_actor_of_its_round() {
     let config = Config::host_loss(1);
     let stepped = |fleet: &Fleet<'_>| {
         let periods: usize = fleet.cells.iter().map(|cell| cell.waits.len()).sum();
-        (fleet.round, fleet.log.reports, periods)
+        (fleet.round, fleet.log.reports, periods, fleet.actor_turns)
     };
     let _inline = Inline::set();
     let (mut fleet, draws) = hosted(&config);
@@ -7263,13 +7268,14 @@ fn a_refused_runnable_actor_decision_steps_no_actor_of_its_round() {
     for stopped in [&[1][..], &every[..]] {
         let (refusal, after) = replayed(stopped);
         assert_eq!(refusal, candidates, "hosts {stopped:?} stopped");
-        assert_eq!(after, before, "a refused round stepped an actor");
+        assert_eq!(after, before, "a refused round stepped or was counted");
     }
 
     let (refusal, after) = replayed(&[]);
     assert_eq!(refusal, None);
     assert_eq!(after.0, before.0 + 1);
     assert!(after.1 > before.1 && after.2 > before.2, "{after:?}");
+    assert_eq!(after.3, before.3 + 1);
 }
 
 /// Each kind of runnable actor is a candidate of the round's decision. A booted reconciler fleet records one round,
@@ -7328,6 +7334,67 @@ fn a_replay_whose_round_lacks_one_tenure_or_one_reconciler_is_refused_with_every
     let ((refusal, before, after), replayed) = round(Draws::replay(tape.clone()), Lacks::Nothing);
     assert_eq!(refusal, None);
     assert!(after.0 == before.0 + 1 && after.1 > before.1, "{after:?}");
+    assert_eq!(replayed.ok(), Some(tape));
+}
+
+/// A running reconciler is a candidate of every round, the rounds between its ticks included, and a reconciler that is
+/// down is no candidate of such a round even when its restart is due, since it restarts on a tick round alone. A
+/// booted reconciler fleet records its rounds up to the first that is no tick round; the reconciler runs in that
+/// round and makes no call. The tape replayed with the reconciler down for good from that round on is refused there
+/// with `Candidates`, and so is the tape replayed with the reconciler down and its restart due in that round; each
+/// refused round leaves the round count and the reconcilers' call count as they were. Sibling: the unaltered replay
+/// is refused nowhere, steps the round with no reconciler call and ends on the recorded tape.
+#[test]
+fn a_running_reconciler_is_a_candidate_of_a_round_between_its_ticks() {
+    use reconcile::{Status, TICK_ROUNDS};
+    /// The round a downed reconciler's restart is due in, from the round it goes down in.
+    type Until = fn(u64) -> u64;
+    let config = Config::settle(1);
+    let rounds = |draws: Draws, down: Option<Until>| {
+        let mut draws = draws;
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let mut seen = None;
+        let ran = fleet.play_script_with(draws, |fleet, live, _| {
+            while fleet.round.is_multiple_of(TICK_ROUNDS) {
+                fleet.turn(live);
+                assert_eq!(fleet.draw_refusal, None, "a tick round with every actor");
+            }
+            assert_eq!(fleet.reconcilers[0].status, Status::Running);
+            if let Some(until) = down {
+                let until = until(fleet.round);
+                fleet.reconcilers[0].status = Status::Down { until };
+            }
+            let before = (fleet.round, fleet.recon.calls);
+            fleet.turn(live);
+            seen = Some((before, (fleet.round, fleet.recon.calls)));
+            let refusal = fleet.draw_refusal.take();
+            refusal.map_or(Ok(()), |refusal| Err(Stopped::Choice(refusal)))
+        });
+        (seen.expect("the rounds ran"), ran.map(|report| report.tape))
+    };
+    let ((before, after), tape) = rounds(Draws::record(config.root), None);
+    assert_eq!(after, (before.0 + 1, before.1), "no call between ticks");
+    let tape = tape.expect("the recorded rounds");
+
+    let cases: [(&str, Until); 2] = [
+        ("down for good", |_| u64::MAX),
+        ("down with its restart due", |round| round),
+    ];
+    for (case, until) in cases {
+        let ((before, after), refused) = rounds(Draws::replay(tape.clone()), Some(until));
+        let Err(Stopped::Choice(refusal)) = refused else {
+            panic!("{case}: a round without the running reconciler replays");
+        };
+        let candidates = crate::sim::choice::ChoiceError::Candidates;
+        assert_eq!(refusal.error, candidates, "{case}");
+        assert_eq!(after, before, "{case}: a refused round stepped an actor");
+    }
+    let ((before, after), replayed) = rounds(Draws::replay(tape.clone()), None);
+    assert_eq!(after, (before.0 + 1, before.1));
     assert_eq!(replayed.ok(), Some(tape));
 }
 
