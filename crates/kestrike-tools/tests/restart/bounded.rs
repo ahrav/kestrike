@@ -43,9 +43,8 @@ pub(crate) fn bounded(command: Command, limit: Duration) -> Output {
 /// After a successful read, the loop checks whether the child has exited only if both streams have
 /// ended, then reads `now` if the wait check recorded no failure. A turn whose reading is at or
 /// before the deadline returns output only if both streams have ended, the child has exited, and
-/// `held.reap()` yields a status. A turn whose reading is past the deadline sends `SIGKILL` to the
-/// child and its first group, closes both streams and waits up to [`REAP`] of monotonic time for
-/// the child to exit.
+/// `held.reap()` yields a status. When the clock reads past the deadline, `bounded_by` calls
+/// [`Held::kill`], closes both streams and then calls [`Held::reaped_within`] with [`REAP`].
 pub(crate) fn bounded_by(
     mut command: Command,
     limit: Duration,

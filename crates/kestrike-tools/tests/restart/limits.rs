@@ -575,7 +575,6 @@ fn a_child_that_another_wait_reaped_gets_no_signal() {
     );
 }
 
-/// The run checks the child before the late clock reading reaps it.
 #[test]
 fn a_child_reaped_at_the_late_reading_gets_no_signal() {
     let scratch = Removed::new("reaped-late");
