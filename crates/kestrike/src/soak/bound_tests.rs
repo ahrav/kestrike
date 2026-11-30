@@ -1,13 +1,18 @@
 use std::cell::Cell;
+use std::ffi::OsString;
+use std::fs;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::bound::{
-    BoundConfig, SMOKE_BOUND, admit, arena, conclude, drain, drive, early_exit, recovery, storage,
-    storage_config,
+    BoundConfig, SMOKE_BOUND, admit, arena, conclude, drain, drive, early_exit, recovery, session,
+    storage, storage_config,
 };
-use super::{Closed, SMOKE, Soak, SoakConfig, SoakFailure};
+use super::store::tests::{remove, state};
+use super::{Closed, SMOKE, STORE_DIR, Soak, SoakConfig, SoakFailure};
+use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::bounds::Bounds;
 use crate::native::{ArenaRegistration, Environment, registration_tests};
 use crate::storage::Phase;
@@ -840,4 +845,76 @@ fn the_registration_is_still_held_when_the_controller_proves_its_stop() {
     );
     assert!(!scripted_attached(ADDRESS));
     assert_eq!(storage.phase(), Phase::Drained);
+}
+
+fn binding(kind: DeviceKind, device: u16, serial: &str) -> NvmeBinding {
+    NvmeBinding {
+        volume: "vol-0a".into(),
+        bdf: "0000:00:1f.0".into(),
+        nsid: 1,
+        sector_size: 4096,
+        capacity: 1 << 30,
+        original_driver: "nvme".into(),
+        original_override: None,
+        kind,
+        serial: serial.into(),
+        pci: (0x1d0f, device),
+    }
+}
+
+/// The name and bytes of each file in the state directory's soak store, in
+/// name order; `None` while the store directory is absent.
+fn store_files(state: &Path) -> Option<Vec<(OsString, Vec<u8>)>> {
+    let mut files: Vec<_> = fs::read_dir(state.join(STORE_DIR))
+        .ok()?
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    Some(files)
+}
+
+/// The driver attaches an `ebs` binding alone, so the attach of an `nvme` or
+/// `hdd` binding always refuses. A soak over one refuses before its session:
+/// a state directory without a soak store gains none, and a store an `ebs`
+/// run left keeps every byte, so the next `ebs` run takes the session that
+/// follows the first `ebs` run's.
+#[test]
+fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
+    const STATED: &str = "AWS1F2E3D4C5B6A7980";
+    let unattachable = [
+        binding(DeviceKind::Nvme, 0xcd01, STATED),
+        binding(DeviceKind::Hdd, 0xcd02, STATED),
+        binding(DeviceKind::Hdd, 0x8061, "vol0a"),
+    ];
+    let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
+    let state = state("unattachable-kind");
+    let mut lock = OwnerLock::acquire(&state).unwrap();
+    assert_eq!(store_files(&state), None, "premise: no soak store");
+    let mut wrong = Vec::new();
+    let mut refuse_each = |lock: &mut OwnerLock, stage: &str| {
+        let before = store_files(&state);
+        for nvme in &unattachable {
+            let refused = session(lock, nvme).map(|session| session.epoch().get());
+            let named = refused
+                .as_ref()
+                .is_err_and(|error| error.contains(&format!("kind {}", nvme.kind)));
+            if !named || store_files(&state) != before {
+                wrong.push(format!(
+                    "{stage}, {} on {:04x}: {refused:?}",
+                    nvme.kind, nvme.pci.1
+                ));
+            }
+        }
+    };
+    refuse_each(&mut lock, "no store");
+    let first = session(&mut lock, &ebs).unwrap().epoch().get();
+    refuse_each(&mut lock, "a store of one run");
+    let second = session(&mut lock, &ebs).unwrap().epoch().get();
+    drop(lock);
+    remove(&state);
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!((first, second), (2, 4));
 }

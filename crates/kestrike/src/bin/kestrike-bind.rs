@@ -3,11 +3,16 @@
 //! kernel drivers.
 //!
 //! ```text
-//! kestrike-bind --wc-manifest <file> [--volume vol-0123456789abcdef0]
+//! kestrike-bind --wc-manifest <file> [--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]]
 //!     [--eni eni-0123456789abcdef0 --peer <ipv4>...] [--allow-no-iommu] [--state-dir /run/kestrike]
 //!     [--other-state-dir <dir>...]
 //! kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>...]
 //! ```
+//!
+//! `--kind` states what the volume is, `ebs` when absent, and `--serial` the
+//! controller's serial, which a kind whose serial is no volume ID requires;
+//! the bind refuses a statement the controller's model, PCI pair or serial
+//! contradicts and prints the refusal's code with what it read.
 //!
 //! An owner binds its volume and its ENI; a client binds its ENI alone. Each
 //! `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
@@ -20,6 +25,13 @@
 //! Run as root in the host's PID namespace. The state directory and every
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
+//!
+//! A bind of a volume ends each of its two checks for open descriptors only
+//! once the host has started no process or thread through one further
+//! listing of the process table and the 100 ms behind it. On a host that
+//! keeps starting them the bind refuses with
+//! `Identity(Unverifiable("processes"))` before any driver write; run it
+//! again once the starts have stopped.
 //!
 //! A bind admits the ENI's network state only inside the domain release
 //! restores: its MTU, link state, global IPv4 addresses and main-table IPv4
@@ -89,9 +101,11 @@
 //!
 //! Arguments are read as OS strings. `--wc-manifest`, `--state-dir` and
 //! `--other-state-dir` take any path the OS can name, its bytes passed
-//! through unchanged; option names and the `--volume`, `--eni` and `--peer`
-//! values must be UTF-8 and match their grammar: a `vol-` or `vol` volume ID, an
-//! `eni-` ENI ID, an IPv4 peer. A missing, conflicting, unknown or
+//! through unchanged; option names and the `--volume`, `--kind`, `--serial`,
+//! `--eni` and `--peer` values must be UTF-8 and match their grammar: a
+//! `vol-` or `vol` volume ID, `ebs`, `nvme` or `hdd`, 1 to 20 characters
+//! from `!` to `~` other than `=`, an `eni-` ENI ID, an IPv4 peer. `--kind`
+//! and `--serial` come with `--volume` alone. A missing, conflicting, unknown or
 //! malformed argument, a non-UTF-8 textual one, a single-valued option
 //! given twice, or a bind without `--wc-manifest`, exits 2 with the
 //! usage line before the privilege check, the PID-namespace check or any
@@ -108,14 +122,16 @@
 //! `format` differs from the one [`kestrike::bind::Mappings::write`]
 //! writes.
 
+use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindRequest, Binder, EniRequest, Host, Imds, SysfsKernel, VfioPosture, WcManifest, is_eni_id,
-    is_volume_id, prepare_state_dir,
+    BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, SysfsKernel,
+    VfioPosture, WcManifest, is_cache_volume, is_eni_id, is_serial, is_volume_id,
+    prepare_state_dir,
 };
 
 /// Seconds the metadata session token stays valid: past the slowest bind, whose next-hop solicitations run five rounds of one second.
@@ -128,22 +144,43 @@ enum Action {
     Bind(PathBuf),
 }
 
+/// A request whose every argument matches its grammar and whose arguments
+/// together choose one action.
+struct Arguments {
+    action: Action,
+    volume: Option<String>,
+    kind: Option<DeviceKind>,
+    serial: Option<String>,
+    eni: Option<String>,
+    peers: Vec<Ipv4Addr>,
+    allow_no_iommu: bool,
+    state_dir: PathBuf,
+    others: Vec<PathBuf>,
+}
+
+impl Arguments {
+    fn device(&self) -> Option<DeviceRequest<'_>> {
+        (self.volume.as_deref())
+            .map(|volume| DeviceRequest::stated(self.kind, volume, self.serial.as_deref()))
+    }
+}
+
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id>, --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>..."
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>..."
     );
     ExitCode::from(2)
 }
 
-fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
+fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, ExitCode> {
     let (mut volume, mut eni, mut manifest) = (None, None, None::<PathBuf>);
+    let (mut kind, mut serial) = (None::<DeviceKind>, None::<String>);
     let (mut peers, mut release, mut allow_no_iommu) = (Vec::<Ipv4Addr>::new(), false, false);
     let mut state_dir = None::<PathBuf>;
     let mut others = Vec::new();
     while let Some(arg) = args.next() {
         let Some(name) = arg.to_str() else {
-            return usage(&format!("unknown argument {}", arg.display()));
+            return Err(usage(&format!("unknown argument {}", arg.display())));
         };
         let mut value = || {
             args.next()
@@ -172,6 +209,17 @@ fn main() -> ExitCode {
             "--volume" => once(volume.is_some())
                 .and_then(|()| text(is_volume_id, "a volume ID"))
                 .map(|v| volume = Some(v)),
+            "--kind" => once(kind.is_some())
+                .and_then(|()| value())
+                .and_then(|v| v.into_string().map_err(|_| usage("--kind needs UTF-8")))
+                .and_then(|v| {
+                    DeviceKind::parse(&v)
+                        .map(|parsed| kind = Some(parsed))
+                        .ok_or_else(|| usage("--kind needs ebs, nvme or hdd"))
+                }),
+            "--serial" => once(serial.is_some())
+                .and_then(|()| text(is_serial, "1 to 20 characters from ! to ~ other than ="))
+                .map(|v| serial = Some(v)),
             "--eni" => once(eni.is_some())
                 .and_then(|()| text(is_eni_id, "an ENI ID"))
                 .map(|v| eni = Some(v)),
@@ -199,25 +247,50 @@ fn main() -> ExitCode {
             }
             other => Err(usage(&format!("unknown argument {other}"))),
         };
-        if let Err(code) = parsed {
-            return code;
-        }
+        parsed?;
     }
     let state_dir = state_dir.unwrap_or_else(|| PathBuf::from("/run/kestrike"));
     let binding = volume.is_some() || eni.is_some();
+    let stated = kind.is_some() || serial.is_some();
     // Peers come with an ENI, and an ENI with at least one peer.
     let peers_fit = eni.is_some() != peers.is_empty();
     if release == binding
-        || (release && (allow_no_iommu || manifest.is_some() || !peers.is_empty()))
+        || (release && (allow_no_iommu || manifest.is_some() || !peers.is_empty() || stated))
         || (binding && !peers_fit)
     {
-        return usage("choose one action");
+        return Err(usage("choose one action"));
+    }
+    if stated && volume.is_none() {
+        return Err(usage("--kind and --serial need --volume"));
+    }
+    if serial.is_some() && !volume.as_deref().is_some_and(is_cache_volume) {
+        return Err(usage(
+            "--volume with --serial needs vol- and 1 to 17 lowercase hexadecimal digits",
+        ));
     }
     // Every argument is checked before the privilege check and any effect.
     let action = match manifest {
         None if release => Action::Release,
         Some(manifest) => Action::Bind(manifest),
-        None => return usage("--wc-manifest is required"),
+        None => return Err(usage("--wc-manifest is required")),
+    };
+    Ok(Arguments {
+        action,
+        volume,
+        kind,
+        serial,
+        eni,
+        peers,
+        allow_no_iommu,
+        state_dir,
+        others,
+    })
+}
+
+fn main() -> ExitCode {
+    let arguments = match arguments(std::env::args_os().skip(1)) {
+        Ok(arguments) => arguments,
+        Err(code) => return code,
     };
     // SAFETY: reads the effective user ID.
     if unsafe { libc::geteuid() } != 0 {
@@ -240,19 +313,19 @@ fn main() -> ExitCode {
     }
     // A directory another user can write, at or above the state directory,
     // could swap in a planted lock or mappings file, or redirect its creation.
-    if let Err(error) = prepare_state_dir(&state_dir, 0) {
+    if let Err(error) = prepare_state_dir(&arguments.state_dir, 0) {
         eprintln!("kestrike-bind: {error}");
         return ExitCode::FAILURE;
     }
     let binder = Binder {
         host,
         kernel: SysfsKernel,
-        state_dir,
+        state_dir: arguments.state_dir.clone(),
     };
-    let result = match action {
-        Action::Release => binder.release(&others).map(|()| println!("released")),
+    let result = match &arguments.action {
+        Action::Release => (binder.release(&arguments.others)).map(|()| println!("released")),
         Action::Bind(manifest_path) => {
-            let manifest = match WcManifest::read(&manifest_path) {
+            let manifest = match WcManifest::read(manifest_path) {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     eprintln!(
@@ -280,7 +353,10 @@ fn main() -> ExitCode {
             {
                 return ExitCode::FAILURE;
             }
-            let metadata = match eni.is_some().then(|| Imds::connect(TOKEN_TTL)).transpose() {
+            let metadata = match (arguments.eni.is_some())
+                .then(|| Imds::connect(TOKEN_TTL))
+                .transpose()
+            {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     eprintln!("kestrike-bind: instance metadata: {error}");
@@ -288,18 +364,19 @@ fn main() -> ExitCode {
                 }
             };
             let request = BindRequest {
-                volume: volume.as_deref(),
-                eni: eni
-                    .as_deref()
+                device: arguments.device(),
+                eni: (arguments.eni.as_deref())
                     .zip(metadata.as_ref())
                     .map(|(id, metadata)| EniRequest {
                         id,
-                        peers: &peers,
+                        peers: &arguments.peers,
                         metadata,
                     }),
-                posture: VfioPosture { allow_no_iommu },
+                posture: VfioPosture {
+                    allow_no_iommu: arguments.allow_no_iommu,
+                },
                 wc: &manifest,
-                others: &others,
+                others: &arguments.others,
             };
             binder
                 .bind(&request)
@@ -311,6 +388,50 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("kestrike-bind: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VOLUME: &str = "vol-0123456789abcdef0";
+
+    #[test]
+    fn the_parsed_request_carries_the_stated_kind_and_serial() {
+        let cases: [(&[&str], DeviceRequest<'_>); 3] = [
+            (
+                &[],
+                DeviceRequest {
+                    kind: DeviceKind::Ebs,
+                    volume: VOLUME,
+                    serial: None,
+                },
+            ),
+            (
+                &["--kind", "hdd"],
+                DeviceRequest {
+                    kind: DeviceKind::Hdd,
+                    volume: VOLUME,
+                    serial: None,
+                },
+            ),
+            (
+                &["--kind", "nvme", "--serial", "AWS1"],
+                DeviceRequest {
+                    kind: DeviceKind::Nvme,
+                    volume: VOLUME,
+                    serial: Some("AWS1"),
+                },
+            ),
+        ];
+        for (extra, expected) in cases {
+            let args = ["--wc-manifest", "m", "--volume", VOLUME]
+                .iter()
+                .chain(extra);
+            let parsed = arguments(args.map(OsString::from)).expect("premise: a valid request");
+            assert_eq!(parsed.device(), Some(expected), "{extra:?}");
         }
     }
 }

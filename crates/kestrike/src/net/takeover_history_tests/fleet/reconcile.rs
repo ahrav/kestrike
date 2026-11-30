@@ -1422,8 +1422,8 @@ impl Fleet<'_> {
 
     /// Cell `at`'s volume record and its store version as the store holds them now, read without a store request and
     /// outside the fleet's log of volume-record reads: `hosts::expected` binds the read to no committed version and
-    /// the `UncommittedPairs` plant does not alter it. [`Fleet::volume_now`] is the reader that logs. This one serves
-    /// `volume_now` and the oracle tests that build a `PairRead` by hand.
+    /// the `UncommittedPairs` plant does not alter it. [`Fleet::volume_now`] is the reader that logs, and it reads
+    /// through this one. A test calls this one where it needs the stored record with no read logged.
     pub(super) fn volume_read(&self, at: usize) -> (u64, VolumeRecord) {
         let store = self.store.0.borrow();
         let item = store.current(&Key::Volume(self.cells[at].placement.volume));
@@ -1789,7 +1789,7 @@ impl Fleet<'_> {
         let held = survey.status.holds.zone_host;
         let detach = self.plant_down_detach(zone);
         let log_from = self.zones[at].log.borrow().len();
-        let (outcomes, refused, sent) = {
+        let (outcomes, refused, sent, changed) = {
             let (actors, zones) = (&mut self.reconcilers, &mut self.zones);
             let zone_loop = actors[r].zone_loop.as_mut().expect("an open loop");
             let mut early = [0; 3];
@@ -1839,14 +1839,23 @@ impl Fleet<'_> {
                 }
                 _ => None,
             };
-            let outcomes = match plant {
-                Some(plant) => crate::failover::rollout::tests::with_plant(plant, || {
-                    zone_loop.actuate(&gate, &survey, now, &mut calls)
-                }),
-                None => zone_loop.actuate(&gate, &survey, now, &mut calls),
+            // A gate plant counts as planted from the first actuation in which its branch returned another verdict
+            // than the gate rule it replaces.
+            let (outcomes, gated) = match plant {
+                Some(plant) => {
+                    use crate::failover::rollout::tests::{changed, with_plant};
+                    let outcomes =
+                        with_plant(plant, || zone_loop.actuate(&gate, &survey, now, &mut calls));
+                    (outcomes, changed())
+                }
+                None => (zone_loop.actuate(&gate, &survey, now, &mut calls), false),
             };
-            (outcomes, calls.refused, calls.sent)
+            // Under `RequestDropped` and `UnrestartedHealthy` the sink withholds requests, and the run counts as
+            // planted from the first one it withheld.
+            let withheld = (calls.requests.as_ref()).is_some_and(|sink| sink.withheld);
+            (outcomes, calls.refused, calls.sent, gated || withheld)
         };
+        self.planted |= changed;
         self.planted |= detach.is_some();
         for (kind, count) in sent.into_iter().enumerate() {
             self.zone_requests[at][kind] += count;

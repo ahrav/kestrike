@@ -20,7 +20,7 @@ mod plane;
 mod refusals;
 mod restore;
 mod restoring;
-mod script;
+pub(crate) mod script;
 mod sealed;
 mod sealing;
 mod signals;

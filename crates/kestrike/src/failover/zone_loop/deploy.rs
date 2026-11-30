@@ -36,6 +36,12 @@
 //!   absent, lost, or holds a live attach of the active volume with no enrolled pair, [`need_of`] returns
 //!   [`Need::Fresh`] and [`held`] leaves the shard out, so the fresh takeover's steps go ahead while the action
 //!   stays in flight.
+//! - HOLD-DUE: the plan latches a replacing shard's correlated hold as a `Replace` step of the tick whose survey
+//!   read the shard `Replacing` with no blocker (`plan::hold_due`), and the phase runs after that step over the
+//!   same survey. `ZoneLoop::gate_view` gives such a shard [`Blocker::CorrelatedHold`], so the gate halts
+//!   [`Reason::ReplacementHeld`] on the tick the hold comes due, as it does on the tick a loss with no receipt reads
+//!   held, and that tick's phase admits and sends nothing. The view reads the survey's evidence of the hold, not
+//!   the latch's write.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -56,8 +62,9 @@ use crate::failover::zone_loop::actuate::records;
 use crate::failover::zone_loop::directory::{DirectoryState, MAX_HOSTS};
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{Observation, ZoneView};
-use crate::failover::zone_loop::plan::{Plan, Step, Survey, need_of};
+use crate::failover::zone_loop::plan::{Plan, Step, Survey, hold_due, need_of};
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
+use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::net::ownership::Shard;
 use crate::storage::store::{Alarm, Store, WatermarkLog};
 
@@ -301,6 +308,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         deploy.last = Some(outcome);
     }
 
+    /// The gate's view of the tick: the hosts the directory has not retired, each shard with the survey's state and
+    /// blocker, and the zone inputs. A shard the survey read `Replacing` whose records meet `plan::hold_due` carries
+    /// the correlated hold this tick's plan latches (HOLD-DUE).
     fn gate_view<'a>(
         &self,
         survey: &'a Survey,
@@ -335,11 +345,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     let standby = records.record.standby;
                     standby.is_some_and(|standby| records.active.enrolled(standby).is_some())
                 });
+                let latching = matches!(row.state, ShardState::Replacing { .. })
+                    && records.is_some_and(hold_due);
                 Some(ShardFact {
                     shard: seen.shard,
                     record: records.map(|records| &records.record),
                     state: row.state,
-                    blocker: row.blocker,
+                    blocker: match latching {
+                        true => Some(Blocker::CorrelatedHold),
+                        false => row.blocker,
+                    },
                     enrolled,
                 })
             })
