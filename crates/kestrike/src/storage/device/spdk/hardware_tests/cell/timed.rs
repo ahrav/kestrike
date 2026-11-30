@@ -111,7 +111,7 @@ pub(crate) fn run(
                 Mode::Closed { .. } => Some(None),
                 Mode::Open { begin_us } => begin_us
                     .checked_add(row.offset_us?)
-                    .filter(|&due| due <= at && bounds.until_us.is_none_or(|until| due < until))
+                    .filter(|&due| due <= at)
                     .map(Some),
             };
             let (intended, request) = if let Some((intended, fill)) = answers.pop_front() {
