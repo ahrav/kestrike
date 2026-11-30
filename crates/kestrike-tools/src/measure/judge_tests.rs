@@ -139,8 +139,8 @@ fn made() -> Made {
         row(7_000_100, 7_400_000, "get", 5, LARGE, "hit"),
         row(7_000_100, 7_300_000, "get", 3, LARGE, "hit"),
         row(7_000_100, 10_000_050, "fill", 9, LARGE, "acked"),
-        row(7_000_100, 10_000_051, "fill", 10, LARGE, "acked"),
-        row(7_000_100, 10_500_000, "get", 4, LARGE, "hit"),
+        row(10_000_051, 10_000_060, "fill", 10, LARGE, "acked"),
+        row(10_400_000, 10_500_000, "get", 4, LARGE, "hit"),
     ];
     let mut refill: Vec<String> = (0..8)
         .map(|key| {
@@ -319,8 +319,50 @@ fn a_restart_span_with_no_recovered_hit_reads_restart_span_s_three_times() {
     empty.rows(3).clear();
     let verdict = empty.verdict().expect("judged");
     assert!(rendered(&verdict).contains(&line.to_owned()));
-    let load = r#"MEASURE {"target": "made.origin-load", "value": 0, "low": 0, "high": 0}"#;
-    assert!(rendered(&verdict).contains(&load.to_owned()));
+    assert!(
+        !verdict
+            .lines()
+            .iter()
+            .any(|line| line.name() == "origin-load")
+    );
+}
+
+#[test]
+fn origin_load_prints_0_for_a_span_of_gets_alone_and_no_line_for_a_span_without_rows() {
+    let line = |made: &Made| {
+        let verdict = made.verdict().expect("judged");
+        let found = verdict
+            .lines()
+            .iter()
+            .find(|line| line.name() == "origin-load");
+        (
+            found.map(|line| line.render("made")),
+            verdict.notes().to_vec(),
+        )
+    };
+    let mut gets = made();
+    gets.rows(3).retain(|row| !row.contains("\"fill\""));
+    let zero = r#"MEASURE {"target": "made.origin-load", "value": 0, "low": 0, "high": 0}"#;
+    assert_eq!(line(&gets).0.as_deref(), Some(zero));
+    let mut empty = made();
+    empty.rows(3).clear();
+    let (found, notes) = line(&empty);
+    assert_eq!(found, None);
+    let sentence = "origin-load: phase restart holds no row inside the span (0 rows in the phase)";
+    assert!(notes.iter().any(|note| note == sentence), "{notes:?}");
+    let mut late = made();
+    *late.rows(3) = vec![
+        row(10_000_051, 10_000_060, "fill", 10, LARGE, "acked"),
+        row(10_400_000, 10_500_000, "get", 4, LARGE, "hit"),
+    ];
+    let (found, notes) = line(&late);
+    assert_eq!(found, None);
+    let sentence = "origin-load: phase restart holds no row inside the span (3 rows in the phase)";
+    assert!(notes.iter().any(|note| note == sentence), "{notes:?}");
+    let mut edge = made();
+    *edge.rows(3) = vec![row(7_000_100, 10_000_050, "fill", 9, LARGE, "refused")];
+    let one = r#"MEASURE {"target": "made.origin-load", "value": 1, "low": 1, "high": 1}"#;
+    assert_eq!(line(&edge).0.as_deref(), Some(one));
 }
 
 #[test]

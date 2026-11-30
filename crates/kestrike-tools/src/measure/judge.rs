@@ -360,6 +360,7 @@ impl Tally {
             .filter(|row| row.op() == Op::Fill && within(row))
             .count();
         self.counted("origin-load", fetched)?;
+        let inside = restart.rows().iter().filter(|row| within(row)).count();
         let load = fetched as u128;
         let name = "first-recovered-hit";
         self.lines.push(Line::clamped(
@@ -369,8 +370,15 @@ impl Tally {
             value,
             value,
         ));
-        self.lines
-            .push(Line::clamped("origin-load", Unit::Count, load, load, load));
+        if inside == 0 {
+            let rows = restart.rows().len();
+            self.notes.push(format!(
+                "origin-load: phase restart holds no row inside the span ({rows} rows in the phase)"
+            ));
+        } else {
+            self.lines
+                .push(Line::clamped("origin-load", Unit::Count, load, load, load));
+        }
         Ok(())
     }
 
