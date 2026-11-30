@@ -4,13 +4,16 @@
 //!
 //! `run` returns the exit status: 0 once `tape::write` has written and flushed the whole tape.
 //! The status is 1 for a workload file `run` cannot read or refuses, and for a seed outside `seeds`.
-//! The status is 2 for a usage fault. A run that exits 1 or 2 leaves standard output empty.
-//! The status is 3 on an output error; standard output may then hold a partial tape.
+//! `run` supports Linux on x86-64 and aarch64. A usage fault or an unsupported target yields status 2.
+//! A run that exits 1 or 2 leaves standard output empty.
+//! The status is 3 where writing the tape or duplicating standard output returns an error; standard
+//! output may then hold a partial tape.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::measure::tape::{self, TapeError};
@@ -20,11 +23,18 @@ pub const NAME: &str = "measure-tape";
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 
+/// Opening a FIFO read-only with `O_NONBLOCK` lets `run` check the file type before a writer
+/// connects.
+const O_NONBLOCK: i32 = 0o4000;
+
+/// Opening a terminal device with `O_NOCTTY` preserves the process's controlling-terminal state.
+const O_NOCTTY: i32 = 0o400;
+
 const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N";
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
-    let (path, seed) = match arguments(args) {
+    let (path, seed) = match admit(std::env::consts::OS, std::env::consts::ARCH, args) {
         Ok(found) => found,
         Err(reason) => {
             let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
@@ -32,13 +42,9 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         }
     };
     let mut bytes = Vec::new();
-    let regular = |meta: io::Result<fs::Metadata>| match meta?.is_file() {
-        true => Ok(()),
-        false => Err(io::Error::other("the path names no regular file")),
-    };
-    let read = regular(fs::metadata(&path))
-        .and_then(|()| File::open(&path))
-        .and_then(|file| regular(file.metadata()).map(|()| file))
+    let read = fs::metadata(&path)
+        .and_then(|meta| regular(meta, "the path names no regular file"))
+        .and_then(|()| open_regular(&path))
         .and_then(|file| file.take(FILE_MAX_BYTES + 1).read_to_end(&mut bytes));
     let workload = match read {
         Ok(length) if length as u64 > FILE_MAX_BYTES => {
@@ -72,6 +78,35 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             let _ = writeln!(err, "{NAME}: the tape is not written whole: {error}");
             3
         }
+    }
+}
+
+fn regular(meta: fs::Metadata, refusal: &'static str) -> io::Result<()> {
+    match meta.is_file() {
+        true => Ok(()),
+        false => Err(io::Error::other(refusal)),
+    }
+}
+
+/// `O_NONBLOCK` lets `open_regular` check a FIFO before a writer connects.
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    let flags = O_NONBLOCK | O_NOCTTY;
+    let file = options.read(true).custom_flags(flags).open(path)?;
+    let opened = file.metadata();
+    opened
+        .and_then(|meta| regular(meta, "the opened file is no regular file"))
+        .map(|()| file)
+}
+
+pub fn supported(os: &str, arch: &str) -> bool {
+    os == "linux" && matches!(arch, "x86_64" | "aarch64")
+}
+
+pub fn admit(os: &str, arch: &str, args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
+    match supported(os, arch) {
+        true => arguments(args),
+        false => Err("the tool runs on Linux for x86-64 and aarch64 alone".to_owned()),
     }
 }
 
