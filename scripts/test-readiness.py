@@ -3221,6 +3221,154 @@ class Runbooks(unittest.TestCase):
         for mark in ("the record retains no entry", rd.TBD, "escalate to `{escalation_owner}`"):
             self.assertIn(mark, shed)
 
+    def test_a_committed_blocker_runbook_blocks_the_read_of_a_suspecting_hosts_partition(self):
+        # A host's partition is a field of the directory file alone, which the read role cannot read.
+        escalate = self.step("RB-blocker.md", "N1").partition("**Deviation:**")[2].partition(
+            "- **Retry or reconcile:**")[0]
+        proof = self.step("RB-blocker.md", "N2").partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        for mark, text in ((rd.TBD, escalate.partition("partition")[2]), ("the partition was not read", escalate),
+                           ("partition, whose read is blocked", proof)):
+            with self.subTest(mark):
+                self.assertIn(mark, text)
+
+    def row(self, name, row):
+        text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
+        found = re.search(rf"^\| {row} \| (.*) \|$", text, re.M)
+        assert found is not None, (name, row)
+        return found.group(1)
+
+    def test_a_committed_control_plane_runbook_reads_an_accepted_report_where_the_loop_shows_it(self):
+        compare, correct = self.step("RB-control-plane.md", "F1"), self.step("RB-control-plane.md", "F2")
+        # The service prints a status line per tick and no line for a refused host report.
+        with self.subTest("the journal line"):
+            self.assertNotIn("the journal line", compare.partition("**Evidence:**")[2])
+        invariant = correct.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        timeout = correct.partition("**Timeout:**")[2].partition("- **Deviation:**")[0]
+        refused = self.row("RB-control-plane.md", "Verification").partition("A refused report (steps F1 and F2):")[2]
+        # A key change drops the host's report state, so the host leaves the silent count and takes a live verdict
+        # at its second accepted report. The plain status prints the verdict counts; the silent count and the
+        # refused tag stand in the sealed status alone.
+        for mark, text in (("two report periods", timeout), ("`zones.hosts.silent`", invariant), (rd.TBD, invariant),
+                           ("`zones.hosts.silent`", refused), (rd.TBD, refused.partition("; or, where")[0]),
+                           ("`complete.instances`", invariant), ("neither sealed field is read", invariant),
+                           ("`complete.instances`", refused), ("neither sealed field was read", refused)):
+            with self.subTest(mark=mark, text=text[:40]):
+                self.assertIn(mark, text)
+        # The counts name no host: the one reading that is this host's is every unretired host of the zone live,
+        # on a tick that admitted the new directory version, and a delta of the counts proves nothing by itself.
+        for mark, text in (("`live` under `verdicts` equals the number of", invariant),
+                           ("`directory_version`", invariant), ("does not prove it", invariant),
+                           ("states the acceptance as not read", invariant),
+                           ("`live` under `verdicts` equals the number of", refused),
+                           ("`directory_version`", refused), ("states the acceptance as not read", refused)):
+            with self.subTest(mark=mark, text=text[:40]):
+                self.assertIn(mark, text)
+
+    def test_a_committed_control_plane_runbook_names_both_persons_of_each_two_person_step(self):
+        # A step marked TWO-PERSON-REQUIRED names its requester and its approver in the evidence.
+        name = "RB-control-plane.md"
+        text = (ROOT / rd.RUNBOOKS / name).read_text(encoding="utf-8")
+        guarded = []
+        for number in re.findall(r"^### Step ([^:\n]+): ", text, re.M):
+            step = self.step(name, number)
+            if "TWO-PERSON-REQUIRED" in step.partition("**Effect:**")[2].partition("- **Precondition:**")[0]:
+                guarded.append(number)
+                with self.subTest(step=number):
+                    self.assertIn("both persons", step.partition("**Evidence:**")[2])
+        self.assertIn("F2", guarded)
+        with self.subTest("the header's Evidence row"):
+            self.assertIn("both persons of step F2", self.row(name, "Evidence"))
+
+    def test_a_committed_hold_runbook_verifies_a_lone_loss_by_the_states_the_plan_can_show(self):
+        name = "RB-correlated-hold.md"
+        lone = self.row(name, "Verification").partition("A volume lost alone:")[2].partition(
+            "An exhausted generation:")[0]
+        # `Initial` stands only at `E = 0`, and step A1's Deviation tells a created volume from a missing one.
+        for mark in ("`Initial`, the temporary state", "`Protected`", "`Replacing` at `Created`",
+                     "`ReplacementExhausted`, which opens step X1", "which of the three"):
+            with self.subTest(mark):
+                self.assertIn(mark, lone)
+        # The header rows name who decides the read-only steps A1 and X1 and what those steps keep.
+        for row, mark in (("Decision authority", "a volume lost alone and an exhausted generation"),
+                          ("Evidence", "the shard rows, the record read and the escalation record")):
+            with self.subTest(row):
+                self.assertIn(mark, self.row(name, row))
+
+    def test_a_committed_hold_runbook_gives_each_row_after_a_lone_loss_an_outcome(self):
+        name = "RB-correlated-hold.md"
+        lone = self.row(name, "Verification").partition("A volume lost alone:")[2].partition(
+            "An exhausted generation:")[0]
+        # `assess` returns an impaired active volume's row and a retirement request ahead of its `E = 0` test, and a
+        # receipt at `Issued` records no outcome of its create, so a volume can stand under the attempt's token.
+        for mark in ("`VolumeImpaired`", "(RB-hold-device.md#an-impaired-volume)", "`RetirementRequested`",
+                     "(RB-retirement.md)", "records no outcome of its create", "under that token",
+                     "outcome as unknown", "`Unobserved`"):
+            with self.subTest(mark):
+                self.assertIn(mark, lone)
+        with self.subTest("no replacement"):
+            self.assertNotIn("a confirmed loss with no replacement", lone)
+        # Every state a shard row can print has its place in the clause: the variants of `ShardState`.
+        for state in ("Protected", "Initial", "Enrolling", "NoCandidate", "Closed", "StandbyUnknown", "OwnerUnknown",
+                      "VolumeImpaired", "LossUnconfirmed", "Replacing", "ReplacementHeld", "ReplacementExhausted",
+                      "RetirementRequested", "Unobserved"):
+            with self.subTest(state=state):
+                self.assertIn(f"`{state}`", lone)
+        watch = self.step(name, "A1").partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        with self.subTest("step A1"):
+            self.assertIn("`VolumeImpaired` on a row that left `Replacing`", watch)
+
+    def test_a_committed_hold_runbook_keeps_what_step_x1_reads_while_the_decoder_is_blocked(self):
+        name = "RB-correlated-hold.md"
+        kept = self.step(name, "X1").partition("**Evidence:**")[2]
+        # Step X1 records the row and the item's `ver` while the decoder is blocked, and its Deviation the gauge.
+        for mark in ("the record where the decoder read it", "the row and the item's `ver`", "the gauge"):
+            with self.subTest(mark):
+                self.assertIn(mark, kept)
+        with self.subTest("the header's Evidence row"):
+            self.assertIn("for step X1 the item's `ver`", self.row(name, "Evidence"))
+
+    def test_a_committed_hold_runbook_marks_the_decision_of_step_x2_blocked(self):
+        # Step X2's effect and action are blocked, and no ruling names who decides an exit at the last generation.
+        authority = self.row("RB-correlated-hold.md", "Decision authority")
+        blocked = authority.partition("step X2")[2].partition("For the release")[0]
+        for mark in (rd.TBD, "`{escalation_owner}`"):
+            with self.subTest(mark):
+                self.assertIn(mark, blocked)
+
+    def test_a_committed_hold_runbook_confirms_an_exhausted_generation_by_the_record_alone(self):
+        confirm = self.step("RB-correlated-hold.md", "X1")
+        action = confirm.partition("**Action:**")[2].partition("- **Expected invariant:**")[0]
+        # The gauge is the highest generation over the shards the tick read: it can refute the row and names no shard.
+        gauge = action.partition("`zones.budgets.generation`")[2]
+        for mark in ("names no shard", "only in a zone of one shard", "refutes the row"):
+            with self.subTest(mark):
+                self.assertIn(mark, gauge)
+        with self.subTest("one of the two"):
+            self.assertNotIn("Until one of the two exists", action)
+        with self.subTest("the Deviation"):
+            self.assertIn("gauge", confirm.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0])
+
+    def test_a_committed_store_runbook_lists_each_alarm_a_guide_sends_to_it_and_covers_its_log_steps(self):
+        name = "RB-store-degraded.md"
+        sent = set()
+        for guide in sorted((ROOT / rd.RUNBOOKS).glob("RB-route-*.md")):
+            for alarm, line in table_lines(guide.read_text(encoding="utf-8")):
+                if any(file == name for file, _ in GUIDE_LINK.findall(line.split("|")[5])):
+                    sent.add(alarm)
+        # The scan reads the guides' decision rows: it finds the rows that name the runbook for one of their cases.
+        self.assertLessEqual({"store-unread", "warm-up-unended", "publication-stuck", "store-regression"}, sent)
+        points = self.row(name, "Entry points")
+        for alarm in sorted(sent):
+            with self.subTest(alarm):
+                self.assertIn(f"`{alarm}`", points)
+        # The header rows cover steps L1 and L2 as they cover the outage and the restore.
+        for row, mark in (("Decision authority", "step L1"), ("Decision authority", "step L2"),
+                          ("Evidence", "its raw item and its `ver`"), ("Evidence", "the escalation record"),
+                          ("Required access", "the host's watermark log for step L2 (`TBD - BLOCKS EXECUTION`)"),
+                          ("Global abort", "start a host owner's client over a watermark log")):
+            with self.subTest(row=row, mark=mark):
+                self.assertIn(mark, self.row(name, row))
+
     def test_a_committed_runbook_names_every_format_family_and_blocks_a_read_of_the_sealed_status(self):
         families = (ROOT / "crates/kestrike/src/failover/rollout/formats.rs").read_text(encoding="utf-8")
         count = re.search(r"pub const COUNT: usize = (\d+);", families)

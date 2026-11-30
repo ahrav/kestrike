@@ -619,6 +619,16 @@
      "path": "crates/kestrike-reconciler/src/config.rs",
      "symbol": "fn status_key",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/observe.rs",
+     "symbol": "fn admit",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/mod.rs",
+     "symbol": "pub fn tick",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -661,6 +671,16 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "fn assess",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub fn run",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report/status/build.rs",
+     "symbol": "pub fn finish",
      "sha256": null
     }
    ],
