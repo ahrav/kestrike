@@ -275,6 +275,10 @@ fn a_refused_input_exits_1_with_no_line() {
             judge(&["fio", "--workload", &workload, "--output", "/dev/null"]),
             "no regular file",
         ),
+        (
+            judge(&["samples", "--workload", &workload, "--samples", "/dev/null"]),
+            "no regular file",
+        ),
     ];
     for (at, (run, reason)) in cases.iter().enumerate() {
         assert_eq!(run.status.code(), Some(1), "case {at}: {}", stderr(run));
@@ -286,7 +290,7 @@ fn a_refused_input_exits_1_with_no_line() {
 #[test]
 fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     let (workload, file) = (path("workload.json"), path("samples.jsonl"));
-    let cases: [&[&str]; 8] = [
+    let cases: [&[&str]; 9] = [
         &[],
         &["judge", "--workload", &workload],
         &["samples", "--workload", &workload],
@@ -303,6 +307,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         &["samples", "--workload", &workload, "--output", &file],
         &["fio", "--workload", &workload, "--samples", &file],
         &["fio", "--workload", &workload, "--output"],
+        &["samples", "--workload", &workload, "--samples"],
     ];
     for args in cases {
         let run = judge(args);

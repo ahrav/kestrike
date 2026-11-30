@@ -396,3 +396,31 @@ fn the_write_and_large_read_rates_round_their_requests_up() {
     assert_eq!(find(&halves, "read-large", "rate_iops"), "2");
     assert_eq!(find(&halves, "read", "bssplit"), "4096/50:1048576/50");
 }
+
+#[test]
+fn an_extra_job_a_percentile_or_a_jobname_of_another_type_is_refused() {
+    let start = OUTPUT
+        .find("    {\n      \"jobname\" : \"write-rate\"")
+        .expect("the last job");
+    let end = OUTPUT.rfind("\n  ],").expect("the end of the jobs");
+    let last = OUTPUT[start..end].trim_end();
+    let extra = format!("{},\n{last}{}", &OUTPUT[..end], &OUTPUT[end..]);
+    assert_eq!(refused(&extra), Refusal::Jobs(7));
+    let at = OUTPUT.find("\"jobname\" : \"read\"").expect("the read job");
+    let object = OUTPUT[at..]
+        .find("\"percentile\" : {")
+        .expect("a percentile")
+        + at;
+    let text = format!(
+        "{}\"percentile\" : 7, \"x\" : {{{}",
+        &OUTPUT[..object],
+        &OUTPUT[object + 16..]
+    );
+    let path = "output.jobs[1].read.lat_ns.percentile";
+    assert_eq!(refused(&text), Refusal::Shape(path.to_owned()));
+    let name = nth(OUTPUT, "\"jobname\" : \"read\"", 0, "\"jobname\" : 7");
+    assert_eq!(
+        refused(&name),
+        Refusal::Shape("output.jobs[1].jobname".to_owned())
+    );
+}

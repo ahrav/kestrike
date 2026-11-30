@@ -247,7 +247,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         let Value::Object(members) = value else {
             return Err(Refusal::Shape(path));
         };
-        if !matches!(get(members, "jobname", &path)?, Value::Text(name) if name == job.name) {
+        let Value::Text(name) = get(members, "jobname", &path)? else {
+            return Err(Refusal::Shape(format!("{path}.jobname")));
+        };
+        if name != job.name {
             return Err(Refusal::Name(at));
         }
         if integer(members, "error", &path)? != 0 {
