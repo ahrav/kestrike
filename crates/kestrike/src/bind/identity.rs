@@ -17,6 +17,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
@@ -28,11 +29,13 @@ use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
 use super::host::{Host, device_number, serial_of};
+use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
 
 /// The EBS controller's PCI vendor and device.
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
+const INSTANCE_STORAGE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 
 /// The model and PCI vendor and device of the controllers that resolution
 /// accepts.
@@ -43,12 +46,58 @@ pub(crate) struct ControllerIdentity {
 }
 
 impl ControllerIdentity {
-    /// An EBS volume's controller, the only identity production accepts.
     pub(crate) const EBS: Self = Self {
         model: EBS_MODEL,
         pci: EBS_PCI,
     };
 }
+
+/// `SerialRule` identifies the source of the device serial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SerialRule {
+    /// The controller reports the volume ID's `vol` form as its serial.
+    VolumeId,
+    /// The operator states the serial.
+    Stated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IdentityRow {
+    pub(crate) kind: DeviceKind,
+    pub(crate) identity: ControllerIdentity,
+    pub(crate) serial: SerialRule,
+}
+
+/// Resolution admits exactly the controller identities listed for each
+/// device kind.
+pub(crate) const IDENTITIES: [IdentityRow; 4] = [
+    IdentityRow {
+        kind: DeviceKind::Ebs,
+        identity: ControllerIdentity::EBS,
+        serial: SerialRule::VolumeId,
+    },
+    IdentityRow {
+        kind: DeviceKind::Nvme,
+        identity: ControllerIdentity {
+            model: INSTANCE_STORAGE_MODEL,
+            pci: (0x1d0f, 0xcd01),
+        },
+        serial: SerialRule::Stated,
+    },
+    IdentityRow {
+        kind: DeviceKind::Hdd,
+        identity: ControllerIdentity::EBS,
+        serial: SerialRule::VolumeId,
+    },
+    IdentityRow {
+        kind: DeviceKind::Hdd,
+        identity: ControllerIdentity {
+            model: INSTANCE_STORAGE_MODEL,
+            pci: (0x1d0f, 0xcd02),
+        },
+        serial: SerialRule::Stated,
+    },
+];
 
 /// Bytes per sector of a block device's `size` attribute.
 const SECTOR: u64 = 512;
@@ -121,6 +170,11 @@ pub struct Controller {
     pub nsid: u32,
     pub sector_size: u32,
     pub capacity: u64,
+    pub kind: DeviceKind,
+    /// The serial resolution found the controller by.
+    pub serial: String,
+    /// The PCI vendor and device read at `bdf`.
+    pub pci: (u16, u16),
 }
 
 /// Why resolution refused.
@@ -128,12 +182,28 @@ pub struct Controller {
 pub enum IdentityError {
     /// The volume ID is not `vol-` or `vol` followed by hexadecimal digits.
     VolumeId,
+    /// The stated serial fails [`is_serial`].
+    SerialGrammar,
     /// No controller's serial is the volume ID.
     NotFound,
     /// More than one controller reports the volume ID.
     Duplicate,
-    /// The controller's model or PCI identity is not an EBS volume's.
-    NotEbs,
+    /// `KindModel` signals a model mismatch for `kind`. `read` is `None`
+    /// when the resolver cannot read the model.
+    KindModel {
+        kind: DeviceKind,
+        read: Option<String>,
+    },
+    /// `KindPci` signals a PCI pair mismatch for `kind`. `read` is `None`
+    /// when the resolver cannot read the pair.
+    KindPci {
+        kind: DeviceKind,
+        read: Option<(u16, u16)>,
+    },
+    /// The operator stated a serial for a row whose serial is the volume ID.
+    SerialStated { kind: DeviceKind },
+    /// The matched row takes a stated serial and the operator stated none.
+    SerialMissing { kind: DeviceKind },
     /// The controller holds no namespace, or more than one.
     Namespaces(usize),
     /// An identity or geometry attribute is missing or malformed.
@@ -154,22 +224,80 @@ pub enum IdentityError {
     Substituted(String),
 }
 
+pub(crate) fn format_pci((vendor, device): (u16, u16)) -> String {
+    format!("{vendor:04x}:{device:04x}")
+}
+
+/// The pair [`format_pci`] writes as `text`; `None` for any other spelling.
+pub(crate) fn parse_pci(text: &str) -> Option<(u16, u16)> {
+    let (vendor, device) = text.split_once(':')?;
+    let hex = |part: &str| {
+        (part.len() == 4 && part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .then(|| u16::from_str_radix(part, 16).ok())
+            .flatten()
+    };
+    Some((hex(vendor)?, hex(device)?))
+}
+
+/// `Display` writes the refusal code as the variant name in lowercase words
+/// joined by `-`, followed by `field=value` pairs, `unreadable` for a value
+/// resolution could not read. `Display` quotes model strings.
+impl fmt::Display for IdentityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::VolumeId => f.write_str("volume-id"),
+            Self::SerialGrammar => f.write_str("serial-grammar"),
+            Self::NotFound => f.write_str("not-found"),
+            Self::Duplicate => f.write_str("duplicate"),
+            Self::KindModel { kind, read } => {
+                write!(f, "kind-model kind={kind} model=")?;
+                match read {
+                    Some(model) => write!(f, "{model:?}"),
+                    None => f.write_str("unreadable"),
+                }
+            }
+            Self::KindPci { kind, read } => {
+                write!(f, "kind-pci kind={kind} pci=")?;
+                match read {
+                    Some(pci) => f.write_str(&format_pci(*pci)),
+                    None => f.write_str("unreadable"),
+                }
+            }
+            Self::SerialStated { kind } => write!(f, "serial-stated kind={kind}"),
+            Self::SerialMissing { kind } => write!(f, "serial-missing kind={kind}"),
+            Self::Namespaces(count) => write!(f, "namespaces count={count}"),
+            Self::Attribute(name) => write!(f, "attribute name={name}"),
+            Self::InUse(device) => write!(f, "in-use device={device}"),
+            Self::Unverifiable(what) => write!(f, "unverifiable what={what}"),
+            Self::Substituted(namespace) => write!(f, "substituted namespace={namespace}"),
+        }
+    }
+}
+
 impl Host {
-    /// Finds the one controller whose serial is `volume`, requires the
-    /// host's expected controller identity, an EBS volume's in production,
-    /// and reads its namespace's identity and geometry.
+    /// The resolver selects the unique controller matching the stated serial
+    /// or, if omitted, the volume ID's `vol` form, checks the controller's
+    /// model, PCI pair and serial rule against a row of the stated kind in
+    /// [`identity_rows`](Self::identity_rows), and reads its namespace's
+    /// identity and geometry.
     ///
     /// # Errors
     ///
-    /// In this order: `VolumeId`, `Unverifiable("mounts")` for an
-    /// unreadable mount table, `NotFound` for an unreadable controller
-    /// listing, `Attribute("serial")` for a controller whose serial is
-    /// unreadable, `Duplicate` or `NotFound`,
-    /// `Attribute("device")`, `NotEbs`, `Attribute("namespace")`,
-    /// `Namespaces`, then `Attribute` for the namespace's geometry. An
-    /// entry a mount [covers](Self::shown) is unreadable.
-    pub fn resolve(&self, volume: &str) -> Result<Controller, IdentityError> {
-        let serial = serial_of(volume).ok_or(IdentityError::VolumeId)?;
+    /// In this order: `VolumeId`, `SerialGrammar`,
+    /// `Unverifiable("mounts")` for an unreadable mount table, `NotFound`
+    /// for an unreadable controller listing, `Attribute("serial")` for a
+    /// controller whose serial is unreadable, `Duplicate` or `NotFound`,
+    /// `Attribute("device")`, `KindModel`, `KindPci`, `SerialStated`,
+    /// `SerialMissing`, `Attribute("namespace")`, `Namespaces`, then
+    /// `Attribute` for the namespace's geometry. An entry a mount
+    /// [covers](Self::shown) is unreadable.
+    pub fn resolve(&self, device: &DeviceRequest<'_>) -> Result<Controller, IdentityError> {
+        let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
+        let serial = match device.serial {
+            Some(stated) if is_serial(stated) => stated.to_owned(),
+            Some(_) => return Err(IdentityError::SerialGrammar),
+            None => volume_serial,
+        };
         let class = self.sys.join("class/nvme");
         let mounts = self
             .mount_table()
@@ -197,11 +325,23 @@ impl Host {
             .ok()
             .and_then(|path| path.file_name()?.to_str().map(str::to_owned))
             .ok_or(IdentityError::Attribute("device"))?;
-        let expected = self.controller_identity();
-        if identity(&controller.join("model")).as_deref() != Some(expected.model)
-            || self.pci_id(&bdf) != Some(expected.pci)
-        {
-            return Err(IdentityError::NotEbs);
+        let kind = device.kind;
+        let rows = self.identity_rows();
+        let model = identity(&controller.join("model"));
+        let modelled: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == kind && Some(row.identity.model) == model.as_deref())
+            .collect();
+        if modelled.is_empty() {
+            return Err(IdentityError::KindModel { kind, read: model });
+        }
+        let pci = self.pci_id(&bdf);
+        let row = (modelled.into_iter())
+            .find(|row| Some(row.identity.pci) == pci)
+            .ok_or(IdentityError::KindPci { kind, read: pci })?;
+        match (row.serial, device.serial) {
+            (SerialRule::VolumeId, Some(_)) => return Err(IdentityError::SerialStated { kind }),
+            (SerialRule::Stated, None) => return Err(IdentityError::SerialMissing { kind }),
+            (SerialRule::VolumeId, None) | (SerialRule::Stated, Some(_)) => {}
         }
         let name = controller
             .file_name()
@@ -241,6 +381,9 @@ impl Host {
             nsid,
             sector_size,
             capacity,
+            kind,
+            serial,
+            pci: row.identity.pci,
         })
     }
 

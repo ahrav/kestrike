@@ -32,6 +32,7 @@ use super::eni::{ENA_DRIVER, ENA_PCI, Eni, EniError, IpShows, NetState, Sighting
 use super::group::GroupError;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED};
+use super::kind::DeviceRequest;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
@@ -59,7 +60,7 @@ pub struct EniRequest<'r> {
 /// both, under the approved write-combining kernel and modules.
 #[derive(Clone, Copy)]
 pub struct BindRequest<'r> {
-    pub volume: Option<&'r str>,
+    pub device: Option<DeviceRequest<'r>>,
     pub eni: Option<EniRequest<'r>>,
     pub posture: VfioPosture,
     pub wc: &'r WcManifest,
@@ -161,6 +162,7 @@ impl fmt::Display for BindError {
                 error: None,
                 state,
             } => write!(f, "{step} did not take effect; device now {state:?}"),
+            Self::Identity(error) => write!(f, "identity: {error}"),
             other => write!(f, "{other:?}"),
         }
     }
@@ -202,8 +204,8 @@ impl VfioUnbind<'_> {
 /// The validation [`Binder::release`] applies before it restores a device;
 /// `kestrike-inspect` prints it with every report.
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
-instance and boot identity, the module manifest, the PCI vendor and device ID, the driver state and \
-the guards, and refuses a device another given owner's state directory records; a controller on \
+instance and boot identity, the module manifest, the PCI vendor and device ID against the record and \
+the identity table of the recorded kind, the driver state and the guards, and refuses a device another given owner's state directory records; a controller on \
 vfio-pci reports no NVMe serial, so release identifies the volume by those facts alone";
 
 /// Binds and releases the configured controller and dataplane ENI.
@@ -479,10 +481,10 @@ impl<K: Kernel> Binder<K> {
     /// namespace until it drops.
     fn preflight(
         &self,
-        volume: &str,
+        device: &DeviceRequest<'_>,
         posture: VfioPosture,
     ) -> Result<(Controller, DeviceState, File), BindError> {
-        let controller = self.host.resolve(volume).map_err(BindError::Identity)?;
+        let controller = self.host.resolve(device).map_err(BindError::Identity)?;
         let claim = self
             .host
             .check_unused(&controller.namespace)
@@ -638,7 +640,7 @@ impl<K: Kernel> Binder<K> {
             if path.exists() {
                 return Err(BindError::AlreadyBound);
             }
-            if (request.volume.is_none() && request.eni.is_none())
+            if (request.device.is_none() && request.eni.is_none())
                 || request
                     .eni
                     .is_some_and(|eni| eni.peers.is_empty() || eni.peers.len() > MAX_PEERS)
@@ -647,10 +649,10 @@ impl<K: Kernel> Binder<K> {
             }
             let checks = || -> Result<_, BindError> {
                 let controller = request
-                    .volume
-                    .map(|volume| {
-                        self.preflight(volume, request.posture).map(
-                            |(controller, original, claim)| (volume, controller, original, claim),
+                    .device
+                    .map(|device| {
+                        self.preflight(&device, request.posture).map(
+                            |(controller, original, claim)| (device, controller, original, claim),
                         )
                     })
                     .transpose()?;
@@ -718,9 +720,9 @@ impl<K: Kernel> Binder<K> {
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         let nvme = controller
             .as_ref()
-            .map(|(volume, controller, original, _)| {
+            .map(|(device, controller, original, _)| {
                 Ok::<_, BindError>(NvmeBinding {
-                    volume: volume_id_of(volume)
+                    volume: volume_id_of(device.volume)
                         .ok_or(BindError::Identity(IdentityError::VolumeId))?,
                     bdf: controller.bdf.clone(),
                     nsid: controller.nsid,
@@ -728,6 +730,9 @@ impl<K: Kernel> Binder<K> {
                     capacity: controller.capacity,
                     original_driver: KERNEL_DRIVER.to_owned(),
                     original_override: original.driver_override.clone(),
+                    kind: controller.kind,
+                    serial: controller.serial.clone(),
+                    pci: controller.pci,
                 })
             })
             .transpose()?;
@@ -779,14 +784,14 @@ impl<K: Kernel> Binder<K> {
     fn move_recorded(
         &self,
         request: &BindRequest<'_>,
-        controller: Option<(&str, Controller, DeviceState, File)>,
+        controller: Option<(DeviceRequest<'_>, Controller, DeviceState, File)>,
         eni: Option<(EniRequest<'_>, EniChecked)>,
         moved: &mut Vec<String>,
     ) -> Result<(), BindError> {
-        if let Some((volume, controller, original, first_claim)) = controller {
+        if let Some((device, controller, original, first_claim)) = controller {
             drop(first_claim);
             let (again, state, claim) = checkpoint::step("secondCapture", &controller.bdf, || {
-                self.preflight(volume, request.posture)
+                self.preflight(&device, request.posture)
             })?;
             if again != controller || state != original {
                 return Err(BindError::Changed);
@@ -1201,7 +1206,9 @@ impl<K: Kernel> Binder<K> {
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
-    /// driver cannot be read;
+    /// driver lookup fails, or when the controller's live PCI pair differs
+    /// from the recorded pair or falls outside the PCI pairs the recorded
+    /// kind's identity rows list;
     /// `VfioInUse` while the kernel refuses a recorded device's VFIO group
     /// file because a process holds that file or one of the group's devices;
     /// `VfioGroup` when a guard cannot be verified; `Changed` when a device
@@ -1226,7 +1233,13 @@ impl<K: Kernel> Binder<K> {
         self.host
             .check_wc_running(&mappings.wc)
             .map_err(BindError::Wc)?;
-        let controller = [self.host.controller_identity().pci];
+        // Release requires a host identity row matching both the recorded
+        // controller kind and PCI ID pair.
+        let rows = self.host.identity_rows();
+        let controller: Vec<(u16, u16)> = (mappings.nvme.iter())
+            .filter(|n| (rows.iter()).any(|row| row.kind == n.kind && row.identity.pci == n.pci))
+            .map(|n| n.pci)
+            .collect();
         let devices: Vec<_> = mappings
             .nvme
             .iter()

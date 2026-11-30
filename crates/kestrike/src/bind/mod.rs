@@ -5,12 +5,12 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - Binding touches only the one controller whose serial is the configured
-//!   volume ID, whose model, PCI identity and single namespace match an EBS
-//!   volume, and whose namespace and partitions no mount, swap area, holder,
-//!   open descriptor or file registered under the device's name with an
-//!   io_uring instance open as a descriptor uses, so the root and boot
-//!   devices are never bound.
+//! - Binding touches only the one controller [`Host::resolve`] admits for
+//!   the [`DeviceRequest`]. Binding requires the controller's single
+//!   namespace and its partitions to be idle: a mount, swap area, holder,
+//!   open descriptor, or file registered under the device's name with an
+//!   io_uring instance open as a descriptor blocks binding, so the root and
+//!   boot devices stay on their drivers.
 //!   Every check runs again immediately before the controller leaves its
 //!   kernel driver.
 //! - The controller moves only through its own `driver_override` and the
@@ -142,6 +142,9 @@ mod host;
 mod identity;
 #[cfg(test)]
 mod identity_tests;
+mod kind;
+#[cfg(test)]
+mod kind_tests;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
@@ -231,6 +234,7 @@ pub(crate) use host::serial_of;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_volume_id};
 pub(crate) use identity::ControllerIdentity;
 pub use identity::{Controller, IdentityError};
+pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::DEVICE_LOCKS;
 pub use lock::{DeviceLock, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;

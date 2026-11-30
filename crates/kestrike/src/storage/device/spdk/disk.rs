@@ -41,7 +41,7 @@ use super::native::{Native, Spdk};
 use super::staging::{self, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
 use crate::bind::{
-    AttachAuthority, DEVICE_LOCKS, DeviceLock, Host, NvmeBinding, OwnerLock, serial_of,
+    AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock, serial_of,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
@@ -120,7 +120,7 @@ pub enum SpdkAttachError {
     DeviceLock(std::io::ErrorKind),
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
-    /// The file records no volume, or the live controller is not the recorded EBS volume: serial, model, PCI identity or namespace differ.
+    /// Attachment requires a recorded `ebs` volume and a live controller whose serial, model, PCI identity and namespace match the record.
     Identity,
     Limits(LimitsError),
     /// The live geometry differs from the recorded geometry.
@@ -463,6 +463,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .check_current(&instance, &boot)
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding = mappings.nvme.as_ref().ok_or(SpdkAttachError::Identity)?;
+        // The driver uses EBS-specific identity checks.
+        if binding.kind != DeviceKind::Ebs {
+            return Err(SpdkAttachError::Identity);
+        }
         if admitted.is_some_and(|volume| volume != binding.volume) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }

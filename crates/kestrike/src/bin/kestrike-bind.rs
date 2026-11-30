@@ -3,11 +3,16 @@
 //! kernel drivers.
 //!
 //! ```text
-//! kestrike-bind --wc-manifest <file> [--volume vol-0123456789abcdef0]
+//! kestrike-bind --wc-manifest <file> [--volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]]
 //!     [--eni eni-0123456789abcdef0 --peer <ipv4>...] [--allow-no-iommu] [--state-dir /run/kestrike]
 //!     [--other-state-dir <dir>...]
 //! kestrike-bind --release [--state-dir /run/kestrike] [--other-state-dir <dir>...]
 //! ```
+//!
+//! `--kind` states what the volume is, `ebs` when absent, and `--serial` the
+//! controller's serial, which a kind whose serial is no volume ID requires;
+//! the bind refuses a statement the controller's model, PCI pair or serial
+//! contradicts and prints the refusal's code with what it read.
 //!
 //! An owner binds its volume and its ENI; a client binds its ENI alone. Each
 //! `--peer` names a peer's IPv4 address, whose next-hop MAC the bind records.
@@ -89,9 +94,11 @@
 //!
 //! Arguments are read as OS strings. `--wc-manifest`, `--state-dir` and
 //! `--other-state-dir` take any path the OS can name, its bytes passed
-//! through unchanged; option names and the `--volume`, `--eni` and `--peer`
-//! values must be UTF-8 and match their grammar: a `vol-` or `vol` volume ID, an
-//! `eni-` ENI ID, an IPv4 peer. A missing, conflicting, unknown or
+//! through unchanged; option names and the `--volume`, `--kind`, `--serial`,
+//! `--eni` and `--peer` values must be UTF-8 and match their grammar: a
+//! `vol-` or `vol` volume ID, `ebs`, `nvme` or `hdd`, 1 to 20 characters
+//! from `!` to `~` other than `=`, an `eni-` ENI ID, an IPv4 peer. `--kind`
+//! and `--serial` come with `--volume` alone. A missing, conflicting, unknown or
 //! malformed argument, a non-UTF-8 textual one, a single-valued option
 //! given twice, or a bind without `--wc-manifest`, exits 2 with the
 //! usage line before the privilege check, the PID-namespace check or any
@@ -114,8 +121,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindRequest, Binder, EniRequest, Host, Imds, SysfsKernel, VfioPosture, WcManifest, is_eni_id,
-    is_volume_id, prepare_state_dir,
+    BindRequest, Binder, DeviceKind, DeviceRequest, EniRequest, Host, Imds, SysfsKernel,
+    VfioPosture, WcManifest, is_eni_id, is_serial, is_volume_id, prepare_state_dir,
 };
 
 /// Seconds the metadata session token stays valid: past the slowest bind, whose next-hop solicitations run five rounds of one second.
@@ -130,7 +137,7 @@ enum Action {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id>, --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>..."
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu]; or --release; and optionally --state-dir <dir> and --other-state-dir <dir>..."
     );
     ExitCode::from(2)
 }
@@ -138,6 +145,7 @@ fn usage(message: &str) -> ExitCode {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let (mut volume, mut eni, mut manifest) = (None, None, None::<PathBuf>);
+    let (mut kind, mut serial) = (None::<DeviceKind>, None::<String>);
     let (mut peers, mut release, mut allow_no_iommu) = (Vec::<Ipv4Addr>::new(), false, false);
     let mut state_dir = None::<PathBuf>;
     let mut others = Vec::new();
@@ -172,6 +180,12 @@ fn main() -> ExitCode {
             "--volume" => once(volume.is_some())
                 .and_then(|()| text(is_volume_id, "a volume ID"))
                 .map(|v| volume = Some(v)),
+            "--kind" => once(kind.is_some())
+                .and_then(|()| text(|v| DeviceKind::parse(v).is_some(), "ebs, nvme or hdd"))
+                .map(|v| kind = DeviceKind::parse(&v)),
+            "--serial" => once(serial.is_some())
+                .and_then(|()| text(is_serial, "1 to 20 characters from ! to ~ other than ="))
+                .map(|v| serial = Some(v)),
             "--eni" => once(eni.is_some())
                 .and_then(|()| text(is_eni_id, "an ENI ID"))
                 .map(|v| eni = Some(v)),
@@ -210,6 +224,7 @@ fn main() -> ExitCode {
     if release == binding
         || (release && (allow_no_iommu || manifest.is_some() || !peers.is_empty()))
         || (binding && !peers_fit)
+        || ((kind.is_some() || serial.is_some()) && volume.is_none())
     {
         return usage("choose one action");
     }
@@ -288,7 +303,11 @@ fn main() -> ExitCode {
                 }
             };
             let request = BindRequest {
-                volume: volume.as_deref(),
+                device: volume.as_deref().map(|volume| DeviceRequest {
+                    kind: kind.unwrap_or(DeviceKind::Ebs),
+                    volume,
+                    serial: serial.as_deref(),
+                }),
                 eni: eni
                     .as_deref()
                     .zip(metadata.as_ref())

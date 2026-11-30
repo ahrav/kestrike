@@ -478,7 +478,7 @@ fn negative_control_an_in_place_record_write_shows_a_reader_a_truncated_record()
 /// A staging file a failed attempt left is replaced by the next write.
 fn publication_stale_temporary() {
     let publication = Publication::new(true);
-    fs::write(staging(&publication.path), b"format=3\ninstance=stale").unwrap();
+    fs::write(staging(&publication.path), b"format=4\ninstance=stale").unwrap();
     let (result, _) = publication.publish(&[]);
     result.unwrap();
 }
@@ -492,7 +492,7 @@ fn publication_temporary_unlink() {
         let (result, _) = publication.publish(&[errno(RecordStep::TemporaryUnlink, code)]);
         result.unwrap();
         let publication = Publication::new(true);
-        let stale = b"format=3\ninstance=stale".to_vec();
+        let stale = b"format=4\ninstance=stale".to_vec();
         fs::write(staging(&publication.path), &stale).unwrap();
         let (result, _) = publication.publish(&[errno(RecordStep::TemporaryUnlink, code)]);
         publication.failed(result, libc::EEXIST, Some(&stale));
