@@ -621,7 +621,8 @@ fn the_soak_s_owner_lock_refuses_a_sibling_of_mappings_before_it_takes_the_lock(
         "{refused:?}"
     );
     assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
-    std::fs::remove_dir_all(&state).unwrap();
+    std::fs::remove_file(state.join("mappings")).unwrap();
+    std::fs::remove_dir(&state).unwrap();
 }
 
 fn bound(nvme: &NvmeBinding) -> String {
@@ -821,7 +822,8 @@ fn the_acceptance_mode_refuses_a_sibling_of_mappings_before_it_takes_the_owner_l
         );
     }
     assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
-    std::fs::remove_dir_all(&state).unwrap();
+    std::fs::remove_file(state.join("mappings")).unwrap();
+    std::fs::remove_dir(&state).unwrap();
 }
 
 #[derive(Default)]
