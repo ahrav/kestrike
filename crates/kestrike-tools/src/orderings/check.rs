@@ -1276,6 +1276,14 @@ fn kernel_walk(
     Ok(listed)
 }
 
+/// `package_files` lists the regular files under `package`, links to one included, in component
+/// order. It sets aside build state under a `target` component. The package and each listed entry
+/// stand under the checkout `root`, as [`within`] decides it.
+///
+/// # Errors
+///
+/// `package_files` returns an error of [`genmc::walk`] or [`genmc::is_file`], and the error of
+/// [`Outside::into_error`] for the package or the first entry that [`within`] refuses.
 pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
     within(root, package).map_err(Outside::into_error)?;
     let mut listed = genmc::walk(package)?;
