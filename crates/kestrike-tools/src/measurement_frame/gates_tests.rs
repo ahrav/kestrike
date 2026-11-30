@@ -265,8 +265,10 @@ fn listed(name: &str) -> Vec<String> {
 
 fn agreed(name: &str) -> Outcome {
     let expected = expected(name);
-    let (found, sources) = walked(name, &recorded_files(name), &[]);
+    let (found, mut sources) = walked(name, &recorded_files(name), &[]);
     assert_eq!(found, expected, "{name}");
+    let mut first = std::collections::BTreeSet::new();
+    sources.retain(|digest| first.insert(digest.clone()));
     assert_eq!(sources, listed(name), "the sources {name} lists");
     expected
 }
@@ -279,11 +281,12 @@ fn refused(sentence: &str) -> Outcome {
     Outcome::Refused(Text::from(sentence))
 }
 
-const DIFFERENCES: [&str; 4] = [
+const DIFFERENCES: [&str; 5] = [
     "met_again",
     "not_below_root",
     "beside_later_letter",
     "parent_unsearchable",
+    "name_too_long",
 ];
 
 #[test]
@@ -844,4 +847,136 @@ fn a_walk_of_512_modules_answers_and_one_of_513_is_a_fault() {
         .expect("the case's thread starts")
         .join()
         .expect("the case's thread ends");
+}
+
+#[test]
+fn a_refused_source_listed_twice_gives_the_first_refusal() {
+    let expected = agreed("beside_same_refused_twice");
+    let (_, log) = walked(
+        "beside_same_refused_twice",
+        &recorded_files("beside_same_refused_twice"),
+        &[],
+    );
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[1], log[2]);
+    assert!(matches!(expected, Outcome::Refused(_)));
+}
+
+#[test]
+fn a_manifest_above_a_target_of_no_crate_root_s_form_is_never_read() {
+    contrast("manifest_over_limit_no_root_form", "manifest_over_limit");
+    assert_eq!(
+        agreed("manifest_over_limit_no_root_form"),
+        refused("no file above src/a/b.rs declares it, and it is no crate root")
+    );
+}
+
+#[test]
+fn every_parent_is_walked_after_a_production_line() {
+    assert_eq!(agreed("two_lines_production_first"), Outcome::Value(false));
+    assert!(matches!(
+        agreed("two_lines_production_first_refused"),
+        Outcome::Refused(_)
+    ));
+}
+
+#[test]
+fn a_refusal_of_a_walk_beside_waits_for_a_later_production_line() {
+    assert_eq!(
+        agreed("beside_walk_refused_then_placed"),
+        Outcome::Value(false)
+    );
+}
+
+#[test]
+fn a_file_beside_that_matches_pathed_is_listed() {
+    assert_eq!(agreed("beside_listed"), Outcome::Value(true));
+    assert_eq!(listed("beside_listed").len(), 2);
+    assert_eq!(listed("beside_unlisted").len(), 1);
+}
+
+#[test]
+fn the_nearest_manifest_above_is_read_first_and_alone_where_it_places_a_root() {
+    assert!(matches!(
+        agreed("nested_manifest_near_over_limit"),
+        Outcome::Refused(_)
+    ));
+    assert_eq!(
+        agreed("nested_manifest_far_over_limit"),
+        Outcome::Value(false)
+    );
+}
+
+#[test]
+fn a_declaring_line_is_a_plain_or_public_line_of_the_exact_name() {
+    assert_eq!(agreed("pub_line"), Outcome::Value(false));
+    assert_eq!(
+        agreed("near_miss_name"),
+        refused("no `mod a;` line in src/lib.rs declares src/a.rs")
+    );
+    assert_eq!(agreed("near_miss_beside_gated"), Outcome::Value(true));
+    assert_eq!(
+        agreed("inline_module"),
+        refused("no `mod a;` line in src/lib.rs declares src/a.rs")
+    );
+}
+
+#[test]
+fn a_named_binary_s_root_is_one_of_its_own_places() {
+    contrast("bin_by_name_other_file", "bin_by_name_own_file");
+}
+
+#[test]
+fn the_walk_beside_stops_at_its_answer_and_reads_rust_files_alone() {
+    assert_eq!(agreed("beside_after_deciding"), Outcome::Value(false));
+}
+
+#[test]
+fn the_directory_file_is_read_after_lib_rs() {
+    let Outcome::Refused(sentence) = agreed("directory_file_after_lib") else {
+        panic!("the unparsable lib.rs is refused");
+    };
+    assert!(sentence.starts_with(&Text::from("its parent module src/a/lib.rs: ")));
+}
+
+#[test]
+fn a_crate_root_answers_ungated_ahead_of_its_parent_s_gated_line() {
+    contrast(
+        "root_gated_by_its_own_parent",
+        "root_gated_by_its_own_parent_no_autobins",
+    );
+    assert!(listed("root_gated_by_its_own_parent").is_empty());
+}
+
+#[test]
+fn every_declaring_row_of_one_file_counts() {
+    contrast("one_parent_gated_then_production", "one_parent_gated_twice");
+    contrast("beside_gated_then_production", "beside_gated_twice");
+}
+
+#[test]
+fn a_path_line_counts_with_its_scope_and_raw_name_and_names_a_file_by_its_whole_path() {
+    assert_eq!(agreed("path_scoped_raw"), Outcome::Value(true));
+    contrast("path_with_directory", "path_gated");
+}
+
+#[test]
+fn a_mod_rs_target_with_no_file_above_reads_its_module_directory_s_manifest() {
+    contrast("mod_rs_manifest_in_module_directory", "mod_rs_no_manifest");
+}
+
+#[test]
+fn a_name_past_the_system_s_limit_is_a_fault() {
+    assert_eq!(
+        expected("name_too_long"),
+        Outcome::Raises(Text::from("OSError"))
+    );
+    let Outcome::Raises(sentence) = run("name_too_long", &recorded_files("name_too_long")) else {
+        panic!("a name past the limit faults");
+    };
+    let prefix = format!(
+        "'<root>/src/{}/mod.rs': File name too long",
+        "d".repeat(300)
+    );
+    assert!(sentence.starts_with(&Text::from(prefix)), "{sentence:?}");
 }

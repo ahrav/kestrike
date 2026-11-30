@@ -415,3 +415,26 @@ fn the_deepest_tree_the_reader_admits_gives_its_roots() {
         .join()
         .expect("the case's thread ends");
 }
+
+#[test]
+fn a_binary_with_a_path_infers_no_place_from_its_name() {
+    let roots = agreed("bin_name_path_once");
+    assert!(roots.inferred().is_empty());
+    assert!(!agreed("bin_name").inferred().is_empty());
+}
+
+#[test]
+fn one_malformed_binary_empties_the_places_of_the_others() {
+    for name in ["bin_name_beside_integer", "bin_name_beside_path_integer"] {
+        assert!(agreed(name).inferred().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn signed_and_radix_integers_pass_and_a_prefix_without_digits_anywhere_gives_no_root() {
+    assert_ne!(agreed("integers_valid"), Roots::none());
+    for name in ["integer_in_nested_array", "integer_at_top"] {
+        assert!(DeTable::parse(&row(name).0).is_ok(), "{name}");
+        assert_eq!(agreed(name), Roots::none(), "{name}");
+    }
+}

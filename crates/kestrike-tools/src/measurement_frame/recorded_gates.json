@@ -792,6 +792,68 @@
    }
   ],
   [
+   "bin_name_path_once",
+   "[package]\nname = \"p\"\n[[bin]]\nname = \"ab\"\npath = \"src/ab.rs\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [
+     "src/ab.rs"
+    ],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_name_beside_integer",
+   "bin = [{ name = \"ab\" }, 1]\n[package]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "bin_name_beside_path_integer",
+   "bin = [{ name = \"ab\" }, { path = 1 }]\n[package]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "integers_valid",
+   "x = [+1, -2, 0xDEAD_beef, 0o7_7, 0b1_0, 1_000, [3]]\n[package]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "integer_in_nested_array",
+   "x = [1, [2, 0x]]\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "integer_at_top",
+   "x = 0x\n[package]\nname = \"p\"\n",
+   {
+    "library": false,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
    "deepest_tree",
    "lib = { path = 1 }\nat = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = 1 } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }\n[package]\nname = \"p\"\n",
    {
@@ -4500,6 +4562,922 @@
     "81c0077d5d269ea1019210959c7ff2e262fd5914171fc5584e30d929ccbf2c96",
     "208091821feaaf91af0f6f448bd41d8171d4581ddb74bc0d11e0a03890f50ff0"
    ]
+  },
+  {
+   "name": "beside_same_refused_twice",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/b1.rs",
+     "// path = nothing\nfn (\n"
+    ],
+    [
+     "src/b2.rs",
+     "// path = nothing\nfn (\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/b1.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943"
+   ]
+  },
+  {
+   "name": "manifest_over_limit_no_root_form",
+   "target": "src/a/b.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": 10,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/a/b.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/a/b.rs declares it, and it is no crate root"
+   },
+   "listed": []
+  },
+  {
+   "name": "two_lines_production_first",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/main.rs",
+     "#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24",
+    "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664"
+   ]
+  },
+  {
+   "name": "two_lines_production_first_refused",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a;\n"
+    ],
+    [
+     "src/main.rs",
+     "mod a;\nfn (\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/main.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   },
+   "listed": [
+    "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24",
+    "a4a345c5ec03c6aa8d1bd39130bcfa6959718238aa14580b61f05236f51f08bf"
+   ]
+  },
+  {
+   "name": "beside_walk_refused_then_placed",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod b_placed;\n"
+    ],
+    [
+     "src/a_unplaced.rs",
+     "#[path = \"helper.rs\"]\nmod q;\n"
+    ],
+    [
+     "src/b_placed.rs",
+     "#[path = \"helper.rs\"]\nmod r;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "3d2cc9035eff96b5a57cf3c96ff75edbae7339ffdac801c26a861ae0eabf9a70",
+    "dca712232c388d713beb2e8ccc16fdd4c8402f4bf111e08babb1793067b8ee30",
+    "88b04cc1d19ff2b6e332ac8403cde5a717442f4fadeb9ed45faa4c22af3d09b5"
+   ]
+  },
+  {
+   "name": "beside_listed",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod x;\n"
+    ],
+    [
+     "src/plain.rs",
+     "// path = here\nfn plain() {}\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1",
+    "c65e47d212e9309ad9fcb5b7f65f1a92270102cd5a7d3a26b53a31a0ef5c340c"
+   ]
+  },
+  {
+   "name": "nested_manifest_near_over_limit",
+   "target": "src/bin/src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": 24,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n"
+    ],
+    [
+     "src/bin/src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its manifest src/bin/Cargo.toml: manifest PosixPath('<root>/src/bin/Cargo.toml') exceeds 24 bytes"
+   },
+   "listed": []
+  },
+  {
+   "name": "nested_manifest_far_over_limit",
+   "target": "src/bin/src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": 24,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n# padding past the limit\n"
+    ],
+    [
+     "src/bin/Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/bin/src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": []
+  },
+  {
+   "name": "pub_line",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "pub mod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "9cdbe6e5302ab6e1300be3b65177c9c55f4f50012b6d1225c19b8c41f3bebfdd"
+   ]
+  },
+  {
+   "name": "near_miss_name",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod ab;\nmod ba;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod a;` line in src/lib.rs declares src/a.rs"
+   },
+   "listed": [
+    "e74e59947341a06a058f13d6300cc93bb461ae16827a888d6939bbc9bf71cd85"
+   ]
+  },
+  {
+   "name": "near_miss_beside_gated",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\nmod ab;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "9b2920f77daada47e43e4c5490d61f683c8dc6e0584d2b878b1a6c3fa987ede3"
+   ]
+  },
+  {
+   "name": "inline_module",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a {}\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod a;` line in src/lib.rs declares src/a.rs"
+   },
+   "listed": [
+    "fa7ae0b78bb85bf73cd6848137f73874b82377bb9fdf801434c46bd7655064a0"
+   ]
+  },
+  {
+   "name": "bin_by_name_other_file",
+   "target": "src/bin/other.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/other.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/other.rs declares it, and it is no crate root"
+   },
+   "listed": []
+  },
+  {
+   "name": "bin_by_name_own_file",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/other.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": []
+  },
+  {
+   "name": "beside_after_deciding",
+   "target": "src/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [
+    "src/z_after.rs"
+   ],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod a_place;\n"
+    ],
+    [
+     "src/a_place.rs",
+     "#[path = \"x.rs\"]\nmod q;\n"
+    ],
+    [
+     "src/z_after.rs",
+     "// path = after\nfn z() {}\n"
+    ],
+    [
+     "src/notes.txt",
+     "path = x\n"
+    ],
+    [
+     "src/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "825d6db6fb76f50aba69c86f5527cbeb87e044b743abbfb38ed2f191b3938e08",
+    "4823060fbc51af448c81ee10c1797b65ffeb467244d527009f9a117be494acea"
+   ]
+  },
+  {
+   "name": "directory_file_after_lib",
+   "target": "src/a/b.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/a/lib.rs",
+     "mod b;\nfn (\n"
+    ],
+    [
+     "src/a.rs",
+     "mod b;\nfn [\n"
+    ],
+    [
+     "src/a/b.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module src/a/lib.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   },
+   "listed": [
+    "b5613e583ae2edc9f4e859f380c9b7d02232c294324adaab16c46ae4a647e101"
+   ]
+  },
+  {
+   "name": "root_gated_by_its_own_parent",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod main;\n"
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": []
+  },
+  {
+   "name": "root_gated_by_its_own_parent_no_autobins",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\nautobins = false\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod main;\n"
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "a6c7c3326fbbe09bb9ba96b403b853def6b877d47424f4f3abda09a353f85dc8"
+   ]
+  },
+  {
+   "name": "one_parent_gated_then_production",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n#[cfg(not(test))]\nmod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "747ea0759cbe0499ac90c910ecf22b7cb96898a3cb6b53edf94f21bfb7f27db6"
+   ]
+  },
+  {
+   "name": "one_parent_gated_twice",
+   "target": "src/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\nmod a;\n#[cfg(test)]\nmod a;\n"
+    ],
+    [
+     "src/a.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "6a96cbb2c8fc682c6b650847bd37831fd8709932b8a8d96964c306be460d1dc8"
+   ]
+  },
+  {
+   "name": "beside_gated_then_production",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\nmod side;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "src/side.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod support;\n#[path = \"helper.rs\"]\nmod s2;\n"
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "a4cb96302f9db62fcecd0dd9df2685f2940e6c3a2105055bfe7e5b155b8fe95e",
+    "e250c37f5af16e00a209048a03164a4ba50265de1550e76a0b3a452e3e5d4a78"
+   ]
+  },
+  {
+   "name": "beside_gated_twice",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\nmod side;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ],
+    [
+     "src/side.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\nmod support;\n#[cfg(test)]\n#[path = \"helper.rs\"]\nmod s2;\n"
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "a4cb96302f9db62fcecd0dd9df2685f2940e6c3a2105055bfe7e5b155b8fe95e",
+    "21bdc1cc29765502000e429f477343b19e1b5fddff9e12d7339c94dba24bd836"
+   ]
+  },
+  {
+   "name": "path_scoped_raw",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\n#[path = \"helper.rs\"]\npub(crate) mod r#type;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "625f00e768ad3f159a03fed884758f3a7a88098aec05bb19be997fca90871ae7"
+   ]
+  },
+  {
+   "name": "path_with_directory",
+   "target": "src/helper.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg(test)]\n#[path = \"sub/helper.rs\"]\nmod t;\n"
+    ],
+    [
+     "src/helper.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod helper;` line in src/lib.rs declares src/helper.rs"
+   },
+   "listed": [
+    "bbf8c1d960ec823a100dedc5f0940aaa0c141cc0f265e3d303e1abb217c778f9"
+   ]
+  },
+  {
+   "name": "mod_rs_manifest_in_module_directory",
+   "target": "src/a/mod.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/a/mod.rs",
+     ""
+    ],
+    [
+     "src/Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": []
+  },
+  {
+   "name": "mod_rs_no_manifest",
+   "target": "src/a/mod.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "src/a/mod.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/a/mod.rs declares it, and it is no crate root"
+   },
+   "listed": []
+  },
+  {
+   "name": "name_too_long",
+   "target": "src/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/a.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "raises": "OSError"
+   },
+   "listed": []
   }
  ],
  "rows": {
@@ -4512,10 +5490,12 @@
   "17f2a16fe66451fe90692fff0db8f8a19d37b526862619370172837cf712a6e9": "gated\titem\tmod support\ngated\tpath\tmod support = ./helper.rs\n",
   "1f69d96e3da396c725d7ffd5cb0b41c92ad173dbe0eb88b7e1f1923b21e5b12d": "production\titem\tmod x\u0301\nproduction\tpath\tmod x\u0301 = helper.rs\ngated\tmodule\tmod helper\n",
   "208091821feaaf91af0f6f448bd41d8171d4581ddb74bc0d11e0a03890f50ff0": "production\titem\tmod s\nproduction\tpath\tmod s = x.rs\nproduction\titem\tmod t\nproduction\tpath\tmod t = y.rs\n",
+  "21bdc1cc29765502000e429f477343b19e1b5fddff9e12d7339c94dba24bd836": "gated\titem\tmod support\ngated\tpath\tmod support = helper.rs\ngated\titem\tmod s2\ngated\tpath\tmod s2 = helper.rs\n",
   "29a3c32f9ac91854dfb889cb631d5e30e1160be2cbc9b88f11bc34e2a7c0212c": "gated\titem\tmod q\ngated\tpath\tmod q = main.rs\n",
   "35bcb860adf143a7ebfa6eb3e5d3feee5df57262efee80ecc803cfd2fe273023": "production\tmodule\tmod x\n",
   "39aeb8c0dea12f66626d097a2953dc7e02c4c8c590327b3ea22be01afb59142f": "production\titem\tmod m\nproduction\tpath\tmod m = mod.rs\n",
   "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24": "production\tmodule\tmod a\n",
+  "3d2cc9035eff96b5a57cf3c96ff75edbae7339ffdac801c26a861ae0eabf9a70": "production\tmodule\tmod b_placed\n",
   "3f68c5b14247b7fdbcf01f80e8683f468c0e73deff476f0c69f93dc528acb013": "gated\tmodule\tmod a\nproduction\tmodule\tmod lib\n",
   "4823060fbc51af448c81ee10c1797b65ffeb467244d527009f9a117be494acea": "production\titem\tmod q\nproduction\tpath\tmod q = x.rs\n",
   "4a218ec3c3b64aa04acc0094e9de01469b5a97317e167d979ac57926bed7d2c5": "production\tmodule\tpub(crate) mod a\n",
@@ -4524,40 +5504,56 @@
   "536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4": "production\titem\tfn main\n",
   "5870c18f46bfbd98cffea3bb0ef2038a5f2c3f32fd1efd217385b92dbb417949": "production\titem\tfn big\n",
   "5d912a770a4774d50b46750cd9c09557a7fcec10a4aa65fd497901b00e184486": "production\tmodule\tmod shared\nproduction\titem\tfn main\n",
+  "625f00e768ad3f159a03fed884758f3a7a88098aec05bb19be997fca90871ae7": "gated\titem\tpub(crate) mod r#type\ngated\tpath\tpub(crate) mod r#type = helper.rs\n",
   "6a68bd9fa61bfdf6f258a409f327e270a1652dcf777e8c1d3002136d6cd8fdea": "production\tmodule\tmod a\n",
+  "6a96cbb2c8fc682c6b650847bd37831fd8709932b8a8d96964c306be460d1dc8": "gated\tmodule\tmod a\ngated\tmodule\tmod a\n",
   "72ed31694c2421ea3041ec9a595b6517ffe64dc48e72970fd54af780786815ce": "production\titem\tmod support\nproduction\tpath\tmod support = helper.rs\n",
+  "747ea0759cbe0499ac90c910ecf22b7cb96898a3cb6b53edf94f21bfb7f27db6": "gated\tmodule\tmod a\nproduction\tmodule\tmod a\n",
   "81c0077d5d269ea1019210959c7ff2e262fd5914171fc5584e30d929ccbf2c96": "production\titem\tmod q\nproduction\tpath\tmod q = z.rs\nproduction\titem\tmod r\nproduction\tpath\tmod r = x.rs\n",
+  "825d6db6fb76f50aba69c86f5527cbeb87e044b743abbfb38ed2f191b3938e08": "production\tmodule\tmod a_place\n",
   "834ad57319e7f98351a854673c2820e8b1d6451504f5fa1f2f32c06554287f73": "production\tmodule\tmod r#type\n",
   "8896d708425b72acc1602deef2093e0d8f95e817f0a7e5e5107b4be86a60440a": "production\tmodule\tmod b\nproduction\tmodule\tmod b\n",
+  "88b04cc1d19ff2b6e332ac8403cde5a717442f4fadeb9ed45faa4c22af3d09b5": "production\titem\tmod r\nproduction\tpath\tmod r = helper.rs\n",
   "8b060bcba8a87526f8ce2cd6aeb0cc3b287d93d9ed4ed7857d3cd07e018e6ae4": "gated\titem\tmod tu\ngated\tpath\tmod tu = helper.rs\n",
   "8bcc0231aa9ae819ddce916e91d79b2dc720959498f6f3a2f12005eeb2546004": "gated\titem\tmod part\ngated\tpath\tmod part = part.rs\nproduction\titem\tfn main\n",
   "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad": "production\tmodule\tmod lib\n",
   "8fd6a691cc7e951c509cbe04fc4aaf0565ffdffb616467f86b1072e4f6ce828f": "gated\titem\tmod t\ud838\ude90\ngated\tpath\tmod t\ud838\ude90 = helper.rs\n",
   "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1": "production\tmodule\tmod other\n",
+  "9b2920f77daada47e43e4c5490d61f683c8dc6e0584d2b878b1a6c3fa987ede3": "gated\tmodule\tmod a\nproduction\tmodule\tmod ab\n",
   "9ca6d9e6619dcb1cd528fd3687d1512577976f8b1a22bf46160f754837349b90": "production\titem\tmod part\nproduction\tpath\tmod part = part.rs\nproduction\titem\tfn main\n",
+  "9cdbe6e5302ab6e1300be3b65177c9c55f4f50012b6d1225c19b8c41f3bebfdd": "production\tmodule\tpub mod a\n",
   "9d1d2c7726295c631367fde89860259e9ea32ecb230ec9974494860dddfa7c16": "gated\titem\tmod support\ngated\tpath\tmod support = other.rs\n",
   "a4cb96302f9db62fcecd0dd9df2685f2940e6c3a2105055bfe7e5b155b8fe95e": "production\tmodule\tmod other\nproduction\tmodule\tmod side\n",
+  "a6c7c3326fbbe09bb9ba96b403b853def6b877d47424f4f3abda09a353f85dc8": "gated\tmodule\tmod main\n",
   "a79d7bd0851ac852a01cf9dcb450d0e751b4a90cf918a1d577a202e198e46207": "production\tmodule\tmod sub\n",
   "ae6ca9216412906c6397d249293276b7f1ecb2c36db52ccb4c672c50462c5c54": "gated\titem\tmod q\ngated\tpath\tmod q = x.rs\n",
   "b3d8ae820790583014b05c419f8a6494d0f1dcff34ecccf9e00bfc1af3786bba": "production\titem\tmod xy\nproduction\tpath\tmod xy = helper.rs\ngated\tmodule\tmod helper\n",
+  "bbf8c1d960ec823a100dedc5f0940aaa0c141cc0f265e3d303e1abb217c778f9": "gated\titem\tmod t\ngated\tpath\tmod t = sub/helper.rs\n",
   "bf247c35e1ceca223033629399109be7289ce18e0f32528c05e10e2252b3827c": "production\tmodule\tmod b\n",
   "bfd429d207af87a30a08eab0b6d562444395ee4b502e7ad9efa5f0f8a134844a": "production\tmodule\tmod y\n",
+  "c65e47d212e9309ad9fcb5b7f65f1a92270102cd5a7d3a26b53a31a0ef5c340c": "production\titem\tfn plain\n",
   "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664": "gated\tmodule\tmod a\n",
   "d83ea60ee329ce81480c112b401ca07ce1107c5f431ef58c97e316ca831e95c2": "production\titem\tmod support\nproduction\tpath\tmod support = ./helper.rs\n",
   "dc44f3aad70bfb9841164547e7fdef3df6f0aa82bc88458d444873ce473db910": "gated\tmodule\tmod lib\nproduction\titem\tfn main\n",
+  "dca712232c388d713beb2e8ccc16fdd4c8402f4bf111e08babb1793067b8ee30": "production\titem\tmod q\nproduction\tpath\tmod q = helper.rs\n",
   "e05c24920dff50fa6c59b5ebeb23bb580d29cc03043e3afbb6d2f88d4c29593b": "production\titem\tmod p\nproduction\tpath\tmod p = y.rs\n",
+  "e250c37f5af16e00a209048a03164a4ba50265de1550e76a0b3a452e3e5d4a78": "gated\titem\tmod support\ngated\tpath\tmod support = helper.rs\nproduction\titem\tmod s2\nproduction\tpath\tmod s2 = helper.rs\n",
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": "",
   "e654fba8b7c65a4da604aec0c6298c7d627f9aa66554c6bcf00acd0d6a12c7ab": "production\titem\tmod m\nproduction\tpath\tmod m = x.rs\n",
+  "e74e59947341a06a058f13d6300cc93bb461ae16827a888d6939bbc9bf71cd85": "production\tmodule\tmod ab\nproduction\tmodule\tmod ba\n",
   "e97ce52d296b71c2d21588f8012c7bddf3df104658968a0c430c0b4ab0671238": "production\tmodule\tmod main\n",
   "e9cc2b527532ff6e7b06efd1cafe899d45a673342fae5b6613a526ec994b9f95": "production\titem\tmod y\nproduction\tpath\tmod y = sub/x.rs\ngated\tmodule\tmod sub\n",
   "eab7e7c4a19d33360895d6e17c45f6b735b028eda975222cf0651b3e27f74c09": "gated\tmodule\tmod other\nproduction\titem\tfn main\n",
-  "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1": "gated\tmodule\tmod x\n"
+  "f5578fbd3011612d5b1b9fc2bf13d2d1c58b8152a67caa8af90f226fffe22ea1": "gated\tmodule\tmod x\n",
+  "fa7ae0b78bb85bf73cd6848137f73874b82377bb9fdf801434c46bd7655064a0": "production\titem\tmod a\n"
  },
  "refused": {
   "315c3a661696b029b311e76cd0128c669cd5439d2acf326b492db5dc0d6102c6": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "4d7fcc2f9ee4ded28aff502cfdeb41807ca5eae5f65a122df6189832fbdc398a": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
+  "734b2d33f361e79616e6edeff81a4b2ec7f0d4c9dfbc56dce802d018a97b1172": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "a4a345c5ec03c6aa8d1bd39130bcfa6959718238aa14580b61f05236f51f08bf": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
+  "b5613e583ae2edc9f4e859f380c9b7d02232c294324adaab16c46ae4a647e101": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
   "d9c4d1a610f574f705c8935aa7fc9b3e71189521775a22aae519977f1a1623c1": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"
  }
 }
