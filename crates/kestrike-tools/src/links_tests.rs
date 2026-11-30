@@ -1260,7 +1260,9 @@ fn the_anchor_path_rule_refuses_the_empty_path_and_passes_one_dot() {
     assert!(!spelled(""));
     assert!(spelled("."));
     assert!(spelled("crates/planted/item.rs"));
-    for path in ["./x", "x//y", "x/", "/x", "//x", "x/../y", ".."] {
+    for path in [
+        "./x", "x//y", "x/", "x/./y", "x/.", "/x", "//x", "x/../y", "..",
+    ] {
         assert!(!spelled(path), "{path}");
     }
 }

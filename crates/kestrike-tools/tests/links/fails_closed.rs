@@ -164,11 +164,11 @@ fn fails_closed() {
         tree.models("runner", &ALL);
         tree.file("file-undecoded");
         add_anchor(tree, PLANTED, "fn x(", None);
-        ended(
+        ended(&format!(
             "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: \
-             crates/planted/item.rs is not UTF-8: 'utf-8' codec can't decode byte 0xff in position \
-             0: invalid start byte",
-        )
+             {} is not UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
+            tree.path(PLANTED).display()
+        ))
     });
     child_row("read-exit", |tree| {
         tree.models("runner", &ALL);

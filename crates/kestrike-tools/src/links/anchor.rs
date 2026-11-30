@@ -19,7 +19,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::check::{Asker, End, raised};
+use super::check::{Asker, End, raised, typed};
 use super::registry::decoded;
 use super::{Failed, Half};
 use crate::json::{Object, Value};
@@ -52,39 +52,47 @@ pub(super) fn anchor(
     anchor: &Object,
     refusals: &mut Vec<Text>,
 ) -> Result<(), End> {
+    if let Some(line) = refusal(asker, across, root, label, anchor)? {
+        refusals.push(line);
+    }
+    Ok(())
+}
+
+fn refusal(
+    asker: &mut Asker<'_>,
+    across: &mut Across,
+    root: &Path,
+    label: &Text,
+    anchor: &Object,
+) -> Result<Option<Text>, End> {
     let (Some(Value::String(cited)), Some(Value::String(quote))) =
         (anchor.get("path"), anchor.get("quote"))
     else {
         unreachable!("the registry admits an anchor only with a path text and a quote text");
     };
     if !spelled(cited) {
-        refusals.push(text!(
+        return Ok(Some(text!(
             label,
             ": ",
             cited,
             " is no tree-relative path spelled without '.', '..' or empty parts"
-        ));
-        return Ok(());
+        )));
     }
-    let no_file = || text!(label, ": ", cited, " is no file of the tree");
+    let no_file = || Ok(Some(text!(label, ": ", cited, " is no file of the tree")));
     let Some(resolved) = within(root, cited) else {
-        refusals.push(no_file());
-        return Ok(());
+        return no_file();
     };
     let rust = cited.ends_with(&Text::from(".rs"));
-    let read;
-    let points = if rust {
+    let read: Vec<u32>;
+    let (code, masked) = if rust {
         if !std::fs::metadata(&resolved).is_ok_and(|meta| meta.is_file()) {
-            refusals.push(no_file());
-            return Ok(());
+            return no_file();
         }
-        judged(asker, across, label, cited, &resolved)?
+        let points = judged(asker, across, label, cited, &resolved)?;
+        (&points.code[..], &points.masked[..])
     } else {
         read = match opened(&resolved) {
-            Opened::NoFile => {
-                refusals.push(no_file());
-                return Ok(());
-            }
+            Opened::NoFile => return no_file(),
             Opened::Failed(reason) => {
                 return Err(End::Line(text!(
                     label,
@@ -94,30 +102,14 @@ pub(super) fn anchor(
                     reason
                 )));
             }
-            Opened::Text(text) => {
-                let code: Vec<u32> = text.chars().map(u32::from).collect();
-                let masked = code.clone();
-                Points { code, masked }
-            }
+            Opened::Text(text) => text.chars().map(u32::from).collect(),
         };
-        &read
+        (&read[..], &read[..])
     };
     let wanted: Vec<u32> = quote.code_points().collect();
-    let (code, masked) = (&points.code, &points.masked);
-    let mut places = Vec::new();
-    let mut at = find(code, &wanted, 0);
-    while let Some(found) = at {
-        let end = found.saturating_add(wanted.len());
-        if cut(masked, found, end)
-            .iter()
-            .any(|&point| !is_space(point))
-        {
-            places.push(found);
-        }
-        at = find(code, &wanted, found + 1);
-    }
+    let places = places(code, masked, &wanted);
     if places.len() != 1 {
-        refusals.push(text!(
+        return Ok(Some(text!(
             label,
             ": the quote ",
             quote.repr(),
@@ -125,46 +117,59 @@ pub(super) fn anchor(
             places.len(),
             " times in ",
             cited
-        ));
-        return Ok(());
+        )));
     }
-    let Some(digest) = anchor.get("digest") else {
-        return Ok(());
+    let Some(Value::String(digest)) = anchor.get("digest") else {
+        return Ok(None);
     };
     if !rust {
-        refusals.push(text!(
+        return Ok(Some(text!(
             label,
             ": a digest needs a Rust item, and ",
             cited,
             " is no Rust file"
-        ));
-        return Ok(());
+        )));
     }
     let start = places[0];
-    match item(code, masked, start, start + wanted.len()) {
-        Err(reason) => refusals.push(text!(
-            label,
-            ": the quote ",
-            quote.repr(),
-            " carries a digest but has no item body: ",
-            reason
-        )),
-        Ok(body) => {
-            let current = crate::python::hexdigest(encoded(&body)?.as_bytes());
-            if !matches!(digest, Value::String(recorded) if *recorded == current.as_str()) {
-                refusals.push(text!(
-                    label,
-                    ": the item at ",
-                    cited,
-                    " ",
-                    quote.repr(),
-                    " changed; read it and the row, then record its current digest ",
-                    current
-                ));
-            }
+    let body = match item(code, masked, start, start + wanted.len()) {
+        Ok(body) => body,
+        Err(reason) => {
+            return Ok(Some(text!(
+                label,
+                ": the quote ",
+                quote.repr(),
+                " carries a digest but has no item body: ",
+                reason
+            )));
         }
+    };
+    let current = crate::python::hexdigest(encoded(&body)?.as_bytes());
+    Ok((*digest != current.as_str()).then(|| {
+        text!(
+            label,
+            ": the item at ",
+            cited,
+            " ",
+            quote.repr(),
+            " changed; read it and the row, then record its current digest ",
+            current
+        )
+    }))
+}
+
+fn places(code: &[u32], masked: &[u32], wanted: &[u32]) -> Vec<usize> {
+    let mut places = Vec::new();
+    let mut at = find(code, wanted, 0);
+    while let Some(found) = at {
+        if cut(masked, found, found + wanted.len())
+            .iter()
+            .any(|&point| !is_space(point))
+        {
+            places.push(found);
+        }
+        at = find(code, wanted, found + 1);
     }
-    Ok(())
+    places
 }
 
 /// `spelled` holds when `path` is relative and equals its normal form as a pure POSIX path, with no
@@ -176,7 +181,7 @@ pub(super) fn spelled(path: &Text) -> bool {
         && !bytes.split(|&byte| byte == b'/').any(|part| part == b"..")
 }
 
-fn within(root: &Path, cited: &Text) -> Option<PathBuf> {
+pub(super) fn within(root: &Path, cited: &Text) -> Option<PathBuf> {
     let file = cited.to_os().filter(|file| !file.as_bytes().contains(&0))?;
     let resolved = crate::paths::resolve(&root.join(file)).ok()?;
     let same_root = crate::paths::root(resolved.as_os_str().as_bytes())
@@ -232,12 +237,7 @@ fn unjudged(label: &Text, cited: &Text, half: Half, failed: Failed) -> Text {
                 Half::Read => "code_text",
                 Half::Mask => "masked_literals",
             };
-            text!(
-                "the check stopped on TypeError: ",
-                step,
-                " of scripts/judge-verus.py gives a ",
-                class
-            )
+            typed(step, "scripts/judge-verus.py", &class)
         }
     }
 }
@@ -301,8 +301,10 @@ fn cut(text: &[u32], start: usize, end: usize) -> &[u32] {
 
 const OPEN: u32 = '{' as u32;
 const CLOSE: u32 = '}' as u32;
+const ARROW: [u32; 2] = ['=' as u32, '>' as u32];
+const ELSE: [u32; 4] = ['e' as u32, 'l' as u32, 's' as u32, 'e' as u32];
 
-fn depth_of(point: u32) -> isize {
+fn brackets_of(point: u32) -> isize {
     match char::from_u32(point) {
         Some('(' | '[') => 1,
         Some(')' | ']') => -1,
@@ -329,7 +331,7 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
     let (mut braces, mut depth) = (0_isize, 0_isize);
     for &point in quoted {
         braces += braces_of(point);
-        depth += depth_of(point);
+        depth += brackets_of(point);
         if braces < 0 || depth < 0 {
             return Err("the quote closes a brace or bracket it does not open".to_owned());
         }
@@ -349,7 +351,7 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
             first = Some(at);
             break;
         }
-        depth += depth_of(point);
+        depth += brackets_of(point);
         if depth < 0 {
             return Err(format!(
                 "a {} after the quote closes a bracket the quote does not open",
@@ -368,7 +370,7 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
     };
     let arms = cut(masked, start, at)
         .windows(2)
-        .filter(|pair| *pair == [u32::from('='), u32::from('>')])
+        .filter(|pair| *pair == ARROW)
         .count();
     if arms > 1 {
         return Err("a second match arm lies between the quote and the first '{'".to_owned());
@@ -379,7 +381,7 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
         if braces == 0 {
             let after = &masked[close + 1..];
             let after = &after[after.iter().take_while(|&&point| is_space(point)).count()..];
-            if after.starts_with(&[u32::from('='), u32::from('>')]) {
+            if after.starts_with(&ARROW) {
                 return Err(
                     "the span closes inside a match pattern or guard, before its '=>'".to_owned(),
                 );
@@ -400,9 +402,7 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
 /// `else_word` returns true when `text` starts with `else` followed by the end of input or a nonword
 /// code point, matching Python's `re.match(r"else\b", text)`.
 fn else_word(text: &[u32]) -> bool {
-    let word = "else".chars().map(u32::from);
-    text.len() >= 4
-        && text[..4].iter().copied().eq(word)
+    text.starts_with(&ELSE)
         && text
             .get(4)
             .is_none_or(|&point| !char::from_u32(point).is_some_and(crate::classes::is_word))

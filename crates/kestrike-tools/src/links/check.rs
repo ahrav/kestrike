@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::anchor::{Across, anchor};
+use super::anchor::{Across, anchor, within};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use super::{Definitions, Failed, Failure, Links, Started, start};
@@ -50,19 +49,22 @@ pub(super) fn raised(class: &Text, text: &Text) -> Text {
     text!("the check stopped on ", class, ": ", text)
 }
 
-pub(super) fn typed(what: &str, class: &Text) -> Text {
+pub(super) fn typed(what: &str, file: &str, class: &Text) -> Text {
     text!(
         "the check stopped on TypeError: ",
         what,
-        " of tla/check.py gives a ",
+        " of ",
+        file,
+        " gives a ",
         class
     )
 }
 
 /// Each anchor of a row passes where its path is a tree-relative path in normal form that resolves to
-/// a regular file inside `root`, its quote occurs once in that file's code, comments and the inside
-/// of string and character literals excluded, and its digest, where it has one, equals the digest of
-/// the Rust item the quote opens.
+/// a regular file inside `root`, its quote has one place in that file, and its digest, where it has
+/// one, equals the digest of the Rust item the quote opens. In a file whose path ends in `.rs`, a
+/// place counts where the quote's span holds a character outside comments and outside the interior
+/// of string and character literals; every other file counts each occurrence of its text.
 #[must_use]
 pub fn check(
     root: &Path,
@@ -226,11 +228,8 @@ fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     if head != "tla" || name.is_empty() || name == "." {
         return None;
     }
-    let file = path.to_os().filter(|file| !file.as_bytes().contains(&0))?;
-    let resolved = crate::paths::resolve(&root.join(&file)).ok()?;
-    let same_root = crate::paths::root(resolved.as_os_str().as_bytes())
-        == crate::paths::root(root.as_os_str().as_bytes());
-    (same_root && resolved.starts_with(root)).then_some((name, file))
+    within(root, path)?;
+    Some((name, path.to_os()?))
 }
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);
@@ -253,7 +252,7 @@ fn actions(asker: &mut Asker<'_>, text: &Text) -> Result<Option<NextBody>, End> 
         Err(Failed::Rendering { class, text } | Failed::Reading { class, text }) => {
             Err(End::Line(raised(&class, &text)))
         }
-        Err(Failed::Type { class }) => Err(End::Line(typed("definitions", &class))),
+        Err(Failed::Type { class }) => Err(End::Line(typed("definitions", "tla/check.py", &class))),
     }
 }
 
@@ -278,7 +277,11 @@ fn named(
     let lists = match asker.ask(|links| links.identifiers(&texts))? {
         Ok(lists) => lists,
         Err(Failed::Type { class }) => {
-            return Err(End::Line(typed("findall of IDENTIFIER", &class)));
+            return Err(End::Line(typed(
+                "findall of IDENTIFIER",
+                "tla/check.py",
+                &class,
+            )));
         }
         Err(
             Failed::Exception { class, text }
@@ -317,6 +320,6 @@ fn coverage(asker: &mut Asker<'_>, name: &Text) -> Result<BTreeSet<Text>, End> {
         Err(Failed::Rendering { class, text } | Failed::Reading { class, text }) => {
             Err(End::Line(raised(&class, &text)))
         }
-        Err(Failed::Type { class }) => Err(End::Line(typed("cases", &class))),
+        Err(Failed::Type { class }) => Err(End::Line(typed("cases", "tla/check.py", &class))),
     }
 }

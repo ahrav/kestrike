@@ -290,7 +290,8 @@ fn digest_spans_written_by_hand() {
 fn every_anchor_of_a_file_is_checked() {
     let (tree, _) = planted("every", "file-item", "fn braces(", Some(&sha256(BRACES)));
     let at = add_anchor(&tree, PLANTED, "fn other(", Some(&zeros()));
-    let current = sha256("fn other() {}");
+    let current = "fd02def4dcaf6360a053390f3c0f80035097bce97c45c230e4bc419bc21c2c38";
+    assert_eq!(sha256("fn other() {}"), current);
     holds(
         &tree,
         &[&format!(
@@ -473,6 +474,10 @@ fn a_digest_over_a_surrogate_ends_the_check_with_the_error_of_its_encoding() {
     let rows = [
         ("file-surrogates", "characters in position 15-16"),
         ("file-surrogate", "character '\\udc80' in position 15"),
+        (
+            "file-surrogates-apart",
+            "character '\\udc80' in position 15",
+        ),
     ];
     for (record, place) in rows {
         let (tree, _) = planted("surrogate", record, "fn s(", Some(&zeros()));
@@ -536,8 +541,14 @@ fn a_cited_file_that_is_no_rust_file_is_read_by_the_check() {
     let mut control = Tree::new("text-control");
     control.models("runner", &ALL);
     control.file("file-lines");
-    add_anchor(&control, "crates/planted/lines.rs", "one\ntwo", None);
-    holds(&control, &[]);
+    add_anchor(&control, "docs/lines.rs", "one\ntwo", None);
+    let at = add_anchor(&control, "docs/lines.rs", "two\nthree", None);
+    holds(
+        &control,
+        &[&format!(
+            "{at}: the quote 'two\\nthree' occurs 0 times in docs/lines.rs"
+        )],
+    );
     assert_eq!(control.requests().len(), 10);
 }
 
@@ -575,6 +586,12 @@ fn a_fifo_and_a_directory_are_no_file_of_the_tree() {
         assert_eq!(tree.check(), lines(&[&refusal]), "{path}");
         tree.asked();
     }
+    let mut control = Tree::new("fifo-control");
+    control.models("runner", &ALL);
+    control.file("file-pipe");
+    add_anchor(&control, "docs/pipe.rs", "one", None);
+    holds(&control, &[]);
+    assert_eq!(control.requests().len(), 10);
 }
 
 #[test]
@@ -618,4 +635,107 @@ fn an_unassigned_code_point_of_a_quote_stands_in_its_repr_as_itself() {
             "{at}: the quote 'CBegin \u{378}' occurs 0 times in docs/anchors.txt"
         )],
     );
+}
+
+#[test]
+fn a_text_file_linked_from_outside_the_tree_is_no_file_of_the_tree() {
+    for outside in [true, false] {
+        let mut tree = Tree::new("text-outside");
+        let away = tree.scratch.0.join("outside");
+        fs::create_dir(&away).expect("the outside directory is made");
+        fs::write(away.join("item.txt"), "CBegin site\n").expect("the outside file is written");
+        let target = if outside {
+            away.join("item.txt")
+        } else {
+            tree.path("docs/anchors.txt")
+        };
+        symlink(target, tree.path("docs/link.txt")).expect("the link is made");
+        let at = add_anchor(&tree, "docs/link.txt", "CBegin site", None);
+        tree.models("runner", &ALL);
+        let refusal = format!("{at}: docs/link.txt is no file of the tree");
+        let expected: &[&str] = if outside { &[&refusal] } else { &[] };
+        holds(&tree, expected);
+    }
+}
+
+/// Where the process opens the mode-000 file anyway, as a privileged one does, the anchor passes;
+/// the control at mode 0600 passes everywhere.
+#[test]
+fn a_regular_file_that_cannot_be_opened_ends_the_check_at_its_read() {
+    use std::os::unix::fs::PermissionsExt;
+    for mode in [0o000, 0o600] {
+        let mut tree = Tree::new("locked");
+        let locked = tree.path("docs/locked.txt");
+        fs::write(&locked, "one\n").expect("the file is written");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).expect("the mode is set");
+        let at = add_anchor(&tree, "docs/locked.txt", "one", None);
+        tree.models("runner", &ALL);
+        let expected = if fs::File::open(&locked).is_ok() {
+            lines(&[])
+        } else {
+            ended(&format!(
+                "{at}: docs/locked.txt cannot be read: Permission denied (os error 13)"
+            ))
+        };
+        assert!(mode == 0 || expected == lines(&[]), "the control opens");
+        assert_eq!(tree.check(), expected, "{mode:o}");
+        tree.asked();
+    }
+}
+
+/// `else_x` and `else\u{e9}` are whole identifiers, so the span ends at the brace ahead of them.
+#[test]
+fn a_brace_followed_by_a_word_that_starts_with_else_closes_the_span() {
+    for record in ["file-else-word", "file-else-letter"] {
+        let digest = sha256("fn v() { 1 }");
+        let (tree, _) = planted("else-word", record, "fn v(", Some(&digest));
+        assert_eq!(tree.check(), lines(&[]), "{record}");
+        tree.asked();
+    }
+}
+
+#[test]
+fn white_space_beyond_ascii_collapses_to_one_space_in_the_digest() {
+    let digest = sha256("fn w() -> u8 { 1 + 2 }");
+    let (tree, _) = planted("spaces", "file-spaces", "fn w(", Some(&digest));
+    holds(&tree, &[]);
+}
+
+/// The quote starts inside a literal, where the masked span is blank, and ends in code behind it, so
+/// its one place counts.
+#[test]
+fn a_place_whose_masked_span_starts_blank_counts() {
+    let (tree, _) = planted("blank-start", "file-literal-0", "fake(\");", None);
+    holds(&tree, &[]);
+}
+
+/// The mask holds the first five code points alone: `fn a(` has its place, and the span of `fn b(`
+/// lies past the mask's end, so it counts no place.
+#[test]
+fn a_mask_shorter_than_the_code_cuts_each_slice_at_its_end() {
+    let (tree, _) = planted("mask-short", "file-mask-short", "fn a(", None);
+    let at = add_anchor(&tree, PLANTED, "fn b(", None);
+    holds(
+        &tree,
+        &[&format!(
+            "{at}: the quote 'fn b(' occurs 0 times in {PLANTED}"
+        )],
+    );
+}
+
+#[test]
+fn a_cited_path_with_a_lone_high_surrogate_is_no_file_of_the_tree() {
+    let mut tree = Tree::new("high");
+    let path = super::support::text(&["crates/", ".rs"], 0xd800);
+    tree.change_row("CAbandon", |rows, at| {
+        let mut anchor = Object::new();
+        anchor.insert("path", Value::String(path.clone()));
+        anchor.insert("quote", string("one"));
+        anchors(&mut rows[at]).push(Value::Object(anchor));
+    });
+    tree.models("runner", &ALL);
+    let label = Text::from(format!("{MODEL} action CAbandon anchor 1: ").as_str());
+    let refusal = Text::join("", [&label, &path, &Text::from(" is no file of the tree")]);
+    assert_eq!(tree.check(), Outcome::Refused(vec![refusal]));
+    tree.asked();
 }

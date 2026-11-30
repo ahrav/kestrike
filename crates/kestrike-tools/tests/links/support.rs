@@ -222,11 +222,15 @@ impl Tree {
 
     /// `file` writes the planted text of the record `name` at its request's resolved path under the
     /// root and appends a `file` exchange: the record's `cited` path and `self.root.join(resolved)`,
-    /// answered with the record's answer. A planted byte that is no UTF-8 stands in the record as the
-    /// surrogate that `Text::to_os` turns back into that byte.
+    /// answered with the record's answer, where `<root>` stands for the tree's root. A planted byte
+    /// that is no UTF-8 stands in the record as the surrogate that `Text::to_os` turns back into that
+    /// byte. A file that stands at the path already must hold the planted bytes.
     pub(super) fn file(&mut self, name: &str) {
-        let entry = &record(name)[1];
+        let [_, entry] = record(name) else {
+            panic!("{name} holds a load and one exchange");
+        };
         let request = member(entry, "request");
+        assert_eq!(*member(request, "ask"), string("file"), "{name}");
         let os = |value: &Value| match value {
             Value::String(text) => text.to_os().expect("a recorded text names bytes"),
             _ => panic!("a recorded text"),
@@ -234,18 +238,32 @@ impl Tree {
         let path = self.root.join(os(member(request, "resolved")));
         let parent = path.parent().expect("a planted file has a directory");
         fs::create_dir_all(parent).expect("the planted file's directory is made");
-        fs::write(&path, os(member(entry, "planted")).as_encoded_bytes())
-            .expect("the planted file is written");
+        let planted = os(member(entry, "planted"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => std::io::Write::write_all(&mut file, planted.as_encoded_bytes())
+                .expect("the planted file is written"),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => assert_eq!(
+                fs::read(&path).expect("the planted file reads"),
+                planted.as_encoded_bytes(),
+                "{name} plants other bytes over {}",
+                path.display()
+            ),
+            Err(error) => panic!("{}: {error}", path.display()),
+        }
         let mut asked = Object::new();
         asked.insert("ask", string("file"));
         asked.insert("cited", member(request, "cited").clone());
         asked.insert("resolved", Value::String(Text::from_os(path.as_os_str())));
+        let root = json::line(&Value::String(Text::from_os(self.root.as_os_str())));
         let number = self.exchanges.len() + 1;
-        let answered = (
-            line(number, &Value::Object(asked)),
-            line(number, member(entry, "answer")),
-        );
-        self.exchanges.push(answered);
+        let answer =
+            line(number, member(entry, "answer")).replace("<root>", &root[1..root.len() - 1]);
+        self.exchanges
+            .push((line(number, &Value::Object(asked)), answer));
     }
 
     pub(super) fn enroll(&self, path: Value, first: bool) {
