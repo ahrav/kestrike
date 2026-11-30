@@ -977,6 +977,136 @@ fn the_check_judges_the_path_by_the_mapping_of_the_two_files_its_reader_hands_it
     );
 }
 
+/// `listed` hands a caller of `checked_with` the one line of the initial namespace's map, no
+/// overflow file, and `readings` in order as the mount listing, the last of them again for each
+/// later reading. `count` holds the number of readings of the listing.
+fn listed<'a>(
+    readings: &'a [String],
+    count: &'a std::cell::Cell<usize>,
+) -> impl Fn(&str, u64) -> Option<(Vec<u8>, u32)> + 'a {
+    move |name: &str, limit: u64| match (name, limit) {
+        ("self/uid_map", 11_220) => Some((b"0 0 4294967295\n".to_vec(), 0)),
+        ("self/mountinfo", 4_194_304) => {
+            let reading = readings.get(count.get()).or(readings.last());
+            count.set(count.get() + 1);
+            reading.map(|reading| (reading.clone().into_bytes(), 0))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn a_mount_id_that_a_fuse_mount_takes_behind_the_first_listing_is_judged_by_the_next_one() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::tests::{fuse_listing, listing, mount_of};
+    use super::super::worktree::{Exposure, Unusable, checked_with};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-mount-taken");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let Some(id) = mount_of(&private) else {
+        eprintln!("skipped: this kernel reports no mount id, so the listing is not consulted");
+        return;
+    };
+    let other = crate::ownership::real_uid() + 4242;
+    let ordinary = listing(&scratch.0);
+    let taken = fuse_listing(&scratch.0, id, &format!(",user_id={other},allow_other"));
+    let count = std::cell::Cell::new(0);
+    let check = |readings: &[String]| {
+        count.set(0);
+        let judged = checked_with(
+            listed(readings, &count),
+            Some(&scratch.0),
+            private.as_os_str(),
+        );
+        (judged, count.get())
+    };
+    let served = Unusable::Exposed {
+        parent: private.clone(),
+        at: private.clone(),
+        exposure: Exposure::Served {
+            mount: id,
+            maker: Some(other),
+        },
+    };
+    assert_eq!(check(&[ordinary.clone(), taken.clone()]), (Err(served), 3));
+    assert_eq!(
+        check(std::slice::from_ref(&ordinary)),
+        (Ok(private.clone()), 2)
+    );
+    assert_eq!(check(&[taken, ordinary]), (Ok(private.clone()), 3));
+}
+
+#[test]
+fn a_listing_that_differs_behind_each_of_three_walks_refuses_the_scratch_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::super::worktree::tests::listing;
+    use super::super::worktree::{Unusable, checked_with};
+    let _serial = serial();
+    let scratch = crate::paths::tests::Scratch::new("scratch-mounts-shift");
+    let private = scratch.0.join("private");
+    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
+    let ordinary = listing(&scratch.0);
+    let shifted = |count: usize| -> Vec<String> {
+        (0..count)
+            .map(|turn| {
+                format!(
+                    "{ordinary}{} 1 0:1 / /x rw - tmpfs none rw\n",
+                    900_000 + turn
+                )
+            })
+            .collect()
+    };
+    let count = std::cell::Cell::new(0);
+    let check = |readings: &[String], chosen: &std::ffi::OsStr| {
+        count.set(0);
+        let judged = checked_with(listed(readings, &count), Some(&scratch.0), chosen);
+        (judged, count.get())
+    };
+    let chosen = private.as_os_str();
+    let refused = Unusable::Shifting {
+        parent: private.clone(),
+    };
+    assert_eq!(check(&shifted(4), chosen), (Err(refused), 4));
+    assert_eq!(check(&shifted(5), chosen).1, 4);
+    assert_eq!(check(&shifted(3), chosen), (Ok(private.clone()), 4));
+    assert_eq!(check(&shifted(2), chosen), (Ok(private.clone()), 3));
+    assert_eq!(check(&shifted(1), chosen), (Ok(private.clone()), 2));
+    let (unread, readings) = check(&[], chosen);
+    assert!(
+        !matches!(unread, Err(Unusable::Shifting { .. })),
+        "{unread:?}"
+    );
+    assert_eq!(readings, 2);
+    let (unresolved, readings) = check(&shifted(4), "".as_ref());
+    assert!(
+        matches!(unresolved, Err(Unusable::Fault(_))),
+        "{unresolved:?}"
+    );
+    assert_eq!(readings, 4);
+    RECORD.store(libc::SIGTERM, Ordering::SeqCst);
+    let recorded = check(&shifted(4), chosen);
+    RECORD.store(0, Ordering::SeqCst);
+    assert_eq!(recorded, (Err(Unusable::Cancelled(128 + 15)), 2));
+    let line = Unusable::Shifting { parent: private }.line();
+    let (line, code) = line.expect("the refusal has a line");
+    assert_eq!(code, 2);
+    assert!(
+        line.ends_with(
+            "is refused: the mount table in /proc/self/mountinfo changed while the scratch path \
+             was read, 3 times in a row, so the tool has no reading of the path under one mount \
+             table; run the push again"
+        ),
+        "{line}"
+    );
+}
+
 #[test]
 fn under_an_unread_map_a_reported_0_is_root_s_only_beside_an_overflow_file_owned_by_0() {
     use super::super::worktree::{Exposure, Unusable, checked_with, tests::listings};

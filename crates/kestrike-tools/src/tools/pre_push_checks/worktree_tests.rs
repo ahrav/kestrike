@@ -353,6 +353,21 @@ pub(crate) fn listings(paths: &[&std::path::Path]) -> String {
         .collect()
 }
 
+pub(crate) fn mount_of(entry: &std::path::Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+
+    let inode = std::fs::metadata(entry).expect("the status reads").ino();
+    super::mount_id(entry, inode).expect("the mount reads")
+}
+
+pub(crate) fn fuse_listing(path: &std::path::Path, id: u64, maker: &str) -> String {
+    let ordinary = listing(path);
+    let line = format!("{id} 1 0:1 / / rw,relatime - fuse.liar liar rw{maker}\n");
+    let listed = ordinary.replace(&mount_line(id, "rw,relatime"), &line);
+    assert_ne!(listed, ordinary);
+    listed
+}
+
 #[cfg(target_os = "linux")]
 fn on_procfs(path: &str) -> Option<(String, u32)> {
     use std::os::fd::AsRawFd;
@@ -3215,30 +3230,79 @@ fn the_walk_takes_an_absolute_path_alone() {
 }
 
 #[test]
+fn a_judgment_stands_only_between_two_equal_readings_of_the_mount_listing() {
+    let text = |text: &str| Some(text.as_bytes().to_vec());
+    let run = |first: Option<Vec<u8>>, later: &[Option<Vec<u8>>], cancelled: bool| {
+        let handed = std::cell::RefCell::new(Vec::new());
+        let read = std::cell::Cell::new(0);
+        let listing = || {
+            read.set(read.get() + 1);
+            later[read.get() - 1].clone()
+        };
+        let judge = |mounts: Option<&[u8]>| {
+            handed.borrow_mut().push(mounts.map(<[u8]>::to_vec));
+            if cancelled {
+                Err(Unusable::Cancelled(143))
+            } else {
+                Ok(handed.borrow().len())
+            }
+        };
+        let judged = super::steady(first, listing, judge);
+        (judged, handed.into_inner(), read.get())
+    };
+    let (a, b, c, d) = (text("a\n"), text("b\n"), text("c\n"), text("d\n"));
+    assert_eq!(
+        run(a.clone(), std::slice::from_ref(&a), false),
+        (Some(Ok(1)), vec![a.clone()], 1)
+    );
+    assert_eq!(
+        run(a.clone(), &[b.clone(), b.clone()], false),
+        (Some(Ok(2)), vec![a.clone(), b.clone()], 2)
+    );
+    assert_eq!(
+        run(a.clone(), &[b.clone(), c.clone(), c.clone()], false),
+        (Some(Ok(3)), vec![a.clone(), b.clone(), c.clone()], 3)
+    );
+    assert_eq!(
+        run(a.clone(), &[b.clone(), c.clone(), d.clone(), d], false),
+        (None, vec![a.clone(), b.clone(), c.clone()], 3)
+    );
+    assert_eq!(
+        run(a.clone(), &[b.clone(), a.clone(), b.clone()], false),
+        (None, vec![a.clone(), b.clone(), a.clone()], 3)
+    );
+    assert_eq!(run(None, &[None], false), (Some(Ok(1)), vec![None], 1));
+    assert_eq!(
+        run(a.clone(), &[None, None], false),
+        (Some(Ok(2)), vec![a.clone(), None], 2)
+    );
+    assert_eq!(
+        run(None, &[a.clone(), a.clone()], false),
+        (Some(Ok(2)), vec![None, a.clone()], 2)
+    );
+    assert_eq!(
+        run(a.clone(), &[b, c], true),
+        (Some(Err(Unusable::Cancelled(143))), vec![a], 1)
+    );
+}
+
+#[test]
 fn the_walk_takes_a_fuse_mount_by_its_maker_and_the_user_it_is_given() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
 
     let scratch = crate::paths::tests::Scratch::new("fuse-walk");
     let private = scratch.0.join("private");
     std::fs::create_dir(&private).expect("the directory is made");
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
-    let inode = std::fs::metadata(&private).expect("the status reads").ino();
-    let Some(id) = super::mount_id(&private, inode).expect("the mount reads") else {
+    let Some(id) = mount_of(&private) else {
         eprintln!("skipped: this kernel reports no mount id, so the listing is not consulted");
         return;
-    };
-    let ordinary = listing(&scratch.0);
-    let fuse = |maker: &str| {
-        let line = format!("{id} 1 0:1 / / rw,relatime - fuse.liar liar rw{maker}\n");
-        let listed = ordinary.replace(&mount_line(id, "rw,relatime"), &line);
-        assert_ne!(listed, ordinary);
-        listed
     };
     let me = crate::ownership::real_uid();
     let other = me + 4242;
     let walk = |user: u32, mapping: Mapping, maker: &str| {
-        let listed = fuse(maker);
+        let listed = fuse_listing(&scratch.0, id, maker);
         foreign_entry(
             Some(&scratch.0),
             &private,

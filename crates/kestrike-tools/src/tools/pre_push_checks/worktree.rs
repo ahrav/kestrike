@@ -124,6 +124,9 @@ const MOUNTS: &str = "self/mountinfo";
 
 const MOUNTS_LIMIT: u64 = 1 << 22;
 
+/// [`steady`] judges the scratch path at most `WALKS` times for one call.
+const WALKS: usize = 3;
+
 /// The kernel reserves `u32::MAX` as the invalid user id.
 const LARGEST: u32 = u32::MAX - 1;
 
@@ -1480,6 +1483,11 @@ pub(super) enum Unusable {
     Blind {
         parent: PathBuf,
     },
+    /// The [`MOUNTS`] readings before and after each of the [`WALKS`] walks of `parent` differed.
+    /// `exit` prints `pre-push: <sentence>` and returns 2.
+    Shifting {
+        parent: PathBuf,
+    },
     /// `at` identifies where directory lookup for `parent` failed; `gap` gives the reason.
     Missing {
         parent: PathBuf,
@@ -1736,6 +1744,16 @@ impl Unusable {
                 ),
                 2,
             )),
+            Self::Shifting { parent } => Ok((
+                format!(
+                    "pre-push: the scratch directory {} is refused: the mount table in \
+                     /proc/self/mountinfo changed while the scratch path was read, {WALKS} times \
+                     in a row, so the tool has no reading of the path under one mount table; \
+                     run the push again",
+                    shown(parent)
+                ),
+                2,
+            )),
             Self::Indistinct { parent, overflow } => {
                 let cause = match overflow {
                     Some(id) => format!(
@@ -1850,20 +1868,46 @@ fn bounded(chosen: &OsStr) -> Result<PathBuf, Unusable> {
 }
 
 /// `checked_with` reads [`MOUNTS`], [`OVERFLOW`] and [`MAP`] through `file` and judges `chosen` by
-/// [`Reading::owners`]. When [`Reading::blind`] holds, `checked_with` reports [`Unusable::Blind`]
-/// unless cancellation or failure to resolve `chosen` to an absolute path takes precedence.
+/// [`Reading::owners`] through [`steady`], which rereads [`MOUNTS`] after each walk. When
+/// [`Reading::blind`] holds, `checked_with` reports [`Unusable::Blind`]. When [`steady`] returns
+/// `None`, `checked_with` reports [`Unusable::Shifting`]. Cancellation and failure to resolve
+/// `chosen` to an absolute path take precedence over both reports.
 pub(super) fn checked_with(
     file: impl Fn(&str, u64) -> Option<(Vec<u8>, u32)>,
     trusted: Option<&Path>,
     chosen: &OsStr,
 ) -> Result<PathBuf, Unusable> {
     let user = real_uid();
-    let mounts = file(MOUNTS, MOUNTS_LIMIT).map(|(mounts, _)| mounts);
-    let reading = reading(file, user);
+    let listing = || file(MOUNTS, MOUNTS_LIMIT).map(|(mounts, _)| mounts);
+    let first = listing();
+    let reading = reading(&file, user);
     if reading.blind() {
         return Err(unread(chosen, |parent| Unusable::Blind { parent }));
     }
-    judged(trusted, chosen, user, reading.owners(), mounts.as_deref())
+    let judge = |mounts: Option<&[u8]>| judged(trusted, chosen, user, reading.owners(), mounts);
+    steady(first, listing, judge)
+        .unwrap_or_else(|| Err(unread(chosen, |parent| Unusable::Shifting { parent })))
+}
+
+/// `steady` calls `judge` with the last reading of [`MOUNTS`], starting from `first`, and then
+/// calls `listing`. It returns the judgment when the new reading equals the reading `judge` used,
+/// or when the judgment is [`Unusable::Cancelled`]. It returns `None` after [`WALKS`] judgments
+/// that each ran between two different readings.
+pub(super) fn steady<T>(
+    first: Option<Vec<u8>>,
+    listing: impl Fn() -> Option<Vec<u8>>,
+    judge: impl Fn(Option<&[u8]>) -> Result<T, Unusable>,
+) -> Option<Result<T, Unusable>> {
+    let mut mounts = first;
+    for _ in 0..WALKS {
+        let judged = judge(mounts.as_deref());
+        let again = listing();
+        if again == mounts || matches!(judged, Err(Unusable::Cancelled(_))) {
+            return Some(judged);
+        }
+        mounts = again;
+    }
+    None
 }
 
 /// `judged` makes `chosen` absolute against the working directory and reads, for the real user `user`

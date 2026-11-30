@@ -1613,7 +1613,8 @@ private `TMPDIR` reached only through mounts that are not ID-mapped, or push
 outside the container if `/` is one. For `/`, each directory on the way,
 each link itself and the scratch directory, the tool takes the id of the
 entry's mount from `statx` and reads that mount's line of
-`/proc/self/mountinfo`, which it reads once, takes from procfs alone and
+`/proc/self/mountinfo`, which it reads ahead of each walk and again behind
+it, takes from procfs alone and
 reads to a bound of 4 MiB, as bytes: a mount's name may hold any byte, and
 only the judged mount's own line is parsed. An entry whose mount has the option `idmapped`
 among its per-mount options, the line's sixth field, is refused with exit 2
@@ -1625,11 +1626,22 @@ of the separator as an escape. Behind the type, a filesystem that prints
 its own source, as CIFS does, or its own options can write a raw line feed,
 which cuts the line there; the judged mount's line is read by its part
 ahead of the cut. Text behind such a line feed that reads as a line of the
-judged mount's id gives that id two lines, which is a refusal. The listing
-is read once, ahead of the walk, so a mount that the walk's own lookups
-bring up, an automount, is missing from it: that push is refused for a
-mount the listing does not hold, and the next push finds the mount listed
-and passes. Inside a plain chroot whose directory is no
+judged mount's id gives that id two lines, which is a refusal. The kernel
+gives the id of a removed mount to a later mount, so a line describes the
+mount an entry stands on only while the mount table stands as it was read.
+The tool therefore reads the listing ahead of the walk and again behind it,
+and takes a judgment only between two readings that hold the same bytes.
+Where the two differ, it walks again against the newer reading and reads
+once more, three walks at most. Where the listing differs behind the third
+walk too, it refuses the scratch directory with exit 2 and
+`pre-push: the scratch directory PATH is refused: the mount table in /proc/self/mountinfo changed while the scratch path was read, 3 times in a row, so the tool has no reading of the path under one mount table; run the push again`.
+A listing that can be read one time and not the other counts as differing;
+one that cannot be read either time is judged as a listing that cannot be
+read. A recorded signal ends the check at the walk that reads it. A mount
+table that is changed and restored byte for byte inside one walk is outside
+what the check sees (Refs #557). A mount that the walk's own lookups
+bring up, an automount, is missing from the first reading and stands in the
+second, so the second walk judges it by its line. Inside a plain chroot whose directory is no
 mount, the listing leaves out the mount that holds `/`, so every push is
 refused for `/`; the remedy is to make the chroot's directory a mount first
 (`mount --bind DIR DIR` before `chroot`), or to push outside it. The kernel reports the mount id from Linux 5.8,
