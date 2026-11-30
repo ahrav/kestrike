@@ -359,6 +359,10 @@ impl<N: Native> Drop for SpdkDisk<'_, N> {
     }
 }
 
+fn reserves(kind: DeviceKind) -> bool {
+    mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations)
+}
+
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
     SubmitRefusal { reason, code }
 }
@@ -532,9 +536,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
-        let host_id = match mechanism(binding.kind, Supply::Ownership) {
-            Some(Mechanism::SingleReach) => [0; 16],
-            _ => own.exhid.bytes(),
+        let host_id = if reserves(binding.kind) {
+            own.exhid.bytes()
+        } else {
+            [0; 16]
         };
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
@@ -658,9 +663,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             qpair: configured.qpair,
             slots: Some(configured.slots),
             limits: configured.limits,
-            reservation_limits: (mechanism(kind, Supply::Ownership)
-                == Some(Mechanism::NvmeReservations))
-            .then_some(reservation_limits),
+            reservation_limits: reserves(kind).then_some(reservation_limits),
             own,
             state: State::Running,
             registered: None,
@@ -719,7 +722,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             (ns, raw)
         };
         let raw = raw.ok_or(SpdkAttachError::Capture)?;
-        let reserves = mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations);
+        let reserves = reserves(kind);
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
