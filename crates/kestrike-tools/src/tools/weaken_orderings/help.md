@@ -205,29 +205,68 @@ often it is declared. The lookup counts the declarations among a
 module's items: the file's top and the bodies of the inline modules that
 stand there. An inline module keeps the walk in its file, and its children
 load from the directory its name adds; a file ends the inline prefix. A
-module that nothing declares directly inside an entered inline module
-ends the walk in the file it stands in, unless the tokens of a macro
-declare it as a file. The tokens of a macro invocation that stands among
-the items of the same inline modules, and of a `macro_rules!` definition
-in this file that such an invocation names, name each module they hold
-behind `mod`, and
-declare it as a file where a `;` follows its name or where the brace
-group behind its name holds a `mod` and a name ahead of a `;`. A
-definition that holds `mod $` in that form declares so every name that
-nothing declares under its invocation's inline modules. A name the
-tokens hold stands for a module of that name, of a name equal to it once
-U+212A reads as `K`, and of any name outside ASCII where it is one. A
-macro defined in another file, and an invocation inside a function body
-or another block of code, name none. The lookup gives no model source
-for a module sought in a module file that defines a `macro_rules!` whose
-tokens hold `mod`,
-for a module counted other than once, for one whose path attribute holds
+macro invocation that starts an item of the module the walk stands in,
+the file's top or the body of an entered inline module, is opaque unless
+it is cleared as below: an opaque invocation may declare a module that
+the file's tokens do not show. An invocation is a name, `!` and a group,
+whatever path names it (`a!`, `a::b!`, `::core::a!`, `$crate::a!`),
+where the name is raw or no strict or reserved keyword of edition 2024
+nor `_`. It starts an item where its path opens
+the module's entries or stands behind a `;`, a group of any bracket or a
+doc comment, so behind an outer attribute it starts an item. Behind any
+other token it stands inside an item, as in `const X: T = m!();`,
+`type A = m!();` and `impl Tr for m!() {}`. An invocation inside a
+function body or another block of code is no item of the module, and a
+`macro_rules!` definition is no invocation: the lookup reads no
+definition. An item invocation is cleared where its own tokens hold no
+`mod` at any depth and its path, written out in full, is
+`::core::compile_error`, the one path of the lookup's list; every other
+item invocation is opaque, `thread_local!`, `include!` and a macro of
+the file among them. A module counted once is followed only where every
+item invocation of the module the walk stands in is cleared. A module
+that nothing declares directly inside an entered inline module ends the
+walk in the file it stands in where every item invocation of that inline
+module is cleared. Where one item invocation alone is opaque, it ends the
+walk there under four conditions: the module is the last of the test's
+path; the invocation's group holds as its direct entries `mod`, a name
+equal to the module's once U+212A reads as `K`, and directly a brace
+group in which every `mod` stands before a name and a brace group; a
+name stands directly behind every `mod` among the invocation's tokens,
+at any depth, a name being raw or no keyword of edition 2024 nor `_`;
+and each
+`mod` there before a like name has that brace form, a like name being
+one equal to the module's once U+212A reads as `K`, or any name outside
+ASCII where the module's is one. The items of the crate root are those of
+`crates/kestrike/src/mod.rs` and of `lib.rs` beside it, the root of the
+library target. Every loom test is built from the library target
+(`cargo test -p kestrike --lib` in the loom lane and in this tool's
+runs), so `worker.rs`, the root of the `sim_worker` test target, bears
+on no module of that tree. In `lib.rs` the one item invocation that
+reads exactly `::core::include!("mod.rs");` is cleared, and every other
+item invocation of it counts with those of `mod.rs`. A module counted
+once at the crate root is followed only where `lib.rs` can be read,
+holds that include once and no other opaque item invocation, and
+declares at its top a module of no like name. The lookup evaluates no
+`cfg` in `lib.rs`
+either: the declaration `lib.rs` holds under `cfg(any())` is a
+declaration and no invocation, and it counts by its name. A `lib.rs` that
+the token reader refuses ends the lookup as a module file does. The
+cleared path is compared as written, so
+the lookup takes `::core` for the standard crate, under a root's
+`extern crate .. as core` and a dependency renamed to `core` alike. An
+invocation counts under any `cfg`, which the lookup leaves unevaluated.
+An invocation whose tokens hold `mod name { .. }` in the form above is
+taken to emit that inline module. Attribute and derive macros on an item
+are left unread. The lookup gives no model source
+for a module counted once beside an opaque item invocation of the module
+the walk stands in, for one nothing declares under an inline module
+beside opaque item invocations other than the one above,
+for a module counted more than once, for one nothing declares at a
+file's top, for one whose path attribute holds
 an escape, for one with a direct path attribute whose value is other than
 one unsuffixed string literal, for one whose first direct path attribute
 follows a `cfg_attr` path to another target, for one whose declarations
-spell their first direct path attributes two ways, for one counted once
-that the tokens of a macro name, for one nothing declares that they
-declare as a file,
+spell their first direct path attributes two ways,
 for a name holding `/`, for a name outside ASCII where the file declares
 another such name beside it or one equal to it once U+212A reads as `K`,
 and for a file below an inline module that a path attribute names or
