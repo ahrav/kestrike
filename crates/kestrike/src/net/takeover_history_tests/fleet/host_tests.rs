@@ -7628,6 +7628,28 @@ fn a_takeover_witness_the_host_loop_still_holds_keeps_the_cycle_boundary_unsampl
     assert!(fleet.rested(), "an empty inbox");
 }
 
+/// A drawn-cycles boundary samples the fleet at rest (`Fleet::rested`), and a crashed reconciler that is due its
+/// restart keeps it from rest: the next round's episode waits for the boundary, and a drawn crash drops a loop only
+/// on a running reconciler. On the `large` fleet with its hosts started, a crash of reconciler 0 holds the boundary
+/// until the reconciler round that starts its next incarnation, on the first tick `RESTART_ROUNDS` or more after the
+/// crash.
+#[test]
+fn a_crashed_reconciler_due_its_restart_keeps_the_cycle_boundary_unsampled() {
+    use super::reconcile::{RESTART_ROUNDS, TICK_ROUNDS};
+    let config = Config::large(1);
+    let (mut fleet, draws) = hosted(&config);
+    fleet.draws = Some(draws);
+    assert!(fleet.rested(), "every reconciler running");
+    fleet.crash_reconciler(0);
+    assert_eq!(fleet.cycles.reconciler_crashes, 1);
+    assert!(!fleet.rested(), "a reconciler due its restart");
+    // A reconciler round runs on a tick round: the first from the restart's round starts the next incarnation.
+    fleet.round = (fleet.round + RESTART_ROUNDS).next_multiple_of(TICK_ROUNDS);
+    fleet.reconcile_round();
+    assert_eq!(fleet.recon.restarts, 1);
+    assert!(fleet.rested(), "the next incarnation");
+}
+
 /// A drawn span's background workload waits for the boundary before the span's round, as the round's episode does:
 /// with the hosts started and span 0's work round reached, the workload runs nothing while boundary 0 is unsampled,
 /// and runs span 0 once the boundary is sampled.
