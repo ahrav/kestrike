@@ -43,7 +43,7 @@ impl Line {
         }
     }
 
-    pub fn render(&self, kind: &str) -> String {
+    fn render(&self, kind: &str) -> String {
         let number = |n: u128| match self.unit {
             Unit::MicrosAsMillis => format!("{}.{:03}", n / 1000, n % 1000),
             Unit::MicrosAsSeconds => format!("{}.{:06}", n / MICROS, n % MICROS),
