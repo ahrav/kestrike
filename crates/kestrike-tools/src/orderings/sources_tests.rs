@@ -17,12 +17,16 @@ use crate::rust_tokens;
 
 const STORAGE: &str = "crates/kestrike/src/storage/mod.rs";
 const TREE: &str = "crates/kestrike/src/mod.rs";
-const LIB: &str = "crates/kestrike/src/lib.rs";
+pub(crate) const LIB: &str = "crates/kestrike/src/lib.rs";
+pub(crate) const SPLICE: &str = "::core::include!(\"mod.rs\");\n";
 const CREDIT: &str = "crates/kestrike/src/storage/credit.rs";
 const STEPS: &str = "crates/kestrike/src/storage/credit_steps.rs";
 const FILL: &str = "crates/kestrike/src/storage/fill.rs";
 const PACKAGE: &str = "verification/genmc/packages/kernels";
 const FILL_MODEL: &str = "storage::fill_model::two_owners_on_one_key_and_a_servicer";
+pub(crate) const ROUTE_MODEL: &str =
+    "net::client::route::route_model::a_read_racing_a_rebind_takes_one_binding_whole";
+pub(crate) const CLIENT: &str = "crates/kestrike/src/net/client.rs";
 const GRACE_MODEL: &str =
     "storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot";
 const MACRO_TOKENS: &str =
@@ -66,6 +70,12 @@ pub(crate) fn planted(path: &str, old: &str, new: &str) -> String {
     let text = committed(path);
     assert_eq!(text.matches(old).count(), 1, "{old:?} in {path}");
     text.replacen(old, new, 1)
+}
+
+/// The committed text of [`CLIENT`] with the one macro invocation among its items, `thread_local!`,
+/// opened as an inline module.
+pub(crate) fn client_without_invocation() -> Plant {
+    text(planted(CLIENT, "thread_local! {", "mod planted {"))
 }
 
 /// A planted text, or a read the reader refuses.
@@ -168,7 +178,6 @@ fn scope_messages(root: &Path, plants: Vec<(&str, Plant)>) -> Vec<String> {
 fn a_loom_model_source_follows_inline_and_path_declared_modules() {
     let readiness = "crates/kestrike/src/storage/readiness.rs";
     let authority = "storage::readiness::authority_model::withdrawal_and_serving_publication_preserve_both_word_fields";
-    let route = "net::client::route::route_model::a_read_racing_a_rebind_takes_one_binding_whole";
     let live = "crates/kestrike/src/storage/fill_model_v2.rs";
     let stale = "crates/kestrike/src/storage/fill_model_stale.rs";
     let stale_live =
@@ -208,9 +217,15 @@ fn a_loom_model_source_follows_inline_and_path_declared_modules() {
             Some(committed(readiness)),
         ),
         (
-            "a path declaration",
+            "a path declaration below a macro invocation among a module file's items",
             vec![],
-            route,
+            ROUTE_MODEL,
+            None,
+        ),
+        (
+            "a path declaration",
+            vec![(CLIENT, client_without_invocation())],
+            ROUTE_MODEL,
             Some(committed("crates/kestrike/src/net/client/route_model.rs")),
         ),
         (
@@ -243,7 +258,16 @@ fn a_loom_model_source_follows_inline_and_path_declared_modules() {
         ),
         (
             "a path declaration among a macro's tokens",
-            vec![(STORAGE, text(in_macro)), stale_model()],
+            vec![(STORAGE, text(in_macro.clone())), stale_model()],
+            FILL_MODEL,
+            Some(committed("crates/kestrike/src/storage/fill_model.rs")),
+        ),
+        (
+            "a path declaration among the tokens of a macro invoked as an item",
+            vec![
+                (STORAGE, text(format!("{in_macro}decoy!();\n"))),
+                stale_model(),
+            ],
             FILL_MODEL,
             None,
         ),
@@ -1860,22 +1884,30 @@ fn a_text_that_opens_with_a_literal_holds_no_message() {
 }
 
 /// A module that a path attribute loads declares its children from its own file's directory.
+/// [`CLIENT`] holds `thread_local!`, an opaque macro invocation, among its items, so the child has
+/// no model source until a plant takes the invocation out.
 #[test]
 fn a_child_of_a_path_declared_module_loads_beside_its_file() {
     let route = "crates/kestrike/src/net/client/route_model.rs";
-    let read = reader(vec![
-        (route, text(format!("{}\nmod child;\n", committed(route)))),
-        (
-            "crates/kestrike/src/net/client/child.rs",
-            text("// child\n".to_owned()),
-        ),
-        (
-            "crates/kestrike/src/net/client/route_model/child.rs",
-            text("// nested\n".to_owned()),
-        ),
-    ]);
+    let plants = || {
+        vec![
+            (route, text(format!("{}\nmod child;\n", committed(route)))),
+            (
+                "crates/kestrike/src/net/client/child.rs",
+                text("// child\n".to_owned()),
+            ),
+            (
+                "crates/kestrike/src/net/client/route_model/child.rs",
+                text("// nested\n".to_owned()),
+            ),
+        ]
+    };
+    let test = "net::client::route::route_model::child::t";
+    assert_eq!(module_source(test, &reader(plants())), None);
+    let mut cleared = plants();
+    cleared.push((CLIENT, client_without_invocation()));
     assert_eq!(
-        module_source("net::client::route::route_model::child::t", &read),
+        module_source(test, &reader(cleared)),
         Some("// child\n".to_owned())
     );
 }
@@ -1945,12 +1977,10 @@ fn an_inline_module_is_found_by_its_name_as_written() {
         ),
     ];
     for (label, name, root, found) in rows {
-        let read = move |path: &str| {
-            if path == TREE {
-                Ok(root.clone())
-            } else {
-                Err(io::Error::from(io::ErrorKind::NotFound))
-            }
+        let read = move |path: &str| match path {
+            TREE => Ok(root.clone()),
+            LIB => Ok(SPLICE.to_owned()),
+            _ => Err(io::Error::from(io::ErrorKind::NotFound)),
         };
         let path = module_file(&format!("{name}::t"), &read).map(|(path, _)| path);
         assert_eq!(path.as_deref(), found.then_some(TREE), "{label}");
@@ -2041,13 +2071,15 @@ type Plants<'p> = Vec<(&'p str, Plant)>;
 /// Planted files by path and text.
 type Files = Vec<(&'static str, &'static str)>;
 
-/// A reader of the planted `files` alone.
+/// A reader of the planted `files`, with the committed form of each root wrapper that `files`
+/// leaves unplanted.
 fn root_reader(files: Files) -> impl Fn(&str) -> io::Result<String> {
     move |path: &str| {
         files
             .iter()
             .find(|(name, _)| *name == path)
             .map(|(_, text)| (*text).to_owned())
+            .or_else(|| (path == LIB).then(|| SPLICE.to_owned()))
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
     }
 }
@@ -2651,6 +2683,7 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
     let outside_file = outside.clone();
     fs::write(&outside, "// outside\n").expect("the file is written");
     fs::write(crate_dir.join("inside/m.rs"), "// inside\n").expect("the file is written");
+    written(&crate_dir, &[("lib.rs", SPLICE)]);
     let absolute = outside.display().to_string();
     let module = "crates/kestrike/src/mod.rs";
     let link = "crates/kestrike/src/m.rs";
@@ -2727,7 +2760,13 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
         let read = spying(&root, &asked);
         let outside = super::module_file("m::t", &root, &read).expect_err(label);
         assert_eq!(outside.to_string(), refusal, "{label}");
-        assert_eq!(*asked.borrow(), [module], "{label}: only the root is read");
+        let read_first = asked.borrow();
+        assert_eq!(read_first[0], module, "{label}");
+        assert!(
+            read_first[1..].iter().all(|path| path == LIB),
+            "{label}: only the root and its wrapper are read"
+        );
+        drop(read_first);
         arrange(control, control_target);
         asked.borrow_mut().clear();
         assert_eq!(
@@ -2773,7 +2812,7 @@ fn a_tracked_path_or_link_out_of_the_checkout_is_refused_unread() {
         Some((hopped.to_owned(), "// inside\n".to_owned())),
         "the file beside the link's target, not the lookalike"
     );
-    assert_eq!(*asked.borrow(), [module, inside, inside]);
+    assert_eq!(*asked.borrow(), [module, LIB, inside, inside]);
     fs::remove_file(crate_dir.join("hop")).expect("the link is removed");
 
     // The same attribute with `hop` a link to a directory whose name is no UTF-8: the compiler opens
@@ -3361,8 +3400,11 @@ fn the_check_messages_and_the_check_line_read_one_text_of_a_kernel() {
 
 /// The model source's path is the file its test path reaches: the parent that opens an inline module,
 /// a path declaration's target, a bare declaration's file, and a moved declaration's new target.
+/// The path declaration's test has no model source while [`CLIENT`] holds `thread_local!`, an opaque
+/// macro invocation, among its items.
 #[test]
 fn a_model_source_names_the_file_it_reaches() {
+    assert_eq!(module_file(ROUTE_MODEL, &reader(vec![])), None);
     let moved = planted(
         STORAGE,
         "\nmod fill_model;\n",
@@ -3378,8 +3420,8 @@ fn a_model_source_names_the_file_it_reaches() {
         ),
         (
             "a path declaration",
-            vec![],
-            "net::client::route::route_model::a_read_racing_a_rebind_takes_one_binding_whole",
+            vec![(CLIENT, client_without_invocation())],
+            ROUTE_MODEL,
             "crates/kestrike/src/net/client/route_model.rs",
         ),
         (
@@ -3574,6 +3616,7 @@ fn a_model_source_is_read_again_for_its_text() {
     let read = |path: &str| -> io::Result<String> {
         match path {
             TREE => Ok("mod a;\n".to_owned()),
+            LIB => Ok(SPLICE.to_owned()),
             _ if path == file => {
                 reads.set(reads.get() + 1);
                 Ok(format!("// read {}\n", reads.get()))
@@ -3688,6 +3731,7 @@ fn scratch_crate(label: &str) -> (Scratch, PathBuf, PathBuf) {
     let root = scratch.0.join("top");
     let crate_dir = root.join(super::CRATE);
     fs::create_dir_all(&crate_dir).expect("the crate is made");
+    written(&crate_dir, &[("lib.rs", SPLICE)]);
     (scratch, root, crate_dir)
 }
 
@@ -4325,7 +4369,7 @@ fn the_lookup_counts_each_place_of_a_module() {
             "a declaration among a macro's tokens",
             vec![(TREE, "mod group { declare!(model); }\n")],
             "group::model::t",
-            found(TREE),
+            Ok(None),
         ),
         (
             "a declaration beside the macro",
@@ -4657,7 +4701,7 @@ fn the_lookup_counts_each_place_of_a_module() {
             "a bare declaration beside another name among a macro's tokens",
             vec![(TREE, "mod a;\nm! { mod x {} }\n"), (a, "")],
             "a::t",
-            found(a),
+            Ok(None),
         ),
         (
             "an ASCII component beside a declaration spelled with U+212A",
@@ -4720,7 +4764,7 @@ fn the_lookup_counts_each_place_of_a_module() {
                 ("crates/kestrike/src/g/x.rs", ""),
             ],
             "g::a::t",
-            found("crates/kestrike/src/g/x.rs"),
+            Ok(None),
         ),
         (
             "an inline declaration among a macro's tokens alone",
@@ -4969,7 +5013,7 @@ fn the_lookup_counts_each_place_of_a_module() {
                 ("crates/kestrike/src/K.rs", ""),
             ],
             "K::t",
-            found("crates/kestrike/src/K.rs"),
+            Ok(None),
         ),
         (
             "a target outside the checkout on a sibling spelled with U+212A",
@@ -5094,7 +5138,7 @@ fn the_lookup_counts_each_place_of_a_module() {
                 ("crates/kestrike/src/x.rs", ""),
             ],
             "\u{e9}::t",
-            found("crates/kestrike/src/x.rs"),
+            Ok(None),
         ),
         (
             "a declaration beside an invocation of the file's macro inside a function body",
@@ -5106,7 +5150,7 @@ fn the_lookup_counts_each_place_of_a_module() {
                 (model, ""),
             ],
             "model::t",
-            Ok(None),
+            found(model),
         ),
         (
             "a declaration beside its name among a macro's tokens inside a function body",
@@ -5176,25 +5220,25 @@ fn the_lookup_counts_each_place_of_a_module() {
                 (model, ""),
             ],
             "model::t",
-            found(model),
+            Ok(None),
         ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
     }
-    let emitted = |held: &str, invoked: &str| {
+    let emitted = |invoked: &str| {
         let declared = format!(
-            "macro_rules! emit {{ () => {{ {held} }}; }}\n#[cfg(loom)]\n{invoked}!();\n\
+            "macro_rules! emit {{ () => {{ mod model {{}} }}; }}\n#[cfg(loom)]\n{invoked}!();\n\
              #[cfg(not(loom))]\nmod model;\n"
         );
         recorded(vec![(TREE, declared.leak()), (model, "")], "model::t")
     };
-    for invoked in ["emit", "other"] {
-        let (found, asked) = emitted("mod model {}", invoked);
+    for invoked in ["emit", "other", "core::compile_error"] {
+        let (found, asked) = emitted(invoked);
         assert_eq!(found, Ok(None), "{invoked}");
         assert_eq!(asked, [TREE], "{invoked}");
     }
-    let (found, asked) = emitted("fn made() {}", "emit");
+    let (found, asked) = emitted("::core::compile_error");
     assert_eq!(found, Ok(Some(model.to_owned())));
     assert!(asked.iter().any(|path| path == model), "{asked:?}");
     let (_scratch, root, crate_dir) = scratch_crate("sources-climbing");
@@ -5221,7 +5265,645 @@ fn the_lookup_counts_each_place_of_a_module() {
             "{TREE}:1: the target ../model.rs of the path attribute '{target}' holds a .. component"
         ))
     );
-    assert_eq!(asked, [TREE]);
+    assert_eq!(asked, [TREE, LIB]);
+}
+
+/// A macro invocation that starts an item of the module the lookup stands in is opaque unless its
+/// path is `::core::compile_error` and its tokens hold no `mod`: a module declared once beside an
+/// opaque invocation has no model source.
+#[test]
+fn a_declared_module_beside_an_item_macro_invocation_has_no_model_source() {
+    let model = "crates/kestrike/src/model.rs";
+    let rows: [(&str, &str, bool); 34] = [
+        ("a macro another file defines", "emit!();", false),
+        ("an include", "include!(\"decls.rs\");", false),
+        (
+            "a macro of the file that invokes another",
+            "macro_rules! route { () => { actual!(); }; }\nroute!();",
+            false,
+        ),
+        (
+            "an invocation handed `mod` and the name apart",
+            "#[cfg(loom)]\ndeclare!(mod, model);\n#[cfg(not(loom))]",
+            false,
+        ),
+        (
+            "a qualified thread local",
+            "std::thread_local! { static A: u8 = const { 0 }; }",
+            false,
+        ),
+        (
+            "an invocation behind an outer attribute",
+            "#[cfg(test)]\nthread_local! { static A: u8 = const { 0 }; }",
+            false,
+        ),
+        (
+            "an invocation behind a doc comment",
+            "/// Made here.\nemit!();",
+            false,
+        ),
+        (
+            "an invocation behind an item's brace group",
+            "fn f() {}\nemit! {}",
+            false,
+        ),
+        (
+            "an invocation behind an item's `;`",
+            "use a::b;\nemit![];",
+            false,
+        ),
+        ("a path of two names", "a::emit!();", false),
+        ("a path of three names", "a::b::emit!();", false),
+        ("a path from the crate root", "::a::emit!();", false),
+        ("a path behind `$crate`", "$crate::emit!();", false),
+        (
+            "a shadowed definition",
+            "macro_rules! emit { () => { mod model {} }; }\nmacro_rules! emit { () => {}; }\nemit!();",
+            false,
+        ),
+        (
+            "a definition inside a function",
+            "fn f() { macro_rules! emit { () => { mod model {} }; } }\nemit!();",
+            false,
+        ),
+        (
+            "the cleared path without its leading `::`",
+            "core::compile_error!(\"no\");",
+            false,
+        ),
+        (
+            "the cleared macro by its bare name",
+            "compile_error!(\"no\");",
+            false,
+        ),
+        (
+            "the cleared path with a raw name",
+            "::r#core::compile_error!(\"no\");",
+            false,
+        ),
+        (
+            "the cleared path with `mod` among its tokens",
+            "::core::compile_error!(mod);",
+            false,
+        ),
+        (
+            "the cleared path beside a second invocation",
+            "::core::compile_error!(\"no\");\nemit!();",
+            false,
+        ),
+        (
+            "the cleared path with `mod` inside two groups of its tokens",
+            "::core::compile_error!({ (mod) });",
+            false,
+        ),
+        (
+            "the cleared path with `mod` in a string literal",
+            "::core::compile_error!(\"mod\");",
+            true,
+        ),
+        (
+            "a raw keyword as a macro's name",
+            "#[cfg(any())]\nr#impl! {}",
+            false,
+        ),
+        (
+            "a keyword before `!` and a brace group behind an attribute",
+            "#[cfg(any())]\nimpl ! {}",
+            true,
+        ),
+        (
+            "a keyword before `!` and a brace group behind a parenthesis group",
+            "impl Fn(u8) for ! {}",
+            true,
+        ),
+        (
+            "an invocation in a constant's initializer",
+            "macro_rules! emit { () => { { mod model {} } }; }\nconst MADE: () = emit!();",
+            true,
+        ),
+        (
+            "an invocation in a constant's initializer that holds the module's name",
+            "const MADE: () = emit! { mod model {} };",
+            true,
+        ),
+        (
+            "a shadowed definition that nothing invokes",
+            "macro_rules! emit { () => { mod model {} }; }\nmacro_rules! emit { () => {}; }",
+            true,
+        ),
+        (
+            "a definition inside a function that nothing invokes",
+            "fn f() { macro_rules! emit { () => { mod model {} }; } }",
+            true,
+        ),
+        (
+            "an invocation in a type alias",
+            "type Made = emit!();",
+            true,
+        ),
+        (
+            "an invocation in an impl's header",
+            "impl Tr for emit!() {}",
+            true,
+        ),
+        (
+            "a never type before an impl's body",
+            "impl Tr for ! {}",
+            true,
+        ),
+        (
+            "an invocation inside an impl's body",
+            "impl S { emit!(); }",
+            true,
+        ),
+        (
+            "an invocation in another inline module",
+            "mod other { emit!(); }",
+            true,
+        ),
+    ];
+    for (label, beside, found) in rows {
+        let tree = format!("{beside}\nmod model;\n");
+        let expected = found.then(|| model.to_owned());
+        assert_eq!(
+            lookup(vec![(TREE, tree.leak()), (model, "")], "model::t"),
+            Ok(expected),
+            "{label}"
+        );
+    }
+}
+
+/// The lookup reads the item invocations of the one module it stands in, a file's top or an entered
+/// inline module. A name that nothing declares under an inline module ends the walk in the enclosing
+/// file where every item invocation of that module is cleared, or where the name is the last module
+/// of the path and the one opaque invocation holds `mod`, the name and a brace group in which each
+/// `mod` stands before a name and a brace group, holds a name directly behind each of its `mod`s,
+/// and holds each name like the sought one in that brace form alone.
+#[test]
+fn the_lookup_reads_the_item_invocations_of_the_module_it_stands_in() {
+    let child = "crates/kestrike/src/m.rs";
+    let below = "crates/kestrike/src/m/model.rs";
+    let nested = "crates/kestrike/src/g/model.rs";
+    let deep = "crates/kestrike/src/a/g/model.rs";
+    let storage = "crates/kestrike/src/storage.rs";
+    let found = |path: &str| Ok(Some(path.to_owned()));
+    let inline = |tree: &'static str| vec![(TREE, tree), (nested, "")];
+    let two_deep = |tree: &'static str| vec![(TREE, tree), (deep, "")];
+    type Row<'r> = (&'r str, Files, &'r str, Result<Option<String>, String>);
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a macro of the parent file invoked in the child",
+            vec![
+                (
+                    TREE,
+                    "macro_rules! emit { () => { mod model {} }; }\nmod m;\n",
+                ),
+                (child, "emit!();\nmod model;\n"),
+                (below, ""),
+            ],
+            "m::model::t",
+            Ok(None),
+        ),
+        (
+            "a macro of a file the parent loads, invoked in the child",
+            vec![
+                (TREE, "#[macro_use]\nmod macros;\nmod m;\n"),
+                (child, "emit!();\nmod model;\n"),
+                (below, ""),
+            ],
+            "m::model::t",
+            Ok(None),
+        ),
+        (
+            "a child that invokes no macro",
+            vec![
+                (TREE, "#[macro_use]\nmod macros;\nmod m;\n"),
+                (child, "mod model;\n"),
+                (below, ""),
+            ],
+            "m::model::t",
+            found(below),
+        ),
+        (
+            "the cleared path under a `cfg` beside a public module",
+            vec![
+                (
+                    TREE,
+                    "#[cfg(all(\n    target_arch = \"aarch64\",\n    not(target_feature = \"lse\")\n))]\n\
+                     ::core::compile_error!(\n    \"the lse target feature is required\"\n);\n\npub mod storage;\n",
+                ),
+                (storage, ""),
+            ],
+            "storage::t",
+            found(storage),
+        ),
+        (
+            "an invocation among the file's items above an inline module",
+            inline("emit!();\nmod g { mod model; }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "an invocation in a sibling inline module",
+            inline("mod other { emit!(); }\nmod g { mod model; }\n"),
+            "g::model::t",
+            found(nested),
+        ),
+        (
+            "an invocation in the inline module asked",
+            inline("mod g { emit!(); mod model; }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "an invocation inside a function of the inline module asked",
+            inline("mod g { fn f() { emit!(); } mod model; }\n"),
+            "g::model::t",
+            found(nested),
+        ),
+        (
+            "an undeclared name beside `mod` and the name handed apart",
+            inline("mod g { declare!(mod, model); }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside a second invocation",
+            inline("mod g { m! { mod model { } } n!(); }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside a cleared invocation",
+            inline("mod g { m! { mod model { } } ::core::compile_error!(\"no\"); }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "an undeclared name beside a cleared invocation alone",
+            inline("mod g { ::core::compile_error!(\"no\"); }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "an undeclared name under an inline module without an invocation",
+            inline("mod g { fn f() {} }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "two invocations that each hold the brace body",
+            inline("mod g { m! { mod model {} } m! { mod model {} } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside the name's file form in one invocation",
+            inline("mod g { m! { mod model {} mod model; } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside another name's file form",
+            inline("mod g { m! { mod model {} mod other; } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body that holds an inline module",
+            inline("mod g { m! { mod model { mod inner {} } } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body that holds a module named by a metavariable",
+            inline("mod g { m! { mod model { mod $n {} } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body that holds `mod` before a `;` two groups down",
+            inline("mod g { m! { mod model { fn f() { mod inner; } } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body whose name is spelled with U+212A",
+            inline("mod g { m! { mod \u{212a} {} } }\n"),
+            "g::K::t",
+            found(TREE),
+        ),
+        (
+            "a brace body beside its U+212A spelling in the file form",
+            inline("mod g { m! { mod K {} mod \u{212a}; } }\n"),
+            "g::K::t",
+            Ok(None),
+        ),
+        (
+            "a brace body outside ASCII beside another such name in the file form",
+            inline("mod g { m! { mod \u{e9} {} mod e\u{301}; } }\n"),
+            "g::\u{e9}::t",
+            Ok(None),
+        ),
+        (
+            "a brace body outside ASCII beside an ASCII name in the file form",
+            inline("mod g { m! { mod \u{e9} {} mod x; } }\n"),
+            "g::\u{e9}::t",
+            found(TREE),
+        ),
+        (
+            "a macro of the parent file that the child leaves uninvoked",
+            vec![
+                (
+                    TREE,
+                    "macro_rules! emit { () => { mod model {} }; }\nmod m;\n",
+                ),
+                (child, "mod model;\n"),
+                (below, ""),
+            ],
+            "m::model::t",
+            found(below),
+        ),
+        (
+            "an invocation two inline modules down, in the module asked",
+            two_deep("mod a { mod g { emit!(); mod model; } }\n"),
+            "a::g::model::t",
+            Ok(None),
+        ),
+        (
+            "an invocation in a module of the same name under another parent",
+            two_deep("mod b { mod g { emit!(); } }\nmod a { mod g { mod model; } }\n"),
+            "a::g::model::t",
+            found(deep),
+        ),
+        (
+            "an invocation in a second body of the inline module asked",
+            inline("#[cfg(a)]\nmod g { emit!(); }\n#[cfg(not(a))]\nmod g { mod model; }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "an undeclared name beside an invocation in a constant's initializer that holds its file form",
+            inline("mod g { const MADE: () = emit! { mod model; }; }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "an undeclared name under an inline module beside a definition that holds `mod`",
+            inline("macro_rules! d { () => { mod model; }; }\nmod g { fn f() {} }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body of another name alone",
+            inline("mod g { m! { mod other {} } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a parenthesis group behind the name",
+            inline("mod g { m! { mod model () } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a square group behind the name",
+            inline("mod g { m! { mod model [] } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "`mod` in a group of its own before the name and a brace group",
+            inline("mod g { m! { (mod) model {} } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "`mod` and the name in a group of their own before a brace group",
+            inline("mod g { m! { (mod model) {} } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "another name's file form ahead of the brace body",
+            inline("mod g { m! { mod other; mod model {} } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body beside `mod` and the name handed apart",
+            inline("mod g { m! { mod model {} mod, model } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside a module named by a metavariable",
+            inline("mod g { m! { mod model {} mod $n; } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a module sought below a brace body that holds an invocation",
+            inline("mod g { m! { mod model { declare!(deep); } } }\n"),
+            "g::model::deep::t",
+            Ok(None),
+        ),
+        (
+            "a module sought below a brace body that holds it inline",
+            inline("mod g { m! { mod model { mod inner {} } } }\n"),
+            "g::model::inner::t",
+            Ok(None),
+        ),
+        (
+            "a brace body of another name outside ASCII",
+            inline("mod g { m! { mod \u{fc} {} } }\n"),
+            "g::\u{e9}::t",
+            Ok(None),
+        ),
+        (
+            "a brace body of the sought name outside ASCII",
+            inline("mod g { m! { mod \u{fc} {} } }\n"),
+            "g::\u{fc}::t",
+            found(TREE),
+        ),
+        (
+            "a brace body of the sought name inside another module's brace body",
+            inline("mod g { m! { mod outer { mod model {} } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body that holds another module's brace body",
+            inline("mod g { m! { mod outer { mod model {} } } }\n"),
+            "g::outer::t",
+            found(TREE),
+        ),
+        (
+            "a brace body of the sought name inside a function's body",
+            inline("mod g { m! { fn f() { mod model {} } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body that holds a module of its own name",
+            inline("mod g { m! { mod model { mod model {} } } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body beside `mod` before `_`",
+            inline("mod g { m! { mod model {} mod _; } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside `mod` before a keyword and the name",
+            inline("mod g { m! { mod model {} mod as model } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body beside `mod` before a raw keyword",
+            inline("mod g { m! { mod model {} mod r#as; } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a brace body behind a keyword, sought by its raw name",
+            inline("mod g { m! { mod type {} } }\n"),
+            "g::r#type::case",
+            Ok(None),
+        ),
+        (
+            "a brace body behind a raw keyword, sought by its raw name",
+            inline("mod g { m! { mod r#type {} } }\n"),
+            "g::r#type::case",
+            found(TREE),
+        ),
+    ];
+    for (label, files, test, expected) in rows {
+        assert_eq!(lookup(files, test), expected, "{label}");
+    }
+}
+
+/// The items of the crate root are those of `mod.rs` and of each root wrapper. A module declared
+/// once at the root qualifies for lookup when each wrapper is readable, holds
+/// `::core::include!("mod.rs");` as its sole item invocation, and declares only modules whose names
+/// differ from the sought name.
+#[test]
+fn an_item_of_a_root_wrapper_counts_at_the_crate_root() {
+    let model = "crates/kestrike/src/model.rs";
+    let no_rust = "fn t() {\u{a0}}\n";
+    let reason = rust_tokens::read(no_rust)
+        .expect_err("U+00A0 is no white space")
+        .reason()
+        .to_string();
+    let steps = [
+        ("mod model;\n", "model::t", "model", model),
+        ("mod g { fn t() {} }\n", "g::t", "g", TREE),
+    ];
+    for (tree, test, name, file) in steps {
+        let wrapper = LIB;
+        let looked = |held: Option<String>| {
+            let read = |path: &str| -> io::Result<String> {
+                match path {
+                    TREE => Ok(tree.to_owned()),
+                    LIB => held
+                        .clone()
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)),
+                    _ if path == model => Ok(String::new()),
+                    _ => Err(io::Error::from(io::ErrorKind::NotFound)),
+                }
+            };
+            super::module_file(test, &top(), &read)
+                .map(|found| found.map(|(path, _)| path))
+                .map_err(|unread| unread.to_string())
+        };
+        let rows: [(&str, Option<String>, Result<bool, String>); 12] = [
+            ("the include alone", Some(SPLICE.to_owned()), Ok(true)),
+            ("the committed wrapper", Some(committed(wrapper)), Ok(true)),
+            (
+                "a declaration of another name under a false `cfg`",
+                Some(format!(
+                    "{SPLICE}#[cfg(any())]\n#[path = \"mod.rs\"]\nmod tree;\n"
+                )),
+                Ok(true),
+            ),
+            (
+                "the cleared path beside the include",
+                Some(format!("{SPLICE}::core::compile_error!(\"no\");\n")),
+                Ok(true),
+            ),
+            (
+                "a second item invocation",
+                Some(format!("{SPLICE}emit!();\n")),
+                Ok(false),
+            ),
+            (
+                "the include without its leading path",
+                Some("include!(\"mod.rs\");\n".to_owned()),
+                Ok(false),
+            ),
+            (
+                "the include in braces",
+                Some("::core::include! { \"mod.rs\" }\n".to_owned()),
+                Ok(false),
+            ),
+            (
+                "the include of another file",
+                Some("::core::include!(\"tree.rs\");\n".to_owned()),
+                Ok(false),
+            ),
+            ("the include twice", Some(SPLICE.repeat(2)), Ok(false)),
+            (
+                "a declaration of the sought name under a false `cfg`",
+                Some(format!("{SPLICE}#[cfg(any())]\nmod {name};\n")),
+                Ok(false),
+            ),
+            ("a wrapper that cannot be read", None, Ok(false)),
+            (
+                "a wrapper that is no Rust",
+                Some(no_rust.to_owned()),
+                Err(format!("{wrapper}:1: {reason}")),
+            ),
+        ];
+        for (label, held, expected) in rows {
+            let expected = expected.map(|found| found.then(|| file.to_owned()));
+            assert_eq!(looked(held), expected, "{wrapper}: {test}: {label}");
+        }
+        let rewritten = [SPLICE.to_owned(), format!("{SPLICE}emit!();\n")];
+        for held in [&rewritten[0], &rewritten[1], &rewritten[0]] {
+            let expected = (*held == SPLICE).then(|| file.to_owned());
+            assert_eq!(
+                looked(Some(held.clone())),
+                Ok(expected),
+                "{wrapper}: {test}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_root_wrappers_are_the_files_that_include_the_module_tree() {
+    let pathed = |manifest: &str| {
+        let document = toml::de::DeTable::parse(manifest).expect("the manifest is TOML");
+        let library = document
+            .get_ref()
+            .get("lib")
+            .map(|lib| match lib.get_ref() {
+                toml::de::DeValue::Table(lib) => lib.contains_key("path"),
+                _ => true,
+            });
+        library == Some(true)
+    };
+    assert!(
+        !pathed(&committed("crates/kestrike/Cargo.toml")),
+        "the manifest gives the library target another root than Cargo's default, src/lib.rs"
+    );
+    assert!(pathed("[lib]\npath = \"src/worker.rs\"\n"));
+    assert!(!pathed("[lib]\ndoctest = false\n"));
+    assert_eq!(super::WRAPPERS, ["lib.rs"]);
+    assert!(committed(LIB).contains(SPLICE));
 }
 
 #[test]

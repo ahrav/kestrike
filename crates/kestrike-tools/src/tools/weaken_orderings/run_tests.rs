@@ -1191,12 +1191,13 @@ fn the_check_s_reader_keeps_a_refusal_of_a_path_outside_the_checkout() {
             assert_eq!(Outside::of(&error), Some(&refusal));
         }
         assert_eq!(calls.borrow().len(), requests, "the replay reads no file");
-        let unread = replay("crates/kestrike/src/lib.rs").expect_err("the check did not read it");
+        let unread =
+            replay("crates/kestrike/src/instrument.rs").expect_err("the check did not read it");
         assert_eq!(
             (unread.kind(), unread.to_string()),
             (
                 std::io::ErrorKind::Other,
-                "the copy's check did not read crates/kestrike/src/lib.rs".to_owned()
+                "the copy's check did not read crates/kestrike/src/instrument.rs".to_owned()
             )
         );
     }
