@@ -179,6 +179,8 @@ mod reuse_tests;
 #[cfg(test)]
 mod root_area_tests;
 #[cfg(test)]
+mod sealed_sim_tests;
+#[cfg(test)]
 mod suffix_remove_tests;
 #[cfg(test)]
 mod suffix_retry_tests;

@@ -1,0 +1,425 @@
+//! The simulated disk models torn writes of a sealed 4096-byte metadata block by mixing old, new and garbage contents across eight 512-byte sectors.
+
+use super::super::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
+use super::super::device::sim::{Fault, Media, SimControl, media};
+use super::super::device::{BlockWrite, CommandToken, PersistenceProfile};
+use super::super::owner_fixture::{CHUNK_LEN, FIXTURE, PREFIX_UNITS, arena, storage_prefixed_as};
+use super::super::publication_tests::publish;
+use super::super::publish_tests::key;
+use super::super::record::Crc32c;
+use super::super::recovery::delta::{Block, BlockHole, decode};
+use super::super::recovery::sealed_tests::{slot_images, unit_read};
+use super::super::recovery::{
+    Area, AreaRefusal, MetadataOutcome, Root, Slot, TileRefusal, Undecodable, probe, session_at,
+};
+use super::super::store_tests::shard;
+use super::super::volume_fixture::{
+    BUFFER, MEDIA, OneBlock, arena_with, attach_under, bootstrap, facts,
+};
+use super::super::{IO_UNIT, ServingAuthority};
+use super::AttachError;
+use super::bootstrap_tests::{
+    FORMAT, LAYOUT, arena as root_arena, arena_maintaining, attach, hold_new, over, place,
+    storage_and_open, tick,
+};
+use super::metadata::{JOURNAL, Target};
+use super::suffix_rewrite_tests::{LSN, delta_writes, session, tenure};
+use super::volume_tests::storage as plain;
+use super::warm::sim_tests::storage as suffix_storage;
+use crate::failover::records::{Layout, UNIT_ENTRIES};
+
+const SEEDS: [u64; 16] = [
+    1,
+    2,
+    3,
+    5,
+    8,
+    13,
+    21,
+    34,
+    0x9E37_79B9_7F4A_7C15,
+    0xD1B5_4A32_D192_ED03,
+    0x5EA1_ED00,
+    0xFFFF_FFFF_FFFF_FFFF,
+    144,
+    233,
+    377,
+    610,
+];
+
+const SLOTS: Layout = Layout {
+    units: PREFIX_UNITS,
+    slots: 3,
+    slot_units: 2,
+    entries: UNIT_ENTRIES as u32,
+};
+
+fn block_at(store: &Media, start: u64) -> Vec<u8> {
+    store.borrow()[start as usize..start as usize + IO_UNIT].to_vec()
+}
+
+fn land(control: &SimControl, token: CommandToken, seed: u64) -> Vec<u8> {
+    let new = control
+        .submitted(token)
+        .expect("the write is pending with its bytes");
+    control.fault(token, Fault::UnqualifiedLanding { seed });
+    control.release(token);
+    new
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Seen {
+    old: u32,
+    new: u32,
+    row: u32,
+}
+
+impl Seen {
+    fn count(&mut self, bytes: &[u8], old: &[u8], new: &[u8], whole: bool) -> Result<(), String> {
+        match (whole, bytes == new, bytes == old) {
+            (true, true, _) => self.new += 1,
+            (true, false, true) => self.old += 1,
+            (false, false, _) => self.row += 1,
+            other => return Err(format!("a decode that matches no image: {other:?}")),
+        }
+        Ok(())
+    }
+}
+
+fn root_landing(seed: u64, second: bool, seen: &mut Seen) -> Result<(), String> {
+    let store = media(MEDIA);
+    let reset = |generation| {
+        Root::reset(
+            generation,
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        )
+    };
+    place(&store, LAYOUT, FORMAT, &reset(5), Slot::A);
+    place(&store, LAYOUT, FORMAT, &reset(4), Slot::B);
+    let (arena, storage) = (root_arena(), plain(2));
+    let (disk, control) = over(&store);
+    let mut volume = attach(&storage, &arena, disk);
+    let mut written = 0;
+    let mut held = Vec::new();
+    for _ in 0..32 {
+        held.extend(hold_new(&control, &mut written));
+        match (second, &held[..]) {
+            (false, [_]) | (true, [_, _]) => break,
+            (true, [(first, _)]) => control.release(*first),
+            _ => {}
+        }
+        tick(&mut volume, &control);
+    }
+    let &(token, start) = held.last().ok_or("no RESET write was submitted")?;
+    let slot = if second { Slot::A } else { Slot::B };
+    if start != slot.block() * 4096 {
+        return Err(format!("the RESET write went to byte {start}"));
+    }
+    let old = block_at(&store, start);
+    let new = land(&control, token, seed);
+    for _ in 0..4 {
+        tick(&mut volume, &control);
+    }
+    if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
+        return Err(format!(
+            "the landing ended the bootstrap {:?}",
+            volume.metadata_outcome()
+        ));
+    }
+    drop(volume);
+    let profile = PersistenceProfile::derive(&facts(BUFFER)).expect("the facts derive");
+    let area = Area::new(profile, LAYOUT.metadata_units, BlockWrite::Sealed).expect("sealed");
+    let bytes = block_at(&store, start);
+    let whole = match probe(Crc32c::detect(), &area, &bytes, slot) {
+        Ok(_) => true,
+        Err(Undecodable::Invalid) => false,
+        Err(other) => return Err(format!("the slot reads {other:?}")),
+    };
+    seen.count(&bytes, &old, &new, whole)?;
+    storage_and_open(&arena_maintaining(1, 4096), &store);
+    Ok(())
+}
+
+fn unit_landing(seed: u64, unit: usize, seen: &mut Seen) -> Result<(), String> {
+    let store = media(MEDIA);
+    let images = slot_images();
+    let tenure = session_at(1, 2);
+    let held = tenure.get();
+    let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+    let buffers = arena(16);
+    let authority = ServingAuthority::fixture_under(tenure);
+    let (mut volume, control) = attach_under(&storage, &buffers, &store, authority)
+        .map_err(|refused| format!("the sealed attach refused {refused:?}"))?;
+    bootstrap(&mut volume, &control);
+    let owner = shard();
+    let mut possible = PossiblyNamed::new((owner, held), SLOTS, None);
+    let checkpoint = Checkpoint {
+        shard: owner,
+        session: held,
+        capture: images[1].0,
+    };
+    let mut stage =
+        StagedCheckpoint::reserved_at(&mut possible, checkpoint, 0, images[1].1.clone());
+    let mut written = hold_new(&control, &mut 0).len();
+    let mut landed = None;
+    for at in 0..=unit {
+        volume
+            .stage_unit_write(&possible, &mut stage, at as u32)
+            .map_err(|refused| format!("unit {at} did not stage: {refused:?}"))?;
+        let mut write = None;
+        for _ in 0..32 {
+            if let [found] = hold_new(&control, &mut written)[..] {
+                write = Some(found);
+                break;
+            }
+            tick(&mut volume, &control);
+        }
+        let (token, start) = write.ok_or(format!("unit {at}'s write was not submitted"))?;
+        if at < unit {
+            control.release(token);
+            let done = (0..64).find_map(|_| {
+                tick(&mut volume, &control);
+                volume.take_unit()
+            });
+            if done
+                != Some(super::checkpoint::UnitDone::Written {
+                    slot: 0,
+                    unit: at as u32,
+                })
+            {
+                return Err(format!("unit {at} ended {done:?}"));
+            }
+            continue;
+        }
+        let old = &images[0].1[unit][..];
+        store.borrow_mut()[start as usize..start as usize + IO_UNIT].copy_from_slice(old);
+        let new = land(&control, token, seed);
+        for _ in 0..4 {
+            tick(&mut volume, &control);
+        }
+        landed = Some((start, new));
+    }
+    drop(volume);
+    let (start, new) = landed.expect("the loop lands the unit");
+    let bytes = block_at(&store, start);
+    for image in &images {
+        let whole = unit_read(&bytes, unit, image)?;
+        if whole && bytes != image.1[unit][..] {
+            return Err("a reader admitted a unit of other bytes".into());
+        }
+    }
+    let admitted = images.iter().any(|image| bytes == image.1[unit][..]);
+    seen.count(&bytes, &images[0].1[unit][..], &new, admitted)?;
+    let next = ServingAuthority::fixture_under(session_at(1, 3));
+    let (storage, buffers) = (storage_prefixed_as(FIXTURE, CHUNK_LEN), arena(16));
+    let (mut volume, control) = attach_under(&storage, &buffers, &store, next)
+        .map_err(|refused| format!("the next attach refused {refused:?}"))?;
+    bootstrap(&mut volume, &control);
+    Ok(())
+}
+
+fn delta_landing(seed: u64, seen: &mut Seen) -> Result<(), String> {
+    let storage = suffix_storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).expect("the fill publishes"));
+    let mut write = None;
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+        let staged = (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target);
+        if staged == Some(Target::Delta(LSN)) {
+            write = delta_writes(&dev.control).last().copied();
+            break;
+        }
+    }
+    let (token, unit) = write.ok_or("the block of LSN 0 was not submitted")?;
+    let start = unit * IO_UNIT as u64;
+    let store = dev.control.shared_media();
+    let old = block_at(&store, start);
+    dev.control.hold(token);
+    let new = land(&dev.control, token, seed);
+    for _ in 0..4 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    drop(dev);
+    let bytes = block_at(&store, start);
+    let expected = Block {
+        shard: shard(),
+        session: session().get(),
+        lsn: LSN,
+    };
+    let whole = match decode(
+        Crc32c::detect(),
+        expected,
+        expected.session,
+        &bytes,
+        Vec::new(),
+    ) {
+        Ok(_) => true,
+        Err(BlockHole::Header(_) | BlockHole::Chunk) => false,
+        Err(other) => return Err(format!("the block reads {other:?}")),
+    };
+    seen.count(&bytes, &old, &new, whole)?;
+    let (storage, buffers) = (suffix_storage(1), arena_with(4, 9));
+    let next = ServingAuthority::fixture_under(session_at(3, 4));
+    let (mut volume, control) = attach_under(&storage, &buffers, &store, next)
+        .map_err(|refused| format!("the next attach refused {refused:?}"))?;
+    bootstrap(&mut volume, &control);
+    Ok(())
+}
+
+#[test]
+fn after_each_seeded_landing_of_a_sealed_block_the_attach_opens_and_the_block_reads_old_new_or_its_row()
+ {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (mut roots, mut units, mut blocks) = (Seen::default(), Seen::default(), Seen::default());
+    for seed in SEEDS {
+        for second in [false, true] {
+            root_landing(seed, second, &mut roots)
+                .unwrap_or_else(|failed| panic!("seed {seed:#x}, root write {second}: {failed}"));
+        }
+        for unit in 0..2 {
+            unit_landing(seed, unit, &mut units).unwrap_or_else(|failed| {
+                panic!("seed {seed:#x}, checkpoint unit {unit}: {failed}")
+            });
+        }
+        delta_landing(seed, &mut blocks)
+            .unwrap_or_else(|failed| panic!("seed {seed:#x}, delta block: {failed}"));
+    }
+    let landings = SEEDS.len() as u32;
+    assert_eq!(roots.old + roots.new + roots.row, 2 * landings);
+    assert_eq!(units.old + units.new + units.row, 2 * landings);
+    assert_eq!(blocks.old + blocks.new + blocks.row, landings);
+    for (seen, kind) in [(&roots, "root"), (&units, "unit"), (&blocks, "block")] {
+        assert!(seen.row > 0, "{kind}: some landing is torn: {seen:?}");
+    }
+}
+
+#[test]
+fn the_one_block_facts_under_the_atomic_verdict_refuse_unit_below_io_unit() {
+    let _facts = OneBlock::hold(BlockWrite::Atomic);
+    let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+    let buffers = arena(16);
+    let refused = attach_under(
+        &storage,
+        &buffers,
+        &media(MEDIA),
+        ServingAuthority::fixture_under(session_at(1, 2)),
+    )
+    .err();
+    assert_eq!(
+        refused,
+        Some(AttachError::Metadata(AreaRefusal::Layout {
+            refusal: TileRefusal::UnitBelowIoUnit,
+            unit: 512,
+        }))
+    );
+}
+
+fn constructed(store: &Media, slot: Slot, edit: impl Fn(&mut [u8]), whole: bool) {
+    place(
+        store,
+        LAYOUT,
+        FORMAT,
+        &Root::reset(
+            3,
+            crate::storage::TEST_CLOCK.encode(),
+            crate::storage::TEST_FEED.encode(),
+        ),
+        slot,
+    );
+    let at = slot.block() as usize * 4096;
+    let block = &mut store.borrow_mut()[at..at + 4096];
+    edit(block);
+    if whole {
+        super::super::recovery::sealed_tests::reseal(block);
+    }
+}
+
+fn another_version(block: &mut [u8]) {
+    block[8..10].copy_from_slice(&0x8003u16.to_le_bytes());
+}
+
+fn another_layout(block: &mut [u8]) {
+    block[12..16].copy_from_slice(&8192u32.to_le_bytes());
+}
+
+fn cold(store: &Media) -> (MetadataOutcome, usize) {
+    let (arena, storage) = (root_arena(), plain(2));
+    let (disk, control) = over(store);
+    let mut volume = attach(&storage, &arena, disk);
+    let outcome = super::bootstrap_tests::run(&mut volume, &control);
+    (outcome, super::bootstrap_tests::writes(&control).len())
+}
+
+#[test]
+fn a_torn_sealed_root_of_another_version_or_layout_recovers_and_a_whole_one_refuses_with_no_write()
+{
+    let edits: [(fn(&mut [u8]), MetadataOutcome, MetadataOutcome); 2] = [
+        (
+            another_version,
+            MetadataOutcome::Unsupported {
+                slot: Slot::A,
+                version: 0x8003,
+            },
+            MetadataOutcome::ForeignFormat {
+                slot: Slot::A,
+                version: 0x8003,
+            },
+        ),
+        (
+            another_layout,
+            MetadataOutcome::FormatMismatch,
+            MetadataOutcome::FormatMismatch,
+        ),
+    ];
+    for (edit, beside_valid, alone) in edits {
+        let valid = |store: &Media| constructed(store, Slot::B, |_| {}, false);
+        {
+            let _facts = OneBlock::hold(BlockWrite::Sealed);
+            let store = media(MEDIA);
+            constructed(&store, Slot::A, edit, false);
+            valid(&store);
+            assert_eq!(
+                cold(&store),
+                (MetadataOutcome::Open, 2),
+                "a torn root recovers"
+            );
+            let store = media(MEDIA);
+            constructed(&store, Slot::A, edit, false);
+            constructed(&store, Slot::B, edit, false);
+            assert_eq!(
+                cold(&store),
+                (MetadataOutcome::Unformatted, 0),
+                "two torn roots"
+            );
+            let store = media(MEDIA);
+            constructed(&store, Slot::A, edit, true);
+            valid(&store);
+            assert_eq!(
+                cold(&store),
+                (beside_valid, 0),
+                "a whole root beside a valid one"
+            );
+            let store = media(MEDIA);
+            constructed(&store, Slot::A, edit, true);
+            assert_eq!(cold(&store), (alone, 0), "a whole root alone");
+        }
+        let store = media(MEDIA);
+        constructed(&store, Slot::A, edit, false);
+        valid(&store);
+        let atomic = match beside_valid {
+            MetadataOutcome::FormatMismatch => beside_valid,
+            _ => MetadataOutcome::Unsupported {
+                slot: Slot::A,
+                version: 0x8003,
+            },
+        };
+        assert_eq!(
+            cold(&store),
+            (atomic, 0),
+            "an atomic area keeps its refusal"
+        );
+    }
+}

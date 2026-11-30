@@ -700,7 +700,7 @@ fn every_payload_header_carries_the_tenure_session() {
 }
 
 /// Holds every write `control` captured past the first `seen`, returning the newly held tokens with their device starts.
-fn hold_new(control: &SimControl, seen: &mut usize) -> Vec<(CommandToken, u64)> {
+pub(super) fn hold_new(control: &SimControl, seen: &mut usize) -> Vec<(CommandToken, u64)> {
     let all = submitted(control, Operation::Write);
     let new = all[*seen..].to_vec();
     for (token, _) in &new {
@@ -803,7 +803,7 @@ fn a_crash_between_the_reset_writes_keeps_the_highest_root_and_the_next_attach_w
     }
 }
 
-fn storage_and_open(arena: &BufferArena<TestPlatform>, store: &Media) -> u64 {
+pub(super) fn storage_and_open(arena: &BufferArena<TestPlatform>, store: &Media) -> u64 {
     let storage = plain(2);
     let (disk, control) = over(store);
     let expected = crate::storage::upcoming_session();

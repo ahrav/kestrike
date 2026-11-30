@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, or the next incarnation's restart. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) is retired to the spare through [RB-retirement](RB-retirement.md) exit B, and every other refusal is escalated, with the volume retained and unchanged. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label, a shard the reconciler reads blocked, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -466,6 +466,15 @@ The code tells a volume of another format from a damaged one by the root pair:
   that finds a whole root of another version beside a valid root of this one; the owner's entry reads `unsupported`
   and the bring-up holds (`Exit::Held`, HOST-LOSS-KEEPS-VOLUME), with no request. A warm attach goes on to its load
   over such a root pair, and over an unreadable or invalid root, so a damaged root area holds no warm volume.
+- On a device of kind `nvme` or `hdd` whose atomic unit is below 4096 bytes the metadata area is admitted as
+  sealed blocks (`Area::new` in `storage/recovery/persisted.rs`), and a root write can tear in 512-byte sectors. On
+  such an area a root whose magic matches, whose version or recorded layout differs from this build's and whose crc
+  fails is a torn landing (`probe` in `storage/recovery/root.rs`; the maintainer's ruling Q013, by a panel): it
+  reads as an invalid root, the slot holds no root, and the cold attach decides over the other slot, so the entry
+  reads neither `unsupported` nor the mismatch of another recorded layout for it. Two slots that both read so wait
+  unformatted. A whole root of another version or of another recorded layout, whose crc checks, refuses as the two
+  items above and `MetadataOutcome::FormatMismatch` state, with no write. On `ebs` and on every area admitted as
+  atomic the two items above hold as written.
 - A whole root of another version beside a slot whose probe read failed is undecided: the unread slot may hold a
   valid root of this version. The attach, cold or warm, ends `MetadataOutcome::SlotUnreadable { slot }` at the
   failed slot, the owner's entry reads `entries.metadata` `slot-unreadable`, and the bring-up holds with no
@@ -491,7 +500,11 @@ The code tells a volume of another format from a damaged one by the root pair:
   `volume attach: Metadata(RootArea { unit: <bytes> })` (`start_up` in `host/serve.rs`), whose exit label in
   `entries.ended` is `fault`. `Area::new` checks the prefix against the unit first, so where the prefix is not a
   whole number of at least two blocks of that unit the text reads
-  `volume attach: Metadata(Layout { refusal: <reason>, unit: <bytes> })` with the same unit. The unit is the one
+  `volume attach: Metadata(Layout { refusal: <reason>, unit: <bytes> })` with the same unit. A device whose S2
+  verdict reads `Sealed` over a unit of 4096 bytes or more refuses `AreaRefusal::SealedUnit { unit }` ahead of
+  both, with the text `volume attach: Metadata(SealedUnit { unit: <bytes> })`; the SPDK driver gives `Sealed`
+  only for a unit below 4096 bytes on `nvme` and `hdd`, so this text marks attach facts that disagree with the
+  device's Identify data. The unit is the one
   `PersistenceProfile::derive` takes from the device's identify data (`storage/device/profile.rs`), so every
   incarnation and every standby that attaches the same volume refuses again.
 - The report carries the label and neither the slot nor the version. An entry that reads `entries.phase` held

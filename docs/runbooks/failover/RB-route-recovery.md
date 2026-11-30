@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported` or `foreign-format` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
@@ -86,7 +86,10 @@ No row reads this label or `foreign-format`. `load-refused` reads `entries.load_
 carries only beside `entries.metadata` `unloadable` (`Owner::report_entry_at` in `net/owner.rs`). An entry that reads
 `unsupported` refused its volume's root blocks: a root's version differs from this build's and its crc does not
 check, the mark a damaged version field leaves, or a whole root of another version stands beside a valid root of this
-one. The host holds the volume without formatting it. The shard counts in `shard-blocked` while the entry reads
+one. On an `nvme` or `hdd` device whose metadata area is admitted as sealed blocks, a root of another version or
+recorded layout whose crc fails is a torn write, reads as an invalid root and holds no attach (the maintainer's
+ruling Q013, by a panel), so there `unsupported` names a block of another version whose crc checks. The host holds
+the volume without formatting it. The shard counts in `shard-blocked` while the entry reads
 `entries.phase` held, and that row names its procedure directly: open
 [RB-blocker](RB-blocker.md#step-1-find-the-blocked-shard) at step 1 for the shard (index id
 `RB-unsupported-volume`); its steps 2 and 3 read the owner the shard record names and send the entry to

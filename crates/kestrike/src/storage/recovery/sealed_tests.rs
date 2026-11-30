@@ -1,8 +1,11 @@
+//! Constructed images model torn writes of a 4096-byte metadata block on a sealed area.
+
 use super::super::device::identify_fixture::{NVME_CD01, facts};
 use super::super::device::{BlockWrite, PersistenceProfile};
 use super::super::record::Crc32c;
 use super::super::seeded::SplitMix64;
 use super::block::{Layout, PLANT, Plant, Undecodable};
+use super::capture::CaptureEntry;
 use super::checkpoint::{Checkpoint, UNIT_LEN, UnitDamage, encode as encode_slot};
 use super::checkpoint_tests::{Fed, entries, outside};
 use super::delta::{BlockHole, Record, decode as decode_block};
@@ -82,7 +85,7 @@ fn root_block(layout: Layout, root: &Root, slot: Slot) -> Vec<u8> {
     bytes
 }
 
-fn reseal(bytes: &mut [u8]) {
+pub(crate) fn reseal(bytes: &mut [u8]) {
     let crc = Crc32c::detect();
     let mut running = crc.start();
     running.update(&bytes[..64]);
@@ -112,7 +115,9 @@ fn root_matrix(old: &[u8]) -> Result<[u32; 3], String> {
     Ok(seen)
 }
 
-fn unit_matrix(unit: usize) -> Result<[u32; 2], String> {
+pub(crate) type Units = Vec<Box<[u8; UNIT_LEN]>>;
+
+pub(crate) fn slot_images() -> [(u32, Units, Vec<CaptureEntry>); 2] {
     let crc = Crc32c::detect();
     let new_entries = entries(13);
     let old_entries: Vec<_> = (new_entries.iter().cloned())
@@ -128,37 +133,46 @@ fn unit_matrix(unit: usize) -> Result<[u32; 2], String> {
         (2, 2),
         "a count unit and one data unit"
     );
+    [(5, old, old_entries), (6, new, new_entries)]
+}
+
+pub(crate) fn unit_read(
+    torn: &[u8],
+    unit: usize,
+    (capture, image, kept): &(u32, Units, Vec<CaptureEntry>),
+) -> Result<bool, String> {
+    let mut fed = Fed::of_capture(image.len(), *capture);
+    for (at, whole) in image.iter().enumerate() {
+        fed.land(at, if at == unit { torn } else { &whole[..] });
+    }
+    let slot = fed.finish();
+    let damage = slot.damage.clone();
+    let load = slot.load();
+    match damage {
+        None if torn == &image[unit][..] && load == GuardedLoad::Warm(kept.clone()) => Ok(true),
+        Some(damage)
+            if matches!(
+                damage.first,
+                UnitDamage::Header { unit: at, .. } | UnitDamage::Chunk { unit: at }
+                    if at as usize == unit
+            ) && (&damage.failed, &damage.unread) == (&vec![unit as u32], &vec![])
+                && load == GuardedLoad::Warm(outside(kept, unit)) =>
+        {
+            Ok(false)
+        }
+        other => Err(format!("read as capture {capture}: {other:?}")),
+    }
+}
+
+fn unit_matrix(unit: usize) -> Result<[u32; 2], String> {
+    let images = slot_images();
     let mut seen = [0; 2];
     for mix in 0..MIXES {
-        let torn = landing(&old[unit][..], &new[unit][..], mix);
-        for (capture, image, kept) in [(5, &old, &old_entries), (6, &new, &new_entries)] {
-            let mut fed = Fed::of_capture(image.len(), capture);
-            for (at, whole) in image.iter().enumerate() {
-                fed.land(at, if at == unit { &torn } else { &whole[..] });
-            }
-            let slot = fed.finish();
-            let damage = slot.damage.clone();
-            let load = slot.load();
-            match damage {
-                None if torn == image[unit][..] && load == GuardedLoad::Warm(kept.clone()) => {
-                    seen[0] += 1
-                }
-                Some(damage)
-                    if matches!(
-                        damage.first,
-                        UnitDamage::Header { unit: at, .. } | UnitDamage::Chunk { unit: at }
-                            if at as usize == unit
-                    ) && (&damage.failed, &damage.unread) == (&vec![unit as u32], &vec![])
-                        && load == GuardedLoad::Warm(outside(kept, unit)) =>
-                {
-                    seen[1] += 1
-                }
-                other => {
-                    return Err(format!(
-                        "unit {unit} landing {mix} read as capture {capture}: {other:?}"
-                    ));
-                }
-            }
+        let torn = landing(&images[0].1[unit][..], &images[1].1[unit][..], mix);
+        for image in &images {
+            let whole = unit_read(&torn, unit, image)
+                .map_err(|read| format!("unit {unit} landing {mix} {read}"))?;
+            seen[usize::from(!whole)] += 1;
         }
     }
     Ok(seen)
