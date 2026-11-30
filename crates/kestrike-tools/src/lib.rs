@@ -50,6 +50,7 @@ pub mod red_green;
 mod restart;
 pub mod rust_text;
 pub mod rust_tokens;
+pub mod selector;
 pub mod shell;
 pub mod stream;
 #[cfg(target_os = "linux")]
