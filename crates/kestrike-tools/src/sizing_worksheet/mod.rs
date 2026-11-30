@@ -1,4 +1,4 @@
-//! The rules over the sizing worksheet and its inputs file.
+//! This module defines rules for the sizing worksheet and its inputs file.
 
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};
