@@ -12,15 +12,15 @@ pub(crate) struct Row {
     pub(crate) request: Request,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// `Closed` starts the next row whenever a slot is free, again from the first row with `cycle`; `Open` starts a row once the clock reaches `begin_us` plus its offset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
     Closed { cycle: bool },
     Open { begin_us: u64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// The loop keeps at most `concurrency` operations in flight. When `until_us` is set, operations start only before that deadline. When the clock reaches `cut_us`, the loop returns `Err` with `cut`. When `filling` is true, the first fill with an outcome other than `Acked` ends the loop with `Err`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Bounds {
     pub(crate) concurrency: usize,
     pub(crate) until_us: Option<u64>,
@@ -126,14 +126,13 @@ pub(crate) fn run(
                 return Err(Cut::new("a row past the clock"));
             }
             let due = |row: &Row| match mode {
-                Mode::Closed { .. } => Some(None),
+                Mode::Closed { .. } => Some(at),
                 Mode::Open { begin_us } => begin_us
                     .checked_add(row.offset_us?)
-                    .filter(|&due| due <= at)
-                    .map(Some),
+                    .filter(|&due| due <= at),
             };
-            let (intended, request) = if let Some((intended, fill)) = answers.pop_front() {
-                (Some(intended), fill)
+            let (intended_us, request) = if let Some(answer) = answers.pop_front() {
+                answer
             } else if let Some((due, row)) = row.and_then(|row| Some((due(&row)?, row))) {
                 next += 1;
                 (due, row.request)
@@ -143,7 +142,7 @@ pub(crate) fn run(
             let (id, start_us) = (ids, at);
             let flight = Flight {
                 id,
-                intended_us: intended.unwrap_or(start_us),
+                intended_us,
                 start_us,
                 request,
             };
