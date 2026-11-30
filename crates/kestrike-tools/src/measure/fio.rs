@@ -413,7 +413,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     for (measure, value, low, high) in rates {
         lines.push(Line::clamped(measure, Unit::Count, value, low, high));
     }
-    Ok(Verdict::new(&MEASURES, lines, Vec::new()))
+    Ok(Verdict::new(workload.kind(), &MEASURES, lines, Vec::new()))
 }
 
 #[cfg(test)]

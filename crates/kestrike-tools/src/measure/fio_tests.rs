@@ -210,11 +210,8 @@ fn a_split_whose_sizes_are_no_multiples_of_the_smallest_starts_with_a_block_of_n
 #[test]
 fn the_made_output_gives_the_seven_raw_lines() {
     let verdict = judge(&made(), OUTPUT.as_bytes()).expect("the output is judged");
-    let lines: Vec<String> = verdict
-        .lines()
-        .iter()
-        .map(|line| line.render("made"))
-        .collect();
+    let text = verdict.text();
+    let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines,
         [

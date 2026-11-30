@@ -7,17 +7,19 @@
 //! `"command_us":N` for `restart` and `refill`) and closed by `{"phase":NAME,"end_us":N}`. Between
 //! the two stand rows `[intended_us,start_us,end_us,op,key,bytes,outcome]`. Each JSON value starts
 //! at the first byte of its line and ends immediately before the line feed. The reader accepts
-//! JSON white space between tokens.
+//! JSON white space between tokens. Every line, the header and the phase lines included, holds at
+//! most [`LINE_MAX_BYTES`] bytes ahead of its line feed, white space counted; the reader refuses a
+//! longer line at its number before parsing it.
 //!
 //! All timestamps use the same monotonic clock. Each phase present in an accepted file appears
 //! once and closes with `previous.end_us <= begin_us <= end_us`. A commanded phase satisfies
-//! `previous.end_us <= command_us <= end_us`. Each row in a phase satisfies
+//! `previous.end_us <= begin_us <= command_us <= end_us`. Each row in a phase satisfies
 //! `origin <= intended_us <= start_us <= end_us` and
 //! `begin_us <= end_us <= phase.end_us`, where `origin` is `command_us` in a commanded phase and
-//! `begin_us` in the others. A row of `load`, `saturation` or `refill` has
-//! `intended_us == start_us`. Each fill of `steady` or `restart` follows a get miss of its key and
-//! `intended_us` that ended by the fill's `start_us`. A valid file may end after any phase closes,
-//! and a header alone is a valid file.
+//! `begin_us` in the others. A row of `load` or `refill` and a get of `saturation` have
+//! `intended_us == start_us`. Each fill of `steady`, `saturation` or `restart` answers a get miss
+//! of its key and `intended_us` in its phase that ended by the fill's `start_us`. A valid file may
+//! end after any phase closes, and a header alone is a valid file.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -276,7 +278,8 @@ impl Samples {
                     if row.intended_us < phase.command_us.unwrap_or(phase.begin_us) {
                         return Err(refuse(Problem::EarlyIntent));
                     }
-                    if phase.name.closed_loop() && row.intended_us != row.start_us {
+                    let answers = row.op == Op::Fill && phase.name == PhaseName::Saturation;
+                    if phase.name.closed_loop() && !answers && row.intended_us != row.start_us {
                         return Err(refuse(Problem::LateStart));
                     }
                     current.phase.rows.push(row);
@@ -352,10 +355,11 @@ enum PhaseLine {
     End(PhaseName, u64),
 }
 
-/// An open-loop fill requires a get miss with matching `key` and `intended_us` and
-/// `end_us <= fill.start_us`. `unanswered_fill` returns the row index of the first violation.
+/// A fill of `steady`, `saturation` or `restart` requires a get miss with matching `key` and
+/// `intended_us` and `end_us <= fill.start_us`. `unanswered_fill` returns the row index of the
+/// first violation.
 fn unanswered_fill(phase: &Phase) -> Option<usize> {
-    if phase.name.closed_loop() {
+    if matches!(phase.name, PhaseName::Load | PhaseName::Refill) {
         return None;
     }
     let mut misses: HashMap<(u64, u64), u64> = HashMap::new();

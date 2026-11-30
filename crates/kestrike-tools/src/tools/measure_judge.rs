@@ -50,7 +50,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             return 2;
         }
     };
-    let (verdict, kind) = match judged(&paths) {
+    let verdict = match judged(&paths) {
         Ok(judged) => judged,
         Err(reason) => {
             let _ = writeln!(err, "{NAME}: {reason}");
@@ -60,10 +60,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     for note in verdict.notes() {
         let _ = writeln!(err, "{NAME}: {note}");
     }
-    let lines = verdict.lines().iter();
-    let text: String = lines
-        .map(|line| format!("{}\n", line.render(&kind)))
-        .collect();
+    let text = verdict.text();
     let written = io::stdout()
         .as_fd()
         .try_clone_to_owned()
@@ -77,7 +74,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     }
 }
 
-fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
+fn judged(paths: &Paths) -> Result<Verdict, String> {
     let named = |path: &Path, reason: String| format!("{path:?}: {reason}");
     let read = |path: &Path, limit| input::file(path, limit).map_err(|reason| named(path, reason));
     let bytes = read(&paths.workload, FILE_MAX_BYTES)?;
@@ -105,10 +102,12 @@ fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
         }
     };
     let verdict = match &targets {
-        Some(targets) => verdict.select(targets),
+        Some(targets) => verdict
+            .select(targets)
+            .map_err(|refusal| named(&paths.input, refusal.to_string()))?,
         None => verdict,
     };
-    Ok((verdict, workload.kind().to_owned()))
+    Ok(verdict)
 }
 
 fn arguments(args: &[OsString]) -> Result<Paths, String> {

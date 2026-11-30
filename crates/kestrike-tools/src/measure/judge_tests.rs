@@ -1,4 +1,4 @@
-use super::{Line, MEASURES, Refusal, Unit, Verdict, judge, judge_within};
+use super::{Line, MEASURES, Refusal, Unit, Verdict, acknowledged, judge, judge_within};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::samples::{PhaseName, Samples};
 use crate::measure::targets::Targets;
@@ -438,13 +438,21 @@ fn a_measure_of_more_rows_than_its_limit_is_refused_wherever_it_is_counted() {
 fn a_targets_file_with_two_rows_keeps_two_lines_and_an_empty_one_keeps_none() {
     let two = r#"{"kind":"made","targets":[{"target":"made.origin-load"},{"target":"made.hit-latency-p50"}]}"#;
     let targets = Targets::read(two.as_bytes(), "made").expect("the targets read");
-    let verdict = made().verdict().expect("judged").select(&targets);
+    let verdict = made()
+        .verdict()
+        .expect("judged")
+        .select(&targets)
+        .expect("kinds match");
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
     assert_eq!(names, ["hit-latency-p50", "origin-load"]);
     assert!(noted(&verdict, "\"made.refill-time\": left out"));
     assert!(!noted(&verdict, "\"made.origin-load\": left out"));
     let empty = Targets::read(br#"{"kind":"made","targets":[]}"#, "made").expect("reads");
-    let verdict = made().verdict().expect("judged").select(&empty);
+    let verdict = made()
+        .verdict()
+        .expect("judged")
+        .select(&empty)
+        .expect("kinds match");
     assert!(verdict.lines().is_empty());
     assert_eq!(
         verdict
@@ -569,4 +577,69 @@ fn origin_load_counts_every_fill_row_of_the_span_whatever_its_outcome() {
     assert_eq!(origin_load(&refused), count(1));
     let line = first_recovered(&refused);
     assert!(line.contains("\"value\": 0.199950"), "{line}");
+}
+
+#[test]
+fn the_restart_index_holds_only_fills_inside_the_span_on_population_keys() {
+    let mut made = made();
+    made.rows(3)
+        .push(row(10_000_051, 10_100_000, "fill", 4, LARGE, "acked"));
+    let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+    let restart = samples.phase(PhaseName::Restart).expect("a restart phase");
+    let command = restart
+        .command_us()
+        .expect("a restart phase holds command_us");
+    let span_end = u128::from(command) + u128::from(workload().restart_span_s()) * 1_000_000;
+    let filled = acknowledged(restart, span_end, workload().population_objects());
+    let mut keys: Vec<(u64, u64)> = filled.into_iter().collect();
+    keys.sort_unstable();
+    assert_eq!(keys, [(2, 7_150_000)]);
+}
+
+#[test]
+fn targets_of_another_kind_are_refused_by_select_an_empty_list_included() {
+    for text in [
+        r#"{"kind":"other","targets":[{"target":"other.origin-load"}]}"#,
+        r#"{"kind":"other","targets":[]}"#,
+    ] {
+        let targets = Targets::read(text.as_bytes(), "other").expect("the targets read");
+        let verdict = made().verdict().expect("judged");
+        assert_eq!(verdict.select(&targets), Err(Refusal::Kind));
+    }
+}
+
+#[test]
+fn a_left_out_note_escapes_control_characters_of_the_kind() {
+    let kind = "a\nb\u{85}c\u{2028}d\u{7f}";
+    let text = r#"{"kind":"a\nb\u0085c\u2028d\u007f","targets":[]}"#;
+    let targets = Targets::read(text.as_bytes(), kind).expect("the targets read");
+    let mut verdict = made().verdict().expect("judged");
+    verdict.kind = kind.to_owned();
+    let verdict = verdict.select(&targets).expect("the kinds match");
+    let notes: Vec<&String> = verdict
+        .notes()
+        .iter()
+        .filter(|note| note.contains("left out"))
+        .collect();
+    assert_eq!(notes.len(), MEASURES.len());
+    for note in notes {
+        assert!(
+            !note.contains(['\n', '\u{85}', '\u{2028}', '\u{7f}']),
+            "{note}"
+        );
+        assert!(
+            note.starts_with(r#""a\nb\u{85}c\u{2028}d\u{7f}."#),
+            "{note}"
+        );
+    }
+}
+
+#[test]
+fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
+    let verdict = made().verdict().expect("judged");
+    let text = verdict.text();
+    assert_eq!(text.lines().count(), verdict.lines().len());
+    for (written, line) in text.lines().zip(verdict.lines()) {
+        assert_eq!(written, line.render("made"));
+    }
 }
