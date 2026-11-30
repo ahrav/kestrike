@@ -4054,26 +4054,38 @@ fn running(kind: crate::failover::report::RecoveryKind) -> hosts::HeldRecovery {
 }
 
 /// Whether s3's owner H0 holds a fresh activation of s3 and H0's last accepted report carries s3 in phase `Held`.
-/// The hold is member 0's own: another member's `Fresh` hold of s3 does not count.
+/// The hold is an activation's by its mark (`Held::activation`), whichever kind it reports, and it is member 0's
+/// own: another member's activation hold of s3 does not count.
 fn s3_fresh_held_by_h0(fleet: &Fleet<'_>) -> bool {
-    let fresh = |(of, held): &(usize, super::volumes::Held)| {
-        *of == 0 && held.kind == crate::failover::report::RecoveryKind::Fresh
-    };
+    let fresh = |(of, held): &(usize, super::volumes::Held)| *of == 0 && held.activation;
     fleet.cells[hosts::FAULTED].held.iter().any(fresh) && fleet.hosts[0].held.contains(&4)
 }
 
-/// [`s3_fresh_held_by_h0`] fires when H0 holds s3 with kind `Fresh` and H0's report carries s3, and in no case that
-/// alters one of the three conditions: the `Fresh` hold is H1's, H0's hold is a restart's, or H0's report carries
-/// s0 in place of s3. Two holds that meet the member and the kind between them fire nothing either: H1's `Fresh`
-/// hold beside H0's held restart.
+/// [`s3_fresh_held_by_h0`] fires when H0 holds s3 as an activation's hold and H0's report carries s3, and in no case
+/// that alters one of the three conditions: the activation's hold is H1's, H0's hold is a restart's, or H0's report
+/// carries s0 in place of s3. Two holds that meet the member and the mark between them fire nothing either: H1's
+/// activation hold beside H0's held restart. The trigger reads the mark and not the kind: it fires on the hold of a
+/// retry that ran the restart sequence, and not on a hold of kind `Fresh` that is no activation's.
 #[test]
 fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report() {
     use super::volumes::Held;
-    let (fresh, restart) = (Held::of_fresh(None), Held::of_restart(None));
+    use crate::host::Role;
+    let fresh = Held::of_activation(Role::Fresh, None);
+    let (retry, restart) = (
+        Held::of_activation(Role::Restart, None),
+        Held::of_restart(None),
+    );
     // Each case: the members' holds of s3, the shard H0's report carries in phase `Held`, and whether the trigger
     // fires.
     let cases = [
         ("H0's fresh hold in its report", vec![(0, fresh)], 4, true),
+        ("H0's retry hold in its report", vec![(0, retry)], 4, true),
+        (
+            "H0's hold of kind Fresh that is no activation's",
+            vec![(0, Held::of_role(Role::Fresh, None))],
+            4,
+            false,
+        ),
         ("H1's fresh hold", vec![(1, fresh)], 4, false),
         ("H0's held restart", vec![(0, restart)], 4, false),
         (
@@ -4098,6 +4110,67 @@ fn the_fresh_hold_trigger_fires_only_on_h0_s_own_fresh_hold_of_s3_in_its_report(
         fleet.hosts[0].held = vec![reported];
         assert_eq!(s3_fresh_held_by_h0(&fleet), fires, "{case}");
     }
+}
+
+/// A hold reports the kind of the sequence its incarnation's role read chose (`Held::of_role`): `Fresh` for the fresh
+/// role and `Restart` for the restart role. The production readers of the kind depend on it for a restart's
+/// refusals: an unknown bump reads as the held restart's part only under kind `Restart`, and a device step of the
+/// lineage arm is promoted to kind `Lineage` only from an attempt that started as a restart. The mark that a hold is
+/// an activation's changes no field of the recovery the hold reports.
+#[test]
+fn a_hold_reports_the_kind_of_the_sequence_its_role_read_chose() {
+    use super::volumes::Held;
+    use crate::failover::report::{RecoveryKind, RecoveryRefusal};
+    use crate::failover::restart::{Check, Failed, Lineage, Refused};
+    use crate::host::Role;
+    use crate::storage::store::StoreError;
+    let record = crate::failover::restart::tests::shard_record(1);
+    let refusal = |check: Check| {
+        RecoveryRefusal::from(&Refused {
+            check,
+            flip: None,
+            recovery: Some(crate::failover::retire::Target::of(&record)),
+        })
+    };
+    let part = |held: Held| held.status().recovery(0);
+    let kind = |held: Held| part(held).kind;
+    assert_eq!(
+        kind(Held::of_role(Role::Fresh, None)),
+        Some(RecoveryKind::Fresh)
+    );
+    assert_eq!(
+        kind(Held::of_role(Role::Restart, None)),
+        Some(RecoveryKind::Restart)
+    );
+    let bump = Some(refusal(Check::Bump(StoreError::Unknown)));
+    assert!(part(Held::of_role(Role::Restart, bump)).unknown_bump_hold());
+    let arm = Some(refusal(Check::Lineage(Lineage::Register(Failed(None)))));
+    assert_eq!(
+        kind(Held::of_role(Role::Restart, arm)),
+        Some(RecoveryKind::Lineage)
+    );
+    let holds = [
+        (Role::Fresh, None),
+        (Role::Restart, None),
+        (Role::Restart, bump),
+        (Role::Restart, arm),
+    ];
+    for (role, refusal) in holds {
+        let (plain, marked) = (
+            Held::of_role(role, refusal),
+            Held::of_activation(role, refusal),
+        );
+        assert!(!plain.activation && marked.activation, "{role:?}");
+        assert_eq!(part(plain), part(marked), "{role:?} {refusal:?}");
+    }
+}
+
+/// `host::recover` runs no sequence for a waiting role, and only a sequence ends `Exit::Held`, so no hold is built
+/// from such a role.
+#[test]
+#[should_panic(expected = "ran no sequence and holds nothing")]
+fn a_hold_is_built_from_no_waiting_role() {
+    let _ = super::volumes::Held::of_role(crate::host::Role::Unnamed, None);
 }
 
 /// A fresh activation that succeeds while its fencer keeps a command holds as a held restart does. s3's volume is
@@ -4219,10 +4292,12 @@ fn s3_fresh_held_by_the_returned_h0(fleet: &Fleet<'_>) -> bool {
         && s3_fresh_held_by_h0(fleet)
 }
 
-/// A hold after the crash of a held fresh activation's host carries its own kind. On the script of
-/// [`fresh_hold_then_crash`] the replacement's device keeps one more command while H0 is down, so the retry H0's
-/// return runs holds again, with recovery kind `Fresh`; once H0's report carries that hold, the held process's
-/// rerun retries the activation, which bumps to `E = 3` and serves s3 cold, once.
+/// A hold after the crash of a held fresh activation's host carries the kind of the sequence its own incarnation
+/// ran. On the script of [`fresh_hold_then_crash`] the replacement's device keeps one more command while H0 is down,
+/// so the retry H0's return runs holds again. That retry read the restart role at `E = 1` and ran the restart
+/// sequence, so its hold reports recovery kind `Restart` where the first hold reported `Fresh`; it is still the
+/// activation's hold, so once H0's report carries it, the held process's rerun retries the activation, which bumps
+/// to `E = 3` and serves s3 cold, once.
 #[test]
 fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_the_activation() {
     use crate::failover::report::RecoveryKind;
@@ -4242,7 +4317,7 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
     let report = scripted(&Config::lost_alone(1), script);
     assert_eq!(
         h0_held_kinds(&report),
-        [Some(RecoveryKind::Fresh), Some(RecoveryKind::Fresh)]
+        [Some(RecoveryKind::Fresh), Some(RecoveryKind::Restart)]
     );
     let shard = hosts::FAULTED as u32 + 1;
     assert_eq!(report.volumes.cold, [shard]);
@@ -4255,34 +4330,169 @@ fn a_held_fresh_activation_that_holds_again_after_its_host_s_return_reruns_as_th
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
-/// `Fleet::rerun_held` reads a held fresh activation from the hold's own kind and the record. A hold of kind `Fresh`
-/// of the member the record names owner, over the cell's active volume, reruns as the activation's retry and
-/// queues no restart; the same hold of a member the record names no owner reruns as a held process's restart, whose
-/// role read finds the role the record gives it.
+/// A retry's hold that ends at its host's crash keeps the activation due, as a first activation's hold does. The
+/// script is the one of `a_fresh_activation_whose_confirm_reply_is_unknown_after_its_bump_runs_again_and_serves_cold`,
+/// whose activation ends `Rerun(Unactivated)` after its bump, and the replacement's device then keeps one command of
+/// the retry's fencer. The retry read the restart role at `E = 1`, so it bumps to `E = 2` and holds with kind
+/// `Restart`, and H0 crashes once its report carries that hold. The replacement never attached, so H0's return two
+/// rounds later runs the activation's retry in place of a restart of s3: it bumps to `E = 3` and serves the shard
+/// cold, once, and the zone log records no restart of s3.
+#[test]
+fn a_held_retry_whose_host_crashes_retries_again_on_the_host_s_return_and_serves_cold() {
+    use crate::failover::report::RecoveryKind;
+    let mut script = Scenario::LostAlone.episodes(false);
+    // The activation's writes are H0's next three: the enrollment, the bump and the Confirm.
+    let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
+    script.extend(writes.map(|arm| Episode {
+        trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
+        scope: vec![0],
+        action: Action::StoreWrite(arm),
+        heal: None,
+    }));
+    script.push(Episode {
+        trigger: Trigger::When(|fleet| fleet.cells[hosts::FAULTED].fresh_unread.is_some()),
+        scope: Vec::new(),
+        action: Action::KeepCommand(hosts::FAULTED),
+        heal: None,
+    });
+    script.push(Episode {
+        trigger: Trigger::When(s3_fresh_held_by_h0),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: Some(2),
+    });
+    let report = scripted(&Config::lost_alone(1), script);
+    assert_eq!(h0_held_kinds(&report), [Some(RecoveryKind::Restart)]);
+    let shard = hosts::FAULTED as u32 + 1;
+    let restarted = (report.zones.restarts.iter()).any(|&(of, ..)| of == shard);
+    assert!(!restarted, "{:?}", report.zones.restarts);
+    let volumes = &report.volumes;
+    assert_eq!(
+        (&volumes.cold, &volumes.fresh_refused),
+        (&vec![shard], &vec![])
+    );
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!((last.owner.get(), last.attempts), (H0, 3));
+    let s3 = &report.shards[hosts::FAULTED];
+    let served = s3.recoveries.last().expect("the replacement's recovery");
+    assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
+    assert_eq!(report.verdicts.one_owner, Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// A retry that holds at a refusal seals the refusal under the kind of the sequence that refused. The script is the
+/// one of `a_fresh_activation_whose_confirm_reply_is_unknown_after_its_bump_runs_again_and_serves_cold` with one more
+/// arm: the retry's own bump, H0's next write, times out uncommitted with its outcome unknown. The retry read the
+/// restart role at `E = 1`, and a restart whose bump's reply is unknown refuses with a recovery hint, so
+/// `host::recover` ends `Exit::Held`. H0's report seals the held restart's part: kind `Restart`, refused at the bump,
+/// next step `Hold`, with its recovery slot held. No refusal of the fresh sequence reads next step `Hold`, so a
+/// `Fresh` label on this part is one the report's mapping never builds. Once H0's report carries the hold, the held
+/// process's rerun retries the activation, which bumps to `E = 2` and serves s3 cold, once.
+#[test]
+fn a_retry_whose_restart_bump_is_unknown_holds_as_a_restart_and_its_rerun_serves_cold() {
+    use crate::failover::report::{RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome};
+    let mut script = Scenario::LostAlone.episodes(false);
+    // The activation's writes are H0's next three, the enrollment, the bump and the Confirm, and the retry's bump is
+    // the fourth.
+    let writes = [
+        Arm::Pass,
+        Arm::Pass,
+        Arm::Timeout { commit: false },
+        Arm::Timeout { commit: false },
+    ];
+    script.extend(writes.map(|arm| Episode {
+        trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
+        scope: vec![0],
+        action: Action::StoreWrite(arm),
+        heal: None,
+    }));
+    script.push(Episode {
+        trigger: Trigger::When(s3_fresh_held_by_h0),
+        scope: Vec::new(),
+        action: Action::Rerun(hosts::FAULTED),
+        heal: None,
+    });
+    let report = scripted(&Config::lost_alone(1), script);
+    let held = held_recoveries(&report, H0, 4);
+    let [(_, recovery, slot)] = held[..] else {
+        panic!("one start of H0's held entry for s3: {held:?}")
+    };
+    assert_eq!(
+        recovery,
+        (
+            Some(RecoveryKind::Restart),
+            Some(RecoveryOutcome::Refused),
+            Some(RecoveryCheck::Bump),
+            Some(RecoveryNext::Hold),
+        )
+    );
+    assert_eq!(
+        slot,
+        Some(Gauge::known(1, 1)),
+        "the held retry holds the recovery slot"
+    );
+    let shard = hosts::FAULTED as u32 + 1;
+    let volumes = &report.volumes;
+    assert_eq!(
+        (&volumes.cold, &volumes.fresh_refused),
+        (&vec![shard], &vec![])
+    );
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    let s3 = &report.shards[hosts::FAULTED];
+    let served = s3.recoveries.last().expect("the replacement's recovery");
+    assert_eq!((served.host, served.sweep), (last.owner, Some((0, 0))));
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
+/// `Fleet::rerun_held` reads a held fresh activation from the hold's mark (`Held::activation`) and the record, and
+/// not from the kind the hold reports. An activation's hold of the member the record names owner, over the cell's
+/// active volume, reruns as the activation's retry and queues no restart, whether its incarnation read the fresh
+/// role or, as a retry after the activation's bump does, the restart role. The same hold of a member the record
+/// names no owner reruns as a held process's restart, whose role read finds the role the record gives it, and so
+/// does the owner's hold of kind `Fresh` that is no activation's.
 #[test]
 fn a_fresh_hold_reruns_as_the_activation_only_for_the_member_the_record_names_owner() {
+    use super::volumes::Held;
+    use crate::host::Role;
     let config = Config::host_loss(1);
+    for role in [Role::Fresh, Role::Restart] {
+        let (mut fleet, _draws) = hosted(&config);
+        let at = 0;
+        let record = fleet.record_now(at);
+        let owner = fleet.member_of(record.owner).expect("the owner's member");
+        assert_eq!(fleet.cells[at].placement.volume, record.active);
+        fleet.round = 5;
+        fleet.held(at, owner, Held::of_activation(role, None));
+        fleet.rerun_held(at);
+        assert_eq!(
+            fleet.cells[at].fresh_unread,
+            Some((4, record.active, owner)),
+            "the owner's activation hold that read {role:?}"
+        );
+        assert!(!fleet.refused.contains_key(&(at, owner)), "{role:?}");
+
+        let other = (owner + 1) % fleet.topology.members.len();
+        fleet.cells[at].held.clear();
+        fleet.cells[at].fresh_unread = None;
+        fleet.held(at, other, Held::of_activation(role, None));
+        fleet.rerun_held(at);
+        assert_eq!(fleet.cells[at].fresh_unread, None, "{role:?}");
+        assert_eq!(fleet.refused.get(&(at, other)), Some(&(4, true)));
+    }
+
     let (mut fleet, _draws) = hosted(&config);
     let at = 0;
     let record = fleet.record_now(at);
     let owner = fleet.member_of(record.owner).expect("the owner's member");
-    assert_eq!(fleet.cells[at].placement.volume, record.active);
     fleet.round = 5;
-    fleet.held(at, owner, super::volumes::Held::of_fresh(None));
+    fleet.held(at, owner, Held::of_role(Role::Fresh, None));
     fleet.rerun_held(at);
     assert_eq!(
-        fleet.cells[at].fresh_unread,
-        Some((4, record.active, owner))
+        fleet.cells[at].fresh_unread, None,
+        "a hold of kind Fresh that is no activation's"
     );
-    assert!(!fleet.refused.contains_key(&(at, owner)));
-
-    let other = (owner + 1) % fleet.topology.members.len();
-    fleet.cells[at].held.clear();
-    fleet.cells[at].fresh_unread = None;
-    fleet.held(at, other, super::volumes::Held::of_fresh(None));
-    fleet.rerun_held(at);
-    assert_eq!(fleet.cells[at].fresh_unread, None);
-    assert_eq!(fleet.refused.get(&(at, other)), Some(&(4, true)));
+    assert_eq!(fleet.refused.get(&(at, owner)), Some(&(4, true)));
 }
 
 /// H3, the owner of s3 alone, crashes and returns two rounds later, before a suspicion, under an outage of its own
@@ -8402,8 +8612,11 @@ fn a_hold_with_no_refusal_is_a_device_hold_on_any_device_state() {
 
     let (mut fleet, _draws) = hosted(&config);
     let bump = restart_refusal(&fleet, at, Check::Bump(StoreError::Unknown));
-    let kinds: [fn(Option<crate::failover::report::RecoveryRefusal>) -> Held; 3] =
-        [Held::of_restart, Held::of_fresh, Held::of_takeover];
+    let kinds: [fn(Option<crate::failover::report::RecoveryRefusal>) -> Held; 3] = [
+        Held::of_restart,
+        |refusal| Held::of_activation(crate::host::Role::Fresh, refusal),
+        Held::of_takeover,
+    ];
     for unrefused in kinds {
         for device in [Device::Up, Device::Stalled] {
             fleet.cells[at].device = Device::Up;
