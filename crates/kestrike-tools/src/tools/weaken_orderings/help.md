@@ -180,7 +180,19 @@ which every `mod` stands before a name and a brace group; a name stands
 directly behind every `mod` among the invocation's tokens; and each
 `mod` there before a like name has that brace form, a like name being
 one equal to the module's once U+212A reads as `K`, or any name outside
-ASCII where the module's is one. The cleared path is compared as written, so
+ASCII where the module's is one. The items of the crate root are those of
+`crates/kestrike/src/mod.rs` and of each root wrapper, the files
+`lib.rs` and `worker.rs` beside it, which the lookup holds as a fixed
+list. In a wrapper the one item invocation that reads exactly
+`::core::include!("mod.rs");` is cleared, and every other item
+invocation of a wrapper counts with those of `mod.rs`. A module counted
+once at the crate root is followed only where each wrapper can be read,
+holds that include once as its one item invocation, and declares at its
+top a module of no like name. The lookup evaluates no `cfg` in a wrapper
+either: the declaration `lib.rs` holds under `cfg(any())` is a
+declaration and no invocation, and it counts by its name. A wrapper that
+the token reader refuses ends the lookup as a module file does. The
+cleared path is compared as written, so
 the lookup takes `::core` for the standard crate, under a root's
 `extern crate .. as core` and a dependency renamed to `core` alike. An
 invocation counts under any `cfg`, which the lookup leaves unevaluated.

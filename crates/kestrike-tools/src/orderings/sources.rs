@@ -415,6 +415,10 @@ type Forms = Vec<(String, bool)>;
 /// renamed to `core`, `::core::compile_error` still matches by its spelling.
 const CLEARED: [&str; 1] = ["::core::compile_error"];
 
+/// The files of the crate's source directory that take the root module's items in with
+/// `::core::include!("mod.rs");`. Each item of a wrapper is an item of the crate root.
+const WRAPPERS: [&str; 2] = ["lib.rs", "worker.rs"];
+
 /// The declarations, macros and path attributes of one module file's tokens.
 #[derive(Default)]
 struct Declarations {
@@ -431,6 +435,8 @@ struct Declarations {
     /// opaque macro invocation that starts an item of that module. An invocation is opaque unless
     /// its path stands on [`CLEARED`] and its tokens hold no `mod`.
     opaque: BTreeMap<String, Vec<Forms>>,
+    /// The count of item invocations at the top that read `::core::include!("mod.rs");`.
+    splices: usize,
 }
 
 fn keyword(source: &str, entry: &Entry, word: &str) -> bool {
@@ -701,6 +707,28 @@ fn kept_tokens(source: &str) -> Result<Rc<Tokens>, rust_tokens::Refusal> {
     })
 }
 
+thread_local! {
+    static KEPT_WRAPPERS: RefCell<VecDeque<(String, Rc<Declarations>)>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+/// Each thread caches declarations by root wrapper text. A hit reuses the cached declarations. At
+/// capacity (`WRAPPERS.len()`), a successful miss evicts the oldest insertion.
+fn wrapper_items(text: &str) -> Result<Rc<Declarations>, rust_tokens::Refusal> {
+    KEPT_WRAPPERS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some((_, found)) = kept.iter().find(|(held, _)| held == text) {
+            return Ok(found.clone());
+        }
+        let found = Rc::new(declarations(text, None)?);
+        if kept.len() == WRAPPERS.len() {
+            kept.pop_front();
+        }
+        kept.push_back((text.to_owned(), found.clone()));
+        Ok(found)
+    })
+}
+
 fn declarations(
     source: &str,
     production: Option<&str>,
@@ -777,6 +805,15 @@ fn declarations(
                             let module = found.opaque.entry(prefix.join("::")).or_default();
                             module.push(forms);
                         }
+                        let spliced = prefix.is_empty()
+                            && path == "::core::include"
+                            && bracket(items[held].1) == Some(Bracket::Parenthesis)
+                            && matches!(inside.as_slice(), [only]
+                                if source[entries[*only].range()] == *"\"mod.rs\"")
+                            && items
+                                .get(held + 1)
+                                .is_some_and(|(_, next)| sign(source, next, ";"));
+                        found.splices += usize::from(spliced);
                     }
                     let marked = inside.iter().any(|&index| {
                         let entry = &entries[index];
@@ -1062,7 +1099,9 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
 /// occurrence of that name in the invocation has that form. All other combinations of matching
 /// declarations and opaque invocations yield `None`. The walk uses tokens as written, including
 /// `cfg` attributes and macro invocations. The walk returns a newly reached file before reading its
-/// declarations if the path is exhausted on entry.
+/// declarations if the path is exhausted on entry. At the crate root the walk follows a unique match
+/// when each file of [`WRAPPERS`] is readable, holds `::core::include!("mod.rs");` as its one item
+/// invocation, and gives each module at its top another name than the match.
 ///
 /// # Errors
 ///
@@ -1085,6 +1124,7 @@ pub fn module_file(
     let mut home = CRATE.to_owned();
     let mut path = under(&home, "mod.rs");
     let mut by_path = false;
+    let mut at_root = true;
     loop {
         let Some(text) = text_at(&path)? else {
             return Ok(None);
@@ -1174,6 +1214,26 @@ pub fn module_file(
                 1 if opaque.is_empty() => {}
                 _ => return Ok(None),
             }
+            if at_root && prefix.is_empty() {
+                for wrapper in WRAPPERS {
+                    let file = under(CRATE, wrapper);
+                    let Some(text) = text_at(&file)? else {
+                        return Ok(None);
+                    };
+                    let held = wrapper_items(&text).map_err(|refusal| no_rust(&file, &refusal))?;
+                    let named = |declaration: &Declaration| {
+                        declaration.scoped
+                            && declaration.prefix.is_empty()
+                            && alike(&declaration.name)
+                    };
+                    if held.opaque.get("").map_or(0, Vec::len) != 1
+                        || held.splices != 1
+                        || held.items.iter().any(named)
+                    {
+                        return Ok(None);
+                    }
+                }
+            }
             names = rest;
             if let Some(on) = inline {
                 pathed |= on;
@@ -1213,6 +1273,7 @@ pub fn module_file(
         home = next;
         path = chosen;
         by_path = moved_here;
+        at_root = false;
     }
 }
 
