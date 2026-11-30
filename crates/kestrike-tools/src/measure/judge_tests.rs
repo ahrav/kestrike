@@ -461,7 +461,7 @@ fn a_span_of_fewer_microseconds_than_parts_keeps_its_bounds_around_its_value() {
     let line = line.expect("the line stands");
     assert_eq!(
         (line.value(), line.low(), line.high()),
-        (3_000_000, 0, 7_000_000)
+        (3_000_000, 0, 10_000_000)
     );
 }
 

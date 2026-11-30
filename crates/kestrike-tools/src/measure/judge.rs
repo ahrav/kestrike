@@ -269,20 +269,15 @@ impl Tally {
                 .push(format!("{name}: phase {word} spans no time"));
             return Ok(());
         }
-        let edges: Vec<u128> = (0..=10).map(|part| begin + part * span / 10).collect();
         let mut parts = [0u128; 10];
         let mut total = 0u128;
         for row in rows {
-            let at = edges.partition_point(|&edge| edge <= u128::from(row.end_us()));
-            parts[at.saturating_sub(1).min(9)] += u128::from(row.bytes());
+            let offset = u128::from(row.end_us()).saturating_sub(begin);
+            let at = usize::try_from(offset * 10 / span).map_or(9, |at| at.min(9));
+            parts[at] += u128::from(row.bytes());
             total += u128::from(row.bytes());
         }
-        let rates: Vec<u128> = parts
-            .iter()
-            .zip(edges.windows(2))
-            .filter(|(_, edge)| edge[1] > edge[0])
-            .map(|(bytes, edge)| bytes * MICROS / (edge[1] - edge[0]))
-            .collect();
+        let rates = parts.map(|bytes| bytes * MICROS * 10 / span);
         let low = rates.iter().copied().min().unwrap_or(0);
         let high = rates.iter().copied().max().unwrap_or(0);
         let value = total * MICROS / span;
