@@ -1024,6 +1024,17 @@ impl<'t> Table<'t> {
         })
     }
 
+    /// Whether `=>` directly follows the group at `holder` in its own group, as it follows the matcher
+    /// of a `macro_rules!` arm.
+    fn matcher(&self, holder: usize) -> bool {
+        let entries = self.tokens.entries();
+        let Some(Token::Group { close, .. }) = self.entry(holder).map(Entry::kind) else {
+            return false;
+        };
+        let next = entries.partition_point(|entry| entry.range().start <= *close);
+        self.sign(next) == Some("=>") && entries[next].group() == entries[holder].group()
+    }
+
     fn opened(&self, group: Option<usize>) -> Option<usize> {
         match self.entry(group?)?.kind() {
             Token::Group { open, .. } => Some(*open),
@@ -1361,7 +1372,7 @@ fn empty_hooks(table: Table<'_>) -> Vec<&'static str> {
             continue;
         };
         let invoked = std::iter::successors(entry.group(), |&holder| table.entry(holder)?.group())
-            .any(|holder| table.input(holder));
+            .any(|holder| table.input(holder) || table.matcher(holder));
         let end = members.fn_body(at).filter(|_| !invoked);
         if end.is_some_and(|end| members.sign(end) == Some(";")) {
             continue;

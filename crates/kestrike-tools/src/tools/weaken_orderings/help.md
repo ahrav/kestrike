@@ -33,7 +33,8 @@ group behind `fn`, the name, a closed generic list where one follows and
 the parameter group among one group's tokens, outside angle signs and
 other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
 `stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. An
-`fn NAME` among the tokens of a macro invocation, or one whose parameter
+`fn NAME` among the tokens of a macro invocation or of a matcher, the
+group directly before an arm's `=>`, or one whose parameter
 group or whose header's end the reader cannot find, as in
 `fn NAME $params {..}`, ends the exemption for that hook in the file, so
 each `S::NAME` call of the file is a site. A
