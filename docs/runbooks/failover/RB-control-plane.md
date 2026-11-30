@@ -3,18 +3,18 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 4 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
-| Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, or send a mutating provider call by hand. |
-| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
-| Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration or the directory file in step 3; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
-| Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration or the directory file in step 3); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
+| Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file outside step 3's approved repair, print, copy or edit that file's content, or send a mutating provider call by hand. |
+| Required access | `{state_dir}` and control of the unit `kestrike-reconciler` on `{reconciler_host}`; `{ec2_read_role}`; `{report_viewer}`; for a repair in step 3, write access to `{config}`, or to `{directory_file}` under `{directory_lock}`, or the right to read and set the owner and mode of the status key file (the file `status_key` of `{config}` names), with no read of its content; `{directory_file}`, the zone's directory lock `{directory_lock}` and `{key_custodian}` for steps F1 and F2. |
+| Decision authority | `{oncall}`; `{oncall}` and `{approver}` for a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3; `{oncall}` requests and `{approver}`, a different person, approves step F2. |
+| Highest effect and overlays | REVERSIBLE (a restart of the reconciler service, while the service only reads, as on this tree; step 3 states the limit); REVERSIBLE, TWO-PERSON-REQUIRED (a repair of the configuration, of the directory file or of the owner and mode of the status key file in step 3); step F2 REVERSIBLE, TWO-PERSON-REQUIRED (a key change) |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. |
-| Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. A refused report (steps F1 and F2): the host's next report is accepted and `zones.events.refused.tag` stands still; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. |
-| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag. |
+| Verification | New `status.json` documents arrive at the tick period, `complete.instances` and `complete.volumes` read true, and `status-absent` and `enumeration-unlisted` stop. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the unit's state and `status.json` read as before, such as a fresh and complete `status.json` beside a status that does not reach the evaluator (step 1), and the escalation is acknowledged. A refused report (steps F1 and F2): the host's next report is accepted and `zones.events.refused.tag` stands still; or, where a step ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, the directory file reads as before the step and the escalation to `{escalation_security}` is acknowledged. After the repair of a key file found readable by its group or others (step 3), the running service does not end the exposure: it stands until `{key_custodian}` confirms the keys replaced. |
+| Escalation | `{escalation_provider}` for EC2; `{escalation_owner}` for the service; `{escalation_security}` for a refused report tag and for a `{config}` that step 3 refuses for its owner or its write permission, and with `{key_custodian}` for the status key file, for a directory file that step 3 refuses so, whose path fails step 3's path rule or that fails on a key, and for a directory file found readable by its group or others; `{escalation_owner}` and `{escalation_security}` for a `{config}` whose path fails that rule. |
 | Entry points | `enumeration-unlisted`, `status-absent` (ticket, this slug); the control-plane guide's rows `sources-unread` and `instances-unread` (`RB-route-control-plane`); `report-forged` (page, through the telemetry guide `RB-route-telemetry`). |
 | Evidence | The journal, the unit's exit status, `status.json` before and after, in `{evidence_store}`. |
 
@@ -113,18 +113,159 @@
 - **Target proof:** the exit status from step 1.
 - **Action:** by exit status:
   - 1, or a stop: `sudo systemctl start kestrike-reconciler` (the unit restarts by itself after 30 s).
-  - 2: the error names the failed check and the file. Both repairs below need `{approver}`, who checks the change
-    against the journal's error and the file as found. A refused `{config}`: keep a copy of the file as found,
-    change only the field, owner or mode the error names, and start; the copy put back undoes the repair, and the
-    service reads the file only at a start. A repair that would change `state`, `region`, `table`, `zone` or
-    `name` points the service at another store, zone or state directory and is no repair of this step: keep the
-    unit stopped and escalate to `{escalation_owner}`. A refused directory file is repaired under
-    [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change only
-    what the error names, raise `version` by one, write and compare the new file, and rename it over the old one;
-    the previous content at a higher version undoes it. The rules' status proof needs a running tick, which a unit
-    stopped on exit 2 does not give, so the approver's check stands in its place. Then start.
+  - 2: the journal's line names the failed check after the path of `{config}`, and its prefix names the file. A
+    line with the usage text under it is a command-line error: the unit's `ExecStart` is not the shipped one.
+    This step repairs no unit file; keep the unit stopped and escalate to `{escalation_owner}` with the line.
+    Each repair below needs `{approver}`, who checks the change against the journal's error and the file as
+    found.
+    - `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...`, a refused
+      `{config}`: keep a copy of the file as found, change only the field, owner or mode the error names, and
+      start; the copy put back undoes the repair, and the service reads the file only at a start. A
+      `configuration file: ...` line that names none of the three has no repair in this step: a `{config}` that
+      is absent (`No such file or directory`), is no regular file (`not a regular file`) or is larger than the
+      service reads (`larger than 65536 bytes`), and a parse error that names a line and column and no field.
+      A file of another format has none either: `format N, expected 1`, or a parse error that names a missing
+      `format`. Such a file was written for another build, and a changed `format` leads to errors that each
+      name one more field to add or take out. Keep the unit stopped and escalate to `{escalation_owner}` with
+      the line. A
+      `zone configuration refused: ...` line carries the name of the first check of the zone's values that
+      failed (`ConfigRefusal`), which is not always a field of `{config}`. `Zero(<field>)`, `FreshPeriods`,
+      `LossTicks`, `DetachSettle`, `CreateAttempts`, `HostHold`, `PopulationCap` and `PairCap` each name one
+      field; `PairCap` is the owners' `registrant_max` below 3. `Name` and `Directory` name the fields `name`
+      and `directory`, whose change is no repair of this step. `Zero(PopulationCap)` names a field of
+      `{config}` only where the file holds `population_cap`: with the field absent the cap is the directory
+      file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
+      repairs it. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
+      above `report_period_us`), `Calls`, `Backoff`, `Silence`, `SilentPeriods`, `AttachStuck`, `Dwell(...)`,
+      `Overflow`, `Bounds(...)`, `Layout(...)` and `DeltaRegion`, and neither the line nor this host says which
+      of the values is the wrong one. A line of that kind, and a `Zero(PopulationCap)` beside a `{config}` with
+      no `population_cap`, have no repair in this step: keep the unit stopped and escalate to
+      `{escalation_owner}` with the line. A change of the file's owner or mode follows the path rule of the
+      status key file's case below; a path that fails the rule, a command that fails or a second reading that
+      shows another file has no repair: keep the unit stopped and escalate to `{escalation_owner}` and
+      `{escalation_security}` with the path's reading. A repair that
+      would change `state`, `region`, `table`, `zone`, `name`, `directory`, `status_key` or `writer` is no repair
+      of this step. The first five point the service at another store, zone or state directory, and `directory`
+      and `status_key` at another directory file or key file. `writer` is the number under which a verifier
+      looks up the status key and keeps its replay state
+      ([the reconciler guide](../../agents/reconciler.md#status-output)), and nothing on this host but `{config}`
+      states it. Keep the unit stopped and escalate to `{escalation_owner}`. A `{config}` that another user owns
+      (`it belongs to a user other than root and this process's user`) or that its group or others may write
+      (`its group or others may write it`) has no repair in this step either: another writer can have set any
+      of those fields, and a change of the file's owner or mode would start the service on them. Read its owner,
+      group and mode (`sudo stat -c '%U %G %a %F %s' -- {config}`), keep the unit stopped and escalate to
+      `{escalation_owner}` and `{escalation_security}` with that reading.
+    - `directory file: ...`, a refused directory file. The file holds the report key and the planned-request
+      key of every listed host, and the service takes it only from a regular file that `{reconciler_user}` owns
+      and that grants its group and others no permission. By the error:
+      - An error of the content that names what to change and lies outside the key lists: a named field other
+        than `format`, `report_keys`, `request_keys` and the fields of their entries, the number or the instance
+        of a host in `hosts`, a shard, or a `refused: ...` that carries a host or a shard, or `RolesMax` (the
+        field `host_roles_max`), and is none of the five of the key case below. Repair it under
+        [the directory-file edit rules](README.md#editing-the-directory-file): hold `{directory_lock}`, change
+        only what the error names, raise `version` by one, write and compare the new file, and rename it over the
+        old one; the previous content at a higher version undoes it. The rules' status proof needs a running
+        tick, which a unit stopped on exit 2 does not give, so the approver's check stands in its place. Then
+        start.
+      - A key error has no repair in this step. It is every error of `report_keys`, of `request_keys` or of
+        one of their entries: `the report key of host N` or `the request key of host N` (a key that is not 64
+        lowercase hexadecimal digits); a parse error that names `report_keys` or `request_keys`; a missing or
+        repeated `key`; a missing or repeated `host` whose line lies in one of the two lists; `host 0` where
+        the entry with host 0 is an entry of those lists; and `refused: MissingKey(..)`, `ForeignKey(..)`,
+        `DuplicateKey(..)`, `SharedKey(..)` or `UnlistedKey(..)`. Each asks for a key's value, for the host a
+        key belongs to or for a choice between keys, the approver's check reads no key, and the service takes
+        any key of the right form. A new key value enters the directory file only with `{key_custodian}`'s key
+        as its target proof, and no step gives one to a stopped unit.
+        [Step F2](#step-f2-correct-the-directory-key) writes a listed host's report key alone, behind step F1's
+        finding of a refused report tag, which a stopped unit does not give. No step replaces a listed host's
+        planned-request key: `TBD - BLOCKS EXECUTION`.
+        [RB-host-replacement](RB-host-replacement.md#step-3-add-the-replacement-host) writes both keys of a new
+        host. Keep the unit stopped and escalate to `{escalation_security}` and `{key_custodian}` with the
+        line: the escalation ends this procedure.
+      - `a key file must belong to this process's user and grant no group or other permission`, or
+        `Permission denied`: read the file's owner, group, mode, type and size, which shows no content
+        (`sudo stat -c '%U %G %a %F %s' -- {directory_file}`). Where `{reconciler_user}` or root owns the file,
+        neither its group nor others may write it, the owner and mode explain the error, and the path passes
+        the path rule of the status key file's case below, the same rules
+        write it again with `version` raised by one and no other change, owned by `{reconciler_user}` at mode
+        0600; then start. A path that fails the rule, a command that fails or a second reading that shows
+        another file has no repair: keep the unit stopped and escalate to `{escalation_security}` and
+        `{key_custodian}` with the path's reading. A file that its group or others could read was open to them:
+        the case of a readable key file, the last under exit 2, applies.
+      - A file that another user owns (`it belongs to a user other than root and this process's user`) or that
+        its group or others may write (`its group or others may write it`) has no repair in this step. Its keys
+        can be another writer's, a rewrite at mode 0600 would carry them to the service, and the approver's
+        check of the change reads no key. Keep the unit stopped and escalate to `{escalation_security}` and
+        `{key_custodian}` with the owner, group and mode as found.
+      - `zone N, the configuration's zone is M` has no repair in this step. The file is another zone's, or
+        `{config}` names another zone's file. A `zone` changed in the file would run this zone's service over
+        the other zone's shards and keys with every check passed, and a change of `{config}`'s `zone` or
+        `directory` is no repair of this step. Change neither value, keep the unit stopped and escalate to
+        `{escalation_owner}` with the error.
+      - Every other reading has no repair in this step: a file that is absent (`No such file or directory`), is
+        no regular file (`not a regular file`) or is larger than the service reads
+        (`larger than 4194304 bytes`), a file of another format (`format N, expected 2`, or a parse error that
+        names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
+        error, a value of the wrong type, an unknown variant or an unknown field), `refused: TooMany`, which
+        judges the whole listing (more hosts, keys or shards than a directory may hold) and names no entry, and
+        an error that the owner and mode do not explain. A file of format 1 holds
+        report keys alone: a changed number leaves its planned-request keys missing, and the key case above
+        gives every new key to `{key_custodian}`. Keep the unit stopped and escalate to `{escalation_owner}`.
+    - `status key file: ...`: the file that `status_key` of `{config}` names failed its read or its content check
+      (`fn status_key` in `crates/kestrike-reconciler/src/config.rs`). The service takes the reconciler key
+      only from a regular file that `{reconciler_user}` owns, that grants its group and others no permission, and
+      that holds 64 lowercase hexadecimal digits and at most one newline after them
+      ([the reconciler guide](../../agents/reconciler.md#status-key-file)). Never print, copy or edit the file's
+      content, and put no part of it into `{evidence_store}`. Read the file's owner, group, mode, type and size,
+      which shows no content:
+      `sudo stat -c '%U %G %a %F %s' -- <status key file>`.
+      This step repairs the owner and the mode alone, and only where the file passes the service's rule for an
+      input it trusts: a regular file of 64 or 65 bytes that `{reconciler_user}` or root owns and that neither
+      its group nor others may write. Its error reads
+      `a key file must belong to this process's user and grant no group or other permission` or
+      `Permission denied`. The repair names the path again, as root, so the path has a rule of its own. Read
+      every component of it, `sudo namei -l -- <status key file>` (on a host with no `namei`, the `stat` above
+      for each directory in turn), and go on only where every directory on the path belongs to root or
+      `{reconciler_user}`, neither its group nor others may write it, and the last component is the regular
+      file read above and no symbolic link. An account that can write one of those directories can put another
+      file or a link under the name between two commands, a `chown` as root follows a link, and the service's
+      next start opens whatever the name then holds. Change the owner without following a link,
+      `sudo chown -h {reconciler_user} -- <status key file>`, and the mode as the service's user, who can
+      change only a file of its own: `sudo -u {reconciler_user} chmod 0600 -- <status key file>`. Read the file
+      again with the `stat` above: it shows the same regular file of the same size, owned by
+      `{reconciler_user}` at mode 600. Then start. The owner as found undoes the repair; a mode that granted
+      the group or others a permission is never put back. A path that fails the rule, a command that fails and
+      a second reading that shows another file have no repair: keep the unit stopped and escalate to
+      `{escalation_security}`. A file that its group or others could read was open to them: the case of a
+      readable key file, the last under exit 2, applies. Every other reading has no repair in this step. A file
+      that another user owns
+      (`it belongs to a user other than root and this process's user`), or that its group or others may write
+      (`its group or others may write it`), can hold another key than the reconciler's, and a change of its
+      owner or mode would hand that key to the service. A file that is absent (`No such file or directory`), is
+      no regular file (`not a regular file`), holds another size (`larger than 65 bytes`) or fails the digits
+      (`expected 64 lowercase hexadecimal digits`) holds no key the service takes, and no operator act supplies
+      one. An error that the owner and mode do not explain has no repair either. Keep the unit stopped and
+      escalate to `{escalation_security}` and `{key_custodian}`. `the path is not absolute` names the value of
+      `status_key` itself: it is the `{config}` case above.
+    - A readable key file: a directory file or a status key file that its group or others could read was open
+      to them, on a stopped unit and on a running one. The repair above closes the file and not the exposure:
+      a copy taken before stays good until the keys are replaced where they are checked. Report the file to `{escalation_security}` and `{key_custodian}` with the owner
+      and mode as found, whether or not the start succeeds, and ask `{key_custodian}` to replace the keys: the
+      report key and the planned-request key of every listed host for the directory file, the reconciler key
+      for the status key file. That replacement is `TBD - BLOCKS EXECUTION`: no step of these runbooks replaces
+      a key at the hosts or at the verifier of the status. On this tree the start goes ahead before it. The
+      service only reads and takes no host report, so nothing here checks a report; a status sealed under the
+      reconciler key and a request sealed under a planned-request key are checked outside the service, and a
+      stopped unit ends no use of a copy. For a service that takes host reports or actuates, the start after
+      such a finding reads `TBD - BLOCKS EXECUTION` with the rest of this step's effect. A start that succeeds
+      does not end the report: the exposure stands until `{key_custodian}` confirms the replacement.
   - A running unit whose loop refuses the directory file (step 1): the same repair of the directory file, with
-    `{approver}` and under the same rules, and the unit left running. The rules' status proof cannot hold here
+    `{approver}` and under the same rules, and the unit left running. A file that another user owns or that its
+    group or others may write has no repair here either, and neither has a change of `zone` in a file of
+    another zone: leave the unit running and escalate as that case says. For a key error the one repair here is
+    the restore of the last admitted content named below, its keys included; this step writes no new key value
+    (the key case above).
+    The rules' status proof cannot hold here
     either: the refusal gives the `Unobserved` rows that proof excludes, and the last admitted status can be
     older than the bad file. In its place `{approver}` checks the change against the journal's error and the last
     content the loop admitted, which is the previous file where an edit broke it (the rules' last line: restore
@@ -168,11 +309,21 @@
   (`sudo systemctl stop kestrike-reconciler`) and escalate to `{escalation_owner}`.
 - **Retry or reconcile:** one start per repair.
 - **Rollback or roll-forward:** `sudo systemctl stop kestrike-reconciler`; after a repair, also the file as
-  found put back (`{config}`) or the previous content at a higher version (the directory file).
+  found put back (`{config}`), the previous content at a higher version (the directory file) or the owner as
+  found (the status key file). A mode that granted the group or others a permission of a key file is never put
+  back.
 - **Evidence:** the start time and the first status line; for a repair, both persons and the error. For
   `{config}`, both files. For the directory file, the change with every key left out, and for each key that
-  changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); the full copies stay in the file's
-  own protected directory and never reach `{evidence_store}`.
+  changed its host and a SHA-256 of the key ([evidence](README.md#evidence)); a key changes in this step only
+  where the running-unit branch restores the last admitted content. The full copies stay in the file's own
+  protected directory and never reach `{evidence_store}`. For the status key file, the error, the reading
+  of its path and the file's owner, group, mode, type and size before and after; no part of its content reaches
+  `{evidence_store}`.
+  For a `{config}` or a directory file that this step refuses for its owner or its write permission, the error
+  and the file's owner, group, mode, type and size as found, and for a directory file or a `{config}` repaired
+  in its owner or mode the reading of its path and the same reading of the file before and after. For a key
+  file found readable by its group or others, the report to
+  `{escalation_security}` and `{key_custodian}` with its request to replace the keys.
 
 ### Step 4: Reconcile provider operations left unknown
 

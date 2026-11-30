@@ -780,6 +780,7 @@ fn fresh_checks(
 /// its Report #2, or its refusal of a full registrant table before the bump, and stays a restart for a failed reread, a superseded tenure and an observed Report #2 refusal. `lineage` leaves a takeover attempt and an ended attempt as they were.
 #[test]
 fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_recorded_holder() {
+    use crate::failover::evidence::NotSole;
     use crate::failover::restart::Lineage;
     let store = restart_tests::store(shard_record(5), restart_tests::with_standby());
     let mut card = Card::new();
@@ -833,14 +834,31 @@ fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_r
             Lineage::Confirm(Box::new(restart::Check::Records(StoreError::Unavailable))),
             unavailable,
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        [
+            NotSole::Excess,
+            NotSole::ReservationType,
+            NotSole::DuplicateOwnRecord,
+            NotSole::ForeignRegistrant,
+            NotSole::NotHolder,
+        ]
+        .map(|refusal| {
+            (
+                Lineage::Confirm(Box::new(restart::Check::NotSole(refusal))),
+                None,
+            )
+        }),
+    ) {
         let refused = restart::Refused {
             check: restart::Check::Lineage(step.clone()),
             flip: None,
             recovery: Some(Target::of(&shard_record(6))),
         };
         let recovery = reported_refusal(RecoveryKind::Restart, RecoveryRefusal::from(&refused));
-        // A Report #2 whose bytes fail the parse shows no holder, as a failed Report #2 command does.
+        // A Report #2 refused as unreadable shows no holder, as a failed Report #2 command does; each other refusal
+        // of a Report #2 rests on what the Report shows.
         let device = matches!(
             &step,
             Lineage::Register(_) | Lineage::Preempt(_) | Lineage::Full
@@ -880,4 +898,32 @@ fn a_restart_through_its_lineage_arm_reads_lineage_and_a_failed_arm_step_reads_r
     status.complete();
     status.lineage();
     assert_eq!(status.recovery(0).kind, Some(RecoveryKind::Restart));
+}
+
+/// A restart refused at a check other than a step of the lineage arm reads `kind = restart`. The arm refuses under
+/// such a check at its bump, at an attach the volume record ended before the preempt, at a deposition and at the
+/// coverage fencing after Report #2, and each reads as it does for a restart that took the self preempt: a refused
+/// attempt reads `lineage` for the arm's own hold alone. Every row of `restart_checks` is a check other than `Lineage`,
+/// and `Local::Ended`, which no row carries, is the arm's refusal at the ended attach.
+#[test]
+fn a_restart_refused_at_a_check_that_is_no_lineage_step_keeps_kind_restart() {
+    for check in restart_checks(DIRECT[0], TERMINAL[0])
+        .into_iter()
+        .map(|(check, _)| check)
+        .chain([restart::Check::Local(Local::Ended)])
+    {
+        let refused = restart::Refused {
+            check: check.clone(),
+            flip: None,
+            recovery: None,
+        };
+        let mut status = RecoveryStatus::NO_ATTEMPT;
+        status.start(RecoveryKind::Restart, 0);
+        status.refuse(RecoveryRefusal::from(&refused));
+        assert_eq!(
+            status.recovery(0).kind,
+            Some(RecoveryKind::Restart),
+            "{check:?}"
+        );
+    }
 }

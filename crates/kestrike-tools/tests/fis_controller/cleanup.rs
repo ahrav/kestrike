@@ -2594,3 +2594,77 @@ fn a_hung_call_that_takes_exactly_its_limit_is_cut() {
         );
     }
 }
+
+#[test]
+fn cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start() {
+    use kestrike_tools::fis_controller::Stopped;
+
+    use crate::fis_support::window::{passed, role, window};
+    let name = crate::case_id(
+        module_path!(),
+        "cleanup_abandons_a_case_whose_log_failed_to_close_behind_its_start",
+    );
+    if role().is_none() {
+        passed("shut", &window(&name, "shut", &[], &[]));
+        return;
+    }
+    for ignores in [false, true] {
+        let mut scene = Scene::new("clean-shut-log", LATENCY);
+        scene.plane.starts.shuts = true;
+        let lane = LanePlan::default();
+        let closing = Closing {
+            ignore_abandon: ignores,
+            ..Closing::of(&lane)
+        };
+        let mut held = false;
+        let cleaned = scene.cleaned_with(
+            Run {
+                lane,
+                closing: Some(closing),
+                ..Run::default()
+            },
+            |episode, _| held = episode.case().is_some(),
+        );
+        let Some(Stopped::Failed(Failure::System(error))) = &cleaned.ran else {
+            panic!("the close's error is the run's: {:?}", cleaned.ran);
+        };
+        assert_eq!(error.errno(), Some(libc::EBADF), "ignores {ignores}");
+        assert!(held, "the episode holds the started case behind the run");
+        settled(&cleaned);
+        assert_eq!(
+            cleaned.waits,
+            [Some(Duration::from_secs(2)), Some(Duration::from_secs(100))],
+            "the abandon wait has the effect allowance and the next wait the lane's close seconds"
+        );
+        let handle = scene.handle.clone().expect("the scene held the case");
+        assert_eq!(
+            handle.output(b"").map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EBADF)),
+            "the case has ended"
+        );
+        assert_eq!(cleaned.text("verdict"), "INCONCLUSIVE");
+        assert!(cleaned.get("custody_unknown").is_none(), "{cleaned:?}");
+        assert!(
+            !scene.mark("abandoned").exists(),
+            "a case whose custody is known loses its abandon mark"
+        );
+        assert_eq!(cleaned.calls, ["ec2 describe-volumes"]);
+        if ignores {
+            assert_eq!(handle.signals(), ["SIGTERM"]);
+            assert_eq!(cleaned.get("case_exit"), Some(&value("4")));
+            assert_eq!(cleaned.get("lane_receipt"), Some(&Value::Null));
+            assert_eq!(cleaned.text("first_failure"), "the case left custody held");
+        } else {
+            assert!(handle.signals().is_empty(), "{:?}", handle.signals());
+            assert_eq!(cleaned.get("case_exit"), Some(&value("1")));
+            assert_eq!(
+                cleaned.text("lane_receipt"),
+                scene.receipt().display().to_string()
+            );
+            assert_eq!(
+                cleaned.text("first_failure"),
+                "the case's lane receipt is uncredited with its test passing: case lacks witnesses"
+            );
+        }
+    }
+}
