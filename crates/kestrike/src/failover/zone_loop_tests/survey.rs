@@ -286,6 +286,7 @@ fn plan_at(
     let context = Context {
         bounds,
         now_us,
+        tick: 1,
         warming,
         starts,
         exposure: &exposure,
@@ -314,6 +315,7 @@ fn plan_withheld(scene: &Scene, bounds: &ZoneBounds, withheld: &[u32]) -> Plan {
     let context = Context {
         bounds,
         now_us: START,
+        tick: 1,
         warming: false,
         starts: &BTreeMap::new(),
         exposure: &exposure,
@@ -702,6 +704,7 @@ fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
         let context = Context {
             bounds: &bounds,
             now_us,
+            tick,
             warming: false,
             starts: &starts,
             exposure: &exposure,
@@ -1519,6 +1522,7 @@ fn new_reservations_order_by_need_then_exposure_then_owner_then_shard() {
     let context = Context {
         bounds: &bounds,
         now_us: START,
+        tick: 1,
         warming: false,
         starts: &starts,
         exposure: &exposure,
@@ -2183,6 +2187,7 @@ fn a_stuck_or_overdue_named_standby_slot_leaves_its_inflight_unit_to_another_sta
         let context = Context {
             bounds: &bounds,
             now_us: START,
+            tick: 1,
             warming: false,
             starts: &BTreeMap::new(),
             exposure: &exposure,
@@ -5112,7 +5117,8 @@ fn a_held_slot_on_a_volume_that_admits_no_reservation_reads_closed() {
 
 /// DIRECTORY-SCOPE: the in-flight count and the loss judgement cover the directory's shards. Beside four census
 /// entries of shards outside the view, each naming a live host, a listed shard starts its enrollment, records its
-/// attach and gets its lost-volume decision.
+/// attach and gets its lost-volume decision. The one step the plan adds for the four entries is the tick's release
+/// of one of them.
 #[test]
 fn census_slots_of_shards_outside_the_view_hold_no_in_flight_unit() {
     let outside: Vec<_> = (6..=9)
@@ -5135,10 +5141,128 @@ fn census_slots_of_shards_outside_the_view_hold_no_in_flight_unit() {
     let plan = reserved.plan();
     assert_eq!(plan.inflight, 1);
     assert!(
-        matches!(plan.steps[..], [Step::RecordAttach { .. }]),
+        matches!(
+            plan.steps[..],
+            [Step::RecordAttach { .. }, Step::Release { .. }]
+        ),
         "{:?}",
         plan.steps
     );
+    assert_eq!(releases(&plan), [7]);
+}
+
+/// The plan of `scene` at `START` on the survey of tick number `tick`.
+fn plan_on_tick(scene: &Scene, tick: u64) -> Plan {
+    let (bounds, exposure) = (bounds_with(|_| {}), Exposure::default());
+    let context = Context {
+        bounds: &bounds,
+        now_us: START,
+        tick,
+        warming: false,
+        starts: &BTreeMap::new(),
+        exposure: &exposure,
+        stuck: &BTreeSet::new(),
+        overdue: &BTreeSet::new(),
+        withheld: &BTreeSet::new(),
+    };
+    plan(&scene.observation(), &context)
+}
+
+/// The census entries of shards 6, 7 and 8, which no scene lists, naming hosts 16, 17 and 18 at each record's target.
+fn outside_slots() -> Vec<(ShardRecord, u64)> {
+    (6..=8)
+        .map(|n| (shard_record(n, OWNER, None), 10 + u64::from(n)))
+        .collect()
+}
+
+/// DIRECTORY-SCOPE: the release of a census entry outside the view is the plan's last step and carries the entry as
+/// the census holds it. Shard 1 reserves a standby and shard 2 replaces its lost volume; the release of shard 6's
+/// entry follows both.
+#[test]
+fn the_release_of_a_census_entry_outside_the_view_is_the_plans_last_step() {
+    let mut scene = Scene::standby_needs(2);
+    scene.shards[1].judgement.health = Some(Health::Lost);
+    let outside = shard_record(6, OWNER, None);
+    scene.census = census_of(&[(outside, 16)]);
+    let plan = plan_on_tick(&scene, 1);
+    let release = Step::Release {
+        shard: shard(6),
+        host: host(16),
+        target: Target::of(&outside),
+    };
+    assert!(
+        matches!(
+            plan.steps[..],
+            [Step::Reserve { .. }, Step::Replace { .. }, last] if last == release
+        ),
+        "{:?}",
+        plan.steps
+    );
+}
+
+/// The shard, host and target of each `Release` the plan of `scene` holds on the survey of tick number `tick`.
+fn asked(scene: &Scene, tick: u64) -> Vec<(u32, Host, Target)> {
+    let release = |step: &Step| match *step {
+        Step::Release {
+            shard,
+            host,
+            target,
+        } => Some((shard.get(), host, target)),
+        _ => None,
+    };
+    let steps = plan_on_tick(scene, tick).steps;
+    steps.iter().filter_map(release).collect()
+}
+
+/// DIRECTORY-SCOPE: a plan holds one release for the census entries outside the view, however many there are, so a
+/// tick spends at most one write on them.
+#[test]
+fn a_plan_holds_one_release_for_the_census_entries_outside_the_view() {
+    let mut scene = Scene::standby_needs(1);
+    scene.census = census_of(&outside_slots());
+    for tick in 1..=6 {
+        assert_eq!(asked(&scene, tick).len(), 1, "tick {tick}");
+    }
+}
+
+/// DIRECTORY-SCOPE: the census entries outside the view take turns by the tick number. Of three entries in shard
+/// order, tick `t` asks for entry `t % 3` with its own host and target, so three ticks in a row ask for each.
+#[test]
+fn the_census_entries_outside_the_view_take_turns_by_the_tick_number() {
+    let mut scene = Scene::standby_needs(1);
+    let slots = outside_slots();
+    scene.census = census_of(&slots);
+    for (tick, at) in [(1, 1), (2, 2), (3, 0), (4, 1), (5, 2), (6, 0)] {
+        let (record, named) = slots[at];
+        let turn = (record.shard.get(), host(named), Target::of(&record));
+        let asked = asked(&scene, tick);
+        assert!(asked.contains(&turn), "tick {tick}: {asked:?}");
+    }
+}
+
+/// DIRECTORY-SCOPE: a listed shard's census entry takes no turn. Shard 1's entry is its in-flight reservation and
+/// shard 2's names its standby; the plan judges both by their records and releases neither. With shard 6's entry
+/// beside them, every tick asks for shard 6's release and no other.
+#[test]
+fn a_listed_shards_census_entry_takes_no_turn_among_the_entries_outside_the_view() {
+    let mut scene = Scene::new(vec![
+        records(1, OWNER, None, volume_record()),
+        records(2, OWNER, Some(13), volume_record()),
+    ]);
+    let listed = [(scene.shards[0].record, 12), (scene.shards[1].record, 13)];
+    scene.census = census_of(&listed);
+    for tick in 1..=4 {
+        assert!(
+            releases(&plan_on_tick(&scene, tick)).is_empty(),
+            "tick {tick}"
+        );
+    }
+    let mut slots = listed.to_vec();
+    slots.push((shard_record(6, OWNER, None), 16));
+    scene.census = census_of(&slots);
+    for tick in 1..=4 {
+        assert_eq!(releases(&plan_on_tick(&scene, tick)), [6], "tick {tick}");
+    }
 }
 
 #[test]
@@ -5246,6 +5370,7 @@ fn a_stuck_entry_is_ended_only_while_it_holds_no_enrolled_pair() {
         let context = Context {
             bounds: &bounds,
             now_us: START,
+            tick: 1,
             warming: false,
             starts: &BTreeMap::new(),
             exposure: &exposure,
@@ -6944,6 +7069,7 @@ fn an_unenrolled_named_standby_without_a_census_entry_is_the_only_host_its_shard
     let context = Context {
         bounds: &bounds,
         now_us: START,
+        tick: 1,
         warming: false,
         starts: &BTreeMap::new(),
         exposure: &exposure,
@@ -7021,6 +7147,7 @@ fn plan_stuck(scene: &Scene, stuck: &BTreeSet<(VolumeId, u32)>) -> Plan {
     let context = Context {
         bounds: &bounds,
         now_us: START,
+        tick: 1,
         warming: false,
         starts: &BTreeMap::new(),
         exposure: &exposure,
