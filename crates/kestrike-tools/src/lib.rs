@@ -45,6 +45,8 @@ pub mod process;
 pub mod production_text;
 pub mod python;
 pub mod red_green;
+#[cfg(test)]
+mod restart;
 pub mod rust_text;
 pub mod rust_tokens;
 pub mod shell;

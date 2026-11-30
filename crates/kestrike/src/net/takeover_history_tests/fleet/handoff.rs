@@ -15,10 +15,14 @@
 //! A serving tenure that a `Retire` exit ended parks too (`Fleet::park_retired`). Its process runs the same view
 //! periods and publishes the tenure's last status as `host::link::Status::parked`, which `PARKED_STATUS` sets aside.
 //! The slot of its torn-down tenure stays taken, and the park frees no slot when it ends.
+//!
+//! A process holds at most one park of a cell: a host runs one process a shard, and a parked process stays that
+//! process until its park ends. `Fleet::park` and `Fleet::park_retired` assert it, and a restart queued for a cell
+//! whose named owner is parked starts no incarnation (`Fleet::restart_named`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::failover::records::{EventKind, Host, ShardRecord, VolumeRecord};
+use crate::failover::records::{EventKind, Host, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::takeover::tests::holder_on;
 use crate::host::{Exit, HostGate, Role};
 use crate::storage::store::{Key, Outgoing};
@@ -92,12 +96,16 @@ impl<'c> Fleet<'c> {
     /// The planned handoff of cell `at`'s serving tenure to the standby its shard record names. Once the GETs in
     /// flight settled, the owner's host client reads the shard record and the volume record; a record that names no
     /// standby, or a standby with no live enrolled pair, ends the episode with no transfer. The owner then withdraws
-    /// for `Cause::Planned`, closes its admission and records the transfer, and the client commits it on the shard
-    /// record it read. With `ended`, the target's attach entry turns `Ended` and every running agent takes the scaled
-    /// restart grace after those reads and before that write. A committed transfer settles the owner, every host
-    /// rereads the record, and a tenure that `serve::ended` names `Stopped` is torn down as `serve` ends it. An
-    /// uncommitted transfer settles the withdrawn owner for its one same-host restart. The episode joins
-    /// `HostLog::handoffs` either way.
+    /// for `Cause::Planned`. The withdrawal falls outside an owner turn, so the episode emits the tenure's `Commands`
+    /// and `Withdrawn` steps there: the ownership monitor judges the close, the transfer and the teardown's drain
+    /// against the device's accepted count at the withdrawal. An authority that then does not stand withdrawn for
+    /// `Cause::Planned`, because an earlier cause withdrew it or it closed, ends the episode with no transfer and its
+    /// owner left open, at the exit `serve::ended` names. Otherwise the owner closes its admission and records the
+    /// transfer, and the client commits it on the shard record it read. With `ended`, the target's attach entry turns
+    /// `Ended` and every running agent takes the scaled restart grace after those reads and before that write. A
+    /// committed transfer settles the owner, every host rereads the record, and a tenure that `serve::ended` names
+    /// `Stopped` is torn down as `serve` ends it. An uncommitted transfer settles the withdrawn owner for its one
+    /// same-host restart. The episode joins `HostLog::handoffs` either way.
     pub(super) fn hand_off(
         &mut self,
         live: &mut Live<'_>,
@@ -151,10 +159,19 @@ impl<'c> Fleet<'c> {
         let serving = live[at].as_mut().expect("the serving tenure");
         handed.tenure = serving.tenure;
         let now = serving.turn * super::ROUND_US;
-        use crate::failover::serving::{Cause, Event};
+        use crate::failover::serving::{Cause, Event, State};
         serving
             .owner
             .authority_event(Event::Withdraw(Cause::Planned), now);
+        serving.note_late_withdrawal();
+        // A tenure that an earlier cause withdrew, or whose authority closed, issues no transfer and keeps its owner
+        // open: its exit is the one that state names.
+        let authority = serving.owner.authority_report();
+        if authority.state != State::Withdrawn || authority.withdrawal != Some(Cause::Planned) {
+            handed.exit = crate::host::serve::ended(&serving.owner);
+            let why = "the tenure did not withdraw for the planned exit";
+            return refused(self, handed, why.to_owned());
+        }
         serving.owner.close(now);
         if !serving.owner.transfer_submitted(target) {
             handed.exit = crate::host::serve::ended(&serving.owner);
@@ -162,7 +179,7 @@ impl<'c> Fleet<'c> {
         }
         let outgoing = Outgoing::of(serving.owner.tenure());
         if ended {
-            self.end_attach_of(at, target);
+            self.end_attach_of(record.active, target);
             let unscaled = self.config.planted_at(super::Plant::UnscaledGrace, at);
             self.planted |= unscaled;
             let grace = super::hosts::HANDOFF_GRACE_ROUNDS * super::ROUND_US;
@@ -207,10 +224,11 @@ impl<'c> Fleet<'c> {
         Ok(())
     }
 
-    /// Writes the `Ended` kind into `target`'s live attach entry of cell `at`'s volume record, the entry change
-    /// `Reconciler::end_attach` writes.
-    fn end_attach_of(&mut self, at: usize, target: Host) {
-        let volume = self.cells[at].placement.volume;
+    /// Writes the `Ended` kind into `target`'s live attach entry of `volume`'s record, the entry change
+    /// `Reconciler::end_attach` writes. `hand_off` passes the volume its shard record names active, on whose record
+    /// it found the target's live enrolled pair; a cell's own volume follows the record's only at the cell's
+    /// activation on a replacement (`Fleet::activate_fresh`).
+    fn end_attach_of(&mut self, volume: VolumeId, target: Host) {
         let mut client = crate::storage::store_tests::client(&self.store);
         let read = (client.read::<VolumeRecord>(Key::Volume(volume)))
             .expect("the fleet's store answers the volume read");
@@ -234,6 +252,7 @@ impl<'c> Fleet<'c> {
         grounds: &'w super::super::Grounds,
         exit: &Exit,
     ) {
+        self.assert_unparked(at, member);
         let slot = slots.index_of(grounds);
         let entry = self.log.parks.len();
         let table = &self.cells[at].world.reservation;
@@ -267,6 +286,7 @@ impl<'c> Fleet<'c> {
         exit: &Exit,
         last: Option<crate::host::link::Status>,
     ) {
+        self.assert_unparked(at, member);
         let entry = self.log.parks.len();
         self.log.parks.push(Park {
             round: self.round - self.host_start,
@@ -285,6 +305,20 @@ impl<'c> Fleet<'c> {
             entry,
             last,
         });
+    }
+
+    /// Whether `member`'s process holds a park of cell `at`.
+    pub(super) fn parked(&self, at: usize, member: usize) -> bool {
+        (self.parks.iter()).any(|parked| (parked.at, parked.member) == (at, member))
+    }
+
+    /// Asserts that `member`'s process holds no park of cell `at`. A host runs one process a shard, and a parked
+    /// process stays that process until its park ends, so no second incarnation of it parks beside the first.
+    fn assert_unparked(&self, at: usize, member: usize) {
+        assert!(
+            !self.parked(at, member),
+            "member {member} parks twice on cell {at}"
+        );
     }
 
     /// One view period of every park: `host::serve::wait` in the restart role over the host's standby-wait client,

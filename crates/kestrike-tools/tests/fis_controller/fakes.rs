@@ -120,12 +120,14 @@ fn a_start_hands_out_the_cases_held_in_order() {
         .expect("the host is free");
     let reserved = Launch {
         words: &words,
+        base: &[],
         environment: &environment,
         log: &log,
         reservation: Some(&reservation),
     };
     let plain_launch = Launch {
         words: &plain_words,
+        base: &[],
         environment: &[],
         log: &log,
         reservation: None,
@@ -170,6 +172,7 @@ fn a_start_of_another_launch_takes_no_case() {
     let control: Vec<OsString> = ["lane", "run"].iter().map(OsString::from).collect();
     let launch = |words| Launch {
         words,
+        base: &[],
         environment: &[],
         log: &log,
         reservation: None,
@@ -201,6 +204,7 @@ fn an_unlaunchable_start_takes_no_case() {
         plane.hold(Case::new(clock).0, expected);
         let started = plane.start(&Launch {
             words: &words,
+            base: &[],
             environment: &environment,
             log: &log,
             reservation: None,
@@ -218,6 +222,61 @@ fn an_unlaunchable_start_takes_no_case() {
             usize::from(gives != Gives::Starts),
             "{label}"
         );
+    }
+}
+
+#[test]
+fn a_base_the_real_start_refuses_takes_no_case_from_the_fake_start() {
+    let log = File::open("/dev/null").expect("the log opens");
+    let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+    let words = [OsString::from("lane")];
+    let added = [pair("KESTRIKE_FIS_STARTED", "mark")];
+    let rows = [
+        (
+            "a base name with = behind its first byte",
+            vec![pair("BAD=KEY", "v")],
+            false,
+        ),
+        (
+            "a NUL in a base value the case gets",
+            vec![pair("GOOD", "v\0w")],
+            false,
+        ),
+        (
+            "a NUL in a base value an earlier entry of its name hides",
+            vec![pair("GOOD", "v"), pair("GOOD", "v\0w")],
+            true,
+        ),
+        (
+            "a NUL in a base value an added variable replaces",
+            vec![pair("KESTRIKE_FIS_STARTED", "sta\0le")],
+            true,
+        ),
+    ];
+    for (label, base, starts) in rows {
+        let clock = Clock::at(100.0);
+        let mut plane = Plane::new(clock.clone(), Vec::new());
+        plane.hold(
+            Case::new(clock).0,
+            Started {
+                words: words.to_vec(),
+                environment: added.to_vec(),
+                reserved: false,
+            },
+        );
+        let started = plane.start(&Launch {
+            words: &words,
+            base: &base,
+            environment: &added,
+            log: &log,
+            reservation: None,
+        });
+        assert_eq!(started.is_ok(), starts, "{label}");
+        if !starts {
+            let error = started.err().expect("refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{label}");
+        }
+        assert_eq!(plane.starts.left(), usize::from(!starts), "{label}");
     }
 }
 
@@ -239,6 +298,7 @@ fn a_nul_byte_in_a_start_or_a_call_starts_nothing() {
         let words = [OsString::from(word)];
         let launch = Launch {
             words: &words,
+            base: &[],
             environment: &[],
             log: &log,
             reservation: None,
@@ -757,6 +817,7 @@ fn a_nul_byte_in_an_environment_value_starts_nothing() {
         );
         let started = plane.start(&Launch {
             words: &lane,
+            base: &[],
             environment: &environment,
             log: &log,
             reservation: None,
@@ -941,6 +1002,7 @@ fn a_start_of_another_launch_leaves_the_held_cases_as_they_were() {
     let log = File::open("/dev/null").expect("the log opens");
     let launch = |words| Launch {
         words,
+        base: &[],
         environment: &[],
         log: &log,
         reservation: None,
