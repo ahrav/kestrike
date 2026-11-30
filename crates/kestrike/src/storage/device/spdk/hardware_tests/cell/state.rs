@@ -73,3 +73,12 @@ pub(crate) fn remove(dir: &Path, name: &str) -> io::Result<()> {
         done => done,
     }
 }
+
+pub(crate) fn retire(dir: &Path, name: &str) -> io::Result<()> {
+    match fs::symlink_metadata(dir.join(name)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+        Ok(_) => publish(dir, name, b"")?,
+    }
+    remove(dir, name)
+}

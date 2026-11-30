@@ -118,6 +118,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
+        let storage = tenure.storage;
+        let fits = |class: &Class| {
+            let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
+            !matches!(decision, Decision::Ineligible(_))
+        };
+        classes.iter().all(fits).then_some(())?;
         Some(Self {
             rig,
             dir,
@@ -148,7 +154,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     fn retire(&mut self) -> bool {
         if !self.marks.retired {
-            self.marks.retired = super::state::remove(self.dir, super::state::OWNER).is_ok();
+            self.marks.retired = super::state::retire(self.dir, super::state::OWNER).is_ok();
         }
         self.marks.retired
     }

@@ -64,7 +64,10 @@ impl Cut {
     pub(crate) fn behind(self, stop: Result<(), Cut>) -> Self {
         match stop {
             Ok(()) => self,
-            Err(stop) => Self::unproven(format!("{}; stop {}", self.what, stop.what)),
+            Err(stop) => Self {
+                what: format!("{}; stop {}", self.what, stop.what),
+                unproven: self.unproven || stop.unproven,
+            },
         }
     }
 }
@@ -104,7 +107,8 @@ impl Shape {
     pub(crate) fn prefix(&self) -> Result<u64, String> {
         let layout = self.layout()?;
         self.payload(&layout)?;
-        Ok(layout.units * IO_UNIT as u64)
+        let prefix = layout.units.checked_mul(IO_UNIT as u64);
+        prefix.ok_or_else(|| "bytes: the metadata prefix".to_owned())
     }
 
     fn payload(&self, layout: &Layout) -> Result<usize, String> {
@@ -404,7 +408,7 @@ pub(super) fn shut<'a, R: CellRig<'a>>(
         return Err(Cut::unproven("close"));
     }
     match volume.release_driver() {
-        Ok((_, disk)) => (rig.stop_driver(disk)).map_err(|cut| Cut::unproven(cut.what)),
+        Ok((_, disk)) => rig.stop_driver(disk),
         Err(_) => Err(Cut::unproven("release-driver")),
     }
 }
@@ -448,7 +452,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
         Some(Err(code)) => code,
         None => "Bootstrapping".to_owned(),
     };
-    let unproven = shut(rig, volume).is_err();
+    let unproven = shut(rig, volume).is_err_and(|cut| cut.unproven);
     Err(Refused {
         code: refusal,
         unproven,
@@ -502,11 +506,13 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     } else {
         return Ok(Ok(volume));
     };
-    shut(rig, volume).map_err(|cut| Refused {
-        code: cut.what,
-        unproven: cut.unproven,
-    })?;
-    Ok(Err(refusal))
+    match shut(rig, volume) {
+        Ok(()) => Ok(Err(refusal)),
+        Err(cut) => Err(Refused {
+            code: format!("{refusal}; stop {}", cut.what),
+            unproven: cut.unproven,
+        }),
+    }
 }
 
 fn standing<'a, R: CellRig<'a>>(
@@ -586,7 +592,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 record.reason_code = code.to_owned();
             }
         }
-        state::remove(dir, state::OWNER).map_err(|_| Refused::new("owner-file"))?;
+        state::retire(dir, state::OWNER).map_err(|_| Refused::new("owner-file"))?;
         let volume = cold(rig, storage, authority, &mut attach)?;
         record.open = Opened::Cold;
         if !record.fallback {
@@ -647,7 +653,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     }
     entries.extend(storage.capture_saved(counter).map_err(capture)?);
     let shard = crate::storage::store_tests::shard();
-    state::remove(dir, state::OWNER).map_err(failed)?;
+    state::retire(dir, state::OWNER).map_err(failed)?;
     let mut possible = PossiblyNamed::new((shard, session), layout, None);
     let checkpoint = Checkpoint {
         shard,
@@ -707,7 +713,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
     if cap != shape.bytes {
         return Err(Cut::new(format!("capacity {cap}")));
     }
-    state::remove(dir, state::OWNER)
+    state::retire(dir, state::OWNER)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
     let disk = rig.driver().map_err(|refused| Cut::new(refused.code))?;
     let capacity = disk.geometry().capacity;
@@ -758,11 +764,10 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
             out.clear();
             match quiet.and_then(|()| table.release_idle().ok()) {
                 Some(disk) => rig.stop_driver(disk),
-                None => Err(Cut::new("zero table")),
+                None => Err(Cut::unproven("zero table")),
             }
         }
     };
-    let stopped = stopped.map_err(|cut| Cut::unproven(cut.what));
     match fault {
         Some(fault) => Err(Cut::new(fault).behind(stopped)),
         None => stopped.and_then(|()| remove_store(dir)),
