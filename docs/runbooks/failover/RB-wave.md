@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -200,7 +200,9 @@ Wave values (O-3) are named parameters with no number here: `{wave_hosts}` and `
   retirement request or a hold on the shard of a restart that read basic evidence and not yet full evidence, and
   a held restart on the shard of a watched action, a handoff's outgoing owner included, whose shard row reads the
   blocker `RestartHeld`: open [RB-unknown-write](RB-unknown-write.md)),
-  `withdrawal`, `load-damage`, `takeover`, `replacement-held` ([RB-correlated-hold](RB-correlated-hold.md)),
+  `withdrawal`, `load-damage`, `takeover` (a shard record changed owner with no transfer of the gate behind it, or
+  a handoff's target holds the shard by a takeover: [RB-handoff](RB-handoff.md) step 4's Deviation),
+  `replacement-held` ([RB-correlated-hold](RB-correlated-hold.md)),
   `store-regression` (the store guide `RB-route-store`), `digest`, `incompatible`, `progress-unverified`,
   `resumed-twice`.
 - **Expected invariant:** a halted gate admits nothing; the actions already in flight stay until their evidence or
