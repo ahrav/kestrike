@@ -1,4 +1,4 @@
-use std::io::{Read as _, Write};
+use std::io::Write;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -247,11 +247,7 @@ pub(super) fn current_cpu() -> Option<u32> {
 }
 
 pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
-    let mut text = String::new();
-    stat.take(STAT_BYTES + 1).read_to_string(&mut text).ok()?;
-    if u64::try_from(text.len()).ok()? > STAT_BYTES {
-        return None;
-    }
+    let text = Host::bounded(stat, STAT_BYTES)?;
     let (_, after_name) = text.rsplit_once(')')?;
     after_name.split_whitespace().nth(36)?.parse().ok()
 }

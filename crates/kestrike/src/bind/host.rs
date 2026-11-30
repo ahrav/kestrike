@@ -231,6 +231,10 @@ impl Kernel for SysfsKernel {
 /// of the file at once, whatever the file's size.
 pub(crate) const CHUNK: usize = 16 * 1024;
 
+const ID_BYTES: u64 = 4096;
+
+pub(crate) const MOUNT_TABLE_BYTES: u64 = 64 << 20;
+
 /// Where the host's kernel state is read: the sysfs, procfs and device roots.
 #[derive(Debug, Clone)]
 pub struct Host {
@@ -320,6 +324,25 @@ impl Host {
         Some(String::from_utf8(bytes).ok()?.trim().to_owned())
     }
 
+    /// The UTF-8 text of `source` when it holds at most `limit` bytes. The read takes one byte beyond `limit` to tell
+    /// an exact fit from a longer source, so a file that never ends costs `limit + 1` bytes.
+    pub(crate) fn bounded(source: impl Read, limit: u64) -> Option<String> {
+        let mut text = String::new();
+        source
+            .take(limit.saturating_add(1))
+            .read_to_string(&mut text)
+            .ok()?;
+        (u64::try_from(text.len()).ok()? <= limit).then_some(text)
+    }
+
+    pub(crate) fn read_within(path: &Path, limit: u64) -> Option<String> {
+        Some(
+            Self::bounded(File::open(path).ok()?, limit)?
+                .trim()
+                .to_owned(),
+        )
+    }
+
     /// Reads the kernel attribute at `path` and removes one final newline,
     /// the one the kernel appends. Every other byte, edge whitespace
     /// included, is part of the value. `None` for an unreadable file or
@@ -336,7 +359,7 @@ impl Host {
 
     /// The instance ID and boot ID of the running host.
     pub fn instance_and_boot(&self) -> Option<(String, String)> {
-        self.instance_and_boot_by(Self::read)
+        self.instance_and_boot_by(|entry| Self::read_within(entry, ID_BYTES))
     }
 
     /// The instance ID and boot ID a bind or a release stamps and compares
