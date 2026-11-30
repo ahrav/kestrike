@@ -11,6 +11,8 @@ use crate::paths::name;
 use crate::python::repr;
 use crate::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 
+/// The strict and reserved keywords of edition 2015, and `_`. `async`, `await`, `dyn`, `try` and `gen`
+/// stay macro names here, since an edition 2015 kernel can invoke a macro by any of them.
 const KEYWORDS: &[&str] = &[
     "Self", "_", "abstract", "as", "become", "box", "break", "const", "continue", "crate", "do",
     "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in", "let", "loop",
@@ -69,7 +71,7 @@ pub(super) fn guard(
         );
         let normalized = kernels.get(key).expect("kernels holds each key of sources");
         found.paths.extend(
-            compare_paths(normalized, &reading)
+            compare_paths(text, normalized, &reading)
                 .into_iter()
                 .map(|(line, sentence)| format!("{}{sentence}", place(line))),
         );
@@ -114,29 +116,57 @@ impl<'t> Reading<'t> {
         let mut invocations = Vec::new();
         let mut attributes = Vec::new();
         let mut held = BTreeSet::new();
+        let ends = Lines::of(text);
         for group in std::iter::once(None).chain(groups) {
             let list = direct(tokens, group);
             for at in 0..list.len() {
-                invocations.extend(invocation(text, &list, at));
+                invocations.extend(invocation(text, &ends, &list, at));
                 if let Some((line, group, paths)) = attribute(text, tokens, &list, at) {
                     held.insert(group);
                     attributes.extend(paths.into_iter().map(|path| (line, path)));
                 }
-                held.extend(macro_body(text, &list, at));
+                let body = macro_body(text, &list, at);
+                if let Some(&last) = body.last()
+                    && let Some(end) = end_line(&ends, &tokens.entries()[last])
+                {
+                    let (first, entry) = list[at];
+                    invocations.push(Invocation {
+                        name: "macro".to_owned(),
+                        first,
+                        line: entry.line(),
+                        end,
+                        group: last,
+                        nested: false,
+                        holds: false,
+                    });
+                }
+                held.extend(body);
             }
         }
         held.extend(invocations.iter().map(|found| found.group));
-        let inner: BTreeSet<usize> = invocations
-            .iter()
-            .flat_map(|found| holders(tokens, found.first))
-            .collect();
-        let ends = Lines::of(text);
-        for found in &mut invocations {
-            found.nested = holders(tokens, found.first).any(|group| held.contains(&group));
-            found.holds = inner.contains(&found.group);
-            if let Kind::Group { close, .. } = tokens.entries()[found.group].kind() {
-                found.end = ends.at(*close);
+        let entries = tokens.entries();
+        let mut holding = vec![false; entries.len()];
+        for found in &invocations {
+            if let Some(parent) = entries[found.first].group() {
+                holding[parent] = true;
             }
+        }
+        for index in (0..entries.len()).rev() {
+            if holding[index]
+                && let Some(parent) = entries[index].group()
+            {
+                holding[parent] = true;
+            }
+        }
+        let mut under_held = vec![false; entries.len()];
+        for index in 0..entries.len() {
+            under_held[index] = entries[index]
+                .group()
+                .is_some_and(|parent| held.contains(&parent) || under_held[parent]);
+        }
+        for found in &mut invocations {
+            found.nested = under_held[found.first];
+            found.holds = holding[found.group];
         }
         Self {
             text,
@@ -163,7 +193,11 @@ impl<'t> Reading<'t> {
             let Some(comma) = entries
                 .iter()
                 .rposition(|(_, entry)| is_sign(self.text, entry, ","))
-                .filter(|&comma| comma > 0)
+                .filter(|&comma| {
+                    entries[..comma]
+                        .split(|(_, entry)| is_sign(self.text, entry, ","))
+                        .all(|part| !part.is_empty())
+                })
             else {
                 continue;
             };
@@ -220,12 +254,6 @@ fn direct(tokens: &Tokens, group: Option<usize>) -> Vec<(usize, &Entry)> {
         .collect()
 }
 
-fn holders(tokens: &Tokens, index: usize) -> impl Iterator<Item = usize> + '_ {
-    std::iter::successors(tokens.entries()[index].group(), |&group| {
-        tokens.entries()[group].group()
-    })
-}
-
 fn is_sign(text: &str, entry: &Entry, sign: &str) -> bool {
     matches!(entry.kind(), Kind::Punct) && &text[entry.range()] == sign
 }
@@ -269,7 +297,19 @@ impl Lines {
     }
 }
 
-fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocation> {
+fn end_line(lines: &Lines, group: &Entry) -> Option<usize> {
+    match group.kind() {
+        Kind::Group { close, .. } => Some(lines.at(*close)),
+        _ => None,
+    }
+}
+
+fn invocation(
+    text: &str,
+    lines: &Lines,
+    list: &[(usize, &Entry)],
+    at: usize,
+) -> Option<Invocation> {
     let sign = |at: usize, sign: &str| {
         list.get(at)
             .is_some_and(|(_, entry)| is_sign(text, entry, sign))
@@ -282,19 +322,20 @@ fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocat
     let &(_, after) = list.get(at + 1)?;
     if (name, raw) == ("macro_rules", false) && matches!(after.kind(), Kind::Ident { .. }) {
         let &(group, entry) = list.get(at + 2)?;
-        return is_group(entry, None).then(|| Invocation {
+        return Some(Invocation {
             name: name.to_owned(),
             first: index,
             line: before.line(),
-            end: before.line(),
+            end: end_line(lines, entry)?,
             group,
             nested: false,
             holds: false,
         });
     }
-    if !is_group(after, None) || (!raw && KEYWORDS.contains(&name)) {
+    if !raw && KEYWORDS.contains(&name) {
         return None;
     }
+    let end = end_line(lines, after)?;
     let mut start = at - 1;
     while start >= 2 && sign(start - 1, "::") && is_segment(text, list[start - 2].1) {
         start -= 2;
@@ -306,7 +347,7 @@ fn invocation(text: &str, list: &[(usize, &Entry)], at: usize) -> Option<Invocat
         name: name.to_owned(),
         first: list[start].0,
         line: list[start].1.line(),
-        end: list[start].1.line(),
+        end,
         group: list[at + 1].0,
         nested: false,
         holds: false,
@@ -368,36 +409,34 @@ fn meta<'t>(text: &str, tokens: &'t Tokens, outer: Vec<(usize, &'t Entry)>) -> V
     while let Some(segment) = pending.pop() {
         match segment.as_slice() {
             [(_, name), rest @ ..] if matches!(word(text, name), Some(("path", _))) => {
-                paths.push(match rest {
-                    [(_, equals), (_, literal), ..] if is_sign(text, equals, "=") => {
-                        match literal.kind() {
-                            Kind::Literal {
-                                kind: LiteralKind::Str | LiteralKind::RawStr,
-                                content: Some(content),
-                            } => Some(text[content.clone()].to_owned()),
-                            _ => None,
-                        }
-                    }
-                    _ => None,
-                });
+                paths.push(path_text(text, rest));
             }
             [(_, name), (group, inner), ..]
                 if matches!(word(text, name), Some(("cfg_attr", _)))
                     && is_group(inner, Some(Bracket::Parenthesis)) =>
             {
                 let entries = direct(tokens, Some(*group));
-                let mut parts: Vec<_> = entries
-                    .split(|(_, entry)| is_sign(text, entry, ","))
-                    .skip(1)
-                    .map(<[_]>::to_vec)
-                    .collect();
-                parts.reverse();
-                pending.extend(parts);
+                let mut parts = entries.split(|(_, entry)| is_sign(text, entry, ","));
+                parts.next();
+                pending.extend(parts.rev().map(<[_]>::to_vec));
             }
             _ => {}
         }
     }
     paths
+}
+
+fn path_text(text: &str, rest: &[(usize, &Entry)]) -> Option<String> {
+    let [(_, equals), (_, literal), ..] = rest else {
+        return None;
+    };
+    match literal.kind() {
+        Kind::Literal {
+            kind: LiteralKind::Str | LiteralKind::RawStr,
+            content: Some(content),
+        } if is_sign(text, equals, "=") => Some(text[content.clone()].to_owned()),
+        _ => None,
+    }
 }
 
 fn unsited(reason: Unsited) -> String {
@@ -458,31 +497,58 @@ fn compare_checks(text: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
     refused
 }
 
-fn compare_paths(normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
-    let mut counts: BTreeMap<(usize, Option<&str>), (usize, usize)> = BTreeMap::new();
+fn compare_paths(raw: &str, normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
+    let mut counts: BTreeMap<(usize, usize, Option<&str>), (usize, usize)> = BTreeMap::new();
     for (line, path) in &reading.attributes {
-        counts.entry((*line, path.as_deref())).or_default().1 += 1;
+        counts.entry((*line, *line, path.as_deref())).or_default().1 += 1;
     }
     let lines = Lines::of(normalized);
+    let fed = fed_lines(raw);
     for found in INCLUDED.captures_iter(normalized) {
         let whole = found.get_match();
         let hash = whole.start() + whole.as_str().find('#').expect("INCLUDED holds `#`");
         let path = found.get(1).expect("INCLUDED has group 1").as_str();
-        counts.entry((lines.at(hash), Some(path))).or_default().0 += 1;
+        let line = lines.at(hash);
+        counts
+            .entry((fed[line - 1], line, Some(path)))
+            .or_default()
+            .0 += 1;
     }
     counts
         .into_iter()
         .filter(|(_, (by_scan, by_tokens))| by_scan != by_tokens)
-        .map(|((line, path), (by_scan, by_tokens))| {
+        .map(|((line, scanned, path), (by_scan, by_tokens))| {
             let named = path.map_or_else(|| "no text".to_owned(), |path| Text::from(path).repr());
+            let shifted = if scanned == line {
+                String::new()
+            } else {
+                format!(", which the include scan reads as line {scanned}")
+            };
             (
                 line,
                 format!(
-                    "the tokens read {by_tokens} and the include scan reads {by_scan} path attributes with the text {named} on this line"
+                    "the tokens read {by_tokens} and the include scan reads {by_scan} path attributes with the text {named} on this line{shifted}"
                 ),
             )
         })
         .collect()
+}
+
+fn fed_lines(raw: &str) -> Vec<usize> {
+    let bytes = raw.as_bytes();
+    let mut line = 1;
+    let mut fed = vec![line];
+    for (at, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'\n' => {
+                line += 1;
+                fed.push(line);
+            }
+            b'\r' if bytes.get(at + 1) != Some(&b'\n') => fed.push(line),
+            _ => {}
+        }
+    }
+    fed
 }
 
 fn coverage(sources: &BTreeMap<String, String>, cases: &[(Text, Option<Value>)]) -> Vec<String> {

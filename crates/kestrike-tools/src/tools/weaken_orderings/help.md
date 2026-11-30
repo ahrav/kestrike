@@ -234,37 +234,45 @@ The token comparison reads each Rust source of the kernel package as its
 bytes decode, line ends and a byte order mark as they stand, once more with
 the token reader of the tools library. A macro invocation is a path, `!`
 and a group, where the path's last name is raw or no strict or reserved
-keyword of every edition nor `_`, and each earlier name is raw, `crate`,
+keyword of edition 2015 nor `_` (`async`, `await`, `dyn`, `try` and
+`gen` are names), and each earlier name is raw, `crate`,
 `self`, `super`, `Self` or no such keyword; or `macro_rules`, `!`, a name
 and a group; its line is that of the path's first entry. A site is an
 invocation named `check` among no other invocation's tokens, inside no
 attribute's brackets and no `macro` item's groups, whose last argument
-stands behind a comma with an argument before it and is one C string
+stands behind a comma, with a nonempty argument before each comma ahead
+of it, and is one C string
 literal, cooked or raw, with one trailing comma allowed. A message is
-credited where one site carries it, no other invocation stands on its
-line or spans it from an earlier line to its closing bracket, and none
-stands among its tokens. The pattern scan's rules for the first line and
+credited where one site carries it, no other invocation or `macro` item
+stands on its line or spans it from an earlier line to its closing
+bracket, and no invocation or `macro` item stands among its tokens. The pattern scan's rules for the first line and
 for another name of `check` count on its side, so a kernel that opens
 with `#!` and not `#![`, or gives `check` another name, is refused where
 the tokens credit its messages. A path attribute is `#`, an optional `!`
 and a bracket group opening with `path`, or with `cfg_attr` and an entry
 opening with `path` behind its first comma, at any depth, either name raw
-or not; it is compared by the line of its `#` and the text of its string
-literal, `no text` where it holds none, with the include scan's matches
-in the text with each `\r\n` and lone `\r` read as a line feed, while the
-tokens count line feeds alone. Each sentence of a source opens with the
+or not; it is compared by the line of its `#` counted by line feeds, the
+line the include scan reads it at in the text with each `\r\n` and lone
+`\r` read as a line feed (for the tokens, the first line again), and the
+text of its string literal, `no text` where it holds none; where the two
+lines differ, the sentence names the include scan's. Each sentence of a source opens with the
 package's name, the source's path in it and the line. A check inactive
 under `cfg` counts on both sides, neither reading sees a direct call of
 the function the macro expands to, and neither reads a path attribute
-that a macro assembles from its metavariables. The file name rule
+whose name or whole bracket group a macro's metavariable supplies, such
+as `#[$name = "x.rs"]` or `#[$m]`; a `path` head whose value is a
+metavariable, such as `#[path = $p]`, is read by the tokens with `no
+text` and refused. The file name rule
 compares the keys of the token comparison alone: a source the build
 compiles and the comparison does not key, such as a file under a
 `target` component, one behind a link to a directory or one a path
 attribute loads, can share a case's file name and pass. A package whose
 walk keys no source, such as one whose only files stand under `target`
 or carry no `.rs` name, is compared nowhere and draws no case sentence.
-A source the token reader refuses reaches no include scan: its refusal
-stands for it. The report lists the
+A source the token reader refuses reaches no include scan: the shared
+include scanner and the include walk read its text as empty, and where
+any source is refused the package's files are listed without the walk's
+include step; its refusal stands for it. The report lists the
 token reader's refusal or the `check!` sentences of each source, then
 the case sentences, ahead of every other refusal, and its path attribute
 sentences right behind those of the shared include scanner.

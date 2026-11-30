@@ -32,14 +32,12 @@
 //! rows in code point order; `sites`, the count of sites in the files read; `excluded`, the files
 //! the kernel package includes that every chain of declarations loads through a test-only item, in
 //! code point order; and `credited`. `credited` is true exactly when both `refusals` and `unrun` are
-//! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one. The refusals
-//! follow the check's passes in order: the include defects, the scope rule, the listed and included
-//! files, each read file's spellings and loaders, the rows in catalog order, then each file's sites.
+//! empty and `sites` is above 0. The exit code is 0 for an empty `refusals` list and 1 for a nonempty one.
 //!
 //! An unreadable or misshapen catalog, declaration, litmus list or obligation record, a kernel package
 //! whose path, joined to the root with links followed, names no directory, and a kernel package that
 //! cannot be walked or resolved, give exit 2 and a report of one member, `error`. The scope rule
-//! classifies the sources the walk lists and the `#[path]` includes of every kernel text. An
+//! classifies the sources the walk lists and the `#[path]` includes of kernel texts. An
 //! unreadable listed file or model source is a refusal.
 //!
 //! Exit 2 and `error` also end a check that meets a path outside the checkout, before the file is read:
@@ -1220,24 +1218,17 @@ fn inputs(read: Reader<'_>, root: &Path) -> Result<Inputs, (&'static str, String
     })
 }
 
-/// The sources `package_walk` lists for `package` under the checkout `root`, then, each once and in path order, the resolved path
-/// of each `#[path]` include that [`INCLUDED`] finds in a text of `kernels`, the package's kernel texts,
-/// that the walk does not list.
-///
-/// # Errors
-///
-/// `kernel_walk` returns the error of `package_walk`, of [`no_nul`] and of [`resolve`] for an include.
 fn kernel_walk(
     package: &Path,
     root: &Path,
     kernels: &BTreeMap<String, String>,
-    refused: &BTreeMap<String, String>,
+    refused: bool,
     package_walk: PackageWalk<'_>,
 ) -> io::Result<Vec<PathBuf>> {
-    let mut listed = match package_walk(package, root) {
-        Ok(listed) => listed,
-        Err(_) if includes_fail(package, refused) => package_files(package, root)?,
-        Err(error) => return Err(error),
+    let mut listed = if refused {
+        package_files(package, root)?
+    } else {
+        package_walk(package, root)?
     };
     let mut included = BTreeSet::new();
     for (path, text) in kernels {
@@ -1255,20 +1246,7 @@ fn kernel_walk(
     Ok(listed)
 }
 
-fn includes_fail(package: &Path, kernels: &BTreeMap<String, String>) -> bool {
-    kernels.iter().any(|(path, text)| {
-        let source = package.join(path);
-        let directory = source.parent().unwrap_or(package);
-        INCLUDED.captures_iter(text).any(|found| {
-            let target = found.get(1).expect("INCLUDED has group 1").as_str();
-            no_nul(target)
-                .and_then(|target| resolve(&directory.join(target)))
-                .is_err()
-        })
-    })
-}
-
-fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
+pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathBuf>> {
     within(root, package).map_err(Outside::into_error)?;
     let mut listed = genmc::walk(package)?;
     listed.sort();
@@ -1343,14 +1321,28 @@ pub fn check(
     for sentence in &guard.checks {
         refusals.refuse("scope file", Text::from(sentence.as_str()));
     }
-    let (refused, kernels): (BTreeMap<String, String>, BTreeMap<String, String>) = references
-        .kernels()
-        .iter()
-        .map(|(key, text)| (key.clone(), text.clone()))
-        .partition(|(key, _)| guard.refused.contains(key));
+    let blanked: BTreeMap<String, String>;
+    let kernels = if guard.refused.is_empty() {
+        references.kernels()
+    } else {
+        blanked = references
+            .kernels()
+            .iter()
+            .map(|(key, text)| {
+                let kept = if guard.refused.contains(key) {
+                    String::new()
+                } else {
+                    text.clone()
+                };
+                (key.clone(), kept)
+            })
+            .collect();
+        &blanked
+    };
+    let refused = !guard.refused.is_empty();
     let scope = match package {
         None => scope_files(root, root, read, tree, &|_: &Path, _: &Path| Ok(Vec::new())),
-        Some((_, package)) => include_defects(&package, &kernels).and_then(|defects| {
+        Some((_, package)) => include_defects(&package, kernels).and_then(|defects| {
             for defect in defects {
                 refusals.refuse(defect.name(), Text::from(defect.message()));
             }
@@ -1358,7 +1350,7 @@ pub fn check(
                 refusals.refuse("scope file", Text::from(sentence.as_str()));
             }
             let walk =
-                |at: &Path, root: &Path| kernel_walk(at, root, &kernels, &refused, package_walk);
+                |at: &Path, root: &Path| kernel_walk(at, root, kernels, refused, package_walk);
             scope_files(&package, root, read, tree, &walk)
         }),
     };

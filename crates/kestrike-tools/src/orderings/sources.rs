@@ -1682,13 +1682,10 @@ pub fn references(
         .iter()
         .filter(|(name, _)| !positive[1].contains(*name))
         .map(|&(name, case)| {
-            let file = match case {
-                Value::Object(case) => case.get("file").cloned(),
-                _ => None,
-            };
-            (name.clone(), file)
+            let file = lookup(&Member::Value(case), "file", "a GenMC case")?.cloned();
+            Ok((name.clone(), file))
         })
-        .collect();
+        .collect::<Result<_, ReferenceError>>()?;
     Ok(References {
         positive,
         twins: [controls, violations, sometimes],
