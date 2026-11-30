@@ -565,9 +565,26 @@ pub(crate) fn episode(arranged: &Arranged, campaign: &str, coordinates: [u64; 3]
         ("slot", slot.as_str()),
         ("repeat", repeat.as_str()),
     ];
-    fields.iter().fold(template, |id, (name, value)| {
-        id.replace(&format!("{{{name}}}"), value)
-    })
+    let mut id = String::new();
+    let mut rest = template.as_str();
+    while let Some(brace) = rest.find(['{', '}']) {
+        id.push_str(&rest[..brace]);
+        rest = &rest[brace..];
+        if rest.starts_with("{{") || rest.starts_with("}}") {
+            id.push_str(&rest[..1]);
+            rest = &rest[2..];
+            continue;
+        }
+        let end = rest.find('}').expect("each field of the template closes");
+        let (_, value) = fields
+            .iter()
+            .find(|(name, _)| *name == &rest[1..end])
+            .expect("each field of the template is named");
+        id.push_str(value);
+        rest = &rest[end + 1..];
+    }
+    id.push_str(rest);
+    id
 }
 
 pub(crate) type Replace<'a> = &'a dyn Fn(&Arranged, usize, Value) -> Option<String>;
