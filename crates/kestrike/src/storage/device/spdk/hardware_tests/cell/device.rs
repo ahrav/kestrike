@@ -11,7 +11,7 @@ use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, Refused, Shape, variant};
-use crate::bind::{DeviceKind, Host, MappingsError, NvmeBinding, OwnerLock};
+use crate::bind::{Controller, DeviceKind, Host, MappingsError, NvmeBinding, OwnerLock};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::BUFFER;
@@ -74,23 +74,40 @@ pub(crate) fn admitted_volume(
     lock: &OwnerLock,
     (instance, boot): (&str, &str),
     serial: &str,
+    whole: Option<&NvmeBinding>,
 ) -> Result<NvmeBinding, Refused> {
     let mappings = lock.mappings().map_err(|_| Refused::new("mappings"))?;
     let check = mappings.check_current(instance, boot);
+    let admitted =
+        |nvme: &NvmeBinding| nvme.serial == serial && whole.is_none_or(|expected| expected == nvme);
     match standing(mappings.nvme.as_ref(), mappings.eni.is_some(), check) {
-        Ok((nvme, true)) if nvme.serial == serial => Ok(nvme.clone()),
+        Ok((nvme, true)) if admitted(nvme) => Ok(nvme.clone()),
         Ok((_, true)) => Err(Refused::new("mappings-volume")),
         _ => Err(Refused::new("mappings")),
     }
 }
 
 /// Takes the owner lock, admits the mapped volume of this boot whose serial is `serial`, and starts the environment with that volume's address alone allowed.
-pub(crate) fn bound(state: &Path, serial: &str) -> Result<(OwnerLock, Environment), Refused> {
+pub(crate) fn same_namespace(controller: &Controller, expected: &NvmeBinding) -> bool {
+    controller.nsid == expected.nsid
+        && controller.sector_size == expected.sector_size
+        && controller.capacity == expected.capacity
+}
+
+pub(crate) fn drawn(lock: &mut OwnerLock) -> Option<u64> {
+    let drawn = authorities(lock, 1).pop_front()?.ok()?;
+    Some(drawn.session().get())
+}
+
+pub(crate) fn bound(
+    state: &Path,
+    binding: &NvmeBinding,
+) -> Result<(OwnerLock, Environment), Refused> {
     let lock = OwnerLock::acquire(state).map_err(|_| Refused::new("lock"))?;
     let (instance, boot) = Host::system()
         .instance_and_boot()
         .ok_or_else(|| Refused::new("host"))?;
-    let nvme = admitted_volume(&lock, (&instance, &boot), serial)?;
+    let nvme = admitted_volume(&lock, (&instance, &boot), &binding.serial, Some(binding))?;
     // SAFETY: Any thread may call `sched_getcpu` to query its current CPU.
     let core = u32::try_from(unsafe { libc::sched_getcpu() }).map_err(|_| Refused::new("core"))?;
     let allowed = [address(&nvme.bdf)];

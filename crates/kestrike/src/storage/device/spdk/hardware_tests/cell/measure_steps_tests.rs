@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use super::inputs::Inputs;
 use super::measure::{
-    Device, Stopped, admit, awaited, checked, claimed, concluded, node_serial, outside_run,
-    persisted, pinned, placed, published, read_label, sealed, sealed_by, staged, stale_step,
-    unchanged,
+    Device, Stopped, admit, advanced, awaited, checked, claimed, concluded, device as probed, mark,
+    marked, node_serial, outside_run, persisted, pinned, placed, published, read_label, sealed,
+    sealed_by, staged, stale_step, unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
 use super::owner_tests::Scratch;
@@ -31,7 +31,74 @@ fn device(inputs: &Inputs, step: Binding) -> Device {
         namespace: "nvme1n1".to_owned(),
         size: inputs.bytes + 4096,
         step,
+        bound: None,
     }
+}
+
+fn made_host(root: &Path, instance: &str, boot: &str) -> crate::bind::Host {
+    let (sys, proc) = (root.join("sys"), root.join("proc"));
+    let identity = sys.join("devices/virtual/dmi/id");
+    let random = proc.join("sys/kernel/random");
+    std::fs::create_dir_all(&identity).unwrap();
+    std::fs::create_dir_all(&random).unwrap();
+    std::fs::write(identity.join("board_asset_tag"), instance).unwrap();
+    std::fs::write(random.join("boot_id"), boot).unwrap();
+    crate::bind::Host {
+        sys,
+        proc,
+        ..crate::bind::Host::system()
+    }
+}
+
+#[test]
+fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this_boot() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = crate::bind::mappings_tests::sample(None);
+    mappings.write(&crate::bind::mappings_path(&state)).unwrap();
+    let host = made_host(scratch.path(), &mappings.instance, &mappings.boot);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let nvme = mappings.nvme.clone().unwrap();
+    let reused = probed(&inputs, &host, &lock).unwrap();
+    assert_eq!(reused.step, Binding::Reuse);
+    assert_eq!(
+        (reused.serial.as_str(), reused.size),
+        (nvme.serial.as_str(), nvme.capacity)
+    );
+    assert_eq!(reused.bound, Some(nvme));
+
+    let node = host.sys.join("block/nvme1n1");
+    std::fs::create_dir_all(&node).unwrap();
+    let live = probed(&inputs, &host, &lock).unwrap_err();
+    assert!(live.contains("a live node"), "{live}");
+    std::fs::remove_dir(&node).unwrap();
+
+    mark(&state, &mappings.boot).unwrap();
+    let unstopped = probed(&inputs, &host, &lock).unwrap_err();
+    assert!(
+        unstopped.contains("reboot the host before the next bind"),
+        "{unstopped}"
+    );
+    assert_eq!(marked(&state, "the boot behind a reboot"), Ok(()));
+    assert!(!state.join("cell-unstopped").exists());
+    assert_eq!(probed(&inputs, &host, &lock).unwrap().step, Binding::Reuse);
+}
+
+#[test]
+fn the_store_is_advanced_past_the_last_session_of_the_run() {
+    let next = Cell::new(0);
+    let rising = || {
+        next.set(next.get() + 1);
+        Some(next.get())
+    };
+    assert!(advanced(rising, 2, 8));
+    assert_eq!(next.get(), 3);
+    assert!(!advanced(|| Some(2), 2, 8));
+    assert!(!advanced(|| None, 2, 8));
+    assert!(!advanced(rising, 20, 8));
+    assert_eq!(next.get(), 11);
 }
 
 /// If another test forks while the owner lock is held, the child can keep the lock held after the parent drops it, until exec. `freed` retries `step` on owner-lock refusal.
@@ -187,7 +254,7 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
     assert!(ended.contains("at or past the limit"), "{ended}");
     assert!(!scratch.path().join(STAGED).exists());
     std::fs::remove_file(scratch.path().join("words")).unwrap();
-    let late = tool(&inputs, &[], STAGED, (&mut || Some(20), 20)).unwrap_err();
+    let late = tool(&inputs, &[], (STAGED, 1024), (&mut || Some(20), 20)).unwrap_err();
     assert!(
         late.contains("the limit passed ahead of its start"),
         "{late}"

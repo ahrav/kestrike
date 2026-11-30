@@ -9,17 +9,19 @@ use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::device::{
-    Spdk, admitted_volume, arena, authorities, bound, finish, no_iommu_allowed, standing, unbound,
+    Spdk, admitted_volume, arena, authorities, bound, drawn, finish, no_iommu_allowed,
+    same_namespace, standing, unbound,
 };
 use super::inputs::{Inputs, USAGE, Workload};
+use super::owner::remove_store;
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, Provenance, Released, binding, ended, identity};
 use super::state;
 use super::tape::Tape;
 use super::tools::{MEASURES, TAPE, judged, sha256_of, sha256_through, taped};
 use crate::bind::{
-    BindError, BindRequest, Binder, DeviceRequest, Host, Mappings, MappingsError, OwnerLock,
-    SysfsKernel, VfioPosture, WcManifest, mappings_path, prepare_state_dir,
+    BindError, BindRequest, Binder, DeviceRequest, Host, Mappings, MappingsError, NvmeBinding,
+    OwnerLock, SysfsKernel, VfioPosture, WcManifest, mappings_path, prepare_state_dir,
 };
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -30,6 +32,8 @@ const NODE_POLL: Duration = Duration::from_millis(50);
 const OPENS: usize = 3;
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: u64 = 4096;
+const UNSTOPPED: &str = "cell-unstopped";
+const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: u64 = 256;
 
 pub(crate) fn clock_us() -> Option<u64> {
@@ -113,13 +117,32 @@ pub(crate) struct Device {
     pub(crate) namespace: String,
     pub(crate) size: u64,
     pub(crate) step: Binding,
+    pub(crate) bound: Option<NvmeBinding>,
 }
 
-fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, String> {
+pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
+    state::publish(state, UNSTOPPED, boot.as_bytes())
+}
+
+pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
+    let failed = |error: io::Error| format!("{UNSTOPPED}: {error}");
+    match state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? {
+        None => Ok(()),
+        Some(held) if held == boot.as_bytes() => Err(
+            "a driver's stop was unproven in this boot: reboot the host before the next bind"
+                .to_owned(),
+        ),
+        Some(_) => state::remove(state, UNSTOPPED).map(drop).map_err(failed),
+    }
+}
+
+pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, String> {
     let namespace = (inputs.device.file_name())
         .and_then(|name| name.to_str())
         .ok_or("the device's name")?
         .to_owned();
+    let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
+    marked(&inputs.state, &boot)?;
     let recorded = match lock.mappings() {
         Ok(mappings) => Some(mappings),
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => None,
@@ -128,7 +151,6 @@ fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, Stri
     let held = match &recorded {
         None => None,
         Some(mappings) => {
-            let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
             let check = mappings.check_current(&instance, &boot);
             Some(standing(
                 mappings.nvme.as_ref(),
@@ -137,12 +159,19 @@ fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, Stri
             )?)
         }
     };
+    let named = host.sys.join("block").join(&namespace);
     if let Some((nvme, true)) = held {
+        if fs::symlink_metadata(&named).is_ok() {
+            return Err(format!(
+                "{namespace} is a live node beside the bound volume"
+            ));
+        }
         return Ok(Device {
             serial: nvme.serial.clone(),
             namespace,
             size: nvme.capacity,
             step: Binding::Reuse,
+            bound: Some(nvme.clone()),
         });
     }
     let on_kernel = |bdf: &str| host.driver(bdf).as_deref() == Some(KERNEL_DRIVER);
@@ -168,6 +197,7 @@ fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, Stri
         namespace,
         size: controller.capacity,
         step,
+        bound: None,
     })
 }
 
@@ -254,9 +284,12 @@ fn bind(
     manifest: &WcManifest,
     binder: &Binder<SysfsKernel>,
     lock: OwnerLock,
-) -> Result<(), (String, Standing)> {
+) -> Result<NvmeBinding, (String, Standing)> {
     match device.step {
-        Binding::Reuse => return Ok(()),
+        Binding::Reuse => {
+            let held = device.bound.clone();
+            return held.ok_or_else(|| ("the reused binding".to_owned(), Standing::Stale));
+        }
         Binding::Refuse => {
             let why =
                 "the mappings file is of another boot and the controller is off its kernel driver";
@@ -278,13 +311,15 @@ fn bind(
         wc: manifest,
         others: &[],
     };
-    binder.bind(&request).map(drop).map_err(|error| {
+    let bound = binder.bind(&request).map_err(|error| {
         let standing = match &error {
             BindError::Unrestored(_) => Standing::Unrestored,
             _ => Standing::None,
         };
         (format!("bind: {error}"), standing)
-    })
+    })?;
+    let unrecorded = || ("bind: no volume recorded".to_owned(), Standing::Unrestored);
+    bound.nvme.ok_or_else(unrecorded)
 }
 
 fn timely(
@@ -312,14 +347,24 @@ pub(crate) enum Stopped {
     Unproven(String),
 }
 
+pub(crate) fn advanced(mut draw: impl FnMut() -> Option<u64>, last: u64, tries: usize) -> bool {
+    (0..tries).any(|_| draw().is_some_and(|session| session > last))
+}
+
 fn tenures(
     inputs: &Inputs,
-    serial: &str,
+    binding: &NvmeBinding,
     plan: &Plan,
     tape: &Tape,
     io: &mut Option<serde_json::Value>,
 ) -> Result<(Ran, Stopped), String> {
-    let (mut lock, env) = bound(&inputs.state, serial).map_err(|refused| refused.code)?;
+    let (mut lock, env) = bound(&inputs.state, binding).map_err(|refused| refused.code)?;
+    if let Err(cut) = remove_store(&inputs.state) {
+        return Err(match unbound(env) {
+            Ok(()) => cut.what,
+            Err(unfinished) => format!("{}; {unfinished}", cut.what),
+        });
+    }
     // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
     let authorities = authorities(&mut lock, 2 * OPENS);
     let arena = match arena(&plan.shape, TestPlatform::linux()) {
@@ -338,7 +383,7 @@ fn tenures(
         arena: &arena,
         registration: None,
         authorities,
-        serial: serial.to_owned(),
+        serial: binding.serial.clone(),
         bytes: plan.shape.bytes,
         unstopped: false,
         io: None,
@@ -350,13 +395,18 @@ fn tenures(
     drop(guard);
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
-        std::mem::forget((env, arena));
+        std::mem::forget((env, arena, lock));
         return Ok((
             ran,
             Stopped::Unproven("a driver's stop is unproven".to_owned()),
         ));
     }
+    let last = ran.opens.iter().filter_map(|open| open.session).max();
+    let behind = last.is_some_and(|last| !advanced(|| drawn(&mut lock), last, 2 * OPENS + 2));
     let stopped = match finish(env, arena) {
+        Ok(()) if behind => {
+            Stopped::Unfinished("the soak store stayed behind the run's sessions".to_owned())
+        }
         Ok(()) => Stopped::Clean,
         Err(unfinished) => Stopped::Unfinished(unfinished),
     };
@@ -442,8 +492,11 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
     }
 }
 
-fn kernel_read(host: &Host, serial: &str) -> Option<String> {
+fn kernel_read(host: &Host, serial: &str, whole: Option<&NvmeBinding>) -> Option<String> {
     let controller = host.resolve(&DeviceRequest::ebs(serial)).ok()?;
+    if whole.is_some_and(|expected| !same_namespace(&controller, expected)) {
+        return None;
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -464,12 +517,17 @@ fn kernel_read(host: &Host, serial: &str) -> Option<String> {
     Some(read_label(file.read_at(block, 0)))
 }
 
-fn release(serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
+fn release(
+    serial: &str,
+    whole: Option<&NvmeBinding>,
+    binder: &Binder<SysfsKernel>,
+    limit_us: u64,
+) -> Released {
     let lock = OwnerLock::acquire(&binder.state_dir)
         .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
     let (instance, boot) =
         (binder.host.instance_and_boot()).ok_or("release: the host's identity")?;
-    admitted_volume(&lock, (&instance, &boot), serial)
+    admitted_volume(&lock, (&instance, &boot), serial, whole)
         .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
     drop(lock);
     binder
@@ -477,7 +535,7 @@ fn release(serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Release
         .map_err(|error| format!("release: {error}"))?;
     let mut now = clock_us;
     let read = awaited(
-        || kernel_read(&binder.host, serial),
+        || kernel_read(&binder.host, serial, whole),
         &mut now,
         limit_us,
         || std::thread::sleep(NODE_POLL),
@@ -692,7 +750,9 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         released: match standing {
             Standing::None => Err("no bind stood".to_owned()),
             Standing::Stale => Err("a mappings file of another boot stands".to_owned()),
-            Standing::Unrestored => release(&device.serial, &binder, limit_us),
+            Standing::Unrestored => {
+                release(&device.serial, device.bound.as_ref(), &binder, limit_us)
+            }
         },
         teardown: None,
         unstopped: false,
@@ -705,7 +765,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     } = match timely(&mut now, limit_us, &device, lock)
         .and_then(|lock| bind(&device, &manifest, &binder, lock))
     {
-        Ok(()) => {
+        Ok(binding) => {
             let tape = taped(
                 &inputs,
                 (&workload.kind, &workload_sha256),
@@ -715,11 +775,19 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tape = tape.and_then(|tape| unchanged(&tools, &tools_sha256).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
-                tenures(&inputs, &device.serial, &plan, tape, &mut provenance.io)
+                tenures(&inputs, &binding, &plan, tape, &mut provenance.io)
             });
-            concluded(ran, || release(&device.serial, &binder, limit_us))
+            concluded(ran, || {
+                release(&device.serial, Some(&binding), &binder, limit_us)
+            })
         }
         Err((why, standing)) => unbound(why, standing),
+    };
+    let unmarked = (unstopped.then(|| binder.host.instance_and_boot()).flatten())
+        .and_then(|(_, boot)| mark(&inputs.state, &boot).err());
+    let teardown = match (teardown, unmarked) {
+        (Some(what), Some(error)) => Some(format!("{what}; {UNSTOPPED}: {:?}", error.kind())),
+        (teardown, _) => teardown,
     };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let samples = inputs.state.join(super::record::SAMPLES);
