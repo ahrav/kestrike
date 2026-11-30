@@ -276,7 +276,7 @@ class JudgeTlc(unittest.TestCase):
         self.assertEqual(report["unreached_read"], {"cases": 0, "span_lines": 0})
 
     def read_counts(self, *unread):
-        """The `unreached_read` of the unedited fixture when the span report reads every kestrike model but the
+        """The `unreached_read` of the unedited fixture when the span report reads every model of `SPAN_MODELS` but the
         files `unread`: the completing cases without a mutation of the models it reads, and their span lines, one for
         each action of a case's `coverage`, or one for its `Tick`, and one more for `put`'s unreached span."""
         cases = [case for case in CASES.values() if case.target in judge_tlc.SPAN_MODELS and case.target not in unread
@@ -438,7 +438,7 @@ class JudgeTlc(unittest.TestCase):
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`."""
         bounds = receipt["bounds"]["cases"]
         kills = [name for name, case in CASES.items() if CHECK.killing(case)]
-        self.assertEqual(len(kills), 56)
+        self.assertEqual(len(kills), 57)
         for name in kills:
             self.assertTrue(bounds[name].get("baseline") and bounds[name].get("mutated"), name)
         self.assertEqual(bounds["publish-missing-range"]["baseline"], "put")
@@ -1076,13 +1076,14 @@ class StaticContract(unittest.TestCase):
         self.assertIn(text, str(caught.exception))
 
     def test_the_committed_tree_meets_the_contract_with_every_kill_case(self):
-        """The committed registry, cases and models pass, and the kill rules cover all 56 kill cases, the identity
+        """The committed registry, cases and models pass, and the kill rules cover all 57 kill cases, the identity
         cases `admit-over-put-cap` and `admit-over-peer-put-cap`, which kill `PutCaps`, and
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`, which kill
         `ResultHasAdmission`, among them."""
         basis = judge_tlc.static_contract(CHECK, EXPECTED, list(CHECK.cases()), ROOT / "tla")
-        self.assertEqual(len(basis), 56)
-        self.assertEqual(basis["open-skips-label-compare"], {"baseline": "device", "mutated": ["Admit"]})
+        self.assertEqual(len(basis), 57)
+        for name in ("open-skips-label-compare", "open-admits-blank-device"):
+            self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Admit"]})
         self.assertEqual(basis["attach-keeps-old-tenure"], {"baseline": "device", "mutated": ["Attach"]})
         for name in ("successor-keeps-label", "kept-label-serves-old-state", "successor-without-version"):
             self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Succeed"]})

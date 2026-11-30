@@ -1,14 +1,26 @@
 ------------------------------ MODULE DeviceMC ------------------------------
-(* The inverted invariants whose violations witness the device model's     *)
-(* named states: each refusal, a replacement that served, a superseded     *)
-(* device refused with its old state on it, a redrawn label and the last   *)
-(* generation.                                                             *)
+(* The inverted properties whose violations witness the device model's     *)
+(* named states and steps: each refusal, an OtherDevice refusal under a    *)
+(* pending and under a committed label, a replacement that served, a       *)
+(* superseded device refused with its old state on it, a redrawn label,    *)
+(* the last generation and the loser of two deciders on one read version.  *)
 EXTENDS Device
 
 DevNoOtherDevice == own.stage # "other"
+\* The label an open was refused under stays while the open is held, apart
+\* from a successor write, which clears it: a held open under a pending or
+\* committed label was refused under that label.
+DevNoOtherUnderPending == ~(own.stage = "other" /\ rec.label = "pending")
+DevNoOtherUnderCommitted == ~(own.stage = "other" /\ rec.label = "committed")
 DevNoBlankDevice == own.stage # "blank"
 DevNoReplacementServed == \A s, t \in served : s.dev = t.dev
 DevNoSupersededRefusal == ~(own.stage = "other" /\ \E x \in disk[own.dev].saved : x.gen < rec.gen)
 DevNoRedrawnLabel == ~(Len(born) > 1 /\ born[1] = born[2])
 DevNoLastGeneration == rec.gen # Last
+\* A decider loses with the record one generation and one version past its
+\* read: the one record write since that read is another decider's
+\* successor write at the version both read. A draw and a commit raise the
+\* version and keep the generation.
+DevNoRaceLoss ==
+    [][\A k \in Deciders : ~(Lose(k) /\ dec[k].gen + 1 = rec.gen /\ dec[k].ver + 1 = rec.ver)]_vars
 =============================================================================

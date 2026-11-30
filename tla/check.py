@@ -851,24 +851,31 @@ DEVICE_ACTIONS = ("Attach", "Draw", "Resume", "Format", "Commit", "Admit", "Refu
                   "Decide", "Succeed", "Lose", "Done")
 
 
-def device(name, coverage=(), **fields):
+def device(name, settings=None, coverage=DEVICE_ACTIONS, **fields):
     """A case of the device identity model."""
-    return Case(name, base="Device.cfg", module="DeviceMC", target="Device.tla", coverage=coverage, **fields)
+    return Case(name, base="Device.cfg", settings=settings or {}, module="DeviceMC", target="Device.tla",
+                coverage=coverage, **fields)
 
 
 def device_cases():
-    """The positive case, witnesses of the refusals and of the states the invariants constrain, the mutations of
-    R11's three rules (the label compare, the cleared label and the successor write's version condition) and one
-    of the attach that ends the old tenures on its device. The kept label runs against two invariants, so each
-    conjunct of `Safety` has a mutation that names it."""
-    yield device("device", coverage=DEVICE_ACTIONS)
-    for case in ("DevNoOtherDevice", "DevNoBlankDevice", "DevNoReplacementServed", "DevNoSupersededRefusal",
-                 "DevNoRedrawnLabel", "DevNoLastGeneration"):
-        yield device(case, extra=f"INVARIANT {case}\n", expected=violation(case))
+    """The positive case, witnesses of the refusals, of the states the invariants constrain and of the loser of two
+    deciders on one read version, the mutations of the model's three rules (the label compare, the cleared label and
+    the successor write's version condition), one of the blank-device refusal and one of the attach that ends the old
+    tenures on its device. The kept label runs against two invariants, so each conjunct of `Safety` has a mutation
+    that names it."""
+    yield device("device")
+    for case in ("DevNoOtherDevice", "DevNoOtherUnderPending", "DevNoOtherUnderCommitted", "DevNoBlankDevice",
+                 "DevNoReplacementServed", "DevNoSupersededRefusal", "DevNoRedrawnLabel", "DevNoLastGeneration"):
+        yield device(case, coverage=(), extra=f"INVARIANT {case}\n", expected=violation(case))
+    yield device("DevNoRaceLoss", coverage=(), extra="PROPERTY DevNoRaceLoss\n",
+                 expected="Error: Action property DevNoRaceLoss is violated.")
+    compare = '    /\\ rec.label = "committed" /\\ Valid(own.dev) = {rec.id}\n'
     kept_label = ('label |-> "none", id |-> 0, ver |-> rec.ver + 1]', "label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]")
     for name, invariant, mutation in (
         ("open-skips-label-compare", "SupersededNeverServed",
-         ('    /\\ rec.label = "committed" /\\ Valid(own.dev) = {rec.id}\n', '    /\\ rec.label = "committed"\n')),
+         (compare, '    /\\ rec.label = "committed" /\\ Valid(own.dev) # {}\n')),
+        ("open-admits-blank-device", "SupersededNeverServed",
+         (compare, '    /\\ rec.label = "committed" /\\ Valid(own.dev) \\subseteq {rec.id}\n')),
         ("successor-keeps-label", "ReplacementIsNewGeneration", kept_label),
         ("kept-label-serves-old-state", "ServedWhereWritten", kept_label),
         ("successor-without-version", "ReplacementIsNewGeneration",
@@ -876,7 +883,7 @@ def device_cases():
         ("attach-keeps-old-tenure", "SupersededNeverServed",
          ("    /\\ old' = {t \\in old : t.dev # mount}\n", "    /\\ old' = old\n")),
     ):
-        yield device(name, invariant=invariant, mutation=mutation, expected=violation(invariant))
+        yield device(name, coverage=(), invariant=invariant, mutation=mutation, expected=violation(invariant))
 
 
 # Statements that prune or merge the explored states, or override the deadlock check.
