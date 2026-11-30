@@ -560,7 +560,13 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
     let owner = std::fs::metadata("/proc/self")
         .map_err(|error| refused(&error.kind()))?
         .uid();
-    let state = private_canonical(state, owner).map_err(|component| refused(&component))?;
+    let state =
+        private_canonical(state, owner).map_err(|component| {
+            match std::fs::canonicalize(state) {
+                Err(error) => format!("owner lock: {error}"),
+                Ok(_) => refused(&component),
+            }
+        })?;
     let lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
     lock.check_authority_directory()
         .map_err(|error| refused(&error))?;
