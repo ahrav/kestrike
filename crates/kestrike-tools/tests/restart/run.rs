@@ -1,3 +1,6 @@
+//! These Linux tests check token lifetime in a start's directory, single-process claims on a
+//! shell's token, and the bound on chains of unclaimed starts.
+
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::process::CommandExt;
@@ -10,48 +13,13 @@ use kestrike_tools::shell;
 use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 
-use super::{TOKEN, answered, expect_child, removed, started_again, unclaimed};
+use super::ran::Ran;
+use super::token::{
+    DEEPEST, TOKEN, answered, bound_the_chain, expect_child, parent_in, parent_of, removed,
+    started_again, starts_above, unclaimed,
+};
 
 const LIMIT: Duration = Duration::from_secs(300);
-
-const DEEPEST: u32 = 8;
-
-pub(super) fn bound_the_chain() {
-    let above = starts_above();
-    assert!(
-        above < DEEPEST,
-        "{above} starts of the test executable stand above this one"
-    );
-}
-
-fn starts_above() -> u32 {
-    let own = fs::read_link("/proc/self/exe")
-        .unwrap_or_else(|error| panic!("/proc/self/exe names no executable: {error}"));
-    let mut parent = parent_of("self").expect("/proc/self/stat names this process's parent");
-    let mut above = 0;
-    while parent != 0 {
-        if fs::read_link(format!("/proc/{parent}/exe")).is_ok_and(|exe| exe == own) {
-            above += 1;
-        }
-        match parent_of(&parent.to_string()) {
-            Some(next) => parent = next,
-            None => break,
-        }
-    }
-    above
-}
-
-fn parent_of(process: &str) -> Option<u32> {
-    parent_in(&fs::read(format!("/proc/{process}/stat")).ok()?)
-}
-
-/// Returns the parent's id from a `/proc/<pid>/stat` line: the second field after the last `)`,
-/// since the command name before it may hold spaces and parentheses.
-fn parent_in(stat: &[u8]) -> Option<u32> {
-    let close = stat.iter().rposition(|&byte| byte == b')')?;
-    let fields = std::str::from_utf8(&stat[close + 1..]).ok()?;
-    fields.split_ascii_whitespace().nth(1)?.parse().ok()
-}
 
 pub(crate) fn own_proc() {
     let status = fs::read_to_string("/proc/self/status")
@@ -73,12 +41,16 @@ fn own_view(status: &str, id: u32) -> bool {
     ids.next() == Some(id.to_string().as_str()) && ids.next().is_none()
 }
 
+/// `Start` owns the directory of one start's token.
+/// Dropping a `Start` removes the directory, so the caller holds it until the child has ended.
+#[must_use]
 pub(crate) struct Start {
     made: Removed,
     place: PathBuf,
 }
 
 impl Start {
+    /// The child finds the token through `variable`, which `of` sets in `command`'s environment.
     pub(crate) fn of(command: &mut Command, variable: &str) -> Self {
         let made = Removed::new("start");
         let place = made.0.clone();
@@ -87,6 +59,11 @@ impl Start {
         Self { made, place }
     }
 
+    /// The final component of the path in `variable` identifies `name` to the child.
+    ///
+    /// # Panics
+    ///
+    /// `named` panics unless `name` is a single path component.
     pub(crate) fn named(command: &mut Command, variable: &str, name: &str) -> Self {
         assert!(
             single(OsStr::new(name)),
@@ -101,10 +78,12 @@ impl Start {
     }
 
     pub(crate) fn taken(&self) -> bool {
-        !unclaimed(&self.place)
+        self.place.is_dir() && !unclaimed(&self.place)
     }
 }
 
+/// The shell must `exec` the test executable so that `$$` matches the PID used by [`started_by_shell`].
+/// The shell exits 125 when `variable` expands to an empty string or a relative path.
 pub(crate) fn shell_token(variable: &str) -> String {
     format!(
         "case \"${{{variable}}}\" in /*) : > \"${{{variable}}}/{TOKEN}.$$\" || exit 125 ;; *) exit 125 ;; esac\n"
@@ -115,6 +94,8 @@ pub(crate) fn shell_word(path: &Path) -> String {
     shell::join(&[Text::from_os(path.as_os_str())]).to_string()
 }
 
+/// Returns the directory in `variable` when this process removes the token named by its own process id.
+/// A [`shell_token`] line creates that token.
 pub(crate) fn started_by_shell(variable: &str) -> Option<PathBuf> {
     answered(true, variable, || {
         claimed_by_id(PathBuf::from(std::env::var_os(variable)?))
@@ -126,21 +107,7 @@ fn claimed_by_id(place: PathBuf) -> Option<PathBuf> {
     (place.is_absolute() && removed(&token)).then_some(place)
 }
 
-pub(crate) struct Ran {
-    pub(crate) output: Output,
-    pub(crate) shown: String,
-    pub(crate) left: Vec<String>,
-}
-
 impl Ran {
-    pub(crate) fn passed(&self) -> String {
-        let stdout = String::from_utf8_lossy(&self.output.stdout).into_owned();
-        assert!(self.output.status.success(), "{}", self.shown);
-        assert!(stdout.contains("1 passed"), "{}", self.shown);
-        assert_eq!(self.left, Vec::<String>::new(), "{}", self.shown);
-        stdout
-    }
-
     fn refused(&self, sentence: &str) {
         assert_eq!(self.output.status.code(), Some(101), "{}", self.shown);
         assert!(self.shown.contains(sentence), "{}", self.shown);
@@ -157,6 +124,7 @@ pub(crate) fn role_needs_its_token(case: &str, variables: &[&str], token: &str, 
     with_shell_token(case, variables, token).refused(sentence);
 }
 
+/// `Removed` recursively removes its directory under `CARGO_TARGET_TMPDIR` on drop.
 struct Removed(PathBuf);
 
 impl Removed {
@@ -234,6 +202,7 @@ pub(crate) fn wrapper_starts_its_role(wrapper: impl FnOnce(&Path) -> String, sen
     assert_eq!(left, ["stand-in"], "{shown}");
 }
 
+/// All environment variables listed in `variables` point to the same initially empty directory.
 fn ran(case: &str, mut command: Command, variables: &[&str]) -> Ran {
     let place = Removed::new("no-token");
     for variable in variables {
@@ -242,17 +211,7 @@ fn ran(case: &str, mut command: Command, variables: &[&str]) -> Ran {
     bound_the_chain();
     let output = bounded(command, LIMIT);
     let left = place.entries();
-    let shown = format!(
-        "{case}: {}\n{}{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Ran {
-        output,
-        shown,
-        left,
-    }
+    Ran::of(case, output, left)
 }
 
 /// The output of `command`, started as the leader of a process group of its own, which must end
@@ -367,10 +326,16 @@ fn a_start_s_directory_holds_the_token_until_it_is_claimed_and_goes_on_drop() {
     assert!(start.taken());
     assert_eq!(start.made.entries(), Vec::<String>::new());
     drop(start);
-    assert!(
-        fs::symlink_metadata(&place).is_err(),
+    assert_eq!(
+        fs::symlink_metadata(&place)
+            .map_err(|error| error.kind())
+            .err(),
+        Some(std::io::ErrorKind::NotFound),
         "the directory is gone"
     );
+    let vanished = Start::of(&mut command, "A_START");
+    fs::remove_dir_all(&vanished.place).expect("the directory is removed");
+    assert!(!vanished.taken(), "a directory that is gone shows no claim");
 }
 
 #[test]
@@ -553,6 +518,8 @@ fn a_claimed_start_answers_each_later_question_the_same() {
     print!("{TWICE_RAN}");
 }
 
+/// A start's directory stands under `CARGO_TARGET_TMPDIR`, so the child passes while `TMPDIR` names
+/// a missing directory.
 #[test]
 fn a_start_needs_no_usable_temporary_directory() {
     let missing = Removed::new("missing").0.join("missing");
@@ -584,6 +551,8 @@ fn chain_record() -> (u32, u32) {
     )
 }
 
+/// Each process below the bound leaves its token unclaimed and reruns the test in a child process.
+/// `Start::of` panics in the process that has `DEEPEST` ancestors running the test executable.
 #[test]
 fn a_chain_of_starts_that_claim_nothing_ends_at_the_bound() {
     let (level, base) = chain_record();
@@ -678,6 +647,7 @@ fn reaped_window(place: &Path) {
     }
 }
 
+/// The directory's name tells the child which arm `reaped_window` checks.
 #[test]
 fn a_bounded_start_is_refused_where_the_kernel_reaps_the_child() {
     if let Some(place) = started_again(REAPED_AT) {

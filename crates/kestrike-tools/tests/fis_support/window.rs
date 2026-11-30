@@ -1,5 +1,6 @@
-//! A window is this test executable started again for one case alone, with [`ROLE`] naming the part
-//! of the case to run.
+//! A window is this test executable started again for one case alone.
+//! [`ROLE`] names the window's start directory.
+//! A window that claims its start runs the part of the case that the directory's name gives.
 
 use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
