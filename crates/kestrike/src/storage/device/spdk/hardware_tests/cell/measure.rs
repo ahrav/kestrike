@@ -1,7 +1,7 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -29,19 +29,31 @@ const NODE_POLL: Duration = Duration::from_millis(50);
 const OPENS: usize = 3;
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: u64 = 4096;
+const LOAD_BYTES: u64 = 256;
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
 }
 
-fn load() -> Option<String> {
-    let text = fs::read_to_string(super::record::LOAD_SOURCE).ok()?;
+pub(crate) fn load_figures(text: &str) -> Option<String> {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let decimal = |figure: &&str| {
+        (figure.split_once('.')).is_some_and(|(whole, part)| digits(whole) && digits(part))
+    };
     let figures: Vec<&str> = text.split(' ').take(3).collect();
-    (figures.len() == 3).then(|| figures.join(" "))
+    (figures.len() == 3 && figures.iter().all(decimal)).then(|| figures.join(" "))
 }
 
-fn tagged(tag: &str, text: &str) {
-    let mut out = std::io::stdout().lock();
+fn load() -> Option<String> {
+    let mut text = String::new();
+    let file = File::open(super::record::LOAD_SOURCE).ok()?;
+    let read = file.take(LOAD_BYTES + 1).read_to_string(&mut text).ok()?;
+    (read as u64 <= LOAD_BYTES)
+        .then(|| load_figures(&text))
+        .flatten()
+}
+
+fn tagged(out: &mut impl Write, tag: &str, text: &str) {
     let _ = write!(out, "\n{tag} {text}\n").and_then(|()| out.flush());
 }
 
@@ -479,13 +491,13 @@ pub(crate) fn sealed(inputs: &Inputs, ended: Ended) -> Ended {
     )
 }
 
-fn finished(inputs: &Inputs, ended: Ended) -> i32 {
+pub(crate) fn finished(inputs: &Inputs, ended: Ended, out: &mut impl Write) -> i32 {
     let ended = sealed(inputs, ended);
     for measure in &ended.measures {
         let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
-        tagged(tag, text);
+        tagged(out, tag, text);
     }
-    tagged("RECORD", &ended.record.to_string());
+    tagged(out, "RECORD", &ended.record.to_string());
     ended.exit
 }
 
@@ -671,7 +683,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         judge,
         provenance,
     );
-    let exit = finished(&inputs, ended);
+    let exit = finished(&inputs, ended, &mut std::io::stdout().lock());
     drop((held, tools));
     exit
 }

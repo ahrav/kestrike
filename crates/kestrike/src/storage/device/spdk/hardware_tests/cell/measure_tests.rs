@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::device::authorities;
 use super::inputs::{Inputs, Workload};
-use super::measure::{checked, sealed};
+use super::measure::{checked, finished, load_figures, sealed};
 use super::owner_tests::Scratch;
 use super::phases::{Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, plan, ran};
@@ -726,4 +726,55 @@ fn a_state_directory_with_no_mappings_file_refuses_every_session_with_store() {
         .map(|draw| draw.err().map(|refused| refused.code))
         .collect();
     assert_eq!(codes, vec![Some("store".to_owned()); 3]);
+}
+
+#[test]
+fn a_load_reading_is_three_decimal_figures_or_none() {
+    assert_eq!(
+        load_figures("0.10 12.50 3.07 2/345 6789\n").as_deref(),
+        Some("0.10 12.50 3.07")
+    );
+    for text in [
+        "",
+        "0.10 0.20",
+        "0.10 0.20 high 1/2 3\n",
+        "0.10 0.20 .30 1/2 3\n",
+        "0.10 0.20 0. 1/2 3\n",
+        "0.10 0.20 1 1/2 3\n",
+        "0.10 -0.20 0.30 1/2 3\n",
+        "0.10\t0.20 0.30 1/2 3\n",
+        "0.10 0.20 0.30\n",
+    ] {
+        assert_eq!(load_figures(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn the_end_prints_the_relayed_lines_in_order_then_the_record_and_the_record_alone_unsynced() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let lines = [
+        r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
+        r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
+    ];
+    let judge = || Ok(lines.map(str::to_owned).to_vec());
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end.clone(), &mut printed), 0);
+    let expected = format!("\n{}\n\n{}\n\nRECORD {}\n", lines[0], lines[1], end.record);
+    assert_eq!(String::from_utf8(printed).unwrap(), expected);
+
+    state::remove(scratch.path(), "cell-record").unwrap();
+    std::fs::create_dir(scratch.path().join("cell-record")).unwrap();
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, &mut printed), 1);
+    let printed = String::from_utf8(printed).unwrap();
+    let record = printed.strip_prefix("\nRECORD ").unwrap();
+    assert!(!record.contains("MEASURE") && record.ends_with('\n'));
+    let record: serde_json::Value = serde_json::from_str(record).unwrap();
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&1.into(), &0.into())
+    );
 }
