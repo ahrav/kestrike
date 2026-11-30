@@ -813,17 +813,6 @@ const EARLY_DETACH: [Call; 6] = [
     Call::Detach,
 ];
 
-const EARLY_DETACH_AFTER_CONNECT: [Call; 8] = [
-    Call::ConnectOptions,
-    Call::Connect,
-    Call::ControllerData,
-    Call::Pci,
-    Call::Namespace,
-    Call::NamespaceData,
-    Call::NamespaceFacts,
-    Call::Detach,
-];
-
 fn unsupplied_record() -> DeviceAcceptance {
     let facts = super::super::identify_fixture::facts(INSTANCE);
     let identity =
@@ -904,7 +893,7 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
         };
         let lock = DeviceLock::acquire(&host.under_root(Path::new(DEVICE_LOCKS)), &bdf);
         if !unsupplied
-            || order != EARLY_DETACH_AFTER_CONNECT
+            || order != [&[Call::ConnectOptions, Call::Connect][..], &EARLY_DETACH].concat()
             || attached().contains(&bdf)
             || lock.is_err()
             || std::fs::read(setup.state.join("authority")).unwrap() != authority
