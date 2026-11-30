@@ -1,7 +1,6 @@
-//! Binding the EBS volume's NVMe controller to `vfio-pci` for the SPDK
-//! driver and the dataplane ENI for the DPDK driver, the write-combining
-//! module both need, the inventory that records them, and the owner lock
-//! they share.
+//! The module binds and releases the NVMe controller and dataplane ENI
+//! through the kernel's per-device PCI driver files while holding the state
+//! directory's owner lock.
 //!
 //! Invariants owned by this module:
 //!
@@ -233,7 +232,7 @@ pub use binder::{
 };
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use host::serial_of;
-pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_volume_id};
+pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub use identity::{Controller, IdentityError};
 pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule, format_pci};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};

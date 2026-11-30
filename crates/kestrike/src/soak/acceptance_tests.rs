@@ -109,43 +109,43 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
 }
 
 #[test]
-fn the_nvme_and_each_hdd_step_print_single_reach_and_every_other_supply_without_a_mechanism() {
+fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
     let instance_model = "model=\"Amazon EC2 NVMe Instance Storage\" sector_size=512";
     let cases = [
         (
             1,
-            "kind=nvme serial=AWS1F2E3D4C5B6A7980",
+            "kind=nvme serial=AWS1F2E3D4C5B6A79801",
             instance_model.replace(" sector_size", " pci=1d0f:cd01 sector_size"),
-            "volatile_write_cache=false",
-            "awupf=0 nawupf=0 namespace_atomics=false",
+            "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+            "SupplyRefusal::NoMechanism sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
             "extended_host_id=false reservations=false",
         ),
         (
             2,
-            "kind=hdd serial=AWS1F2E3D4C5B6A7980",
+            "kind=hdd serial=AWS1F2E3D4C5B6A79802",
             instance_model.replace(" sector_size", " pci=1d0f:cd02 sector_size"),
-            "volatile_write_cache=true",
-            "awupf=0 nawupf=0 namespace_atomics=false",
+            "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+            "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
             "extended_host_id=false reservations=false",
         ),
         (
             3,
             "kind=hdd serial=vol0123456789abcdef0",
             "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512".to_owned(),
-            "volatile_write_cache=false",
-            "awupf=0 nawupf=31 namespace_atomics=true",
-            "extended_host_id=true reservations=true",
+            "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+            "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+            "extended_host_id=false reservations=false",
         ),
     ];
-    for (row, kind, model, cache, atomics, ownership) in cases {
+    for (row, kind, model, durable, atomic, ownership) in cases {
         let bdf = format!("0000:5c:1b.{row}");
         let (out, ran) = printing(row, Live::Recorded, &bdf);
         let expected = [
             format!("{INSTANCE} address={bdf} {kind} nsid=1"),
             format!("{model} capacity=68719476736"),
             PAIR.to_owned(),
-            format!("S1 SupplyRefusal::NoMechanism {cache}"),
-            format!("S2 SupplyRefusal::NoMechanism sector_size=512 {atomics} unit=none"),
+            format!("S1 {durable}"),
+            format!("S2 {atomic}"),
             format!("S3 Mechanism::SingleReach {ownership} share_fits=true {FACTS}"),
             "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach".to_owned(),
             "verdict=refused".to_owned(),

@@ -289,7 +289,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AtomicsRefusal::UnitNotGranularityPower", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::StripeNotPowerOfTwo", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::NoQualifyingRange", "inconsistent_geometry_refuses_by_name"),
-    ("SupplyRefusal::NoMechanism", "no_mechanism_is_s1_s2_and_s4_of_nvme_and_hdd_and_none_of_ebs"),
+    ("SupplyRefusal::NoMechanism", "no_mechanism_is_s4_of_nvme_and_hdd_and_no_verdict_of_ebs"),
     ("GateRefusal::Unsupported", "a_driver_without_reservations_refuses_unsupported"),
     ("GateRefusal::CommandFailed", "gate_refusal_command_failed"),
     ("GateRefusal::AuthorityLost", "gate_refusal_authority_lost"),

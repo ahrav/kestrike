@@ -696,6 +696,13 @@ pub fn is_volume_id(text: &str) -> bool {
     serial_of(text).is_some()
 }
 
+/// Whether `text`, with either the `vol` or `vol-` prefix, names a volume
+/// [`is_volume`](crate::failover::identity::is_volume) accepts in its
+/// `vol-` form.
+pub fn is_cache_volume(text: &str) -> bool {
+    volume_id_of(text).is_some_and(|name| crate::failover::identity::is_volume(&name))
+}
+
 /// The volume ID's `vol-` form.
 pub(crate) fn volume_id_of(volume: &str) -> Option<String> {
     serial_of(volume).map(|serial| format!("vol-{}", &serial["vol".len()..]))

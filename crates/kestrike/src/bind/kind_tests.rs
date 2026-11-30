@@ -8,6 +8,7 @@ use super::identity::IdentityError;
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::{Mappings, MappingsError};
 use super::mappings_tests::sample;
+use super::record_step::{SCRIPT, Script};
 
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
@@ -109,11 +110,14 @@ fn each_kind_binds_each_controller_its_rows_admit_and_records_kind_serial_and_pa
             continue;
         };
         let lines = [
+            format!("nvme.volume={VOLUME}\n"),
             format!("nvme.kind={kind}\n"),
             format!("nvme.serial={serial}\n"),
             format!("nvme.pci=1d0f:{:04x}\n", pci.map_or(0, |pci| pci.1)),
         ];
         if (nvme.kind, nvme.serial.as_str(), Some(nvme.pci)) != (kind, serial, pci)
+            || nvme.volume != VOLUME
+            || !format!("{nvme:?}").contains(&format!("kind: {}, ", kind.name()))
             || !lines.iter().all(|line| text.contains(line.as_str()))
             || read.as_ref() != Some(&nvme)
             || driver.as_deref() != Some("vfio-pci")
@@ -164,7 +168,7 @@ fn release_restores_a_record_of_each_kind_whose_live_pair_the_table_admits() {
 #[test]
 fn release_answers_not_recorded_unless_the_live_pair_is_the_recorded_pair_the_table_admits() {
     type Change = fn(&Fixture, &str);
-    let cases: [(&str, Fixture, DeviceRequest<'static>, Change); 4] = [
+    let cases: [(&str, Fixture, DeviceRequest<'static>, Change); 6] = [
         (
             "nvme whose live pair changed to cd02",
             retyped(INSTANCE_MODEL, 0xcd01, STATED),
@@ -191,6 +195,23 @@ fn release_answers_not_recorded_unless_the_live_pair_is_the_recorded_pair_the_ta
             request(DeviceKind::Nvme, Some(STATED)),
             |fixture, text| edit_record(fixture, text, "nvme.kind=nvme", "nvme.kind=ebs"),
         ),
+        (
+            "nvme whose live vendor changed",
+            retyped(INSTANCE_MODEL, 0xcd01, STATED),
+            request(DeviceKind::Nvme, Some(STATED)),
+            |fixture, _| {
+                fixture.file(&format!("sys/bus/pci/devices/{BDF}/vendor"), "0x1d0e\n");
+            },
+        ),
+        (
+            "nvme whose live and recorded vendor match no row",
+            retyped(INSTANCE_MODEL, 0xcd01, STATED),
+            request(DeviceKind::Nvme, Some(STATED)),
+            |fixture, text| {
+                edit_record(fixture, text, "nvme.pci=1d0f:cd01", "nvme.pci=1d0e:cd01");
+                fixture.file(&format!("sys/bus/pci/devices/{BDF}/vendor"), "0x1d0e\n");
+            },
+        ),
     ];
     let mut wrong = Vec::new();
     for (case, fixture, device, change) in cases {
@@ -208,14 +229,45 @@ fn release_answers_not_recorded_unless_the_live_pair_is_the_recorded_pair_the_ta
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+#[test]
+fn release_of_a_format_3_record_answers_version_and_moves_nothing() {
+    let fixture = retyped(EBS_MODEL, 0x8061, VOLUME_SERIAL);
+    let outcome = release_after(&fixture, DeviceRequest::ebs(VOLUME), |fixture, text| {
+        let older: String = (text.lines())
+            .filter(|line| {
+                !["nvme.kind=", "nvme.serial=", "nvme.pci="]
+                    .iter()
+                    .any(|key| line.starts_with(key))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        edit_record(fixture, &older, "format=4", "format=3");
+    });
+    let expected = (
+        "Err(Mappings(Version))".to_owned(),
+        true,
+        Some("vfio-pci".to_owned()),
+        true,
+    );
+    assert_eq!(outcome, expected);
+}
+
 fn refused(fixture: &Fixture, device: DeviceRequest<'_>) -> (Result<(), IdentityError>, bool) {
     let binder = new_binder(fixture);
-    let answer = match bind(&binder, device) {
+    SCRIPT.set(Some(Script {
+        outcomes: vec![],
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let bound = bind(&binder, device);
+    let reached = SCRIPT.take().map(|script| script.reached.len());
+    let answer = match bound {
         Ok(_) => Ok(()),
         Err(BindError::Identity(error)) => Err(error),
         Err(other) => panic!("a refusal outside identity: {other:?}"),
     };
     let still = untouched(&binder)
+        && reached == Some(0)
         && !mappings_path(&fixture.state_dir()).exists()
         && observed(fixture, BDF).0.as_deref() == Some("nvme");
     (answer, still)
@@ -230,6 +282,62 @@ fn refusals(cases: Vec<(Fixture, DeviceRequest<'_>, IdentityError)>) -> Vec<Stri
                 .then(|| format!("{device:?}: {answer:?}, untouched {still}, wanted {expected:?}"))
         })
         .collect()
+}
+
+#[test]
+fn a_stated_serial_is_the_only_lookup_key() {
+    let unnamed = retyped(INSTANCE_MODEL, 0xcd01, VOLUME_SERIAL);
+    let twice = retyped(INSTANCE_MODEL, 0xcd01, STATED);
+    twice.controller("nvme2", "0000:00:1e.0", STATED, 4096);
+    let device = request(DeviceKind::Nvme, Some(STATED));
+    assert_eq!(
+        [refused(&unnamed, device), refused(&twice, device)],
+        [
+            (Err(IdentityError::NotFound), true),
+            (Err(IdentityError::Duplicate), true)
+        ]
+    );
+}
+
+#[test]
+fn resolution_answers_the_earlier_refusal_of_two() {
+    let ebs_on_cd00 = retyped(EBS_MODEL, 0xcd00, STATED);
+    let instance_on_cd00 = retyped(INSTANCE_MODEL, 0xcd00, VOLUME_SERIAL);
+    let unlinked = retyped(INSTANCE_MODEL, 0xcd01, VOLUME_SERIAL);
+    fs::remove_file(unlinked.host.sys.join("class/nvme/nvme1/device")).unwrap();
+    let bad_size = retyped(EBS_MODEL, 0x8061, STATED);
+    bad_size.file("sys/class/nvme/nvme1/nvme1n1/size", "x\n");
+    let wrong = refusals(vec![
+        (
+            ebs_on_cd00,
+            request(DeviceKind::Ebs, Some(STATED)),
+            IdentityError::KindPci {
+                kind: DeviceKind::Ebs,
+                read: Some((0x1d0f, 0xcd00)),
+            },
+        ),
+        (
+            instance_on_cd00,
+            request(DeviceKind::Nvme, None),
+            IdentityError::KindPci {
+                kind: DeviceKind::Nvme,
+                read: Some((0x1d0f, 0xcd00)),
+            },
+        ),
+        (
+            unlinked,
+            request(DeviceKind::Ebs, None),
+            IdentityError::Attribute("device"),
+        ),
+        (
+            bad_size,
+            request(DeviceKind::Ebs, Some(STATED)),
+            IdentityError::SerialStated {
+                kind: DeviceKind::Ebs,
+            },
+        ),
+    ]);
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]
@@ -396,9 +504,49 @@ fn serial_grammar_refuses_a_stated_serial_outside_its_grammar_after_the_volume_i
         (Err(IdentityError::VolumeId), true)
     );
     assert!(
-        is_serial(&"!~".repeat(10)),
+        is_serial(&"!~".repeat(10)) && is_serial("!"),
         "premise: the grammar's bounds admit"
     );
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn a_stated_serial_needs_a_volume_id_the_cache_accepts() {
+    let mut wrong = Vec::new();
+    for volume in ["vol-0123456789ABCDEF0", "vol-0123456789abcdef01", "VOL0123"] {
+        for serial in [STATED, "", "AWS9"] {
+            let fixture = retyped(INSTANCE_MODEL, 0xcd01, STATED);
+            let device = DeviceRequest {
+                kind: DeviceKind::Nvme,
+                volume,
+                serial: Some(serial),
+            };
+            let outcome = refused(&fixture, device);
+            if outcome != (Err(IdentityError::VolumeId), true) {
+                wrong.push(format!("{volume} {serial:?}: {outcome:?}"));
+            }
+        }
+    }
+    for (volume, recorded) in [
+        ("vol-0", "vol-0"),
+        ("vol0123456789abcdef0", "vol-0123456789abcdef0"),
+    ] {
+        for (kind, device) in [(DeviceKind::Nvme, 0xcd01), (DeviceKind::Hdd, 0xcd02)] {
+            let fixture = retyped(INSTANCE_MODEL, device, STATED);
+            let request = DeviceRequest {
+                kind,
+                volume,
+                serial: Some(STATED),
+            };
+            let bound = bind(&new_binder(&fixture), request).map(|mappings| mappings.nvme);
+            let text = fs::read_to_string(mappings_path(&fixture.state_dir())).unwrap_or_default();
+            let line = format!("\nnvme.volume={recorded}\n");
+            match bound {
+                Ok(Some(nvme)) if nvme.volume == recorded && text.contains(&line) => {}
+                other => wrong.push(format!("{volume} {kind}: {other:?} {text:?}")),
+            }
+        }
+    }
     assert_eq!(wrong, Vec::<String>::new());
 }
 

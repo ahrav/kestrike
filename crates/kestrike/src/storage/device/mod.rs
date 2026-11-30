@@ -74,6 +74,8 @@ mod identify;
 #[cfg(test)]
 mod identify_bytes_tests;
 #[cfg(test)]
+mod identify_capture_tests;
+#[cfg(test)]
 mod identify_decode_tests;
 #[cfg(test)]
 pub(crate) mod identify_fixture;
@@ -147,7 +149,7 @@ pub(crate) use acceptance::assume_supplies;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
     Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
-    SupplyVerdict, mechanism,
+    SupplyVerdict,
 };
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,

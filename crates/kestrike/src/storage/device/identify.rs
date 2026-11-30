@@ -346,7 +346,9 @@ pub struct TransferLimits {
 /// verified it against the live controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttachedIdentity {
-    /// The controller serial, the volume ID's `vol` form.
+    /// The controller serial: the volume ID's `vol` form under
+    /// `SerialRule::VolumeId`, the operator's stated serial under
+    /// `SerialRule::Stated`.
     pub serial: String,
     pub nsid: u32,
     pub sector_size: u32,

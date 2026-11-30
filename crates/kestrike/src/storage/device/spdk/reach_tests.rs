@@ -229,8 +229,15 @@ fn gate_over(falsified: Falsified, index: usize) -> (crate::storage::MetadataOut
                 Some(Mechanism::ControlPlaneListing),
             ];
             let (identity, facts) = (record.identity().clone(), disk.attach_facts().cloned());
-            let refused =
-                DeviceAcceptance::with_row(DeviceKind::Nvme, row, identity, &facts.unwrap(), true);
+            let refused = DeviceAcceptance::with_row(
+                DeviceKind::Nvme,
+                row,
+                identity.address,
+                identity.model,
+                identity.pci,
+                &facts.unwrap(),
+                true,
+            );
             disk.set_acceptance(refused);
         }
         Falsified::DeviceLock => drop(disk.take_device_lock().expect("the attach holds the lock")),
