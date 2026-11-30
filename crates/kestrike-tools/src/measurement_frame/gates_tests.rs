@@ -1,0 +1,1246 @@
+use std::fs;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+use super::{READS, parent_gates};
+use crate::hit_gate::{Kind, Refusal};
+use crate::json::{Object, Value};
+use crate::measurement_frame::Sources;
+use crate::measurement_frame::replay::{recorded, replay};
+use crate::measurement_frame::tracked_tree::{environ, git, sources, starts, tracked_tree};
+use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
+use crate::text::Text;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Value(bool),
+    Refused(Text),
+    Raises(Text),
+}
+
+fn spec(name: &str) -> &'static Object {
+    let Value::Array(cases) = recorded("parent_gates") else {
+        panic!("the recorded cases are an array");
+    };
+    cases
+        .iter()
+        .find_map(|case| match case {
+            Value::Object(case) if matches!(case.get("name"), Some(Value::String(given)) if *given == name) => {
+                Some(case)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the recorded cases hold {name}"))
+}
+
+fn bytes(text: &Text) -> Vec<u8> {
+    text.to_os().expect("a recorded path encodes").into_vec()
+}
+
+fn paths(case: &Object, key: &str) -> Vec<Vec<u8>> {
+    match case.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(path) => bytes(path),
+                other => panic!("{key} holds texts, not {other:?}"),
+            })
+            .collect(),
+        other => panic!("{key} is an array, not {other:?}"),
+    }
+}
+
+fn content(value: &Value) -> Vec<u8> {
+    match value {
+        Value::String(text) => text.as_bytes().to_vec(),
+        Value::Object(raw) => match raw.get("bytes") {
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| match item {
+                    Value::Integer(byte) => byte.to_string().parse().expect("a recorded byte fits"),
+                    other => panic!("a byte, not {other:?}"),
+                })
+                .collect(),
+            other => panic!("raw content holds bytes, not {other:?}"),
+        },
+        other => panic!("content is a text or bytes, not {other:?}"),
+    }
+}
+
+fn os(path: &[u8]) -> PathBuf {
+    PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()))
+}
+
+struct Built {
+    scratch: Scratch,
+    root: PathBuf,
+    sources: Sources,
+    target: PathBuf,
+}
+
+fn built(name: &str, files: &[(Vec<u8>, Vec<u8>)]) -> Built {
+    let case = spec(name);
+    let scratch = Scratch::new("gates");
+    let Some(Value::String(tree)) = case.get("tree") else {
+        panic!("tree is a text");
+    };
+    let root = scratch.0.join(os(&bytes(tree)));
+    fs::create_dir(&root).expect("the tree is made");
+    let tools = replay(&scratch.0);
+    let place = |path: &[u8]| {
+        let place = match path.strip_prefix(b"<above>/") {
+            Some(rest) => scratch.0.join(os(rest)),
+            None => root.join(os(path)),
+        };
+        fs::create_dir_all(place.parent().expect("a file has a directory"))
+            .expect("its directory is made");
+        place
+    };
+    for (path, data) in files {
+        fs::write(place(path), data).expect("the file is written");
+    }
+    let Some(Value::Object(links)) = case.get("links") else {
+        panic!("links is an object");
+    };
+    for (link, target) in links.iter() {
+        let Value::String(target) = target else {
+            panic!("a link's target is a text");
+        };
+        symlink(os(&bytes(target)), place(&bytes(link))).expect("the link is made");
+    }
+    if !matches!(case.get("bare"), Some(Value::Bool(true))) {
+        git(&root, &["init", "--quiet"]);
+        let untracked = paths(case, "untracked");
+        let mut added: Vec<Vec<u8>> = files.iter().map(|(path, _)| path.clone()).collect();
+        added.extend(links.iter().map(|(link, _)| bytes(link)));
+        added.retain(|path| !untracked.contains(path) && !path.starts_with(b"<above>/"));
+        let mut command = std::process::Command::new("git");
+        command
+            .arg("-C")
+            .arg(&root)
+            .args(["add", "--"])
+            .env_clear()
+            .envs(environ());
+        command.args(added.iter().map(|path| os(path)));
+        let done = command.output().expect("git starts");
+        assert!(
+            done.status.success(),
+            "git add: {}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+    }
+    for path in paths(case, "dirs") {
+        let place = root.join(os(&path));
+        fs::remove_file(&place).expect("the file is removed");
+        fs::create_dir(&place).expect("the directory is made");
+    }
+    for path in paths(case, "gone") {
+        fs::remove_file(root.join(os(&path))).expect("the file is removed");
+    }
+    for (path, mode) in modes(case) {
+        fs::set_permissions(root.join(os(&path)), fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
+    let mut sources = sources(&root).with_cargo(tools.into_os_string());
+    if let Some(Value::Integer(limit)) = case.get("limit") {
+        sources = sources.with_blob_limit(limit.to_string().parse().expect("a limit fits"));
+    }
+    let Some(Value::String(target)) = case.get("target") else {
+        panic!("target is a text");
+    };
+    let target = match bytes(target).strip_prefix(b"<above>/") {
+        Some(rest) => scratch.0.join(os(rest)),
+        None => root.join(os(&bytes(target))),
+    };
+    Built {
+        scratch,
+        root,
+        sources,
+        target,
+    }
+}
+
+fn modes(case: &Object) -> Vec<(Vec<u8>, u32)> {
+    let Some(Value::Object(modes)) = case.get("modes") else {
+        panic!("modes is an object");
+    };
+    modes
+        .iter()
+        .map(|(path, mode)| match mode {
+            Value::Integer(mode) => (bytes(path), mode.to_string().parse().expect("a mode fits")),
+            other => panic!("a mode is an integer, not {other:?}"),
+        })
+        .collect()
+}
+
+fn recorded_files(name: &str) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let Some(Value::Array(files)) = spec(name).get("files") else {
+        panic!("files is an array");
+    };
+    files
+        .iter()
+        .map(|file| match file {
+            Value::Array(pair) => match &pair[..] {
+                [Value::String(path), data] => (bytes(path), content(data)),
+                other => panic!("a file is a path and its content, not {other:?}"),
+            },
+            other => panic!("a file is an array, not {other:?}"),
+        })
+        .collect()
+}
+
+fn outcome(found: Result<bool, Refusal>, root: &Path) -> Outcome {
+    match found {
+        Ok(gated) => Outcome::Value(gated),
+        Err(refusal) => {
+            let shown = Text::from_os(root.as_os_str());
+            let sentence = refusal.sentence().replace(&shown, &Text::from("<root>"));
+            match refusal.kind() {
+                Kind::Refused => Outcome::Refused(sentence),
+                Kind::Fault => Outcome::Raises(sentence),
+            }
+        }
+    }
+}
+
+struct Walked {
+    found: Outcome,
+    listed: Vec<String>,
+    read: Vec<(Text, Text)>,
+}
+
+fn shown(found: Outcome, lister: &Path) -> Outcome {
+    let lister = Text::from_os(lister.as_os_str());
+    let token = Text::from("<lister>");
+    match found {
+        Outcome::Refused(sentence) => Outcome::Refused(sentence.replace(&lister, &token)),
+        Outcome::Raises(sentence) => Outcome::Raises(sentence.replace(&lister, &token)),
+        value => value,
+    }
+}
+
+fn reads_of(root: &Path) -> Vec<(Text, Text)> {
+    let shown = Text::from_os(root.as_os_str());
+    let mut reads = READS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut own = Vec::new();
+    reads.retain(|(walked, path, what)| {
+        if walked != root {
+            return true;
+        }
+        let path = Text::from_os(path.as_os_str()).replace(&shown, &Text::from("<root>"));
+        own.push((path, Text::from(*what)));
+        false
+    });
+    own
+}
+
+fn walked(name: &str, files: &[(Vec<u8>, Vec<u8>)], rows: &[(&[u8], &str)]) -> Walked {
+    let mut built = built(name, files);
+    for (source, reply) in rows {
+        let digest = hexdigest(String::from_utf8_lossy(source).as_bytes());
+        fs::write(built.scratch.0.join("rust").join(digest), reply).expect("the reply is written");
+    }
+    let found = parent_gates(&mut built.sources, &built.target);
+    let found = shown(
+        outcome(found, &built.root),
+        &built.scratch.0.join("rust/replay"),
+    );
+    for (path, _) in modes(spec(name)) {
+        fs::set_permissions(
+            built.root.join(os(&path)),
+            fs::Permissions::from_mode(0o700),
+        )
+        .expect("the mode is restored");
+    }
+    let listed = starts(&built.scratch.0.join("rust/listed.log"));
+    let read = reads_of(&built.root);
+    drop(built.scratch);
+    Walked {
+        found,
+        listed,
+        read,
+    }
+}
+
+fn expected(name: &str) -> Outcome {
+    let Some(Value::Object(expected)) = spec(name).get("expected") else {
+        panic!("expected is an object");
+    };
+    recorded_outcome(expected)
+}
+
+fn recorded_outcome(expected: &Object) -> Outcome {
+    match (
+        expected.get("value"),
+        expected.get("refused"),
+        expected.get("raises"),
+    ) {
+        (Some(Value::Bool(gated)), None, None) => Outcome::Value(*gated),
+        (None, Some(Value::String(sentence)), None) => Outcome::Refused(sentence.clone()),
+        (None, None, Some(Value::String(class))) => Outcome::Raises(class.clone()),
+        other => panic!("an expected value, refusal or class, not {other:?}"),
+    }
+}
+
+fn listed(name: &str) -> Vec<String> {
+    let Some(Value::Array(digests)) = spec(name).get("listed") else {
+        panic!("listed is an array");
+    };
+    digests
+        .iter()
+        .map(|digest| match digest {
+            Value::String(digest) => digest.to_str().expect("a digest is ASCII").to_owned(),
+            other => panic!("a digest is a text, not {other:?}"),
+        })
+        .collect()
+}
+
+fn recorded_reads(name: &str) -> Vec<(Text, Text)> {
+    let Some(Value::Array(reads)) = spec(name).get("read") else {
+        panic!("read is an array");
+    };
+    reads
+        .iter()
+        .map(|read| match read {
+            Value::Array(pair) => match &pair[..] {
+                [Value::String(path), Value::String(what)] => (path.clone(), what.clone()),
+                other => panic!("a read is a path and its role, not {other:?}"),
+            },
+            other => panic!("a read is an array, not {other:?}"),
+        })
+        .collect()
+}
+
+fn first(mut listed: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    listed.retain(|digest| seen.insert(digest.clone()));
+    listed
+}
+
+fn differing(name: &str) -> Outcome {
+    let walked = walked(name, &recorded_files(name), &[]);
+    assert_eq!(
+        first(walked.listed),
+        listed(name),
+        "the sources {name} lists"
+    );
+    let reads = recorded_reads(name);
+    if expected(name) == Outcome::Raises(Text::from("RecursionError")) {
+        assert!(reads.starts_with(&walked.read), "the files {name} reads");
+    } else {
+        assert_eq!(walked.read, reads, "the files {name} reads");
+    }
+    walked.found
+}
+
+fn agreed(name: &str) -> Outcome {
+    let expected = expected(name);
+    assert_eq!(differing(name), expected, "{name}");
+    expected
+}
+
+fn contrast(changed: &str, taken: &str) {
+    assert_ne!(agreed(changed), agreed(taken), "{changed} beside {taken}");
+}
+
+fn refused(sentence: &str) -> Outcome {
+    Outcome::Refused(Text::from(sentence))
+}
+
+const DIFFERENCES: [&str; 7] = [
+    "met_again",
+    "not_below_root",
+    "beside_later_letter",
+    "parent_unsearchable",
+    "name_too_long",
+    "met_again_behind_refused",
+    "unassigned_directory",
+];
+
+#[test]
+fn every_recorded_case_outside_the_stated_differences_gives_the_recorded_answer() {
+    let Value::Array(cases) = recorded("parent_gates") else {
+        panic!("the recorded cases are an array");
+    };
+    let mut agreeing = 0;
+    for case in cases {
+        let Value::Object(case) = case else {
+            panic!("a recorded case is an object");
+        };
+        let Some(Value::String(name)) = case.get("name") else {
+            panic!("a recorded case is named");
+        };
+        let name = name.to_str().expect("a name is UTF-8");
+        if !DIFFERENCES.contains(&name) {
+            agreed(name);
+            agreeing += 1;
+        }
+    }
+    assert_eq!(agreeing, cases.len() - DIFFERENCES.len());
+}
+
+#[test]
+fn each_crate_root_answers_ungated_where_its_manifest_leaves_it_in_place() {
+    contrast("lib_root", "lib_moved");
+    contrast("main_root", "main_no_autobins");
+    contrast("bin_file", "bin_file_no_autobins");
+    contrast("bin_main", "bin_main_no_autobins");
+    assert_eq!(agreed("main_own_name"), Outcome::Value(false));
+    assert_ne!(agreed("lib_named_elsewhere"), Outcome::Value(false));
+}
+
+#[test]
+fn a_dot_named_file_of_src_bin_is_a_root_only_where_a_binary_names_its_path() {
+    contrast("bin_dot", "bin_dot_named");
+    contrast("bin_dot_by_name", "bin_dot_named");
+}
+
+#[test]
+fn a_named_binary_is_a_root_where_one_tracked_file_alone_matches_its_name() {
+    contrast("bin_by_name_two", "bin_by_name_one");
+    contrast("bin_by_name_two", "bin_by_name_untracked_second");
+}
+
+#[test]
+fn a_binary_s_path_names_its_root_in_any_spelling() {
+    contrast("bin_path_other", "bin_path_spelled");
+}
+
+#[test]
+fn an_untracked_linked_or_directory_manifest_gives_no_root() {
+    for name in ["manifest_untracked", "manifest_link", "manifest_directory"] {
+        contrast(name, "lib_root");
+    }
+}
+
+#[test]
+fn a_manifest_over_the_read_limit_is_refused_with_its_place() {
+    contrast("manifest_over_limit", "lib_root");
+    assert_eq!(
+        agreed("manifest_over_limit"),
+        refused(
+            "its manifest Cargo.toml: manifest PosixPath('<root>/Cargo.toml') exceeds 10 bytes"
+        )
+    );
+    assert_eq!(agreed("manifest_lossy"), Outcome::Value(false));
+}
+
+#[test]
+fn a_manifest_is_read_in_the_three_directories_above_the_target_s_alone() {
+    contrast("manifest_fourth_above", "manifest_third_above");
+}
+
+#[test]
+fn a_file_with_no_file_above_is_a_root_where_its_module_directory_holds_a_manifest() {
+    contrast("no_file_above", "manifest_in_module_directory");
+    contrast("no_manifest_beside", "manifest_beside");
+}
+
+#[test]
+fn a_module_is_declared_by_mod_rs_the_directory_s_file_and_a_raw_identifier() {
+    contrast("mod_rs", "mod_rs_gated");
+    assert_eq!(agreed("directory_file"), Outcome::Value(false));
+    assert_eq!(agreed("raw_identifier"), Outcome::Value(false));
+    assert_eq!(agreed("public_line"), Outcome::Value(false));
+}
+
+#[test]
+fn a_gated_line_or_a_gated_ancestor_gates_the_module() {
+    contrast("gated_line", "plain_line");
+    contrast("gated_ancestor", "directory_file");
+}
+
+#[test]
+fn a_module_is_gated_only_where_every_declaring_line_gates_it() {
+    contrast("two_lines_one_gated", "two_lines_both_gated");
+}
+
+#[test]
+fn an_untracked_or_linked_file_above_declares_nothing() {
+    contrast("parent_untracked", "plain_line");
+    contrast("parent_link", "plain_line");
+}
+
+#[test]
+fn a_file_above_that_cannot_be_read_or_listed_is_refused_with_its_place() {
+    contrast("parent_over_limit", "parent_within_limit");
+    contrast("parent_refused", "parent_within_limit");
+}
+
+#[test]
+fn files_above_that_hold_no_declaring_line_are_refused_by_name() {
+    contrast("no_line", "plain_line");
+    assert_eq!(
+        agreed("no_line_two_parents"),
+        refused("no `mod a;` line in src/lib.rs or src/main.rs declares src/a.rs")
+    );
+}
+
+#[test]
+fn a_listing_refused_ahead_of_the_walk_is_the_answer() {
+    contrast("no_repository", "lib_root");
+}
+
+#[test]
+fn a_path_line_beside_the_target_places_it_in_either_spelling() {
+    contrast("path_gated", "path_production");
+    contrast("path_spelled", "path_spelled_production");
+    contrast("path_other_file", "path_gated");
+}
+
+#[test]
+fn a_target_named_mod_rs_is_placed_by_no_path_line() {
+    contrast("path_beside_mod_rs", "path_beside_named");
+}
+
+#[test]
+fn a_file_beside_is_read_only_where_it_is_tracked_and_a_regular_file() {
+    for name in [
+        "beside_untracked",
+        "beside_link",
+        "beside_directory",
+        "beside_gone",
+    ] {
+        contrast(name, "beside_tracked");
+    }
+}
+
+#[test]
+fn a_file_beside_that_no_line_places_keeps_its_refusal_for_the_end() {
+    contrast("beside_production", "beside_placed");
+    assert_eq!(
+        agreed("beside_production"),
+        refused("no `mod side;` line in src/lib.rs declares src/side.rs")
+    );
+}
+
+#[test]
+fn a_file_beside_that_the_walk_came_through_is_passed_over() {
+    assert_eq!(
+        agreed("beside_walked"),
+        refused("no `mod y;` line in src/lib.rs declares src/y.rs")
+    );
+}
+
+#[test]
+fn a_refused_file_beside_is_raised_only_where_no_line_answers_ungated() {
+    contrast("beside_refused", "beside_refused_then_placed");
+    assert_eq!(
+        agreed("beside_refused_then_gated"),
+        agreed("beside_refused")
+    );
+}
+
+#[test]
+fn the_files_beside_are_read_in_code_point_order_of_their_names() {
+    let byte = Text::from_os(std::ffi::OsStr::from_bytes(b"\xff"));
+    let sentence = crate::text::text!(
+        "its parent module src/",
+        byte,
+        ".rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+    );
+    assert_eq!(agreed("beside_two_refused"), Outcome::Refused(sentence));
+}
+
+#[test]
+fn a_file_beside_over_the_read_limit_is_refused_with_its_place() {
+    contrast("beside_over_limit", "beside_within_limit");
+}
+
+#[test]
+fn a_file_beside_with_no_match_of_pathed_is_never_listed() {
+    assert_eq!(agreed("beside_unlisted"), Outcome::Value(true));
+    assert_eq!(listed("beside_unlisted").len(), 1);
+}
+
+#[test]
+fn a_letter_assigned_after_unicode_13_passes_the_word_class_of_a_path_line() {
+    assert_eq!(
+        expected("beside_later_letter"),
+        refused("no `mod helper;` line in src/lib.rs declares src/helper.rs")
+    );
+    assert_eq!(differing("beside_later_letter"), Outcome::Value(true));
+    assert_eq!(agreed("beside_later_letter_ascii"), Outcome::Value(true));
+}
+
+#[test]
+fn ill_formed_utf_8_decodes_to_the_recorded_replacements() {
+    let Value::Object(lossy) = recorded("lossy") else {
+        panic!("the recorded decoding is an object");
+    };
+    let raw = content(&Value::Object({
+        let mut raw = Object::new();
+        raw.insert(
+            "bytes",
+            lossy.get("bytes").expect("the bytes are recorded").clone(),
+        );
+        raw
+    }));
+    let decoded = String::from_utf8_lossy(&raw);
+    let Some(count) = lossy.get("replacements") else {
+        panic!("the count is recorded");
+    };
+    assert_eq!(
+        Value::Integer(decoded.matches('\u{fffd}').count().into()),
+        *count
+    );
+    assert_eq!(
+        Some(&Value::String(Text::from(decoded.into_owned()))),
+        lossy.get("text")
+    );
+    assert_eq!(agreed("parent_lossy"), Outcome::Value(false));
+}
+
+#[test]
+fn a_file_above_that_the_walk_meets_again_is_a_fault() {
+    assert_eq!(
+        expected("met_again"),
+        Outcome::Raises(Text::from("RecursionError"))
+    );
+    assert_eq!(
+        differing("met_again"),
+        Outcome::Raises(Text::from(
+            "the walk meets d/lib.rs again through the same files"
+        ))
+    );
+    assert_eq!(
+        agreed("met_again_broken"),
+        refused("no `mod main;` line in d/lib.rs declares d/main.rs")
+    );
+}
+
+#[test]
+fn a_target_outside_the_root_is_a_fault() {
+    assert_eq!(
+        expected("not_below_root"),
+        Outcome::Raises(Text::from("ValueError"))
+    );
+    let mut built = built("not_below_root", &recorded_files("not_below_root"));
+    let found = parent_gates(&mut built.sources, &built.target);
+    let target = Text::from_os(built.target.as_os_str()).repr();
+    let root = Text::from_os(built.root.as_os_str()).repr();
+    assert_eq!(
+        outcome(found, Path::new("/nowhere")),
+        Outcome::Raises(Text::from(format!("{target} is not below the root {root}")))
+    );
+    let log = first(starts(&built.scratch.0.join("rust/listed.log")));
+    assert_eq!(log, listed("not_below_root"));
+    assert_eq!(reads_of(&built.root), recorded_reads("not_below_root"));
+    assert_eq!(
+        agreed("not_below_root_inside"),
+        refused("no file above a.rs declares it, and it is no crate root")
+    );
+    assert_eq!(
+        agreed("dotdot_target"),
+        refused("no file above ../outside/a.rs declares it, and it is no crate root")
+    );
+}
+
+#[test]
+fn a_file_beside_whose_source_does_not_parse_is_refused_with_its_place() {
+    contrast("beside_refused", "beside_parses");
+}
+
+#[test]
+fn the_crate_roots_are_tried_in_each_directory_above_in_turn() {
+    contrast(
+        "rooted_second_directory_no_autobins",
+        "rooted_second_directory",
+    );
+}
+
+#[test]
+fn a_manifest_above_the_root_gives_no_crate_root() {
+    contrast("manifest_above_root", "manifest_inside_root");
+}
+
+#[test]
+fn a_target_named_mod_rs_is_refused_by_its_directory_s_name() {
+    assert_eq!(
+        agreed("mod_rs_no_line"),
+        refused("no `mod a;` line in src/lib.rs declares src/a/mod.rs")
+    );
+}
+
+#[test]
+fn the_first_file_above_that_cannot_be_listed_is_the_refusal() {
+    assert_eq!(
+        agreed("two_parents_refused"),
+        refused(
+            "its parent module src/lib.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+        )
+    );
+}
+
+#[test]
+fn a_name_that_holds_a_nul_byte_names_no_file() {
+    assert_eq!(
+        agreed("nul_directory"),
+        refused("no file above src/d\0/a.rs declares it, and it is no crate root")
+    );
+    assert_eq!(agreed("nul_free_directory"), Outcome::Value(false));
+}
+
+#[test]
+fn a_file_above_whose_status_cannot_be_read_is_a_fault() {
+    // SAFETY: `geteuid` takes no argument and returns the effective user id of the process.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    assert_eq!(
+        expected("parent_unsearchable"),
+        Outcome::Raises(Text::from("PermissionError"))
+    );
+    let found = differing("parent_unsearchable");
+    let Outcome::Raises(sentence) = found else {
+        panic!("an unsearchable directory above faults, not {found:?}");
+    };
+    let prefix = Text::from("'<root>/src/a/mod.rs': Permission denied");
+    assert!(sentence.starts_with(&prefix), "{sentence:?}");
+    assert_eq!(agreed("parent_searchable"), Outcome::Value(false));
+}
+
+#[test]
+fn a_fault_of_the_lister_passes_through_unwrapped() {
+    let broken = "production\tmodule\n";
+    let sentence = Outcome::Raises(Text::from(
+        "`<lister>` listed a row of 2 fields: 'production\\tmodule'",
+    ));
+    let files = recorded_files("plain_line");
+    let found = walked("plain_line", &files, &[(b"mod a;\n", broken)]).found;
+    assert_eq!(found, sentence);
+    assert_eq!(agreed("plain_line"), Outcome::Value(false));
+    let files = recorded_files("beside_refused_then_placed");
+    let source = b"// path = nothing\nfn (\n";
+    let found = walked("beside_refused_then_placed", &files, &[(source, broken)]).found;
+    assert_eq!(found, sentence);
+    assert_eq!(agreed("beside_refused_then_placed"), Outcome::Value(false));
+}
+
+#[test]
+fn a_file_met_again_through_a_file_beside_gives_the_script_s_answer() {
+    assert_eq!(agreed("met_again_beside"), Outcome::Value(true));
+    assert_eq!(
+        agreed("met_again_beside_refused"),
+        refused("no `mod main;` line in x/a/lib.rs declares x/a/main.rs")
+    );
+}
+
+#[test]
+fn a_crate_root_s_path_has_the_forms_the_interpreter_matched() {
+    let Value::Array(forms) = recorded("crate_root_forms") else {
+        panic!("the recorded forms are an array");
+    };
+    for form in forms {
+        let Value::Array(pair) = form else {
+            panic!("a form is a pair");
+        };
+        let [Value::String(inner), Value::Bool(root)] = &pair[..] else {
+            panic!("a form is a path and a boolean");
+        };
+        assert_eq!(super::is_crate_root(inner.as_bytes()), *root, "{inner:?}");
+    }
+}
+
+/// The walk matches `mod r#type;` in `src/lib.rs` to the tracked path `src/r#type.rs` and returns
+/// `Outcome::Value(false)`.
+#[test]
+fn a_raw_module_line_declares_the_file_that_spells_its_prefix() {
+    assert_eq!(agreed("raw_identifier_literal"), Outcome::Value(false));
+}
+
+/// With `[lib] path = "src/other.rs"`, the walk returns `Outcome::Value(true)` for `src/other.rs`
+/// through the gated `mod other;` of `src/main.rs`.
+#[test]
+fn a_library_outside_the_default_paths_is_walked_as_a_module() {
+    assert_eq!(agreed("lib_path_outside_layout"), Outcome::Value(true));
+    assert_eq!(
+        agreed("lib_path_outside_layout_no_line"),
+        refused("no `mod other;` line in src/main.rs declares src/other.rs")
+    );
+}
+
+/// With the library moved, the walk returns `Outcome::Value(true)` for `src/lib.rs` whether or not
+/// a `[[bin]]` names that path.
+#[test]
+fn a_binary_at_the_library_s_default_path_is_no_root() {
+    assert_eq!(agreed("bin_path_lib_rs"), Outcome::Value(true));
+    assert_eq!(agreed("bin_path_lib_rs_without_bin"), Outcome::Value(true));
+}
+
+/// The walk counts the plain `mod a;` of `src/sub/lib.rs` for `src/sub/a.rs` and returns
+/// `Outcome::Value(false)`.
+#[test]
+fn a_lib_rs_that_is_no_crate_root_counts_as_its_sibling_s_parent() {
+    assert_eq!(agreed("nested_lib_sibling"), Outcome::Value(false));
+}
+
+/// The walk refuses `src/bin/part.rs` where its one `#[path]` line is gated, and returns
+/// `Outcome::Value(false)` where that line is ungated.
+#[test]
+fn a_gated_path_line_beside_a_file_with_no_file_above_is_refused() {
+    contrast("path_gated_no_file_above", "path_production_no_file_above");
+    assert_eq!(
+        agreed("path_gated_no_file_above"),
+        refused("no file above src/bin/part.rs declares it, and it is no crate root")
+    );
+}
+
+/// The walk skips the plain `mod shared;` of `src/bin/tool.rs` and returns `Outcome::Value(true)`
+/// from the gated line of `src/bin/main.rs`.
+#[test]
+fn a_plain_module_line_of_a_binary_root_beside_counts_for_nothing() {
+    assert_eq!(agreed("sibling_bin_plain_mod"), Outcome::Value(true));
+}
+
+/// The walk skips `#[path = "sub/x.rs"]` in `src/lib.rs` and returns `Outcome::Value(true)` for
+/// `src/sub/x.rs`.
+#[test]
+fn a_path_line_in_a_file_of_another_directory_counts_for_nothing() {
+    assert_eq!(agreed("path_other_directory"), Outcome::Value(true));
+}
+
+/// Under `autolib = false` the walk returns `Outcome::Value(false)` for `src/lib.rs`.
+#[test]
+fn autolib_false_leaves_the_library_s_root_in_place() {
+    assert_eq!(agreed("autolib_false"), Outcome::Value(false));
+}
+
+/// The walk counts the index entry of the removed `src/bin/tool/main.rs` as a place of `tool`.
+#[test]
+fn a_tracked_place_gone_from_the_tree_counts_for_a_binary_s_name() {
+    contrast("bin_by_name_second_gone", "bin_by_name_second_absent");
+}
+
+/// The walk returns `Outcome::Value(false)` for `orphan.rs` beside the tracked `Cargo.toml`.
+#[test]
+fn a_file_beside_a_manifest_with_no_file_above_answers_not_gated() {
+    assert_eq!(agreed("orphan_beside_manifest"), Outcome::Value(false));
+}
+
+/// The walk skips a `#[path]` line whose module name holds U+0301 and returns
+/// `Outcome::Value(true)`; with the name `xy` it returns `Outcome::Value(false)`.
+#[test]
+fn a_path_line_whose_name_holds_a_combining_mark_declares_nothing() {
+    contrast("path_mark_name", "path_mark_name_ascii");
+}
+
+#[test]
+fn two_lines_of_one_parent_and_files_that_name_each_other_give_the_recorded_answers() {
+    assert_eq!(agreed("duplicate_rows"), Outcome::Value(false));
+    assert_eq!(
+        agreed("mutual_paths"),
+        refused("no `mod z;` line in src/lib.rs declares src/z.rs")
+    );
+}
+
+const PATHLINE: &str = "#[path = \"helper.rs\"]\nmod support;\n";
+
+fn chained(beside: bool, count: usize) -> (Vec<(String, &'static str)>, String) {
+    let mut files = vec![("Cargo.toml".to_owned(), "[package]\nname = \"p\"\n")];
+    let mut directory = "src".to_owned();
+    if !beside {
+        let mut paths = vec!["src/lib.rs".to_owned()];
+        for _ in 1..count {
+            paths.push(format!("{directory}/a.rs"));
+            directory.push_str("/a");
+        }
+        let target = paths[paths.len() - 1].clone();
+        for (at, path) in paths.into_iter().enumerate() {
+            files.push((path, if at + 1 == count { "" } else { "mod a;\n" }));
+        }
+        return (files, target);
+    }
+    let (levels, name) = (
+        (count - 2) / 2,
+        if count.is_multiple_of(2) {
+            "y.rs"
+        } else {
+            "helper.rs"
+        },
+    );
+    files.push(("src/lib.rs".to_owned(), "mod y;\n"));
+    for level in 0..=levels {
+        files.push((format!("{directory}/y.rs"), PATHLINE));
+        if level < levels || name == "helper.rs" {
+            files.push((format!("{directory}/helper.rs"), "mod y;\n"));
+        }
+        if level < levels {
+            directory.push_str("/helper");
+        }
+    }
+    (files, format!("{directory}/{name}"))
+}
+
+fn chain(beside: bool, count: usize) -> Outcome {
+    let scratch = Scratch::new("gates");
+    let root = scratch.0.join("tree");
+    fs::create_dir(&root).expect("the tree is made");
+    let tools = replay(&scratch.0);
+    let (files, target) = chained(beside, count);
+    let mut directories = std::collections::BTreeSet::new();
+    for (path, data) in &files {
+        let place = root.join(path);
+        let directory = place.parent().expect("a file has a directory");
+        fs::create_dir_all(directory).expect("its directory is made");
+        directories.extend(
+            directory
+                .ancestors()
+                .take_while(|above| *above != root)
+                .map(Path::to_path_buf),
+        );
+        fs::write(&place, data).expect("the file is written");
+    }
+    tracked_tree(&root);
+    let mut sources = sources(&root).with_cargo(tools.into_os_string());
+    let found = outcome(parent_gates(&mut sources, &root.join(&target)), &root);
+    fs::remove_dir_all(root.join(".git")).expect("the index is removed");
+    for (path, _) in &files {
+        fs::remove_file(root.join(path)).expect("the file is removed");
+    }
+    let mut directories: Vec<PathBuf> = directories.into_iter().collect();
+    directories.sort_by_key(|directory| std::cmp::Reverse(directory.components().count()));
+    for directory in directories {
+        fs::remove_dir(&directory).expect("the directory is removed");
+    }
+    found
+}
+
+fn depths(kind: &str) -> Vec<(usize, Outcome)> {
+    let Value::Object(depth) = recorded("depth") else {
+        panic!("the recorded depths are an object");
+    };
+    let Some(Value::Array(counts)) = depth.get(kind) else {
+        panic!("the recorded depths hold {kind}");
+    };
+    counts
+        .iter()
+        .map(|pair| match pair {
+            Value::Array(pair) => match &pair[..] {
+                [Value::Integer(count), Value::Object(found)] => (
+                    count.to_string().parse().expect("a count fits"),
+                    recorded_outcome(found),
+                ),
+                other => panic!("a depth is a count and an outcome, not {other:?}"),
+            },
+            other => panic!("a depth is an array, not {other:?}"),
+        })
+        .collect()
+}
+
+fn deepest_walks(beside: bool) {
+    let recorded = depths(if beside { "beside" } else { "above" });
+    let answered = recorded
+        .iter()
+        .filter(|(_, script)| matches!(script, Outcome::Value(_)))
+        .map(|(count, _)| *count)
+        .max()
+        .unwrap_or(0);
+    assert!(answered < super::DEPTH, "{answered}");
+    for (count, script) in recorded {
+        let found = chain(beside, count);
+        if matches!(script, Outcome::Value(_)) {
+            assert_eq!(found, script, "{count}");
+            continue;
+        }
+        assert_eq!(
+            script,
+            Outcome::Raises(Text::from("RecursionError")),
+            "{count}"
+        );
+        if count <= super::DEPTH {
+            assert_eq!(found, Outcome::Value(false), "{count}");
+        } else {
+            let (_, target) = chained(beside, count);
+            let fault = format!("the walk above {target} is deeper than 512 modules");
+            assert_eq!(found, Outcome::Raises(Text::from(fault)), "{count}");
+        }
+    }
+}
+
+#[test]
+fn a_walk_of_512_modules_answers_and_one_of_513_is_a_fault() {
+    deepest_walks(false);
+}
+
+#[test]
+fn a_walk_through_files_beside_has_the_same_bound() {
+    deepest_walks(true);
+}
+
+#[test]
+fn a_refused_source_listed_twice_gives_the_first_refusal() {
+    let expected = agreed("beside_same_refused_twice");
+    let log = walked(
+        "beside_same_refused_twice",
+        &recorded_files("beside_same_refused_twice"),
+        &[],
+    )
+    .listed;
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log[1], log[2]);
+    assert!(matches!(expected, Outcome::Refused(_)));
+}
+
+#[test]
+fn a_manifest_above_a_target_of_no_crate_root_s_form_is_never_read() {
+    contrast("manifest_over_limit_no_root_form", "manifest_over_limit");
+    assert_eq!(
+        agreed("manifest_over_limit_no_root_form"),
+        refused("no file above src/a/b.rs declares it, and it is no crate root")
+    );
+}
+
+#[test]
+fn every_parent_is_walked_after_a_production_line() {
+    assert_eq!(agreed("two_lines_production_first"), Outcome::Value(false));
+    assert!(matches!(
+        agreed("two_lines_production_first_refused"),
+        Outcome::Refused(_)
+    ));
+    assert_eq!(
+        agreed("later_parent_walked"),
+        refused("no `mod main;` line in src/lib.rs declares src/main.rs")
+    );
+}
+
+#[test]
+fn a_refusal_of_a_walk_beside_waits_for_a_later_production_line() {
+    assert_eq!(
+        agreed("beside_walk_refused_then_placed"),
+        Outcome::Value(false)
+    );
+}
+
+#[test]
+fn a_file_beside_that_matches_pathed_is_listed() {
+    assert_eq!(agreed("beside_listed"), Outcome::Value(true));
+    assert_eq!(listed("beside_listed").len(), 2);
+    assert_eq!(listed("beside_unlisted").len(), 1);
+}
+
+#[test]
+fn the_nearest_manifest_above_is_read_first_and_alone_where_it_places_a_root() {
+    assert!(matches!(
+        agreed("nested_manifest_near_over_limit"),
+        Outcome::Refused(_)
+    ));
+    assert_eq!(
+        agreed("nested_manifest_far_over_limit"),
+        Outcome::Value(false)
+    );
+}
+
+#[test]
+fn a_declaring_line_is_a_plain_or_public_line_of_the_exact_name() {
+    assert_eq!(agreed("pub_line"), Outcome::Value(false));
+    assert_eq!(
+        agreed("near_miss_name"),
+        refused("no `mod a;` line in src/lib.rs declares src/a.rs")
+    );
+    assert_eq!(agreed("near_miss_beside_gated"), Outcome::Value(true));
+    assert_eq!(
+        agreed("inline_module"),
+        refused("no `mod a;` line in src/lib.rs declares src/a.rs")
+    );
+}
+
+#[test]
+fn a_named_binary_s_root_is_one_of_its_own_places() {
+    contrast("bin_by_name_other_file", "bin_by_name_own_file");
+}
+
+#[test]
+fn the_walk_beside_stops_at_its_answer_and_reads_rust_files_alone() {
+    assert_eq!(agreed("beside_after_deciding"), Outcome::Value(false));
+    assert_eq!(agreed("beside_text_ahead"), Outcome::Value(true));
+    assert_eq!(listed("beside_text_ahead").len(), 1);
+}
+
+#[test]
+fn the_directory_file_is_read_after_lib_rs() {
+    let Outcome::Refused(sentence) = agreed("directory_file_after_lib") else {
+        panic!("the unparsable lib.rs is refused");
+    };
+    assert!(sentence.starts_with(&Text::from("its parent module src/a/lib.rs: ")));
+}
+
+#[test]
+fn a_crate_root_answers_ungated_ahead_of_its_parent_s_gated_line() {
+    contrast(
+        "root_gated_by_its_own_parent",
+        "root_gated_by_its_own_parent_no_autobins",
+    );
+    assert!(listed("root_gated_by_its_own_parent").is_empty());
+}
+
+#[test]
+fn every_declaring_row_of_one_file_counts() {
+    contrast("one_parent_gated_then_production", "one_parent_gated_twice");
+    contrast("beside_gated_then_production", "beside_gated_twice");
+}
+
+#[test]
+fn a_path_line_counts_with_its_scope_and_raw_name_and_names_a_file_by_its_whole_path() {
+    assert_eq!(agreed("path_scoped_raw"), Outcome::Value(true));
+    contrast("path_with_directory", "path_gated");
+}
+
+#[test]
+fn a_mod_rs_target_with_no_file_above_reads_its_module_directory_s_manifest() {
+    contrast("mod_rs_manifest_in_module_directory", "mod_rs_no_manifest");
+    contrast(
+        "mod_rs_manifest_beside",
+        "mod_rs_manifest_in_module_directory",
+    );
+    assert!(listed("mod_rs_manifest_beside").is_empty());
+}
+
+#[test]
+fn a_name_past_the_system_s_limit_is_a_fault() {
+    assert_eq!(
+        expected("name_too_long"),
+        Outcome::Raises(Text::from("OSError"))
+    );
+    let Outcome::Raises(sentence) = differing("name_too_long") else {
+        panic!("a name past the limit faults");
+    };
+    let prefix = format!(
+        "'<root>/src/{}/mod.rs': File name too long",
+        "d".repeat(300)
+    );
+    assert!(sentence.starts_with(&Text::from(prefix)), "{sentence:?}");
+    assert_eq!(agreed("nul_free_directory"), Outcome::Value(false));
+}
+
+#[test]
+fn each_read_refusal_falls_alone_beside_a_walk_that_answers() {
+    for (refused_arm, taken, answer) in [
+        (
+            "parent_over_limit_rooted",
+            "parent_within_limit_rooted",
+            false,
+        ),
+        ("beside_over_limit_gated", "beside_within_limit_gated", true),
+        ("beside_refused_gated", "beside_parses_gated", true),
+        ("parent_parse_refused_rooted", "parent_parses_rooted", false),
+    ] {
+        assert!(
+            matches!(agreed(refused_arm), Outcome::Refused(_)),
+            "{refused_arm}"
+        );
+        assert_eq!(agreed(taken), Outcome::Value(answer), "{taken}");
+    }
+}
+
+#[test]
+fn a_path_attribute_under_cfg_attr_places_nothing() {
+    assert_eq!(agreed("cfg_attr_path"), Outcome::Value(true));
+    assert_eq!(
+        agreed("cfg_attr_path_plain"),
+        refused("no `mod side;` line in src/lib.rs declares src/side.rs")
+    );
+}
+
+#[test]
+fn a_workspace_manifest_with_no_package_leaves_src_lib_rs_a_root() {
+    assert_eq!(agreed("virtual_workspace"), Outcome::Value(false));
+    assert_eq!(
+        agreed("virtual_workspace_moved"),
+        refused("no file above src/lib.rs declares it, and it is no crate root")
+    );
+}
+
+#[test]
+fn a_file_beside_is_read_only_while_every_line_above_gates_the_target() {
+    contrast("gated_then_beside_refused", "placed_then_beside_refused");
+    assert_eq!(agreed("placed_then_beside_refused"), Outcome::Value(false));
+}
+
+#[test]
+fn the_manifest_of_the_module_directory_is_held_and_never_read() {
+    assert_eq!(agreed("module_manifest_over_limit"), Outcome::Value(false));
+    assert!(recorded_reads("module_manifest_over_limit").is_empty());
+    contrast("module_manifest_untracked", "manifest_in_module_directory");
+    assert_eq!(agreed("module_manifest_gated_beside"), Outcome::Value(true));
+}
+
+#[test]
+fn a_third_visit_through_a_file_new_since_the_second_gives_the_script_s_answer() {
+    assert_eq!(agreed("met_again_third_visit"), Outcome::Value(true));
+}
+
+#[test]
+fn a_fault_inside_a_walk_beside_passes_ahead_of_a_kept_refusal() {
+    assert_eq!(
+        expected("met_again_behind_refused"),
+        Outcome::Raises(Text::from("RecursionError"))
+    );
+    assert_eq!(
+        differing("met_again_behind_refused"),
+        Outcome::Raises(Text::from(
+            "the walk meets d/lib.rs again through the same files"
+        ))
+    );
+}
+
+#[test]
+fn the_files_above_are_mod_rs_lib_rs_main_rs_and_the_directory_s_file_in_that_order() {
+    assert_eq!(
+        agreed("four_parents"),
+        refused(
+            "no `mod b;` line in src/a/mod.rs or src/a/lib.rs or src/a/main.rs or src/a.rs declares src/a/b.rs"
+        )
+    );
+    assert_eq!(listed("four_parents").len(), 4);
+}
+
+#[test]
+fn a_module_s_name_is_its_file_name_up_to_the_last_dot_of_a_suffix() {
+    for (name, sentence) in [
+        (
+            "stem_two_dots",
+            "no `mod a.b;` line in src/lib.rs declares src/a.b.rs",
+        ),
+        (
+            "stem_leading_dot",
+            "no `mod .rs;` line in src/lib.rs declares src/.rs",
+        ),
+        (
+            "stem_trailing_dot",
+            "no `mod a.;` line in src/lib.rs declares src/a.",
+        ),
+        (
+            "stem_one_dot",
+            "no `mod ab;` line in src/lib.rs declares src/ab.rs",
+        ),
+    ] {
+        assert_eq!(agreed(name), refused(sentence), "{name}");
+    }
+}
+
+#[test]
+fn a_code_point_unassigned_in_unicode_13_stands_as_itself_inside_a_path_s_repr() {
+    assert_eq!(
+        expected("unassigned_directory"),
+        refused(
+            "its parent module \u{378}/src/lib.rs: source PosixPath('<root>/\\u0378/src/lib.rs') exceeds 10 bytes"
+        )
+    );
+    assert_eq!(
+        differing("unassigned_directory"),
+        refused(
+            "its parent module \u{378}/src/lib.rs: source PosixPath('<root>/\u{378}/src/lib.rs') exceeds 10 bytes"
+        )
+    );
+    assert_eq!(
+        agreed("assigned_directory"),
+        refused(
+            "its parent module x/src/lib.rs: source PosixPath('<root>/x/src/lib.rs') exceeds 10 bytes"
+        )
+    );
+}

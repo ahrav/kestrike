@@ -3,7 +3,7 @@
 
 use super::hosts::WaveCase;
 use super::oracles::{WAVE_APART, WAVE_ONE_LOAD, WAVE_UNRESTARTED};
-use super::volume_tests::passing;
+use super::volume_tests::{passing, passing_and_replayed};
 use super::waves::UNPROTECTED_HOLDS;
 use super::*;
 use crate::failover::rollout::State;
@@ -239,10 +239,13 @@ pub(super) fn a_wave_whose_gate_reads_basic_evidence_as_full_fails_the_order_che
 /// (`Plant::BothInFlight`) the gate still refuses H0 while H3 restarts, by s3's owner entry in its roll (`Roll`) and
 /// by H3's recovery slot (`Headroom`): in the `az` layout the partner of every owner that the wave can admit is
 /// itself the owner of a shard the candidate stands by, so the exclusion rule admits nothing the other two refuse,
-/// and the planted run passes the exclusion check.
+/// and the planted run passes the exclusion check. The unplanted run replays its tape to an equal report, and the
+/// check counts that replay.
 pub(super) fn a_wide_wave_holds_an_owner_while_its_standby_restarts_and_the_exclusion_plant_reaches_no_admission()
  {
-    let wide = passing(&Config::wave_wide(1));
+    let before = replays();
+    let wide = passing_and_replayed(&Config::wave_wide(1));
+    assert_eq!(replays(), before + 1, "the wide wave's replay");
     let log = &wide.waves;
     let reason = |log: &super::waves::WaveLog, label: &str| {
         (log.states.iter())
@@ -288,13 +291,6 @@ pub(super) fn a_wave_whose_requests_are_removed_halts_and_reads_unrun_by_its_res
         report.credit(),
         Verdict::Unrun("witness wave-restarts missing")
     );
-}
-
-/// `config`'s run with a passing credit, whose tape replays to an equal report.
-fn passing_and_replayed(config: &Config) -> Report {
-    let report = passing(config);
-    assert_eq!(replay(config, &report.recording()), Ok(report.clone()));
-    report
 }
 
 /// The first round at which zone `zone`'s gate read `state` with one of `reasons`.

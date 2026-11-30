@@ -1,8 +1,13 @@
+#[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 
-use super::push::{Fixture, STUB, ZERO, directory};
+#[cfg(target_os = "linux")]
+use super::push::directory;
+use super::push::{Fixture, STUB, ZERO};
 
 pub const CONTRACT_CHECK: &str = "validate_contract.py chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md";
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
@@ -103,9 +108,11 @@ fn a_chaos_change_at_a_tip_that_holds_the_receipt_replay_runs_it_and_its_failure
 }
 
 /// The line the stand-in `cargo` logs for the game-day judge's row.
+#[cfg(target_os = "linux")]
 pub const GAMEDAY_RUN: &str =
     "cargo test --package kestrike-tools --lib --test tools -- gameday:: gameday_judge::";
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
     let fx = Fixture::new();
@@ -177,12 +184,15 @@ fn a_game_day_input_push_runs_the_isolated_self_test_and_its_failure_blocks() {
 }
 
 /// The module of the host stop controller's cases, whose presence at a tip says the tip holds them.
+#[cfg(target_os = "linux")]
 pub const HOST_STOP_CASES: &str = "crates/kestrike-tools/tests/host_stop_controller/mod.rs";
 
 /// The line the stand-in `cargo` logs for the host stop controller's row.
+#[cfg(target_os = "linux")]
 pub const HOST_STOP_RUN: &str = "cargo test --package kestrike-tools --test tools -- host_stop:: host_stop_checks:: host_stop_controller:: host_stop_support::";
 
 /// The words the stand-in `cargo` gets for the host stop controller's row, one argument each.
+#[cfg(target_os = "linux")]
 const HOST_STOP_ARGS: [&str; 10] = [
     "test",
     "--package",
@@ -199,6 +209,7 @@ const HOST_STOP_ARGS: [&str; 10] = [
 /// A push that changes no input of the host stop controller's cases asks Git nothing about them, though the
 /// trace records the tool's other lookups; the control, a push that changes a fixture they read, asks
 /// Git for their module and runs them.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
     let mut fx = Fixture::new();
@@ -241,6 +252,7 @@ fn an_unrelated_push_asks_git_nothing_about_the_host_stop_self_test() {
 /// push. A tip that holds the Python self-test alone runs nothing for the row; a change to the Rust module
 /// runs the row at a tip that lacks the cases, where its filter matches no case, and the weakened-test
 /// scan blocks the removal.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_hook_runs_the_host_stop_self_test_only_at_a_tip_that_holds_it() {
     let fx = Fixture::new();
@@ -367,6 +379,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
 
 /// The host stop controller's row runs with a sticky, world-writable `TMPDIR` because the row's worktree is under the checkout.
 /// A checkout below such a directory fails the row before `cargo` starts, and the failure names the directory.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_host_stop_row_runs_with_a_shared_tmpdir_and_fails_in_a_checkout_below_a_shared_directory() {
     let mut fx = Fixture::new();
@@ -425,6 +438,7 @@ fn a_refusal_ahead_of_standard_input_is_reported_whatever_the_ref_lines_hold() {
 
 /// A tip that tracks its own `Cargo.lock` keeps it for the host stop controller's row, where a tip without
 /// one gets the checkout's.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_tip_that_tracks_a_lock_keeps_it_for_the_host_stop_row() {
     let fx = Fixture::new();
@@ -439,6 +453,7 @@ fn a_tip_that_tracks_a_lock_keeps_it_for_the_host_stop_row() {
 
 /// A relative checkout top is made absolute against the tool's working directory before the row names
 /// its target directory; an empty top, which cannot be made absolute, exits 2 before any check.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
     let fx = Fixture::new();
@@ -503,7 +518,7 @@ fn the_checkout_top_is_made_absolute_and_an_empty_one_is_refused() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file() {
-    let fx = Fixture::new();
+    let mut fx = Fixture::new();
     let base = contract(&fx);
     let head = fx.commit(&[("chaos/runs/run/run.json", "{}\n")]);
     let place = fx.temp.join("image");
@@ -522,13 +537,11 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
         &replacement,
         "#!/bin/sh\nprintf 'the replacement ran\\n'\nexit 97\n",
     );
+    fx.set("REPLACEMENT", replacement.clone());
+    fx.set("IMAGE", image.clone());
     super::push::executable(
         &fx.bin.join("python3"),
-        &format!(
-            "#!/bin/sh\nif [ \"$2\" = chaos/tools/validate_contract.py ]; then /bin/mv '{}' '{}'; fi\nexit 0\n",
-            replacement.display(),
-            image.display()
-        ),
+        "#!/bin/sh\nif [ \"$2\" = chaos/tools/validate_contract.py ]; then /bin/mv \"$REPLACEMENT\" \"$IMAGE\"; fi\nexit 0\n",
     );
     let mut command = fx.command(&image);
     command
@@ -541,6 +554,19 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
         run.stdout,
         "chaos-receipt-replay: chaos/runs/run/run.json has system_build None, not 64 lowercase \
          hexadecimal digits\n"
+    );
+    let contract = run
+        .stderr
+        .find("chaos/tools/validate_contract.py")
+        .expect("the contract check's start line");
+    let replay = run
+        .stderr
+        .find("bash scripts/tool.sh chaos-receipt-replay")
+        .expect("the replay's start line");
+    assert!(
+        contract < replay,
+        "the contract check, whose stand-in replaces the image's file, starts ahead of the replay: {}",
+        run.stderr
     );
     assert!(!replacement.exists());
     let replaced = fx
@@ -556,29 +582,25 @@ fn the_replay_row_runs_the_image_the_hook_runs_after_a_build_replaced_its_file()
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge() {
-    use crate::chaos_receipt_replay::{receipt, start_time};
-    let fx = Fixture::new();
+    use crate::chaos_receipt_replay::{Judge, WAIT, receipt};
+    let mut fx = Fixture::new();
     let base = contract(&fx);
-    let mark = fx.temp.join("judge");
+    fx.set("MARK", fx.logged(".judge"));
     super::push::executable(
         &fx.bin.join("python3"),
         "#!/bin/sh\nif [ \"$1\" = -I ] && [ \"$2\" = -B ]; then shift 2; exec /bin/sh \"$@\"; fi\nexit 0\n",
-    );
-    let judge = format!(
-        "printf '%s\\n' \"$$\" > '{0}.tmp' && /bin/mv '{0}.tmp' '{0}' && exec /bin/sleep 600\n",
-        mark.display()
     );
     let head = fx.commit(&[
         (
             "chaos/ledger.json",
             r#"{"invariants": [{"id": "row-a", "judge": "chaos/judges/wait.sh row-a"}]}"#,
         ),
-        ("chaos/judges/wait.sh", &judge),
+        ("chaos/judges/wait.sh", WAIT),
         ("chaos/receipts/run-a/row-a.json", &receipt("d")),
     ]);
     let tool = fx.start(&Fixture::input(&[(&head, &base)]));
-    let pid = super::push::process_id(&mark);
-    let start = start_time(pid).expect("the judge runs while the row runs");
+    let judge = Judge::published(&fx.logged(".judge"));
+    let pid = judge.pid;
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the judge's record reads");
     let group: libc::pid_t = stat
         .rsplit_once(')')
@@ -609,5 +631,5 @@ fn a_sigterm_to_the_hook_while_a_replay_judge_runs_exits_143_and_leaves_no_judge
         super::push::group_ended(group),
         "the row's group {group} ends"
     );
-    assert_ne!(start_time(pid), Some(start), "the judge {pid} is gone");
+    assert!(judge.reaped(), "the judge {pid} is gone");
 }

@@ -1248,7 +1248,7 @@ impl Fleet<'_> {
         Reconciler::new(client.expect("a reconciler's store client"))
     }
 
-    /// `member`'s enrollment client, whose reads list in `failed` each key whose returned value fails its decode.
+    /// `member`'s enrollment client, whose reads list in `failed` each key [`Decoding`] lists.
     pub(super) fn enroll_client(
         &self,
         member: usize,
@@ -1420,7 +1420,10 @@ impl Fleet<'_> {
         read.record
     }
 
-    /// Cell `at`'s volume record and its store version as the store holds them now, read without a store request.
+    /// Cell `at`'s volume record and its store version as the store holds them now, read without a store request and
+    /// outside the fleet's log of volume-record reads: `hosts::expected` binds the read to no committed version and
+    /// the `UncommittedPairs` plant does not alter it. [`Fleet::volume_now`] is the reader that logs. This one serves
+    /// `volume_now` and the oracle tests that build a `PairRead` by hand.
     pub(super) fn volume_read(&self, at: usize) -> (u64, VolumeRecord) {
         let store = self.store.0.borrow();
         let item = store.current(&Key::Volume(self.cells[at].placement.volume));
@@ -1692,7 +1695,7 @@ impl Fleet<'_> {
         if self.reconcilers[r].zone_loop.is_none() {
             let opened = self.open_loop(r);
             self.reconcilers[r].zone_loop = Some(opened);
-            self.sealers.open(r, loop_now(TICK_ROUNDS));
+            self.sealers.open(r, TICK_ROUNDS * ROUND_US);
         }
         let now = loop_now(self.round);
         let zone = self.reconcilers[r].zone;
@@ -2158,7 +2161,34 @@ impl Fleet<'_> {
         }
     }
 
+    /// Under [`Plant::BlockerKept`], once the planted cell carries `VolumeImpaired` or `CorrelatedHold`: a survey
+    /// whose row of the cell's shard names another blocker or none takes the carried blocker and its state on that
+    /// row and loses the shard's steps, so the fleet collects a row that never clears the blocker and the actuation
+    /// repairs nothing of the shard.
+    fn plant_kept_blocker(&mut self, survey: &mut Survey) {
+        let super::Profile::Hostile(Plant::BlockerKept, at) = self.config.profile else {
+            return;
+        };
+        let Some(cell) = self.cells.get(at as usize) else {
+            return;
+        };
+        let state = match cell.blocker {
+            Some(Blocker::VolumeImpaired) => ShardState::VolumeImpaired,
+            Some(Blocker::CorrelatedHold) => ShardState::ReplacementHeld,
+            _ => return,
+        };
+        let (shard, kept) = (cell.placement.shard, cell.blocker);
+        let mut rows = survey.status.shards.iter_mut();
+        let Some(row) = rows.find(|row| row.shard == shard && row.blocker != kept) else {
+            return;
+        };
+        (row.state, row.blocker) = (state, kept);
+        survey.plan.steps.retain(|step| step.shard() != shard);
+        self.planted = true;
+    }
+
     fn plant_survey(&mut self, survey: &mut Survey) {
+        self.plant_kept_blocker(survey);
         if self.config.planted(Plant::DetachWithheld) && self.zone_log.returned {
             let detaching = |step: &Step| matches!(step, Step::Detach { .. });
             let before = survey.plan.steps.len();
