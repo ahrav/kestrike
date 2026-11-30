@@ -140,6 +140,8 @@ class JudgeTlc(unittest.TestCase):
             if CHECK.killing(case):
                 action = first_mutated_action(case)
                 body += f'State 2: <{action}(1,"x") line 1, col 1 to line 1, col 2 of module M>\n'
+            if case.ends:
+                body += f'State 3: <{case.ends[0]}(1) line 1, col 1 to line 1, col 2 of module M>\n'
         tlc = f"{case.expected}\n{body}{states[0]} states generated, {states[1]} distinct states found, 0 states left on queue.\n"
         self.logs[case.name] = {"sany.log": sany, "tlc.log": tlc}
         self.inputs[case.name] = retained_inputs(case)
@@ -276,7 +278,7 @@ class JudgeTlc(unittest.TestCase):
         self.assertEqual(report["unreached_read"], {"cases": 0, "span_lines": 0})
 
     def read_counts(self, *unread):
-        """The `unreached_read` of the unedited fixture when the span report reads every kestrike model but the
+        """The `unreached_read` of the unedited fixture when the span report reads every model of `SPAN_MODELS` but the
         files `unread`: the completing cases without a mutation of the models it reads, and their span lines, one for
         each action of a case's `coverage`, or one for its `Tick`, and one more for `put`'s unreached span."""
         cases = [case for case in CASES.values() if case.target in judge_tlc.SPAN_MODELS and case.target not in unread
@@ -438,7 +440,7 @@ class JudgeTlc(unittest.TestCase):
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`."""
         bounds = receipt["bounds"]["cases"]
         kills = [name for name, case in CASES.items() if CHECK.killing(case)]
-        self.assertEqual(len(kills), 51)
+        self.assertEqual(len(kills), 60)
         for name in kills:
             self.assertTrue(bounds[name].get("baseline") and bounds[name].get("mutated"), name)
         self.assertEqual(bounds["publish-missing-range"]["baseline"], "put")
@@ -490,6 +492,21 @@ class JudgeTlc(unittest.TestCase):
         self.assertIn("State 2: <Refuse(", self.logs["admit-over-share"]["tlc.log"])
         report, _ = self.judge()
         self.assertEqual((report["code"], report["reason"]), (0, None), report)
+
+    def test_a_witness_that_ends_with_another_step_is_a_mismatch(self):
+        """`DevNoRaceLoss` names `Lose` as its counterexample's last step. Planted, each with the result's digest
+        rebound: the `Lose` step becomes a step of `Decide`, a step of `Decide` follows the `Lose` step, and the
+        trace holds the initial state alone."""
+        lose = "State 3: <Lose(1) line 1, col 1 to line 1, col 2 of module M>\n"
+        self.assertIn(lose, self.logs["DevNoRaceLoss"]["tlc.log"])
+        for name, planted in (("another last step", lose.replace("<Lose(", "<Decide(")),
+                              ("a step after the named one", lose + lose.replace("State 3: <Lose(", "State 4: <Decide(")),
+                              ("the initial state alone", "")):
+            with self.subTest(name):
+                original = self.logs["DevNoRaceLoss"]["tlc.log"]
+                self.rewrite("DevNoRaceLoss", "tlc.log", lambda text: text.replace(lose, planted))
+                self.refused(1, "DevNoRaceLoss's tlc.log records a counterexample that does not end with a step of ['Lose']")
+                self.rewrite("DevNoRaceLoss", "tlc.log", lambda text: original)
 
     def registry(self, change):
         """Points the judge's registry path, for this test, at a copy of the committed registry with `change` applied."""
@@ -686,7 +703,9 @@ class JudgeTlc(unittest.TestCase):
         alone: a failure exit with the one declared outcome in its log, a second terminal line, each failure
         TLC reports, under the exit status the violation declares, and a counterexample that takes no step of an
         action reaching the mutation. The violation followed by its trace heading and a step of `OData`, the one
-        action that reaches the mutated definition, under that exit status is the case's outcome."""
+        action that reaches the mutated definition, under that exit status is the case's outcome. `DevNoRaceLoss`
+        names `Lose` as its last step: a trace of the initial state alone and one that ends with a step of `Decide`
+        after its `Lose` step are refused, and one that ends with the `Lose` step is the case's outcome."""
         temp = tempfile.TemporaryDirectory(prefix="kestrike-tlc-")
         self.addCleanup(temp.cleanup)
         bin_dir = Path(temp.name) / "bin"
@@ -724,6 +743,17 @@ class JudgeTlc(unittest.TestCase):
             result = run((*initial, 'State 2: <Refuse(1,1,1,"GET") line 114, col 5 to line 121, col 50 of module Identity>'),
                          declared)
             self.assertEqual((result["case"], result["returncode"]), ("admit-over-share", declared))
+        case = CASES["DevNoRaceLoss"]
+        declared = CHECK.exit_status(case.expected)
+        lose = "State 2: <Lose(2) line 284, col 5 to line 287, col 67 of module Device>"
+        decide = "State 3: <Decide(2) line 259, col 5 to line 262, col 67 of module Device>"
+        for name, trace in (("the initial state alone", initial), ("a step after the named one", (*initial, lose, decide))):
+            with self.subTest(name):
+                with self.assertRaisesRegex(RuntimeError, r"DevNoRaceLoss: the counterexample does not end with a step of \['Lose'\]"):
+                    run(trace, declared)
+        with self.subTest("a trace that ends with the named step"):
+            result = run((*initial, lose), declared)
+            self.assertEqual((result["case"], result["returncode"]), ("DevNoRaceLoss", declared))
 
     def test_the_runner_refuses_an_unread_kill_case_before_it_starts_tlc(self):
         """A mutation case declaring the violation of `TypeOK` by the initial state, and one whose mutation edits
@@ -1076,12 +1106,20 @@ class StaticContract(unittest.TestCase):
         self.assertIn(text, str(caught.exception))
 
     def test_the_committed_tree_meets_the_contract_with_every_kill_case(self):
-        """The committed registry, cases and models pass, and the kill rules cover all 51 kill cases, the identity
+        """The committed registry, cases and models pass, and the kill rules cover all 60 kill cases, the identity
         cases `admit-over-put-cap` and `admit-over-peer-put-cap`, which kill `PutCaps`, and
         `replay-without-watermark`, `replay-without-epoch` and `result-after-replacement`, which kill
         `ResultHasAdmission`, among them."""
         basis = judge_tlc.static_contract(CHECK, EXPECTED, list(CHECK.cases()), ROOT / "tla")
-        self.assertEqual(len(basis), 51)
+        self.assertEqual(len(basis), 60)
+        self.assertEqual(basis["provider-statement-false"], {"baseline": "device", "mutated": ["OldServe"]})
+        self.assertEqual(basis["commit-after-one-root"], {"baseline": "device", "mutated": ["Commit"]})
+        for name in ("open-skips-label-compare", "open-admits-blank-device"):
+            self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Admit"]})
+        self.assertEqual(basis["attach-keeps-old-tenure"], {"baseline": "device", "mutated": ["Attach"]})
+        for name in ("successor-keeps-label", "kept-label-serves-old-state", "successor-without-version",
+                     "stale-successor-enrolls-twice"):
+            self.assertEqual(basis[name], {"baseline": "device", "mutated": ["Succeed"]})
         self.assertEqual(basis["admit-over-share"], {"baseline": "identity-share-of-one", "mutated": ["Admit", "Refuse"]})
         self.assertEqual(basis["admit-over-put-cap"], {"baseline": "identity-put-caps", "mutated": ["Admit", "Refuse"]})
         self.assertEqual(basis["admit-over-peer-put-cap"], {"baseline": "identity-peer-put-cap", "mutated": ["Admit", "Refuse"]})
@@ -1132,7 +1170,7 @@ class StaticContract(unittest.TestCase):
             ("a stale entry on an empty uncontrolled list", lambda d: d["uncontrolled"]["Identity.tla"].append("PutCaps"),
              "the registry's uncontrolled list for Identity.tla is ['PutCaps']; no mutation case kills []"),
             ("an uncontrolled list of a model without Safety", lambda d: d["uncontrolled"].update({"LifecycleMC.tla": []}),
-             "the registry's uncontrolled lists name ['Identity.tla', 'Lifecycle.tla', 'LifecycleMC.tla', 'Recovery.tla']"),
+             "the registry's uncontrolled lists name ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LifecycleMC.tla', 'Recovery.tla']"),
             ("an uncontrolled list in another order", lambda d: d["uncontrolled"]["Lifecycle.tla"].reverse(),
              "the registry's uncontrolled list for Lifecycle.tla is ['HeaderLast', 'SupplyAfterReady']"),
             ("Safety conjuncts in another order", lambda d: d["models"]["Recovery.tla"].reverse(),
@@ -1147,7 +1185,7 @@ class StaticContract(unittest.TestCase):
             ("an entry as a list", lambda d: d["cases"].update({CHECK_FIRST: []}), f"{CHECK_FIRST}: the registry's entry [] is no JSON object"),
             ("a models value as null", lambda d: d["models"].update({"Recovery.tla": None}), "hold a value that is no JSON list"),
             ("a models list of a model without Safety", lambda d: d["models"].update({"LifecycleMC.tla": []}),
-             "the registry's models name ['Identity.tla', 'Lifecycle.tla', 'LifecycleMC.tla', 'Recovery.tla']"),
+             "the registry's models name ['Device.tla', 'Identity.tla', 'Lifecycle.tla', 'LifecycleMC.tla', 'Recovery.tla']"),
             *((f"{section} {how}", lambda d, section=section, value=value: d.update({section: value}) if value != "absent" else d.pop(section),
                f"the registry's {section} is")
               for section, other in (("models", []), ("uncontrolled", []), ("type_kills", {}))
