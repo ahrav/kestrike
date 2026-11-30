@@ -14,7 +14,7 @@ use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::checkpoint::Checkpoint;
-use crate::storage::volume_fixture::{BUFFER, fenced, pools_with};
+use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, Crc32c, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
@@ -26,6 +26,7 @@ const DELTA_UNITS: u64 = 32;
 const GUARD_LIMIT: usize = 1 << 26;
 pub(crate) const READ_COMMANDS: u32 = 4;
 pub(crate) const READ_AHEAD: u8 = 0;
+pub(crate) const BUFFER_BYTES: u32 = 16_384;
 
 /// A refused open or attach; `code` becomes the open record's `reason_code`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,9 +150,41 @@ impl Shape {
         roots.ok_or_else(|| "classes: the sequence arena".to_owned())
     }
 
+    pub(crate) fn try_arena(
+        &self,
+        platform: TestPlatform,
+    ) -> Result<BufferArena<TestPlatform>, String> {
+        use crate::storage::device::{BufferConfig, PoolKind, PoolSpec};
+        let slots = self.concurrency.max(4).checked_add(4);
+        let receive = slots.and_then(|slots| slots.checked_mul(2));
+        let (Some(slots), Some(receive)) = (slots, receive) else {
+            return Err("concurrency: the buffer pools".to_owned());
+        };
+        let pool = |kind, count, buffer_len| PoolSpec {
+            kind,
+            count,
+            buffer_len,
+        };
+        let pools = [
+            pool(PoolKind::ReadResponse, slots, BUFFER_BYTES),
+            pool(PoolKind::ReceiveWrite, receive, BUFFER_BYTES),
+            pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
+            pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+        ];
+        let validated = BufferConfig {
+            hugepage: crate::storage::os::HugepageSize::TwoMiB,
+            nodes: crate::storage::placement::NodeMask::from_nodes(&[0]).ok_or("arena: node 0")?,
+            pools: &pools,
+        }
+        .validate()
+        .map_err(|error| format!("arena config: {error:?}"))?;
+        BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
+            .map_err(|error| format!("arena: {error:?}"))
+    }
+
     pub(crate) fn arena(&self, platform: TestPlatform) -> BufferArena<TestPlatform> {
-        let slots = self.concurrency.max(4) + 4;
-        pools_with(platform, (slots, BUFFER), (2 * slots, BUFFER), BUFFER, 2)
+        self.try_arena(platform)
+            .unwrap_or_else(|error| panic!("{error}"))
     }
 
     pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
@@ -250,6 +283,11 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
 
     /// If stopping `disk` fails, `Cut::what` identifies the failed step.
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut>;
+
+    /// When shutdown is uncertain, `contain` retains `held` for the process lifetime.
+    fn contain<T>(&mut self, held: T) {
+        std::mem::forget(held);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -415,11 +453,15 @@ pub(super) fn shut<'a, R: CellRig<'a>>(
         }
     });
     if quiesced.is_none() {
+        rig.contain(volume);
         return Err(Cut::unproven("close"));
     }
     match volume.release_driver() {
         Ok((_, disk)) => rig.stop_driver(disk),
-        Err(_) => Err(Cut::unproven("release-driver")),
+        Err(held) => {
+            rig.contain(held);
+            Err(Cut::unproven("release-driver"))
+        }
     }
 }
 
@@ -775,9 +817,16 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
                 matches!(table.quiesce(&mut out), QuiesceProgress::Quiesced(_)).then_some(())
             });
             out.clear();
-            match quiet.and_then(|()| table.release_idle().ok()) {
-                Some(disk) => rig.stop_driver(disk),
-                None => Err(Cut::unproven("zero table")),
+            let released = match quiet {
+                Some(()) => table.release_idle(),
+                None => Err(table),
+            };
+            match released {
+                Ok(disk) => rig.stop_driver(disk),
+                Err(table) => {
+                    rig.contain(table);
+                    Err(Cut::unproven("zero table"))
+                }
             }
         }
     };

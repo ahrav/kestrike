@@ -70,7 +70,17 @@ pub(crate) struct Request {
 
 /// `start` begins an operation or returns its outcome at once. If `start` returns `None`, `step` on the same instance reports completion under the id passed to `start`.
 pub(crate) trait Ops {
+    /// Callers can prepare a fill body before timing `start`.
+    fn prepare(&mut self, _request: Request) {}
+
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome>;
+
+    fn poll(&mut self) {}
+
+    /// Reports each operation that ended. The default calls `step`, for an implementation that keeps `poll` empty.
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.step(ended);
+    }
 
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>);
 }
@@ -84,15 +94,47 @@ pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
 
 /// The pattern's bytes: a function of the seed, the key, the version and the length alone, drawn from SplitMix64.
 pub(crate) fn content(seed: u64, key: u64, version: u64, len: usize) -> Vec<u8> {
-    let first = SplitMix64::new(seed).next_u64();
-    let second = SplitMix64::new(first ^ key).next_u64();
-    let mut stream = SplitMix64::new(SplitMix64::new(second ^ version).next_u64());
+    let mut stream = Pattern::new(seed, key, version).stream;
     let mut bytes = Vec::with_capacity(len.next_multiple_of(8));
     while bytes.len() < len {
         bytes.extend_from_slice(&stream.next_u64().to_le_bytes());
     }
     bytes.truncate(len);
     bytes
+}
+
+pub(crate) struct Pattern {
+    stream: SplitMix64,
+    word: [u8; 8],
+    used: usize,
+}
+
+impl Pattern {
+    pub(crate) fn new(seed: u64, key: u64, version: u64) -> Self {
+        let first = SplitMix64::new(seed).next_u64();
+        let second = SplitMix64::new(first ^ key).next_u64();
+        Self {
+            stream: SplitMix64::new(SplitMix64::new(second ^ version).next_u64()),
+            word: [0; 8],
+            used: 8,
+        }
+    }
+
+    pub(crate) fn matches(&mut self, mut bytes: &[u8]) -> bool {
+        let mut equal = true;
+        while !bytes.is_empty() {
+            if self.used == self.word.len() {
+                self.word = self.stream.next_u64().to_le_bytes();
+                self.used = 0;
+            }
+            let take = (self.word.len() - self.used).min(bytes.len());
+            let (head, rest) = bytes.split_at(take);
+            equal &= head == &self.word[self.used..self.used + take];
+            self.used += take;
+            bytes = rest;
+        }
+        equal
+    }
 }
 
 pub(crate) fn budget() -> WorkBudget {
@@ -106,13 +148,46 @@ struct Filling<'s, 'a> {
     taken: usize,
 }
 
+enum Stage {
+    Pending,
+    Failed,
+    Ready,
+}
+
+impl<'s, 'a> Filling<'s, 'a> {
+    fn stage<D: crate::storage::Disk>(&mut self, volume: &mut RigVolume<'s, 'a, D>) -> Stage {
+        let progress = self.fill.progress(volume);
+        if progress.failed {
+            return Stage::Failed;
+        }
+        if progress.is_ready() {
+            return Stage::Ready;
+        }
+        if progress.submitted_units < progress.len_units {
+            let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+            match (self.fill).receive(volume, &self.bytes[self.taken..], &mut io) {
+                Ok(count) => self.taken += count,
+                Err(
+                    ReceiveError::PoolExhausted
+                    | ReceiveError::TableFull
+                    | ReceiveError::Bootstrapping
+                    | ReceiveError::Budget(_),
+                ) => {}
+                Err(_) => return Stage::Failed,
+            }
+        }
+        Stage::Pending
+    }
+}
+
 struct Reading {
     id: u64,
     key: u64,
     op: ReadOp,
     len: usize,
-    bytes: Vec<u8>,
-    info: Option<VerifiedReadInfo>,
+    seen: usize,
+    pattern: Option<(u64, Pattern)>,
+    matched: bool,
 }
 
 /// [`Ops`] over an open volume. A tenure that opened warm removes the owner file, synced, before its first fill or invalidation starts; a fill or an invalidation is acknowledged once its call returned and the journal settled. A get is a hit only on `Done { Complete }` with the pattern's bytes under the verified key.
@@ -130,6 +205,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
+    prepared: Option<(Request, Vec<u8>)>,
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
@@ -160,6 +236,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
+            prepared: None,
         })
     }
 
@@ -198,8 +275,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     key,
                     op,
                     len,
-                    bytes: Vec::with_capacity(len),
-                    info: None,
+                    seen: 0,
+                    pattern: None,
+                    matched: true,
                 });
                 None
             }
@@ -212,7 +290,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    fn fill(&mut self, id: u64, key: u64, version: u64, class: Class) -> Option<Outcome> {
+    fn fill(&mut self, id: u64, request: Request, class: Class) -> Option<Outcome> {
+        let Request { key, version, .. } = request;
         self.reclaim();
         let attempt = match (self.storage).begin_fill(
             &key_bytes(key),
@@ -238,10 +317,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         match reserved {
             Ok(fill) => {
+                let bytes = match self.prepared.take() {
+                    Some((prepared, bytes)) if prepared == request => bytes,
+                    _ => content(self.seed, key, version, class.metadata + class.body),
+                };
                 self.fills.push(Filling {
                     id,
                     fill,
-                    bytes: content(self.seed, key, version, class.metadata + class.body),
+                    bytes,
                     taken: 0,
                 });
                 None
@@ -288,40 +371,17 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let mut at = 0;
         while at < self.fills.len() {
-            let filling = &mut self.fills[at];
-            let progress = filling.fill.progress(self.volume);
-            if progress.failed {
-                self.departed = true;
-                ended.push((self.fills.swap_remove(at).id, Outcome::Error));
-                continue;
-            }
-            if !progress.is_ready() {
-                if progress.submitted_units < progress.len_units {
-                    let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-                    match filling.fill.receive(
-                        self.volume,
-                        &filling.bytes[filling.taken..],
-                        &mut io,
-                    ) {
-                        Ok(count) => filling.taken += count,
-                        Err(
-                            ReceiveError::PoolExhausted
-                            | ReceiveError::TableFull
-                            | ReceiveError::Bootstrapping
-                            | ReceiveError::Budget(_),
-                        ) => {}
-                        Err(_) => {
-                            self.departed = true;
-                            ended.push((self.fills.swap_remove(at).id, Outcome::Error));
-                            continue;
-                        }
-                    }
-                }
+            let stage = self.fills[at].stage(self.volume);
+            if matches!(stage, Stage::Pending) {
                 at += 1;
                 continue;
             }
             let Filling { id, fill, .. } = self.fills.swap_remove(at);
             self.departed = true;
+            if matches!(stage, Stage::Failed) {
+                ended.push((id, Outcome::Error));
+                continue;
+            }
             match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
                 Ok(lease) => {
                     drop(lease);
@@ -339,6 +399,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let seed = self.seed;
         let mut events = std::mem::take(&mut self.events);
         for event in events.drain(..) {
             match event {
@@ -346,8 +407,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     op, info, chunk, ..
                 } => {
                     if let Some(reading) = self.reads.iter_mut().find(|reading| reading.op == op) {
-                        reading.bytes.extend_from_slice(chunk.bytes());
-                        reading.info = Some(info);
+                        let version = info.identity().version;
+                        let (_, pattern) = (reading.pattern).get_or_insert_with(|| {
+                            (version, Pattern::new(seed, reading.key, version))
+                        });
+                        reading.matched &= pattern.matches(chunk.bytes());
+                        reading.seen += chunk.bytes().len();
                     }
                     let _ = self.volume.grant_read(op);
                 }
@@ -356,34 +421,40 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         continue;
                     };
                     let reading = self.reads.swap_remove(at);
-                    let info = info.or(reading.info);
-                    ended.push((reading.id, self.judge(&reading, info, status)));
+                    ended.push((reading.id, judge(&reading, info, status)));
                 }
             }
         }
         self.events = events;
     }
+}
 
-    fn judge(
-        &self,
-        reading: &Reading,
-        info: Option<VerifiedReadInfo>,
-        status: ReadStatus,
-    ) -> Outcome {
-        let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
-            return Outcome::Error;
-        };
-        let identity = info.identity();
-        let expected = content(self.seed, reading.key, identity.version, reading.len);
-        if identity.key == key_bytes(reading.key) && reading.bytes == expected {
-            Outcome::Hit
-        } else {
-            Outcome::Error
-        }
+fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
+    let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {
+        return Outcome::Error;
+    };
+    let identity = info.identity();
+    let version =
+        (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
+    let whole = reading.matched && reading.seen == reading.len;
+    if identity.key == key_bytes(reading.key) && version && whole {
+        Outcome::Hit
+    } else {
+        Outcome::Error
     }
 }
 
 impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
+    fn prepare(&mut self, request: Request) {
+        if request.op == Op::Fill
+            && let Some(class) = self.classes.get(request.class)
+        {
+            let len = class.metadata + class.body;
+            let bytes = content(self.seed, request.key, request.version, len);
+            self.prepared = Some((request, bytes));
+        }
+    }
+
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
         let Some(&class) = self.classes.get(request.class) else {
             return Some(Outcome::Error);
@@ -393,25 +464,29 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         }
         match request.op {
             Op::Get => self.get(id, request.key, class),
-            Op::Fill => self.fill(id, request.key, request.version, class),
+            Op::Fill => self.fill(id, request, class),
             Op::Invalidate => self.invalidate(id, request.key),
         }
     }
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+    fn poll(&mut self) {
         self.rig.step(self.volume, &mut self.events);
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         self.deliver(ended);
         self.advance(ended);
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
-        if self.volume.journal_settled() && !self.settling.is_empty() {
-            let outcome = if self.retire() {
-                Outcome::Acked
-            } else {
-                Outcome::Error
-            };
-            ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
+        if self.volume.journal_settled() {
+            debug_assert!(self.settling.is_empty() || self.marks.retired);
+            ended.extend(self.settling.drain(..).map(|id| (id, Outcome::Acked)));
         }
+    }
+
+    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.poll();
+        self.settle(ended);
     }
 }

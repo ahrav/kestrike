@@ -1,10 +1,10 @@
 //! The owner over the simulated disk: each state of the owner file, a refused session, an invalidation and zeroing.
 
 use super::cap::Capped;
-use super::ops::{Class, Local, Op, Ops, Outcome, Request, content};
+use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
-    CellRig, Cut, OpenRecord, Opened, OwnerFile, Refused, Shape, Storages, Tenure, clean_stop,
-    open, stop, zero,
+    BUFFER_BYTES, CellRig, Cut, OpenRecord, Opened, OwnerFile, Refused, Shape, Storages, Tenure,
+    clean_stop, open, stop, zero,
 };
 use super::sim::Sim;
 use super::state;
@@ -12,7 +12,7 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::{Media, QuiesceMode, SimDisk};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::volume_fixture::{BUFFER, pools_with};
+use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
 
@@ -669,6 +669,71 @@ fn the_pattern_changes_with_each_of_seed_key_and_version() {
     assert!(content(6, 3, 1, 0).is_empty());
 }
 
+/// `Pattern::matches` accepts the bytes of `content` in pieces of any size, across word boundaries, and rejects a piece with one changed byte.
+#[test]
+fn the_pattern_matches_its_bytes_in_pieces_of_any_size() {
+    let bytes = content(6, 3, 1, 61);
+    for size in [1, 3, 7, 8, 9, 13, 61] {
+        let mut pattern = Pattern::new(6, 3, 1);
+        let pieces = bytes.chunks(size);
+        assert!(pieces.fold(true, |all, piece| all & pattern.matches(piece)));
+        for at in [0, 8, 37, 60] {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            let mut pattern = Pattern::new(6, 3, 1);
+            let pieces = changed.chunks(size);
+            let equal = pieces.fold(true, |all, piece| all & pattern.matches(piece));
+            assert!(!equal, "{size} {at}");
+        }
+    }
+    assert!(!Pattern::new(6, 3, 2).matches(&bytes));
+}
+
+/// The request passed to `start` determines the stored key and pattern. After `prepare` for key 1 and `start` for key 2, key 2 yields `Outcome::Hit` and key 1 yields `Outcome::Miss`. Reading key 0 with class 1 yields `Outcome::Error`.
+#[test]
+fn a_prepared_fill_writes_the_pattern_of_the_request_that_starts() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, scratch.path(), &mut tenure, SEED, &classes).unwrap();
+    let mut run = |prepared: Option<Request>, request: Request| {
+        if let Some(prepared) = prepared {
+            ops.prepare(prepared);
+        }
+        let mut ended = Vec::new();
+        ended.extend(ops.start(0, request).map(|outcome| (0, outcome)));
+        for _ in 0..65536 {
+            if !ended.is_empty() {
+                break;
+            }
+            ops.poll();
+            ops.settle(&mut ended);
+        }
+        assert_eq!((ended.len(), ops.in_flight()), (1, 0), "{request:?}");
+        ended[0].1
+    };
+    let (first, other, third) = (
+        request(Op::Fill, 0),
+        request(Op::Fill, 1),
+        request(Op::Fill, 2),
+    );
+    assert_eq!(run(Some(first), first), Outcome::Acked);
+    assert_eq!(run(Some(other), third), Outcome::Acked);
+    let outcomes = [0, 1, 2].map(|key| run(None, request(Op::Get, key)));
+    assert_eq!(outcomes, [Outcome::Hit, Outcome::Miss, Outcome::Hit]);
+    let longer = Request {
+        class: 1,
+        ..request(Op::Get, 0)
+    };
+    assert_eq!(run(None, longer), Outcome::Error);
+    drop(run);
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
 /// Each overlapping get completes under its own id: a key filled under `SEED` yields `Outcome::Hit`, and a key filled under `SEED ^ 1` yields `Outcome::Error`, in either request order.
 #[test]
 fn operations_in_flight_together_each_end_once_under_their_own_id() {
@@ -865,6 +930,15 @@ fn each_end_of_a_tenure_stops_its_driver() {
     let cut = stop(&mut rig, tenure).unwrap_err();
     assert_eq!(cut.what, "stop-driver");
     assert_eq!((rig.stops, rig.attached()), (3, false));
+
+    rig.stop_refuses = false;
+    rig.stop_refused_at = Some(5);
+    for stopped in [Ok(()), Err("stop-driver".to_owned()), Ok(())] {
+        let storages = Storages::default();
+        let (_, tenure) = opened(&mut rig, scratch.path(), &storages);
+        assert_eq!(stop(&mut rig, tenure).map_err(|cut| cut.what), stopped);
+    }
+    assert_eq!((rig.stops, rig.attached()), (6, false));
 }
 
 /// If owner-file removal fails, a cold open records a session, reports `Opened::Refused` with reason `owner-file`, and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; a file remains at the owner file's name, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` stops the driver, and `clean_stop` and `zero` each return a cut whose `what` starts with `owner-file`.
@@ -1300,17 +1374,23 @@ fn a_zeroing_write_that_never_completes_ends_in_a_stopped_driver_or_an_unproven_
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
     rig.halted = true;
     rig.quiesce = Some(QuiesceMode::Reset);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!((cut.what.as_str(), cut.unproven), ("zero 0 false", false));
     assert!(rig.control().is_none(), "the driver is stopped");
+    assert_eq!(rig.contained, 0);
+    assert!(store.is_dir(), "a fault keeps the soak store");
     rig.quiesce = Some(QuiesceMode::Unproven);
     let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
     assert_eq!(
         (cut.what.as_str(), cut.unproven),
         ("zero 0 false; stop zero table", true)
     );
+    assert_eq!(rig.contained, 1);
+    assert!(store.is_dir(), "an unproven stop keeps the soak store");
 }
 
 #[test]
@@ -1334,6 +1414,7 @@ fn a_close_that_does_not_quiesce_reports_the_stop_unproven() {
         let cut = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap_err();
         assert_eq!((cut.what.as_str(), cut.unproven), (stop, unproven));
         assert_eq!(rig.control().is_none(), !unproven);
+        assert_eq!(rig.contained, u32::from(unproven));
     }
 }
 
@@ -1368,6 +1449,7 @@ fn a_refused_bootstrap_whose_close_does_not_quiesce_reads_unproven() {
             (Opened::Refused, reason, unproven)
         );
         assert_eq!(rig.control().is_none(), !unproven);
+        assert_eq!(rig.contained, u32::from(unproven));
     }
 }
 
@@ -1378,9 +1460,9 @@ fn zeroing_writes_spans_no_longer_than_the_pool_buffers() {
     let unit = crate::storage::IO_UNIT as u32;
     let arena = pools_with(
         TestPlatform::heap(4096),
-        (slots, BUFFER),
+        (slots, BUFFER_BYTES),
         (slots, unit),
-        BUFFER,
+        BUFFER_BYTES,
         2,
     );
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -1721,6 +1803,7 @@ fn a_stop_whose_close_does_not_quiesce_reads_unproven() {
     drop(ops);
     let cut = stop(&mut rig, tenure).unwrap_err();
     assert_eq!((cut.what.as_str(), cut.unproven), ("close", true));
+    assert_eq!(rig.contained, 1);
 }
 
 #[test]
@@ -1796,4 +1879,21 @@ fn a_filled_checkpoint_whose_first_unit_reads_damaged_opens_cold_as_the_fallback
     );
     assert_eq!(missed, [Outcome::Miss]);
     stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_shape_whose_pools_the_arena_refuses_returns_the_refusal() {
+    let wide = Shape {
+        concurrency: u32::MAX,
+        ..shape()
+    };
+    let refused = wide.try_arena(TestPlatform::heap(4096)).err();
+    assert_eq!(refused.as_deref(), Some("concurrency: the buffer pools"));
+    let half = Shape {
+        concurrency: 1 << 31,
+        ..shape()
+    };
+    let refused = half.try_arena(TestPlatform::heap(4096)).err();
+    assert_eq!(refused.as_deref(), Some("concurrency: the buffer pools"));
+    assert!(shape().try_arena(TestPlatform::heap(4096)).is_ok());
 }
