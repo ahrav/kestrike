@@ -244,9 +244,9 @@ impl Flipped {
 }
 
 /// The acknowledged success of the client's own `E` bump of `shard` from `attempt` to `attempt + 1` at
-/// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`], the standby for
-/// [`Client::take_over`]. Only those two make one, each from an acknowledged commit, and an attempt
-/// adopts `n` only from this value.
+/// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`] and
+/// [`Client::bump_bound`], the standby for [`Client::take_over`]. Only these three methods produce [`Bumped`], each
+/// from an acknowledged commit, and an attempt adopts `n` only from this value.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
     committed: Read<ShardRecord>,
@@ -858,12 +858,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// A single-reach bump increments `E` by one and records `binding` in one exact-version compare-and-swap on
     /// `read`'s version ([`bound`]). Only the acknowledged write returns [`Bumped`].
     ///
+    /// The caller verifies that `read`'s value names its host as owner and supplies the instance and execution
+    /// incarnation of that host's current execution.
+    ///
     /// # Errors
     ///
-    /// Before sending a request, `bump_bound` returns [`StoreError::AttemptsExhausted`] when `read` holds `E` at
-    /// [`ATTEMPTS_MAX`](crate::failover::records::ATTEMPTS_MAX), and [`StoreError::Codec`] for a `read` of
-    /// [`Reach::Shared`](crate::failover::records::Reach::Shared), because only single-reach records encode a
-    /// binding. After the request it returns the errors of [`Client::bump`].
+    /// Before any request: [`StoreError::Withdrawn`] after an earlier withdrawal,
+    /// [`StoreError::AttemptsExhausted`] when `read` holds `E` at
+    /// [`ATTEMPTS_MAX`](crate::failover::records::ATTEMPTS_MAX), [`StoreError::Namespace`], which withdraws the
+    /// client, when the record names another store instance, and [`StoreError::Codec`] for a `read` of
+    /// [`Reach::Shared`](crate::failover::records::Reach::Shared). Only the single-reach format encodes `binding`.
+    /// After the request: [`StoreError::Refused`] when the class reports the write as uncommitted, including when the
+    /// exact-version condition fails; [`StoreError::Unknown`] for a write that may have committed; and
+    /// [`StoreError::Log`] and [`StoreError::Regression`], which withdraw the client after the store reported the
+    /// commit.
     pub fn bump_bound(
         &mut self,
         read: &Read<ShardRecord>,
@@ -953,8 +961,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.shard_write(read, &next)
     }
 
-    /// Writes `next`, the record [`bumped`] or [`taken_over`] computed from `read`'s value, by an exact-version
-    /// compare-and-swap: the shared write of [`Client::bump`] and [`Client::take_over`].
+    /// Writes `next`, the record [`bumped`], [`bound`] or [`taken_over`] computed from `read`'s value, by an
+    /// exact-version compare-and-swap: the shared write of [`Client::bump`], [`Client::bump_bound`] and
+    /// [`Client::take_over`].
     fn consume(
         &mut self,
         read: &Read<ShardRecord>,
