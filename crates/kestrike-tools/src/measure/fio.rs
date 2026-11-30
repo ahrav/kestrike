@@ -1,6 +1,5 @@
 //! [`job_file`] derives an `fio` job file from a workload, and [`judge`] reads the JSON output of
-//! one run of that file into the seven `raw-` lines. [`split`] uses the largest-remainder method
-//! to convert `sizes.weights` to whole percentages.
+//! one run of that file into seven `raw-` measurement lines.
 
 use std::fmt;
 
@@ -13,7 +12,8 @@ pub const MEASURES: [&str; 7] = RAW;
 
 const BLOCK: u128 = 4096;
 const PERCENT: u128 = 100;
-const SPLIT_MAX: usize = 64;
+const SPLIT_MAX: usize = 63;
+const SPAN_PARTS: u128 = 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -65,20 +65,29 @@ fn percents(workload: &Workload) -> Vec<u128> {
 pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     let span = u128::from(workload.volume_gib()) << 30;
     let classes = workload.weights().iter().zip(percents(workload));
-    if let Some((class, (weight, _))) = classes
+    let sizes = workload.object_bytes();
+    let lost: Vec<String> = classes
         .enumerate()
-        .find(|(_, (weight, percent))| **weight > 0 && *percent == 0)
-    {
+        .filter(|(_, (weight, percent))| **weight > 0 && *percent == 0)
+        .map(|(class, (weight, _))| {
+            format!(
+                "class {class} of weight {weight} and {} bytes",
+                sizes[class]
+            )
+        })
+        .collect();
+    if !lost.is_empty() {
         return Err(Refusal::Unfit(format!(
-            "sizes: class {class} of weight {weight} takes no whole percent of the split"
+            "sizes: {} take no whole percent of the split",
+            lost.join(", ")
         )));
     }
     let kept = split(workload);
     let large = rounded(workload.large_object_bytes());
     let sizes = kept.iter().map(|share| share.0).chain([large]);
-    if let Some(size) = sizes.into_iter().find(|&size| size > span) {
+    if let Some(size) = sizes.into_iter().find(|&size| size * SPAN_PARTS > span) {
         return Err(Refusal::Unfit(format!(
-            "sizes: a block of {size} bytes is larger than the span of {span} bytes"
+            "sizes: a block of {size} bytes is larger than 1/{SPAN_PARTS} of the span of {span} bytes"
         )));
     }
     let first = kept[0].0;
@@ -86,7 +95,7 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     let floor = usize::from(kept.iter().any(|share| share.0 % smallest != 0));
     if kept.len() + floor > SPLIT_MAX {
         return Err(Refusal::Unfit(format!(
-            "sizes: the split takes {} entries where fio holds {SPLIT_MAX}",
+            "sizes: the split takes {} entries where fio holds {SPLIT_MAX} without a notice",
             kept.len() + floor
         )));
     }
@@ -224,7 +233,8 @@ pub enum Refusal {
     Size,
     Prefill(u128),
     Runtime(&'static str),
-    Jobs(usize),
+    Bandwidth(&'static str),
+    Jobs(usize, usize),
     Name(usize),
     Error(&'static str),
     Options(&'static str),
@@ -239,12 +249,18 @@ impl fmt::Display for Refusal {
             Refusal::Shape(path) => write!(f, "{path}: is missing or of another type"),
             Refusal::Global(key) => write!(f, "global options: {key:?} is no option of the run"),
             Refusal::Device => write!(f, "global options: filename names no one device"),
-            Refusal::Size => write!(f, "global options: size is not sizes.volume_gib * 2^30"),
+            Refusal::Size => write!(
+                f,
+                "global options: size is absent or not sizes.volume_gib * 2^30 in decimal digits"
+            ),
             Refusal::Prefill(bytes) => {
                 write!(f, "job prefill: {bytes} bytes written, not the span")
             }
             Refusal::Runtime(job) => write!(f, "job {job}: runtime is 0 ms"),
-            Refusal::Jobs(count) => write!(f, "jobs: {count} jobs where the job file holds 6"),
+            Refusal::Bandwidth(job) => write!(f, "job {job}: bw_min is above bw_max"),
+            Refusal::Jobs(count, expected) => {
+                write!(f, "jobs: {count} jobs where the job file holds {expected}")
+            }
             Refusal::Name(at) => write!(f, "jobs[{at}]: the job is not the job file's"),
             Refusal::Error(job) => write!(f, "job {job}: error is not 0"),
             Refusal::Options(job) => write!(f, "job {job}: its options are not the job file's"),
@@ -284,15 +300,12 @@ fn integer(members: &Members, key: &str, path: &str) -> Result<u128, Refusal> {
 }
 
 fn one_device(name: &str) -> bool {
-    let mut escaped = false;
-    for byte in name.bytes() {
-        match (escaped, byte) {
-            (false, b'\\') => escaped = true,
-            (false, b':') => return false,
-            _ => escaped = false,
-        }
-    }
-    !name.is_empty()
+    let bytes = name.as_bytes();
+    let separated = bytes
+        .iter()
+        .enumerate()
+        .any(|(at, &byte)| byte == b':' && (at == 0 || bytes[at - 1] != b'\\'));
+    !name.is_empty() && !separated
 }
 
 pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
@@ -323,10 +336,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let Value::Array(reported) = get(root, "jobs", "output")? else {
         return Err(Refusal::Shape("output.jobs".to_owned()));
     };
-    let expected = jobs(workload);
     fit(workload)?;
+    let expected = jobs(workload);
     if reported.len() != expected.len() {
-        return Err(Refusal::Jobs(reported.len()));
+        return Err(Refusal::Jobs(reported.len(), expected.len()));
     }
     let mut checked = Vec::with_capacity(expected.len());
     for (at, (value, job)) in reported.iter().zip(&expected).enumerate() {
@@ -362,13 +375,12 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     if bytes != u128::from(workload.volume_gib()) << 30 {
         return Err(Refusal::Prefill(bytes));
     }
-    let side = |job: &str, word: &str| -> Result<(&'static str, &Members, String), Refusal> {
-        let (name, members, path) = checked
+    let side = |job: &str, word: &str| -> Result<(&Members, String), Refusal> {
+        let (_, members, path) = checked
             .iter()
             .find(|(name, _, _)| *name == job)
             .expect("the jobs of the derivation are checked");
-        let (side, path) = child(members, word, path)?;
-        Ok((name, side, path))
+        child(members, word, path)
     };
     let mut lines = Vec::new();
     for (measure, job, word, key) in [
@@ -378,16 +390,20 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         ("raw-read-large-p99", "read-large", "read", "99.000000"),
         ("raw-write-p99", "write", "write", "99.000000"),
     ] {
-        let (job, members, path) = side(job, word)?;
+        let (members, path) = side(job, word)?;
         let (latency, path) = child(members, "lat_ns", &path)?;
-        if !latency.iter().any(|(name, _)| name == "percentile") {
-            return Err(Refusal::Percentile(job, key));
-        }
-        let (percentiles, path) = child(latency, "percentile", &path)?;
-        if !percentiles.iter().any(|(name, _)| name == key) {
-            return Err(Refusal::Percentile(job, key));
-        }
-        let micros = integer(percentiles, key, &path)? / 1000;
+        let absent = Refusal::Percentile(job, key);
+        let percentiles = match latency.iter().find(|(name, _)| name == "percentile") {
+            Some((_, Value::Object(percentiles))) => percentiles,
+            Some(_) => return Err(Refusal::Shape(format!("{path}.percentile"))),
+            None => return Err(absent),
+        };
+        let nanos = match percentiles.iter().find(|(name, _)| name == key) {
+            Some((_, Value::Integer(nanos))) => u128::from(*nanos),
+            Some(_) => return Err(Refusal::Shape(format!("{path}.percentile.{key}"))),
+            None => return Err(absent),
+        };
+        let micros = nanos / 1000;
         lines.push(Line::clamped(
             measure,
             Unit::MicrosAsMillis,
@@ -401,12 +417,15 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         ("raw-read-rate", "read-rate", "read"),
         ("raw-write-rate", "write-rate", "write"),
     ] {
-        let (job, members, path) = side(job, word)?;
+        let (members, path) = side(job, word)?;
         let field = |key| integer(members, key, &path);
         let (bytes, runtime) = (field("io_bytes")?, field("runtime")?);
         let (low, high) = (field("bw_min")? * 1024, field("bw_max")? * 1024);
         if runtime == 0 {
             return Err(Refusal::Runtime(job));
+        }
+        if low > high {
+            return Err(Refusal::Bandwidth(job));
         }
         rates.push((measure, bytes * 1000 / runtime, low, high));
     }

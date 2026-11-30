@@ -173,7 +173,24 @@ fn unfit(workload: &Workload) -> String {
 
 #[test]
 fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
-    assert!(unfit(&weights("4096, 1048576", "1000, 1")).contains("class 1 of weight 1"));
+    let lost = unfit(&weights("4096, 1048576", "1000, 1"));
+    assert!(
+        lost.contains("class 1 of weight 1 and 1048576 bytes"),
+        "{lost}"
+    );
+    let both = unfit(&weights("4096, 8192, 1048576", "1, 1, 1000"));
+    let named = "class 0 of weight 1 and 4096 bytes, class 1 of weight 1 and 8192 bytes take";
+    assert!(both.contains(named), "{both}");
+    for (sizes, given, block) in [
+        ("4096, 1052672", "1, 1", "1052672"),
+        ("4096, 2097152", "1, 0", "2097152"),
+        ("2097152, 4096", "1, 1", "2097152"),
+        ("4096, 1073741824", "1, 1", "1073741824"),
+    ] {
+        let refused = unfit(&weights(sizes, given));
+        let expected = format!("a block of {block} bytes is larger than 1/1024 of the span");
+        assert!(refused.contains(&expected), "{sizes} at {given}: {refused}");
+    }
     let large = unfit(&weights("4096, 2147483648", "1, 1"));
     assert!(large.contains("a block of 2147483648 bytes"), "{large}");
     let unaligned = unfit(&weights("8192, 12288", "0, 1"));
@@ -187,7 +204,9 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
         sizes.join(", ")
     };
     let ones = |count: usize| vec!["1"; count].join(", ");
-    assert_eq!(fit(&weights(&sizes(64, 8192), &ones(64))), Ok(()));
+    assert_eq!(fit(&weights(&sizes(63, 8192), &ones(63))), Ok(()));
+    let full = unfit(&weights(&sizes(64, 8192), &ones(64)));
+    assert!(full.contains("takes 64 entries"), "{full}");
     let floored = format!("8192, {}", sizes(63, 12288));
     let floored = unfit(&weights(&floored, &ones(64)));
     assert!(floored.contains("takes 65 entries"), "{floored}");
@@ -211,20 +230,10 @@ fn a_split_whose_sizes_are_no_multiples_of_the_smallest_starts_with_a_block_of_n
 fn the_made_output_gives_the_seven_raw_lines() {
     let verdict = judge(&made(), OUTPUT.as_bytes()).expect("the output is judged");
     let text = verdict.text();
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(
-        lines,
-        [
-            r#"MEASURE {"target": "made.raw-read-p50", "value": 1.581, "low": 1.581, "high": 1.581}"#,
-            r#"MEASURE {"target": "made.raw-read-p90", "value": 2.146, "low": 2.146, "high": 2.146}"#,
-            r#"MEASURE {"target": "made.raw-read-p99", "value": 2.146, "low": 2.146, "high": 2.146}"#,
-            r#"MEASURE {"target": "made.raw-read-large-p99", "value": 1.974, "low": 1.974, "high": 1.974}"#,
-            r#"MEASURE {"target": "made.raw-write-p99", "value": 3.883, "low": 3.883, "high": 3.883}"#,
-            r#"MEASURE {"target": "made.raw-read-rate", "value": 1046485120, "low": 524288000, "high": 1258291200}"#,
-            r#"MEASURE {"target": "made.raw-write-rate", "value": 657847880, "low": 648758272, "high": 671088640}"#,
-        ]
-    );
+    assert_eq!(text, include_str!("../../tests/measure/raw-measures.txt"));
     assert!(verdict.notes().is_empty());
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert_eq!(names, super::MEASURES);
 }
 
 fn refused(output: &str) -> Refusal {
@@ -304,7 +313,7 @@ fn a_missing_job_or_a_job_of_another_name_is_refused() {
         OUTPUT[..start].trim_end().trim_end_matches(','),
         &OUTPUT[end..]
     );
-    assert_eq!(refused(&cut), Refusal::Jobs(5));
+    assert_eq!(refused(&cut), Refusal::Jobs(5, 6));
 }
 
 #[test]
@@ -466,7 +475,7 @@ fn an_extra_job_a_percentile_or_a_jobname_of_another_type_is_refused() {
     let end = OUTPUT.rfind("\n  ],").expect("the end of the jobs");
     let last = OUTPUT[start..end].trim_end();
     let extra = format!("{},\n{last}{}", &OUTPUT[..end], &OUTPUT[end..]);
-    assert_eq!(refused(&extra), Refusal::Jobs(7));
+    assert_eq!(refused(&extra), Refusal::Jobs(7, 6));
     let at = OUTPUT.find("\"jobname\" : \"read\"").expect("the read job");
     let object = OUTPUT[at..]
         .find("\"percentile\" : {")
@@ -484,4 +493,157 @@ fn an_extra_job_a_percentile_or_a_jobname_of_another_type_is_refused() {
         refused(&name),
         Refusal::Shape("output.jobs[1].jobname".to_owned())
     );
+}
+
+#[test]
+fn the_split_hands_two_leftover_percents_to_the_first_classes_of_the_largest_remainder() {
+    let workload = weights(
+        "4096, 8192, 12288, 16384, 20480, 24576, 28672",
+        "1, 1, 1, 1, 1, 1, 1",
+    );
+    let percents: Vec<u128> = split(&workload).iter().map(|share| share.1).collect();
+    assert_eq!(percents, [15, 15, 14, 14, 14, 14, 14]);
+    let workload = weights("4096, 8192, 12288", "1, 3, 3");
+    let percents: Vec<u128> = split(&workload).iter().map(|share| share.1).collect();
+    assert_eq!(percents, [14, 43, 43]);
+}
+
+#[test]
+fn depth_times_and_span_come_each_from_its_own_field() {
+    let workload = workload_with(&[
+        ("\"concurrency\": 2", "\"concurrency\": 3"),
+        ("\"steady_s\": 2", "\"steady_s\": 5"),
+        ("\"saturation_s\": 1", "\"saturation_s\": 7"),
+        ("\"volume_gib\": 1", "\"volume_gib\": 4"),
+    ]);
+    let jobs = jobs(&workload);
+    let option = |name: &str, key: &str| {
+        let job = jobs.iter().find(|job| job.name() == name).expect("the job");
+        let found = job.options().iter().find(|(option, _)| *option == key);
+        found.map(|(_, value)| value.clone())
+    };
+    for (name, seconds) in [
+        ("read", "5"),
+        ("read-large", "5"),
+        ("write", "5"),
+        ("read-rate", "7"),
+        ("write-rate", "7"),
+    ] {
+        assert_eq!(option(name, "iodepth").as_deref(), Some("3"), "{name}");
+        assert_eq!(option(name, "runtime").as_deref(), Some(seconds), "{name}");
+        let average = format!("{seconds}00");
+        assert_eq!(option(name, "bwavgtime"), Some(average), "{name}");
+    }
+    assert_eq!(judge(&workload, OUTPUT.as_bytes()), Err(Refusal::Size));
+}
+
+#[test]
+fn the_large_read_rounds_its_block_up_to_a_multiple_of_4096() {
+    let jobs = jobs(&weights("4096, 5000", "1, 1"));
+    let large = jobs
+        .iter()
+        .find(|job| job.name() == "read-large")
+        .expect("read-large");
+    let block = large.options().iter().find(|(key, _)| *key == "bs");
+    assert_eq!(block.map(|(_, value)| value.as_str()), Some("8192"));
+    let read = jobs.iter().find(|job| job.name() == "read").expect("read");
+    let split = read.options().iter().find(|(key, _)| *key == "bssplit");
+    assert_eq!(
+        split.map(|(_, value)| value.as_str()),
+        Some("4096/50:8192/50")
+    );
+}
+
+#[test]
+fn a_flushed_workload_refuses_the_unflushed_output_and_judges_its_own() {
+    let flushed = workload_with(&[("\"raw_flush\": false", "\"raw_flush\": true")]);
+    assert_eq!(
+        judge(&flushed, OUTPUT.as_bytes()),
+        Err(Refusal::Options("write"))
+    );
+    let mut text = OUTPUT.to_owned();
+    for (rate, runtime) in [("\"rate\" : \"1048576\",\n        ", "2"), ("", "1")] {
+        let from = format!(
+            "\"rw\" : \"write\",\n        \"bssplit\" : \"1048576/100\",\n        {rate}\"iodepth\" : \"2\",\n        \"runtime\" : \"{runtime}\",\n        \"time_based\" : \"1\"\n"
+        );
+        let to = format!(
+            "\"rw\" : \"write\",\n        \"bssplit\" : \"1048576/100\",\n        {rate}\"iodepth\" : \"1\",\n        \"runtime\" : \"{runtime}\",\n        \"time_based\" : \"1\",\n        \"fsync\" : \"1\",\n        \"end_fsync\" : \"1\"\n"
+        );
+        assert_eq!(text.matches(&from).count(), 1, "{from}");
+        text = text.replacen(&from, &to, 1);
+    }
+    let verdict = judge(&flushed, text.as_bytes()).expect("the flushed output is judged");
+    assert_eq!(verdict.lines().len(), 7);
+}
+
+#[test]
+fn an_option_of_another_name_with_the_same_value_is_refused() {
+    let renamed = nth(OUTPUT, "\"iodepth\" : \"2\"", 0, "\"iodeptx\" : \"2\"");
+    assert_eq!(refused(&renamed), Refusal::Options("read"));
+}
+
+#[test]
+fn a_rate_line_reads_io_bytes_over_runtime_and_clamps_its_bounds() {
+    let stale = OUTPUT
+        .replace("\"bw_bytes\" : 1046485120", "\"bw_bytes\" : 1")
+        .replace("\"bw_bytes\" : 657847880", "\"bw_bytes\" : 1");
+    let below = nth(&stale, "\"bw_min\" : 512000", 0, "\"bw_min\" : 1100000");
+    let verdict = judge(&made(), below.as_bytes()).expect("judged");
+    let text = verdict.text();
+    let rate = text
+        .lines()
+        .find(|line| line.contains("raw-read-rate"))
+        .expect("the read rate");
+    assert_eq!(
+        rate,
+        r#"MEASURE {"target": "made.raw-read-rate", "value": 1046485120, "low": 1046485120, "high": 1258291200}"#
+    );
+}
+
+#[test]
+fn a_rate_job_of_no_runtime_or_of_reversed_bandwidth_bounds_is_refused_in_both_directions() {
+    let cases = [
+        (
+            "\"runtime\" : 1003",
+            "\"runtime\" : 0",
+            Refusal::Runtime("read-rate"),
+        ),
+        (
+            "\"runtime\" : 1001",
+            "\"runtime\" : 0",
+            Refusal::Runtime("write-rate"),
+        ),
+        (
+            "\"bw_min\" : 512000",
+            "\"bw_min\" : 1228801",
+            Refusal::Bandwidth("read-rate"),
+        ),
+        (
+            "\"bw_min\" : 633553",
+            "\"bw_min\" : 655361",
+            Refusal::Bandwidth("write-rate"),
+        ),
+    ];
+    for (from, to, refusal) in cases {
+        assert_eq!(OUTPUT.matches(from).count(), 1, "{from}");
+        let text = OUTPUT.replacen(from, to, 1);
+        assert_eq!(refused(&text), refusal, "{to}");
+        let emptied = text
+            .replacen("\"io_bytes\" : 1049624576", "\"io_bytes\" : 0", 1)
+            .replacen("\"io_bytes\" : 658505728", "\"io_bytes\" : 0", 1);
+        assert_eq!(refused(&emptied), refusal, "{to} with no bytes");
+    }
+}
+
+#[test]
+fn a_backslash_escapes_the_colon_behind_it_and_no_other_byte() {
+    let device = "\"filename\" : \"/dev/made\"";
+    for name in [r"/dev/a\\\\:b", r"/dev/a\\:b\\:c", r"/dev/a\\\\b"] {
+        let text = OUTPUT.replacen(device, &format!("\"filename\" : \"{name}\""), 1);
+        assert!(judge(&made(), text.as_bytes()).is_ok(), "{name}");
+    }
+    for name in [":/dev/a", "/dev/a:", r"/dev/a\\\\b:c", "/dev/a::b"] {
+        let text = OUTPUT.replacen(device, &format!("\"filename\" : \"{name}\""), 1);
+        assert_eq!(refused(&text), Refusal::Device, "{name}");
+    }
 }

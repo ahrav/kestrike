@@ -24,7 +24,14 @@ rate it does not count from the intended issue of an operation that starts late,
 holds no wait for a free slot of the queue depth. Under raw_flush, raw-write-p99 holds the write
 alone and raw-write-rate holds the write and its sync. In a job with a size split fio draws the
 offset before the size, so a block of L bytes starts only at an offset up to span - L; offsets past
-that take a smaller block, so a block near the span's size is issued below its weight's share.
+that take a smaller block. Both words refuse a block above 1/1024 of the span, so a class keeps all
+but under 1/1024 of its weight's share. A rated job with a size split is paced in bytes: the gap
+after a request grows with its size, and requests_per_second holds on average alone.
+raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
+windows in which a byte completed.
+The fio output is the JSON file of
+  fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE
+where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text.
 A samples file is read up to 8 GiB, an fio output up to 16 MiB and a workload or targets file up
 to 1 MiB; a larger file is refused with exit 1.";
 

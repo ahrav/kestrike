@@ -540,9 +540,10 @@ fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
 fn a_usage_fault_exits_2_with_no_output() {
     let workload = golden("workload.json");
     let workload = workload.to_str().expect("UTF-8");
-    let cases: [&[&str]; 17] = [
+    let cases: [&[&str]; 18] = [
         &[],
-        &["fio-job", "--workload", workload, "--seed", SEED],
+        &["fio", "--workload", workload],
+        &["fio-job"],
         &["tape", "--workload", workload],
         &["tape", "--seed", SEED],
         &[
@@ -596,6 +597,12 @@ fn a_usage_fault_exits_2_with_no_output() {
     let run = tool(&["tape", "--seed", SEED, "--workload", "--seed"]);
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("\"--workload\" takes a value"), "{text}");
+    let run = tool(&["fio", "--workload", workload]);
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(text.contains("unknown word \"fio\""), "{text}");
+    let run = tool(&["fio-job"]);
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(text.contains("--workload is missing"), "{text}");
 }
 
 fn sealed_in(dir: &Path) -> Result<Vec<String>, String> {

@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use kestrike_tools::measure::samples::{Op, Outcome, Phase, PhaseName, Samples};
 use kestrike_tools::measure::workload::Workload;
 
-use super::{BINARY, golden, package, read};
+use super::{BINARY, golden, package, read, tool};
 
 fn read_samples() -> Samples {
     Samples::read(&read(&golden("samples.jsonl"))).expect("the golden samples file reads")
@@ -38,15 +38,6 @@ fn judge(args: &[&str]) -> Output {
     Command::new(BINARY)
         .arg(package().join("../.."))
         .arg("measure-judge")
-        .args(args)
-        .output()
-        .expect("the binary starts")
-}
-
-fn tape(args: &[&str]) -> Output {
-    Command::new(BINARY)
-        .arg(package().join("../.."))
-        .arg("measure-tape")
         .args(args)
         .output()
         .expect("the binary starts")
@@ -183,7 +174,7 @@ fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
 #[test]
 fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
     let workload = path("workload.json");
-    let run = tape(&["fio-job", "--workload", &workload]);
+    let run = tool(&["fio-job", "--workload", &workload]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(run.stdout, read(&golden("job.fio")));
     let text = String::from_utf8(run.stdout).expect("UTF-8");
@@ -198,7 +189,7 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
     assert_ne!(made, flushed);
     let workload = scratch.file("flush.json", flushed.as_bytes());
-    let run = tape(&["fio-job", "--workload", &workload]);
+    let run = tool(&["fio-job", "--workload", &workload]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert_eq!(run.stdout, read(&golden("job-flush.fio")));
     let plain = String::from_utf8(read(&golden("job.fio"))).expect("UTF-8");
@@ -419,7 +410,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "{text}"
         );
     }
-    let run = tape(&["fio-job", "--workload", &workload, "--seed", "6"]);
+    let run = tool(&["fio-job", "--workload", &workload, "--seed", "6"]);
     assert_eq!(run.status.code(), Some(2));
     assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
 }
@@ -509,11 +500,102 @@ fn a_fifo_at_the_samples_path_is_refused_with_no_open_of_it() {
 #[test]
 fn a_fifo_at_the_fio_job_workload_path_is_refused_with_no_open_of_it() {
     refused_unopened("workload.fifo", |named| {
-        Command::new(BINARY)
-            .arg(package().join("../.."))
-            .arg("measure-tape")
-            .args(["fio-job", "--workload", named])
-            .output()
-            .expect("the binary starts")
+        tool(&["fio-job", "--workload", named])
     });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn both_words_refuse_a_workload_whose_class_takes_no_whole_percent() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let skewed = made.replacen("\"weights\": [0, 1]", "\"weights\": [1, 200]", 1);
+    assert_ne!(made, skewed);
+    let workload = scratch.file("skewed.json", skewed.as_bytes());
+    let reason = "class 0 of weight 1 and 4096 bytes take no whole percent of the split";
+    let runs = [
+        tool(&["fio-job", "--workload", &workload]),
+        judge(&[
+            "fio",
+            "--workload",
+            &workload,
+            "--output",
+            &path("fio.json"),
+        ]),
+    ];
+    for run in runs {
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(run.stdout.is_empty());
+        assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filter() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("fio.json"))).expect("UTF-8");
+    let reversed = made.replacen("\"bw_min\" : 633553", "\"bw_min\" : 655361", 1);
+    assert_ne!(made, reversed);
+    let output = scratch.file("reversed.json", reversed.as_bytes());
+    let one = scratch.file(
+        "one.json",
+        br#"{"kind": "made", "targets": [{"target": "made.raw-read-p50"}]}"#,
+    );
+    let workload = path("workload.json");
+    let plain = ["fio", "--workload", &workload, "--output", &output];
+    let filtered = [&plain[..], &["--targets", &one]].concat();
+    for args in [&plain[..], &filtered[..]] {
+        let run = judge(args);
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(run.stdout.is_empty());
+        let reason = "job write-rate: bw_min is above bw_max";
+        assert!(stderr(&run).contains(reason), "{}", stderr(&run));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sparse_file_past_its_limit_is_refused_by_its_length_before_it_is_read() {
+    use std::time::{Duration, Instant};
+    let scratch = Scratch::new();
+    let sized = |name: &str, length: u64| {
+        let path = scratch.file(name, b"");
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("opened");
+        file.set_len(length).expect("the sparse length is set");
+        path
+    };
+    let samples = sized("samples.jsonl", (1 << 33) + 1);
+    let workload = sized("workload.json", (1 << 20) + 1);
+    let output = sized("fio.json", (1 << 24) + 1);
+    let made = path("workload.json");
+    let cases = [
+        (
+            vec!["samples", "--workload", &made, "--samples", &samples],
+            1u64 << 33,
+        ),
+        (
+            vec!["samples", "--workload", &workload, "--samples", &samples],
+            1 << 20,
+        ),
+        (
+            vec!["fio", "--workload", &made, "--output", &output],
+            1 << 24,
+        ),
+    ];
+    for (args, limit) in cases {
+        let started = Instant::now();
+        let run = judge(&args);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{args:?} reads the file"
+        );
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(run.stdout.is_empty());
+        let reason = format!("the file is longer than {limit} bytes");
+        assert!(stderr(&run).contains(&reason), "{}", stderr(&run));
+    }
 }

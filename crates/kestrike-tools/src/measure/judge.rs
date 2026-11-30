@@ -70,7 +70,7 @@ pub struct Verdict {
 impl Verdict {
     accessors!(copied {} borrowed { kind: str, lines: [Line], notes: [String] });
 
-    pub fn new(
+    pub(crate) fn new(
         kind: &str,
         measures: &'static [&'static str],
         lines: Vec<Line>,
