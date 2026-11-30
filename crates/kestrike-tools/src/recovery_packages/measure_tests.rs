@@ -251,7 +251,7 @@ fn new_each_row_of_measure_gives_the_recorded_measurements_or_sentence() {
         }
         agrees(row, given.map(|measurements| measurements.value()));
     }
-    assert_eq!((taken, refused), (26, 70));
+    assert_eq!((taken, refused), (41, 96));
 }
 
 #[test]
@@ -261,7 +261,9 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         let Some(control) = control(row) else {
             let alone = name(row).to_str().expect("a row's name is UTF-8");
             assert!(
-                expected(row).is_ok() || alone.starts_with("two faults: "),
+                expected(row).is_ok()
+                    || alone.starts_with("two faults: ")
+                    || alone.starts_with("repr: "),
                 "{alone} is refused beside no taken row"
             );
             continue;
@@ -288,7 +290,7 @@ fn new_each_refused_row_of_measure_differs_from_a_taken_row_in_one_detail() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 47);
+    assert_eq!(paired, 61);
 }
 
 #[test]
@@ -334,7 +336,7 @@ fn new_each_row_of_verdicts_gives_the_recorded_verdicts() {
         agrees(row, Ok(Value::Object(given)));
         count += 1;
     }
-    assert_eq!(count, 52);
+    assert_eq!(count, 53);
 }
 
 #[test]
@@ -458,4 +460,16 @@ fn new_a_checkpoint_off_its_shape_or_outside_its_types_is_refused() {
         count += 1;
     }
     assert_eq!(count, 5);
+}
+
+#[test]
+fn new_a_refused_detail_shows_an_unassigned_code_point_as_it_is() {
+    let mut lines = test_support::lines(Injection::ControllerDisable, "r1");
+    lines.residual.detail = Text::from("filling \u{378}");
+    let refusal =
+        measure(Injection::ControllerDisable, &lines).expect_err("the detail is off its shape");
+    assert_eq!(
+        *refusal.sentence(),
+        "the residual line 'filling \u{378}' is off its shape"
+    );
 }

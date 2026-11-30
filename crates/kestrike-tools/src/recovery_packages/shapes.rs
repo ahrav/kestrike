@@ -72,20 +72,20 @@ fn captured() -> String {
     )
 }
 
-fn whole(pattern: &str) -> Regex {
+fn anchored(pattern: &str) -> Regex {
     classes::compiled(&format!(r"\A(?:{pattern})\z"))
 }
 
 /// Groups 1 to 5 are the slot, session, capture, units and entries of a captured checkpoint.
 pub(super) static CAPTURED_FIELDS: LazyLock<Regex> = LazyLock::new(|| {
-    whole(&format!(
+    anchored(&format!(
         "captured slot ({N}) session ({N}) capture ({N}) units ({N}) entries ({N})"
     ))
 });
 
 /// Groups 1 to 3 are the CC register, the CSTS register and the checkpoint the injection followed.
 static CONTROLLER_DISABLE: LazyLock<Regex> = LazyLock::new(|| {
-    whole(&format!(
+    anchored(&format!(
         "cc 0x([0-9a-f]{{1,8}}) csts 0x([0-9a-f]{{1,8}}) after ({})",
         captured()
     ))
@@ -93,14 +93,14 @@ static CONTROLLER_DISABLE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Groups 1 to 3 are the signal, the process id and the checkpoint the injection followed.
 static SIGKILL: LazyLock<Regex> = LazyLock::new(|| {
-    whole(&format!(
+    anchored(&format!(
         "signal ([0-9]{{1,3}}) pid ([0-9]{{1,10}}) after ({})",
         captured()
     ))
 });
 
 pub(super) static RETAINED: LazyLock<Regex> = LazyLock::new(|| {
-    whole(&format!(
+    anchored(&format!(
         concat!(
             "S (?P<served>{N})/(?P<eligible>{N}) bytes (?P<bytes>{N}) wrong (?P<wrong>{N}) ",
             "eligible-bytes (?P<eligible_bytes>{N}) unaffected-bytes (?P<unaffected_bytes>{N}|unmeasured) ",
@@ -118,12 +118,12 @@ pub(super) static RETAINED: LazyLock<Regex> = LazyLock::new(|| {
 pub(super) static RESIDUAL: LazyLock<Regex> = LazyLock::new(|| {
     let signed = RESIDUALS.iter().map(|name| format!("{name} ([+-]{N})"));
     let counts = RETIREMENT.iter().map(|name| format!("{name} ({N})"));
-    whole(&signed.chain(counts).collect::<Vec<_>>().join(" "))
+    anchored(&signed.chain(counts).collect::<Vec<_>>().join(" "))
 });
 
 /// Groups 1 to 3 are the captured checkpoint, the installed count and the omitted count.
 pub(super) static PERSISTED: LazyLock<Regex> =
-    LazyLock::new(|| whole(&format!("({}) installed ({N}) omitted ({N})", captured())));
+    LazyLock::new(|| anchored(&format!("({}) installed ({N}) omitted ({N})", captured())));
 
 #[cfg(test)]
 #[path = "shapes_tests.rs"]

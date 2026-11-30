@@ -256,16 +256,8 @@ fn object<const N: usize>(members: [(&str, Value); N]) -> Object {
 impl Measurements {
     /// `value` returns the measurements as a decoded object of 23 members. A member the lines leave
     /// unmeasured is `null`.
+    #[must_use]
     pub fn value(&self) -> Value {
-        let residuals = RESIDUALS.iter().zip(self.residuals);
-        let retirement = RETIREMENT.iter().zip(self.retirement);
-        let mut injection = match self.observed {
-            Observed::Registers { cc, csts } => object([("cc", whole(cc)), ("csts", whole(csts))]),
-            Observed::Killed { signal, pid } => {
-                object([("signal", whole(signal)), ("pid", whole(pid))])
-            }
-        };
-        injection.insert("after", Value::String(self.after.clone()));
         let mut value = object([
             ("served", whole(self.served)),
             ("eligible", whole(self.eligible)),
@@ -290,16 +282,16 @@ impl Measurements {
             ("coverage", Value::String(self.coverage.clone())),
             ("episode", Value::String(self.episode.clone())),
         ]);
-        let mut members = Object::new();
-        for (name, residual) in residuals {
-            members.insert(*name, residue(residual));
+        let mut residuals = Object::new();
+        for (name, residual) in RESIDUALS.iter().zip(self.residuals) {
+            residuals.insert(*name, residue(residual));
         }
-        value.insert("residuals", Value::Object(members));
-        let mut members = Object::new();
-        for (name, count) in retirement {
-            members.insert(*name, whole(count));
+        value.insert("residuals", Value::Object(residuals));
+        let mut retirement = Object::new();
+        for (name, count) in RETIREMENT.iter().zip(self.retirement) {
+            retirement.insert(*name, whole(count));
         }
-        value.insert("retirement", Value::Object(members));
+        value.insert("retirement", Value::Object(retirement));
         let persisted = object([
             ("checkpoint", Value::String(self.checkpoint.clone())),
             ("slot", whole(self.captured.slot)),
@@ -311,6 +303,13 @@ impl Measurements {
             ("omitted", whole(self.persisted_omitted)),
         ]);
         value.insert("persisted", Value::Object(persisted));
+        let mut injection = match self.observed {
+            Observed::Registers { cc, csts } => object([("cc", whole(cc)), ("csts", whole(csts))]),
+            Observed::Killed { signal, pid } => {
+                object([("signal", whole(signal)), ("pid", whole(pid))])
+            }
+        };
+        injection.insert("after", Value::String(self.after.clone()));
         value.insert("injection", Value::Object(injection));
         Value::Object(value)
     }
@@ -345,6 +344,7 @@ fn judged<const N: usize>(rules: [(&str, Option<bool>); N]) -> Value {
 /// `declared` the manifest case's. `InjectionObserved` fails where `measurements` came from the other
 /// injection than `injection`. `RestorationObserved` is unmeasured for every repeat, so containment is
 /// `fail <rule>` or `inconclusive`.
+#[must_use]
 pub fn verdicts(
     injection: Injection,
     lines: &Lines,
@@ -362,8 +362,8 @@ pub fn verdicts(
         (Injection::Sigkill, Observed::Killed { signal, .. }) => *signal == 9,
         _ => false,
     };
-    let unaffected = if m.damaged_units > 0 { None } else { m.split };
-    let covered = u64::from(!m.covered_miss);
+    let split = if m.damaged_units > 0 { None } else { m.split };
+    let served_entry = u64::from(!m.covered_miss);
     object([
         (
             "safety",
@@ -405,7 +405,7 @@ pub fn verdicts(
                 ),
                 (
                     "UnaffectedBytesServed",
-                    unaffected.map(|(unaffected, affected)| {
+                    split.map(|(unaffected, affected)| {
                         m.bytes == unaffected
                             && sum(unaffected, affected) == u128::from(m.eligible_bytes)
                     }),
@@ -417,7 +417,7 @@ pub fn verdicts(
                             && m.omitted == m.persisted_omitted
                             && sum(m.installed, m.omitted) == u128::from(m.captured.entries)
                             && u128::from(m.captured.entries) == sum(m.eligible, 1)
-                            && u128::from(m.installed) == sum(m.eligible, covered),
+                            && u128::from(m.installed) == sum(m.eligible, served_entry),
                     ),
                 ),
             ]),
