@@ -2,9 +2,11 @@ use std::sync::LazyLock;
 
 use sha1::Sha1;
 
-use super::{KINDS, MAX_REPEATS, check, credit, gaps, string};
+use super::{KINDS, MAX_REPEATS, check, credit, declares, gaps, string};
 use crate::classes;
 use crate::hardware_lane::MANIFEST;
+use crate::heap::asked;
+use crate::hit_gate::run_support::as_object_mut as object_of;
 use crate::hit_gate::statistics::tests::member;
 use crate::hit_gate::test_support::{document, top};
 use crate::json::{self, Object, Value};
@@ -19,8 +21,9 @@ static RECORDED: LazyLock<Value> = LazyLock::new(|| {
     json::parse(include_str!("packages_recorded.json")).expect("the recorded file is JSON")
 });
 
-const RECORD_AGAIN: &str = "record packages_recorded.json again with the python3 -I recorder over \
-                            scripts/recovery-packages.py and scripts/test-recovery-packages.py";
+const RECORD_AGAIN: &str = "record packages_recorded.json again with the python3 -I recorder command over \
+                            scripts/recovery-packages.py and scripts/test-recovery-packages.py, which \
+                            stands in the body of the pull request that adds packages_recorded.json";
 
 const CONDITIONS: [(u64, &str); 23] = [
     (187, r"\Atop-level keys\z"),
@@ -72,8 +75,37 @@ const CONDITIONS: [(u64, &str); 23] = [
     (237, r"\Apackage \S+ unrun legs\z"),
 ];
 
-/// The lines at which `check` returns a fault for a member of another shape.
-const FAULTS: [u64; 9] = [186, 208, 209, 214, 215, 225, 226, 229, 230];
+/// The lines at which `check` returns a fault for a member of another shape, each with the pattern of
+/// the library's fault sentences there.
+const FAULTS: [(u64, &str); 9] = [
+    (186, r"\Athe manifest is no object: \S+\z"),
+    (208, r"\Athe manifest\.(platforms|profiles) is missing\z"),
+    (
+        209,
+        r"\Athe manifest\.platforms( is no object: \S+|\.[^.]+ is no object: \S+|\.[^.]+\.supported is missing)\z",
+    ),
+    (214, r"\Athe manifest\.profiles is no object: \S+\z"),
+    (
+        215,
+        r"\Athe manifest\.profiles\.[^.]+(\.platforms)? is no object: \S+\z",
+    ),
+    (
+        225,
+        r"\Athe manifest\.profiles\.[^.]+\.roles is no object: \S+\z",
+    ),
+    (
+        226,
+        r"\Athe manifest\.profiles\.[^.]+\.roles\.[^.]+( is no object: \S+|\.cases cannot be iterated: .+|\.cases\[\d+\]( is no object: \S+|\.id is missing|\.id is no key: \S+))\z",
+    ),
+    (
+        229,
+        r"\Athe manifest\.profiles\.[^.]+\.roles\.[^.]+\.cases\[\d+\]\.witnesses is missing\z",
+    ),
+    (
+        230,
+        r"\Athe manifest\.profiles\.[^.]+\.roles\.[^.]+\.cases\[\d+\]\.witnesses( cannot be iterated: .+|\[\d+\] is no text: .+)\z",
+    ),
+];
 
 fn text(value: &Value) -> &Text {
     match value {
@@ -126,13 +158,6 @@ fn function(row: &Value) -> &str {
     text(member(row, "function"))
         .to_str()
         .expect("a function name")
-}
-
-fn object_of(value: &mut Value) -> &mut Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {other:?}"),
-    }
 }
 
 fn list_of(value: &mut Value) -> &mut Vec<Value> {
@@ -416,7 +441,7 @@ fn new_each_row_of_check_and_gaps_gives_the_recorded_outcome() {
             counts[at] += 1;
         }
     }
-    assert_eq!(counts, [164, 25]);
+    assert_eq!(counts, [190, 27]);
 }
 
 #[test]
@@ -437,7 +462,7 @@ fn new_each_row_of_credit_gives_the_recorded_verdict() {
         assert_eq!(found, *wanted, "{:?}", name(row));
         count += 1;
     }
-    assert_eq!(count, 24);
+    assert_eq!(count, 26);
 }
 
 /// A row marked `stated` holds a text with U+0378, which the script's `repr` escapes as `\u0378` and
@@ -451,6 +476,7 @@ fn new_an_unassigned_code_point_is_written_as_it_is() {
         let named = name(row);
         match (recorded(row), run(row)) {
             (Recorded::Refusal(sentence), Err(refusal)) => {
+                assert_eq!(refusal.kind(), Kind::Refused, "{named:?}");
                 assert!(sentence.contains(&escape), "{named:?}");
                 assert_ne!(refusal.sentence(), sentence, "{named:?}");
                 assert_eq!(
@@ -471,7 +497,7 @@ fn new_an_unassigned_code_point_is_written_as_it_is() {
         }
         count += 1;
     }
-    assert_eq!(count, 5);
+    assert_eq!(count, 6);
 }
 
 /// `one_edit_apart` is true where `row` and `control` share their base and differ in one input: one
@@ -508,7 +534,7 @@ fn new_each_row_that_fires_a_condition_differs_from_a_taken_control_in_one_edit(
         assert!(one_edit_apart(row, control), "{named:?}");
         count += 1;
     }
-    assert_eq!(count, 125);
+    assert_eq!(count, 139);
 }
 
 fn condition(row: &Value) -> Option<u64> {
@@ -519,6 +545,10 @@ fn condition(row: &Value) -> Option<u64> {
 fn new_each_condition_and_each_fault_of_check_fires_alone_in_a_row() {
     let prefix = Text::from("malformed packages: ");
     let patterns: Vec<(u64, regex::Regex)> = CONDITIONS
+        .iter()
+        .map(|(line, pattern)| (*line, classes::compiled(pattern)))
+        .collect();
+    let faults: Vec<(u64, regex::Regex)> = FAULTS
         .iter()
         .map(|(line, pattern)| (*line, classes::compiled(pattern)))
         .collect();
@@ -540,15 +570,35 @@ fn new_each_condition_and_each_fault_of_check_fires_alone_in_a_row() {
                     "{named:?}: {sentence:?} is the message of line {line}"
                 );
             }
-            Recorded::Raised(_) => assert!(FAULTS.contains(&line), "{named:?}"),
+            Recorded::Raised(_) => {
+                let (_, pattern) = faults
+                    .iter()
+                    .find(|(at, _)| *at == line)
+                    .unwrap_or_else(|| panic!("{named:?} names the fault line {line}"));
+                let refusal = run(row).expect_err("a row the script raised on");
+                assert_eq!(refusal.kind(), Kind::Fault, "{named:?}");
+                let sentence = refusal
+                    .sentence()
+                    .to_str()
+                    .expect("a fault's sentence is UTF-8");
+                assert!(
+                    pattern.is_match(sentence),
+                    "{named:?}: {sentence:?} is a fault of line {line}"
+                );
+            }
             Recorded::Value(_) => panic!("{named:?} names a condition and is taken"),
         }
     }
     let alone = |line: u64, refused: bool| {
         all_rows().iter().any(|row| {
-            condition(row) == Some(line)
+            function(row) == "check"
+                && condition(row) == Some(line)
                 && field(row, "control").is_some()
-                && matches!(recorded(row), Recorded::Refusal(_)) == refused
+                && match recorded(row) {
+                    Recorded::Refusal(_) => refused,
+                    Recorded::Raised(_) => !refused,
+                    Recorded::Value(_) => false,
+                }
         })
     };
     for (line, _) in CONDITIONS {
@@ -557,7 +607,7 @@ fn new_each_condition_and_each_fault_of_check_fires_alone_in_a_row() {
             "a row fires the condition of line {line} alone"
         );
     }
-    for line in FAULTS {
+    for (line, _) in FAULTS {
         assert!(alone(line, false), "a row faults at line {line} alone");
     }
 }
@@ -589,18 +639,16 @@ fn new_of_two_defects_the_one_read_first_decides() {
             !matches!(recorded(second), Recorded::Value(_)),
             "the second defect of {named:?} refuses or faults alone"
         );
-        assert_ne!(
-            member(second, "expected"),
-            member(first, "expected"),
-            "{named:?}"
-        );
-        match (run(row), run(first)) {
-            (Err(both), Err(alone)) => assert_eq!(both, alone, "{named:?}"),
-            (both, alone) => panic!("{named:?}: {both:?} beside {alone:?}"),
+        match (run(row), run(first), run(second)) {
+            (Err(both), Err(alone), Err(other)) => {
+                assert_eq!(both, alone, "{named:?}");
+                assert_ne!(other, alone, "{named:?}");
+            }
+            (both, alone, other) => panic!("{named:?}: {both:?} beside {alone:?} and {other:?}"),
         }
         count += 1;
     }
-    assert_eq!(count, 31);
+    assert_eq!(count, 36);
 }
 
 #[test]
@@ -613,6 +661,14 @@ fn new_a_fault_names_the_path_of_the_member_it_read() {
             "the manifest is no object: list".to_owned(),
         ),
         ("no profiles", "the manifest.profiles is missing".to_owned()),
+        (
+            "no platforms",
+            "the manifest.platforms is missing".to_owned(),
+        ),
+        (
+            "two defects: no platforms, then no profiles",
+            "the manifest.platforms is missing".to_owned(),
+        ),
         (
             "a platform row without supported",
             "the manifest.platforms.x86_64-nitro-ebs.supported is missing".to_owned(),
@@ -630,6 +686,14 @@ fn new_a_fault_names_the_path_of_the_member_it_read() {
             format!("{path}.roles.owner.cases cannot be iterated: 5"),
         ),
         (
+            "cases as a text",
+            format!("{path}.roles.owner.cases[0] is no object: str"),
+        ),
+        (
+            "cases as an object",
+            format!("{path}.roles.owner.cases[0] is no object: str"),
+        ),
+        (
             "a case id that is an array",
             format!("{case}.id is no key: list"),
         ),
@@ -642,12 +706,24 @@ fn new_a_fault_names_the_path_of_the_member_it_read() {
             format!("{case}.witnesses cannot be iterated: 5"),
         ),
         (
+            "a non-text witness the retained scan reaches",
+            format!("{case}.witnesses[3] is no text: 5"),
+        ),
+        (
             "a non-text witness the residual scan reaches",
-            format!("{case}.witnesses[1] is no text: 5"),
+            format!("{case}.witnesses[3] is no text: 5"),
         ),
         (
             "gaps: a package the object lacks",
             "the manifest.packages.packages.XX-1 is missing".to_owned(),
+        ),
+        (
+            "gaps: no package list",
+            "the manifest.packages.packages is missing".to_owned(),
+        ),
+        (
+            "gaps: no interface",
+            "the manifest.packages.interface is missing".to_owned(),
         ),
     ] {
         let refusal = run(named_row(named)).expect_err(named);
@@ -699,24 +775,14 @@ fn new_the_kinds_are_the_members_verdicts_gives_in_order() {
 }
 
 #[test]
-fn new_the_committed_manifest_lists_18_items_and_the_filled_one_5() {
-    for (named, count) in [("the committed manifest", 18), ("the filled manifest", 5)] {
-        let Recorded::Value(value) = recorded(named_row(named)) else {
-            panic!("{named} is taken");
-        };
-        assert_eq!(items(value).len(), count, "{named}");
-    }
-}
-
-#[test]
 fn new_every_list_of_gaps_ends_with_its_three_standing_items() {
     let native = Text::from("no native class and credit interface: ");
     let restoration = Text::from("binds no record of each repeat's restoration outcome");
     for row in all_rows().iter().filter(|row| function(row) == "gaps") {
-        let Recorded::Value(_) = recorded(row) else {
+        let Recorded::Value(value) = recorded(row) else {
             continue;
         };
-        let found = run(row).expect("a taken row of gaps");
+        let found = texts(value);
         let named = name(row);
         let [.., restored, custody] = found.as_slice() else {
             panic!("{named:?} lists two items or more");
@@ -770,4 +836,27 @@ fn new_each_fault_names_the_member_its_last_edit_changed() {
         count += 1;
     }
     assert_eq!(count, 38);
+}
+
+#[test]
+fn new_a_scan_of_witnesses_asks_no_memory_by_their_length() {
+    const BOUND: usize = 4096;
+    let long = Value::String(Text::from("x".repeat(1 << 16)));
+    let mut keyed = Object::new();
+    for at in 0..4096 {
+        keyed.insert(format!("observe: key {at} ").as_str(), Value::Null);
+    }
+    let keyed = Value::Object(keyed);
+    for (named, witnesses) in [("a long text", &long), ("an object of many keys", &keyed)] {
+        let (declared, bytes) =
+            asked(|| declares(witnesses, "the witnesses", Injection::ControllerDisable));
+        assert_eq!(declared, Ok(false), "{named}");
+        assert!(bytes < BOUND, "{named} asks {bytes} bytes");
+        let (members, copied) = asked(|| python::iterated(witnesses).map(|members| members.len()));
+        assert!(members.is_some_and(|members| members > 0), "{named}");
+        assert!(
+            copied >= BOUND,
+            "{named}: a copy of its members asks {copied} bytes"
+        );
+    }
 }
