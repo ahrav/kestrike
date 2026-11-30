@@ -23,6 +23,7 @@ mod arguments;
 mod constants;
 mod error;
 mod manifest;
+mod order;
 mod shape;
 
 pub use arguments::{PLATFORM_NAMED_BY, episode_name, finite_seconds, platform_refusal};
@@ -34,3 +35,4 @@ pub use constants::{
 };
 pub use error::Error;
 pub use manifest::{check_manifest, read_manifest};
+pub use order::{judge_order, unmatched_acknowledgements};

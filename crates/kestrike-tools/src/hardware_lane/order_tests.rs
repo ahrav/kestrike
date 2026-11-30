@@ -1,0 +1,833 @@
+//! These tests check observed event order and readiness acknowledgements against the rows of
+//! `order_recorded.json`, whose first member names the commit and the interpreter's release. Each row
+//! names a base, its edits, and either the reasons the script returned or the class of the exception it
+//! raised. One test checks the library against every row; each other test checks the rows of one
+//! sentence, of the kept events, or of a frontier, a chain, the formatter or an acknowledgement.
+
+use std::sync::LazyLock;
+
+use super::{judge_order, ordinal, unmatched_acknowledgements};
+use crate::json::{self, Object, Value};
+use crate::python::same;
+use crate::text::Text;
+
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse(include_str!("order_recorded.json")).expect("the recorded file is JSON") {
+        Value::Object(top) => top,
+        other => panic!("the recorded file is an object, not {other:?}"),
+    }
+});
+
+fn object(value: &Value) -> &Object {
+    match value {
+        Value::Object(object) => object,
+        other => panic!("an object, not {other:?}"),
+    }
+}
+
+fn text(value: &Value) -> &Text {
+    match value {
+        Value::String(text) => text,
+        other => panic!("a string, not {other:?}"),
+    }
+}
+
+fn index(key: &Value) -> usize {
+    match key {
+        Value::Integer(at) => at.to_string().parse().expect("an index fits a usize"),
+        other => panic!("an index, not {other:?}"),
+    }
+}
+
+fn step<'a>(target: &'a mut Value, key: &Value) -> &'a mut Value {
+    match target {
+        Value::Object(members) => members
+            .get_mut(&text(key).to_string())
+            .unwrap_or_else(|| panic!("a member {key:?}")),
+        Value::Array(items) => &mut items[index(key)],
+        other => panic!("a container, not {other:?}"),
+    }
+}
+
+/// `apply` sets the member or item an edit's path names to the edit's value, appends where the index is
+/// an array's length, and removes the member or item where the edit holds its path alone.
+fn apply(document: &mut Value, edit: &Value) {
+    let Value::Array(edit) = edit else {
+        panic!("an edit is an array");
+    };
+    let Value::Array(path) = &edit[0] else {
+        panic!("an edit opens with its path");
+    };
+    let (last, head) = path.split_last().expect("a path holds a key");
+    let mut target = document;
+    for key in head {
+        target = step(target, key);
+    }
+    match (target, edit.get(1)) {
+        (Value::Object(members), None) => {
+            members
+                .remove(&text(last).to_string())
+                .expect("an edit removes a member that stands");
+        }
+        (Value::Array(items), None) => {
+            items.remove(index(last));
+        }
+        (Value::Object(members), Some(value)) => members.insert(text(last).clone(), value.clone()),
+        (Value::Array(items), Some(value)) => match index(last) {
+            at if at == items.len() => items.push(value.clone()),
+            at => items[at] = value.clone(),
+        },
+        (other, _) => panic!("a container, not {other:?}"),
+    }
+}
+
+fn rows() -> &'static [Value] {
+    match RECORDED.get("rows") {
+        Some(Value::Array(rows)) => rows,
+        other => panic!("the recorded file holds its rows, not {other:?}"),
+    }
+}
+
+fn row(id: &str, function: &str) -> &'static Object {
+    rows()
+        .iter()
+        .map(object)
+        .find(|row| {
+            row.get("id").map(text) == Some(&Text::from(id))
+                && row.get("function").map(text) == Some(&Text::from(function))
+        })
+        .unwrap_or_else(|| panic!("a row {id} of {function}"))
+}
+
+static NULL: Value = Value::Null;
+
+/// `grouped` puts each section under its `role`, an absent one as null, in first-seen order, and puts a
+/// section under a key that is [`same`] as its role where one stands.
+fn grouped<'a>(sections: &[&'a Object]) -> Vec<(&'a Value, Vec<&'a Object>)> {
+    let mut by_role: Vec<(&Value, Vec<&Object>)> = Vec::new();
+    for &section in sections {
+        let role = section.get("role").unwrap_or(&NULL);
+        match by_role.iter_mut().find(|(key, _)| same(key, role)) {
+            Some((_, found)) => found.push(section),
+            None => by_role.push((role, vec![section])),
+        }
+    }
+    by_role
+}
+
+/// `judged` applies the row's edits to its base and calls the row's function: `judge_order` on the
+/// profile and the sections in order, `unmatched_acknowledgements` on the sections that `grouped` puts
+/// under their roles.
+fn judged(row: &Object) -> Result<Vec<Text>, Text> {
+    let Some(Value::Object(bases)) = RECORDED.get("bases") else {
+        panic!("the recorded file holds its bases");
+    };
+    let base = text(row.get("base").expect("a row names its base"));
+    let mut case = bases.get_text(base).expect("the row's base stands").clone();
+    let Some(Value::Array(edits)) = row.get("edits") else {
+        panic!("a row holds its edits");
+    };
+    for edit in edits {
+        apply(&mut case, edit);
+    }
+    let case = object(&case);
+    let profile = object(case.get("profile").expect("a base holds its profile"));
+    let Some(Value::Array(sections)) = case.get("sections") else {
+        panic!("a base holds its sections");
+    };
+    let sections: Vec<&Object> = sections.iter().map(object).collect();
+    match text(row.get("function").expect("a row names its function")).to_str() {
+        Some("judge_order") => judge_order(profile, &sections),
+        Some("unmatched_acknowledgements") => {
+            let name = text(case.get("profile_name").expect("a base names its profile"));
+            unmatched_acknowledgements(name, profile, &grouped(&sections))
+        }
+        other => panic!("no function {other:?}"),
+    }
+}
+
+fn judged_row(id: &str, function: &str) -> Result<Vec<String>, String> {
+    judged(row(id, function))
+        .map(|reasons| reasons.iter().map(Text::to_string).collect())
+        .map_err(|fault| fault.to_string())
+}
+
+fn recorded_reasons(row: &Object) -> Option<Vec<&Text>> {
+    match row.get("returned") {
+        Some(Value::Array(reasons)) => Some(reasons.iter().map(text).collect()),
+        _ => None,
+    }
+}
+
+/// The library's words for a field or brace that ends a chain, where the script writes the
+/// interpreter's text.
+const WORDS: [&str; 3] = ["an empty field", "a numbered field", "a lone brace"];
+
+/// When both reasons parse, `words_agree` requires matching entry and role values and requires `ours` to
+/// name one of [`WORDS`]. If either reason fails to parse, the two must be equal.
+fn words_agree(ours: &Text, theirs: &Text) -> bool {
+    let (ours, theirs) = (ours.to_string(), theirs.to_string());
+    let parts = |reason: &str| {
+        let (entry, rest) = reason.split_once(" names input ")?;
+        let (_, role) = rest.rsplit_once(" role ")?;
+        Some((entry.to_owned(), role.to_owned(), rest.to_owned()))
+    };
+    match (parts(&ours), parts(&theirs)) {
+        (Some((entry, role, rest)), Some((other_entry, other_role, _))) => {
+            entry == other_entry
+                && role == other_role
+                && WORDS
+                    .iter()
+                    .any(|words| rest == format!("{words} role {role}"))
+        }
+        _ => ours == theirs,
+    }
+}
+
+/// For rows without `stated`, the library must match the script's returned list or report a fault that
+/// identifies the missing key or reports a value-kind mismatch. A `stated` row of `fault` requires fault
+/// text containing ` formats a field with ` or ending in `is read by key`. A `stated` row of `words`
+/// requires the library's list to differ from the script's only in the words of an unrecorded input.
+#[test]
+fn every_row_agrees_with_the_script_or_with_its_stated_difference() {
+    let mut counts = [0_usize; 4];
+    for row in rows().iter().map(object) {
+        let id = row.get("id").map(text).expect("a row names itself");
+        let result = judged(row);
+        let stated = row.get("stated").map(|stated| text(stated).to_string());
+        match (stated.as_deref(), recorded_reasons(row), &result) {
+            (None, Some(recorded), Ok(reasons)) => {
+                assert_eq!(reasons.iter().collect::<Vec<_>>(), recorded, "{id}");
+                counts[0] += 1;
+            }
+            (None, None, Err(fault)) => {
+                let class = text(row.get("raised").expect("a row returns or raises"));
+                let fault = fault.to_string();
+                match row.get("key") {
+                    Some(key) => {
+                        assert!(*class == "KeyError", "{id}");
+                        assert!(
+                            fault.ends_with(&format!(" holds no `{}`", text(key))),
+                            "{id}: {fault}"
+                        );
+                    }
+                    None => assert!(fault.contains(" stands where "), "{id}: {fault}"),
+                }
+                counts[1] += 1;
+            }
+            (Some("fault"), _, Err(fault)) => {
+                let fault = fault.to_string();
+                assert!(
+                    fault.contains(" formats a field with ") || fault.ends_with("is read by key"),
+                    "{id}: {fault}"
+                );
+                counts[2] += 1;
+            }
+            (Some("words"), Some(recorded), Ok(reasons)) => {
+                assert_eq!(reasons.len(), recorded.len(), "{id}");
+                assert!(
+                    reasons
+                        .iter()
+                        .zip(&recorded)
+                        .all(|(ours, theirs)| words_agree(ours, theirs)),
+                    "{id}: {reasons:?} against {recorded:?}"
+                );
+                assert!(
+                    reasons != &recorded.into_iter().cloned().collect::<Vec<_>>(),
+                    "{id}"
+                );
+                counts[3] += 1;
+            }
+            _ => panic!("{id}: {result:?} against {row:?}"),
+        }
+    }
+    assert!(counts.iter().all(|&count| count > 0), "{counts:?}");
+    assert_eq!(counts.iter().sum::<usize>(), rows().len());
+}
+
+#[test]
+fn the_recorded_file_names_its_commit_and_interpreter() {
+    let recorded = object(RECORDED.get("recorded").expect("the first member stands"));
+    let commit = text(recorded.get("commit").expect("a commit")).to_string();
+    assert_eq!(commit.len(), 40);
+    assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(*text(recorded.get("python").expect("a release")), "3.9.25");
+    assert_eq!(
+        RECORDED
+            .iter()
+            .next()
+            .map(|(key, _)| key.to_string())
+            .as_deref(),
+        Some("recorded")
+    );
+}
+
+const O: &str = "judge_order";
+const A: &str = "unmatched_acknowledgements";
+
+fn reasons(id: &str, function: &str) -> Vec<String> {
+    judged_row(id, function).unwrap_or_else(|fault| panic!("{id}: {fault}"))
+}
+
+fn alone(id: &str, function: &str, sentence: &str) {
+    let base = text(row(id, function).get("base").expect("a row names its base")).to_string();
+    assert!(
+        reasons(&format!("base: {base}"), function).is_empty(),
+        "{base}"
+    );
+    assert_eq!(reasons(id, function), [sentence], "{id}");
+}
+
+const CONTRADICTS: &str = "event 2 names a frontier its observer order contradicts";
+const ACKNOWLEDGES: &str =
+    "role dep acknowledges no readiness the owner role recorded before its start";
+
+#[test]
+fn an_event_that_is_no_object_or_holds_no_integer_ordinal_is_ordered_by_wall_time() {
+    for id in [
+        "1698: a string among observed",
+        "1698: an ordinal that is a float",
+        "1698: an absent ordinal",
+    ] {
+        alone(id, O, "role a orders an event by wall time only");
+    }
+    alone(
+        "1698: a killed event that is no object",
+        O,
+        "role victim orders an event by wall time only",
+    );
+}
+
+#[test]
+fn an_event_of_another_role_profile_or_episode_is_misrouted() {
+    for id in [
+        "1701: the role changed",
+        "1701: the profile changed",
+        "1701: the episode changed",
+        "1701: an absent role beside its section's",
+    ] {
+        alone(id, O, "role a carries a misrouted event");
+    }
+}
+
+#[test]
+fn an_unequal_event_of_a_kept_ordinal_is_named() {
+    alone(
+        "1703: two unequal events of one ordinal",
+        O,
+        "two events claim observer ordinal 1",
+    );
+}
+
+#[test]
+fn an_earlier_event_above_the_held_ordinal_contradicts_the_frontier() {
+    alone(
+        "1713: an earlier event above the held ordinal",
+        O,
+        CONTRADICTS,
+    );
+}
+
+#[test]
+fn a_field_the_role_did_not_record_names_its_input() {
+    alone(
+        "1723: a field the role did not record",
+        O,
+        "the conjunction entry a:go {Y} names input 'Y' role a did not record",
+    );
+}
+
+#[test]
+fn an_entry_the_episode_lacks_ends_its_chain() {
+    alone(
+        "1728: an entry the episode lacks",
+        O,
+        "the episode lacks b:gone after the conjunction's earlier entries",
+    );
+}
+
+#[test]
+fn an_acknowledgement_of_no_recorded_readiness_is_unmatched() {
+    alone("1800: an acknowledgement of no readiness", A, ACKNOWLEDGES);
+}
+
+fn expect(table: &[(&str, &[&str])], function: &str) {
+    for (id, expected) in table {
+        assert_eq!(reasons(id, function), *expected, "{id}");
+    }
+}
+
+/// The same event under its ordinal again is no reason, and an ordinal `true` is the key of an ordinal
+/// `1`: an event of ordinal `true` equal in every other member to the kept event of ordinal `1` passes.
+#[test]
+fn each_state_of_the_kept_events_gives_its_reasons() {
+    expect(
+        &[
+            ("map: one event twice", &[]),
+            ("map: the same event in a second case", &[]),
+            ("map: ordinals 1 and true, equal events", &[]),
+            (
+                "map: ordinals 1 and true, unequal events",
+                &["two events claim observer ordinal True"],
+            ),
+            (
+                "map: an ordinal true kept first",
+                &["event True names a frontier its observer order contradicts"],
+            ),
+            ("map: an ordinal 1 behind a kept true", &[]),
+            ("map: neither after nor the kind observed", &[]),
+            ("frontier: after removed", &[CONTRADICTS]),
+            ("map: a ready event", &[]),
+            ("map: no conjunction", &[]),
+            ("map: an empty conjunction", &[]),
+            (
+                "map: a killed event behind its case's observed events",
+                &["two events claim observer ordinal 1"],
+            ),
+        ],
+        O,
+    );
+}
+
+#[test]
+fn each_part_of_a_frontier_gives_its_reason() {
+    expect(
+        &[
+            ("frontier: a float in after", &[CONTRADICTS]),
+            (
+                "frontier: a value equal to the event's ordinal",
+                &[CONTRADICTS],
+            ),
+            (
+                "frontier: a value above the event's ordinal",
+                &[CONTRADICTS],
+            ),
+            (
+                "frontier: a value naming an event of another role",
+                &[CONTRADICTS],
+            ),
+            ("frontier: a value of a role that holds no event", &[]),
+            ("frontier: a value true", &[]),
+            ("frontier: a value that is a string", &[CONTRADICTS]),
+            ("frontier: after emptied", &[CONTRADICTS]),
+            ("frontier: after null", &[CONTRADICTS]),
+            ("frontier: after an array", &[CONTRADICTS]),
+            ("frontier: an observed event without after", &[CONTRADICTS]),
+            (
+                "frontier: an earlier event of the same role",
+                &["event 0 names a frontier its observer order contradicts"],
+            ),
+            (
+                "frontier: an earlier event of another role",
+                &["event 3 names a frontier its observer order contradicts"],
+            ),
+            ("frontier: both tests hold", &[CONTRADICTS]),
+            ("frontier: the first test on a later member", &[CONTRADICTS]),
+        ],
+        O,
+    );
+}
+
+const LACKS_X: &str = "the episode lacks a:go {X} after the conjunction's earlier entries";
+
+#[test]
+fn each_part_of_a_chain_gives_its_reason() {
+    expect(
+        &[
+            ("base: conjunction", &[]),
+            ("chain: an event before the position", &[LACKS_X]),
+            ("chain: a name taken from kind", &[]),
+            (
+                "chain: a falsy name read by kind alone",
+                &["the episode lacks b:done after the conjunction's earlier entries"],
+            ),
+            ("chain: a name absent read by kind", &[]),
+            ("chain: a detail in an array", &[]),
+            ("chain: a detail missed by an array", &[LACKS_X]),
+            ("chain: a detail in an object", &[]),
+            ("chain: a detail missed by an object", &[LACKS_X]),
+            ("chain: a detail absent and an empty formatted detail", &[]),
+            ("chain: a detail absent and a formatted detail", &[LACKS_X]),
+            ("chain: an empty formatted detail in an array", &[]),
+            (
+                "chain: an entry without a colon",
+                &["the episode lacks b after the conjunction's earlier entries"],
+            ),
+            (
+                "chain: an entry whose role has no inputs",
+                &["the conjunction entry c:go {X} names input 'X' role c did not record"],
+            ),
+            ("chain: the inputs of a later case", &[LACKS_X]),
+            ("chain: the inputs of a later case found", &[]),
+            ("chain: the inputs of two sections of one role", &[]),
+            (
+                "chain: the second chain after a failed first",
+                &[
+                    "the episode lacks a:gone after the conjunction's earlier entries",
+                    "the episode lacks b:none after the conjunction's earlier entries",
+                ],
+            ),
+        ],
+        O,
+    );
+}
+
+fn unrecorded(entry: &str, words: &str) -> String {
+    format!("the conjunction entry {entry} names input {words} role a did not record")
+}
+
+/// A recorded input writes its `str`, a doubled brace writes one brace, and the first field or brace that
+/// ends the chain gives the words of its reason: an unrecorded name gives its `repr`, and an empty field,
+/// a numbered field and a lone brace give `an empty field`, `a numbered field` and `a lone brace`.
+#[test]
+fn the_formatter_writes_each_field_and_names_the_first_that_ends_the_chain() {
+    for value in [
+        "1", "1.0", "True", "None", "['a']", "{'k': 1}", "1e+16", "it's",
+    ] {
+        let value = if value == "it's" { "\"it's\"" } else { value };
+        assert!(
+            reasons(&format!("format: an input {value}"), O).is_empty(),
+            "{value}"
+        );
+        assert_eq!(
+            reasons(&format!("format: an input {value} missed"), O),
+            ["the episode lacks a:go <{X}> after the conjunction's earlier entries"],
+            "{value}"
+        );
+    }
+    for id in [
+        "chain: a doubled brace",
+        "chain: a doubled closing brace",
+        "chain: a field whose name holds a space",
+        "chain: a plain field of digits and a letter",
+    ] {
+        assert!(reasons(id, O).is_empty(), "{id}");
+    }
+    let table = [
+        ("format: an empty field", "a:go {}", "an empty field"),
+        ("format: a numbered field", "a:go {0}", "a numbered field"),
+        (
+            "format: a numbered field, recorded",
+            "a:go {0}",
+            "a numbered field",
+        ),
+        (
+            "format: a numbered field of another script",
+            "a:go {\u{663}}",
+            "a numbered field",
+        ),
+        (
+            "format: a numbered field of another script, recorded",
+            "a:go {\u{663}}",
+            "a numbered field",
+        ),
+        ("format: a lone closing brace", "a:go v}", "a lone brace"),
+        ("format: a lone opening brace", "a:go v{", "a lone brace"),
+        ("format: an unclosed field", "a:go {X", "a lone brace"),
+        (
+            "format: a brace inside a field",
+            "a:go {X{Y}}",
+            "a lone brace",
+        ),
+        (
+            "format: an unrecorded name, then an empty field",
+            "a:go {Z}{}",
+            "'Z'",
+        ),
+        (
+            "format: an empty field, then an unrecorded name",
+            "a:go {}{Z}",
+            "an empty field",
+        ),
+        (
+            "format: a lone brace, then an unrecorded name",
+            "a:go }{Z}",
+            "a lone brace",
+        ),
+        (
+            "format: a recorded field, then a lone brace",
+            "a:go {X}}",
+            "a lone brace",
+        ),
+        (
+            "format: an unrecorded name, then a conversion",
+            "a:go {Z}{X!r}",
+            "'Z'",
+        ),
+        (
+            "format: a conversion behind an empty field",
+            "a:go {}{X!r}",
+            "an empty field",
+        ),
+        (
+            "chain: a name with a quote, unrecorded",
+            "a:go {it's}",
+            "\"it's\"",
+        ),
+        ("chain: a name of a minus and a digit", "a:go {-1}", "'-1'"),
+        (
+            "chain: a plain field of digits and a letter, unrecorded",
+            "a:go {x\u{663}}",
+            "'x\u{663}'",
+        ),
+    ];
+    for (id, entry, words) in table {
+        assert_eq!(reasons(id, O), [unrecorded(entry, words)], "{id}");
+    }
+}
+
+/// A field that holds a conversion, a format specification, an index or an attribute is a fault, where
+/// the script formats the field or reads its first part.
+#[test]
+fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault() {
+    let table = [
+        ("{X!r}", "a conversion"),
+        ("{Z!r}", "a conversion"),
+        ("{!r}", "a conversion"),
+        ("{X:>3}", "a format specification"),
+        ("{:}", "a format specification"),
+        ("{X[0]}", "an index"),
+        ("{[}", "an index"),
+        ("{X.upper}", "an attribute"),
+        ("{.x}", "an attribute"),
+        ("{0.x}", "an attribute"),
+    ];
+    for (field, part) in table {
+        assert_eq!(
+            judged_row(&format!("format: a field {field}"), O),
+            Err(format!(
+                "the conjunction entry a:go {field} formats a field with {part}"
+            )),
+            "{field}"
+        );
+    }
+}
+
+/// Each member that names a readiness or an acknowledgement, changed alone, leaves the dependent role's
+/// acknowledgement unmatched; a role with no case, or two sections of either role, gives no reason.
+#[test]
+fn each_part_of_an_acknowledgement_gives_its_reason() {
+    let passing = [
+        "ack: acknowledges 1 at readiness 1",
+        "ack: a dependent section with no entry",
+        "ack: a dependent section with no cases",
+        "ack: an after role with two sections",
+        "ack: a dependent role with two sections",
+        "ack: after null",
+        "ack: after absent",
+        "ack: after a role with no section",
+        "ack: the readiness of a second owner case",
+    ];
+    let named = [
+        ("ack: after true found by a role 1", "the True role"),
+        ("ack: a role after itself", "the dep role"),
+    ];
+    let unmatched = rows()
+        .iter()
+        .map(object)
+        .filter_map(|row| row.get("id").map(text))
+        .map(Text::to_string)
+        .filter(|id| id.starts_with("ack: ") && id != "ack: two dependent roles")
+        .filter(|id| !passing.contains(&id.as_str()) && !named.iter().any(|(at, _)| at == id))
+        .collect::<Vec<_>>();
+    assert_eq!(unmatched.len(), 53);
+    for id in &unmatched {
+        assert_eq!(reasons(id, A), [ACKNOWLEDGES], "{id}");
+    }
+    for id in passing {
+        assert!(reasons(id, A).is_empty(), "{id}");
+    }
+    for (id, after) in named {
+        let reason =
+            format!("role dep acknowledges no readiness {after} recorded before its start");
+        assert_eq!(reasons(id, A), [reason], "{id}");
+    }
+    assert_eq!(
+        reasons("ack: two dependent roles", A),
+        ["role dep2 acknowledges no readiness the owner role recorded before its start"]
+    );
+}
+
+/// Every row of a fault site returns a fault, and every row that reads the same member without the
+/// script raising returns reasons. A kind fault names the member and the kind of its value; an absent
+/// member's fault names the member.
+#[test]
+fn each_fault_site_faults_beside_a_read_of_the_same_member() {
+    let (mut faults, mut reads) = (0, 0);
+    for row in rows().iter().map(object) {
+        let id = text(row.get("id").expect("a row names itself")).to_string();
+        if id.starts_with("fault: ") {
+            assert!(judged(row).is_err(), "{id}");
+            faults += 1;
+        } else if id.starts_with("read: ") {
+            assert!(judged(row).is_ok(), "{id}");
+            reads += 1;
+        }
+    }
+    assert_eq!((faults, reads), (60, 31));
+    let table = [
+        (
+            "fault: cases 5",
+            O,
+            "a section's `cases`: an integer stands where items are read",
+        ),
+        (
+            "fault: cases 'x'",
+            O,
+            "a case of a section's `cases`: a string stands where an object is read by key",
+        ),
+        (
+            "fault: a case None",
+            O,
+            "a case of a section's `cases`: null stands where an object is read by key",
+        ),
+        (
+            "fault: a section's role ['a']",
+            O,
+            "a section's `role`: an array stands where a key or a set member is read",
+        ),
+        (
+            "fault: observed None",
+            O,
+            "a case's `observed`: null stands where items are read",
+        ),
+        (
+            "fault: inputs ['ab']",
+            O,
+            "a case's `inputs`: an array stands where an object is read by key",
+        ),
+        (
+            "fault: inputs True",
+            O,
+            "a case's `inputs`: a boolean stands where an object is read by key",
+        ),
+        (
+            "fault: an event with neither after nor kind",
+            O,
+            "observed event 2 holds no `kind`",
+        ),
+        (
+            "fault: a kept event without role beside another",
+            O,
+            "observed event 2 holds no `role`",
+        ),
+        (
+            "fault: an event without role behind a chain's position",
+            O,
+            "observed event 3 holds no `role`",
+        ),
+        (
+            "fault: a falsy name and no kind",
+            O,
+            "observed event 3 holds no `kind`",
+        ),
+        (
+            "fault: a detail 5",
+            O,
+            "the `detail` of observed event 1: an integer stands where items are read",
+        ),
+        (
+            "fault: conjunction None",
+            O,
+            "the profile's `conjunction`: null stands where items are read",
+        ),
+        (
+            "fault: a chain False",
+            O,
+            "a chain of the profile's `conjunction`: a boolean stands where items are read",
+        ),
+        (
+            "fault: an entry ['a:go']",
+            O,
+            "an entry of a chain of the profile's `conjunction`: an array stands where a string is read",
+        ),
+        ("fault: roles absent", A, "the profile holds no `roles`"),
+        (
+            "fault: roles []",
+            A,
+            "the profile's `roles`: an array stands where an object is read by key",
+        ),
+        (
+            "fault: a declared role 'x'",
+            A,
+            "role dep: a string stands where an object is read by key",
+        ),
+        (
+            "fault: after ['owner']",
+            A,
+            "the `after` of role dep: an array stands where a key or a set member is read",
+        ),
+        (
+            "fault: the owner's cases 5",
+            A,
+            "the section of role owner's `cases`: an integer stands where items are read",
+        ),
+        (
+            "fault: the dependent's cases [5]",
+            A,
+            "a case of the section of role dep: an integer stands where an object is read by key",
+        ),
+        (
+            "fault: acknowledges {'2': 1}",
+            A,
+            "the `acknowledges` of an `ack` of role dep: an object stands where a key or a set member is read",
+        ),
+    ];
+    for (id, function, fault) in table {
+        assert_eq!(judged_row(id, function), Err(fault.to_owned()), "{id}");
+    }
+}
+
+/// The reasons of each kind stand in the order of the sections, cases and events, then the frontiers in
+/// the order their ordinals first appeared, then the chains in order.
+#[test]
+fn the_reasons_stand_in_the_order_of_their_kinds() {
+    expect(
+        &[
+            (
+                "order: reasons of each kind",
+                &[
+                    "role a orders an event by wall time only",
+                    "two events claim observer ordinal 1",
+                    "role b carries a misrouted event",
+                    "event 1 names a frontier its observer order contradicts",
+                    "event 4 names a frontier its observer order contradicts",
+                    "the episode lacks b:done after the conjunction's earlier entries",
+                    "the conjunction entry a:go {Y} names input 'Y' role a did not record",
+                    "the episode lacks b:none after the conjunction's earlier entries",
+                ],
+            ),
+            (
+                "order: frontiers in the order of first ordinals",
+                &[
+                    "event 2 names a frontier its observer order contradicts",
+                    "event 1 names a frontier its observer order contradicts",
+                    "event 3 names a frontier its observer order contradicts",
+                ],
+            ),
+        ],
+        O,
+    );
+    expect(
+        &[(
+            "order: two acknowledgement reasons",
+            &[
+                ACKNOWLEDGES,
+                "role dep2 acknowledges no readiness the owner role recorded before its start",
+            ],
+        )],
+        A,
+    );
+}
+
+#[test]
+fn an_ordinal_of_a_readiness_is_an_integer_and_no_boolean_or_float() {
+    for (value, held) in [
+        (Value::Integer(7_u64.into()), true),
+        (Value::Bool(true), false),
+        (Value::Float(1.0), false),
+        (Value::Null, false),
+    ] {
+        assert_eq!(ordinal(&value), held, "{value:?}");
+    }
+}
