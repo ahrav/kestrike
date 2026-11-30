@@ -5,36 +5,48 @@ use super::{behind_close, remove_mark};
 use crate::fis_controller::{Failure, SystemError};
 use crate::text::Text;
 
-/// A close of the case's log that fails returns its error in place of the started case, and in
-/// place of the start's own error; a close that succeeds returns the start's result.
+fn ordered(
+    started: Result<&'static str, Failure>,
+    closed: io::Result<()>,
+) -> (Result<(), Failure>, Option<&'static str>) {
+    let mut held = None;
+    let returned = behind_close(&mut held, started, closed);
+    (returned, held)
+}
+
+/// A close of the case's log that fails returns its error with the started case stored, or in
+/// place of a failed start's error; a close that succeeds stores the case or returns that error.
 #[test]
-fn a_failed_close_of_the_case_log_takes_the_place_of_the_started_case() {
+fn a_failed_close_of_the_case_log_returns_its_error_with_the_started_case_stored() {
     let eio = || Err(io::Error::from_raw_os_error(libc::EIO));
     let failed = Failure::System(SystemError::of(
         &io::Error::from_raw_os_error(libc::EIO),
         &[],
     ));
     let refused = || Failure::Refused(Text::from("the start failed"));
-    assert_eq!(behind_close(Ok("the case"), eio()), Err(failed.clone()));
-    assert_eq!(behind_close::<&str>(Err(refused()), eio()), Err(failed));
-    assert_eq!(behind_close(Ok("the case"), Ok(())), Ok("the case"));
-    assert_eq!(behind_close::<&str>(Err(refused()), Ok(())), Err(refused()));
+    assert_eq!(
+        ordered(Ok("the case"), eio()),
+        (Err(failed.clone()), Some("the case"))
+    );
+    assert_eq!(ordered(Err(refused()), eio()), (Err(failed), None));
+    assert_eq!(ordered(Ok("the case"), Ok(())), (Ok(()), Some("the case")));
+    assert_eq!(ordered(Err(refused()), Ok(())), (Err(refused()), None));
 }
 
 /// A start a signal interrupted stays the interruption behind a close of the case's log that fails,
-/// as behind one that succeeds, so the caller records the interruption the start's record read took.
+/// as behind one that succeeds, and stores no case; the caller records the interruption.
 #[test]
 fn an_interrupted_start_stays_the_interruption_behind_a_failed_close() {
     use crate::host_stop::{Interrupted, Signal};
     let eio = Err(io::Error::from_raw_os_error(libc::EIO));
     let interrupted = Failure::Interrupted(Interrupted(Signal::Terminate));
     assert_eq!(
-        behind_close::<&str>(Err(interrupted.clone()), eio),
-        Err(interrupted.clone())
+        ordered(Err(interrupted.clone()), eio),
+        (Err(interrupted.clone()), None)
     );
     assert_eq!(
-        behind_close::<&str>(Err(interrupted.clone()), Ok(())),
-        Err(interrupted)
+        ordered(Err(interrupted.clone()), Ok(())),
+        (Err(interrupted), None)
     );
 }
 

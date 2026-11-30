@@ -2280,3 +2280,75 @@ fn an_overflow_that_leaves_cleanup_behind_the_arming_leaves_a_durable_final_mark
     assert_eq!(deleted.marker_text(), KILLED);
     assert!(!durable(&deleted), "{:?}", deleted.marker_record());
 }
+
+#[test]
+fn a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host() {
+    use crate::fis_support::window::{passed, role, window};
+    const FAILED: &str = "the controller failed: OSError: [Errno 9] Bad file descriptor";
+    let name = crate::case_id(
+        module_path!(),
+        "a_case_whose_log_failed_to_close_is_ended_by_cleanup_and_one_in_doubt_holds_the_host",
+    );
+    if role().is_none() {
+        passed("shut", &window(&name, "shut", &[], &[]));
+        return;
+    }
+    for stays in [false, true] {
+        let mut scene = Scene::new("close-shut-log", LATENCY);
+        scene.plane.starts.shuts = true;
+        let marker = scene.marker();
+        fs::create_dir_all(marker.parent().expect("the marker has a directory"))
+            .expect("the custody directory is made");
+        fs::write(&marker, "{}").expect("a marker stands before the episode");
+        let lane = LanePlan::default();
+        let closing = Closing {
+            ignore_abandon: stays,
+            stays,
+            ..Closing::of(&lane)
+        };
+        let closed = scene.closed(Run {
+            lane,
+            closing: Some(closing),
+            ..Run::default()
+        });
+        let handle = scene.handle.clone().expect("the scene held the case");
+        assert_eq!(closed.written_text("first_failure"), FAILED, "{closed:?}");
+        assert_eq!(closed.written_text("verdict"), "INCONCLUSIVE");
+        assert_eq!(closed.written_text("status"), "CONTROLLER_LOST");
+        assert_eq!(
+            closed.out,
+            format!("fis-read-latency: INCONCLUSIVE: {FAILED}\n")
+        );
+        assert_eq!(closed.calls, ["ec2 describe-volumes"], "{:?}", closed.calls);
+        assert_eq!(
+            handle.output(b"").map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EBADF)),
+            "the case has ended"
+        );
+        let exit = closed
+            .written()
+            .get("case_exit")
+            .map(kestrike_tools::json::line);
+        if stays {
+            assert_eq!(handle.signals(), ["SIGTERM", "SIGKILL"]);
+            assert_eq!(exit.as_deref(), Some("-9"));
+            assert_eq!(
+                closed.written_text("custody_unknown"),
+                "the lane was killed; its case may still hold the devices"
+            );
+            assert!(closed.marker_text().contains("after the episode"));
+            assert_eq!(
+                closed.written_text("quarantine"),
+                closed.marker_path.display().to_string()
+            );
+            assert_eq!(closed.code(), 4, "{closed:?}");
+        } else {
+            assert!(handle.signals().is_empty(), "{:?}", handle.signals());
+            assert_eq!(exit.as_deref(), Some("1"));
+            assert!(closed.get("custody_unknown").is_none(), "{closed:?}");
+            assert!(closed.marker.is_none(), "the marker that stood is lifted");
+            assert!(closed.get("quarantine").is_none(), "{closed:?}");
+            assert_eq!(closed.code(), 1, "{closed:?}");
+        }
+    }
+}
