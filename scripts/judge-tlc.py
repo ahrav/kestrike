@@ -642,7 +642,7 @@ def span_report(evidence, judged):
     """The `unreached` and `unreached_read` members of a credited report. `judged` names the cases the judgment
     credited, the profile's cases, which its static contract accepted.
 
-    For each kestrike model, the cases of the profile that target it, complete and have no mutation; the model
+    For each model of `SPAN_MODELS`, the cases of the profile that target it, complete and have no mutation; the model
     maps to its unreached spans as `{section, at, text}` entries, or to `<case>: <reason>` when the reader refuses
     a case's log or the log lists a section span outside its module's committed text, naming the first such case by
     name, or when anything else fails, naming the model's first case. A model maps to `<model file>: <reason>`, the
