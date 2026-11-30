@@ -26,3 +26,59 @@ fn a_malformed_tape_is_refused() {
         assert!(Tape::parse(&changed).is_err(), "{changed}");
     }
 }
+
+fn refusal(text: &str) -> String {
+    Tape::parse(text).unwrap_err()
+}
+
+#[test]
+fn a_row_of_another_operation_version_or_offset_is_refused() {
+    let tape = Tape::parse(TAPE).unwrap();
+    let rate = u128::from(tape.rate);
+    for (at, row) in tape.open.iter().enumerate() {
+        let due = at as u128 * 1_000_000 / rate;
+        assert_eq!(row.offset_us.map(u128::from), Some(due));
+    }
+    let (first, second) = (tape.open[0], tape.open[1]);
+    let line = |offset: u64, op: &str, row: &super::timed::Row, version: u64| {
+        let (key, class) = (row.request.key, row.request.class);
+        format!("\n[{offset},\"{op}\",{key},{class},{version}]\n")
+    };
+    let at = second.offset_us.unwrap();
+    let stands = line(at, "get", &second, 1);
+    assert!(TAPE.contains(&stands));
+    for changed in [
+        TAPE.replacen("[null,\"fill\",0,1,1]", "[null,\"get\",0,1,1]", 1),
+        TAPE.replacen("[null,\"fill\",0,1,1]", "[null,\"fill\",0,1,2]", 1),
+        TAPE.replacen(&stands, &line(at, "fill", &second, 1), 1),
+        TAPE.replacen(&stands, &line(at, "get", &second, 2), 1),
+        TAPE.replacen(&stands, &line(at + 1, "get", &second, 1), 1),
+        TAPE.replacen(&stands, &line(u64::MAX, "get", &second, 1), 1),
+        TAPE.replacen(&stands, &line(0, "get", &second, 1), 1),
+    ] {
+        assert_ne!(changed, TAPE);
+        assert!(refusal(&changed).ends_with(": a row"), "{changed}");
+    }
+    let behind = TAPE.rfind("[null,\"get\"").unwrap();
+    let swapped = format!(
+        "{}{}",
+        &TAPE[..behind],
+        TAPE[behind..].replacen("get", "fill", 1)
+    );
+    assert!(refusal(&swapped).ends_with(": a row"));
+    assert_eq!(first.offset_us, Some(0));
+    assert_eq!(refusal(""), "the tape is empty");
+    assert_eq!(refusal("\n"), "line 1: the tape's header");
+}
+
+#[test]
+fn a_header_reads_in_the_generator_spelling_of_control_characters() {
+    let rest = TAPE.split_once('\n').unwrap().1;
+    let header = |kind: &str| {
+        format!("{{\"form\":1,\"kind\":\"{kind}\",\"seed\":7,\"workload_sha256\":\"ab\"}}\n{rest}")
+    };
+    let spelled = "a\\u0009\\u000a\\u0001\\u000d\\u0008\\u000c\\\"\\\\n";
+    let tape = Tape::parse(&header(spelled)).unwrap();
+    assert_eq!(tape.header.kind, "a\t\n\u{1}\r\u{8}\u{c}\"\\n");
+    assert_eq!(refusal(&header("a\\t")), "line 1: the tape's header");
+}

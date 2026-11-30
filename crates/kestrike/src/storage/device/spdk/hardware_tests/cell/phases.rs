@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::ops::Local;
 use super::owner::{
-    CellRig, Cut, OpenRecord, Opened, Shape, Storages, Tenure, clean_stop, open, stop, zero,
+    CellRig, Cut, OpenRecord, Shape, Storages, Tenure, clean_stop, open, stop, zero,
 };
 use super::samples::Samples;
 use super::tape::Tape;
@@ -56,9 +56,22 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         let (record, tenure) = open(self.rig, self.dir, &self.plan.shape, storages);
         let refused = format!("open {} {}", record.open.word(), record.reason_code);
-        let opened = record.open != Opened::Refused;
         opens.push(record);
-        tenure.filter(|_| opened).ok_or_else(|| Cut::new(refused))
+        tenure.ok_or_else(|| Cut::new(refused))
+    }
+
+    fn live<'s, T>(
+        &mut self,
+        tenure: Tenure<'s, 'a, R::Disk>,
+        read: Result<T, Cut>,
+    ) -> Result<(Tenure<'s, 'a, R::Disk>, T), Cut> {
+        match read {
+            Ok(read) => Ok((tenure, read)),
+            Err(cut) => {
+                let _ = stop(self.rig, tenure);
+                Err(cut)
+            }
+        }
     }
 
     fn timed<'s>(
@@ -68,7 +81,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         mode: Mode,
         Span { until_us, cap_us }: Span,
         samples: &mut Samples,
-    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+    ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         let shape = &self.plan.shape;
         let seed = self.tape.header.seed;
         let Some(mut ops) = Local::new(self.rig, self.dir, &mut tenure, seed, &shape.classes)
@@ -92,14 +105,9 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             bounds,
             &mut taken,
         );
+        let ran = ran.and_then(|()| self.now());
         samples.rows(&taken);
-        match ran {
-            Ok(()) => Ok(tenure),
-            Err(cut) => {
-                let _ = stop(self.rig, tenure);
-                Err(cut)
-            }
-        }
+        self.live(tenure, ran)
     }
 
     fn all(&mut self, samples: &mut Samples, opens: &mut Vec<OpenRecord>) -> Result<(), Cut> {
@@ -110,54 +118,68 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         };
         let (tape, plan) = (self.tape, self.plan);
         let closed = Mode::Closed { cycle: false };
+        let spans = plan.steady_s.max(plan.restart_span_s);
+        let steady = tape.rate.checked_mul(plan.steady_s);
+        let enough = (tape.rate.checked_mul(spans))
+            .is_some_and(|rows| rows <= tape.open.len() as u64)
+            && !tape.load.is_empty()
+            && !tape.saturation.is_empty();
+        let classed = (tape.load.iter().chain(&tape.open).chain(&tape.saturation))
+            .all(|row| row.request.class < plan.shape.classes.len());
+        let Some(steady) = steady.filter(|_| enough && classed) else {
+            return Err(Cut::new("tape"));
+        };
         zero(self.rig, self.dir, &plan.shape)?;
         let storages = Storages::default();
         let tenure = self.open(&storages, opens)?;
-        let begin_us = self.now()?;
+        let begin = self.now();
+        let (tenure, begin_us) = self.live(tenure, begin)?;
         samples.begin("load", begin_us, None);
-        let tenure = self.timed(tenure, &tape.load, closed, Span::default(), samples)?;
-        samples.end(self.now()?);
+        let (tenure, end_us) = self.timed(tenure, &tape.load, closed, Span::default(), samples)?;
+        samples.end(end_us);
 
-        let steady = (tape.rate.saturating_mul(plan.steady_s)).min(tape.open.len() as u64);
-        let begin_us = self.now()?;
+        let begin = self.now();
+        let (tenure, begin_us) = self.live(tenure, begin)?;
         samples.begin("steady", begin_us, None);
         let rows = &tape.open[..steady as usize];
-        let tenure = self.timed(
+        let (tenure, end_us) = self.timed(
             tenure,
             rows,
             Mode::Open { begin_us },
             Span::default(),
             samples,
         )?;
-        samples.end(self.now()?);
+        samples.end(end_us);
 
-        let begin_us = self.now()?;
+        let begin = self.now();
+        let (tenure, begin_us) = self.live(tenure, begin)?;
         samples.begin("saturation", begin_us, None);
-        let until = Some(after(begin_us, plan.saturation_s)?);
+        let (tenure, until) = self.live(tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Closed { cycle: true };
-        let tenure = self.timed(
+        let (tenure, end_us) = self.timed(
             tenure,
             &tape.saturation,
             cycle,
             Span {
-                until_us: until,
+                until_us: Some(until),
                 cap_us: None,
             },
             samples,
         )?;
-        samples.end(self.now()?);
+        samples.end(end_us);
         clean_stop(self.rig, self.dir, &plan.shape, tenure)?;
+        drop(storages);
 
         let begin_us = self.now()?;
         let command_us = self.now()?;
         samples.begin("restart", begin_us, Some(command_us));
+        let until = Some(after(command_us, plan.restart_span_s)?);
         let storages = Storages::default();
         let tenure = self.open(&storages, opens)?;
-        let until = Some(after(command_us, plan.restart_span_s)?);
         let replay = Mode::Open {
             begin_us: command_us,
         };
-        let tenure = self.timed(
+        let (tenure, end_us) = self.timed(
             tenure,
             &tape.open,
             replay,
@@ -167,17 +189,18 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             },
             samples,
         )?;
-        samples.end(self.now()?);
+        samples.end(end_us);
         stop(self.rig, tenure)?;
+        drop(storages);
 
         zero(self.rig, self.dir, &plan.shape)?;
         let begin_us = self.now()?;
         let command_us = self.now()?;
         samples.begin("refill", begin_us, Some(command_us));
+        let cap = Some(after(command_us, plan.refill_cap_s)?);
         let storages = Storages::default();
         let tenure = self.open(&storages, opens)?;
-        let cap = Some(after(command_us, plan.refill_cap_s)?);
-        let tenure = self.timed(
+        let (tenure, end_us) = self.timed(
             tenure,
             &tape.load,
             closed,
@@ -187,12 +210,12 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             },
             samples,
         )?;
-        samples.end(self.now()?);
+        samples.end(end_us);
         stop(self.rig, tenure)
     }
 }
 
-/// Runs the five phases from zeroed metadata units. A cut leaves its phase open in the samples and names itself in `cut`; each open's record is kept in order.
+/// The run requires nonempty load and saturation tapes, at least `tape.rate * max(plan.steady_s, plan.restart_span_s)` open rows, and a valid `plan.shape.classes` index in every row. A cut leaves a sample phase open exactly when the cut occurs between `samples.begin` and `samples.end`. `opens` records every open attempt in order, including refusals.
 pub(crate) fn five_phases<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,

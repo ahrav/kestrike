@@ -52,7 +52,7 @@ fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
     }
 }
 
-/// Issues `rows` until none is left to start and none is in flight. A get that misses is answered by a fill of its key at version 1 under the missed request's intended time.
+/// Issues `rows` until none is left to start and none is in flight. A get that misses is answered by a fill of its key at version 1 that starts ahead of `until_us` only: under the missed request's intended time in `Open`, under its own start in `Closed`.
 pub(crate) fn run(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
@@ -67,17 +67,41 @@ pub(crate) fn run(
             .get(request.class)
             .map_or(0, |class| class.body as u64)
     };
+    let open = matches!(mode, Mode::Open { .. });
     let (mut next, mut ids) = (0usize, 0u64);
     let mut answers: VecDeque<(u64, Request)> = VecDeque::new();
     let mut flights: Vec<Flight> = Vec::with_capacity(bounds.concurrency);
     let mut ended = Vec::with_capacity(bounds.concurrency);
+    let mut finish = |flight: Flight, outcome: Outcome, end_us: u64, answers: &mut VecDeque<_>| {
+        let Request { op, key, .. } = flight.request;
+        if (op, outcome) == (Op::Get, Outcome::Miss) {
+            let fill = Request {
+                op: Op::Fill,
+                version: 1,
+                ..flight.request
+            };
+            answers.push_back((flight.intended_us, fill));
+        }
+        samples.push(Sample {
+            intended_us: flight.intended_us,
+            start_us: flight.start_us,
+            end_us,
+            op,
+            key,
+            bytes: body(&flight.request),
+            outcome,
+        });
+    };
     loop {
         if now()? >= bounds.cut_us {
             return Err(Cut::new(bounds.cut));
         }
-        let mut issuing = true;
-        while flights.len() < bounds.concurrency {
+        let (mut issuing, mut started) = (true, 0);
+        while flights.len() < bounds.concurrency && started < bounds.concurrency {
             let at = now()?;
+            if at >= bounds.cut_us {
+                return Err(Cut::new(bounds.cut));
+            }
             issuing = bounds.until_us.is_none_or(|until| at < until);
             if !issuing {
                 break;
@@ -91,7 +115,7 @@ pub(crate) fn run(
                     .map(Some),
             };
             let (intended, request) = if let Some((intended, fill)) = answers.pop_front() {
-                (Some(intended), fill)
+                (open.then_some(intended), fill)
             } else if let Some((due, row)) = row.and_then(|row| Some((due(&row)?, row))) {
                 next += 1;
                 (due, row.request)
@@ -99,49 +123,30 @@ pub(crate) fn run(
                 break;
             };
             let (id, start_us) = (ids, at);
-            let intended_us = intended.unwrap_or(start_us);
-            ids += 1;
-            flights.push(Flight {
+            let flight = Flight {
                 id,
-                intended_us,
+                intended_us: intended.unwrap_or(start_us),
                 start_us,
                 request,
-            });
-            if let Some(outcome) = ops.start(id, request) {
-                ended.push((id, outcome));
+            };
+            ids += 1;
+            started += 1;
+            match ops.start(id, request) {
+                Some(outcome) => finish(flight, outcome, now()?, &mut answers),
+                None => flights.push(flight),
             }
         }
-        if ended.is_empty() {
-            let unissued = row_at(mode, rows, next).is_some();
-            if flights.is_empty() && !(issuing && (unissued || !answers.is_empty())) {
-                return Ok(());
-            }
-            ops.step(&mut ended);
+        let unissued = row_at(mode, rows, next).is_some();
+        if flights.is_empty() && !(issuing && (unissued || !answers.is_empty())) {
+            return Ok(());
         }
+        ops.step(&mut ended);
         let end_us = now()?;
         for (id, outcome) in ended.drain(..) {
             let Some(at) = flights.iter().position(|flight| flight.id == id) else {
                 return Err(Cut::new("an unknown operation ended"));
             };
-            let flight = flights.swap_remove(at);
-            let Request { op, key, .. } = flight.request;
-            if (op, outcome) == (Op::Get, Outcome::Miss) {
-                let fill = Request {
-                    op: Op::Fill,
-                    version: 1,
-                    ..flight.request
-                };
-                answers.push_back((flight.intended_us, fill));
-            }
-            samples.push(Sample {
-                intended_us: flight.intended_us,
-                start_us: flight.start_us,
-                end_us,
-                op,
-                key,
-                bytes: body(&flight.request),
-                outcome,
-            });
+            finish(flights.swap_remove(at), outcome, end_us, &mut answers);
         }
     }
 }
