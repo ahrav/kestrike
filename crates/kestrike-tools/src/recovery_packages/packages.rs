@@ -22,7 +22,7 @@ use crate::text::{Text, text};
 const WARM: &str = "same-host-restart";
 /// The largest repeat count a package interface declares.
 pub const MAX_REPEATS: u64 = 64;
-/// The five kinds of verdict an admitted repeat takes, in the order a receipt lists them.
+/// The five kinds of verdict an admitted repeat takes.
 pub const KINDS: [&str; 5] = [
     "safety",
     "containment",
@@ -282,7 +282,7 @@ fn package_items(
             "package ",
             name,
             " labels its ",
-            python::str_of(given),
+            injection.name(),
             " injection ",
             python::repr(class),
             ", not ",
@@ -301,7 +301,15 @@ fn package_items(
             ", and cold replacement is the actual-volume-loss control"
         )
     })?;
-    let (case_path, case_entry) = one_case(profile, &profile_path, name, role, case)?;
+    let (case_path, case_entry) =
+        one_case(profile, &profile_path, role, case)?.ok_or_else(|| {
+            malformed(text!(
+                "package ",
+                name,
+                " names no one-role, one-case profile running ",
+                case.repr()
+            ))
+        })?;
     let witnesses = member(case_entry, "witnesses", &case_path)?;
     let declared = declares(witnesses, &format!("{case_path}.witnesses"), injection)?;
     need(declared, || {
@@ -340,10 +348,8 @@ fn package_items(
         _ => None,
     };
     let unrun = unrun.ok_or_else(|| malformed(text!("package ", name, " unrun legs")))?;
-    let fresh: Vec<Text> = package_gaps(top.whole, name)?
-        .into_iter()
-        .filter(|item| !open.contains(item))
-        .collect();
+    let mut fresh = package_gaps(top.whole, name)?;
+    fresh.retain(|item| !open.contains(item));
     open.extend(fresh);
     for (leg, why) in unrun.iter() {
         open.push(text!(
@@ -358,23 +364,22 @@ fn package_items(
     Ok(())
 }
 
-/// `one_case` returns the path and the entry of the last case of role `role` in `profile` where every
-/// case of the role has the id `case` and the profile has that one role. A case id stands as a key, so an
-/// id that is an array or an object gives a fault.
+/// `one_case` returns the path and the entry of the last case of role `role_name` in `profile` where every
+/// case of the role has the id `case` and the profile has that one role, or `None`. A case id stands as a
+/// key, so an id that is an array or an object gives a fault.
 fn one_case<'a>(
     profile: Option<&'a Object>,
     profile_path: &str,
-    name: &Text,
-    role: &Text,
+    role_name: &Text,
     case: &Text,
-) -> Result<(String, &'a Object), Refusal> {
+) -> Result<Option<(String, &'a Object)>, Refusal> {
     let roles_path = format!("{profile_path}.roles");
     let roles = match profile.and_then(|profile| profile.get("roles")) {
         Some(roles) => Some(object(roles, &roles_path)?),
         None => None,
     };
-    let role_path = format!("{roles_path}.{role}");
-    let role = match roles.and_then(|roles| roles.get_text(role)) {
+    let role_path = format!("{roles_path}.{role_name}");
+    let role = match roles.and_then(|roles| roles.get_text(role_name)) {
         Some(role) => under(role, &role_path)?,
         None => None,
     };
@@ -399,35 +404,42 @@ fn one_case<'a>(
         last = Some((path, entry));
     }
     let one_role = roles.is_some_and(|roles| roles.len() == 1);
-    match last {
-        Some(last) if alike && one_role => Ok(last),
-        _ => Err(malformed(text!(
-            "package ",
-            name,
-            " names no one-role, one-case profile running ",
-            case.repr()
-        ))),
-    }
+    Ok(last.filter(|_| alike && one_role))
 }
 
 /// `declares` scans `witnesses` for each name of [`WITNESS`] and then for the injection's label, and
 /// returns `Ok(false)` at the first scan that finds no member starting with `observe: <name> `. Each scan
 /// stops at its first such member; a member a scan reaches that is no text gives a fault.
 fn declares(witnesses: &Value, path: &str, injection: Injection) -> Result<bool, Refusal> {
-    let members = python::iterated(witnesses)
-        .ok_or_else(|| fault(format!("{path} cannot be iterated: {}", shown(witnesses))))?;
+    if !matches!(
+        witnesses,
+        Value::Array(_) | Value::Object(_) | Value::String(_)
+    ) {
+        return Err(fault(format!(
+            "{path} cannot be iterated: {}",
+            shown(witnesses)
+        )));
+    }
     for line in WITNESS.into_iter().chain([injection.label()]) {
         let prefix = Text::from(format!("observe: {line} "));
-        let mut found = false;
-        for (at, entry) in members.iter().enumerate() {
-            let Value::String(witness) = entry else {
-                return Err(fault(format!("{path}[{at}] is no text: {}", shown(entry))));
-            };
-            if witness.starts_with(&prefix) {
-                found = true;
-                break;
+        let found = match witnesses {
+            Value::Array(members) => {
+                let mut found = false;
+                for (at, entry) in members.iter().enumerate() {
+                    let Value::String(witness) = entry else {
+                        return Err(fault(format!("{path}[{at}] is no text: {}", shown(entry))));
+                    };
+                    if witness.starts_with(&prefix) {
+                        found = true;
+                        break;
+                    }
+                }
+                found
             }
-        }
+            Value::Object(object) => object.iter().any(|(key, _)| key.starts_with(&prefix)),
+            // A text's members are its single code points, and every prefix holds more than one.
+            _ => false,
+        };
         if !found {
             return Ok(false);
         }
@@ -491,8 +503,9 @@ fn package_gaps(section: &Object, name: &Text) -> Result<Vec<Text>, Refusal> {
     Ok(items)
 }
 
-/// `kinds` holds the verdict of each kind, as [`verdicts`](super::verdicts) gives it; `credit` reads its
-/// values alone, so the caller supplies the members of [`KINDS`].
+/// `credit` is true where `open` and `reasons` are empty, `kinds` holds a member, and every value of
+/// `kinds` equals the text `pass`. `kinds` holds the package's verdict of each kind of [`KINDS`], and
+/// `credit` reads its values alone.
 #[must_use]
 pub fn credit(open: &[Text], reasons: &[Text], kinds: &Object) -> bool {
     let pass = string("pass");
