@@ -1,9 +1,12 @@
-//! Identity and use of the EBS volume's controller, read from the kernel's
-//! device tree while the controller is still on its kernel driver.
+//! Resolution identifies the NVMe controller of the stated device kind in
+//! the kernel's device tree while the controller's kernel driver is bound.
 //!
-//! EBS reports a volume's ID, without its hyphen, as the controller's serial:
-//! `vol-0123` is the controller whose serial reads `vol0123`, padded with
-//! spaces. Resolution reads only directory listings, attribute files and
+//! On an [`IDENTITIES`] row whose serial is the volume ID, EBS reports the
+//! volume's ID, without its hyphen, as the controller's serial: `vol-0123`
+//! identifies the controller whose serial reads `vol0123`, padded with
+//! spaces. On a row whose serial is stated, the operator names the
+//! controller by its serial and the volume ID is the cache's name for it.
+//! Resolution reads only directory listings, attribute files and
 //! symbolic links. The in-use check also reads the mount, swap and process
 //! tables and the device nodes, failing closed when one is unreadable. The
 //! check then opens the namespace's node with `O_EXCL`; this exclusive claim
@@ -28,9 +31,10 @@ use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
-use super::host::{Host, device_number, serial_of};
+use super::host::{Host, device_number, serial_of, volume_id_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
+use crate::failover::identity::is_volume;
 
 /// The EBS controller's PCI vendor and device.
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
@@ -69,7 +73,11 @@ pub(crate) struct IdentityRow {
 }
 
 /// Resolution admits exactly the controller identities listed for each
-/// device kind.
+/// device kind. The EBS identity stands in an `ebs` row and an `hdd` row
+/// with the same serial rule, so on that controller only the stated kind,
+/// and after the bind the recorded kind, tells an `hdd` volume from an
+/// `ebs` one. The `nvme` and `hdd` instance storage rows share a model and
+/// match distinct PCI devices.
 pub(crate) const IDENTITIES: [IdentityRow; 4] = [
     IdentityRow {
         kind: DeviceKind::Ebs,
@@ -170,6 +178,7 @@ pub struct Controller {
     pub nsid: u32,
     pub sector_size: u32,
     pub capacity: u64,
+    /// The kind of the identity row that admitted the controller.
     pub kind: DeviceKind,
     /// The serial resolution found the controller by.
     pub serial: String,
@@ -180,7 +189,9 @@ pub struct Controller {
 /// Why resolution refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdentityError {
-    /// The volume ID is not `vol-` or `vol` followed by hexadecimal digits.
+    /// Resolution requires `vol-` or `vol` followed by hexadecimal digits.
+    /// With a stated serial, the cache requires 1 to 17 lowercase
+    /// hexadecimal digits after the normalized `vol-` prefix.
     VolumeId,
     /// The stated serial fails [`is_serial`].
     SerialGrammar,
@@ -201,9 +212,11 @@ pub enum IdentityError {
         kind: DeviceKind,
         read: Option<(u16, u16)>,
     },
-    /// The operator stated a serial for a row whose serial is the volume ID.
+    /// The operator stated a serial and the matched row's serial is the
+    /// volume ID: the EBS identity, under `ebs` or `hdd`.
     SerialStated { kind: DeviceKind },
-    /// The matched row takes a stated serial and the operator stated none.
+    /// The matched row takes a stated serial and the operator stated none:
+    /// the instance storage model, under `nvme` or `hdd`.
     SerialMissing { kind: DeviceKind },
     /// The controller holds no namespace, or more than one.
     Namespaces(usize),
@@ -275,6 +288,8 @@ impl fmt::Display for IdentityError {
     }
 }
 
+impl std::error::Error for IdentityError {}
+
 impl Host {
     /// The resolver selects the unique controller matching the stated serial
     /// or, if omitted, the volume ID's `vol` form, checks the controller's
@@ -294,6 +309,11 @@ impl Host {
     /// [covers](Self::shown) is unreadable.
     pub fn resolve(&self, device: &DeviceRequest<'_>) -> Result<Controller, IdentityError> {
         let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
+        // A stated serial identifies the controller, so resolution validates
+        // the volume ID as a cache name.
+        if device.serial.is_some() && !volume_id_of(device.volume).is_some_and(|v| is_volume(&v)) {
+            return Err(IdentityError::VolumeId);
+        }
         let serial = match device.serial {
             Some(stated) if is_serial(stated) => stated.to_owned(),
             Some(_) => return Err(IdentityError::SerialGrammar),
@@ -329,14 +349,14 @@ impl Host {
         let kind = device.kind;
         let rows = self.identity_rows();
         let model = identity(&controller.join("model"));
-        let modelled: Vec<_> = (rows.iter())
+        let mut modelled = (rows.iter())
             .filter(|row| row.kind == kind && Some(row.identity.model) == model.as_deref())
-            .collect();
-        if modelled.is_empty() {
+            .peekable();
+        if modelled.peek().is_none() {
             return Err(IdentityError::KindModel { kind, read: model });
         }
         let pci = self.pci_id(&bdf);
-        let row = (modelled.into_iter())
+        let row = modelled
             .find(|row| Some(row.identity.pci) == pci)
             .ok_or(IdentityError::KindPci { kind, read: pci })?;
         match (row.serial, device.serial) {
@@ -392,7 +412,7 @@ impl Host {
     /// the file's text less the one newline the kernel prints after the
     /// fixed-width field and the trailing spaces that pad a shorter value to
     /// the field's width. Every other character is part of the value that
-    /// resolution compares with the volume's serial or the expected model,
+    /// resolution compares with the lookup serial or a row's model,
     /// leading whitespace and a tab or no-break space before the padding
     /// included. `None` for an unreadable file or bytes outside UTF-8.
     fn identity_field(path: &Path) -> Option<String> {

@@ -1,6 +1,6 @@
-//! Binding and release of the EBS controller and the dataplane ENI, through
-//! the kernel's per-device PCI driver files, under the owner lock of the
-//! invoked state directory.
+//! The module binds and releases the NVMe controller and the dataplane ENI
+//! through the kernel's per-device PCI driver files while holding the owner
+//! lock of the invoked state directory.
 //!
 //! Bind checks the write-combining module before either device moves, and
 //! records each device's original driver and override, and the ENI's
@@ -125,8 +125,12 @@ pub enum BindError {
     /// or boot; or another owner's given state directory, or the mappings
     /// file in it, is unreadable or malformed.
     Mappings(MappingsError),
-    /// The recorded address no longer has its device's PCI identity, or sits
-    /// on a driver other than `vfio-pci`, the recorded original driver, or none.
+    /// Release checks the PCI vendor and device IDs at the recorded address:
+    /// a controller's must equal the recorded pair, which a row of the
+    /// recorded kind must hold, and an ENI's must be a supported ENA pair.
+    /// Release accepts three driver states there: unbound, bound to
+    /// `vfio-pci`, or bound to the recorded original driver. A mismatch
+    /// yields `NotRecorded`.
     NotRecorded(DeviceState),
     /// The ENI's device did not return under its MAC after release, so its network state was not restored.
     Network(DeviceState),
@@ -204,8 +208,9 @@ impl VfioUnbind<'_> {
 /// The validation [`Binder::release`] applies before it restores a device;
 /// `kestrike-inspect` prints it with every report.
 pub const RELEASE_SCOPE: &str = "kestrike-bind release revalidates the recorded BDF, the host's \
-instance and boot identity, the module manifest, the PCI vendor and device ID against the record and \
-the identity table of the recorded kind, the driver state and the guards, and refuses a device another given owner's state directory records; a controller on \
+instance and boot identity, the module manifest, the controller's PCI vendor and device ID against the \
+record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
+supported ENA IDs, the driver state and the guards, and refuses a device another given owner's state directory records; a controller on \
 vfio-pci reports no NVMe serial, so release identifies the volume by those facts alone";
 
 /// Binds and releases the configured controller and dataplane ENI.

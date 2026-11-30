@@ -3,8 +3,11 @@
 use std::fmt;
 
 /// What the operator states a device is: an EBS volume, an instance storage
-/// NVMe device or a rotating disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// NVMe device or a rotating disk. Binding requires the controller identity
+/// to match a row for the stated kind, and records the kind. `Debug` and
+/// `Display` both write the lowercase name the mappings file and `--kind`
+/// use.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeviceKind {
     Ebs,
     Nvme,
@@ -33,6 +36,12 @@ impl fmt::Display for DeviceKind {
     }
 }
 
+impl fmt::Debug for DeviceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// The width of the NVMe Identify serial field, the longest serial an
 /// operator may state.
 const SERIAL_MAX: usize = 20;
@@ -46,6 +55,10 @@ pub fn is_serial(text: &str) -> bool {
             .all(|byte| (b'!'..=b'~').contains(&byte) && byte != b'=')
 }
 
+/// `volume` is the cache's name for the device. On a row whose serial is
+/// the volume ID, `volume` also finds the controller. On a row whose serial
+/// is stated, `serial` finds the controller and the bind records `volume`
+/// as the operator gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceRequest<'r> {
     pub kind: DeviceKind,
@@ -54,6 +67,7 @@ pub struct DeviceRequest<'r> {
 }
 
 impl<'r> DeviceRequest<'r> {
+    /// `kind` defaults to `ebs`.
     pub fn stated(kind: Option<DeviceKind>, volume: &'r str, serial: Option<&'r str>) -> Self {
         Self {
             kind: kind.unwrap_or(DeviceKind::Ebs),
