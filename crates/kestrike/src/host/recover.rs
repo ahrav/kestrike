@@ -48,7 +48,8 @@ use crate::failover::records::{
     Execution, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Exited, Phase, RecordedRole, RecoveryRefusal, RecoveryStatus, VolumeEntry, held_tenure,
+    Ended as Exited, Phase, RecordedRole, RecoveryNext, RecoveryRefusal, RecoveryStatus,
+    VolumeEntry, held_tenure,
 };
 use crate::failover::restart::{self, Check, Local, LocalSource};
 use crate::failover::retire::Target;
@@ -933,7 +934,10 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
     }
 }
 
-fn single_exit(refused: &single_reach::Refused, role: Role) -> (Exit, Option<RecoveryRefusal>) {
+pub(crate) fn single_exit(
+    refused: &single_reach::Refused,
+    role: Role,
+) -> (Exit, Option<RecoveryRefusal>) {
     use single_reach::SingleReachCheck as C;
     let parked = Exit::Refused(Refusal::SingleReach(refused.check.clone()));
     let rerun = match (role, refused.recovery) {
@@ -941,6 +945,7 @@ fn single_exit(refused: &single_reach::Refused, role: Role) -> (Exit, Option<Rec
         _ => Exit::Rerun(Rerun::Unactivated),
     };
     let exit = match &refused.check {
+        C::Persist(AdmissionError::Retained) => parked,
         C::Deposed | C::Superseded => Exit::Deposed,
         C::Records(_) | C::Reach(_) | C::Fresh | C::Restart | C::Local(Local::Unreadable) => {
             Exit::Rerun(Rerun::Records)
@@ -967,5 +972,11 @@ fn single_exit(refused: &single_reach::Refused, role: Role) -> (Exit, Option<Rec
         | C::Confirm(_)
         | C::Named => rerun,
     };
-    (exit, Some(RecoveryRefusal::from(refused)))
+    let next = match exit {
+        Exit::Held { .. } => RecoveryNext::Hold,
+        Exit::Rerun(Rerun::Unactivated) => RecoveryNext::Restart,
+        _ => RecoveryNext::Stop,
+    };
+    let refusal = RecoveryRefusal::of_single_reach(refused, next);
+    (exit, Some(refusal))
 }

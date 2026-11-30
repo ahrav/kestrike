@@ -336,6 +336,48 @@ fn fresh_records_persist_refuses_each_mismatch_before_writing() {
     }
 }
 
+pub(crate) fn marker_files(setup: &Setup) -> usize {
+    fs::read_dir(&setup.state)
+        .unwrap()
+        .filter(|entry| {
+            let name = entry.as_ref().unwrap().file_name();
+            name.to_string_lossy()
+                .starts_with(super::authority::REFUSAL_PREFIX)
+        })
+        .count()
+}
+
+#[test]
+fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observation() {
+    let rows = [
+        (super::DeviceKind::Nvme, (0x1d0f, 0xcd01), None, true),
+        (super::DeviceKind::Hdd, (0x1d0f, 0xcd02), Some(true), true),
+        (super::DeviceKind::Ebs, (0x1d0f, 0x8061), None, false),
+        (super::DeviceKind::Hdd, (0x1d0f, 0x8061), Some(true), false),
+        (super::DeviceKind::Hdd, (0x1d0f, 0x8061), Some(false), true),
+    ];
+    for (kind, pci, deletion, admitted) in rows {
+        let setup = Setup::new();
+        let mut written = mappings_tests::sample(None);
+        let nvme = written.nvme.as_mut().unwrap();
+        (nvme.kind, nvme.pci) = (kind, pci);
+        written.write(&setup.state.join("mappings")).unwrap();
+        let assignment = Assignment {
+            delete_on_termination: deletion,
+            ..sample()
+        };
+        let prepared = setup
+            .lock
+            .prepare_verified(setup.host(), &Placement, verified(&assignment))
+            .map(drop);
+        let expected = match admitted {
+            true => Ok(()),
+            false => Err(AdmissionError::DeleteOnTermination),
+        };
+        assert_eq!(prepared, expected, "{kind:?} {pci:?} {deletion:?}");
+    }
+}
+
 pub(crate) fn marker_path(setup: &Setup, record: &LocalRecord) -> PathBuf {
     setup.state.join(super::authority::refusal_name(
         record.binding(),

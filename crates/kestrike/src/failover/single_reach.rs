@@ -2,9 +2,20 @@
 //! host alone reaches.
 //!
 //! - MintAfterBump (I3): each sequence mints its fencing value from the driver's live statement after its own bump is
-//!   acknowledged. Session creation requires that acknowledgment.
+//!   acknowledged. Session creation requires that acknowledgment
+//!   (`tests::negative_control_a_restart_that_mints_from_its_first_read_with_no_bump`).
 //! - BoundTenure (I5): the acknowledged bump records the holder's instance and the caller's execution incarnation in
-//!   the write that raises `E`.
+//!   the write that raises `E` (`tests::a_single_reach_restart_mints_behind_its_bound_bump_and_fences_every_page`).
+//! - ReachAgrees: each sequence ends with `SingleReachCheck::Statement` when the driver's statement differs from
+//!   `Statement::SingleReach`. The restart reads the statement after its ready wait and before its bump; the fresh
+//!   sequence reads the seam's build before its bump and the live statement at `E = 1`
+//!   (`tests::each_pair_of_reach_and_statement_ends_with_the_sequences_code`).
+//! - FenceBeforeFill (I2): each sequence returns success only after every coverage page holds a fence of its session
+//!   (`tests::the_restart_crash_table_reaches_fb_again_from_the_e_it_reads`).
+//! - EndsWithItsCode: a refusal ends the incarnation with its code; the next start runs the fresh sequence at `E = 0`
+//!   and the restart sequence at `E > 0`, which mints the next session's fencing value after its own bump is
+//!   acknowledged (NoEpochReuse)
+//!   (`tests::the_fresh_crash_table_runs_fresh_at_e_zero_and_the_restart_at_e_one_with_no_marker`).
 
 use sha2::{Digest, Sha256};
 
@@ -57,9 +68,9 @@ pub trait Device {
 
     fn start(&mut self) -> Result<(), Start>;
 
-    fn ready(&mut self) -> Result<Statement, Failed>;
+    fn ready(&mut self, own: Pair) -> Result<Statement, Failed>;
 
-    fn mint(&self, own: Pair) -> Option<Fenced>;
+    fn mint(&self, session: &Session, own: Pair) -> Option<Fenced>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,11 +116,11 @@ impl From<Start> for SingleReachCheck {
 }
 
 pub fn execution(observable: &[u8]) -> Execution {
-    let mut bytes = [0; EXECUTION];
-    match <[u8; EXECUTION]>::try_from(observable) {
-        Ok(exact) => bytes = exact,
-        Err(_) => bytes.copy_from_slice(&Sha256::digest(observable)[..EXECUTION]),
-    }
+    let bytes = <[u8; EXECUTION]>::try_from(observable).unwrap_or_else(|_| {
+        let mut prefix = [0; EXECUTION];
+        prefix.copy_from_slice(&Sha256::digest(observable)[..EXECUTION]);
+        prefix
+    });
     Execution::new(bytes)
 }
 
@@ -146,14 +157,17 @@ impl Restart<'_> {
         }
         let own = restart::bound(&self.holder, local, &volume)
             .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
-        connect(device).map_err(refuse)?;
-        let (session, committed) = bump(client, &shard, self.binding(), read)?;
+        connect(device, own).map_err(refuse)?;
+        let binding = binding(&self.holder, self.execution);
+        let (session, committed) = bump(client, &shard, binding, read)?;
         let target = session.target();
         let bumped = |check| Refused {
             check,
             recovery: Some(target),
         };
-        let fenced = device.mint(own).ok_or(bumped(SingleReachCheck::Mint))?;
+        let fenced = device
+            .mint(&session, own)
+            .ok_or(bumped(SingleReachCheck::Mint))?;
         let attach = volume.pinned_attach(self.holder.host, own);
         let restarted = Restarted::complete(
             client,
@@ -164,12 +178,12 @@ impl Restart<'_> {
         .map_err(|refused| bumped(SingleReachCheck::Coverage(refused)))?;
         Ok((restarted, committed.value().label))
     }
+}
 
-    fn binding(&self) -> TenureBinding {
-        TenureBinding {
-            instance: self.holder.instance,
-            execution: self.execution,
-        }
+fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
+    TenureBinding {
+        instance: holder.instance,
+        execution,
     }
 }
 
@@ -179,10 +193,11 @@ fn records<S: Store, L: WatermarkLog>(
     holder: &Holder,
     reach: Reach,
 ) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
-    let unread = |error| Refused {
-        check: SingleReachCheck::Records(error),
+    let refuse = |check| Refused {
+        check,
         recovery: None,
     };
+    let unread = |error| refuse(SingleReachCheck::Records(error));
     let volume = client
         .read::<VolumeRecord>(Key::Volume(holder.volume))
         .map_err(unread)?;
@@ -190,14 +205,10 @@ fn records<S: Store, L: WatermarkLog>(
         .read::<ShardRecord>(Key::Shard(shard))
         .map_err(unread)?;
     let record = shard.value();
-    let refuse = |check| Refused {
-        check,
-        recovery: None,
-    };
     if record.active != holder.volume || record.owner != holder.host {
         return Err(refuse(SingleReachCheck::Deposed));
     }
-    if record.reach != reach {
+    if reach == Reach::Shared || record.reach != reach {
         return Err(refuse(SingleReachCheck::Reach(record.reach)));
     }
     Ok((shard, volume))
@@ -217,9 +228,13 @@ fn judge(
     exhausted(shard).map_err(SingleReachCheck::Exhausted)
 }
 
-fn connect(device: &mut impl Device) -> Result<(), SingleReachCheck> {
+fn connect(device: &mut impl Device, own: Pair) -> Result<(), SingleReachCheck> {
+    let built = device.built();
+    if built != Statement::SingleReach {
+        return Err(SingleReachCheck::Statement(built));
+    }
     device.start().map_err(SingleReachCheck::from)?;
-    let ready = device.ready();
+    let ready = device.ready(own);
     #[cfg(test)]
     let ready = match tests::planted(tests::Plant::AcceptsUnready) {
         true => ready.or(Ok(Statement::SingleReach)),
@@ -330,20 +345,19 @@ impl Fresh {
         }
         #[cfg(test)]
         if tests::planted(tests::Plant::ConnectBeforeBump) {
-            let _ = connect(device);
+            let _ = connect(device, own);
         }
-        let binding = TenureBinding {
-            instance: self.holder.instance,
-            execution: self.execution,
-        };
+        let binding = binding(&self.holder, self.execution);
         let (session, committed) = bump(client, shard, binding, read)?;
         let own_target = session.target();
         let refuse = |check| Refused {
             check,
             recovery: Some(own_target),
         };
-        connect(device).map_err(refuse)?;
-        let fenced = device.mint(own).ok_or(refuse(SingleReachCheck::Mint))?;
+        connect(device, own).map_err(refuse)?;
+        let fenced = device
+            .mint(&session, own)
+            .ok_or(refuse(SingleReachCheck::Mint))?;
         let confirmed = self
             .confirm(client, own_target, &committed)
             .map_err(refuse)?;

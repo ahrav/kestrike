@@ -11,7 +11,7 @@ use crate::failover::records::ShardRecord;
 use crate::failover::restart::{self, Check};
 use crate::failover::single_reach::SingleReachCheck;
 use crate::failover::single_reach::tests::{
-    execution_bytes, fenced_under, fresh_store, instance, restart_store, single,
+    execution_bytes, fenced_under, fresh_store, instance, reaches, restart_store, single,
 };
 use crate::storage::BufferArena;
 use crate::storage::device::sim::{Media, SimControl, SimDisk, media, sim_attached};
@@ -101,7 +101,13 @@ fn shard_now(store: &Shared) -> ShardRecord {
 
 #[test]
 fn a_single_reach_owner_restarts_and_crashes_back_to_the_fencing_boundary_with_no_operator() {
-    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    for reach in reaches() {
+        owner_restarts_back_to_the_boundary(reach);
+    }
+}
+
+fn owner_restarts_back_to_the_boundary(reach: crate::failover::records::Reach) {
+    let record = single(crate::failover::restart::tests::shard_record(3), reach);
     let store = restart_store(record);
     let device = media(MEDIA);
     let arena = arena_with(16, 9);
@@ -144,8 +150,14 @@ fn a_single_reach_owner_restarts_and_crashes_back_to_the_fencing_boundary_with_n
 
 #[test]
 fn a_single_reach_fresh_owner_reaches_the_boundary_and_a_stop_behind_its_bump_restarts() {
+    for reach in reaches() {
+        fresh_owner_reaches_the_boundary(reach);
+    }
+}
+
+fn fresh_owner_reaches_the_boundary(reach: crate::failover::records::Reach) {
     let arena = arena_with(16, 9);
-    let record = single(fresh_tests::shard_record(0), instance());
+    let record = single(fresh_tests::shard_record(0), reach);
     let store = fresh_store(record);
     let device = media(MEDIA);
     let (recovery, control) = recovered(&store, (&device, true), &arena);
@@ -248,4 +260,67 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
     );
     assert!(matches!(fencer.release(), Release::Unconnected));
     assert_eq!(shard_now(&store), record);
+}
+
+#[test]
+fn each_single_reach_refusal_ends_its_incarnation_with_one_exit_and_one_next_step() {
+    use crate::failover::report::{RecoveryKind, RecoveryNext, RecoveryStatus};
+    use crate::failover::single_reach::tests::single_exit_samples;
+    let shard = crate::failover::restart::tests::shard_record(3);
+    let target = crate::failover::retire::Target::of(&shard);
+    let mut parked = 0;
+    for (check, class) in single_exit_samples() {
+        for role in [Role::Restart, Role::Fresh] {
+            let refused = crate::failover::single_reach::Refused {
+                check: check.clone(),
+                recovery: Some(target),
+            };
+            let (exit, refusal) = super::recover::single_exit(&refused, role);
+            let (expected, next) = match (class, role) {
+                ("deposed", _) => (Exit::Deposed, RecoveryNext::Stop),
+                ("records", _) => (Exit::Rerun(Rerun::Records), RecoveryNext::Stop),
+                ("parks", _) => (
+                    Exit::Refused(super::Refusal::SingleReach(check.clone())),
+                    RecoveryNext::Stop,
+                ),
+                (_, Role::Restart) => (Exit::Held { recovery: target }, RecoveryNext::Hold),
+                _ => (Exit::Rerun(Rerun::Unactivated), RecoveryNext::Restart),
+            };
+            assert_eq!(exit, expected, "{check:?} {role:?}");
+            parked += usize::from(exit.parks());
+            let mut status = RecoveryStatus::NO_ATTEMPT;
+            status.start(RecoveryKind::Restart, 0);
+            status.refuse(refusal.expect("the refusal's class"));
+            assert_eq!(status.recovery(0).next, Some(next), "{check:?} {role:?}");
+        }
+    }
+    assert!(parked > 0);
+}
+
+#[test]
+fn a_single_reach_restart_over_a_reserving_fencer_refuses_its_statement_before_the_bump() {
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let device = media(MEDIA);
+    let arena = arena_with(16, 9);
+    let own = crate::failover::restart::tests::own();
+    let (disk, control) = disk_over(&device, true, own);
+    let gate = HostGate::qualified();
+    let clock = ZeroClock;
+    let mut fencer = Fencer::new(&gate, move || Ok((disk, own)), limits(), &arena, &clock);
+    let refused = super::inputs::single_restart(&inputs(), &[], (instance(), execution_bytes()))
+        .run(
+            &mut client(&store),
+            &crate::failover::restart::tests::sample(),
+            &mut fencer,
+        )
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::Statement(crate::failover::single_reach::Statement::Limits)
+    );
+    assert_eq!(shard_now(&store), record, "no bump");
+    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert_eq!(medium(&control), 0);
 }

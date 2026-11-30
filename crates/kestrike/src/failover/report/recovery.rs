@@ -190,13 +190,9 @@ impl From<&takeover::Refused> for RecoveryRefusal {
     }
 }
 
-impl From<&single_reach::Refused> for RecoveryRefusal {
-    fn from(refused: &single_reach::Refused) -> Self {
-        let (check, store, hold) = single_reach_check(&refused.check);
-        let next = match hold {
-            true => RecoveryNext::Hold,
-            false => RecoveryNext::Stop,
-        };
+impl RecoveryRefusal {
+    pub(crate) fn of_single_reach(refused: &single_reach::Refused, next: RecoveryNext) -> Self {
+        let (check, store) = single_reach_check(&refused.check);
         Self {
             check,
             next,
@@ -208,30 +204,30 @@ impl From<&single_reach::Refused> for RecoveryRefusal {
 
 fn single_reach_check(
     check: &single_reach::SingleReachCheck,
-) -> (RecoveryCheck, Option<&StoreError>, bool) {
+) -> (RecoveryCheck, Option<&StoreError>) {
     use RecoveryCheck as R;
     use single_reach::SingleReachCheck as C;
     match check {
-        C::Records(error) => (R::Records, Some(error), false),
-        C::Deposed => (R::Deposed, None, false),
-        C::Reach(_) => (R::Records, None, false),
-        C::Fresh => (R::Fresh, None, false),
-        C::Restart => (R::Restart, None, false),
-        C::Volume(_) => (R::Volume, None, false),
-        C::Exhausted(_) => (R::Exhausted, None, false),
-        C::SuffixOnly => (R::SuffixOnly, None, false),
-        C::Origin => (R::Origin, None, false),
-        C::Local(_) => (R::Local, None, false),
-        C::EnrollRefused(_) => (R::EnrollRefused, None, false),
-        C::Superseded => (R::Superseded, None, false),
-        C::Persist(_) => (R::Persist, None, true),
-        C::EnrollWrite(error) => (R::EnrollWrite, Some(error), true),
-        C::Driver(_) | C::Attach(_) | C::Statement(_) => (R::Driver, None, true),
-        C::Ready(_) | C::Mint => (R::Ready, None, true),
-        C::Bump(error) => (R::Bump, Some(error), true),
-        C::Confirm(error) => (R::Confirm, Some(error), true),
-        C::Named => (R::Named, None, true),
-        C::Coverage(refused) => (R::Coverage, fence_store(refused), true),
+        C::Records(error) => (R::Records, Some(error)),
+        C::Deposed => (R::Deposed, None),
+        C::Reach(_) => (R::Records, None),
+        C::Fresh => (R::Fresh, None),
+        C::Restart => (R::Restart, None),
+        C::Volume(_) => (R::Volume, None),
+        C::Exhausted(_) => (R::Exhausted, None),
+        C::SuffixOnly => (R::SuffixOnly, None),
+        C::Origin => (R::Origin, None),
+        C::Local(_) => (R::Local, None),
+        C::EnrollRefused(_) => (R::EnrollRefused, None),
+        C::Superseded => (R::Superseded, None),
+        C::Persist(_) => (R::Persist, None),
+        C::EnrollWrite(error) => (R::EnrollWrite, Some(error)),
+        C::Driver(_) | C::Attach(_) | C::Statement(_) => (R::Driver, None),
+        C::Ready(_) | C::Mint => (R::Ready, None),
+        C::Bump(error) => (R::Bump, Some(error)),
+        C::Confirm(error) => (R::Confirm, Some(error)),
+        C::Named => (R::Named, None),
+        C::Coverage(refused) => (R::Coverage, fence_store(refused)),
     }
 }
 

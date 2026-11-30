@@ -559,8 +559,8 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> fresh::Device for Fencer
     }
 }
 
-fn statement<D: Disk>(disk: &D, pair: Pair) -> Statement {
-    let single = disk.single_reach().is_some_and(|reach| reach.own() == pair);
+fn statement<D: Disk>(disk: &D, pair: Pair, own: Pair) -> Statement {
+    let single = pair == own && disk.single_reach().is_some_and(|reach| reach.own() == pair);
     Statement::of(disk.reservation_limits().is_some(), single)
 }
 
@@ -578,32 +578,32 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
         self.connect()
     }
 
-    /// In `Mode::SingleReach`, `Statement::SingleReach` moves a `Connected` fencer to `Stated`; every other
-    /// statement leaves the fencer `Connected`, so `mint` returns `None`.
-    fn ready(&mut self) -> Result<Statement, Failed> {
+    /// In `Mode::SingleReach`, `Statement::SingleReach` moves a `Connected` fencer to `Stated`, and any other
+    /// statement returns a `Stated` fencer to `Connected`, where `mint` returns `None`.
+    fn ready(&mut self, own: Pair) -> Result<Statement, Failed> {
         let stated = match &self.state {
             State::Connected { disk, pair } | State::Stated { disk, pair } => {
-                statement(disk, *pair)
+                statement(disk, *pair, own)
             }
             _ => return Err(Failed(None)),
         };
         let admitted = stated == Statement::SingleReach && matches!(self.mode, Mode::SingleReach);
-        if admitted && matches!(self.state, State::Connected { .. }) {
-            let State::Connected { disk, pair } =
-                std::mem::replace(&mut self.state, State::Unconnected(None))
-            else {
-                unreachable!("the state was connected above")
-            };
-            self.state = State::Stated { disk, pair };
-        }
+        self.state = match std::mem::replace(&mut self.state, State::Unconnected(None)) {
+            State::Connected { disk, pair } if admitted => State::Stated { disk, pair },
+            State::Stated { disk, pair } if !admitted => State::Connected { disk, pair },
+            other => other,
+        };
         Ok(stated)
     }
 
-    fn mint(&self, own: Pair) -> Option<Fenced> {
+    fn mint(&self, _: &crate::storage::Session, own: Pair) -> Option<Fenced> {
         let State::Stated { disk, pair } = &self.state else {
             return None;
         };
-        let reach = disk.single_reach().filter(|reach| reach.own() == own)?;
-        (*pair == own).then(|| Fenced::single_reach(&reach, own))
+        if statement(disk, *pair, own) != Statement::SingleReach {
+            return None;
+        }
+        let reach = disk.single_reach()?;
+        Some(Fenced::single_reach(&reach, own))
     }
 }
