@@ -42,7 +42,13 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
         .and_then(|meta| regular(meta.file_type()))
         .and_then(|()| File::open(path))
         .and_then(|file| {
-            regular(file.metadata()?.file_type())?;
+            let meta = file.metadata()?;
+            regular(meta.file_type())?;
+            if meta.len() > limit {
+                return Err(io::Error::other(format!(
+                    "the file is longer than {limit} bytes"
+                )));
+            }
             file.take(limit.saturating_add(1)).read_to_end(&mut bytes)
         });
     match read {

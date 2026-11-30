@@ -27,6 +27,8 @@ use super::sha256;
 
 pub const FORM: u64 = 1;
 
+pub const LINE_MAX_BYTES: usize = 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhaseName {
     Load,
@@ -109,6 +111,7 @@ pub enum Problem {
     CommandBeforeBegin,
     NoLineFeed,
     Space,
+    LongLine,
 }
 
 impl Problem {
@@ -162,15 +165,13 @@ impl fmt::Display for Refusal {
                 )
             }
             Problem::BeforePrevious => {
-                write!(
-                    f,
-                    "holds a begin_us or command_us before the previous end_us"
-                )
+                write!(f, "holds a begin_us before the previous end_us")
             }
             Problem::CommandAfterEnd => write!(f, "holds a command_us after its phase's end_us"),
             Problem::CommandBeforeBegin => write!(f, "holds a command_us before its begin_us"),
             Problem::NoLineFeed => write!(f, "ends with no line feed"),
             Problem::Space => write!(f, "holds white space around its value"),
+            Problem::LongLine => write!(f, "is longer than {LINE_MAX_BYTES} bytes"),
         }
     }
 }
@@ -375,6 +376,9 @@ fn unanswered_fill(phase: &Phase) -> Option<usize> {
 
 fn value(line: &[u8], number: usize) -> Result<Value, Refusal> {
     let refuse = |problem: Problem| problem.at(number);
+    if line.strip_suffix(b"\n").unwrap_or(line).len() > LINE_MAX_BYTES {
+        return Err(refuse(Problem::LongLine));
+    }
     let body = line
         .strip_suffix(b"\n")
         .ok_or(refuse(Problem::NoLineFeed))?;

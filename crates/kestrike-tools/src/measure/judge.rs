@@ -87,7 +87,7 @@ impl Verdict {
         {
             let note = format!(
                 "{}: left out; the targets file holds no such target",
-                id(name)
+                quoted(&id(name))
             );
             self.notes.push(note);
         }
@@ -150,6 +150,7 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
         lines: Vec::new(),
         notes: Vec::new(),
     };
+    let span_end = span_end(workload, restart);
     for phase in &phases {
         let count = |outcome| {
             phase
@@ -159,34 +160,45 @@ fn judge_within(workload: &Workload, samples: &Samples, cap: u64) -> Result<Verd
                 .count()
         };
         let (refused, error) = (count(Outcome::Refused), count(Outcome::Error));
-        tally.notes.push(format!(
-            "phase {}: {refused} refused and {error} error rows count for no measure",
-            phase.name().word()
-        ));
+        let word = phase.name().word();
+        let note = match phase.name() {
+            PhaseName::Restart => {
+                let fetched = phase.rows().iter().filter(|row| {
+                    row.op() == Op::Fill
+                        && matches!(row.outcome(), Outcome::Refused | Outcome::Error)
+                        && u128::from(row.end_us()) <= span_end
+                });
+                format!(
+                    "phase {word}: {refused} refused and {error} error rows; the {} of them that are \
+                     fills ending inside the span count for origin-load alone, the others for no measure",
+                    fetched.count()
+                )
+            }
+            _ => format!(
+                "phase {word}: {refused} refused and {error} error rows count for no measure"
+            ),
+        };
+        tally.notes.push(note);
     }
     let latency = |row: &Row| row.end_us() - row.intended_us();
-    let mut all: Vec<u64> = hits(steady).map(latency).collect();
-    all.sort_unstable();
+    let large = workload.large_object_bytes();
+    let steady_hits = || hits(steady).map(latency);
+    let large_hits = || hits(steady).filter(|row| row.bytes() == large).map(latency);
+    let all = tally.sorted("hit-latency-p50", steady_hits)?;
     for (name, q) in [
         ("hit-latency-p50", P50),
         ("hit-latency-p90", P90),
         ("hit-latency-p99", P99),
     ] {
-        tally.quantile(name, q, steady, &all)?;
+        tally.quantile(name, q, steady, &all);
     }
-    let large = workload.large_object_bytes();
-    let mut large_hits: Vec<u64> = hits(steady)
-        .filter(|row| row.bytes() == large)
-        .map(latency)
-        .collect();
-    large_hits.sort_unstable();
-    tally.quantile("hit-latency-large-p99", P99, steady, &large_hits)?;
-    let mut fills: Vec<u64> = acked(steady).map(latency).collect();
-    fills.sort_unstable();
-    tally.quantile("fill-latency-p99", P99, steady, &fills)?;
-    tally.throughput("hit-throughput", saturation, hits(saturation).collect())?;
-    tally.throughput("fill-throughput", load, acked(load).collect())?;
-    tally.restarted(workload, restart)?;
+    let large_sorted = tally.sorted("hit-latency-large-p99", large_hits)?;
+    tally.quantile("hit-latency-large-p99", P99, steady, &large_sorted);
+    let fills = tally.sorted("fill-latency-p99", || acked(steady).map(latency))?;
+    tally.quantile("fill-latency-p99", P99, steady, &fills);
+    tally.throughput("hit-throughput", saturation, || hits(saturation))?;
+    tally.throughput("fill-throughput", load, || acked(load))?;
+    tally.restarted(workload, restart, span_end)?;
     tally.refilled(workload, refill)?;
     Ok(Verdict {
         measures: &MEASURES,
@@ -211,6 +223,13 @@ struct Tally {
     notes: Vec<String>,
 }
 
+fn span_end(workload: &Workload, restart: &Phase) -> u128 {
+    let command = restart
+        .command_us()
+        .expect("a restart phase holds command_us");
+    u128::from(command) + u128::from(workload.restart_span_s()) * MICROS
+}
+
 impl Tally {
     fn counted(&self, measure: &'static str, count: usize) -> Result<(), Refusal> {
         match count as u64 > self.cap {
@@ -219,19 +238,23 @@ impl Tally {
         }
     }
 
-    fn quantile(
-        &mut self,
+    fn sorted<I: Iterator<Item = u64>>(
+        &self,
         name: &'static str,
-        q: Quantile,
-        phase: &Phase,
-        sorted: &[u64],
-    ) -> Result<(), Refusal> {
-        self.counted(name, sorted.len())?;
+        values: impl Fn() -> I,
+    ) -> Result<Vec<u64>, Refusal> {
+        self.counted(name, values().count())?;
+        let mut sorted: Vec<u64> = values().collect();
+        sorted.sort_unstable();
+        Ok(sorted)
+    }
+
+    fn quantile(&mut self, name: &'static str, q: Quantile, phase: &Phase, sorted: &[u64]) {
         if sorted.is_empty() {
             let word = phase.name().word();
             self.notes
                 .push(format!("{name}: phase {word} holds no counting row"));
-            return Ok(());
+            return;
         }
         let n = sorted.len() as u64;
         let ranks = bounds::ranks(n, q);
@@ -242,7 +265,7 @@ impl Tally {
                 self.notes.push(format!(
                     "{name}: {n} rows give no {side} order rank at 95 percent"
                 ));
-                return Ok(());
+                return;
             }
         };
         let at = |rank: u64| u128::from(sorted[rank as usize - 1]);
@@ -254,18 +277,18 @@ impl Tally {
             at(low),
             at(high),
         ));
-        Ok(())
     }
 
-    fn throughput(
+    fn throughput<'r, I: Iterator<Item = &'r Row>>(
         &mut self,
         name: &'static str,
         phase: &Phase,
-        rows: Vec<&Row>,
+        rows: impl Fn() -> I,
     ) -> Result<(), Refusal> {
-        self.counted(name, rows.len())?;
+        let count = rows().count();
+        self.counted(name, count)?;
         let word = phase.name().word();
-        if rows.is_empty() {
+        if count == 0 {
             self.notes
                 .push(format!("{name}: phase {word} holds no counting row"));
             return Ok(());
@@ -279,8 +302,8 @@ impl Tally {
         }
         let mut parts = [0u128; 10];
         let mut total = 0u128;
-        for row in rows {
-            let offset = u128::from(row.end_us()).saturating_sub(begin);
+        for row in rows() {
+            let offset = u128::from(row.end_us()) - begin;
             let at = usize::try_from(offset * 10 / span).map_or(9, |at| at.min(9));
             parts[at] += u128::from(row.bytes());
             total += u128::from(row.bytes());
@@ -294,34 +317,35 @@ impl Tally {
         Ok(())
     }
 
-    fn restarted(&mut self, workload: &Workload, restart: &Phase) -> Result<(), Refusal> {
+    fn restarted(
+        &mut self,
+        workload: &Workload,
+        restart: &Phase,
+        span_end: u128,
+    ) -> Result<(), Refusal> {
         let command = restart
             .command_us()
             .expect("a restart phase holds command_us");
         let span_s = u128::from(workload.restart_span_s());
-        let span_end = u128::from(command) + span_s * MICROS;
         let within = |row: &Row| u128::from(row.end_us()) <= span_end;
-        let fills: Vec<&Row> = acked(restart).collect();
         let mut filled: HashMap<u64, u64> = HashMap::new();
-        for fill in &fills {
+        for fill in acked(restart) {
             let end = filled.entry(fill.key()).or_insert(fill.end_us());
             *end = (*end).min(fill.end_us());
         }
-        let hits: Vec<&Row> = hits(restart).collect();
-        self.counted("first-recovered-hit", hits.len())?;
         let population = workload.population_objects();
-        let first = hits
-            .iter()
-            .filter(|hit| within(hit) && hit.key() < population)
-            .filter(|hit| {
-                filled
-                    .get(&hit.key())
-                    .is_none_or(|&end| end >= hit.end_us())
-            })
-            .map(|hit| hit.end_us())
-            .min();
-        let value = match first {
-            Some(end) => u128::from(end.saturating_sub(command)),
+        let recovered = || {
+            hits(restart)
+                .filter(|hit| within(hit) && hit.key() < population)
+                .filter(|hit| {
+                    filled
+                        .get(&hit.key())
+                        .is_none_or(|&end| end >= hit.end_us())
+                })
+        };
+        self.counted("first-recovered-hit", recovered().count())?;
+        let value = match recovered().map(|hit| hit.end_us()).min() {
+            Some(end) => u128::from(end - command),
             None => {
                 self.notes.push(format!(
                     "first-recovered-hit: phase restart holds no recovered hit within {span_s} s of \
@@ -330,13 +354,13 @@ impl Tally {
                 span_s * MICROS
             }
         };
-        let fetches: Vec<&Row> = restart
+        let fetched = restart
             .rows()
             .iter()
-            .filter(|row| row.op() == Op::Fill)
-            .collect();
-        self.counted("origin-load", fetches.len())?;
-        let load = fetches.iter().filter(|fill| within(fill)).count() as u128;
+            .filter(|row| row.op() == Op::Fill && within(row))
+            .count();
+        self.counted("origin-load", fetched)?;
+        let load = fetched as u128;
         let name = "first-recovered-hit";
         self.lines.push(Line::clamped(
             name,
@@ -351,10 +375,9 @@ impl Tally {
     }
 
     fn refilled(&mut self, workload: &Workload, refill: &Phase) -> Result<(), Refusal> {
-        let fills: Vec<&Row> = acked(refill).collect();
-        self.counted("refill-time", fills.len())?;
+        self.counted("refill-time", acked(refill).count())?;
         let population = workload.population_objects();
-        let mut keys: Vec<u64> = fills.iter().map(|fill| fill.key()).collect();
+        let mut keys: Vec<u64> = acked(refill).map(|fill| fill.key()).collect();
         keys.retain(|&key| key < population);
         keys.sort_unstable();
         keys.dedup();
@@ -369,12 +392,11 @@ impl Tally {
         let command = refill
             .command_us()
             .expect("a refill phase holds command_us");
-        let last = fills
-            .iter()
+        let last = acked(refill)
             .map(|fill| fill.end_us())
             .max()
             .unwrap_or(command);
-        let value = u128::from(last.saturating_sub(command));
+        let value = u128::from(last - command);
         self.lines.push(Line::clamped(
             "refill-time",
             Unit::MicrosAsSeconds,
