@@ -425,3 +425,54 @@ fn a_run_past_its_limit_is_cut_in_its_phase() {
     assert_eq!(names, ["load", "steady"]);
     assert!(phases[0].end_us.is_some() && phases[1].end_us.is_none());
 }
+
+#[test]
+fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
+    let mut short = Tape::parse(TAPE).unwrap();
+    short.open.truncate(3);
+    let mut bare = Tape::parse(TAPE).unwrap();
+    bare.saturation.clear();
+    let mut classed = Tape::parse(TAPE).unwrap();
+    classed.load[0].request.class = 2;
+    for tape in [short, bare, classed] {
+        let (plan, scratch) = (plan(), Scratch::new());
+        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, plan.shape.bytes);
+        rig.media.borrow_mut().fill(MARKER);
+        let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || Some(FIRST_US));
+        assert_eq!(ran.cut.as_deref(), Some("tape"));
+        assert!(ran.opens.is_empty() && ran.samples.text().lines().count() == 1);
+        assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert!(owner.is_some());
+    }
+}
+
+#[test]
+fn a_failed_clock_or_refused_store_between_phases_cuts_with_every_begun_phase_closed() {
+    let (plan, scratch) = (plan(), Scratch::new());
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let mut readings = 0;
+    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+        readings += 1;
+        (readings == 1).then_some(FIRST_US)
+    });
+    assert_eq!(ran.cut.as_deref(), Some("clock"));
+    assert_eq!(ran.opens.len(), 1);
+    assert!(!ran.samples.whole());
+    assert_eq!(ran.samples.text().lines().count(), 2);
+
+    let scratch = Scratch::new();
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    rig.store_refuses = true;
+    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || Some(FIRST_US));
+    assert_eq!(ran.cut.as_deref(), Some("open refused store"));
+    assert_eq!(ran.opens.len(), 1);
+    assert_eq!(ran.opens[0].open, Opened::Refused);
+    assert_eq!(ran.opens[0].reason_code, "store");
+    assert!(ran.samples.whole());
+    assert_eq!(ran.samples.text().lines().count(), 1);
+}
