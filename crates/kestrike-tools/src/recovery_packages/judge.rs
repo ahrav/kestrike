@@ -143,7 +143,10 @@ fn stop_of(value: &Value) -> Option<Stop<'_>> {
 
 /// `shaped` returns the first refusal of the campaign's shape, checking in turn the object and its
 /// members, the revision, the count of runs, each run and the stop.
-fn shaped<'a>(campaign: &'a Value, packages: &Object) -> Result<Campaign<'a>, Refusal> {
+fn shaped<'a, 'p>(
+    campaign: &'a Value,
+    packages: &'p Object,
+) -> Result<(Campaign<'a>, &'p Value), Refusal> {
     let named = match campaign {
         Value::Object(whole) if within(whole, &CAMPAIGN_KEYS) => {
             match (
@@ -151,17 +154,15 @@ fn shaped<'a>(campaign: &'a Value, packages: &Object) -> Result<Campaign<'a>, Re
                 got(whole, "package"),
                 got(whole, "runs"),
             ) {
-                (Value::String(id), Value::String(name), Value::Array(runs))
-                    if packages.get_text(name).is_some() =>
-                {
-                    Some((whole, id, name, runs))
-                }
+                (Value::String(id), Value::String(name), Value::Array(runs)) => packages
+                    .get_text(name)
+                    .map(|package| (whole, id, name, runs, package)),
                 _ => None,
             }
         }
         _ => None,
     };
-    let Some((whole, id, name, runs)) = named else {
+    let Some((whole, id, name, runs, package)) = named else {
         return Err(refused(
             "the campaign is not an object naming its id, a declared package and a runs list",
         ));
@@ -186,15 +187,18 @@ fn shaped<'a>(campaign: &'a Value, packages: &Object) -> Result<Campaign<'a>, Re
         Value::Null => None,
         value => Some(stop_of(value).ok_or_else(|| refused("the stop is not {repeat, reason}"))?),
     };
-    Ok(Campaign {
-        whole,
-        id,
-        name,
-        revision,
-        runs,
-        ran,
-        stopped,
-    })
+    Ok((
+        Campaign {
+            whole,
+            id,
+            name,
+            revision,
+            runs,
+            ran,
+            stopped,
+        },
+        package,
+    ))
 }
 
 struct Tally {
@@ -227,6 +231,8 @@ impl Tally {
     ) -> Result<(), Refusal> {
         self.bound.extend(repeat.bound().iter().cloned());
         let identity = Value::Object(repeat.identity().clone());
+        // Sorted keys make the key order irrelevant, and the JSON text tells an integer from a
+        // float of equal value.
         let line = json::line_sorted(&identity);
         match &self.identity {
             None => self.identity = Some((identity, line)),
@@ -255,6 +261,8 @@ impl Tally {
             ));
         }
         let evidence = [repeat.receipt_digest(), repeat.stderr_digest()];
+        // Receipt and raw stderr digests share one set, so a receipt equal to an earlier repeat's
+        // raw stderr counts as shared evidence.
         if evidence.iter().any(|digest| self.digests.contains(*digest)) {
             self.reasons.push(text!(
                 "repeat ",
@@ -282,9 +290,10 @@ impl Tally {
     }
 }
 
-fn legs_of(legs: &Value) -> Result<Option<(&Text, &Text)>, Refusal> {
-    let Value::Object(legs) = legs else {
-        return Ok(None);
+fn legs_of<'a>(legs: &'a Value, path: &str) -> Result<Option<(&'a Text, &'a Text)>, Refusal> {
+    let legs = match legs {
+        Value::Null => return Ok(None),
+        legs => object(legs, path)?,
     };
     let leg = |key: &str| match member(legs, key, "the package interface's legs")? {
         Value::String(word) => Ok(word),
@@ -314,7 +323,6 @@ fn campaign_reasons(
             ", the one campaign of this manifest, package and revision"
         ));
     }
-    let count = campaign.runs.len();
     let in_order = (campaign.runs.iter().zip(1_u64..)).all(|(run, at)| *run.repeat == at.into());
     if !in_order {
         let listed = campaign.runs.iter();
@@ -327,7 +335,7 @@ fn campaign_reasons(
             "the runs are repeats ",
             python::repr(&repeats),
             ", not 1 to ",
-            count,
+            campaign.ran,
             " in order, each once"
         ));
     }
@@ -353,7 +361,7 @@ fn campaign_reasons(
                 "the campaign stopped at repeat ",
                 stop.repeat,
                 " and ran ",
-                count
+                campaign.ran
             ));
         }
     }
@@ -362,7 +370,7 @@ fn campaign_reasons(
     if *declared != Value::Null && !python::equal(declared, &ran) {
         reasons.push(text!(
             "the campaign ran ",
-            count,
+            campaign.ran,
             " repeats, not the declared ",
             python::str_of(declared)
         ));
@@ -387,11 +395,8 @@ pub fn judge(
     let p = object(section, PACKAGES)?;
     let packages_path = format!("{PACKAGES}.packages");
     let packages = object(member(p, "packages", PACKAGES)?, &packages_path)?;
-    let campaign = shaped(campaign, packages)?;
+    let (campaign, package) = shaped(campaign, packages)?;
     let package_path = format!("{packages_path}.{}", campaign.name);
-    let package = packages
-        .get_text(campaign.name)
-        .ok_or_else(|| fault(format!("{package_path} is missing")))?;
     let package = object(package, &package_path)?;
     let interface_path = format!("{PACKAGES}.interface");
     let interface = object(member(p, "interface", PACKAGES)?, &interface_path)?;
@@ -412,11 +417,6 @@ pub fn judge(
     receipt.insert("open", texts(&open));
     receipt.insert("excluded", member(p, "excluded", PACKAGES)?.clone());
     receipt.insert("unrun", field("unrun")?);
-    // `Object::insert` replaces a held key's value at its place, so these three members keep their
-    // place in the receipt when the end of `judge` writes their values.
-    receipt.insert("identity", Value::Null);
-    receipt.insert("repeats", Value::Array(Vec::new()));
-    receipt.insert("reasons", Value::Array(Vec::new()));
     let expected = campaign_id(digest, campaign.name, campaign.revision)?;
     let mut tally = Tally {
         reasons: campaign_reasons(&campaign, &expected, interface, &interface_path)?,
@@ -425,7 +425,8 @@ pub fn judge(
         digests: BTreeSet::new(),
         kinds: Default::default(),
     };
-    let legs = legs_of(member(interface, "legs", &interface_path)?)?;
+    let legs_path = format!("{interface_path}.legs");
+    let legs = legs_of(member(interface, "legs", &interface_path)?, &legs_path)?;
     let mut repeats = Vec::with_capacity(campaign.runs.len());
     for run in &campaign.runs {
         let id = text!(campaign.id, "-", campaign.name, "-r", run.repeat);

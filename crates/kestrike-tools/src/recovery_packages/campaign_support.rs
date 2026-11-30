@@ -120,8 +120,9 @@ pub(crate) fn relaxed() -> Value {
     document
 }
 
-/// In a recorded `missing` text, each marker introduces the interpreter's reason for a failed read.
-const MARKERS: [&str; 2] = ["is unreadable: ", "is not JSON: "];
+/// In a recorded `missing` text, the marker introduces the interpreter's reason for a failed read,
+/// and a case compares the text up to and with the marker.
+const MARKER: &str = "is unreadable: ";
 
 fn scrubbed(receipt: &Value, directory: &str) -> Value {
     let spelled = json::line(&string(directory));
@@ -164,8 +165,8 @@ pub(crate) fn summary(receipt: &Value) -> Value {
     ])
 }
 
-/// `adopted` copies the recorded `missing` text where both texts match through a marker of
-/// [`MARKERS`].
+/// `adopted` copies the recorded `missing` text where both texts match through [`MARKER`] and the
+/// library's text holds a reason behind it.
 fn adopted(receipt: &mut Value, recorded: &Value) {
     let Some(Value::Array(named)) = member(recorded, "repeats") else {
         panic!("the recorded row names its repeats");
@@ -179,11 +180,9 @@ fn adopted(receipt: &mut Value, recorded: &Value) {
         let (Some(found), Some(wanted)) = (found.to_str(), wanted.to_str()) else {
             continue;
         };
-        let agrees = MARKERS.iter().any(|marker| {
-            found.find(marker).is_some_and(|at| {
-                let head = at + marker.len();
-                head < found.len() && wanted.get(..head) == Some(&found[..head])
-            })
+        let agrees = found.find(MARKER).is_some_and(|at| {
+            let head = at + MARKER.len();
+            head < found.len() && wanted.get(..head) == Some(&found[..head])
         });
         if agrees {
             let wanted = string(wanted);
@@ -351,9 +350,24 @@ impl Campaigns {
     }
 
     pub(crate) fn finished(&self) {
-        let next = self.key();
         let rows = member(&RECORDED, "rows").expect("the document holds rows");
-        assert!(member(rows, &next).is_none(), "{next} stands unjudged");
+        let Value::Object(rows) = rows else {
+            panic!("the rows are an object");
+        };
+        let prefix = format!("{}/", self.name);
+        let held = rows
+            .iter()
+            .filter(|(key, _)| {
+                key.to_str()
+                    .and_then(|key| key.strip_prefix(&prefix))
+                    .is_some_and(|call| call.bytes().all(|byte| byte.is_ascii_digit()))
+            })
+            .count();
+        assert_eq!(
+            held, self.call,
+            "{}: rows held against calls judged",
+            self.name
+        );
         assert!(self.call > 0, "{} judged no campaign", self.name);
     }
 }
