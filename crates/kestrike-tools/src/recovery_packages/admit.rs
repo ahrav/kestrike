@@ -3,9 +3,11 @@
 //!
 //! [`admit`] takes its inputs from three files, the receipt and then the raw standard output and
 //! standard error. It reads each file once; the file's digest, decoded text and checks all come from
-//! the bytes of that read. [`admit`] calls the caller's receipt check once. The checks run in a fixed
-//! order, and the first refusal or fault ends the admission: [`Kind::Refused`] carries a sentence of the
-//! admission's rules, and [`Kind::Fault`] names a receipt or manifest member with a malformed shape.
+//! the bytes of that read. [`admit`] calls the caller's receipt check at most once. The checks run in a
+//! fixed order, and the first refusal or fault ends the admission: [`Kind::Refused`] carries a sentence
+//! of the admission's rules, and [`Kind::Fault`] carries the text of the receipt check's `Err`, a failed
+//! status, read or close of an opened file, a refused reservation, or an absent or mistyped member of
+//! the receipt, the manifest or the package.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -23,7 +25,8 @@ use crate::paths;
 use crate::python;
 use crate::text::{Text, is_line_break, strip_str, text};
 
-/// `parse` skips one leading UTF-8 byte order mark if present, then decodes one JSON value. The parser
+/// `parse` skips one leading UTF-8 byte order mark if present, then decodes one JSON value nested up to
+/// [`json::MAX_DEPTH`] levels. The parser
 /// checks each object for duplicate keys at its closing `}`, so it reports a duplicate before a later
 /// syntax error.
 ///
@@ -46,6 +49,8 @@ pub fn parse(data: &[u8], what: &Text) -> Result<Value, Refusal> {
     })
 }
 
+/// `complete_lines` splits `text` up to and with its last line feed at each line break that
+/// [`Text::splitlines`] takes, treating CR LF as one break. A text with no line feed has no line.
 pub fn complete_lines(text: &Text) -> Vec<Text> {
     if !text.as_bytes().contains(&b'\n') {
         return Vec::new();
@@ -83,14 +88,16 @@ fn observed(entry: &Object, stdout: &[Text], stderr: &[Text], name: &str) -> Res
         ))));
     }
     let detail = behind(line, prefix.len());
-    let events = match entry.get("observed") {
-        None => Cow::Borrowed(&[][..]),
-        Some(value) => python::iterated(value).ok_or_else(|| {
-            fault(format!(
+    let events: &[Value] = match entry.get("observed") {
+        Some(Value::Array(events)) => events,
+        // Iterating a text or an object yields texts, none of which is an event object.
+        None | Some(Value::String(_) | Value::Object(_)) => &[],
+        Some(value) => {
+            return Err(fault(format!(
                 "the receipt's case entry holds observed events that are no list: {}",
                 shown(value)
-            ))
-        })?,
+            )));
+        }
     };
     let named = Value::String(Text::from(name));
     let events: Vec<&Object> = events
@@ -285,56 +292,48 @@ fn stem(path: &Text, name: &Text) -> Text {
 
 const REPLACEMENT: &str = "\u{fffd}";
 
-/// `lossy` decodes `raw` as [`String::from_utf8_lossy`] does, replacing each nonempty invalid part of
-/// `utf8_chunks()` with U+FFFD. `lossy` reserves the decoded byte length before copying any bytes.
+/// `assembled` joins the texts `pieces` yields in space reserved for exactly their bytes.
 ///
 /// # Errors
 ///
-/// `lossy` returns a [`Kind::Fault`] naming `what` if the reservation fails.
-fn lossy(raw: &[u8], what: &str) -> Result<String, Refusal> {
-    let length = raw.utf8_chunks().try_fold(0_usize, |length, chunk| {
-        let replaced = if chunk.invalid().is_empty() {
-            0
-        } else {
-            REPLACEMENT.len()
-        };
-        length
-            .checked_add(chunk.valid().len())?
-            .checked_add(replaced)
-    });
-    let mut decoded = Vec::new();
-    room(&mut decoded, length.unwrap_or(usize::MAX), what)?;
-    for chunk in raw.utf8_chunks() {
-        decoded.extend_from_slice(chunk.valid().as_bytes());
-        if !chunk.invalid().is_empty() {
-            decoded.extend_from_slice(REPLACEMENT.as_bytes());
-        }
+/// `assembled` returns a [`Kind::Fault`] naming `what` if the reservation fails.
+fn assembled<'a, I>(pieces: impl Fn() -> I, what: &str) -> Result<String, Refusal>
+where
+    I: Iterator<Item = &'a str>,
+{
+    let length = pieces().try_fold(0_usize, |length, piece| length.checked_add(piece.len()));
+    let mut joined = Vec::new();
+    room(&mut joined, length.unwrap_or(usize::MAX), what)?;
+    for piece in pieces() {
+        joined.extend_from_slice(piece.as_bytes());
     }
-    Ok(String::from_utf8(decoded).expect("valid UTF-8 runs and U+FFFD join to UTF-8"))
+    Ok(String::from_utf8(joined).expect("UTF-8 texts join to UTF-8"))
 }
 
-/// `output` is the stripped `stdout`, a line feed and the stripped `stderr`, in space reserved for
-/// exactly those bytes.
-///
-/// # Errors
-///
-/// `output` returns a [`Kind::Fault`] if the reservation fails.
+/// `lossy` decodes `raw` as [`String::from_utf8_lossy`] does, replacing each nonempty invalid part of
+/// `utf8_chunks()` with U+FFFD, in space reserved through [`assembled`] under `what`.
+fn lossy(raw: &[u8], what: &str) -> Result<String, Refusal> {
+    assembled(
+        || {
+            raw.utf8_chunks().flat_map(|chunk| {
+                let replaced = if chunk.invalid().is_empty() {
+                    ""
+                } else {
+                    REPLACEMENT
+                };
+                [chunk.valid(), replaced]
+            })
+        },
+        what,
+    )
+}
+
 fn output(stdout: &str, stderr: &str) -> Result<String, Refusal> {
     let (head, tail) = (strip_str(stdout), strip_str(stderr));
-    let length = head
-        .len()
-        .checked_add(1)
-        .and_then(|length| length.checked_add(tail.len()));
-    let mut joined = Vec::new();
-    room(
-        &mut joined,
-        length.unwrap_or(usize::MAX),
+    assembled(
+        || [head, "\n", tail].into_iter(),
         "the joined raw artifacts",
-    )?;
-    joined.extend_from_slice(head.as_bytes());
-    joined.push(b'\n');
-    joined.extend_from_slice(tail.as_bytes());
-    Ok(String::from_utf8(joined).expect("two UTF-8 texts and a line feed join to UTF-8"))
+    )
 }
 
 /// `occurrences` counts the matches of `witness` in `output` that do not overlap; an empty witness
@@ -444,11 +443,16 @@ fn artifacts(path: &Text, case_id: &Text) -> Result<Artifacts, Refusal> {
         Value::String(Text::from(python::hexdigest(&stdout))),
     );
     digests.insert("stderr", Value::String(stderr_digest.clone()));
+    let stdout = lossy(&stdout, "the decoded bytes of the raw stdout artifact")?;
+    let stderr = {
+        let raw = stderr;
+        lossy(&raw, "the decoded bytes of the raw stderr artifact")?
+    };
     Ok(Artifacts {
         digests,
         stderr_digest,
-        stdout: lossy(&stdout, "the decoded raw stdout artifact")?,
-        stderr: lossy(&stderr, "the decoded raw stderr artifact")?,
+        stdout,
+        stderr,
     })
 }
 
@@ -527,12 +531,19 @@ fn named(found: &Lines, injection: Injection) -> [(&'static str, &Line); 4] {
 }
 
 fn summarized(entry: &Object, output: &str) -> Result<(), Refusal> {
-    let summary = output
+    let mut printed = output
         .split(|code: char| is_line_break(u32::from(code)))
-        .filter(|line| line.starts_with("test result:"))
-        .map(key)
-        .collect();
-    if python::equal(&Value::Array(summary), got(entry, "summary")) {
+        .filter(|line| line.starts_with("test result:"));
+    let same = match got(entry, "summary") {
+        Value::Array(recorded) => {
+            recorded.iter().all(|item| match (item, printed.next()) {
+                (Value::String(item), Some(line)) => item.to_str() == Some(line),
+                _ => false,
+            }) && printed.next().is_none()
+        }
+        _ => false,
+    };
+    if same {
         Ok(())
     } else {
         Err(Refusal::refused(Text::from(
@@ -566,21 +577,24 @@ fn identity(section: &Object) -> Result<Object, Refusal> {
 }
 
 /// `admit` admits the repeat whose lane receipt stands at `path`, under the run identity `run`, for
-/// `package` of the manifest `document` with digest `digest`, at `revision`. It calls `lane` once with
-/// the manifest's `platforms`, the package's profile name and profile, a one-element slice holding the
-/// receipt, `digest` and `revision`.
+/// `package` of the manifest `document` with digest `digest`, at `revision`. It reads the raw artifacts
+/// at the pure POSIX parent of `path` joined with [`artifact_name`] of the package's case, followed by
+/// `.stdout` and `.stderr`. After the receipt parses and the profile and the manifest's `platforms` are
+/// read, it calls `lane` once with the manifest's `platforms`, the package's profile name and profile, a
+/// one-element slice holding the receipt, `digest` and `revision`; `lane` alone binds the receipt to
+/// `digest` and `revision`.
 ///
 /// # Errors
 ///
-/// `admit` returns the first failure it meets, in this order: the refusals of the receipt's read and
-/// of [`parse`]; a [`Kind::Fault`] with the text of an `Err` of `lane`, and `uncredited: <reason>`
-/// with the lane's first reason; the refusals of the receipt's episode, start event, mappings digest,
-/// host instance and volume; those of the two raw artifacts' reads; those of the libtest summary and of
-/// the declared witnesses' counts; those of [`lines`]; a declared witness its line lacks; those of
-/// [`measure`]; and a retained line of another episode. Between these steps, `admit` returns a
-/// [`Kind::Fault`] where a member of the receipt, of the manifest or of `package` fails a checked
-/// lookup or type check, and where the reservation for a decoded artifact or for the joined text of
-/// both fails.
+/// `admit` returns the first failure it meets, in this order: the refusals and faults of the receipt's
+/// read and the refusals of [`parse`]; a [`Kind::Fault`] with the text of an `Err` of `lane`, and
+/// `uncredited: <reason>` with the lane's first reason; the refusals of the receipt's episode, start
+/// event, mappings digest, host instance and volume; the refusals and faults of the two raw artifacts'
+/// reads; the refusals of the libtest summary and of the declared witnesses' counts; those of
+/// [`lines`]; a declared witness its line lacks; those of [`measure`]; and a retained line of another
+/// episode. `admit` also returns a [`Kind::Fault`] at the step that reads a member of the receipt, of
+/// the manifest or of `package` that fails a checked lookup or type check, and at the step whose
+/// reservation for a decoded artifact or for the joined text of both fails.
 pub fn admit(
     lane: &Lane<'_>,
     document: &Value,
@@ -627,8 +641,8 @@ pub fn admit(
     let roles = subscript(&profile, &key("roles"), "the package's profile")?;
     let role = member(package, "role", "the package")?;
     let role_entry = subscript(&roles, role, "the profile's roles")?;
-    let declared = subscript(&role_entry, &key("cases"), "the package's role")?;
-    let case = subscript(&declared, &zero(), "the role's cases")?;
+    let role_cases = subscript(&role_entry, &key("cases"), "the package's role")?;
+    let case = subscript(&role_cases, &zero(), "the role's cases")?;
     let entry = object(&entry, "the receipt's first case")?;
     start(entry, &run_value, package, role)?;
     let bound = bound(section, entry)?;
@@ -642,14 +656,15 @@ pub fn admit(
     let artifacts = artifacts(path, case_id)?;
     let output = output(&artifacts.stdout, &artifacts.stderr)?;
     summarized(entry, &output)?;
-    let witnesses = subscript(&case, &key("witnesses"), "the package's case")?;
-    let witnesses = python::iterated(&witnesses).ok_or_else(|| {
+    let witness_list = subscript(&case, &key("witnesses"), "the package's case")?;
+    let witnesses = python::iterated(&witness_list).ok_or_else(|| {
         fault(format!(
             "the case's witnesses are no list: {}",
-            shown(&witnesses)
+            shown(&witness_list)
         ))
     })?;
     let declared = counted(entry, &output, &witnesses)?;
+    drop(output);
     let injection = injection_of(package)?;
     let (stdout, stderr) = (Text::from(artifacts.stdout), Text::from(artifacts.stderr));
     let found = lines(entry, &stdout, &stderr, injection)?;
@@ -672,11 +687,11 @@ pub fn admit(
         &restoration,
     );
     let identity = identity(section)?;
-    let mut receipt = Object::new();
-    receipt.insert("path", Value::String(path.clone()));
-    receipt.insert("sha256", Value::String(receipt_digest.clone()));
+    let mut receipt_record = Object::new();
+    receipt_record.insert("path", Value::String(path.clone()));
+    receipt_record.insert("sha256", Value::String(receipt_digest.clone()));
     let mut record = Object::new();
-    record.insert("receipt", Value::Object(receipt));
+    record.insert("receipt", Value::Object(receipt_record));
     record.insert("artifacts", Value::Object(artifacts.digests));
     record.insert("measurements", measurements.value());
     record.insert("verdicts", Value::Object(verdicts));

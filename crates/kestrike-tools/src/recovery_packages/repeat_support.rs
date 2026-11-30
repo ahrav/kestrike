@@ -309,6 +309,13 @@ pub(crate) fn write_run(directory: &Path, campaign: &str, repeat: u64, run: &Run
     ]);
     let stem = artifact_name(&Text::from(case_id.as_str()));
     let stem = stem.to_str().expect("a case ID of the manifest is UTF-8");
+    assert!(
+        matches!(
+            Path::new(stem).components().collect::<Vec<_>>()[..],
+            [std::path::Component::Normal(_)]
+        ),
+        "the artifact name {stem:?} is one name inside the scratch directory"
+    );
     let written = Written {
         receipt: directory.join("receipt.json"),
         stdout: directory.join(format!("{stem}.stdout")),
@@ -374,14 +381,14 @@ fn set(section: &mut Object, key: &str, value: Value) {
     entry(section).insert(key, value);
 }
 
-fn start(section: &mut Object, key: &str, value: Value) {
+pub(crate) fn start(section: &mut Object, key: &str, value: Value) {
     match entry(section).get_mut("start") {
         Some(Value::Object(start)) => start.insert(key, value),
         other => panic!("the start event is an object, not {other:?}"),
     }
 }
 
-fn mappings(section: &mut Object) -> &mut Object {
+pub(crate) fn mappings(section: &mut Object) -> &mut Object {
     match entry(section).get_mut("mappings") {
         Some(Value::Object(mappings)) => mappings,
         other => panic!("the mappings are an object, not {other:?}"),

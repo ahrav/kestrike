@@ -9,15 +9,15 @@ use std::path::Path;
 
 use super::{Repeat, admit, complete_lines, lines, parse, stem};
 use crate::hardware_lane::artifact_name;
-use crate::hit_gate::statistics::GRANTS;
+use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::DIGEST;
 use crate::hit_gate::{Kind, Lane, Refusal};
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 use crate::recovery_packages::Injection;
 use crate::recovery_packages::repeat_support::{
-    MANIFEST, MAPPINGS, RECORDED, REVISION, Run, SUMMARY, Written, base, campaign, entry, object,
-    package, rewrite, row, run_id, stand_in, string, table, text, write_run,
+    MANIFEST, MAPPINGS, RECORDED, REVISION, Run, SUMMARY, Written, base, campaign, entry, mappings,
+    object, package, rewrite, row, run_id, stand_in, start, string, table, text, write_run,
 };
 use crate::text::Text;
 
@@ -79,7 +79,6 @@ fn case_of(name: &'static str) -> Case {
     }
 }
 
-/// The admission of the repeat `case` writes, and the scratch directory's path as text.
 fn digest(path: &Path) -> Value {
     match std::fs::symlink_metadata(path) {
         Ok(found) if found.file_type().is_symlink() => string("link"),
@@ -90,8 +89,13 @@ fn digest(path: &Path) -> Value {
     }
 }
 
+/// `admitted` returns the outcome of admitting the repeat `case` writes into a new scratch directory,
+/// and that directory's path.
 fn admitted(case: &Case, name: &str) -> (Result<Repeat, Refusal>, String) {
-    let scratch = Scratch::new("recovery-admit");
+    admitted_in(&Scratch::new("recovery-admit"), case, name)
+}
+
+fn admitted_in(scratch: &Scratch, case: &Case, name: &str) -> (Result<Repeat, Refusal>, String) {
     let mut document = MANIFEST.clone();
     (case.manifest)(&mut document);
     let mut run = Run::new(case.package);
@@ -135,7 +139,25 @@ fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 fn written(value: &Value, directory: &str) -> String {
-    json::line(value).replace(directory, "{dir}")
+    let spelled = json::line(&string(directory));
+    json::line(value).replace(&spelled[1..spelled.len() - 1], "{dir}")
+}
+
+/// `expanded` is the recorded `sentence` with `directory` in place of `{dir}`. `Text::repr` quotes each
+/// expanded path that the recorded sentence quotes from `'{dir}` to the next `'`, choosing its quotes
+/// by the path's characters.
+fn expanded(sentence: &str, directory: &str) -> String {
+    let mut found = String::new();
+    let mut rest = sentence;
+    while let Some(at) = rest.find("'{dir}") {
+        found.push_str(&rest[..at]);
+        let quoted = &rest[at + 1..];
+        let end = quoted.find('\'').expect("a quoted path closes");
+        found.push_str(&Text::from(quoted[..end].replace("{dir}", directory)).repr());
+        rest = &quoted[end + 1..];
+    }
+    found.push_str(&rest.replace("{dir}", directory));
+    found
 }
 
 fn agrees(name: &str, outcome: &Result<Repeat, Refusal>, directory: &str) {
@@ -157,8 +179,8 @@ fn agrees(name: &str, outcome: &Result<Repeat, Refusal>, directory: &str) {
         }
         (Err(refusal), _, Some(expected)) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
-            let sentence = refusal.to_string().replace(directory, "{dir}");
-            let expected = text(expected);
+            let sentence = refusal.to_string();
+            let expected = expanded(text(expected), directory);
             match REASONS.iter().find_map(|reason| {
                 expected
                     .find(reason)
@@ -166,7 +188,11 @@ fn agrees(name: &str, outcome: &Result<Repeat, Refusal>, directory: &str) {
             }) {
                 Some(head) => {
                     assert!(sentence.starts_with(head), "{name}: {sentence}");
-                    assert!(sentence.len() > head.len(), "{name}: {sentence}");
+                    let whole = SENTENCES
+                        .iter()
+                        .find(|(row, _)| *row == name)
+                        .map(|(_, whole)| expanded(whole, directory));
+                    assert_eq!(Some(sentence), whole, "{name}");
                 }
                 None => assert_eq!(sentence, expected, "{name}"),
             }
@@ -179,23 +205,18 @@ fn agrees(name: &str, outcome: &Result<Repeat, Refusal>, directory: &str) {
     }
 }
 
+/// The recorder ran the 40 rows under the self-test's `filled()` manifest, and they run here under the
+/// committed one. `filled()` changes each platform's `supported`, each profile's `platforms`, the
+/// interface and each package's `authority`; `admit` hands `platforms` and the profile to the lane
+/// alone, so with [`stand_in`] the two manifests give the same refusals.
 #[test]
 fn each_row_of_the_table_is_refused_with_its_recorded_sentence() {
     let rows = table();
     assert_eq!(rows.len(), 40);
-    let Some(Value::Object(recorded)) =
-        member(&crate::recovery_packages::repeat_support::RECORDED, "rows")
-    else {
-        panic!("the recorded document holds its rows");
-    };
-    let names: Vec<String> = rows
-        .iter()
-        .map(|row| format!("table/{}", row.name))
-        .collect();
-    let tabled: Vec<String> = recorded
-        .iter()
-        .filter_map(|(name, _)| name.to_str().filter(|name| name.starts_with("table/")))
-        .map(str::to_owned)
+    let names: Vec<String> = rows.iter().map(|row| row.name.to_owned()).collect();
+    let tabled: Vec<String> = recorded_rows("table/")
+        .into_iter()
+        .map(|(name, _)| name.to_owned())
         .collect();
     assert_eq!(names, tabled);
     for tabled in rows {
@@ -406,7 +427,141 @@ fn further() -> Vec<Case> {
             },
             ..case_of("two receipt events of one name")
         },
+        Case {
+            build: |run| {
+                run.edit = Some(|section| entry(section).insert("id", string("other::case")));
+            },
+            ..case_of("a case entry of another id")
+        },
+        Case {
+            build: |run| run.stdout_extra = format!("noise\r{OTHER}\n"),
+            ..case_of("a summary line behind a lone carriage return")
+        },
+        Case {
+            build: |run| {
+                run.stdout_extra = format!("noise\r{OTHER}\n");
+                run.edit = Some(both_summaries);
+            },
+            ..case_of("a summary line behind a lone carriage return, recorded")
+        },
+        Case {
+            after: |written| appended(&written.stderr, format!("{OTHER}\n").as_bytes()),
+            ..case_of("a summary line in the raw stderr artifact")
+        },
+        Case {
+            build: |run| run.edit = Some(both_summaries),
+            after: |written| appended(&written.stderr, format!("{OTHER}\n").as_bytes()),
+            ..case_of("a summary line in the raw stderr artifact, recorded")
+        },
+        Case {
+            package: "PK-1",
+            build: |run| {
+                let kill = base("process-kill").replace("signal 9 ", "signal 15 ");
+                run.line("process-kill", kill);
+                run.stdout_extra = "noise observe: process-kill signal 9 end\n".to_owned();
+            },
+            ..case_of("a kill line without the declared signal")
+        },
+        Case {
+            build: |run| {
+                run.edit = Some(|section| {
+                    mappings(section).remove("sha256");
+                    entry(section).remove("mappings_after");
+                });
+            },
+            ..case_of("no mappings digest at either end")
+        },
+        Case {
+            build: |run| {
+                run.order = Some(vec![
+                    "persisted",
+                    "controller-reset",
+                    "retained",
+                    "residual",
+                ]);
+            },
+            ..case_of("a persisted line ahead of the injection")
+        },
+        Case {
+            build: |run| {
+                run.order = Some(vec![
+                    "retained",
+                    "controller-reset",
+                    "persisted",
+                    "residual",
+                ]);
+            },
+            ..case_of("a retained line ahead of the injection")
+        },
+        Case {
+            build: |run| {
+                run.order = Some(vec![
+                    "residual",
+                    "controller-reset",
+                    "persisted",
+                    "retained",
+                ]);
+            },
+            ..case_of("a residual line ahead of the injection")
+        },
+        Case {
+            manifest: |document| {
+                let Some(Value::Object(roles)) = cr1_profile(document).remove("roles") else {
+                    panic!("the profile's roles are an object");
+                };
+                let owner = roles
+                    .get("owner")
+                    .expect("the profile has its owner")
+                    .clone();
+                let first = object([("cases", Value::Array(Vec::new()))]);
+                cr1_profile(document).insert("roles", Value::Array(vec![first, owner]));
+            },
+            spec: |spec| spec.insert("role", integer("-1")),
+            build: |run| run.edit = Some(|section| start(section, "role", integer("-1"))),
+            ..case_of("a list of roles read by -1")
+        },
+        Case {
+            manifest: |document| {
+                let Some(Value::Object(roles)) = cr1_profile(document).remove("roles") else {
+                    panic!("the profile's roles are an object");
+                };
+                let owner = roles
+                    .get("owner")
+                    .expect("the profile has its owner")
+                    .clone();
+                let first = object([("cases", Value::Array(Vec::new()))]);
+                cr1_profile(document).insert("roles", Value::Array(vec![first, owner]));
+            },
+            spec: |spec| spec.insert("role", Value::Bool(true)),
+            build: |run| run.edit = Some(|section| start(section, "role", Value::Bool(true))),
+            ..case_of("a list of roles read by true")
+        },
     ]
+}
+
+const OTHER: &str =
+    "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s";
+
+fn both_summaries(section: &mut Object) {
+    let summary = Value::Array(vec![string(SUMMARY), string(OTHER)]);
+    entry(section).insert("summary", summary);
+}
+
+fn integer(digits: &str) -> Value {
+    json::parse(digits).expect("the digits are JSON")
+}
+
+fn cr1_profile(document: &mut Value) -> &mut Object {
+    let Value::Object(document) = document else {
+        panic!("the manifest is an object");
+    };
+    match document.get_mut("profiles") {
+        Some(Value::Object(profiles)) => match profiles.get_mut("cr1-controller-reset") {
+            Some(Value::Object(profile)) => profile,
+            other => panic!("the profile is an object, not {other:?}"),
+        },
+        other => panic!("the profiles are an object, not {other:?}"),
+    }
 }
 
 fn faults() -> Vec<Case> {
@@ -556,6 +711,64 @@ fn manifest_faults() -> Vec<Case> {
             spec: |spec| spec.insert("injection", string("power-loss")),
             ..case_of("an unknown injection")
         },
+        Case {
+            manifest: |document| {
+                manifest_case(document).insert("witnesses", Value::Integer(5_u64.into()));
+            },
+            ..case_of("witnesses that are a number")
+        },
+        Case {
+            spec: |spec| spec.insert("case", Value::Null),
+            build: |run| {
+                run.edit = Some(|section| match entry(section).get_mut("start") {
+                    Some(Value::Object(start)) => {
+                        start.remove("case");
+                    }
+                    other => panic!("the start event is an object, not {other:?}"),
+                });
+            },
+            ..case_of("a package case of null and a start without a case")
+        },
+        Case {
+            manifest: |document| {
+                if let Value::Object(document) = document {
+                    document.remove("profiles");
+                }
+            },
+            ..case_of("a manifest without profiles")
+        },
+        Case {
+            manifest: |document| {
+                if let Value::Object(document) = document {
+                    document.remove("platforms");
+                }
+            },
+            ..case_of("a manifest without platforms")
+        },
+        Case {
+            manifest: |document| {
+                cr1_profile(document).remove("roles");
+            },
+            ..case_of("a profile without roles")
+        },
+        Case {
+            spec: |spec| {
+                spec.remove("injection");
+            },
+            ..case_of("a package without an injection")
+        },
+        Case {
+            manifest: |document| {
+                let Some(Value::Object(roles)) = cr1_profile(document).get_mut("roles") else {
+                    panic!("the profile's roles are an object");
+                };
+                let Some(Value::Object(owner)) = roles.get_mut("owner") else {
+                    panic!("the owner role is an object");
+                };
+                owner.insert("cases", string("abc"));
+            },
+            ..case_of("role cases that are a text")
+        },
     ]
 }
 
@@ -571,13 +784,10 @@ fn each_further_row_gives_the_scripts_outcome() {
         .chain(further_bindings())
         .chain(ordered())
         .collect();
-    let Some(Value::Object(recorded)) = member(&RECORDED, "rows") else {
-        panic!("the recorded document holds its rows");
-    };
-    let mut expected: Vec<String> = recorded
-        .iter()
-        .filter_map(|(name, _)| name.to_str()?.strip_prefix("admit/").map(str::to_owned))
-        .filter(|name| !name.starts_with("admitted ") && name != "a receipt in UTF-16")
+    let mut expected: Vec<String> = recorded_rows("admit/")
+        .into_iter()
+        .map(|(name, _)| name.to_owned())
+        .filter(|name| !name.starts_with("admitted ") && !STATED.contains(&name.as_str()))
         .collect();
     let mut named: Vec<String> = cases.iter().map(|case| case.name.to_owned()).collect();
     expected.sort();
@@ -586,19 +796,85 @@ fn each_further_row_gives_the_scripts_outcome() {
     for case in &cases {
         let name = format!("admit/{}", case.name);
         let (outcome, directory) = admitted(case, &name);
-        agrees(&name, &outcome, &directory);
-        let faulted = FAULTS.iter().find(|(row, _)| *row == case.name);
-        assert_eq!(
-            faulted.is_some(),
-            member(row(&name), "fault").is_some(),
-            "{name}"
-        );
-        if let Some((_, sentence)) = faulted {
-            let refusal = outcome.expect_err(&name);
-            let found = refusal.to_string().replace(&directory, "{dir}");
-            assert_eq!(found, *sentence, "{name}");
-        }
+        checked(case.name, &outcome, &directory);
     }
+}
+
+/// Separate cases hold these rows, where the script and the library differ.
+const STATED: [&str; 2] = [
+    "a receipt in UTF-16",
+    "a list of profiles read by an integer",
+];
+
+/// `checked` holds the outcome of the row `name` under `admit/` to the recorded one, and a fault to
+/// the library's sentence in [`FAULTS`].
+fn checked(name: &str, outcome: &Result<Repeat, Refusal>, directory: &str) {
+    let row_name = format!("admit/{name}");
+    agrees(&row_name, outcome, directory);
+    let faulted = FAULTS.iter().find(|(row, _)| *row == name);
+    assert_eq!(
+        faulted.is_some(),
+        member(row(&row_name), "fault").is_some(),
+        "{name}"
+    );
+    if let Some((_, sentence)) = faulted {
+        let refusal = outcome.as_ref().expect_err(name);
+        assert_eq!(refusal.to_string(), expanded(sentence, directory), "{name}");
+    }
+}
+
+/// A scratch directory whose name holds `é`, which `json::line` escapes, and an apostrophe, which
+/// turns the quotes of `Text::repr` to double quotes, gives the recorded record, refusal and fault.
+#[test]
+fn a_scratch_name_that_json_and_repr_escape_gives_the_recorded_outcomes() {
+    let quoted = [
+        "an absent receipt",
+        "a raw stdout artifact whose read fails",
+    ];
+    let cases = faults()
+        .into_iter()
+        .filter(|case| quoted.contains(&case.name))
+        .chain([case_of("admitted CR-1")]);
+    let mut count = 0;
+    for case in cases {
+        let scratch = Scratch::new("recovery-admit-\u{e9}'");
+        let (outcome, directory) = admitted_in(&scratch, &case, &format!("admit/{}", case.name));
+        assert!(directory.contains("\u{e9}'"), "{directory}");
+        if case.name == "admitted CR-1" {
+            agrees("admit/admitted CR-1", &outcome, &directory);
+        } else {
+            checked(case.name, &outcome, &directory);
+        }
+        count += 1;
+    }
+    assert_eq!(count, 3);
+}
+
+/// Where the manifest's `profiles` is a list, the package's integer `profile` reads a profile and the
+/// script admits the repeat; the library requires a text profile name, so `admit` returns a fault.
+#[test]
+fn a_list_of_profiles_read_by_an_integer_is_a_fault_where_the_script_admits_it() {
+    let name = "admit/a list of profiles read by an integer";
+    let (outcome, _) = admitted(
+        &Case {
+            manifest: |document| {
+                let profile = Value::Object(cr1_profile(document).clone());
+                if let Value::Object(document) = document {
+                    document.insert("profiles", Value::Array(vec![profile]));
+                }
+            },
+            spec: |spec| spec.insert("profile", Value::Integer(0_u64.into())),
+            build: |run| {
+                run.edit = Some(|section| start(section, "profile", Value::Integer(0_u64.into())));
+            },
+            ..case_of("a list of profiles read by an integer")
+        },
+        name,
+    );
+    assert!(member(row(name), "admitted").is_some());
+    let refusal = outcome.expect_err("the library's lane takes a text");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(refusal.to_string(), "the package's profile is no text: 0");
 }
 
 #[test]
@@ -619,8 +895,11 @@ fn a_receipt_in_utf16_is_refused_where_the_script_admits_it() {
     let refusal = outcome.expect_err("the library reads UTF-8 alone");
     assert_eq!(refusal.kind(), Kind::Refused);
     assert_eq!(
-        refusal.to_string().replace(&directory, "{dir}"),
-        "receipt {dir}/receipt.json is not JSON: the bytes are not UTF-8 from byte 0"
+        refusal.to_string(),
+        expanded(
+            "receipt {dir}/receipt.json is not JSON: the bytes are not UTF-8 from byte 0",
+            &directory
+        )
     );
 }
 
@@ -630,14 +909,14 @@ fn a_receipt_in_utf16_is_refused_where_the_script_admits_it() {
 #[test]
 fn a_refused_reservation_is_a_fault_that_names_its_text() {
     let refused = [
-        "the decoded raw stdout artifact do not fit in memory",
-        "the decoded raw stderr artifact do not fit in memory",
+        "the decoded bytes of the raw stdout artifact do not fit in memory",
+        "the decoded bytes of the raw stderr artifact do not fit in memory",
         "the joined raw artifacts do not fit in memory",
     ];
     for grants in 0..=3 {
-        GRANTS.with(|cell| cell.set(Some(grants)));
-        let (outcome, _) = admitted(&case_of("admitted CR-1"), "admit/admitted CR-1");
-        GRANTS.with(|cell| cell.set(None));
+        let (outcome, _) = granting(grants, || {
+            admitted(&case_of("admitted CR-1"), "admit/admitted CR-1")
+        });
         match refused.get(grants) {
             Some(sentence) => {
                 let refusal = outcome.expect_err("the refused reservation ends the admission");
@@ -814,6 +1093,10 @@ const REASONED: [(&str, &str); 3] = [
     ("no bytes", "x is not JSON: expected a value at byte 0"),
 ];
 
+/// The interpreter's recursion limit refuses this nesting, which the library reads within
+/// `json::MAX_DEPTH` levels.
+const DEEPER_THAN_PYTHON: [&str; 1] = ["1000 nested arrays"];
+
 #[test]
 fn each_row_of_parse_gives_the_scripts_value_or_refusal() {
     for (name, recorded) in recorded_rows("parse/") {
@@ -831,6 +1114,11 @@ fn each_row_of_parse_gives_the_scripts_value_or_refusal() {
             Some((_, sentence)) => {
                 assert!(member(recorded, "value").is_some(), "{name}");
                 assert_eq!(found.expect_err(name).to_string(), *sentence, "{name}");
+            }
+            None if DEEPER_THAN_PYTHON.contains(&name) => {
+                assert!(member(recorded, "refused").is_some(), "{name}");
+                let value = found.expect(name);
+                assert_eq!(json::line(&value).len(), 2 * json::MAX_DEPTH, "{name}");
             }
             None => outcome_of(
                 name,
@@ -861,12 +1149,7 @@ fn further_bindings() -> Vec<Case> {
             ..case_of("a receipt of another revision")
         },
         Case {
-            build: |run| {
-                run.edit = Some(|section| match entry(section).get_mut("start") {
-                    Some(Value::Object(start)) => start.insert("role", string("other")),
-                    other => panic!("the start event is an object, not {other:?}"),
-                });
-            },
+            build: |run| run.edit = Some(|section| start(section, "role", string("other"))),
             ..case_of("a start of another role")
         },
         Case {
@@ -920,11 +1203,8 @@ fn further_bindings() -> Vec<Case> {
             build: |run| {
                 run.edit = Some(|section| {
                     let digest = string(&"A".repeat(64));
-                    let entry = entry(section);
-                    if let Some(Value::Object(mappings)) = entry.get_mut("mappings") {
-                        mappings.insert("sha256", digest.clone());
-                    }
-                    entry.insert("mappings_after", digest);
+                    mappings(section).insert("sha256", digest.clone());
+                    entry(section).insert("mappings_after", digest);
                 });
             },
             ..case_of("a mappings digest off its shape on both sides")
@@ -977,12 +1257,9 @@ fn ordered() -> Vec<Case> {
         },
         Case {
             build: |run| {
-                run.edit = Some(|section| match entry(section).get_mut("start") {
-                    Some(Value::Object(start)) => {
-                        start.insert("profile", string("fis-read"));
-                        start.insert("ordinal", Value::Integer(3_u64.into()));
-                    }
-                    other => panic!("the start event is an object, not {other:?}"),
+                run.edit = Some(|section| {
+                    start(section, "profile", string("fis-read"));
+                    start(section, "ordinal", Value::Integer(3_u64.into()));
                 });
             },
             ..case_of("a start of another profile past the first event")
@@ -999,9 +1276,7 @@ fn ordered() -> Vec<Case> {
         Case {
             build: |run| {
                 run.edit = Some(|section| {
-                    if let Some(Value::Object(mappings)) = entry(section).get_mut("mappings") {
-                        mappings.remove("volume");
-                    }
+                    mappings(section).remove("volume");
                     section.insert("host", object([]));
                 });
             },
@@ -1032,12 +1307,44 @@ fn ordered() -> Vec<Case> {
             },
             ..case_of("a line off its shape and a retained line of another episode")
         },
+        Case {
+            after: |written| {
+                std::fs::remove_file(&written.stdout).expect("stdout is removed");
+                std::fs::remove_file(&written.stderr).expect("stderr is removed");
+            },
+            ..case_of("no raw artifact")
+        },
+        Case {
+            build: |run| {
+                run.credited = false;
+                run.episode = Some("other");
+            },
+            ..case_of("an uncredited receipt of another episode")
+        },
+        Case {
+            build: |run| {
+                run.edit = Some(|section| {
+                    start(section, "ordinal", Value::Integer(3_u64.into()));
+                    entry(section).insert("mappings_after", string(&"b".repeat(64)));
+                });
+            },
+            ..case_of("a start past the first event and a changed mappings file")
+        },
+        Case {
+            build: |run| {
+                run.edit = Some(|section| {
+                    mappings(section).remove("volume");
+                });
+            },
+            after: |written| std::fs::remove_file(&written.stdout).expect("stdout is removed"),
+            ..case_of("no bound volume and no raw stdout artifact")
+        },
     ]
 }
 
 /// `FAULTS` maps each case name to the expected library error message when the script raises an
 /// exception other than its refusal.
-const FAULTS: [(&str, &str); 23] = [
+const FAULTS: [(&str, &str); 30] = [
     (
         "a receipt that is a list",
         "the receipt has no item 'hardware': list",
@@ -1121,11 +1428,71 @@ const FAULTS: [(&str, &str); 23] = [
         "an unknown injection",
         "the package names no known injection: 'power-loss'",
     ),
+    (
+        "witnesses that are a number",
+        "the case's witnesses are no list: 5",
+    ),
+    (
+        "a package case of null and a start without a case",
+        "the package's case is no text: None",
+    ),
+    (
+        "a manifest without profiles",
+        "the manifest has no item 'profiles': dict",
+    ),
+    (
+        "a manifest without platforms",
+        "the manifest has no item 'platforms': dict",
+    ),
+    (
+        "a profile without roles",
+        "the package's profile has no item 'roles': dict",
+    ),
+    (
+        "a package without an injection",
+        "the package.injection is missing",
+    ),
+    (
+        "role cases that are a text",
+        "the package's case has no item 'witnesses': str",
+    ),
 ];
 
+/// `SENTENCES` maps each row whose recorded sentence holds the interpreter's reason to the library's
+/// whole sentence.
+const SENTENCES: [(&str, &str); 6] = [
+    (
+        "table/no stdout artifact",
+        "raw stdout artifact '{dir}/storage-device-spdk-hardware_tests-warm_cycle-a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm.stdout' is unreadable: No such file or directory",
+    ),
+    (
+        "table/no stderr artifact",
+        "raw stderr artifact '{dir}/storage-device-spdk-hardware_tests-warm_cycle-a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm.stderr' is unreadable: No such file or directory",
+    ),
+    (
+        "admit/the absent artifacts of a doubled-slash path",
+        "raw stdout artifact '{dir}/storage-device-spdk-hardware_tests-warm_cycle-a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm.stdout' is unreadable: No such file or directory",
+    ),
+    (
+        "admit/an absent receipt",
+        "receipt '{dir}/receipt.json' is unreadable: No such file or directory",
+    ),
+    (
+        "admit/a receipt that is no JSON",
+        "receipt {dir}/receipt.json is not JSON: expected a key at byte 1",
+    ),
+    (
+        "admit/no raw artifact",
+        "raw stdout artifact '{dir}/storage-device-spdk-hardware_tests-warm_cycle-a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm.stdout' is unreadable: No such file or directory",
+    ),
+];
+
+type Call = (Value, Text, Value, Vec<Value>, Text, Text);
+
+/// When the lane returns several reasons, `admit` refuses with `uncredited: ` and the first.
 #[test]
 fn the_lane_judges_the_one_receipt_under_the_manifest_digest_and_revision_once() {
-    let calls = std::cell::RefCell::new(Vec::new());
+    let calls = std::cell::RefCell::new(Vec::<Call>::new());
     let answer = std::cell::Cell::new(vec![Text::from("first"), Text::from("second")]);
     let lane = |platforms: &Value,
                 name: &Text,
@@ -1143,55 +1510,111 @@ fn the_lane_judges_the_one_receipt_under_the_manifest_digest_and_revision_once()
         ));
         Ok(answer.take())
     };
+    let manifest = |key: &str| member(&MANIFEST, key).expect("the manifest holds it");
+    for (name, digest, revision) in [
+        ("CR-1", DIGEST.to_owned(), REVISION.to_owned()),
+        ("PK-1", "c".repeat(64), "d".repeat(40)),
+    ] {
+        let scratch = Scratch::new("recovery-admit");
+        let written = write_run(&scratch.0, campaign(name), 1, &Run::new(name));
+        let spec = package(&MANIFEST, name);
+        let outcome = admit(
+            &lane,
+            &MANIFEST,
+            &Text::from(digest.as_str()),
+            &spec,
+            &Text::from(run_id(name)),
+            &Text::from(written.receipt.display().to_string()),
+            &Text::from(revision.as_str()),
+        );
+        match name {
+            "CR-1" => assert_eq!(
+                outcome.expect_err("the first reason refuses").to_string(),
+                "uncredited: first"
+            ),
+            _ => assert!(outcome.is_ok(), "{outcome:?}"),
+        }
+        let data = std::fs::read(&written.receipt).expect("the receipt reads");
+        let receipt = json::parse(std::str::from_utf8(&data).expect("UTF-8")).expect("JSON");
+        let profile = text(spec.get("profile").expect("the package names its profile"));
+        let expected = [(
+            manifest("platforms").clone(),
+            Text::from(profile),
+            member(manifest("profiles"), profile)
+                .expect("the profile")
+                .clone(),
+            vec![receipt],
+            Text::from(digest.as_str()),
+            Text::from(revision.as_str()),
+        )];
+        assert_eq!(calls.take(), expected, "{name}");
+    }
+}
+
+/// The lane appends a space, which keeps the JSON value and changes the file's SHA-256 digest.
+#[test]
+fn the_receipt_digest_is_of_the_bytes_the_lane_judged() {
     let scratch = Scratch::new("recovery-admit");
     let written = write_run(&scratch.0, campaign("CR-1"), 1, &Run::new("CR-1"));
-    let spec = package(&MANIFEST, "CR-1");
-    let refusal = admit(
+    let read = std::fs::read(&written.receipt).expect("the receipt reads");
+    let lane = |platforms: &Value,
+                name: &Text,
+                profile: &Value,
+                receipts: &[Value],
+                digest: &Text,
+                revision: &Text| {
+        rewrite(&written.receipt, &[read.as_slice(), b" "].concat());
+        stand_in(platforms, name, profile, receipts, digest, revision)
+    };
+    let repeat = admit(
         &lane,
         &MANIFEST,
         &Text::from(DIGEST),
-        &spec,
+        &package(&MANIFEST, "CR-1"),
         &Text::from(run_id("CR-1")),
         &Text::from(written.receipt.display().to_string()),
         &Text::from(REVISION),
     )
-    .expect_err("the lane's first reason refuses");
-    assert_eq!(refusal.to_string(), "uncredited: first");
-    let admission = admit(
-        &lane,
-        &MANIFEST,
-        &Text::from(DIGEST),
-        &spec,
-        &Text::from(run_id("CR-1")),
-        &Text::from(written.receipt.display().to_string()),
-        &Text::from(REVISION),
-    );
-    assert!(admission.is_ok(), "{admission:?}");
-    assert_eq!(
-        calls.borrow().len(),
-        2,
-        "each admission calls the lane once"
-    );
-    let data = std::fs::read(&written.receipt).expect("the receipt reads");
-    let receipt = json::parse(std::str::from_utf8(&data).expect("UTF-8")).expect("JSON");
-    let calls = calls.into_inner();
-    let [(platforms, name, profile, receipts, digest, revision), _] = &calls[..] else {
-        panic!(
-            "the lane is called once by each admission, not {} times",
-            calls.len()
-        );
-    };
-    let manifest = |key: &str| member(&MANIFEST, key).expect("the manifest holds it");
-    assert_eq!(json::line(platforms), json::line(manifest("platforms")));
-    assert_eq!(*name, "cr1-controller-reset");
-    let declared = member(manifest("profiles"), "cr1-controller-reset").expect("the profile");
-    assert_eq!(json::line(profile), json::line(declared));
-    assert_eq!(
-        json::line(&Value::Array(receipts.clone())),
-        json::line(&Value::Array(vec![receipt]))
-    );
-    assert_eq!(
-        (digest.clone(), revision.clone()),
-        (Text::from(DIGEST), Text::from(REVISION))
-    );
+    .expect("the repeat is admitted");
+    let first = Text::from(crate::python::hexdigest(&read));
+    let rewritten = std::fs::read(&written.receipt).expect("the receipt reads");
+    assert_ne!(first, Text::from(crate::python::hexdigest(&rewritten)));
+    assert_eq!(*repeat.receipt_digest(), first);
+    let record = Value::Object(repeat.record().clone());
+    let receipt = member(&record, "receipt").expect("the record holds the receipt");
+    assert_eq!(member(receipt, "sha256"), Some(&Value::String(first)));
+}
+
+/// `write_run` refuses a case ID whose artifact name leaves its directory before it writes a file. In
+/// the control arm, the write to the same `escaped` path shows that the destination is writable.
+#[test]
+fn the_run_builder_writes_inside_its_directory_alone() {
+    let outside = Scratch::new("recovery-admit-outside");
+    let escaped = outside.0.join("x.stdout");
+    for (directory, case_id, writes) in [
+        (
+            Scratch::new("recovery-admit"),
+            format!("{}/x", outside.0.display()),
+            false,
+        ),
+        (Scratch::new("recovery-admit"), "x".to_owned(), true),
+    ] {
+        let target = if writes { &outside.0 } else { &directory.0 };
+        let mut document = MANIFEST.clone();
+        if let Value::Object(top) = &mut document
+            && let Some(Value::Object(packages)) = top.get_mut("packages")
+            && let Some(Value::Object(packages)) = packages.get_mut("packages")
+            && let Some(Value::Object(spec)) = packages.get_mut("CR-1")
+        {
+            spec.insert("case", string(&case_id));
+        }
+        let mut run = Run::new("CR-1");
+        run.document = Some(document);
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            write_run(target, campaign("CR-1"), 1, &run)
+        }));
+        assert_eq!(built.is_ok(), writes, "{case_id}");
+        assert_eq!(escaped.exists(), writes, "{case_id}");
+        assert!(!directory.0.join("receipt.json").exists(), "{case_id}");
+    }
 }
