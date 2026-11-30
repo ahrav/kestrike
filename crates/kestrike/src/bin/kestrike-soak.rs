@@ -18,7 +18,8 @@
 //!
 //! The state directory must be a 0700 directory of the running user under
 //! ancestors only root or that user can write, outside `/run` and
-//! `/var/run`. Each run past the mappings check creates or bumps the shard
+//! `/var/run`. Only recorded kinds the driver attaches pass the mappings
+//! check. Each run past the mappings check creates or bumps the shard
 //! record in the state directory's `soak-store`, so it consumes one attempt
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.

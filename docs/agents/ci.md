@@ -1509,9 +1509,12 @@ first and asking for it to be written again from its source, then syncs
 the judge's loader over the bytes it seals with the mark it would write, so
 it refuses evidence the loader would refuse; the judge's witness checks
 against `roles.json` run in the judge alone. Keep a game-day run's evidence
-directory on a file system that serves `O_DIRECT` reads (a disk file system,
-or tmpfs from Linux 6.6 on): `seal` refuses a DIR whose file system refuses
-such a read. The seal names a restoration
+directory on a disk file system whose `O_DIRECT` read reaches storage: `seal`
+refuses a DIR whose file system refuses such a read. tmpfs from Linux 6.6 on
+and ext4 mounted `data=journal` take the flag and answer the read from their
+cache, so a seal there passes with its read-back showing no more than the
+first read, and tmpfs holds no file across a restart of the host. The seal
+names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
 before any call, refuses a package other than the approval's and any evidence
@@ -1615,7 +1618,46 @@ its entries are, and moving the directory takes write access to that
 parent, which is judged. So `TMPDIR=BASE/shared/../private` passes where
 `BASE/shared` has mode 0777, and `BASE/shared/inner` is refused. The tool
 holds one path as it walks and drops that path's last name at a `..`, as
-the kernel does. A `TMPDIR` whose absolute path holds `PATH_MAX` bytes or
+the kernel does. On Linux it opens each entry of the path once, with
+`O_PATH`, `O_NOFOLLOW` and `O_CLOEXEC`, through the descriptor it holds for the
+directory above, and reads the entry's status, its mount id, its
+filesystem and a link's text through that one descriptor: all of them
+belong to one object, whatever stands at the entry's name a moment later. The
+open asks for a directory first, with `O_DIRECTORY`, which mounts an
+automount point as a lookup of a name below it would; where the kernel
+answers `ENOTDIR`, a second open takes the link or the file as itself. An
+automount point on the scratch path is mounted by the walk's own
+directory-first open and held by the walk's descriptor through the final
+check; the final open triggers no mount at the last name, so where the
+mount has gone by then it reads the mount point underneath, whose device
+differs, and the push ends with exit 1, while the `mkdir` that follows
+resolves the path again and can bring up a mount the check did not read. A
+directory that the second open returns behind a directory attempt that
+answered `ENOTDIR`, as where the automount daemon ended the mount request
+with that error, is refused: the push ends with exit 1 and
+`pre-push-checks: ENTRY: the open that asks for a directory answered ENOTDIR for a directory, as a failed automount does`.
+The walk's directory-first open of an automount point waits on the
+automount daemon with no bound of the tool's own (Refs #557). A
+name that the walk looks up a second time in one directory resolves to the
+entry it holds for that name. For a `..` the walk opens `..` in the
+directory it stands in and steps to the directory it holds above where the
+device and inode match and any two reported mount IDs match; where they differ, the push
+ends with exit 1 and
+`pre-push-checks: ENTRY: the entry changed while it was read`. A mode read
+at a `..` step counts for the directory above. Its group and other write
+bits join those that the owner tests read for that directory's links and
+directories, a link or directory held from an earlier lookup included. Where
+the mode gives such access without the sticky bit, the next lookup in that
+directory is refused, and so is the directory itself where the path ends
+there. The walk
+keeps every descriptor open through the mount listing and the final path check.
+A walk holds at most 256 entries, including `/`, each new lookup in a held
+directory and each `..` it opens. A path can reach this limit below `PATH_MAX`.
+Unless a mount refusal or a recorded signal takes precedence, a path that needs
+more entries ends the push with exit 1 and
+`pre-push-checks: ENTRY: the scratch path leads through more than 256 entries, the most one walk holds; set TMPDIR to a directory on a shorter path`,
+where `ENTRY` is the first entry past the bound. Off Linux the tool holds
+pathname observations under the same cap and runs neither mount test below. A `TMPDIR` whose absolute path holds `PATH_MAX` bytes or
 more, 4096 on Linux, ends the push before any status is read, with exit 1
 and `pre-push-checks: PATH: File name too long (os error 36)`. It also refuses a directory there whose path passes
 through a link whose reported owner it classifies as foreign, in a directory
@@ -1642,10 +1684,10 @@ follow such a link to a place its text does not name, as it does for
 directory by its own path. `/proc/self` is itself such a link, so a path
 through it is refused too, and so is a path through an ordinary link whose
 target passes through one. The tool asks for the filesystem of the
-directory that holds a link, by the directory's path, and of the link
-itself; where either is procfs the link is refused, and where either query
+directory that holds a link and of the link itself, each through the
+descriptor it holds for it; where either is procfs the link is refused, and where either query
 fails the link is refused with a sentence that says its filesystem cannot
-be read. The query of the link itself is an `fstatfs` on a descriptor
+be read. Each query is an `fstatfs` on a descriptor
 opened with `O_PATH`, which Linux answers from 3.12. That is the oldest
 kernel the check supports: on an older one the three files of procfs, which
 the tool tests through such a descriptor too, read as absent, so every
@@ -1656,9 +1698,12 @@ another account owns can still appear to belong to you or root, so choose a
 private `TMPDIR` reached only through mounts that are not ID-mapped, or push
 outside the container if `/` is one. For `/`, each directory on the way,
 each link itself and the scratch directory, the tool takes the id of the
-entry's mount from `statx` and reads that mount's line of
-`/proc/self/mountinfo`, which it reads ahead of each walk and again behind
-it, takes from procfs alone and
+entry's mount from `statx` on the descriptor it holds for the entry and
+reads that mount's line of
+`/proc/self/mountinfo`. The tool reads an early listing before the walk. It
+also opens a separate descriptor for the final listing before the walk
+reserves its entry descriptors. It reads the final contents after the walk's
+last open, with every entry still held. It takes both readings from procfs alone and
 reads to a bound of 4 MiB, as bytes: a mount's name may hold any byte, and
 only the judged mount's own line is parsed. An entry whose mount has the option `idmapped`
 among its per-mount options, the line's sixth field, is refused with exit 2
@@ -1671,21 +1716,23 @@ its own source, as CIFS does, or its own options can write a raw line feed,
 which cuts the line there; the judged mount's line is read by its part
 ahead of the cut. Text behind such a line feed that reads as a line of the
 judged mount's id gives that id two lines, which is a refusal. The kernel
-gives the id of a removed mount to a later mount, so a line describes the
-mount an entry stands on only while the mount table stands as it was read.
-The tool therefore reads the listing ahead of the walk and again behind it,
-and takes a judgment only between two readings that hold the same bytes.
-Where the two differ, it walks again against the newer reading and reads
-once more, three walks at most. Where the listing differs behind the third
-walk too, it refuses the scratch directory with exit 2 and
-`pre-push: the scratch directory PATH is refused: the mount table in /proc/self/mountinfo changed while the scratch path was read, 3 times in a row, so the tool has no reading of the path under one mount table; run the push again`.
-A listing that can be read one time and not the other counts as differing;
-one that cannot be read either time is judged as a listing that cannot be
-read. A recorded signal ends the check at the walk that reads it. A mount
-table that is changed and restored byte for byte inside one walk is outside
-what the check sees (Refs #557). A mount that the walk's own lookups
-bring up, an automount, is missing from the first reading and stands in the
-second, so the second walk judges it by its line. Inside a plain chroot whose directory is no
+may reuse a removed mount's ID once its last reference goes away. Each
+held descriptor keeps its mount ID allocated through the listing read.
+A detached mount has no genuine record in the listing, which normally
+leads to an unlisted refusal. The text parser cannot distinguish a
+record-shaped continuation from a genuine mount record where a filesystem
+supplies an unescaped line feed. Where the held mount has been detached and
+such a continuation carries its id, the walk passes that mount; planting the
+text takes the right to mount a filesystem that prints raw strings (CIFS,
+9p, AFS) in the pusher's mount namespace. An early FUSE or ID-mapped refusal stops
+the walk before it opens another entry. An absent mount in the early listing
+leaves the decision to the final read, which governs all passes and any mount
+refusal still pending. A server can observe and delay lookups before its
+mount is refused, including lookups below a mount that only the final
+reading refuses. A mount refusal takes precedence over the walk's other
+results. A recorded signal takes precedence over both. A mount that the walk's own
+opens bring up, an automount, stands in the listing by the time it is
+read. Inside a plain chroot whose directory is no
 mount, the listing leaves out the mount that holds `/`, so every push is
 refused for `/`; the remedy is to make the chroot's directory a mount first
 (`mount --bind DIR DIR` before `chroot`), or to push outside it. The kernel reports the mount id from Linux 5.8,
@@ -1727,16 +1774,19 @@ The tool reads no mount's id map. The tool calls `statx`
 by its system call number with the call's five arguments: glibc before 2.28 and musl before 1.2.5 have no
 wrapper for the call, and the call by number builds against both. It is the
 form the Rust standard library falls back to on glibc where the wrapper is
-missing. musl's
-`syscall` reads a sixth argument word, which the kernel does not use for
-this call. The tool takes the mount id only where `statx` also reports the
-entry's inode number and that number is the one `lstat` gave. Where the
+missing. The call also supplies a zero sixth word for musl's `syscall`;
+the kernel uses five. The tool asks `statx` for the mount id alone, with
+`AT_EMPTY_PATH` on the descriptor it holds for the entry. `AT_STATX_DONT_SYNC`
+allows FUSE implementations that honor it to use cached attributes for this
+mount-ID request. The tool reads the entry's owner, mode, kind, device and inode
+from a separate metadata request on the same descriptor. An `ENOSYS` from the
+mount-ID request counts as an unavailable syscall only if a separate null-path
+probe also returns `ENOSYS`. Where the
 kernel refuses the call with `EPERM` or `EACCES`, as a sandbox's
 system-call filter does, the tool refuses the scratch directory with exit 2
 and a sentence that names the call and the entry, and the remedy is a
 sandbox that allows `statx`. `ENOSYS` reads as a kernel that reports no
-mount id. A mount id beside no inode number, or beside another inode number
-than `lstat` gave, and every other failure of the call end the push with
+mount id. Every other failure of the call ends the push with
 exit 1.
 The tool
 reads the statuses again before each worktree it adds under the scratch
@@ -1747,12 +1797,16 @@ file, or where the path passes through more than 40 links,
 the push ends with exit 1 and a `pre-push-checks: ` line that names the
 scratch directory and the entry, and so it does where the kernel resolves
 the path to another entry than its names and links give. It ends the same
-way, with a line that names the entry and the system's error, where an
-`lstat` on the way fails with another error than an absent name's and where a
-link cannot be read, and with a line that holds the system's error alone
-where a relative `TMPDIR` cannot be made absolute. The comparison is of the directory's identity at the check; the
-`mkdir` that follows names the path again, through directories that passed
-the walk. A push that adds no worktree
+way for a failed entry or link read, unless a mount refusal or signal takes
+precedence. The Linux link reader takes up to 65,536 bytes from the held link;
+a longer target returns `ENAMETOOLONG`. Failure to make a relative `TMPDIR`
+absolute gives the system's error. At final confirmation the tool compares
+device, inode and mount ID (if either observation reports one). Its open
+takes the entry the pathname resolves to with `O_PATH` alone, and the
+comparison accepts a directory alone. A final owner
+or mode that fails the same policy also vetoes the result. The final comparison
+checks the directory the pathname resolves to at that moment. The following
+`mkdir` resolves the path again. A push that adds no worktree
 under the scratch directory does not end for a path that names no directory. A default `/tmp` that is sticky and reports root as its owner
 passes.
 
@@ -2436,7 +2490,7 @@ The tool prints each failure as `pre-push: failed: FAILURE` at the end. Exit 0
 passes; 1 is a failed check or a failed step of the tool's own (reading the
 scratch directory's status, where the working directory of a relative
 `TMPDIR` cannot be read or the `stat` fails for another reason than an absent
-path, a scratch path that names no directory when the tool makes a
+path, a scratch path that leads through more than 256 entries, a scratch path that names no directory when the tool makes a
 worktree's directory, reading
 standard input, making or removing the worktree's directory, making or
 reading the tool's directory under `target`, opening, locking or unlocking

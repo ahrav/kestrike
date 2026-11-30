@@ -14,6 +14,7 @@ use super::fixture::{
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError};
+use super::kind::{DeviceKind, DeviceRequest};
 use super::walk::Node;
 use crate::exact_child;
 
@@ -109,9 +110,20 @@ fn the_volume_resolves_to_its_controller_with_or_without_the_hyphen() {
             nsid: 1,
             sector_size: sector,
             capacity: 64 << 30,
+            kind: DeviceKind::Ebs,
+            serial: "vol0123456789abcdef0".into(),
+            pci: (0x1d0f, 0x8061),
         };
-        assert_eq!(fixture.host.resolve(VOLUME), Ok(expected.clone()));
-        assert_eq!(fixture.host.resolve("vol0123456789abcdef0"), Ok(expected));
+        assert_eq!(
+            fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+            Ok(expected.clone())
+        );
+        assert_eq!(
+            fixture
+                .host
+                .resolve(&DeviceRequest::ebs("vol0123456789abcdef0")),
+            Ok(expected)
+        );
     }
 }
 
@@ -120,38 +132,58 @@ fn ambiguous_foreign_and_malformed_identities_refuse() {
     let fixture = Fixture::new(4096);
     for bad in ["", "vol-", "vol-xyz", "VOL-0123"] {
         assert_eq!(
-            fixture.host.resolve(bad),
+            fixture.host.resolve(&DeviceRequest::ebs(bad)),
             Err(IdentityError::VolumeId),
             "{bad:?}"
         );
     }
     assert_eq!(
-        fixture.host.resolve("vol-0123456789abcdef1"),
+        fixture
+            .host
+            .resolve(&DeviceRequest::ebs("vol-0123456789abcdef1")),
         Err(IdentityError::NotFound)
     );
     // A second controller reporting the same serial.
     fixture.controller("nvme2", "0000:00:1e.0", "vol0123456789abcdef0", 4096);
-    assert_eq!(fixture.host.resolve(VOLUME), Err(IdentityError::Duplicate));
+    assert_eq!(
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Duplicate)
+    );
 
     let wrong_model = Fixture::new(4096);
     wrong_model.file(
         "sys/class/nvme/nvme1/model",
         "Amazon EC2 NVMe Instance Storage\n",
     );
-    assert_eq!(wrong_model.host.resolve(VOLUME), Err(IdentityError::NotEbs));
+    assert_eq!(
+        wrong_model.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindModel {
+            kind: DeviceKind::Ebs,
+            read: Some("Amazon EC2 NVMe Instance Storage".to_owned())
+        })
+    );
     let wrong_device = Fixture::new(4096);
     wrong_device.file(&format!("sys/bus/pci/devices/{BDF}/device"), "0xcd00\n");
     assert_eq!(
-        wrong_device.host.resolve(VOLUME),
-        Err(IdentityError::NotEbs)
+        wrong_device.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::KindPci {
+            kind: DeviceKind::Ebs,
+            read: Some((0x1d0f, 0xcd00))
+        })
     );
 
     let two = Fixture::new(4096);
     fs::create_dir_all(two.host.sys.join("class/nvme/nvme1/nvme1n2")).unwrap();
-    assert_eq!(two.host.resolve(VOLUME), Err(IdentityError::Namespaces(2)));
+    assert_eq!(
+        two.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Namespaces(2))
+    );
     let none = Fixture::new(4096);
     fs::remove_dir_all(none.host.sys.join("class/nvme/nvme1/nvme1n1")).unwrap();
-    assert_eq!(none.host.resolve(VOLUME), Err(IdentityError::Namespaces(0)));
+    assert_eq!(
+        none.host.resolve(&DeviceRequest::ebs(VOLUME)),
+        Err(IdentityError::Namespaces(0))
+    );
 }
 
 #[test]
@@ -163,7 +195,7 @@ fn an_unreadable_serial_on_any_controller_refuses_resolution() {
     fs::remove_file(&serial).unwrap();
     fs::create_dir(&serial).unwrap();
     assert_eq!(
-        fixture.host.resolve(VOLUME),
+        fixture.host.resolve(&DeviceRequest::ebs(VOLUME)),
         Err(IdentityError::Attribute("serial"))
     );
 }
@@ -5392,7 +5424,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         Ok(()),
         "premise: the host under a stock mount table is admitted"
     );
-    let rows: [(&str, &'static str); 13] = [
+    let rows: [(&str, &'static str); 14] = [
         ("/sys/class/block/nvme1n1/dev", "dev"),
         ("/sys/block/nvme1n1", "partitions"),
         ("/proc/swaps", "swaps"),
@@ -5407,6 +5439,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         ("/sys/class/nvme/nvme1/dev", "devices"),
         ("/proc/loadavg", "processes"),
         ("/proc/uptime", "processes"),
+        ("/proc/stat", "processes"),
         ("/proc/sys/kernel/osrelease", "processes"),
         ("/proc/sys", "processes"),
     ];
@@ -6627,9 +6660,12 @@ fn a_serial_that_is_the_volume_id_only_after_a_tab_or_no_break_space_is_removed_
     .filter_map(|serial| {
         let fixture = Fixture::new(4096);
         fixture.controller("nvme2", "0000:00:1e.0", "vol0123abcd", 4096);
-        assert!(fixture.host.resolve(volume).is_ok());
+        assert!(fixture.host.resolve(&DeviceRequest::ebs(volume)).is_ok());
         fixture.file("sys/class/nvme/nvme2/serial", serial);
-        let found = fixture.host.resolve(volume).map(|found| found.bdf);
+        let found = fixture
+            .host
+            .resolve(&DeviceRequest::ebs(volume))
+            .map(|found| found.bdf);
         (found != Err(IdentityError::NotFound)).then_some((serial, found))
     })
     .collect();
@@ -6643,7 +6679,7 @@ fn a_serial_that_is_the_volume_id_only_after_a_tab_or_no_break_space_is_removed_
 /// A model is padded with spaces alone, so a model field that holds a tab
 /// before the EBS model, after it or after its padding, or a no-break space
 /// after it, states another model, and resolving the controller's volume
-/// answers `NotEbs`. Each case first resolves the controller under the EBS
+/// answers `KindModel`. Each case first resolves the controller under the EBS
 /// model, so the model field alone decides the refusal. Every case is
 /// resolved, and the cases that answer anything else are reported together.
 #[test]
@@ -6659,10 +6695,19 @@ fn a_model_that_is_the_ebs_model_only_after_a_tab_or_no_break_space_is_removed_i
     ] {
         let fixture = Fixture::new(4096);
         fixture.controller("nvme2", "0000:00:1e.0", "vol0123abcd", 4096);
-        assert!(fixture.host.resolve(volume).is_ok());
+        assert!(fixture.host.resolve(&DeviceRequest::ebs(volume)).is_ok());
         fixture.file("sys/class/nvme/nvme2/model", &model);
-        let answer = fixture.host.resolve(volume).map(|found| found.bdf);
-        if answer != Err(IdentityError::NotEbs) {
+        let answer = fixture
+            .host
+            .resolve(&DeviceRequest::ebs(volume))
+            .map(|found| found.bdf);
+        if !matches!(
+            answer,
+            Err(IdentityError::KindModel {
+                kind: DeviceKind::Ebs,
+                ..
+            })
+        ) {
             accepted.push((model, answer));
         }
     }

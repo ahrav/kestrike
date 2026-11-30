@@ -16,8 +16,9 @@
 //! table again after each round and walks every process no earlier round
 //! listed, and it reads the last task ID before the first round and after
 //! each one. Two of the tests run [`Joins`] through `settled` as
-//! `task_change_tests::walk` does, so they judge the answer `Host::opened`
-//! would give. A thread that execs keeps its process's ID and its leader's
+//! `task_change_tests::walk` does, so they judge the answer the rounds of
+//! `Host::opened` give, which its closing passes only add nodes to. A
+//! thread that execs keeps its process's ID and its leader's
 //! start tick, so the later rounds list the process as one they have
 //! walked, and the last task ID never moves, so no round is repeated for
 //! it.

@@ -575,6 +575,100 @@ fn a_restart_queued_for_a_cell_whose_named_owner_is_parked_starts_no_second_inca
     });
 }
 
+/// Hands the handoff cell off to its ended target, lets `queue` add an incarnation of the target's process to a
+/// queue, and runs the cell's restart, which a cleared stall queues and the host loop runs ahead of the reruns that
+/// are due. The restart refuses at the ended attach and parks the target. Returns the target's member, the tenure
+/// the record names and the count of dropped reruns ahead of the restart.
+fn park_the_target_behind_a_queued_incarnation<'w>(
+    fleet: &mut Fleet<'_>,
+    live: &mut Live<'w>,
+    slots: &mut Slots<'w>,
+    queue: impl FnOnce(&mut Fleet<'_>, usize, Tenure),
+) -> (usize, Tenure, u32) {
+    let handed = fleet.hand_off(live, HANDOFF_CELL, true);
+    handed.expect("an episode inside the limits");
+    let target = fleet.cells[HANDOFF_CELL].placement.standby;
+    let record = fleet.record_now(HANDOFF_CELL);
+    assert_eq!(record.owner, fleet.topology.members[target].host);
+    let tenure = super::owners::tenure_at(crate::failover::retire::Target::of(&record));
+    assert!(fleet.parks.is_empty(), "{:?}", fleet.parks);
+    queue(fleet, target, tenure);
+    let (used, dropped) = (slots.used.clone(), fleet.log.rerun_dropped);
+    let restarted = fleet.restart_named(live, slots, HANDOFF_CELL);
+    restarted.expect("a restart inside the limits");
+    let parks = &fleet.parks;
+    assert!(
+        matches!(&parks[..], [park] if (park.at, park.member) == (HANDOFF_CELL, target)),
+        "{parks:?}"
+    );
+    assert_eq!(fleet.log.parks.len(), 1, "{:?}", fleet.log.parks);
+    let taken = slots.used.iter().filter(|used| **used).count();
+    let before = used.iter().filter(|used| **used).count();
+    assert_eq!(taken, before + 1, "the park's one tenure slot");
+    (target, tenure, dropped)
+}
+
+/// A restart that parks replaces the incarnation queued for its process. The ended-target handoff's target has a
+/// next incarnation of its process queued in `Fleet::refused`, with its start round and its mark of a refusal that
+/// recurred, when the cell's restart runs. The restart's incarnation drops the entry with its marks and counts it
+/// as it starts, and then refuses at the ended attach and parks: no entry of the parked process is left for the
+/// host loop to run, so no second incarnation starts beside the park.
+#[test]
+fn a_restart_that_parks_drops_the_incarnation_queued_for_its_process() {
+    at_the_handoff(&Config::handoff_ended(1), |fleet, live, slots| {
+        let queue = |fleet: &mut Fleet<'_>, target: usize, _| {
+            let key = (HANDOFF_CELL, target);
+            fleet.refused.insert(key, (fleet.round - 1, false));
+            fleet.rerun_starts.insert(key, 0);
+            fleet.recurred.insert(key);
+        };
+        let (target, _, dropped) =
+            park_the_target_behind_a_queued_incarnation(fleet, live, slots, queue);
+        let key = (HANDOFF_CELL, target);
+        let left = (
+            fleet.refused.contains_key(&key),
+            fleet.rerun_starts.contains_key(&key),
+            fleet.recurred.contains(&key),
+        );
+        assert_eq!(left, (false, false, false), "{:?}", fleet.refused);
+        assert_eq!(fleet.log.rerun_dropped, dropped + 1, "the entry is counted");
+    });
+}
+
+/// A restart that parks replaces the rerun queued for its process's ended tenure. The ended-target handoff's target
+/// has a rerun of its process queued in `Fleet::reruns`, at the tenure the record names, when the cell's restart
+/// runs. The restart's incarnation drops the rerun and counts it as it starts, and then refuses at the ended attach
+/// and parks: no rerun of the parked process is left for the host loop to run. A rerun of another member's process
+/// for the cell stays queued through that member's restart.
+#[test]
+fn a_restart_that_parks_drops_the_rerun_queued_for_its_process_s_ended_tenure() {
+    at_the_handoff(&Config::handoff_ended(1), |fleet, live, slots| {
+        let queue = |fleet: &mut Fleet<'_>, target: usize, tenure| {
+            let ended = fleet.round - 1;
+            fleet.reruns.insert(HANDOFF_CELL, (target, tenure, ended));
+        };
+        let (_, _, dropped) =
+            park_the_target_behind_a_queued_incarnation(fleet, live, slots, queue);
+        assert!(fleet.reruns.is_empty(), "{:?}", fleet.reruns);
+        assert_eq!(fleet.log.rerun_dropped, dropped + 1, "the rerun is counted");
+    });
+    at_the_handoff(&Config::handoff_ended(1), |fleet, live, slots| {
+        let other = fleet.cells[HANDOFF_CELL].placement.owner;
+        let queue = |fleet: &mut Fleet<'_>, target: usize, tenure| {
+            assert_ne!(other, target);
+            let ended = fleet.round - 1;
+            fleet.reruns.insert(HANDOFF_CELL, (other, tenure, ended));
+        };
+        let (_, tenure, dropped) =
+            park_the_target_behind_a_queued_incarnation(fleet, live, slots, queue);
+        let queued: Vec<_> = (fleet.reruns.iter())
+            .map(|(&at, &(member, ended, _))| (at, member, ended))
+            .collect();
+        assert_eq!(queued, [(HANDOFF_CELL, other, tenure)]);
+        assert_eq!(fleet.log.rerun_dropped, dropped, "another process's rerun");
+    });
+}
+
 /// The unwaited target's fast witness: the planned handoff's report altered so that the target reads no role change,
 /// as a target whose wait stops at the transfer reads none, leaves the target-lineage witness `Unrun`. The scheduled
 /// case runs the live control ([`target_unwaited_on`]) on root 1.
