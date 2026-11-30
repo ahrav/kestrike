@@ -1137,7 +1137,8 @@ fn the_live_view_withdraws_on_a_record_naming_the_holders_volume_when_the_bump_c
             .expect("the rewritten record");
         advance(&mut owner, &world, STEP);
         let (start, end, _) = owner.serving_window();
-        assert!(start.is_some() && end.is_some(), "premise: an open window");
+        assert!(start.is_some() && end.is_some(), "premise: window bounds");
+        assert!(owner.record_window_open(), "premise: an open window");
         owner.observe_shard_view(other, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
