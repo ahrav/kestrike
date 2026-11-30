@@ -18,8 +18,8 @@ use super::state;
 use super::tape::Tape;
 use super::tools::{judged, sha256_of, sha256_through, taped};
 use crate::bind::{
-    BindError, BindRequest, Binder, Host, Mappings, MappingsError, OwnerLock, SysfsKernel,
-    VfioPosture, WcManifest, mappings_path, prepare_state_dir, serial_of,
+    BindError, BindRequest, Binder, DeviceRequest, Host, Mappings, MappingsError, OwnerLock,
+    SysfsKernel, VfioPosture, WcManifest, mappings_path, prepare_state_dir,
 };
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -116,7 +116,7 @@ fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, Stri
     };
     if let Some((nvme, true)) = held {
         return Ok(Device {
-            serial: serial_of(&nvme.volume).ok_or("the recorded volume's ID")?,
+            serial: nvme.serial.clone(),
             namespace,
             size: nvme.capacity,
             step: Binding::Reuse,
@@ -129,7 +129,7 @@ fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, Stri
         .join("device/serial");
     let serial = attribute(&sysfs).ok_or("the serial is unreadable")?;
     let controller = host
-        .resolve(&serial)
+        .resolve(&DeviceRequest::ebs(&serial))
         .map_err(|error| format!("the controller: {error:?}"))?;
     if controller.namespace != namespace {
         return Err(format!("the serial resolves to {}", controller.namespace));
@@ -236,7 +236,7 @@ fn bind(
     }
     drop(lock);
     let request = BindRequest {
-        volume: Some(&device.serial),
+        device: Some(DeviceRequest::ebs(&device.serial)),
         eni: None,
         posture: VfioPosture {
             allow_no_iommu: no_iommu_allowed(),
@@ -389,7 +389,7 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
 }
 
 fn kernel_read(host: &Host, serial: &str) -> Option<String> {
-    let controller = host.resolve(serial).ok()?;
+    let controller = host.resolve(&DeviceRequest::ebs(serial)).ok()?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)

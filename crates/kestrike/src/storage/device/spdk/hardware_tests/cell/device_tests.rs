@@ -2,7 +2,7 @@ use super::device::{admitted_volume, arena, authorities, standing};
 use super::owner::{Refused, Shape};
 use super::owner_tests::{Scratch, shape};
 use crate::bind::mappings_tests::sample;
-use crate::bind::{MappingsError, OwnerLock, mappings_path};
+use crate::bind::{DeviceKind, MappingsError, OwnerLock, mappings_path};
 use crate::storage::owner_fixture::TestPlatform;
 
 #[test]
@@ -16,6 +16,9 @@ fn a_mappings_file_with_an_eni_no_volume_or_another_instance_is_refused() {
     assert!(standing(nvme, false, Err(MappingsError::Version)).is_err());
     assert!(standing(nvme, true, Ok(())).is_err());
     assert!(standing(None, false, Ok(())).is_err());
+    let mut local = mappings.nvme.clone().unwrap();
+    local.kind = DeviceKind::Nvme;
+    assert!(standing(Some(&local), false, Ok(())).is_err());
 }
 
 #[test]

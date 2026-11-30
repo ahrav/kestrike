@@ -252,11 +252,14 @@ impl Workload {
                 concurrency: self.rates.concurrency,
             },
             run: run.to_owned(),
+            population: sizes.population_objects,
+            rate: self.rates.requests_per_second,
             steady_s: spans.steady_s,
             saturation_s: spans.saturation_s,
             restart_span_s: spans.restart_span_s,
             refill_cap_s: spans.refill_cap_s,
             limit_us,
+            samples_limit: super::samples::FILE_LIMIT,
         })
     }
 }

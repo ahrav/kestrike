@@ -10,7 +10,7 @@ use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, Refused, Shape, variant};
-use crate::bind::{Host, MappingsError, NvmeBinding, OwnerLock, serial_of};
+use crate::bind::{DeviceKind, Host, MappingsError, NvmeBinding, OwnerLock};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -36,6 +36,9 @@ pub(crate) fn standing(
         return Err("the mappings file records an ENI".to_owned());
     }
     let nvme = nvme.ok_or("the mappings file records no volume")?;
+    if nvme.kind != DeviceKind::Ebs {
+        return Err("the mappings file records a device of another kind".to_owned());
+    }
     match check {
         Ok(()) => Ok((nvme, true)),
         Err(MappingsError::Boot) => Ok((nvme, false)),
@@ -51,7 +54,7 @@ pub(crate) fn admitted_volume(
     let mappings = lock.mappings().map_err(|_| Refused::new("mappings"))?;
     let check = mappings.check_current(instance, boot);
     match standing(mappings.nvme.as_ref(), mappings.eni.is_some(), check) {
-        Ok((nvme, true)) if serial_of(&nvme.volume).as_deref() == Some(serial) => Ok(nvme.clone()),
+        Ok((nvme, true)) if nvme.serial == serial => Ok(nvme.clone()),
         Ok((_, true)) => Err(Refused::new("mappings-volume")),
         _ => Err(Refused::new("mappings")),
     }
