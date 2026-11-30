@@ -172,7 +172,8 @@ impl Walk<'_> {
 }
 
 fn absent(error: &io::Error) -> bool {
-    ignored(error) || error.raw_os_error().is_none() && error.kind() == io::ErrorKind::InvalidInput
+    ignored(error)
+        || (error.raw_os_error().is_none() && error.kind() == io::ErrorKind::InvalidInput)
 }
 
 fn is_crate_root(inner: &[u8]) -> bool {

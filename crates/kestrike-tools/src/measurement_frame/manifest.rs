@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use toml::de::{DeTable, DeValue};
 
@@ -133,7 +133,10 @@ fn read(manifest: &str) -> Roots {
     let own = package
         .and_then(|package| text(package, "name"))
         .filter(|own| !own.is_empty());
-    let given: Vec<Option<String>> = tables.iter().map(|table| text(table, "name")).collect();
+    let mut given: BTreeMap<String, usize> = BTreeMap::new();
+    for name in tables.iter().filter_map(|table| text(table, "name")) {
+        *given.entry(name).or_default() += 1;
+    }
     let mut inferred = BTreeSet::new();
     if let Some(own) = own {
         inferred = tables
@@ -141,13 +144,7 @@ fn read(manifest: &str) -> Roots {
             .filter(|table| !table.contains_key("path"))
             .filter_map(|table| text(table, "name"))
             .filter(|name| !name.contains('/'))
-            .filter(|name| {
-                given
-                    .iter()
-                    .filter(|other| other.as_ref() == Some(name))
-                    .count()
-                    == 1
-            })
+            .filter(|name| given.get(name) == Some(&1))
             .map(|name| {
                 let mut places = vec![
                     format!("src/bin/{name}.rs"),
