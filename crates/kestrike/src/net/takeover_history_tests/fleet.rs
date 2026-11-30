@@ -150,6 +150,8 @@ mod handoff_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod owner_tests;
+#[cfg(test)]
 mod planned_handoff_tests;
 #[cfg(test)]
 mod repair_tests;
@@ -1425,7 +1427,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v68-wait-exit-places";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v69-rises-one-pass";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2270,17 +2272,19 @@ fn play_within(
         };
         return Err(Stopped::Inadmissible(refused));
     }
-    refuse_armed_controls();
+    // The agent guard refuses the armed controls, so it is set ahead of the guards that arm this run's own plants.
+    let _agent = AgentPlant::set(config);
     let _inline = Inline::set();
     let _share = IgnoredShare::set(config.planted(Plant::IgnoredShare));
     let _ack = AckOnUnknown::set(config.planted(Plant::AckOnUnknown));
     let _probers = LostProbersCounted::set(config.planted(Plant::LostProbersCounted));
-    let _agent = AgentPlant::set(config);
     Fleet::play(config, draws(), wait)
 }
 
 /// Arms the host agent mutant a run's plant names (`Plant::EmitOnce`, `Plant::UnhealthyOnAnyHold`) on the calling
-/// thread for the life of the value, and disarms it when dropped, an unwound run included.
+/// thread for the life of the value, and disarms it when dropped, an unwound run included. One guard at a time holds
+/// a thread's agent plants: [`AgentPlant::set`] refuses a thread that already arms one, with every other control
+/// `refuse_armed_controls` names, and [`AgentPlant::fired`] reads the agent's flag only while one is armed.
 struct AgentPlant(Option<&'static str>);
 
 impl AgentPlant {
@@ -2294,7 +2298,13 @@ impl AgentPlant {
         }
     }
 
+    /// # Panics
+    ///
+    /// When a thread-local test control that `refuse_armed_controls` names is already armed on the calling thread, a
+    /// host agent plant among them. A run under one would take turns its identity does not encode, and this guard's
+    /// drop would disarm an agent plant of the same name that its owner still holds.
     fn set(config: &Config) -> Self {
+        refuse_armed_controls();
         let plant = Self::of(config);
         if let Some(plant) = plant {
             crate::host::agent::tests::arm(plant);
@@ -2302,8 +2312,13 @@ impl AgentPlant {
         Self(plant)
     }
 
+    /// Whether the agent mutant `config` plants changed an agent's decision on the calling thread while a guard arms
+    /// it. The agent's flag stays set after a guard drops, until the next one arms a plant, so a reading with no
+    /// plant armed is false whatever an earlier run on the thread left.
     fn fired(config: &Config) -> bool {
-        Self::of(config).is_some() && crate::host::agent::tests::fired()
+        Self::of(config).is_some()
+            && crate::host::agent::tests::armed()
+            && crate::host::agent::tests::fired()
     }
 }
 
@@ -2958,7 +2973,7 @@ impl Cell {
     /// page, read with no store request, carries `tenure`'s own fence, is a value the warm loader's coverage accepts
     /// for that page (its entries decode and each names a key of the page), and either holds an entry of the
     /// object's key or is saturated: the warm loader excludes version 0 of a key while any interval of the key is
-    /// held (`CoverageIndex::excludes`), and a saturated page excludes every key on it. A version the coverage
+    /// held (`Coverage::excludes`), and a saturated page excludes every key on it. A version the coverage
     /// refuses is no evidence. A later version, such as a successor's fence, does not hide an earlier one. Each object
     /// such a version excludes leaves the retained set, and the history records its invalidation; an INVALIDATE no
     /// version covers leaves its object retained.
@@ -4295,9 +4310,7 @@ impl<'c> Fleet<'c> {
                     beside: purpose == Purpose::Beside,
                     loss,
                 });
-                let beside = (self.takeover_loads())
-                    .any(|load| load != at && self.cells[load].holder == self.cells[at].holder);
-                self.log.served_beside_load += u32::from(served && beside);
+                self.log.served_beside_load += u32::from(served && self.loads_beside(at));
             }
         }
     }
