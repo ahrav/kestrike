@@ -1797,6 +1797,31 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     assert_eq!(judged(&widened), Some(oracles::FAULT_BOUND));
 }
 
+/// A stuck-enrollment report that holds no row of the waiting shard gets a verdict from the host rules. The passing
+/// report is cut to the rows ahead of the waiting shard's, with its record histories kept. The three witnesses
+/// that read the waiting shard's volume, number and zone are unreached and the heal witness stands. The host rules
+/// read no activation for a history whose shard has no row, and return the run's judgment: the stuck host's outage
+/// fired with no row to confirm its trigger by.
+#[test]
+fn a_stuck_enrollment_report_with_no_row_of_the_waiting_shard_is_judged_and_reaches_no_witness_of_it()
+ {
+    let stuck = run_shared(&Config::enroll_outage(1)).expect("a run inside the limits");
+    assert_eq!(hosts::expected(&stuck), Verdict::Pass);
+    let mut short = stuck.clone();
+    short.shards.truncate(super::degraded::STUCK_CELL);
+    assert_eq!(short.evidence.histories.len(), stuck.shards.len());
+    assert_eq!(
+        oracles::enroll_outage_witnesses(&short),
+        [
+            (true, oracles::FAULT_HEALED),
+            (false, oracles::ENROLL_HELD),
+            (false, oracles::DETACH_REQUESTED),
+            (false, oracles::RELEASE_PLANNED),
+        ]
+    );
+    assert_eq!(hosts::expected(&short).rule(), Some(oracles::UNFIRED));
+}
+
 /// The stuck-enrollment witnesses and bound bind their rows to the stuck host, its zone and the rounds: a detach
 /// request the loop counted for another host reads `detach-requested` `Unrun`, a release planned in the round of the
 /// detach reads `release-planned` `Unrun`, a detach or a release planned by ticks of another zone reads its witness

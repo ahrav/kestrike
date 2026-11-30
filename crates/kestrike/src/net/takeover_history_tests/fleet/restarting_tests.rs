@@ -1302,6 +1302,9 @@ fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() 
     };
     (vast.degraded.restarts.incarnations[0].sent).push((row.0, more));
     assert_eq!(judged(&vast), Some(oracles::UNCOUNTED));
+    // The host rules build the cell's witnesses ahead of the ceiling, and the witnesses sum the same rows: a sum
+    // past `u64` reads its incarnation as one that did not run its arm, and the run's count failure stands.
+    assert_eq!(hosts::expected(&vast).rule(), Some(oracles::UNCOUNTED));
     let mut undeferred = latency;
     if let Ending::Tenure { deferred, .. } =
         &mut undeferred.degraded.restarts.incarnations[0].ending
@@ -2175,6 +2178,22 @@ fn each_takeover_rule_fails_an_altered_report_and_each_witness_needs_its_event()
         judged(&altered)
     };
     assert_eq!(judged(&committed), None);
+    // A second row of `u64::MAX` writes under the key of the takeover's compare-and-swap: the takeover witnesses,
+    // which the host rules build ahead of the ceiling, read a sum past `u64` as no write of the record, and the
+    // run's count failure stands.
+    let mut vast = committed.clone();
+    let taken = &mut vast.degraded.restarts.incarnations[at(&committed)];
+    let swap = taken
+        .sent
+        .iter()
+        .find(|(key, sent)| matches!(key, Key::Shard(_)) && sent.writes == 1);
+    let key = swap.expect("the compare-and-swap's row").0;
+    let more = crate::storage::store::sim::Sent {
+        writes: u64::MAX,
+        ..Default::default()
+    };
+    taken.sent.push((key, more));
+    assert_eq!(hosts::expected(&vast).rule(), Some(oracles::UNCOUNTED));
     assert_eq!(
         rule(&committed, &|r, at| r.degraded.restarts.incarnations[at]
             .commands

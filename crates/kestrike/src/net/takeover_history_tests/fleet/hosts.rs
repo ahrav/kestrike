@@ -2069,7 +2069,9 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
         // A tenure under a capture policy names each checkpoint it publishes, so in a planned scenario a version may
         // name a checkpoint of a session that a tenure of the shard activated, at or before the tenure the version
         // itself names; no version drops the checkpoint.
-        let activated = &report.shards[shard.get() as usize - 1].activated;
+        // A history of a shard the report holds no row of reads no activation.
+        let row = report.shards.get(shard.get() as usize - 1);
+        let activated = row.map_or(&[][..], |row| &row.activated[..]);
         let published = |record: &ShardRecord| {
             let session = |tenure: &Tenure| (tenure.g << 32) | tenure.a;
             let own = (record.generation.get() << 32) | (u64::from(record.attempts) * 2);
@@ -2437,12 +2439,15 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             let standby = versions.first().and_then(|first| first.standby);
             let moved = standby.is_some_and(|host| taken.contains(&(s2, host.get())));
             // The standby holds no tenure of s2 before its takeover, and recoveries are logged in run order, so its
-            // first recovery of s2 is the takeover's. That recovery counts its rounds from the crash of s2's owner
-            // H0, which fired with H4's: its session became active once H4 returned.
+            // first recovery of s2 is the takeover's. That recovery counts its rounds from the crash round of s2's
+            // owner H0, which fired with H4's, to the round after the turn in which its session read active
+            // (`Rise::active_at`). H4 returns at the first step `QUORUM_DOWN_ROUNDS` rounds or more after the crash,
+            // ahead of that round's turn. A session that read active in H4's last outage turn therefore counts
+            // `QUORUM_DOWN_ROUNDS`, and one that read active once H4 returned counts more.
             let mut recoveries = report.shards[QUORUM_CELL].recoveries.iter();
             let first = recoveries.find(|recovery| Some(recovery.host) == standby);
             let after = first.is_some_and(|recovery| {
-                recovery.after_crash && down.is_some() && recovery.rounds >= QUORUM_DOWN_ROUNDS
+                recovery.after_crash && down.is_some() && recovery.rounds > QUORUM_DOWN_ROUNDS
             });
             vec![
                 (named && blocked, QUORUM_UNREACHABLE),
@@ -3976,8 +3981,14 @@ impl<'c> Fleet<'c> {
             cell.lost_at = Some(self.round);
             lost.push(at);
         }
-        // A crash ends a held fresh activation's process with its replacement never attached. The activation stays
-        // due and retries once the host runs again, so the host's return queues no restart of that cell.
+        // A crash ends a fresh activation's process with its replacement never attached: a held activation's, and
+        // the process of one whose incarnation ended with a rerun exit or a failed role read and left its marker
+        // (`Cell::fresh_unread`) with no hold. The activation stays due and retries once the host runs again, so
+        // the host's return queues no restart of that cell. A held activation is marked here. One that holds
+        // nothing keeps the marker and the boundary its own end set: a second mark would move the boundary
+        // past the versions committed since (`Fleet::mark_fresh`). A marker that stands for no retry
+        // (`Fleet::fresh_stands`) leaves its cell to the return's restart: its replacement is no longer the
+        // record's active volume, or the record named another owner since the marker's boundary.
         let mut fresh = Vec::new();
         if up == Up::Down {
             let round = self.round;
@@ -3993,9 +4004,12 @@ impl<'c> Fleet<'c> {
                 let volume = self.cells[at].placement.volume;
                 self.mark_fresh(at, (round, volume, member));
             }
-            let stopped: Vec<usize> = (lost.iter().copied())
-                .filter(|at| !fresh.contains(at))
-                .collect();
+            // Each activation of the crashed member that stays due carries its marker by now.
+            let due = |at: usize| {
+                (self.cells[at].fresh_unread).is_some_and(|(.., of)| of == member)
+                    && self.fresh_stands(at, &self.record_now(at))
+            };
+            let stopped: Vec<usize> = lost.iter().copied().filter(|&at| !due(at)).collect();
             super::zones::stopped(
                 &mut self.returns,
                 &mut self.held_at_stop,
@@ -4455,15 +4469,22 @@ impl<'c> Fleet<'c> {
         self.recon.sample(done, quiet);
     }
 
-    /// Whether a cell's volume record holds a host outside its shard record's owner and standby roles whose latest
-    /// entry reads `Ended`: the reclaim of that attach is due, the owner's drop of its pair and the loop's `Detach`
-    /// and `ReleaseAttach`, which end the entry `Gone`.
+    /// Whether the record of a shard's active volume holds, at `E > 0`, a host outside the shard record's owner and
+    /// standby roles whose latest entry reads `Ended`: the reclaim of that attach is due, the owner's drop of its
+    /// pair and the loop's `Detach` and `ReleaseAttach`, which end the entry `Gone`. The volume is the one the shard
+    /// record names active, whose record the loop plans its reclaims from, and the loop plans none at `E = 0`
+    /// (`plan::reclaimable`). Between a replacement's flip and its first activation the record reads `E = 0` and
+    /// the cell still runs the displaced volume: no reclaim is due there by the entries of either volume's record.
+    /// A flip follows the write of its replacement's attach record, so the active volume's record is stored.
     pub(super) fn unwinding(&self) -> bool {
         use crate::failover::records::EventKind;
         (0..self.cells.len()).any(|at| {
             let record = self.record_now(at);
-            let volume = self.volume_record(self.cells[at].placement.volume);
-            let volume = volume.expect("a cell's stored volume record");
+            if record.attempts == 0 {
+                return false;
+            }
+            let volume = self.volume_record(record.active);
+            let volume = volume.expect("the stored record of a shard's active volume");
             let roles = |host: Host| host == record.owner || record.standby == Some(host);
             let hosts: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
             hosts.into_iter().filter(|&host| !roles(host)).any(|host| {

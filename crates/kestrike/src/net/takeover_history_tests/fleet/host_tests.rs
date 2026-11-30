@@ -3728,6 +3728,62 @@ fn a_fresh_activation_whose_confirm_reply_is_unknown_after_its_bump_runs_again_a
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
 }
 
+/// A crash between a fresh activation's rerun exit and its retry leaves the retry as the one incarnation that
+/// restarts the shard on the host's return. s3's volume is lost alone, H0 takes the shard over, and the reconciler
+/// replaces the volume and flips. H0's fresh activation commits its bump and its Confirm times out: it ends
+/// `Rerun(Unactivated)` and stays due with no hold. H0 crashes with the activation due and returns two rounds later.
+/// The return restarts the three shards H0 held beside s3 and queues no restart of s3, the retry takes the restart
+/// role over the replacement, bumps to `E = 2` and serves s3 cold, and the lone loss earns its credit.
+#[test]
+fn a_crash_of_a_fresh_activation_s_host_before_the_retry_leaves_the_retry_to_restart_the_shard() {
+    let mut script = Scenario::LostAlone.episodes(false);
+    // The activation's writes are H0's next three: the enrollment, the bump and the Confirm.
+    let writes = [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }];
+    script.extend(writes.map(|arm| Episode {
+        trigger: Trigger::When(|fleet| fleet.fresh_due().is_some()),
+        scope: vec![0],
+        action: Action::StoreWrite(arm),
+        heal: None,
+    }));
+    script.push(Episode {
+        trigger: Trigger::When(|fleet| {
+            let cell = &fleet.cells[hosts::FAULTED];
+            cell.fresh_unread.is_some() && cell.held.is_empty()
+        }),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: Some(2),
+    });
+    let crash = script.len() - 1;
+    let report = scripted(&Config::lost_alone(1), script);
+    assert!(report.hosts.fired[crash].is_some(), "H0's crash fired");
+    let s3 = &report.shards[hosts::FAULTED];
+    assert_eq!(s3.blockers.last().map(String::as_str), Some("Confirm"));
+    let shard = hosts::FAULTED as u32 + 1;
+    let mut restarted: Vec<(u32, u64)> = (report.zones.restarts.iter())
+        .map(|&(shard, host, ..)| (shard, host))
+        .collect();
+    restarted.sort_unstable();
+    assert_eq!(
+        restarted,
+        [(1, H0), (2, H0), (3, H0)],
+        "the return restarts the shards H0 held beside s3"
+    );
+    let volumes = &report.volumes;
+    assert_eq!(
+        (&volumes.cold, &volumes.fresh_refused),
+        (&vec![shard], &vec![])
+    );
+    let last = *report.evidence.histories[hosts::FAULTED].1.last().unwrap();
+    assert_eq!((last.owner.get(), last.attempts), (H0, 2));
+    let served: Vec<_> = (s3.recoveries.iter())
+        .filter(|recovery| recovery.host == last.owner)
+        .map(|recovery| recovery.sweep)
+        .collect();
+    assert_eq!(served, [Some((0, 0))], "H0's one recovery of s3, cold");
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+}
+
 /// Each start of `host`'s held entry for `shard` in the run's accepted reports: its round, the recovery the entry
 /// carried (`HostLog::held_recovery`) and the recovery gauge of the host's report in force at that round
 /// (`HostLog::headrooms`).
@@ -8515,6 +8571,18 @@ fn taken_over_from_a_serving_owner(
     arms: &[Arm],
     writes: &[Arm],
 ) -> (TakenOver, Result<Report, Stopped>) {
+    taken_over_and_then(arms, writes, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)
+    })
+}
+
+/// [`taken_over_from_a_serving_owner`], with `then` run in place of the host loop once the takeover's call
+/// returned.
+fn taken_over_and_then(
+    arms: &[Arm],
+    writes: &[Arm],
+    then: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &mut Slots<'w>) -> Result<(), Stopped>,
+) -> (TakenOver, Result<Report, Stopped>) {
     let (at, member) = (5, 1);
     let config = Config::host_loss(1);
     let mut draws = Draws::record(config.root);
@@ -8552,7 +8620,7 @@ fn taken_over_from_a_serving_owner(
             blockers: cell.blockers.clone(),
             slot: live[at].is_some(),
         });
-        fleet.run_hosts(live, slots)
+        then(fleet, live, slots)
     });
     (left.expect("the takeover's call returned"), ran)
 }
@@ -8606,6 +8674,48 @@ fn a_refused_takeover_s_next_incarnation_makes_its_host_the_holder_under_its_own
     let cell = (left.holder, left.deposed, left.slot);
     assert_eq!(cell, (owner, Vec::new(), true));
     assert!(ran.is_ok(), "{:?}", ran.map(|report| report.summary()));
+}
+
+/// A crash of a host whose refused takeover committed counts the shard among the ones the host held, and the host's
+/// return restarts it. H1's compare-and-swap for s5 commits with no reply, so its takeover ends `Rerun(Takeover)`
+/// under a record that names H1 owner, with s5's device up. The next incarnation reads no role in the first run and
+/// ends `Rerun(Records)` at a later read in the second: H1 is the holder and its next incarnation is queued. H1
+/// crashes before the host loop runs that incarnation. The crash drops the queued entry and counts s5, so H1's
+/// return queues s5's restart, and the run ends with H1 serving s5.
+#[test]
+fn a_crash_behind_a_refused_takeover_that_committed_counts_the_shard_and_the_return_restarts_it() {
+    let (at, member) = (5, 1);
+    let commit = Arm::Timeout { commit: true };
+    let period = [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, commit];
+    let unread = [&period[..], &[Arm::Unavailable]].concat();
+    let records = [&period[..], &[Arm::Pass, Arm::Pass, Arm::Unavailable]].concat();
+    for (arms, check) in [(unread, "Unavailable"), (records, "Records")] {
+        let (left, ran) = taken_over_and_then(&arms, &[], |fleet, live, slots| {
+            let queued: Vec<_> = fleet.refused.keys().copied().collect();
+            assert_eq!(queued, [(at, member)], "{check}");
+            let lost = fleet.lose_host(live, member, hosts::Up::Down)?;
+            assert!(
+                lost.contains(&at),
+                "the crash counts s5 after {check}: {lost:?}"
+            );
+            assert!(fleet.refused.is_empty(), "{:?}", fleet.refused);
+            fleet.boot_host(member);
+            fleet.queue_returns(member);
+            let returns = &fleet.returns;
+            assert!(returns.contains(&(at, member)), "{check}: {returns:?}");
+            fleet.run_hosts(live, slots)
+        });
+        assert_eq!(left.blockers, [check]);
+        let report = ran.expect("a run inside the limits");
+        let served: Vec<u64> = (report.shards[at].recoveries.iter())
+            .map(|recovered| recovered.host.get())
+            .collect();
+        assert_eq!(
+            served,
+            [1005, H1],
+            "H4's boot tenure, then H1's restart: {check}"
+        );
+    }
 }
 
 /// A takeover period that reads its host owner makes that host the shard's holder. s5's record comes to name H1,

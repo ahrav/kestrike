@@ -1111,9 +1111,20 @@ impl Fleet<'_> {
         at: usize,
         record: &crate::failover::records::ShardRecord,
     ) -> bool {
-        (self.cells[at].fresh_unread).is_some_and(|(round, volume, member)| {
-            self.round > round
-                && record.active == volume
+        (self.cells[at].fresh_unread).is_some_and(|(round, ..)| self.round > round)
+            && self.fresh_stands(at, record)
+    }
+
+    /// Whether cell `at`'s marker of a due fresh activation (`Cell::fresh_unread`) still stands for a retry, in
+    /// whichever round the retry falls due: `record` names the marker's replacement active and its member owner,
+    /// and every version committed since the marker's boundary names that member ([`Fleet::fresh_unbroken`]).
+    pub(super) fn fresh_stands(
+        &self,
+        at: usize,
+        record: &crate::failover::records::ShardRecord,
+    ) -> bool {
+        (self.cells[at].fresh_unread).is_some_and(|(_, volume, member)| {
+            record.active == volume
                 && self.member_of(record.owner) == Some(member)
                 && self.fresh_unbroken(at, member)
         })
