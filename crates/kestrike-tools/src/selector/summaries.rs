@@ -18,7 +18,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use crate::classes::{SPACE, compiled};
+use crate::classes::{NONSPACE, SPACE, compiled};
 use crate::json::{Integer, MAX_INTEGER_DIGITS};
 use crate::python::{self, DIGIT};
 use crate::text::{Text, text};
@@ -31,8 +31,6 @@ const DEFAULT_TARGET: &str = "<listing>";
 
 /// The start of a documentation-test target's name.
 const DOC_PREFIX: &str = "doc:";
-
-const NONSPACE: &str = r"[^\s\x1c-\x1f]";
 
 static RUNNING: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
@@ -98,8 +96,9 @@ impl std::error::Error for Refusal {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Refused(Refusal),
-    /// The message names the target and the count whose value or sum exceeds [`MAX_INTEGER_DIGITS`]
-    /// digits.
+    /// The message names the target and the count: a `passed`, `failed`, `ignored` or `filtered` count
+    /// written with more than [`MAX_INTEGER_DIGITS`] digits, leading zeros counted, or a sum of such
+    /// counts whose value has more digits than that.
     Fault(Text),
 }
 
@@ -112,16 +111,10 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Refused(refusal) => Some(refusal),
-            Self::Fault(_) => None,
-        }
-    }
-}
+impl std::error::Error for Error {}
 
-/// `Summary` aggregates the counts and case names of one target.
+/// `Summary` aggregates the counts and case names of one target. The counts are sums over the target's
+/// summary lines and the names come from its case lines; the two sources can disagree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
     lines: usize,
@@ -216,7 +209,6 @@ pub fn new_summary() -> Summary {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
     Ok,
     Failed,
@@ -236,9 +228,10 @@ impl Verdict {
     }
 }
 
-/// The target a header line names: the binary's name without a lower-case hexadecimal suffix and `.exe`
-/// for a `Running ` line that [`RUNNING`] matches, `doc:` and the crate's name for a `Doc-tests ` line
-/// that [`DOC_TESTS`] matches, and `None` for any other line.
+/// The target a header line names. For a `Running ` line that [`RUNNING`] matches, it is the last
+/// `/`-separated component inside the parentheses, with a lower-case hexadecimal suffix and `.exe`
+/// dropped where a nonempty name remains. For a `Doc-tests ` line that [`DOC_TESTS`] matches, it is
+/// `doc:` and the crate's name. Any other line gives `None`.
 pub fn target_of(stripped: &str) -> Option<String> {
     if stripped.starts_with("Running ") {
         return RUNNING

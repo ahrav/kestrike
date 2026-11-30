@@ -249,7 +249,7 @@ fn each_recorded_line_gives_the_scripts_target() {
             "the line {line:?}"
         );
     }
-    assert_eq!(rows("target_of").len(), 29);
+    assert_eq!(rows("target_of").len(), 35);
 }
 
 /// Each refused row and its twin hold the same count of lines and differ in one line, which the reason
@@ -262,6 +262,12 @@ fn each_refusal_fires_alone_beside_a_twin_that_parses() {
         ("sigkill", "sigsegv", MARKER),
         ("sigterm", "sigsegv", MARKER),
         ("killed", "killed by", MARKER),
+        ("killed between blanks", "killed by", MARKER),
+        (
+            "verdict with a marker",
+            "verdict with a marker, twin",
+            MARKER,
+        ),
         ("killed", "killed case", MARKER),
         ("terminated", "terminated by", MARKER),
         ("unfinished summary", "one case", MALFORMED),
@@ -640,6 +646,7 @@ fn a_summary_whose_status_disagrees_with_its_failed_count_is_an_execution_mismat
             panic!("{status} is refused");
         };
         assert_eq!(error.to_string(), reason.to_string());
+        assert!(std::error::Error::source(error).is_none(), "{status}");
     }
 }
 
