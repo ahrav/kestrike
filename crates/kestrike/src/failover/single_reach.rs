@@ -1,5 +1,10 @@
 //! The single-reach restart and fresh sequences bring the owner to the fencing boundary (FB) on a device that one
 //! host alone reaches.
+//!
+//! - MintAfterBump (I3): each sequence mints its fencing value from the driver's live statement after its own bump is
+//!   acknowledged. Session creation requires that acknowledgment.
+//! - BoundTenure (I5): the acknowledged bump records the holder's instance and the caller's execution incarnation in
+//!   the write that raises `E`.
 
 use sha2::{Digest, Sha256};
 
