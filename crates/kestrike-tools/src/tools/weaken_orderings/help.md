@@ -106,26 +106,32 @@ below reads them. Each module the path names, compared without `r#`, is
 counted among the module items of the file the walk stands in, under the
 inline modules the walk has entered: the places its path attributes
 reach, its bare file and its inline module, which counts once however
-often it is declared. A declaration inside a function body or another
-block of code, or among an attribute's arguments, counts for no module of
-the path. An inline module keeps the walk in its file, and its children
+often it is declared. The lookup counts the declarations among a
+module's items: the file's top and the bodies of the inline modules that
+stand there. An inline module keeps the walk in its file, and its children
 load from the directory its name adds; a file ends the inline prefix. A
 module that nothing declares directly inside an entered inline module
 ends the walk in the file it stands in. The lookup gives no model source
 for a module counted other than once, for one whose path attribute holds
-an escape, for one whose first direct path attribute follows a `cfg_attr`
-path to another target, for a name holding `/`, for a name outside ASCII
-where the file declares another such name beside it, and for a file
-below an inline module that a path attribute names or below a module
-file whose top holds an inner path attribute. The lookup reads the
-declarations of each module file it walks through: one that is no Rust
-ends the lookup with its line and the token reader's reason, which
-`check` lists as a `scope file` refusal and `run` prints as it exits 2.
-The last file reached is the model source itself, whose declarations the
-walk leaves unread. A path attribute's target is followed from the
-directory its declaration's bare files load beside: the module file's own
-directory at the file's top, and inside inline modules the directory a
-bare child of the innermost one loads from. Each link is followed before
+an escape, for one with a direct path attribute whose value is other than
+one unsuffixed string literal, for one whose first direct path attribute
+follows a `cfg_attr` path to another target, for one whose declarations
+spell their first direct path attributes two ways, for one named behind
+`mod` among a macro invocation's tokens under the same inline modules,
+for a name holding `/`, for a name outside ASCII where the file declares
+another such name beside it or one equal to it once U+212A reads as `K`,
+and for a file below an inline module that a path attribute names or
+below a module file that a bare declaration loads and whose top holds an
+inner path attribute. The lookup reads the declarations of each module
+file in which a module of the path remains to be found, the model source
+included where the test stands in its inline modules: one that the token
+reader refuses ends the lookup with its line and the token reader's
+reason, which `check` lists as a `scope file` refusal and `run` prints as
+it exits 2. A file reached with no module of the path left is the model
+source, returned with its declarations unread. A path attribute's target
+is followed from the module file's own directory at the file's top, and
+inside inline modules from the directory a bare child of the innermost
+one loads from. Each link is followed before
 the `..` after it, as the compiler opens the path, and the module's
 children load beside that path. The
 model source is named as the compiler records it and a panic prints it:
@@ -152,7 +158,8 @@ file excludes, and an excluded module file excludes. A path attribute
 counts in a root, in a module file whose bare declarations load from the
 included file's directory, and nowhere else: a declaration from another
 crate source is refused. The crate sources searched for path attributes
-are those whose committed text holds one. The file is production when a
+are those whose committed text holds one; a module file or path holder
+that the token reader refuses names no file to search. The file is production when a
 chain of live declarations from a root loads it, and excluded when every
 chain that loads it passes a test-only item. Declarations are read from
 a module file's tokens as the compiler's lexer yields them: outer
@@ -171,7 +178,8 @@ classification, a file loads from a path attribute where the first direct
 cooked one pairs with its declaration by the pattern of the scope rule,
 other outer attributes and a visibility between them; the module file is
 refused once where it holds any other path attribute. The lookup above
-follows every path attribute of a declaration. Among
+holds every path attribute of a declaration to the checkout but one with
+an escape. Among
 the tokens of a macro, the group behind a name and `!` or behind
 `macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
 nothing. A module name may be a raw identifier.
@@ -204,8 +212,8 @@ nothing. A module name may be a raw identifier.
   includes from outside the repository, an included file that no module
   file declares through declarations that reach the crate root or that
   only a path attribute outside its module files and the crate root
-  declares, a module file that cannot be read, a module file that is no
-  Rust, a module file holding
+  declares, a module file that cannot be read, a module file that the
+  token reader refuses, a module file holding
   a path attribute the scope rule cannot read, or a path attribute or a
   `mod` keyword among a macro's tokens, a live path attribute of a
   package source that the shared include scanner misses or a match of
@@ -216,9 +224,10 @@ nothing. A module name may be a raw identifier.
   keyword, whether it declares a file or opens an inline module (the raw
   identifier `r#mod` is a name); the
   report lists the files declared only in test-only items under
-  `excluded`; a refused model source ends the failure check of its
-  entry, and the entry's other refusals show on the run after the file
-  reads;
+  `excluded`; a module file on a loom test's path that the token reader
+  refuses is listed once, the comparison of the entry's `failure` with
+  message literals waits for the run after the file reads, and the
+  entry's other refusals show in the same run;
 - `reference`: a `binding` absent from `verification/genmc/expected.json`,
   bound in another file, holding no call or scope or a call that is empty
   once comments and white space are normalized, or whose call the row's
@@ -282,7 +291,10 @@ whose path, each link followed before the `..` after it, leaves the
 checkout or reaches a directory no repository path names, and declares a
 module on the path of a loom test whose model source `check` reads, a
 test of a `kill` or an `unrun` entry; each such attribute of a module
-declared more than once is held. Build state under a `target`
+declared more than once is held. A module gives no model source, with its
+attribute unheld, where the attribute stands on an inline module, holds
+an escape, or names a target other than an absolute one below an inline
+module or a module file that a path attribute moves. Build state under a `target`
 component of the kernel package is set aside: it is neither read nor held
 to the checkout. The catalog and the three declarations are read where a
 link at their paths leads. A case name, under the declaration's `cases`

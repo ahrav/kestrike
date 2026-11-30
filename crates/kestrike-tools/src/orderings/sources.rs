@@ -3,12 +3,6 @@
 //! file the package includes from the crate, a loom test's model source and its message literals, the
 //! `check!` messages of a kernel text, and the tests and bindings a row may cite.
 //!
-//! A loom test is named by its whole module path. Its model source is the one module file that path
-//! reaches from `crates/kestrike/src/mod.rs`: each module the path names is loaded by a declaration
-//! the reading of a parent's module declarations finds in its parent, a `#[path]` one or a bare `mod name;`, and the last file reached
-//! declares the remaining module inline. A module that its parent declares more than once, inline or
-//! by two files, has none.
-//!
 //! An included file stands as production when a chain of live declarations from a crate root (`mod.rs`,
 //! `lib.rs` or `main.rs` of the crate's source directory) loads it, and as excluded when every chain
 //! that loads it passes a test-only item. A bare `mod name;` loads `name.rs` or `name/mod.rs` from the
@@ -23,8 +17,7 @@
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. A path attribute's target
 //! names its file by the place its walk reaches, each link followed before the `..` after it, as the
-//! compiler opens it, and a model source is named by the path the compiler records, the target joined
-//! to its module file's directory with each `..`, each `.` and each empty component as written.
+//! compiler opens the target.
 //! Paths sort component by component, and the include defects by their file's path as text. A
 //! refusal is the catalog check's `scope file` refusal with its sentence, in the order the rules meet it; the classification gives each
 //! distinct sentence once. Offsets are byte offsets of the source, which its scanned texts share, and
@@ -365,8 +358,6 @@ type Spelling = (String, Result<String, Outside>);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Loads {
     bare: BTreeSet<String>,
-    /// Each file a path attribute loads, by the place [`placed`] gives its target, with the names it
-    /// is declared under.
     attributed: BTreeMap<String, BTreeSet<String>>,
     /// Under each declared name, each path attribute in the module file's order.
     written: BTreeMap<String, Vec<Spelling>>,
@@ -374,7 +365,6 @@ struct Loads {
 }
 
 impl Loads {
-    /// Whether a path attribute loads `path`, when `attribute`, or else a bare declaration.
     fn holds(&self, path: &str, attribute: bool) -> bool {
         if attribute {
             self.attributed.contains_key(path)
@@ -970,6 +960,7 @@ fn refused(module: &str, refusal: &rust_tokens::Refusal) -> Loads {
     }
 }
 
+#[cfg(test)]
 fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Loads {
     let reading = if live { Reading::Live } else { Reading::Full };
     modules(root, module, child, source, reading)

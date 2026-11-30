@@ -5655,23 +5655,33 @@ fn the_report_keeps_the_order_of_its_members_rows_and_refusals() {
     assert_eq!((code, refusals), (1, expected.to_vec()));
 }
 
-#[test]
-fn a_module_file_that_is_no_rust_is_refused_once() {
-    let fill = "storage::fill_model::two_owners_on_one_key_and_a_servicer";
+fn open_storage() -> (String, String, usize) {
     let line = committed(STORAGE).matches('\n').count() + 2;
     let open = format!("{}\n/* open\n", committed(STORAGE));
     let refusal = crate::rust_tokens::read(&open).expect_err("the comment stays open");
     assert_eq!(refusal.line(), line);
     let sentence = format!("{STORAGE}:{line}: {}", refusal.reason());
-    let report = refused(vec![(STORAGE, text(open.clone()))], "scope file", &sentence);
+    (open, sentence, line)
+}
+
+fn listed_once(report: &Value, sentence: &str) {
     assert_eq!(
-        messages_of(&report, "scope file")
+        messages_of(report, "scope file")
             .iter()
             .filter(|message| **message == sentence)
             .count(),
         1,
         "{report:?}"
     );
+}
+
+#[test]
+fn a_module_file_that_is_no_rust_is_refused_once() {
+    let fill = "storage::fill_model::two_owners_on_one_key_and_a_servicer";
+    let (open, sentence, line) = open_storage();
+    let refusal = crate::rust_tokens::read(&open).expect_err("the comment stays open");
+    let report = refused(vec![(STORAGE, text(open.clone()))], "scope file", &sentence);
+    listed_once(&report, &sentence);
     assert!(
         !messages_of(&report, "reference")
             .iter()
@@ -5684,27 +5694,31 @@ fn a_module_file_that_is_no_rust_is_refused_once() {
             .any(|message| message.contains("no module file declares it")),
         "{report:?}"
     );
+    let model = "crates/kestrike/src/storage/fill_model.rs";
     let lookup = |planted: String| {
-        crate::orderings::sources::module_file(
-            fill,
-            &top(),
-            &reader(vec![(STORAGE, text(planted))]),
-        )
-        .map(|found| found.map(|(path, _)| path))
+        let asked = std::cell::RefCell::new(Vec::new());
+        let planted = reader(vec![(STORAGE, text(planted))]);
+        let read = |path: &str| {
+            asked.borrow_mut().push(path.to_owned());
+            planted(path)
+        };
+        let found = crate::orderings::sources::module_file(fill, &top(), &read)
+            .map(|found| found.map(|(path, _)| path));
+        (found, asked.take().contains(&model.to_owned()))
     };
     assert_eq!(
         lookup(open),
-        Err(crate::orderings::sources::Unread::NoRust {
-            file: STORAGE.to_owned(),
-            line,
-            reason: refusal.reason().to_string(),
-        })
+        (
+            Err(crate::orderings::sources::Unread::NoRust {
+                file: STORAGE.to_owned(),
+                line,
+                reason: refusal.reason().to_string(),
+            }),
+            false
+        )
     );
     let closed = format!("{}\n// open\n", committed(STORAGE));
-    assert_eq!(
-        lookup(closed.clone()),
-        Ok(Some("crates/kestrike/src/storage/fill_model.rs".to_owned()))
-    );
+    assert_eq!(lookup(closed.clone()), (Ok(Some(model.to_owned())), true));
     accepted(vec![(STORAGE, text(closed))]);
     let dropped = source(STORAGE, "\nmod fill_model;\n", "\n");
     refused(
@@ -5716,30 +5730,14 @@ fn a_module_file_that_is_no_rust_is_refused_once() {
 
 #[test]
 fn a_module_file_only_the_classification_reads_is_refused_once() {
-    let line = committed(STORAGE).matches('\n').count() + 2;
-    let open = format!("{}\n/* open\n", committed(STORAGE));
-    let refusal = crate::rust_tokens::read(&open).expect_err("the comment stays open");
-    assert_eq!(refusal.line(), line);
-    let sentence = format!("{STORAGE}:{line}: {}", refusal.reason());
+    let (open, sentence, _) = open_storage();
     let mut plants = with_catalog(survived);
     plants.push((STORAGE, text(open)));
     let report = refused(plants, "scope file", &sentence);
-    assert_eq!(
-        messages_of(&report, "scope file")
-            .iter()
-            .filter(|message| **message == sentence)
-            .count(),
-        1,
-        "{report:?}"
-    );
+    listed_once(&report, &sentence);
     let mut plants = with_catalog(survived);
     plants.push((STORAGE, text(format!("{}\n// open\n", committed(STORAGE)))));
-    let (report, code) = checked(plants);
-    assert_eq!(
-        (code, member(&report, "refusals")),
-        (0, &Value::Array(Vec::new())),
-        "{report:?}"
-    );
+    accepted(plants);
 }
 
 #[test]
@@ -5801,6 +5799,73 @@ fn a_module_file_only_the_lookup_reads_is_refused_once() {
     assert_eq!(
         messages_of(&report, "reference"),
         tests.map(|test| format!("fill-observe: no model source of {test} can be read"))
+    );
+}
+
+#[test]
+fn each_test_of_an_entry_is_looked_up_behind_a_refused_module_file() {
+    let index = "crates/kestrike/src/index/mod.rs";
+    let first = "crates/kestrike/src/index/probe_path.rs";
+    let second = "crates/kestrike/src/index/probe_other.rs";
+    let tests = [
+        "index::probe_path::model::a",
+        "index::probe_other::model::a",
+        "index::gone::a",
+    ];
+    let mut records = value(&committed(super::OBLIGATIONS));
+    let Some(Value::Array(listed)) = object(&mut records).get_mut("records") else {
+        panic!("the obligation records list records");
+    };
+    let held = listed
+        .iter_mut()
+        .map(object)
+        .find_map(|record| match record.get_mut("tests") {
+            Some(Value::Array(held))
+                if held.contains(&string(&format!(
+                    "{FILL_MODEL}two_owners_on_one_key_and_a_servicer"
+                ))) =>
+            {
+                Some(held)
+            }
+            _ => None,
+        })
+        .expect("a record lists the fill model's tests");
+    held.extend(tests.map(string));
+    let mut plants = with_catalog(|catalog| {
+        let need = with(DEPARTED, &[("tests", list(&tests.map(string)))]);
+        needing(catalog, "fill-observe", list(&[need]));
+    });
+    plants.push((super::OBLIGATIONS, text(json::dump(&records))));
+    plants.push((
+        index,
+        text(format!(
+            "{}\nmod probe_path;\nmod probe_other;\n",
+            committed(index)
+        )),
+    ));
+    let open = "mod model;\n/* open\n";
+    plants.push((first, text(open.to_owned())));
+    plants.push((second, text(open.to_owned())));
+    let refusal = crate::rust_tokens::read(open).expect_err("the comment stays open");
+    let (report, code) = checked(plants);
+    assert_eq!(
+        (
+            code,
+            messages_of(&report, "scope file"),
+            messages_of(&report, "reference")
+        ),
+        (
+            1,
+            vec![
+                format!("{first}:2: {}", refusal.reason()),
+                format!("{second}:2: {}", refusal.reason())
+            ],
+            vec![format!(
+                "fill-observe: no model source of {} can be read",
+                tests[2]
+            )]
+        ),
+        "{report:?}"
     );
 }
 
