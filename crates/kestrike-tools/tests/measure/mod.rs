@@ -65,7 +65,7 @@ fn draw(seed: u64, c: u64, i: u64) -> u64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     };
-    splitmix(splitmix(seed).wrapping_add(c << 40).wrapping_add(i))
+    splitmix(splitmix((c << 40).wrapping_add(i)) ^ splitmix(seed))
 }
 
 #[cfg(target_os = "linux")]
@@ -286,11 +286,11 @@ fn the_second_listed_seed_prints_its_own_tape() {
         Value::Array(row) => integer(&row[2]),
         other => panic!("{other:?}"),
     };
-    assert_eq!(
-        key,
-        draw(5, 2, 0) % 8,
-        "the first open row draws from seed 5"
-    );
+    let expected = match draw(5, 1, 0) % 100 < 25 {
+        true => 8,
+        false => draw(5, 2, 0) % 8,
+    };
+    assert_eq!(key, expected, "the first open row draws from seed 5");
     assert_ne!(
         Some(first),
         open(&golden),

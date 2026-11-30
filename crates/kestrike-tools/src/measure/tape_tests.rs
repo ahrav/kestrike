@@ -3,7 +3,7 @@ use std::io;
 
 use super::{TapeError, classes, draw, offset_us, quoted, write};
 use crate::measure::reader::{Value, parse};
-use crate::measure::workload::Workload;
+use crate::measure::workload::{SEED_LIMIT, Workload};
 
 fn workload(population: u64, weights: &str, rate: u64, share: &str, seeds: &str) -> Workload {
     let text = workload_text(population, weights, rate, share, seeds);
@@ -64,12 +64,21 @@ fn integer(value: &Value) -> u64 {
 }
 
 #[test]
-fn draw_is_the_first_splitmix64_output_of_its_state() {
-    assert_eq!(draw(0, 0, 0), 0xA706_DD2F_4D19_7E6F);
-    assert_eq!(draw(16, 1, 0), 0x72FF_C5DE_C3D7_9DEB);
+fn draw_mixes_the_exclusive_or_of_its_mixed_counter_and_its_mixed_seed() {
+    assert_eq!(draw(0, 0, 0), 0xE220_A839_7B1D_CDAF);
+    assert_eq!(draw(16, 1, 0), 0xBB19_4DF8_585A_722B);
     assert_eq!(draw(5, 2, 7), reference(5, 2, 7));
     assert_eq!(draw(0, 1 << 24, 0), draw(0, 0, 0));
-    assert_ne!(draw(1, 0, 0), draw(0, 0, 1));
+    assert_eq!(draw(1, 0, 0), draw(0, 0, 1));
+    assert_ne!(draw(1, 1, 0), draw(0, 1, 1));
+}
+
+/// The draw takes the same value when its seed and its counter change places.
+#[test]
+fn every_seed_stands_below_the_counters_of_the_streams_a_tape_draws() {
+    let (seed, counter) = (SEED_LIMIT - 1, 1 << 40);
+    assert_eq!(draw(seed, 1, 0), draw(counter, 0, seed));
+    assert!(seed < counter);
 }
 
 #[test]
@@ -113,38 +122,86 @@ fn one_workload_and_one_seed_give_one_tape_and_another_seed_another() {
     );
 }
 
+fn step(state: u64) -> u64 {
+    let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 /// The test's independent SplitMix64 implementation computes the expected draw.
 fn reference(seed: u64, c: u64, i: u64) -> u64 {
-    let step = |state: u64| {
-        let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+    step(step(c.wrapping_mul(1 << 40).wrapping_add(i)) ^ step(seed))
+}
+
+/// A miss compares by its decision alone, since its key counts the misses ahead of it.
+fn open_rows(made: &Workload, seed: u64, rows: std::ops::Range<usize>) -> Vec<(bool, u64)> {
+    let population = made.population_objects();
+    let open = &sections(&tape(made, seed))["open"];
+    let row = |row: &Vec<Value>| match integer(&row[2]) {
+        key if key >= population => (true, 0),
+        key => (false, key),
     };
-    step(
-        step(seed)
-            .wrapping_add(c.wrapping_mul(1 << 40))
-            .wrapping_add(i),
-    )
+    open[rows].iter().map(row).collect()
 }
 
 #[test]
 fn the_tapes_of_adjacent_seeds_share_no_shifted_run() {
-    let population = 50;
-    let made = workload(population, "1,2", 30, "0.25", "0,1,2,3,4,5,6,7,8");
-    let open = |seed: u64| -> Vec<(bool, u64)> {
-        let rows = &sections(&tape(&made, seed))["open"];
-        let row = |row: &Vec<Value>| match integer(&row[2]) {
-            key if key >= population => (true, 0),
-            key => (false, key),
-        };
-        rows.iter().take(65).map(row).collect()
-    };
+    let made = workload(50, "1,2", 50, "0.25", "0,1,2,3,4,5,6,7,8");
     for seed in 0..8 {
-        let (this, next) = (open(seed), open(seed + 1));
-        assert_eq!(this.len(), 65);
-        let shifted = (0..64).all(|i| next[i] == this[i + 1]);
-        assert!(!shifted, "seed {} replays seed {seed} one row on", seed + 1);
+        let (this, next) = (
+            open_rows(&made, seed, 0..127),
+            open_rows(&made, seed + 1, 0..127),
+        );
+        for shift in 1..64 {
+            let later = (0..64).all(|i| next[i] == this[i + shift]);
+            assert!(
+                !later,
+                "seed {} replays seed {seed} {shift} rows on",
+                seed + 1
+            );
+            let earlier = (0..64).all(|i| this[i] == next[i + shift]);
+            assert!(
+                !earlier,
+                "seed {seed} replays seed {} {shift} rows on",
+                seed + 1
+            );
+        }
+    }
+}
+
+/// The test compares each seed at row `i` with the other at row `i + shift`.
+#[test]
+fn two_seeds_whose_mixed_values_stand_23777_apart_share_no_run_at_that_shift() {
+    let (far, near, shift) = (6_132_308, 831_432, 23_777);
+    assert_eq!(step(near).wrapping_sub(step(far)), shift as u64);
+    let made = workload(50, "1,2", 8_000, "0.25", "6132308,831432");
+    for (ahead, behind) in [(far, near), (near, far)] {
+        let shifted = open_rows(&made, ahead, shift..shift + 64);
+        assert_ne!(
+            shifted,
+            open_rows(&made, behind, 0..64),
+            "seed {behind} replays seed {ahead}"
+        );
+    }
+}
+
+#[test]
+fn two_seeds_whose_mixed_values_stand_close_share_no_draw_at_that_distance() {
+    for (far, near, shift) in [(419_404, 63_313, 92_684_741), (6_132_308, 831_432, 23_777)] {
+        assert_eq!(step(near).wrapping_sub(step(far)), shift);
+        for (c, i) in (1..=4).flat_map(|c| (0..64).map(move |i| (c, i))) {
+            assert_ne!(
+                draw(near, c, i),
+                draw(far, c, i + shift),
+                "stream {c}, index {i}"
+            );
+            assert_ne!(
+                draw(far, c, i),
+                draw(near, c, i + shift),
+                "stream {c}, index {i}"
+            );
+        }
     }
 }
 
