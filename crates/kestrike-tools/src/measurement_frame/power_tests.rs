@@ -41,7 +41,14 @@ fn the_recording_host_compares_bits_and_refuses_a_value_changed_in_its_last_bit(
         return;
     }
     assert_eq!(arm(), Comparison::Bits);
-    let entry = &rows("sign_power")[0];
+    let entry = rows("sign_power")
+        .iter()
+        .find(|entry| {
+            let row = items(entry);
+            let (q, expected) = (double(&row[2]), double(&row[3]));
+            q > 0.0 && q < 1.0 && expected.is_normal() && expected < 1.0
+        })
+        .expect("a power between 0 and 1 is recorded");
     let [n, k, q, expected] = items(entry) else {
         panic!("a count, a rank, an exceedance and a power, not {entry:?}");
     };
@@ -187,7 +194,7 @@ fn each_input_on_which_the_script_raises_is_a_fault() {
                     double(s),
                     double(tolerance),
                 )),
-                if exceedance(double(s), double(tolerance)) >= 1.0 {
+                if word(s) == "0000000000000001" {
                     EXCEEDANCE_FAULT
                 } else {
                     TAIL_FAULT

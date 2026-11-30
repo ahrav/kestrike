@@ -15,8 +15,8 @@ unsafe extern "C" {
     safe fn pow(x: f64, y: f64) -> f64;
 }
 
-/// The exponent [`square`] reads by a volatile load, so each square is a call to `pow` with an exponent the
-/// volatile load supplies at run time.
+/// [`square`] reads `TWO` with a volatile load so the exponent is a runtime value and the call to `pow`
+/// stays.
 static TWO: f64 = 2.0;
 
 #[cfg(test)]
@@ -182,10 +182,10 @@ pub struct FloorPowers {
     scan: Scan,
 }
 
-/// The triple `(n, k, P(Binomial(n, q) < k))` for each pair of [`ranks`] at `tail` and `limit`. For
-/// `0 < q < 1`, the iterator updates the running probability; for `q <= 0`, it computes each result from
-/// `k` alone. The first item is an `Err` when `q >= 1`, even at a `limit` of 0, and an `Err` of `ranks` is
-/// the last item.
+/// The triple `(n, k, P(Binomial(n, q) < k))` for each pair of [`ranks`] at `tail` and `limit`. For `q <= 0`
+/// the iterator computes each result from `k` alone; when `0 < q < 1` or `q` is NaN, it updates the running
+/// probability. The first item is an `Err` when `q >= 1`, even at a `limit` of 0, and any `Err` is the last
+/// item.
 pub fn floor_powers(tail: f64, q: f64, limit: u64) -> FloorPowers {
     let scan = if q <= 0.0 {
         Scan::Certain
@@ -220,8 +220,8 @@ fn mass(n: u64, j: u64, log_q: f64, log_p: f64) -> Result<f64, Refusal> {
 }
 
 impl Carried {
-    /// `ranks` advances `n` by one and yields `rank <= n`, which bounds `j < rank`; the `self.k != 0` guard
-    /// keeps `self.k - 1` at or above 0.
+    /// `n - j` and `n - 1` stay at or above 0 because each pair has `rank <= n` and `n >= 1`; the
+    /// `self.k != 0` guard keeps `self.k - 1` at or above 0.
     fn step(&mut self, n: u64, rank: u64) -> Result<f64, Refusal> {
         if self.k != 0 {
             self.below -= self.q * mass(n - 1, self.k - 1, self.log_q, self.log_p)?;
