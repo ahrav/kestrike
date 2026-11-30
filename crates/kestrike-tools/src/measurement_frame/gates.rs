@@ -91,6 +91,8 @@ impl Place {
     }
 }
 
+/// The script raises `RecursionError` on a chain of 493 modules and answers on one of 492 (Python
+/// 3.9.25, recursion limit 1000).
 const DEPTH: usize = 512;
 
 struct Trail<'t> {

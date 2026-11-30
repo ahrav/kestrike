@@ -830,21 +830,14 @@ fn chain(files: usize) -> Outcome {
 
 #[test]
 fn a_walk_of_512_modules_answers_and_one_of_513_is_a_fault() {
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(|| {
-            assert_eq!(chain(512), Outcome::Value(false));
-            let deepest = format!("src/{}a.rs", "a/".repeat(511));
-            assert_eq!(
-                chain(513),
-                Outcome::Raises(Text::from(format!(
-                    "the walk above {deepest} is deeper than 512 modules"
-                )))
-            );
-        })
-        .expect("the case's thread starts")
-        .join()
-        .expect("the case's thread ends");
+    assert_eq!(chain(512), Outcome::Value(false));
+    let deepest = format!("src/{}a.rs", "a/".repeat(511));
+    assert_eq!(
+        chain(513),
+        Outcome::Raises(Text::from(format!(
+            "the walk above {deepest} is deeper than 512 modules"
+        )))
+    );
 }
 
 #[test]
