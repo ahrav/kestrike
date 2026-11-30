@@ -353,6 +353,7 @@ fn a_measure_of_more_rows_than_its_limit_is_refused_wherever_it_is_counted() {
     made.rows(2).clear();
     assert_eq!(made.within(3), rows("fill-throughput", 8));
     made.rows(0).clear();
+    assert_eq!(made.within(5), rows("refill-time", 8));
     assert_eq!(made.within(3), rows("first-recovered-hit", 5));
     made.rows(3).retain(|row| !row.contains("\"hit\""));
     assert_eq!(made.within(2), rows("origin-load", 3));
