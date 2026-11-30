@@ -1,9 +1,10 @@
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+use crate::measure::input;
 use crate::measure::tape::{self, TapeError};
 use crate::measure::workload::Workload;
 
@@ -22,20 +23,8 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             return 2;
         }
     };
-    let mut bytes = Vec::new();
-    let read = fs::metadata(&path).and_then(|meta| match meta.is_file() {
-        true => File::open(&path)?
-            .take(FILE_MAX_BYTES + 1)
-            .read_to_end(&mut bytes),
-        false => Err(io::Error::other("the path names no regular file")),
-    });
-    let workload = match read {
-        Ok(length) if length as u64 > FILE_MAX_BYTES => {
-            Err(format!("the file is longer than {FILE_MAX_BYTES} bytes"))
-        }
-        Ok(_) => Workload::read(&bytes).map_err(|refusal| refusal.to_string()),
-        Err(error) => Err(error.to_string()),
-    };
+    let workload = input::file(&path, FILE_MAX_BYTES)
+        .and_then(|bytes| Workload::read(&bytes).map_err(|refusal| refusal.to_string()));
     let workload = match workload {
         Ok(workload) => workload,
         Err(reason) => {
@@ -65,27 +54,12 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
 }
 
 fn arguments(args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
-    let mut args = args.iter();
-    match args.next() {
-        Some(word) if word == "tape" => {}
-        Some(word) => return Err(format!("unknown word {word:?}")),
+    let rest = match args.split_first() {
+        Some((word, rest)) if word == "tape" => rest,
+        Some((word, _)) => return Err(format!("unknown word {word:?}")),
         None => return Err("the word is missing".to_owned()),
-    }
-    let (mut workload, mut seed) = (None, None);
-    while let Some(flag) = args.next() {
-        let slot = match flag.to_str() {
-            Some("--workload") => &mut workload,
-            Some("--seed") => &mut seed,
-            _ => return Err(format!("unknown argument {flag:?}")),
-        };
-        if slot.is_some() {
-            return Err(format!("{flag:?} repeats"));
-        }
-        let value = args
-            .next()
-            .filter(|value| !value.to_string_lossy().starts_with("--"));
-        *slot = Some(value.ok_or(format!("{flag:?} takes a value"))?);
-    }
+    };
+    let [workload, seed] = input::flags(rest, ["--workload", "--seed"])?;
     let workload = workload.ok_or("--workload is missing")?;
     let seed = seed.ok_or("--seed is missing")?;
     let digits = seed

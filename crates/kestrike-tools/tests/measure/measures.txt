@@ -1,0 +1,4 @@
+MEASURE {"target": "made.hit-throughput", "value": 9437184, "low": 0, "high": 94371840}
+MEASURE {"target": "made.fill-throughput", "value": 2267191351, "low": 0, "high": 5667978378}
+MEASURE {"target": "made.first-recovered-hit", "value": 0.733567, "low": 0.733567, "high": 0.733567}
+MEASURE {"target": "made.origin-load", "value": 2, "low": 2, "high": 2}

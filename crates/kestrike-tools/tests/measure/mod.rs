@@ -12,7 +12,10 @@ use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
+mod judge;
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+const ROOTS: [&str; 2] = ["measure_judge.rs", "measure_tape.rs"];
 const SEED: &str = "6";
 
 fn package() -> PathBuf {
@@ -391,7 +394,9 @@ fn sealed_in(dir: &Path) -> Result<Vec<String>, String> {
             paths.push(format!("crates/kestrike-tools/src/measure/{name}"));
         }
     }
-    paths.push("crates/kestrike-tools/src/tools/measure_tape.rs".to_owned());
+    for root in ROOTS {
+        paths.push(format!("crates/kestrike-tools/src/tools/{root}"));
+    }
     paths.sort();
     Ok(paths)
 }
@@ -435,7 +440,7 @@ const KEYWORDS: [&str; 21] = [
 
 fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Result<(), String> {
     let stem = file.strip_suffix(".rs").expect("a Rust file");
-    let submodule = file != "mod.rs" && file != "measure_tape.rs";
+    let submodule = file != "mod.rs" && !ROOTS.contains(&file);
     let tokens = rust_tokens::read(text)
         .map_err(|refusal| format!("line {}: {}", refusal.line(), refusal.reason()))?;
     let entries = tokens.entries();
@@ -606,7 +611,7 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     ] {
         assert!(scanned(planted, "tape.rs").is_err(), "{planted}");
     }
-    for root in ["mod.rs", "measure_tape.rs"] {
+    for root in ["mod.rs", ROOTS[0], ROOTS[1]] {
         assert!(scanned("use super::args;", root).is_err(), "{root}");
         assert!(scanned("mod tests;", root).is_err(), "{root}");
         assert!(scanned("use crate as k;", root).is_err(), "{root}");
@@ -666,7 +671,7 @@ fn a_directory_beside_the_sealed_files_fails_their_listing() {
     fs::remove_file(dir.join("tape.rs")).expect("the file is removed");
     fs::remove_dir(&dir).expect("the scratch directory is removed");
     assert_eq!(listed, Err("helper is no regular Rust file".to_owned()));
-    assert_eq!(flat.map(|paths| paths.len()), Ok(2));
+    assert_eq!(flat.map(|paths| paths.len()), Ok(1 + ROOTS.len()));
 }
 
 #[test]
