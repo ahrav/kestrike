@@ -27,10 +27,6 @@ use crate::text::{Text, is_line_break, strip_str, text};
 /// checks each object for duplicate keys at its closing `}`, so it reports a duplicate before a later
 /// syntax error.
 ///
-/// The reader recurses once for each level of nesting, so the stack the parse uses grows with the
-/// input's nesting, and a thread with a small stack can run out of it before the refusal past
-/// [`json::MAX_DEPTH`] levels.
-///
 /// # Errors
 ///
 /// `parse` returns a refusal with `<what> repeats an object key` for a duplicate key or
