@@ -156,8 +156,15 @@ fn decoded(bytes: &[u8]) -> Result<Value, Ended> {
     let skipped = if bytes.starts_with(UTF8_MARK) { 3 } else { 0 };
     let text = std::str::from_utf8(&bytes[skipped..])
         .map_err(|error| Ended::Rejected(text!("UnicodeDecodeError: ", error.to_string())))?;
-    json::parse(text)
-        .map_err(|error| Ended::Rejected(text!("JSONDecodeError: ", error.to_string())))
+    json::parse(text).map_err(|error| undecoded(&error))
+}
+
+fn undecoded(error: &json::Error) -> Ended {
+    if error.reason() == json::DEPTH_REASON {
+        Ended::Uncaught(text!("RecursionError: ", error.to_string()))
+    } else {
+        Ended::Rejected(text!("JSONDecodeError: ", error.to_string()))
+    }
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, Ended> {
@@ -206,8 +213,8 @@ fn checked<S: Seam>(
     let operator_path = pure(Path::new(&command.operator));
     let operator_bytes =
         fs::read(&operator_path).map_err(|error| system(&error, &[&operator_path]))?;
-    let operator_document = json::parse(utf8(&operator_bytes)?)
-        .map_err(|error| Ended::Rejected(text!("JSONDecodeError: ", error.to_string())))?;
+    let operator_document =
+        json::parse(utf8(&operator_bytes)?).map_err(|error| undecoded(&error))?;
     let operator = check_operator(&operator_document).map_err(rejected)?;
     let manifest = check_manifest(&document).map_err(rejected)?;
     check_episode(&episode_name, &manifest).map_err(rejected)?;

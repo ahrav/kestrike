@@ -615,3 +615,74 @@ fn the_stand_ins_named_to_aws_and_lane_split_back_to_their_whole_paths() {
     assert_eq!(named("--aws"), OsString::from(fixture.aws_word()));
     assert_eq!(named("--lane"), OsString::from(fixture.lane_word()));
 }
+
+#[test]
+fn an_input_file_nested_past_the_reader_s_depth_ends_with_one_line_and_exit_1() {
+    let fixture = Fixture::new("entry-depth");
+    let environ = fixture.environ(&[]);
+    let deep = format!("{}{}", "[".repeat(5000), "]".repeat(5000));
+    for option in ["--manifest", "--operator"] {
+        for (bytes, code) in [(deep.as_str(), Some(1)), ("[", Some(2))] {
+            let mut args = table_args(&fixture, &Inputs::base());
+            let path = fixture.at("nested.json");
+            fs::write(&path, bytes).expect("the file is written");
+            spelled(&mut args, option, path.into_os_string());
+            let entered = enter(&args, &environ);
+            assert_eq!(entered.code, code, "{option}: {entered:?}");
+            if code == Some(1) {
+                assert_eq!(entered.out, "", "{option}");
+                assert!(
+                    entered.err.starts_with("fis-controller: RecursionError: ")
+                        && entered.err.lines().count() == 1,
+                    "{option}: {entered:?}"
+                );
+            } else {
+                assert!(entered.out.starts_with("rejected input: JSONDecodeError: "));
+            }
+            no_call(&fixture, option);
+        }
+    }
+}
+
+#[test]
+fn a_campaign_reads_its_profiles_from_the_environment_it_is_given() {
+    let fixture = Fixture::new("entry-profiles-environ");
+    let mut inputs = Inputs::base();
+    inputs.names = vec![Text::from("fis-read-latency"), Text::from("fis-pause")];
+    let mut args = table_args(&fixture, &inputs);
+    let at = args
+        .iter()
+        .position(|arg| arg == "--profiles")
+        .expect("the words name --profiles");
+    args.drain(at..at + 2);
+    let named = OsString::from("fis-paus");
+    assert_ne!(
+        std::env::var_os("KESTRIKE_FIS_PROFILES").as_ref(),
+        Some(&named),
+        "the test process names other profiles"
+    );
+    let undeclared =
+        "rejected input: Rejected: KESTRIKE_FIS_PROFILES names undeclared profiles ['fis-paus']\n";
+    let none = "rejected input: Rejected: KESTRIKE_FIS_PROFILES names no profile, so the contract would qualify nothing; name the provisioned profiles\n";
+    let rows = [
+        (Some(named.clone()), Vec::new(), undeclared),
+        (None, Vec::new(), none),
+        (
+            Some(named),
+            vec![OsString::from("--profiles"), OsString::new()],
+            none,
+        ),
+    ];
+    for (variable, extra, line) in rows {
+        let environ = fixture.environ(&[("KESTRIKE_FIS_PROFILES", variable.clone())]);
+        let mut words = args.clone();
+        words.extend(extra.iter().cloned());
+        let entered = enter(&words, &environ);
+        assert_eq!(
+            (entered.code, entered.out.as_str()),
+            (Some(2), line),
+            "{variable:?} {extra:?}"
+        );
+        no_call(&fixture, line);
+    }
+}
