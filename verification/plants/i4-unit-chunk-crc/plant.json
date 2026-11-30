@@ -8,11 +8,19 @@
   "files": [
     "crates/kestrike/src/storage/recovery/checkpoint.rs"
   ],
-  "restores": "The checkpoint-unit decode of `Context` skips the payload's chunk-crc check, so a unit whose payload fails its chunk crc decodes as intact; the patch restores no fixed defect and removes that check for the score.",
+  "restores": "The checkpoint-unit decode of `Context` skips the payload's chunk-crc check, so a unit whose payload fails its chunk crc is judged by the content checks after it alone and adds its rows when they pass; the patch restores no fixed defect and removes that check for the score.",
   "proof": "storage::recovery::checkpoint_tests::a_torn_unit_loses_only_the_entries_with_a_row_on_it",
-  "expected": [],
+  "expected": [
+    "wl1-closed-pass-lost",
+    "wl1-closed-without-pass",
+    "wl2-fill-in-pass-lost",
+    "wl2-fill-before-pass",
+    "wl3-fill-past-cap-refused",
+    "wl4-expired-then-alive-served",
+    "wl5-burst-held-in-order-served"
+  ],
   "miss_cause": {
-    "cause": "environment",
-    "evidence": "At commit 106b12647 scratch traces at `checkpoint::key`, `encode_counted` and `checkpoint::run` fired in none of 4,810,388 runs of the 21 live and 3 recovery profiles with 273,286 control and 771,760 history runs, and a trace at the planted check fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles with 542,907 control and 943,996 history runs in two scratch sweeps, so no profile, control or history a sweep schedules encodes or decodes a checkpoint unit; the long-run worker case `cycles::seeded_warm_cycles_pass_on_seeds_1_to_16` decodes checkpoint units, and it passed on the plant."
+    "cause": "workload",
+    "evidence": "At commit 106b12643 a scratch trace at the planted check fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles, with 542,907 control and 943,996 history runs, in two sweeps, and in 1,503,189 runs of one sweep of all 521 histories it fired in the 14 warm-load histories `wl1` to `wl5`, while a trace inside the check, at a payload whose chunk crc differs from the one its header records, fired in none of the runs of those three sweeps, so no run offers the decode a unit that fails its crc; the long-run case `cycles::seeded_warm_cycles_pass_on_seeds_1_to_16` exits 0 on the head and 0 on the plant."
   }
 }

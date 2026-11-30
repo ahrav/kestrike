@@ -8,11 +8,19 @@
   "files": [
     "crates/kestrike/src/storage/volume/warm.rs"
   ],
-  "restores": "`convert` omits a restored entry only when its deadline has expired, without the clause `|| job.coverage.excludes(&named.key, CacheVersion(named.version))`, so a warm load restores an entry its coverage covers; the patch restores no fixed defect and removes that condition for the score.",
+  "restores": "The deadline check of `convert` omits an entry only when its deadline has expired, without the clause `|| job.coverage.excludes(&named.key, CacheVersion(named.version))`, so a warm load restores an entry its coverage covers; the patch restores no fixed defect and removes that condition for the score.",
   "proof": "storage::volume::warm::tests::a_covered_or_expired_entry_is_omitted_and_its_units_stay_free",
-  "expected": [],
+  "expected": [
+    "wl1-closed-pass-lost",
+    "wl1-closed-without-pass",
+    "wl2-fill-in-pass-lost",
+    "wl2-fill-before-pass",
+    "wl3-fill-past-cap-refused",
+    "wl4-expired-then-alive-served",
+    "wl5-burst-held-in-order-served"
+  ],
   "miss_cause": {
-    "cause": "environment",
-    "evidence": "At commit 106b12647 scratch traces at `Volume::warms`, `Volume::warm_step` and the entry of `convert` fired in none of 4,810,388 runs of the 21 live and 3 recovery profiles with 273,286 control and 771,760 history runs, and a trace at the planted check fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles with 542,907 control and 943,996 history runs in two scratch sweeps, so no profile, control or history a sweep schedules reaches the warm load; the long-run worker cases `cycles::seeded_warm_cycles_pass_on_seeds_1_to_16` and `publishing::seeded_restart_cycles_load_the_published_cut_plus_the_suffix` run it, and the second passed on the plant."
+    "cause": "workload",
+    "evidence": "At commit 106b12643 a scratch trace at the planted check of `convert` fired in none of 4,984,385 runs of the 21 live and 3 recovery profiles, with 542,907 control and 943,996 history runs, in two sweeps, and in 1,503,189 runs of one sweep of all 521 histories it fired in the 12 warm-load histories `wl1` to `wl5`, while a trace at the state the plant changes, an entry whose deadline has not expired and whose coverage covers it, fired in `wl5-burst-reversed-lost` alone, a history that expects a violation and so stays out of `expected`, so no run of an expected history offers `convert` a covered live entry; the long-run case `publishing::seeded_restart_cycles_load_the_published_cut_plus_the_suffix` exits 0 on the head and 0 on the plant."
   }
 }
