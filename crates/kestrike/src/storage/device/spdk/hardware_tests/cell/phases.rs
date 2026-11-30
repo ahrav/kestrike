@@ -1,0 +1,189 @@
+//! The five phases of a measured run (load, steady, saturation, restart, refill) through the one timed loop.
+
+use std::path::Path;
+
+use super::ops::Local;
+use super::owner::{
+    CellRig, Cut, OpenRecord, Opened, Shape, Storages, Tenure, clean_stop, open, stop, zero,
+};
+use super::samples::Samples;
+use super::tape::Tape;
+use super::timed::{Bounds, Mode, Row, run};
+
+const SECOND_US: u64 = 1_000_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub(crate) shape: Shape,
+    pub(crate) run: String,
+    pub(crate) steady_s: u64,
+    pub(crate) saturation_s: u64,
+    pub(crate) restart_span_s: u64,
+    pub(crate) refill_cap_s: u64,
+    pub(crate) limit_us: u64,
+}
+
+pub(crate) struct Ran {
+    pub(crate) samples: Samples,
+    pub(crate) opens: Vec<OpenRecord>,
+    pub(crate) cut: Option<String>,
+}
+
+struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
+    rig: &'r mut R,
+    dir: &'r Path,
+    plan: &'r Plan,
+    tape: &'r Tape,
+    clock: C,
+    marker: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
+    fn now(&mut self) -> Result<u64, Cut> {
+        (self.clock)().ok_or_else(|| Cut::new("clock"))
+    }
+
+    fn open<'s>(
+        &mut self,
+        storages: &'s Storages,
+        opens: &mut Vec<OpenRecord>,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let (record, tenure) = open(self.rig, self.dir, &self.plan.shape, storages);
+        let refused = format!("open {} {}", record.open.word(), record.reason_code);
+        let opened = record.open != Opened::Refused;
+        opens.push(record);
+        tenure.filter(|_| opened).ok_or_else(|| Cut::new(refused))
+    }
+
+    fn timed<'s>(
+        &mut self,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+        rows: &[Row],
+        mode: Mode,
+        (until_us, cap_us): (Option<u64>, Option<u64>),
+        samples: &mut Samples,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let shape = &self.plan.shape;
+        let (volume, seed) = (&mut tenure.volume, self.tape.header.seed);
+        let Some(mut ops) = Local::new(
+            self.rig,
+            self.dir,
+            tenure.storage,
+            volume,
+            seed,
+            &shape.classes,
+        ) else {
+            let _ = stop(self.rig, tenure);
+            return Err(Cut::new("reader"));
+        };
+        let capped = cap_us.is_some_and(|cap| cap < self.plan.limit_us);
+        let bounds = Bounds {
+            concurrency: shape.concurrency as usize,
+            until_us,
+            cut_us: cap_us.map_or(self.plan.limit_us, |cap| cap.min(self.plan.limit_us)),
+            cut: if capped { "refill-cap" } else { "limit" },
+        };
+        let mut taken = Vec::new();
+        let ran = run(
+            &mut ops,
+            &mut self.clock,
+            (rows, &shape.classes),
+            mode,
+            bounds,
+            &mut taken,
+        );
+        samples.rows(&taken);
+        match ran {
+            Ok(()) => Ok(tenure),
+            Err(cut) => {
+                let _ = stop(self.rig, tenure);
+                Err(cut)
+            }
+        }
+    }
+
+    fn all(&mut self, samples: &mut Samples, opens: &mut Vec<OpenRecord>) -> Result<(), Cut> {
+        let after = |from: u64, seconds: u64| {
+            (seconds.checked_mul(SECOND_US))
+                .and_then(|span| from.checked_add(span))
+                .ok_or_else(|| Cut::new("a span past the clock"))
+        };
+        let (tape, plan) = (self.tape, self.plan);
+        let closed = Mode::Closed { cycle: false };
+        zero(self.rig, self.dir, &plan.shape)?;
+        let storages = Storages::default();
+        let tenure = self.open(&storages, opens)?;
+        let begin_us = self.now()?;
+        samples.begin("load", begin_us, None);
+        let tenure = self.timed(tenure, &tape.load, closed, (None, None), samples)?;
+        samples.end(self.now()?);
+
+        let steady = (tape.rate.saturating_mul(plan.steady_s)).min(tape.open.len() as u64);
+        let begin_us = self.now()?;
+        samples.begin("steady", begin_us, None);
+        let rows = &tape.open[..steady as usize];
+        let tenure = self.timed(tenure, rows, Mode::Open { begin_us }, (None, None), samples)?;
+        samples.end(self.now()?);
+
+        let begin_us = self.now()?;
+        samples.begin("saturation", begin_us, None);
+        let until = Some(after(begin_us, plan.saturation_s)?);
+        let cycle = Mode::Closed { cycle: true };
+        let tenure = self.timed(tenure, &tape.saturation, cycle, (until, None), samples)?;
+        samples.end(self.now()?);
+        clean_stop(self.rig, self.dir, &plan.shape, tenure)?;
+
+        let begin_us = self.now()?;
+        let command_us = self.now()?;
+        samples.begin("restart", begin_us, Some(command_us));
+        let storages = Storages::default();
+        let tenure = self.open(&storages, opens)?;
+        let until = Some(after(command_us, plan.restart_span_s)?);
+        let replay = Mode::Open {
+            begin_us: command_us,
+        };
+        let tenure = self.timed(tenure, &tape.open, replay, (until, None), samples)?;
+        samples.end(self.now()?);
+        stop(self.rig, tenure)?;
+
+        zero(self.rig, self.dir, &plan.shape)?;
+        let begin_us = self.now()?;
+        let command_us = self.now()?;
+        samples.begin("refill", begin_us, Some(command_us));
+        let storages = Storages::default();
+        let tenure = self.open(&storages, opens)?;
+        let cap = Some(after(command_us, plan.refill_cap_s)?);
+        let tenure = self.timed(tenure, &tape.load, closed, (None, cap), samples)?;
+        samples.end(self.now()?);
+        stop(self.rig, tenure)
+    }
+}
+
+/// Runs the five phases from zeroed metadata units. A cut leaves its phase open in the samples and names itself in `cut`; each open's record is kept in order.
+pub(crate) fn five_phases<'a, R: CellRig<'a>>(
+    rig: &mut R,
+    dir: &Path,
+    plan: &Plan,
+    tape: &Tape,
+    clock: impl FnMut() -> Option<u64>,
+) -> Ran {
+    let mut samples = Samples::new(&tape.header, &plan.run);
+    let mut opens = Vec::new();
+    let mut runner = Runner {
+        rig,
+        dir,
+        plan,
+        tape,
+        clock,
+        marker: std::marker::PhantomData,
+    };
+    let cut = runner
+        .all(&mut samples, &mut opens)
+        .err()
+        .map(|cut| cut.what);
+    Ran {
+        samples,
+        opens,
+        cut,
+    }
+}
