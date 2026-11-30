@@ -37,7 +37,8 @@ use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::admin::AdminRequest;
 use super::certify::{self, disable_proven};
 use super::checks::{
-    IdentityPart, disconnect_outcome, identity_matches, recorded_identity, refusal_for,
+    IdentityPart, disconnect_outcome, identity_matches, namespace_listed, recorded_identity,
+    refusal_for,
 };
 use super::connect::Inspected;
 use super::limits::{Limits, LimitsError};
@@ -705,7 +706,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             let data = N::controller_data(ctrlr.as_ptr());
             let identity = data.as_ref().ok_or(Identity(IdentityPart::Controller))?;
             let pci = N::pci_ids(ctrlr.as_ptr());
-            let ns = NonNull::new(N::namespace(ctrlr.as_ptr(), expected.nsid))
+            let first = N::first_active_namespace(ctrlr.as_ptr());
+            let listed = namespace_listed(expected.nsid, first, |id| {
+                N::next_active_namespace(ctrlr.as_ptr(), id)
+            });
+            let ns = (listed.then(|| N::namespace(ctrlr.as_ptr(), expected.nsid)))
+                .and_then(NonNull::new)
                 .ok_or(Identity(IdentityPart::Namespace))?;
             identity_matches(&identity.sn, &identity.mn, pci, expected).map_err(Identity)?;
             let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), expected.nsid);
