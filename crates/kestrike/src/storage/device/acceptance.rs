@@ -20,15 +20,16 @@
 //!   reads [`Observation::Undecodable`] with its [`IdentifyMalformed`], and
 //!   S4 reads nothing at attach.
 //! - The verdict is the judgment of the one mechanism [`mechanism`] gives
-//!   the kind for the supply, subject to the floor when the supply is S2
+//!   the kind for the supply, subject to the sealed rule when the supply is S2
 //!   and the kind is `nvme` or `hdd`. A kind with none reads
 //!   [`SupplyRefusal::NoMechanism`]; a mechanism that refuses reads its
 //!   refusal; an accepting mechanism reads its [`Mechanism`] code. A new
 //!   mechanism is a change of the table alone, and the record keeps its
 //!   shape.
-//! - The S2 floor: on `nvme` and `hdd`, S2 requires a derived unit of at
-//!   least [`UNIT_BYTES`] bytes. For a smaller derived unit, S2 records
-//!   [`SupplyRefusal::NoMechanism`].
+//! - The sealed rule: on `nvme` and `hdd`, an accepted S2 whose derived unit
+//!   is below [`UNIT_BYTES`] bytes reads [`Mechanism::Sealed`], for which
+//!   [`DeviceAcceptance::block_write`] returns `Sealed`. On `ebs` S2 reads
+//!   its table mechanism for every unit.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -36,7 +37,7 @@
 //! Field names follow the NVM Express Base and NVM Command Set
 //! specifications (<https://nvmexpress.org/specifications/>).
 
-use super::identify::{AttachFacts, IdentifyFacts, IdentifyMalformed};
+use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use crate::bind::DeviceKind;
 use crate::storage::recovery::UNIT_BYTES;
@@ -75,6 +76,10 @@ pub enum Mechanism {
     /// S2: the atomic unit the Identify data reports, as the persistence
     /// profile derives it.
     IdentifyAtomicUnit,
+    /// S2 on `nvme` and `hdd` whose derived unit is below [`UNIT_BYTES`]
+    /// bytes; [`DeviceAcceptance::block_write`] returns [`BlockWrite::Sealed`]
+    /// for this verdict.
+    Sealed,
     /// S3: NVMe reservations under extended host identifiers.
     NvmeReservations,
     /// S4: the control plane's listing of the volume.
@@ -84,8 +89,7 @@ pub enum Mechanism {
 /// Why a supply is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupplyRefusal {
-    /// [`mechanism`] returns `None` for the kind and supply, or, on `nvme`
-    /// and `hdd`, S2's derived unit is below [`UNIT_BYTES`] bytes.
+    /// [`mechanism`] returns `None` for the kind and supply.
     NoMechanism,
     /// The persistence profile's derivation refused.
     Derive(DeriveRefusal),
@@ -201,18 +205,19 @@ const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
 }
 
 /// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
-/// record's S2 verdict also applies the S2 floor.
+/// record's S2 verdict reads [`Mechanism::Sealed`] in its place for a derived
+/// unit below [`UNIT_BYTES`] bytes.
 pub fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
 }
 
-/// The smallest derived unit in bytes that S2's mechanism accepts on `kind`:
-/// [`UNIT_BYTES`] on `nvme` and `hdd`. On `ebs` S2 accepts every derived
-/// unit.
-const fn atomic_floor(kind: DeviceKind) -> Option<u64> {
+/// The S2 mechanism of `kind` for a derived unit below [`UNIT_BYTES`] bytes,
+/// in place of the table's: [`Mechanism::Sealed`] on `nvme` and `hdd`, and
+/// `None` on `ebs`, whose S2 keeps the table's mechanism for every unit.
+const fn below_unit(kind: DeviceKind) -> Option<Mechanism> {
     match kind {
         DeviceKind::Ebs => None,
-        DeviceKind::Nvme | DeviceKind::Hdd => Some(UNIT_BYTES),
+        DeviceKind::Nvme | DeviceKind::Hdd => Some(Mechanism::Sealed),
     }
 }
 
@@ -272,17 +277,14 @@ impl DeviceAcceptance {
             (Some(_), Some(refusal)) => SupplyVerdict::Refused(refusal),
             (Some(mechanism), None) => SupplyVerdict::Accepted(mechanism),
         };
+        let mut small = None;
         let (durable_refusal, atomic_refusal, unit) = match derived {
             Some(Ok(profile)) => {
                 let unit_bytes = profile
                     .unit()
                     .saturating_mul(u64::from(profile.sector_size()));
-                let below_floor = atomic_floor(kind).is_some_and(|floor| unit_bytes < floor);
-                (
-                    None,
-                    below_floor.then_some(SupplyRefusal::NoMechanism),
-                    Some((profile.unit(), profile.unit_source())),
-                )
+                small = below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES);
+                (None, None, Some((profile.unit(), profile.unit_source())))
             }
             Some(Err(refusal @ DeriveRefusal::Ineligible(_))) => (
                 Some(SupplyRefusal::Derive(refusal)),
@@ -312,7 +314,12 @@ impl DeviceAcceptance {
                     namespace_atomics: facts.atomics.applies,
                     unit,
                 }),
-                verdict: verdict(Supply::Atomic, atomic_refusal),
+                verdict: match (verdict(Supply::Atomic, atomic_refusal), small) {
+                    (SupplyVerdict::Accepted(_), Some(mechanism)) => {
+                        SupplyVerdict::Accepted(mechanism)
+                    }
+                    (judged, _) => judged,
+                },
             },
             ownership: SupplySlot {
                 reading: observe(decoded, |facts| OwnershipReading {
@@ -363,9 +370,16 @@ impl DeviceAcceptance {
         ]
     }
 
-    /// Whether some slot reads [`SupplyRefusal::NoMechanism`]: the kind has
-    /// no mechanism for the supply, or S2's derived unit is below the kind's
-    /// floor.
+    /// `block_write` returns `Sealed` when the S2 verdict accepts
+    /// [`Mechanism::Sealed`] and `Atomic` for every other verdict.
+    pub fn block_write(&self) -> BlockWrite {
+        match self.atomic.verdict {
+            SupplyVerdict::Accepted(Mechanism::Sealed) => BlockWrite::Sealed,
+            _ => BlockWrite::Atomic,
+        }
+    }
+
+    /// Whether some slot reads [`SupplyRefusal::NoMechanism`].
     pub fn unsupplied(&self) -> bool {
         self.verdicts()
             .contains(&SupplyVerdict::Refused(SupplyRefusal::NoMechanism))

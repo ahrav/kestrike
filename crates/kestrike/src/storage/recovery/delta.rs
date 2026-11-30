@@ -493,7 +493,11 @@ pub fn decode<'a>(
     };
     let verified = verify_header(crc, &config, bytes, &header).map_err(BlockHole::Header)?;
     let payload = &bytes[layout.header_bytes()..];
-    if crc.checksum(payload) != verified.chunk_crc(0) {
+    #[cfg(test)]
+    let skips = super::block::planted(super::block::Plant::DeltaSkipsChunk);
+    #[cfg(not(test))]
+    let skips = false;
+    if !skips && crc.checksum(payload) != verified.chunk_crc(0) {
         return Err(BlockHole::Chunk);
     }
     let total = usize::from(u16_at(payload, 8));

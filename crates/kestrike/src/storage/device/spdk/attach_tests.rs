@@ -763,7 +763,12 @@ fn local_record(recorded: &Recorded) -> (Option<(u64, UnitSource)>, [SupplyVerdi
     match (recorded.kind, recorded.pci) {
         (DeviceKind::Nvme, (0x1d0f, 0xcd01)) => (
             Some((1, UnitSource::OneBlock)),
-            [durable, NO_MECHANISM, NO_MECHANISM, NO_MECHANISM],
+            [
+                durable,
+                SupplyVerdict::Accepted(Mechanism::Sealed),
+                NO_MECHANISM,
+                NO_MECHANISM,
+            ],
         ),
         (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => (None, [cached, cached, NO_MECHANISM, NO_MECHANISM]),
         (DeviceKind::Hdd, (0x1d0f, 0x8061)) => (

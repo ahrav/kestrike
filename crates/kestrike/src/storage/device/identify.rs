@@ -351,6 +351,13 @@ pub struct AttachedIdentity {
 pub struct AttachFacts {
     pub identity: AttachedIdentity,
     pub identify: IdentifySnapshot,
+    pub block_write: BlockWrite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockWrite {
+    Atomic,
+    Sealed,
 }
 
 /// The Identify data a driver captured at attach, with its decoding and the

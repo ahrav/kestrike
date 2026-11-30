@@ -19,7 +19,7 @@ use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, FormatId, IoClass, MetadataOutcome, Persisted, Probed, Recorded, Root, Slot,
-    decide, decode, encode, warm_gate,
+    decide, encode, probe, warm_gate,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateRefusal, GateStep};
@@ -603,9 +603,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 metadata.unit = Some(super::checkpoint::UnitDone::Failed { slot, unit });
             }
             (Terminal::Read { done, .. }, Target::Probe(slot)) => {
-                let layout = metadata.area.layout();
-                let block = &done.bytes()[..layout.unit as usize];
-                let probed = Some(decode(self.crc, layout, block, slot));
+                let block = &done.bytes()[..metadata.area.layout().unit as usize];
+                let probed = Some(probe(self.crc, &metadata.area, block, slot));
                 metadata.commands[cell] = None;
                 self.probed(slot, probed);
             }

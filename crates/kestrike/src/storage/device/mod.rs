@@ -162,8 +162,8 @@ pub use geometry::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, ValidDeviceGeometry,
 };
 pub use identify::{
-    AttachFacts, AttachedIdentity, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed, IdentifyRaw,
-    IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, TransferLimits,
+    AttachFacts, AttachedIdentity, BlockWrite, IDENTIFY_LEN, IdentifyFacts, IdentifyMalformed,
+    IdentifyRaw, IdentifyRecord, IdentifySnapshot, NamespaceAtomics, NvmeVersion, TransferLimits,
     VolatileWriteCache,
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};

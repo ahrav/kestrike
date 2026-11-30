@@ -9,11 +9,13 @@
 use std::ops::Range;
 
 use super::super::coverage::FEED_LEN;
+use super::super::device::BlockWrite;
 use super::super::portable::CONTRACT_LEN;
 use super::super::record::Crc32c;
 use super::MetadataOutcome;
 use super::block::{self, FormatId, Header, Layout, PAYLOAD, Role, Undecodable, field};
 use super::layout::{Slot, first_slot};
+use super::persisted::Area;
 use super::session::Session;
 
 const INCARNATION_AT: usize = PAYLOAD;
@@ -144,6 +146,26 @@ pub(crate) fn decode(
         feed: field(block, FEED_AT),
     };
     Ok((format, root))
+}
+
+/// For `BlockWrite::Sealed`, `probe` maps `Unsupported` and `ForeignLayout` to `Invalid` when the whole-block crc fails, and keeps both when it checks. Otherwise, `probe` returns the result of [`decode`].
+///
+/// A torn sealed root can keep the magic beside damaged version or layout bytes. `probe` requires a valid whole-block crc before it takes those bytes as evidence of another version or layout.
+pub(crate) fn probe(
+    crc: Crc32c,
+    area: &Area,
+    block: &[u8],
+    slot: Slot,
+) -> Result<(FormatId, Root), Undecodable> {
+    let decoded = decode(crc, area.layout(), block, slot);
+    match (area.block_write(), decoded) {
+        (BlockWrite::Sealed, Err(Undecodable::Unsupported { .. } | Undecodable::ForeignLayout))
+            if !block::checks(crc, block) =>
+        {
+            Err(Undecodable::Invalid)
+        }
+        (_, decoded) => decoded,
+    }
 }
 
 /// What a read of one root slot showed: `None` for a read whose terminal reported a failure or a stop, which shows nothing about the slot's contents, else the slot's decode.

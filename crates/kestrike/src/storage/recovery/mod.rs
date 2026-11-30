@@ -117,6 +117,8 @@ mod persisted_tests;
 mod root;
 #[cfg(test)]
 mod root_tests;
+#[cfg(test)]
+mod sealed_tests;
 mod session;
 #[cfg(test)]
 mod session_move_tests;
@@ -149,7 +151,9 @@ pub(crate) use layout::UNIT_BYTES;
 pub use layout::{Slot, TileRefusal};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
-pub(crate) use root::{Decision, Probed, Root, decide, decode, encode, warm_gate};
+#[cfg(test)]
+pub(crate) use root::decode;
+pub(crate) use root::{Decision, Probed, Root, decide, encode, probe, warm_gate};
 pub use session::{Session, SessionRefusal};
 
 /// What the volume's metadata did: its attach bootstrap's progress or refusal, and whether a metadata write failed for good.

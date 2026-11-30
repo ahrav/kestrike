@@ -39,6 +39,7 @@ const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMech
 const ACCEPTED_S1: SupplyVerdict =
     SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache);
 const ACCEPTED_S2: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::IdentifyAtomicUnit);
+const SEALED: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::Sealed);
 
 #[test]
 fn no_mechanism_is_s3_and_s4_of_nvme_and_hdd_and_no_verdict_of_ebs() {
@@ -375,7 +376,7 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
 /// on S2; `ebs` accepts S2 for the same units, and a record of a local kind
 /// stays unsupplied.
 #[test]
-fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_s2() {
+fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4096_bytes() {
     let derive = |refusal| SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
     let cached = derive(DeriveRefusal::Ineligible(
         ProfileRefusal::VolatileWriteCache,
@@ -421,7 +422,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
             "nvme cd01: one 512-byte block",
             facts(NVME_CD01),
             Some((1, UnitSource::OneBlock)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -431,7 +432,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..NVME_CD01
             }),
             Some((4, UnitSource::Standard)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -442,7 +443,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..HDD_8061
             }),
             Some((7, UnitSource::Vendor)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (

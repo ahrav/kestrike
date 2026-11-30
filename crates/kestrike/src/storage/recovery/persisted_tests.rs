@@ -1,5 +1,6 @@
 //! The metadata area attach admits and the evidence a metadata terminal gives: every block of the prefix must qualify, and `Persisted` stands only for a `Written` terminal of a qualifying range inside the prefix.
 
+use super::super::device::BlockWrite;
 use super::super::device::identify_fixture::{EBS, Fields, facts_sized};
 use super::super::device::{
     BufferArena, CommandToken, DeviceRange, DeviceStatus, Failure, Operation, PersistenceProfile,
@@ -39,8 +40,8 @@ fn boundary_in_block_nine() -> PersistenceProfile {
 /// Attach admits a prefix only when it tiles into two or more whole blocks of the profile's unit, holds the activation unit past the root area, and every one of its blocks qualifies; a prefix that ends at or before the activation unit refuses `Prefix`, and a boundary inside block 9 refuses that block although blocks 0 to 8 qualify.
 #[test]
 fn an_area_admits_a_prefix_only_when_every_block_qualifies() {
-    let area =
-        Area::new(profile(), ACTIVATION_UNIT + 1).expect("the root area and the activation unit");
+    let area = Area::new(profile(), ACTIVATION_UNIT + 1, BlockWrite::Atomic)
+        .expect("the root area and the activation unit");
     assert_eq!(area.range(0), DeviceRange::new(0, 4096).ok());
     assert_eq!(area.range(1), DeviceRange::new(4096, 4096).ok());
     assert_eq!(
@@ -50,21 +51,21 @@ fn an_area_admits_a_prefix_only_when_every_block_qualifies() {
     assert_eq!(area.range(ACTIVATION_UNIT + 1), None, "past the prefix");
     for units in [2, ACTIVATION_UNIT] {
         assert_eq!(
-            Area::new(profile(), units),
+            Area::new(profile(), units, BlockWrite::Atomic),
             Err(AreaRefusal::Prefix { units }),
             "a prefix of {units} units ends at or before the activation unit"
         );
     }
     assert_eq!(
-        Area::new(profile(), 1),
+        Area::new(profile(), 1, BlockWrite::Atomic),
         Err(AreaRefusal::Layout {
             refusal: TileRefusal::TooFewBlocks,
             unit: 4096
         })
     );
-    assert!(Area::new(boundary_in_block_nine(), 9).is_ok());
+    assert!(Area::new(boundary_in_block_nine(), 9, BlockWrite::Atomic).is_ok());
     assert_eq!(
-        Area::new(boundary_in_block_nine(), 10),
+        Area::new(boundary_in_block_nine(), 10, BlockWrite::Atomic),
         Err(AreaRefusal::Unqualified { block: 9 })
     );
 }
@@ -99,7 +100,7 @@ fn terminal<'a>(arena: &'a BufferArena<TestPlatform>, outcome: u8) -> Terminal<'
 /// `Persisted` stands only for a `Written` terminal whose recorded range is the qualifying range of its recorded block: failed and quiesced terminals, a range of another block and a block past the prefix give none.
 #[test]
 fn persisted_needs_a_written_terminal_of_its_own_block_s_qualifying_range() {
-    let area = Area::new(profile(), ACTIVATION_UNIT + 1).expect("nine blocks");
+    let area = Area::new(profile(), ACTIVATION_UNIT + 1, BlockWrite::Atomic).expect("nine blocks");
     let arena = arena();
     let recorded = Recorded {
         block: 1,
@@ -147,7 +148,7 @@ fn no_prefix_unit_shares_a_byte_with_a_root_block() {
     assert_eq!(layout.check_floor(), Ok(()));
     for unit in [4096, 8192, 16_384] {
         let _unit = super::super::volume_fixture::Unit::hold(unit);
-        let area = Area::new(profile(), layout.units).expect("the area tiles");
+        let area = Area::new(profile(), layout.units, BlockWrite::Atomic).expect("the area tiles");
         let roots = [0, 1].map(|block| area.range(block).expect("a root block"));
         let slots = (0..layout.slots)
             .flat_map(|slot| (0..layout.slot_units).map(move |at| (slot, at)))

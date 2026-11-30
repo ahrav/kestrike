@@ -139,7 +139,11 @@ pub(crate) fn open(
     {
         return Err(Undecodable::ForeignLayout);
     }
-    if u32::from_le_bytes(field(block, CRC_AT)) != checksum(crc, block, dirty(block)) {
+    #[cfg(test)]
+    let skips = planted(Plant::OpenSkipsCrc);
+    #[cfg(not(test))]
+    let skips = false;
+    if !skips && u32::from_le_bytes(field(block, CRC_AT)) != checksum(crc, block, dirty(block)) {
         return Err(Undecodable::Invalid);
     }
     let format = FormatId(field(block, FORMAT_AT));
@@ -156,6 +160,30 @@ pub(crate) fn open(
         generation,
         u64::from_le_bytes(field(block, SEQUENCE_AT)),
     ))
+}
+
+/// A planted defect of a metadata block's reader or of the area, for the negative controls of the torn-landing tests.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Plant {
+    OpenSkipsCrc,
+    DeltaSkipsChunk,
+    AtomicAdmitsSealed,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn planted(plant: Plant) -> bool {
+    PLANT.with(std::cell::Cell::get) == Some(plant)
+}
+
+/// `block` holds a whole block of at least [`HEAD`] bytes; `checks` compares its stored crc32c with the crc32c computed over `block` with the four crc bytes read as zero.
+pub(crate) fn checks(crc: Crc32c, block: &[u8]) -> bool {
+    u32::from_le_bytes(field(block, CRC_AT)) == checksum(crc, block, dirty(block))
 }
 
 /// The offset from which `block`'s bytes after [`HEAD`] may be nonzero: the start of the first [`CHUNK`]-byte chunk after the head that holds a nonzero byte, or the end of the last whole chunk.
