@@ -710,8 +710,9 @@ fn a_plan_of_no_slot_is_refused_ahead_of_the_first_clock_reading() {
     assert_eq!(readings, 0);
     assert!(ran.opens.is_empty() && ran.samples.text().is_empty());
     assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
+    assert!(rig.stops == 0 && !rig.attached());
     let owner = state::read(scratch.path(), state::OWNER).unwrap();
-    assert!(owner.is_some());
+    assert_eq!(owner.as_deref(), Some("stands\n"));
 }
 
 #[test]
@@ -1136,4 +1137,28 @@ fn an_open_refused_at_its_attach_leaves_its_phase_begun_and_a_failed_reading_nam
     assert_eq!(names(&cut), names(&phases[..4]));
     assert!(failed.ran.samples.whole());
     assert_eq!(failed.starts, failed.stops);
+}
+
+#[test]
+fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
+    let mut plan = plan();
+    plan.shape.classes[1].body = 513 << 20;
+    assert!(plan.shape.prefix().is_ok() && plan.shape.storage().is_err());
+    let scratch = Scratch::new();
+    state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = self::plan().shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    rig.media.borrow_mut().fill(MARKER);
+    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || Some(FIRST_US));
+    let cut = ran.cut.as_deref().unwrap_or_default();
+    assert!(cut.starts_with("shape "), "{cut}");
+    assert!(ran.opens.is_empty() && rig.stops == 0 && !rig.attached());
+    assert!(rig.media.borrow().iter().all(|&byte| byte == MARKER));
+    let owner = state::read(scratch.path(), state::OWNER).unwrap();
+    assert_eq!(owner.as_deref(), Some("stands\n"));
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
 }

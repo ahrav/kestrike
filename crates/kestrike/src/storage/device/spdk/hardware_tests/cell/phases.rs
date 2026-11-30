@@ -181,6 +181,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         if !self.fits() {
             return Err(Cut::new("tape"));
         }
+        (plan.shape.storage()).map_err(|refused| Cut::new(format!("shape {refused}")))?;
         let steady = (plan.rate * plan.steady_s) as usize;
         let fill = Span {
             filling: true,
