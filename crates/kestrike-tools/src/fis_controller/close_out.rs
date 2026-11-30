@@ -102,7 +102,11 @@ impl<C: Case> Closing<'_, '_, C> {
         }
     }
 
-    fn ended(&mut self, record: &mut Record<'_>, result: Result<(), Halt>) -> Result<bool, Error> {
+    fn ended(
+        &mut self,
+        record: &mut Record<'_>,
+        result: Result<(), Halt>,
+    ) -> Result<bool, Stopped> {
         let stored = record.read().err();
         if let Some(Interrupted(signal)) = stored {
             self.interruption(signal, "");
@@ -110,7 +114,8 @@ impl<C: Case> Closing<'_, '_, C> {
         let section = &mut self.episode.section;
         match result {
             Ok(()) => return Ok(stored.is_none()),
-            Err(Halt::Bound(error)) => return Err(error),
+            Err(Halt::Bound(error)) => return Err(Stopped::Bound(error)),
+            Err(Halt::Escaped(failure)) => return Err(Stopped::Failed(failure)),
             Err(Halt::Interrupted(signal)) => self.interruption(signal, ""),
             Err(Halt::Rejected(sentence)) => section.fail(Verdict::Invalid, sentence, None),
             Err(Halt::Fault(fault)) => section.fail(
@@ -127,7 +132,7 @@ impl<C: Case> Closing<'_, '_, C> {
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Stopped> {
         record.arm();
         let episode = &mut *self.episode;
         let ran = match caught(record, |record| episode.run(seam, files, record)) {
@@ -151,7 +156,7 @@ impl<C: Case> Closing<'_, '_, C> {
         seam: &mut S,
         files: &impl Files,
         record: &mut Record<'_>,
-    ) {
+    ) -> Result<(), Stopped> {
         record.disarm();
         self.late(record);
         let interrupted = self.interrupted;
@@ -163,8 +168,13 @@ impl<C: Case> Closing<'_, '_, C> {
             Err(message) => Err(Fault::Panicked(message)),
         };
         self.late(record);
-        if let Err(fault) = cleaned {
-            self.escaped(&fault);
+        match cleaned {
+            Ok(()) => Ok(()),
+            Err(Fault::Failed(failure @ Failure::Overflow(_))) => Err(Stopped::Failed(failure)),
+            Err(fault) => {
+                self.escaped(&fault);
+                Ok(())
+            }
         }
     }
 
@@ -203,8 +213,10 @@ impl<C: Case> Closing<'_, '_, C> {
                     quarantined = false;
                 }
                 Err(
-                    other
-                    @ (Failure::Unreadable(_) | Failure::Refused(_) | Failure::Interrupted(_)),
+                    other @ (Failure::Unreadable(_)
+                    | Failure::Refused(_)
+                    | Failure::Overflow(_)
+                    | Failure::Interrupted(_)),
                 ) => return Err(Stopped::Failed(other)),
             }
         } else {
@@ -365,6 +377,7 @@ fn unconfirmed(section: &mut Section, progress: &Progress, classed: Text) {
 enum Halt {
     Rejected(Text),
     Bound(Error),
+    Escaped(Failure),
     Interrupted(Signal),
     Fault(Fault),
 }
@@ -383,6 +396,7 @@ impl From<Failure> for Halt {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Interrupted(Interrupted(signal)) => Self::Interrupted(signal),
+            overflow @ Failure::Overflow(_) => Self::Escaped(overflow),
             other => Self::Fault(Fault::Failed(other)),
         }
     }
@@ -408,8 +422,8 @@ pub fn episode<S: Seam>(
         interrupted: false,
     };
     let ran = closing.run(seam, files, &mut record);
-    closing.clean(seam, files, &mut record);
-    ran.map_err(Stopped::Bound)?;
+    closing.clean(seam, files, &mut record)?;
+    ran?;
     let quarantined = closing.settle(files, &mut record)?;
     let written = closing.receipt(files, &mut record, err).map_err(lined)?;
     closing.lines(name, written, out, err).map_err(lined)?;

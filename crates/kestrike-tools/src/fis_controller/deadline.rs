@@ -84,13 +84,6 @@ impl Deadlines {
     }
 
     /// Sleeps one poll, cut at the earliest of `deadlines` and the run's deadline.
-    ///
-    /// # Errors
-    ///
-    /// A reading's system error, before any sleep; the signal a stored signal under an armed record
-    /// raises, read before the sleep's range is checked; [`Failure::Refused`] for a sleep past
-    /// 2^63 - 1 nanoseconds, the range of the clock's sleep, with no sleep; the signal an armed record
-    /// raised in the sleep.
     pub fn nap(
         &self,
         clocks: &mut impl Clocks,
@@ -108,7 +101,7 @@ impl Deadlines {
         let length = duration(limit);
         record.read()?;
         if length > Duration::from_nanos(i64::MAX.unsigned_abs()) {
-            return Err(Failure::Refused(Text::from(format!(
+            return Err(Failure::Overflow(Text::from(format!(
                 "a sleep of {limit} s passes the range of the clock's sleep"
             ))));
         }
@@ -118,11 +111,6 @@ impl Deadlines {
 
     /// The limit of one call cut at `deadline` and the run's deadline, or none where it is zero or
     /// less.
-    ///
-    /// # Errors
-    ///
-    /// A reading's system error; [`Failure::Refused`] for a limit whose [`duration`] passes
-    /// 2,147,483,647 ms, the range of the call's timeout.
     pub fn limit(
         &self,
         clocks: &impl Clocks,
@@ -140,7 +128,7 @@ impl Deadlines {
         }
         let length = duration(limit);
         if length > Duration::from_millis(CALL_MILLISECONDS) {
-            return Err(Failure::Refused(Text::from(format!(
+            return Err(Failure::Overflow(Text::from(format!(
                 "a call of {limit} s passes the range of the call's timeout"
             ))));
         }

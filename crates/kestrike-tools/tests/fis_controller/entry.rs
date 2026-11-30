@@ -469,3 +469,91 @@ fn the_request_check_names_each_request_outside_the_nine_shapes_and_clears_its_l
     fixture.clear_requests();
     assert_eq!(fixture.undocumented(), Vec::<String>::new());
 }
+
+struct Broken {
+    on_write: bool,
+}
+
+impl std::io::Write for Broken {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.on_write {
+            Err(std::io::Error::from_raw_os_error(libc::EPIPE))
+        } else {
+            Ok(bytes.len())
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(libc::EPIPE))
+    }
+}
+
+fn into_broken(
+    args: &[OsString],
+    environ: &[(OsString, OsString)],
+    on_write: bool,
+) -> (u8, String) {
+    let mut err = Vec::new();
+    let code = kestrike_tools::fis_controller::entry(
+        &crate::fis_support::tree(),
+        args,
+        &environ.to_vec(),
+        &mut Broken { on_write },
+        &mut err,
+        crate::fis_support::delivered(),
+    );
+    (code, String::from_utf8(err).expect("UTF-8"))
+}
+
+#[test]
+fn a_line_standard_output_refuses_exits_120_with_the_error_on_standard_error() {
+    let fixture = Fixture::new("entry-broken-out");
+    let environ = fixture.environ(&[]);
+    let custody = fixture.at("custody");
+    fs::create_dir(&custody).expect("the custody directory is made");
+    let holder = fs::File::create(custody.join("fis.lock")).expect("the lock opens");
+    holder.lock().expect("the lock is taken");
+    let words = |case: &str| match case {
+        "help" => vec![OsString::from("--help")],
+        "held" => table_args(&fixture, &Inputs::base()),
+        _ => table_args(&fixture, &Inputs::changed(REJECTIONS[0].changes)),
+    };
+    let failed = "fis-controller: standard output: Broken pipe (os error 32)\n";
+    for on_write in [true, false] {
+        for (case, code) in [("help", 0), ("held", 4), ("rejected", 2)] {
+            let args = &words(case);
+            assert_eq!(
+                into_broken(args, &environ, on_write),
+                (120, failed.to_owned()),
+                "{case} {on_write}"
+            );
+            assert_eq!(enter(args, &environ).code, Some(code), "{case}");
+        }
+    }
+    drop(holder);
+}
+
+#[test]
+fn an_input_file_that_is_no_utf_8_json_is_rejected_input_named_by_its_class() {
+    let fixture = Fixture::new("entry-decode");
+    let environ = fixture.environ(&[]);
+    for (option, bytes, class) in [
+        ("--operator", &b"\xff"[..], "UnicodeDecodeError: "),
+        ("--operator", b"{", "JSONDecodeError: "),
+        ("--manifest", b"\xff", "UnicodeDecodeError: "),
+        ("--manifest", b"[", "JSONDecodeError: "),
+    ] {
+        let mut args = table_args(&fixture, &Inputs::base());
+        let path = fixture.at("decoded.json");
+        fs::write(&path, bytes).expect("the file is written");
+        spelled(&mut args, option, path.into_os_string());
+        let entered = enter(&args, &environ);
+        assert_eq!(entered.code, Some(2), "{option}: {entered:?}");
+        assert!(
+            entered.out.starts_with(&format!("rejected input: {class}")),
+            "{option}: {entered:?}"
+        );
+        assert_eq!(entered.err, "", "{option}");
+        no_call(&fixture, option);
+    }
+}
