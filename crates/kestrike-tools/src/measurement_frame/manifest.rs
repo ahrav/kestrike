@@ -1,3 +1,10 @@
+//! [`manifest_roots`] returns the crate roots that a Cargo manifest's text leaves in place.
+//!
+//! [`Roots`] holds whether `src/lib.rs` is the library's root, whether Cargo discovers binaries, the
+//! normalized paths of the `bin` tables, and the candidate source paths for each `bin` table whose
+//! path Cargo infers from its name. A text that starts with U+FEFF, that `DeTable::parse` refuses or
+//! that holds an integer with a digit outside its radix gives [`Roots::none`].
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use toml::de::{DeTable, DeValue};
