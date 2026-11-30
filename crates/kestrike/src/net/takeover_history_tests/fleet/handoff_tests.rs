@@ -28,6 +28,12 @@ fn from_transfer(report: &Report) -> Vec<ShardRecord> {
     versions[at - 1..].to_vec()
 }
 
+/// The host and the shard of each held entry's start the host log lists ([`hosts::HostLog::held`]).
+fn held(report: &Report) -> Vec<(u64, u32)> {
+    let starts = report.hosts.held.iter();
+    starts.map(|&(_, host, shard)| (host, shard)).collect()
+}
+
 #[test]
 fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_its_lineage_arm() {
     let report =
@@ -115,6 +121,306 @@ pub(super) fn an_admitted_transfer_s_target_reads_its_role_and_serves_through_it
     report
 }
 
+/// The hand-driven handoff gives the ownership monitor the outgoing tenure's accepted count at its planned
+/// withdrawal. The episode withdraws the owner outside an owner turn, so it emits the tenure's `Commands` and
+/// `Withdrawn` steps there, and the teardown of the committed transfer adds the drain's `Commands` step, which the
+/// monitor judges against the count at the withdrawal: the device accepted no medium command across the close, the
+/// transfer and the drain. The same list with one more accepted command of that tenure fails O2.
+#[test]
+fn a_handoff_notes_the_outgoing_tenure_s_withdrawal_before_its_close_and_its_teardown_s_drain() {
+    use crate::oracle::ownership::{self, Step};
+    let config = Config::handoff(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let steps = std::rc::Rc::clone(&fleet.cells[HANDOFF_CELL].world.steps);
+    let _inline = Inline::set();
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
+    let tenure = handed(&report).tenure;
+    let steps = steps.borrow();
+    let own: Vec<&Step> = (steps.list.iter())
+        .filter(|step| match step {
+            Step::Commands { tenure: of, .. } | Step::Withdrawn { tenure: of } => *of == tenure,
+            Step::Fenced { .. } | Step::Recovered { .. } => false,
+        })
+        .collect();
+    let [
+        ..,
+        Step::Commands {
+            accepted: before, ..
+        },
+        Step::Withdrawn { .. },
+        Step::Commands {
+            accepted: after, ..
+        },
+    ] = &own[..]
+    else {
+        panic!("{:?}", &own[own.len().saturating_sub(3)..]);
+    };
+    assert!(
+        *before > 0,
+        "the outgoing tenure's device accepted commands"
+    );
+    assert_eq!(before, after, "the close and the drain accepted no command");
+    assert_eq!(ownership::judge(&steps.list), Ok(()));
+    let mut later = steps.list.clone();
+    later.push(Step::Commands {
+        tenure,
+        accepted: after + 1,
+        succeeded: Vec::new(),
+    });
+    let judged = ownership::judge(&later).expect_err("a command after the withdrawal");
+    assert!(
+        matches!(&judged, crate::oracle::Verdict::Violation(broken) if broken.rule == ownership::O2),
+        "{judged:?}"
+    );
+}
+
+/// Boots `config`'s fleet with its script emptied, steps it to the state the scripted handoff episode waits for
+/// (the fleet is booted, as `hosts::booted` reads it, and the handoff cell's standby waits) and runs `body` there,
+/// which drives the episode by hand. The run ends with `body`: a report would judge an episode its script did not
+/// fire.
+fn at_the_handoff(
+    config: &Config,
+    body: impl for<'w> FnOnce(&mut Fleet<'_>, &mut Live<'w>, &mut Slots<'w>),
+) {
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let mut ran = false;
+    let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+        let mut rounds = 0;
+        while !(hosts::booted(fleet) && fleet.cells[HANDOFF_CELL].waiting.is_some()) {
+            assert!(rounds < 4 * hosts::TAIL_ROUNDS, "the fleet boots");
+            fleet.turn(live);
+            rounds += 1;
+        }
+        body(fleet, live, slots);
+        ran = true;
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert!(ran, "the fleet reached the handoff");
+}
+
+/// The one row the host log lists for a handoff the test drove, which issued no transfer.
+fn unissued(fleet: &Fleet<'_>) -> handoff::Handed {
+    let [handed] = &fleet.log.handoffs[..] else {
+        panic!("{:?}", fleet.log.handoffs);
+    };
+    assert_eq!(
+        (handed.committed, handed.attempts),
+        (false, None),
+        "{handed:?}"
+    );
+    handed.clone()
+}
+
+/// A handoff of a tenure that an earlier cause withdrew issues no transfer and leaves the owner open. The tenure
+/// withdraws for `Cause::Regression` ahead of the episode, so the episode's planned withdrawal changes nothing: the
+/// owner keeps its admission and its volume, the record keeps its owner and standby, and the row carries the exit
+/// the earlier cause names.
+#[test]
+fn a_handoff_of_a_tenure_an_earlier_cause_withdrew_issues_no_transfer_and_leaves_its_owner_open() {
+    use crate::failover::serving::{Cause, Event, State};
+    at_the_handoff(&Config::handoff(1), |fleet, live, _| {
+        let before = fleet.record_now(HANDOFF_CELL);
+        let serving = live[HANDOFF_CELL].as_mut().expect("the serving tenure");
+        let now = serving.turn * ROUND_US;
+        (serving.owner).authority_event(Event::Withdraw(Cause::Regression), now);
+        let handed = fleet.hand_off(live, HANDOFF_CELL, false);
+        handed.expect("an episode inside the limits");
+        let serving = live[HANDOFF_CELL].as_ref().expect("the tenure in its slot");
+        assert_eq!(serving.owner.quiesce(), None, "the owner stays open");
+        let authority = serving.owner.authority_report();
+        assert_eq!(
+            (authority.state, authority.withdrawal),
+            (State::Withdrawn, Some(Cause::Regression))
+        );
+        let handed = unissued(fleet);
+        let why = "the tenure did not withdraw for the planned exit";
+        assert_eq!(handed.refused.as_deref(), Some(why));
+        assert_eq!(handed.exit, Some(Exit::Rerun(Rerun::Withdrawn)));
+        assert_eq!(fleet.record_now(HANDOFF_CELL), before);
+    });
+}
+
+/// A handoff of a tenure whose authority closed issues no transfer and leaves the owner open. The authority
+/// withdraws for `Cause::Planned` and closes ahead of the episode, so it stands closed, not withdrawn, at the
+/// episode's own withdrawal: the planned cause alone does not let the episode close the owner.
+#[test]
+fn a_handoff_of_a_tenure_whose_authority_closed_issues_no_transfer_and_leaves_its_owner_open() {
+    use crate::failover::serving::{Cause, Event, State};
+    at_the_handoff(&Config::handoff(1), |fleet, live, _| {
+        let before = fleet.record_now(HANDOFF_CELL);
+        let serving = live[HANDOFF_CELL].as_mut().expect("the serving tenure");
+        let now = serving.turn * ROUND_US;
+        (serving.owner).authority_event(Event::Withdraw(Cause::Planned), now);
+        serving.owner.authority_event(Event::Close, now);
+        let handed = fleet.hand_off(live, HANDOFF_CELL, false);
+        handed.expect("an episode inside the limits");
+        let serving = live[HANDOFF_CELL].as_ref().expect("the tenure in its slot");
+        assert_eq!(serving.owner.quiesce(), None, "the owner stays open");
+        let authority = serving.owner.authority_report();
+        assert_eq!(
+            (authority.state, authority.withdrawal),
+            (State::Closed, Some(Cause::Planned))
+        );
+        let handed = unissued(fleet);
+        let why = "the tenure did not withdraw for the planned exit";
+        assert_eq!(handed.refused.as_deref(), Some(why));
+        assert_eq!(handed.exit, Some(Exit::Rerun(Rerun::Planned)));
+        assert_eq!(fleet.record_now(HANDOFF_CELL), before);
+    });
+}
+
+/// The ended-target form ends the target's attach on the volume the shard record names active, on whose record the
+/// episode found the target's live enrolled pair. The test hands off the first cell whose named standby holds a
+/// live attach on a second volume and holds the cell's own volume apart from the record's by pointing the cell at
+/// that second volume. The episode ends the entry on the record's volume and leaves the second volume's entry live.
+#[test]
+fn an_ended_handoff_ends_the_target_s_attach_on_the_volume_its_shard_record_names_active() {
+    use crate::storage::store::Key;
+    at_the_handoff(&Config::handoff_ended(1), |fleet, live, _| {
+        let attached = |fleet: &Fleet<'_>, volume, host| {
+            let mut client = crate::storage::store_tests::client(&fleet.store);
+            let read = client.read::<VolumeRecord>(Key::Volume(volume));
+            let read = read.expect("the volume's record");
+            read.value().live(host).is_some()
+        };
+        let found = (0..fleet.cells.len()).find_map(|at| {
+            let record = fleet.record_now(at);
+            let target = record.standby?;
+            let volumes = fleet.cells.iter().map(|cell| cell.placement.volume);
+            let second = volumes
+                .filter(|&volume| volume != record.active)
+                .find(|&volume| attached(fleet, volume, target))?;
+            Some((at, record.active, target, second))
+        });
+        let (at, active, target, second) = found.expect("a standby attached to two volumes");
+        assert_eq!(fleet.cells[at].placement.volume, active);
+        assert!(attached(fleet, active, target));
+        fleet.cells[at].placement.volume = second;
+        let handed = fleet.hand_off(live, at, true);
+        fleet.cells[at].placement.volume = active;
+        handed.expect("an episode inside the limits");
+        assert!(
+            !attached(fleet, active, target),
+            "the attach on the record's active volume ended"
+        );
+        assert!(
+            attached(fleet, second, target),
+            "the second volume keeps its attach"
+        );
+        let handoffs = &fleet.log.handoffs;
+        assert!(
+            matches!(&handoffs[..], [handed] if handed.ended && handed.committed),
+            "{handoffs:?}"
+        );
+    });
+}
+
+/// Parks that share only their cell, or only their process, stand side by side: a host runs one process a shard, so
+/// one member parks on two cells, and two members park on one cell.
+#[test]
+fn parks_that_share_only_a_cell_or_only_a_process_stand_side_by_side() {
+    at_the_handoff(&Config::handoff(1), |fleet, _, _| {
+        let placement = fleet.cells[HANDOFF_CELL].placement;
+        fleet.park_retired((HANDOFF_CELL, placement.owner), &Exit::Retired, None);
+        fleet.park_retired((0, placement.owner), &Exit::Retired, None);
+        fleet.park_retired((HANDOFF_CELL, placement.standby), &Exit::Retired, None);
+        let parks: Vec<(usize, usize)> = (fleet.parks.iter())
+            .map(|parked| (parked.at, parked.member))
+            .collect();
+        let expected = [
+            (HANDOFF_CELL, placement.owner),
+            (0, placement.owner),
+            (HANDOFF_CELL, placement.standby),
+        ];
+        assert_eq!(parks, expected);
+    });
+}
+
+/// A retired serving tenure's process that holds a park of its cell parks there no second time: the fleet asserts
+/// one park a process and cell.
+#[test]
+#[should_panic(expected = "parks twice on cell")]
+fn a_second_park_of_a_retired_tenure_s_process_on_its_cell_fails_the_fleet_s_assertion() {
+    at_the_handoff(&Config::handoff(1), |fleet, _, _| {
+        let member = fleet.cells[HANDOFF_CELL].placement.owner;
+        fleet.park_retired((HANDOFF_CELL, member), &Exit::Retired, None);
+        assert_eq!(fleet.parks.len(), 1, "the first park");
+        fleet.park_retired((HANDOFF_CELL, member), &Exit::Retired, None);
+    });
+}
+
+/// A restart that ends with a parking exit while its process holds a park of the cell parks no second time: the
+/// fleet asserts one park a process and cell.
+#[test]
+#[should_panic(expected = "parks twice on cell")]
+fn a_second_park_of_a_restart_s_process_on_its_cell_fails_the_fleet_s_assertion() {
+    at_the_handoff(&Config::handoff(1), |fleet, _, slots| {
+        let member = fleet.cells[HANDOFF_CELL].placement.standby;
+        let (grounds, _) = slots.take(member);
+        fleet.park(slots, (HANDOFF_CELL, member, 0), grounds, &Exit::Retired);
+        assert_eq!(fleet.parks.len(), 1, "the first park");
+        fleet.park(slots, (HANDOFF_CELL, member, 0), grounds, &Exit::Retired);
+    });
+}
+
+/// A restart queued for a cell whose named owner's process is parked starts no second incarnation. The ended-target
+/// handoff parks its target: the record names the target's host owner, and its restart refused at the ended attach.
+/// The cell's restart, which a cleared stall queues for the host the record names owner, then runs nothing: the
+/// parked process is that host's process for the cell, so the fleet keeps its one park and takes no tenure slot.
+#[test]
+fn a_restart_queued_for_a_cell_whose_named_owner_is_parked_starts_no_second_incarnation() {
+    at_the_handoff(&Config::handoff_ended(1), |fleet, live, slots| {
+        let handed = fleet.hand_off(live, HANDOFF_CELL, true);
+        handed.expect("an episode inside the limits");
+        // The target's wait reads the restart role, and its next incarnation refuses and parks.
+        let mut rounds = 0;
+        while fleet.parks.is_empty() {
+            assert!(rounds < hosts::TAIL_ROUNDS, "the target parks");
+            match fleet.refused_due() {
+                Some(due) => {
+                    let rerun = fleet.rerun_refused(live, slots, due);
+                    rerun.expect("an incarnation inside the limits");
+                }
+                None => fleet.turn(live),
+            }
+            rounds += 1;
+        }
+        let target = fleet.cells[HANDOFF_CELL].placement.standby;
+        let record = fleet.record_now(HANDOFF_CELL);
+        assert_eq!(record.owner, fleet.topology.members[target].host);
+        assert!(live[HANDOFF_CELL].is_none(), "no tenure serves the cell");
+        let parked = fleet.parks.clone();
+        assert!(
+            matches!(&parked[..], [park] if (park.at, park.member) == (HANDOFF_CELL, target)),
+            "{parked:?}"
+        );
+        let used = slots.used.clone();
+        let restarted = fleet.restart_named(live, slots, HANDOFF_CELL);
+        restarted.expect("a restart inside the limits");
+        assert_eq!(fleet.parks, parked, "the one park");
+        assert_eq!(slots.used, used, "no second tenure slot");
+        assert_eq!(fleet.log.parks.len(), 1, "{:?}", fleet.log.parks);
+    });
+}
+
 /// The unwaited target's fast witness: the planned handoff's report altered so that the target reads no role change,
 /// as a target whose wait stops at the transfer reads none, leaves the target-lineage witness `Unrun`. The scheduled
 /// case runs the live control ([`target_unwaited_on`]) on root 1.
@@ -134,7 +440,9 @@ fn a_handoff_report_with_no_role_change_of_its_target_reads_the_lineage_witness_
     );
 }
 
-/// The live control on `root`: a target whose wait stops at the transfer never serves through its lineage arm.
+/// The live control on `root`: a target whose wait stops at the transfer never serves through its lineage arm. The
+/// host rules read the lineage witness missing, and the credit reads the failed settle verdict ahead of them, since
+/// no owner serves s6 when the run ends.
 pub(super) fn target_unwaited_on(root: u64) {
     let config = Config::handoff(root).hostile(Plant::TargetUnwaited, HANDOFF_CELL as u32);
     let report = run_shared(&config).expect("a run inside the limits");
@@ -144,6 +452,15 @@ pub(super) fn target_unwaited_on(root: u64) {
         Verdict::Unrun(hosts::TARGET_SERVED),
         "{}",
         report.lines().join("\n")
+    );
+    assert_eq!(
+        report.credit(),
+        Verdict::Fail(
+            "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound",
+            format!("shard {S6}")
+        ),
+        "{}",
+        report.summary()
     );
     handed(&report);
     assert!(report.hosts.role_changes.is_empty());
@@ -311,6 +628,7 @@ pub(super) fn unscaled_grace_on(root: u64) {
 fn control_a_parked_process_that_publishes_a_status_fails_the_parked_status_rule() {
     let config = Config::handoff_ended(1).hostile(Plant::ParkedPublishes, HANDOFF_CELL as u32);
     let report = run_shared(&config).expect("a run inside the limits");
+    assert!(report.planted, "{}", report.summary());
     match hosts::expected(&report) {
         Verdict::Fail(rule, at) => {
             assert_eq!(rule, "a parked process published a status");
@@ -318,6 +636,8 @@ fn control_a_parked_process_that_publishes_a_status_fails_the_parked_status_rule
         }
         other => panic!("{other:?}\n{}", report.lines().join("\n")),
     }
+    // The planted status carries a volume entry in phase `Held`, and H1's agent seals it into an accepted report.
+    assert!(held(&report).contains(&(H1, S6)), "{:?}", report.hosts.held);
 }
 
 /// The entryless withdrawn status's fast witness: the ended-target handoff's report altered so that the parked H1
@@ -351,6 +671,12 @@ pub(super) fn parked_withdraws_on(root: u64) {
         }
         other => panic!("{other:?}\n{}", report.lines().join("\n")),
     }
+    // The planted status carries no volume entry, so H1's reports seal no held entry of s6.
+    assert!(
+        !held(&report).contains(&(H1, S6)),
+        "{:?}",
+        report.hosts.held
+    );
 }
 
 /// Each handoff witness reads `Unrun` under its own name when the evidence it reads is taken out of a passing

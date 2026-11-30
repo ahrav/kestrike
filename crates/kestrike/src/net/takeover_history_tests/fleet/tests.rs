@@ -377,7 +377,7 @@ fn a_topology_past_a_limit_is_refused_before_any_draw_or_allocation() {
         placing: Placing::Drawn,
         cap: 32,
         roles_max: LIMITS.roles,
-        share_bytes: super::SHARE_BYTES,
+        share_bytes: 4_194_304,
     };
     assert_eq!(largest.check(), Ok(()));
     type Case = (fn(&mut Shape), Refused);
@@ -405,8 +405,8 @@ fn a_topology_past_a_limit_is_refused_before_any_draw_or_allocation() {
         (|s| s.roles_max = 65, Refused::RolesMax(65)),
         (|s| s.share_bytes = 0, Refused::ShareBytes(0)),
         (
-            |s| s.share_bytes = super::SHARE_BYTES + 1,
-            Refused::ShareBytes(super::SHARE_BYTES + 1),
+            |s| s.share_bytes = 4_194_305,
+            Refused::ShareBytes(4_194_305),
         ),
         (
             |s| s.placing = Placing::Tiny,

@@ -1293,8 +1293,11 @@ pub(crate) struct HostLog {
     /// the tenure's shard, the round since the hosts started in which the sweep sent its first GET and the round in
     /// which its last GET had its outcome. The host loop runs no other process while a sweep drains its GETs.
     pub(crate) sweeps: Vec<(u32, u64, u64)>,
-    /// The reruns of an ended tenure that found no free tenure slot on their host and ran no incarnation, and the
-    /// due fresh activations that waited for one, each counted once in every pass of the host loop it waits.
+    /// The reruns that found no free tenure slot on their host and ran no incarnation, and the due fresh activations
+    /// that waited for one. The rerun of an ended tenure ([`Fleet::rerun`]) and of an ended restart, takeover,
+    /// standby view period or park ([`Fleet::rerun_refused`]) is counted once and leaves its queue. A held process's
+    /// rerun ([`Fleet::rerun_refused`]) stays queued and is counted once in each round it finds no slot, and a due
+    /// fresh activation once in every pass of the host loop it waits. [`UNSLOTTED`] fails on any.
     pub(crate) unslotted: u32,
     /// The reruns that ran no incarnation: a serving tenure's rerun whose host crashed while it was queued, one whose
     /// shard record named another owner or another tenure of its host when its turn came, whose cell served a
