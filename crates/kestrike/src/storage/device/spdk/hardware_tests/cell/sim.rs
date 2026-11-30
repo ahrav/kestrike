@@ -27,6 +27,10 @@ pub(crate) struct Sim<'a> {
     pub(crate) store_refuses: bool,
     pub(crate) halted: bool,
     pub(crate) quiesce: Option<QuiesceMode>,
+    /// `stop_driver` and `close` each add one.
+    pub(crate) stops: u32,
+    /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
+    pub(crate) stop_refuses: bool,
 }
 
 impl<'a> Sim<'a> {
@@ -41,11 +45,18 @@ impl<'a> Sim<'a> {
             store_refuses: false,
             halted: false,
             quiesce: None,
+            stops: 0,
+            stop_refuses: false,
         }
     }
 
     pub(crate) fn control(&self) -> Option<&SimControl> {
         self.control.as_ref()
+    }
+
+    /// `attached` returns true after `device` succeeds and becomes false when `close` or `stop_driver` clears `control`, even if `stop_driver` returns a cut.
+    pub(crate) fn attached(&self) -> bool {
+        self.control.is_some()
     }
 
     fn device(&mut self) -> Result<Capped<SimDisk>, Refused> {
@@ -60,8 +71,10 @@ impl<'a> Sim<'a> {
         if let Some(mode) = self.quiesce {
             control.set_quiesce(mode);
         }
+        let capped =
+            Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
         self.control = Some(control);
-        Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))
+        Ok(capped)
     }
 }
 
@@ -93,6 +106,7 @@ impl<'a> Rig<'a> for Sim<'a> {
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
         drop(volume);
         self.control = None;
+        self.stops += 1;
     }
 }
 
@@ -152,6 +166,10 @@ impl<'a> CellRig<'a> for Sim<'a> {
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         drop(disk);
         self.control = None;
+        self.stops += 1;
+        if self.stop_refuses {
+            return Err(Cut::new("stop-driver"));
+        }
         Ok(())
     }
 }

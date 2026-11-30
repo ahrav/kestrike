@@ -670,6 +670,7 @@ fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
             (Opened::Cold, label, true, true)
         );
         assert_eq!(record.session, Some(tenure.volume.session()));
+        assert_eq!((rig.stops, rig.attached()), (2, true), "{label}");
         assert_eq!(state::read(scratch.path(), state::OWNER).unwrap(), None);
         let get = Request {
             op: Op::Get,
@@ -690,6 +691,68 @@ fn a_refused_warm_load_opens_cold_under_the_next_session_as_the_fallback() {
         assert_eq!(record.session.unwrap() - file.session, 2 * one, "{label}");
         stop(&mut rig, tenure.unwrap()).unwrap();
     }
+}
+
+/// After a read-only warm tenure, `clean_stop` publishes an owner file with a higher session number. The next open is warm, and every key hits.
+#[test]
+fn a_warm_tenure_that_only_reads_clean_stops_into_a_later_owner_file() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    let first = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+    let mut last = first.clone();
+    for _ in 0..2 {
+        let storages = Storages::default();
+        let (warm, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+        assert_eq!(warm.open, Opened::Warm);
+        let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
+        assert!(hits.iter().all(|&outcome| outcome == Outcome::Hit));
+        let file = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap();
+        assert!(file.session > last.session);
+        assert_eq!(file.captured.entries, KEYS as usize);
+        let text = state::read(scratch.path(), state::OWNER).unwrap().unwrap();
+        assert_eq!(OwnerFile::parse(&text), Some(file.clone()));
+        last = file;
+    }
+    assert_eq!((rig.stops, rig.attached()), (3, false));
+}
+
+/// With a directory at `state::OWNER`, `clean_stop` preserves the directory, stops the driver, and returns a cut whose `what` starts with `owner-file`. `zero` and `stop` each stop one driver. A refused attach leaves the rig detached and its stop count unchanged. When the rig refuses to stop, `stop` returns its `stop-driver` cut.
+#[test]
+fn each_end_of_a_tenure_stops_its_driver() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    assert_eq!((rig.stops, rig.attached()), (0, true));
+    let entry = scratch.path().join(state::OWNER);
+    std::fs::create_dir(&entry).unwrap();
+    let cut = clean_stop(&mut rig, scratch.path(), &shape(), tenure).unwrap_err();
+    assert!(cut.what.starts_with("owner-file"), "{cut:?}");
+    assert!(entry.is_dir());
+    assert_eq!((rig.stops, rig.attached()), (1, false));
+    std::fs::remove_dir(&entry).unwrap();
+
+    zero(&mut rig, scratch.path(), &shape()).unwrap();
+    assert_eq!((rig.stops, rig.attached()), (2, false));
+    rig.bytes += 1;
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
+    assert!(tenure.is_none(), "{record:?}");
+    assert_eq!((rig.stops, rig.attached()), (2, false));
+    rig.bytes -= 1;
+
+    let storages = Storages::default();
+    let (_, tenure) = opened(&mut rig, scratch.path(), &storages);
+    rig.stop_refuses = true;
+    let cut = stop(&mut rig, tenure).unwrap_err();
+    assert_eq!(cut.what, "stop-driver");
+    assert_eq!((rig.stops, rig.attached()), (3, false));
 }
 
 /// A get counts as a hit only with the pattern's bytes: the same records read under another seed each read `error`, and so does each get once every payload byte on the medium is flipped.
