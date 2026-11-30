@@ -453,9 +453,9 @@ fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
     assert_eq!(tape.header.workload_sha256, super::tools::sha256_of(bytes));
     assert_eq!(
         (tape.header.kind.as_str(), tape.header.seed),
-        ("made-warm", 7)
+        ("made-warm", 34)
     );
-    assert!(workload.seeds.contains(&7));
+    assert!(workload.seeds.contains(&34));
     let plan = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
     assert_eq!(plan, super::phases_tests::planned(200_000));
 }

@@ -1,7 +1,7 @@
 use std::io;
 use std::time::Duration;
 
-use super::{caught, encoded, running, unconfirmed};
+use super::{caught, encoded, look, unconfirmed};
 use crate::fis_controller::failure::Failure;
 use crate::fis_controller::marker::Progress;
 use crate::fis_controller::seam::Case;
@@ -158,6 +158,7 @@ impl Drop for Loud {
 
 enum Look {
     Ended,
+    Died,
     Runs,
     Fails,
     Panics,
@@ -169,6 +170,7 @@ impl Case for Look {
     fn ended(&mut self) -> io::Result<Option<i32>> {
         match self {
             Self::Ended => Ok(Some(0)),
+            Self::Died => Ok(Some(-9)),
             Self::Runs => Ok(None),
             Self::Fails => Err(io::Error::from_raw_os_error(libc::ECHILD)),
             Self::Panics => panic!("a look that panics"),
@@ -192,12 +194,13 @@ impl Case for Look {
 
 #[test]
 fn a_case_whose_look_fails_or_panics_reads_as_one_that_may_still_run() {
-    assert!(!running(&mut Look::Ended));
-    assert!(running(&mut Look::Runs));
-    assert!(running(&mut Look::Fails));
-    assert!(running(&mut Look::Panics));
-    assert!(running(&mut Look::Bombs));
-    assert!(running(&mut Look::Loud));
+    assert_eq!(look(&mut Look::Ended), Some(0));
+    assert_eq!(look(&mut Look::Died), Some(-9));
+    assert_eq!(look(&mut Look::Runs), None);
+    assert_eq!(look(&mut Look::Fails), None);
+    assert_eq!(look(&mut Look::Panics), None);
+    assert_eq!(look(&mut Look::Bombs), None);
+    assert_eq!(look(&mut Look::Loud), None);
 }
 
 #[test]
@@ -332,4 +335,40 @@ fn the_verdict_line_of_an_episode_writes_a_path_s_byte_that_is_no_utf_8_as_that_
         assert_eq!(out, b"p: INVALID: /d/\xff is refused\n");
         assert!(err.is_empty());
     });
+}
+
+#[test]
+fn an_escaped_cleanup_failure_keeps_a_recorded_exit_and_a_recorded_custody_reason() {
+    use crate::fis_controller::failure::SystemError;
+
+    let escaped = |recorded: Option<&str>| {
+        with_episode(|episode, _| {
+            episode.case = Some(Look::Died);
+            if let Some(key) = recorded {
+                episode.insert(key, Value::String(Text::from("recorded")));
+            }
+            let mut closing = super::Closing {
+                episode: &mut *episode,
+                interrupted: false,
+            };
+            let refused = io::Error::from_raw_os_error(libc::ENOSPC);
+            closing.escaped(&super::Fault::Failed(Failure::System(SystemError::of(
+                &refused,
+                &[],
+            ))));
+            episode.section.get("custody_unknown").cloned()
+        })
+    };
+    assert_eq!(escaped(Some("case_exit")), None);
+    assert_eq!(
+        escaped(Some("custody_unknown")),
+        Some(Value::String(Text::from("recorded")))
+    );
+    assert_eq!(
+        escaped(None),
+        Some(Value::String(Text::from(
+            "cleanup failed and the lane's supervisor died by signal 9; its case group may still \
+             hold the devices"
+        )))
+    );
 }

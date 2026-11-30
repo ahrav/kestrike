@@ -308,10 +308,19 @@ pub(crate) struct HostUse {
     pub(crate) host: Host,
     pub(crate) roles: u32,
     pub(crate) shares: Vec<HostShare>,
-    /// The sum, over the shards the host owns, of the largest peak window bytes any recovery of the shard reported.
+    /// The sum, over the shards with a load on the host, of each shard's largest load there. A load counts the larger
+    /// of its storage's peak window bytes and the read bytes its device double accepted from the attach on, over
+    /// every share window of the load.
     pub(crate) peak_bytes: u64,
 }
 
+/// Judges each host's recovery share. `ROLES` fails a host whose load attached under fewer owners than the host's
+/// roles, `READS` fails a host whose [`HostUse::peak_bytes`] passed twice a share's `bytes`, and a run whose hosts
+/// all sum to zero is `Unrun`. `READS` compares `peak_bytes`, the sum of each shard's largest load on the host, with
+/// twice the bytes of one share interval, and judges no single window. A shard that loads twice on the host adds
+/// only its larger load. `READS` passes a limiter that admits every charge while that sum stays within twice the
+/// share, and it fails a correct run whose sum on one host is above twice `Shape::share_bytes`. The doc of `Shape`
+/// gives the sum under `Config::limited`.
 pub(crate) fn within_share(hosts: &[HostUse]) -> Verdict {
     for HostUse {
         host,
@@ -562,23 +571,180 @@ fn standing(blocker: crate::failover::zone_loop::status::Blocker) -> bool {
     matches!(blocker, Blocker::VolumeImpaired | Blocker::CorrelatedHold)
 }
 
+/// The volume-side faults in force when a run ends, by shard, read apart from the volume log: the impairments and
+/// the releases of the script the run's configuration declares, each impairment at the round its firing is bound
+/// to, and each shard's replacement receipt as the store holds it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct EndFaults {
+    /// The shards whose volume the script's impairments leave impaired when the run ends ([`impaired_at`]).
+    pub(crate) impaired: BTreeSet<u32>,
+    /// The shards whose replacement receipt reads held and unreleased when the run ends, and whose hold the script
+    /// never releases: a correlated hold stands from the latch of its receipt to the operator's release.
+    pub(crate) held: BTreeSet<u32>,
+}
+
+impl EndFaults {
+    /// The faults in force at the end of `report`'s run. The script is the one the report's configuration declares,
+    /// drawn anew under `Scenario::Cycles` ([`episodes`]); an episode's cell reads as the shard of that cell's
+    /// history. No round the report states as its end is read ([`impaired_at`]).
+    ///
+    /// An impairment counts at the round its firing is bound to ([`bound_firing`]), and a cell with an impairment
+    /// whose firing is unbound reads as not impaired ([`impaired_at`]).
+    ///
+    /// A hold stands on a cell whose receipt names the cell's own shard and reads held and unreleased
+    /// (`Evidence::receipts`), and whose hold no episode of the script releases (`Action::Release`). The operator's
+    /// release is the script's, so a receipt that reads held on a cell the script releases states no hold, whatever
+    /// the volume log holds of the release.
+    pub(crate) fn of(report: &super::Report) -> Self {
+        use super::faults::Action;
+        let script = episodes(&report.config);
+        let triggers: Vec<_> = script.iter().map(|episode| episode.trigger).collect();
+        let mut impairments: Vec<(usize, Option<u64>, Option<u64>)> = Vec::new();
+        let mut released = BTreeSet::new();
+        for (at, episode) in script.iter().enumerate() {
+            match episode.action {
+                Action::Impair(cell) => {
+                    let fired = bound_firing(report, &triggers, at);
+                    impairments.push((cell, fired, episode.heal));
+                }
+                Action::Release(cell) => drop(released.insert(cell)),
+                _ => {}
+            }
+        }
+        let evidence = &report.evidence;
+        let shard = |cell: usize| evidence.histories.get(cell).map(|(shard, _)| shard.get());
+        let impaired = impaired_at(&impairments).into_iter();
+        let receipts = evidence.receipts.iter().enumerate();
+        let held = receipts.filter_map(|(cell, receipt)| {
+            let (receipt, shard) = (receipt.as_ref()?, shard(cell)?);
+            let own = receipt.request.shard.get() == shard;
+            let held = own && receipt.held && !receipt.released;
+            (held && !released.contains(&cell)).then_some(shard)
+        });
+        Self {
+            impaired: impaired.filter_map(shard).collect(),
+            held: held.collect(),
+        }
+    }
+}
+
+/// The round episode `episode` fired at, where three records agree on it: the hosts' log (`HostLog::fired`), the
+/// driver's log of firings, which holds its rows in round order, and the episode's trigger, of `triggers`
+/// ([`fired_by_trigger`]). A trigger timed by a round reads that round at or before the firing: a drawn span's
+/// boundary sampled late fires the span's episodes that many rounds after the rounds they name
+/// (`Fleet::bounded`). `None` for an episode the hosts' log holds no round for, and for a round one of the three
+/// does not bear out.
+fn bound_firing(
+    report: &super::Report,
+    triggers: &[super::faults::Trigger],
+    episode: usize,
+) -> Option<u64> {
+    let fired = report.hosts.fired.get(episode).copied().flatten()?;
+    fired_by_trigger(report, triggers, episode, fired).then_some(fired)
+}
+
+/// The cells whose volume a script's impairments leave impaired when a run ends. Each impairment is its cell, the
+/// round its firing is bound to and its heal's rounds, in script order. An impairment lists its cell's volume
+/// `impaired` at its firing, and its heal lists the volume `ok` that many rounds later. Every heal of a fired
+/// impairment counts: a run's settle phase starts only once every episode fired and every heal ran
+/// (`Fleet::settle_starts`), and F5 passes no run without a settle phase, so the round a report states as its end
+/// is not read. A zone double holds one listing of a volume, so the last of a cell's firings and heals decides,
+/// in the driver's order: by round, then by script order, a firing ahead of its own heal.
+///
+/// A cell with an impairment whose firing is bound to no round reads as not impaired, whatever its other
+/// impairments state: that impairment's place among the cell's firings and heals is not known, and a run that
+/// reaches its settle phase has fired every episode.
+pub(crate) fn impaired_at(impairments: &[(usize, Option<u64>, Option<u64>)]) -> BTreeSet<usize> {
+    let mut changes: Vec<(u64, usize, bool, usize)> = Vec::new();
+    let mut unbound = BTreeSet::new();
+    for (at, &(cell, fired, heal)) in impairments.iter().enumerate() {
+        let Some(fired) = fired else {
+            unbound.insert(cell);
+            continue;
+        };
+        changes.push((fired, at, false, cell));
+        if let Some(heal) = heal {
+            changes.push((fired.saturating_add(heal), at, true, cell));
+        }
+    }
+    changes.sort_unstable();
+    let mut impaired = BTreeSet::new();
+    for (_, _, healed, cell) in changes {
+        match healed {
+            true => impaired.remove(&cell),
+            false => impaired.insert(cell),
+        };
+    }
+    impaired.retain(|cell| !unbound.contains(cell));
+    impaired
+}
+
+/// Whether the fault behind `shard`'s volume-side blocker is in force when the run ends. Two records state it, and
+/// the fault reads in force only where both do: the volume log, the injector's and the operator's own record of
+/// what they did, and `faults`, what the run's script and its store hold apart from that log ([`EndFaults`]).
+/// `VolumeImpaired` holds while a span of the shard's volume listed impaired is open ([`VolumeLog::impaired`]) and
+/// the script's impairments leave that volume impaired. `CorrelatedHold` holds while the losses of the shard's
+/// volume outnumber the operator's releases that cleared its held receipt ([`VolumeLog::lost`],
+/// [`VolumeLog::cleared`]) and the shard's receipt reads held and unreleased. Every other blocker reads `false`.
+///
+/// Four readings follow. A span the log left open on a volume whose impairment the script heals reads `false`,
+/// whatever round the report states as its end, as does a loss with no release whose receipt no decide call or
+/// create step latched held. So does a receipt that reads held on a cell whose hold the script releases, and an
+/// impairment whose firing round the driver's log of firings or its trigger does not bear out. A lost volume lists in state
+/// `error`, which the loop reads impaired until its loss run completes; the script impaired nothing there, so
+/// `VolumeImpaired` on a lost volume reads `false`. A volume the operator retired enters `lost` as a lost one does,
+/// and reads as held only while its shard's receipt does.
+///
+/// [`VolumeLog::impaired`]: super::volumes::VolumeLog::impaired
+/// [`VolumeLog::lost`]: super::volumes::VolumeLog::lost
+/// [`VolumeLog::cleared`]: super::volumes::VolumeLog::cleared
+fn in_force(
+    (volumes, faults): (&super::volumes::VolumeLog, &EndFaults),
+    shard: u32,
+    blocker: crate::failover::zone_loop::status::Blocker,
+) -> bool {
+    use crate::failover::zone_loop::status::Blocker;
+    let of_shard = |shards: &[u32]| shards.iter().filter(|&&of| of == shard).count();
+    match blocker {
+        Blocker::VolumeImpaired => {
+            let mut spans = volumes.impaired.iter();
+            let open = spans.any(|&(of, _, healed)| of == shard && healed.is_none());
+            open && faults.impaired.contains(&shard)
+        }
+        Blocker::CorrelatedHold => {
+            let unreleased = of_shard(&volumes.lost) > of_shard(&volumes.cleared);
+            unreleased && faults.held.contains(&shard)
+        }
+        _ => false,
+    }
+}
+
 pub(crate) const UNSETTLED: &str = "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound";
 pub(crate) const UNBACKED: &str = "a blocker was recorded with no typed refusal behind it";
 pub(crate) const STALE_BLOCKER: &str =
     "a shard that serves with an enrolled standby carries a blocker";
 pub(crate) const NO_SETTLE: &str = "witness settle-started missing";
+pub(crate) const UNEXCUSED: &str =
+    "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
 
 /// Fleet oracle F5. Every shard ends served with a standby or carrying a blocker, never both except a served
 /// shard's `VolumeImpaired`, and the last time every shard did so came within
 /// [`REPAIR_SETTLE_ROUNDS`](super::reconcile::REPAIR_SETTLE_ROUNDS) of the settle phase's start, a bound that is a
 /// hypothesis. Every blocker the log entered follows a refusal of its shard that `reconcile::backs` matches. An
 /// unserved shard's final blocker is the last one its log entered, or, for `VolumeImpaired` and `CorrelatedHold`,
-/// the last of those two its log entered, since a later hold leaves either carried. A run whose settle phase never
-/// started reads `Unrun`.
+/// the last of those two its log entered, since a later hold leaves either carried. Either of those two excuses
+/// its unserved shard only while the fault behind it is in force when the run ends, which the two records of
+/// `faults` both state ([`in_force`]), the volume log and the script's impairments with the shards' receipts: a
+/// shard that ends unserved under one whose impairment healed, whose hold the operator released or whose receipt
+/// never latched a hold fails [`UNEXCUSED`]. A run whose settle phase never started reads `Unrun`.
 ///
 /// Each logged blocker names a distinct earlier refusal for the same shard.
 /// `reconcile::backs` matches the blocker to that refusal.
-pub(crate) fn settled(shards: &[Settled], log: &super::reconcile::ReconLog) -> Verdict {
+pub(crate) fn settled(
+    shards: &[Settled],
+    log: &super::reconcile::ReconLog,
+    faults: (&super::volumes::VolumeLog, &EndFaults),
+) -> Verdict {
     let bound = super::reconcile::REPAIR_SETTLE_ROUNDS;
     let Some(phase) = log.settle else {
         return Verdict::Unrun(NO_SETTLE);
@@ -611,6 +777,12 @@ pub(crate) fn settled(shards: &[Settled], log: &super::reconcile::ReconLog) -> V
         if last != settled.blocker {
             let at = format!("shard {shard} {:?}", settled.blocker);
             return fail(UNBACKED, at);
+        }
+        if let Some(blocker) = settled
+            .blocker
+            .filter(|&b| kept && !in_force(faults, shard, b))
+        {
+            return fail(UNEXCUSED, format!("shard {shard} {blocker:?}"));
         }
     }
     if let Some(shard) = shards.iter().find(|s| !s.served && s.blocker.is_none()) {
@@ -716,7 +888,8 @@ pub(crate) const WAVE_REFUSAL_UNHALTED: &str =
     "a deploy phase read an admitted restart held or refused and its gate did not halt for it";
 pub(crate) const ALARM_SET: &str = "the fired alarm rows differ from the scenario's expected set";
 pub(crate) const ALARM_UNREAD: &str = "the alarm oracle's reader refused a sealed report or status";
-pub(crate) const ALARM_UNSEALED: &str = "a report or status writer refused a due record, or a status writer an early one its scenario does not script";
+pub(crate) const ALARM_UNSEALED: &str =
+    "a report or status writer refused a due record, or a status writer an early one";
 pub(crate) const ALARM_NOT_JUDGED: &str = "the scenario states no expected alarm set";
 pub(crate) const ALARM_PLANTED: &str = "a planted run's alarm set is not judged";
 pub(crate) const ALARM_INCOMPLETE: &str = "a scenario's alarm set was not judged";
@@ -730,9 +903,9 @@ pub(crate) type VolumeHistory = (VolumeId, Vec<(u64, VolumeRecord)>);
 /// Every committed version of each volume record the store holds, by volume.
 pub(crate) type VolumeHistories = Vec<VolumeHistory>;
 
-/// One read of a volume record through `Fleet::volume_now` that a judgment's input took: the shard of the cell that
-/// read it, the volume whose key the cell read, the store version the read returned, and the record the caller
-/// received.
+/// One read of a volume record through `Fleet::volume_now`, taken by a step of the driver or by the report: the
+/// shard of the cell that read it, the volume whose key the cell read, the store version the read returned, and the
+/// record the caller received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PairRead {
     pub(crate) shard: u32,
@@ -1142,23 +1315,25 @@ fn uninstalled(report: &super::Report) -> Option<Verdict> {
     ))
 }
 
-/// The trigger of each episode of the run's script, in script order: those of the driver's script
-/// (`Config::script`), and under `Scenario::Cycles` those of the episodes the run's root draws, drawn anew from the
-/// report's configuration as [`drawn_rounds`] draws them (`cycles::draw`). Empty when the root refuses a draw, which
-/// fails [`uninstalled`].
+/// The episodes of the script a run of `config` plays, in script order: those of the driver's script
+/// (`Config::script`), and under `Scenario::Cycles` those the run's root draws, drawn anew from `config` as
+/// [`drawn_rounds`] draws them (`cycles::draw`). Empty when the root refuses a draw, which fails [`uninstalled`].
+fn episodes(config: &super::Config) -> Vec<super::faults::Episode> {
+    if config.scenario != super::hosts::Scenario::Cycles {
+        return config.script().0;
+    }
+    let mut draws = super::draws::Draws::record(config.root);
+    let topology = super::topology::Topology::draw(&config.shape, &mut draws).ok();
+    let drawn = topology.and_then(|topology| {
+        let of = (&topology, config.shape.reconcilers);
+        super::cycles::draw(of, &mut draws, config.drawn).ok()
+    });
+    drawn.map_or_else(Vec::new, |(episodes, _)| episodes)
+}
+
+/// The trigger of each episode of the run's script, in script order ([`episodes`]).
 fn triggers(report: &super::Report) -> Vec<super::faults::Trigger> {
-    let config = &report.config;
-    let script = if config.scenario == super::hosts::Scenario::Cycles {
-        let mut draws = super::draws::Draws::record(config.root);
-        let topology = super::topology::Topology::draw(&config.shape, &mut draws).ok();
-        let drawn = topology.and_then(|topology| {
-            let of = (&topology, config.shape.reconcilers);
-            super::cycles::draw(of, &mut draws, config.drawn).ok()
-        });
-        drawn.map_or_else(Vec::new, |(episodes, _)| episodes)
-    } else {
-        config.script().0
-    };
+    let script = episodes(&report.config);
     script.iter().map(|episode| episode.trigger).collect()
 }
 
@@ -1829,11 +2004,15 @@ fn window_verdict(
 /// episode's logged firing, by [`UNFIRED`] ([`unscripted_window`], [`fired_by_trigger`]); the stuck-enrollment
 /// scenario's host window (`enroll_verdict`); a plan whose reservations or census releases the reconcilers' log
 /// does not count, by [`UNPLANNED`] ([`unplanned`]); and a shard that did not end served with an enrolled standby
-/// and carries no `VolumeImpaired` or `CorrelatedHold` blocker, by [`UNRECOVERED`]. The request bound is one request per intended operation of each tick, read from the
-/// reconciler's own counts at its `Faulted` reach. `None` covers a run whose judgments all hold and a run that is
-/// neither a restart, a takeover nor a successive cell and has no window; `hosts::expected` tells the two apart by the scenario's
-/// witnesses. A drawn-cycles run with no window is still read against its root's drawn rounds by the two
-/// [`UNSCRIPTED`] judgments ([`unscripted_plane`], [`unscripted_window`]).
+/// and carries no `VolumeImpaired` or `CorrelatedHold` blocker, by [`UNRECOVERED`], or carries one of the two while
+/// the report's volume log, or its script and receipts (`Report::end_faults`), hold its fault not in force
+/// ([`in_force`]), by [`UNEXCUSED`]. The request bound is one request per intended operation of each tick, read
+/// from the reconciler's own counts at its `Faulted` reach. `None` covers a run whose judgments all hold and a run
+/// that is neither a restart, a takeover nor a successive cell and has no window; `hosts::expected` tells the two
+/// apart by the scenario's witnesses. A drawn-cycles run with no window is still read against its root's drawn
+/// rounds by the two [`UNSCRIPTED`] judgments ([`unscripted_plane`], [`unscripted_window`]). The unserved shards
+/// of a run with no window are read by neither [`UNRECOVERED`] nor [`UNEXCUSED`] here: F5 judges them, by the same
+/// reading of the two blockers ([`settled`]).
 pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = ranged(report).or_else(|| unclosed(report)) {
         return Some(failed);
@@ -1875,14 +2054,25 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = unplanned(report) {
         return Some(failed);
     }
-    // A shard that ends unserved under a volume-side blocker F5 leaves carried, an impaired volume or a correlated
-    // hold the operator has not released, is F5's to judge.
-    let unserved = report
+    // A shard that ends unserved under a volume-side blocker F5 leaves carried is F5's to judge while the fault
+    // behind the blocker is in force: an impaired volume with no heal, or a correlated hold the operator has not
+    // released.
+    let mut unserved = report
         .evidence
         .settled
         .iter()
-        .find(|settled| !settled.served && !settled.blocker.is_some_and(standing));
-    unserved.map(|settled| fail(UNRECOVERED, format!("shard {}", settled.shard.get())))
+        .filter(|settled| !settled.served);
+    let faults = (&report.volumes, &report.end_faults());
+    unserved.find_map(|settled| {
+        let shard = settled.shard.get();
+        match settled.blocker.filter(|&blocker| standing(blocker)) {
+            None => Some(fail(UNRECOVERED, format!("shard {shard}"))),
+            Some(blocker) if !in_force(faults, shard, blocker) => {
+                Some(fail(UNEXCUSED, format!("shard {shard} {blocker:?}")))
+            }
+            Some(_) => None,
+        }
+    })
 }
 
 /// The shards for which a status row of an actuated tick inside `rounds` named `blocker`: a run of rows that

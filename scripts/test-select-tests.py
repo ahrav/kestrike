@@ -2110,6 +2110,8 @@ class SelectTests(unittest.TestCase):
              f"missing witness {witnesses[2]!r}"),
             ("a skipped declared-hold control", [line for line in scheduled if " declared-three-control " not in line],
              "skipped members ['repair-and-host declared-three-control root 1']"),
+            ("a skipped roots-and-replays check", [line for line in scheduled if " roots-and-replays host-loss-replay " not in line],
+             "skipped members ['roots-and-replays host-loss-replay root 3']"),
             ("a short roots-and-replays count",
              [line.replace("roots-and-replays: 7 checks", "roots-and-replays: 6 checks") for line in scheduled],
              f"missing witness {witnesses[3]!r}"),
@@ -2558,6 +2560,13 @@ class SelectTests(unittest.TestCase):
             return f"the census places {covered} covered and {gap} gap of 2 sites and lists gaps {gaps}"
 
         persistence = "HostOrDevice/qualified-persistence"
+        unrequired = "HostOrDevice/decode"
+        # An interpreter that converts an integer of any length, by its release or under `PYTHONINTMAXSTRDIGITS=0`,
+        # decodes the long number below, and the judge then names the list it refuses where it otherwise names `None`.
+        try:
+            long = json.loads(f"[{'7' * 4301}]")
+        except ValueError:
+            long = None
         listed = "covered 2 gap 0 undecided 8 not-required 30; gaps []"
         for name, lines, reasons in (
             ("a skipped root", cycles[1:], ["skipped members ['root 1']", counted(8, 1, 7, 1)]),
@@ -2580,6 +2589,19 @@ class SelectTests(unittest.TestCase):
             ("a census that lists one gap twice",
              edited(listed, f'covered 0 gap 2 undecided 8 not-required 30; gaps ["{persistence}", "{persistence}"]'),
              [census, placed(0, 2, [persistence] * 2)]),
+            # The counts add up in each census below, so the gap list alone is what the judge refuses.
+            ("a census that lists a gap at no required site",
+             edited(listed, f'covered 1 gap 1 undecided 8 not-required 30; gaps ["{unrequired}"]'),
+             [census, placed(1, 1, [unrequired])]),
+            ("a census that lists a gap beside a name at no required site",
+             edited(listed, f'covered 1 gap 1 undecided 8 not-required 30; gaps ["{persistence}", "{unrequired}"]'),
+             [census, placed(1, 1, [persistence, unrequired])]),
+            ("a census whose gap list nests deeper than the decoder recurses",
+             edited(listed, "covered 2 gap 0 undecided 8 not-required 30; gaps " + "[" * 100000 + "]" * 100000),
+             [census, placed(2, 0, None)]),
+            ("a census whose gap list holds a number of more digits than an integer conversion takes",
+             edited(listed, f"covered 2 gap 0 undecided 8 not-required 30; gaps [{'7' * 4301}]"),
+             [census, placed(2, 0, long)]),
         ):
             with self.subTest(edit=name):
                 code, report, blocked = self.blocked_in_row("long-run", "fleet-cycles", others, lines)
@@ -2667,6 +2689,28 @@ class SelectTests(unittest.TestCase):
         code, report, blocked = self.blocked("long-run", lines=gate + others)
         self.assertEqual(list(blocked), ["long-run-gate"], report)
         self.assertIn("missing witness '^long-run: mixed witnesses", blocked["long-run-gate"][0])
+
+    def test_a_short_pinned_count_or_a_skipped_pinned_run_blocks_only_fleet_replay(self):
+        """The witness of `fleet-replay` fixes the count of pinned digests, and each pinned run is a member: a count one
+        short, or a run left out, blocks that row alone, by the witness or by the member's name."""
+        rows = INVENTORY["qualified"]["campaigns"]["rows"]
+        others = [line for row in rows if row["id"] != "fleet-replay" for line in ROW_LINES[row["id"]]]
+        pinned = ROW_LINES["fleet-replay"]
+        self.assertEqual(len(pinned), 12)
+        witness, = next(row for row in rows if row["id"] == "fleet-replay")["witnesses"]
+        code, report, blocked = self.blocked("campaigns", lines=others + pinned)
+        self.assertEqual((code, blocked), (0, {}), report)
+        for name, lines, reason in (
+            ("a short count", [line.replace("11 pinned digests", "10 pinned digests") for line in pinned], f"missing witness {witness!r}"),
+            ("a skipped wave", [line for line in pinned if " pinned wave root 2:" not in line], "skipped members ['wave root 2']"),
+            ("a skipped handoff", [line for line in pinned if " pinned planned-handoff root 2:" not in line],
+             "skipped members ['planned-handoff root 2']"),
+        ):
+            with self.subTest(edit=name):
+                self.assertEqual(len(lines), 12 if name == "a short count" else 11)
+                self.assertNotEqual(lines, pinned)
+                code, report, blocked = self.blocked("campaigns", lines=others + lines)
+                self.assertEqual((code, blocked), (4, {"fleet-replay": [reason]}), report)
 
     def test_an_unreached_or_feature_short_kernel_leaves_its_isa_row_uncredited(self):
         """A kernel that did not run, ran on a host short of one feature of its predicate, or printed its line twice

@@ -222,10 +222,11 @@ attempt are present and equal the receipt's when the receipt names them,
 whose fields are filled with each admissible value and record subfield,
 whose measurement and deadlines pass the rules `scripts/qualified-envelope.py`
 writes them under (a record of the job's domain with every figure a
-positive number and the peak within its memory, and each deadline a positive
-whole number of minutes at least the lane's own factor times the measured
-seconds), and, for asan, whose selection report attributes at least one
-executed test to each module the inventory's `asan` entry requires. A qemu
+positive number below that script's `FIGURE_BOUND` and the peak within its
+memory, and each deadline a positive whole number of minutes at least the
+lane's own factor times the measured seconds), and, for asan, whose
+selection report attributes at least one executed test to each module the
+inventory's `asan` entry requires. A qemu
 receipt further needs a measurement taken on the envelope's host machine that
 names its runner among the measured registrations, and a guest record of a
 qualified pass at the receipt's CI run and attempt whose initrd digest
@@ -305,6 +306,10 @@ saved report and manifest and is `saved-join-only`. While the committed
 workflow's `evidence-quint` upload leaves out `shards/`, `admit` reports,
 under `saved-join-only`, the quint records whose lane aggregation therefore
 refuses. A lane of a job no judge here derives is `unbound-lane`.
+A saved receipt, report or scan field is the derived one only as `same_json`
+compares them: equal and of one type at every level, so `false` for a
+derived `0`, `1` for `true` or `1.0` for `1` differs, on import and at
+aggregation alike.
 Aggregation reads and judges each lane in a child process bounded
 by `REJUDGE_SECONDS` and `REJUDGE_BYTES`, and reads a lane's artifact only
 under the guard `scripts/acceptance.py` and credit read lane evidence under,
@@ -314,10 +319,10 @@ or holds one, a special file, a file over `READ_LIMIT` bytes, more than
 unread, and its lane is incomplete with the reason. The artifact's name, which the workflow sets
 from its run and attempt, binds the run identity a recomputed credit
 trusts: a receipt whose `ci` run and attempt differ from its artifact's
-name is refused as `identity`. A saved receipt that is no JSON object, or
-whose `RECEIPT_SHAPES` field has another type, is that lane's incomplete
-entry, and the other lanes are judged; an imported receipt of that shape is
-`unbound-input`.
+name is refused as `identity`. A saved receipt that is no JSON object,
+whose `RECEIPT_SHAPES` field has another type, or that names no job, is the
+incomplete entry of its artifact's lane, and the other lanes are judged; an
+imported receipt of that shape is `unbound-input`.
 Evidence from another run attempt is reported and left unread, so a rerun
 never replaces an earlier attempt's first failure; a rerun of only the
 failed jobs therefore leaves the gate incomplete, and a full rerun credits
@@ -549,7 +554,7 @@ def derive_checker_receipt(job, module, evidence, revision, ci=None):
     judge = load_script(f"judge_{job}", CHECKER_JUDGES[job])
     report, derived = judge.derive(Path(evidence), revision, *([module] if job in PROFILED else []),
                                    **({"host": False} if job in HOSTED else {"ci": ci} if job == "quint" else {}))
-    return derived, report == read_json(Path(evidence) / "report.json")
+    return derived, same_json(report, read_json(Path(evidence) / "report.json"))
 
 
 def credited_modules(job, module):
@@ -575,6 +580,17 @@ def read_json(path):
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as error:
         raise Crash(f"unreadable {path}: {error}") from error
+
+
+def same_json(left, right):
+    """Whether `left` and `right` are one JSON value: equal, and of one type at every level. `==` holds `false`
+    equal to `0`, `true` to `1` and `1.0` to `1`, so a saved value compared with it can differ from the derived one
+    in its type alone; a saved receipt or report is the derived one only under this comparison."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(same_json(value, right[key]) for key, value in left.items())
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(same_json, left, right))
+    return type(left) is type(right) and left == right
 
 
 def read_catalog():
@@ -2415,16 +2431,17 @@ def judged_selection(select, cfg_args, evidence, exit_text):
     """Return the report `select-tests.py run` writes under `cfg_args` for the lane's `SELECTED` files, judged in this process
     against the committed inventory, registry and catalog; the run's parsed summaries, or None when the judgment
     stopped before it parsed the run; and the reasons no judgment ran: a missing file or an exit code that is no
-    integer."""
+    integer. Each path and the exit code reach the judge in their option's own token, as the `cfg_args` do, so an
+    evidence path that starts with `-` is read as a path."""
     unbound = [f"the lane holds no {name} to judge its selection from" for name in SELECTED if not (evidence / name).is_file()]
     if exit_text is not None and not EXIT_CODE.fullmatch(exit_text):
         unbound.append(f"exit.txt holds {exit_text[:40]!r}, which is no exit code")
     if unbound:
         return None, None, unbound
     try:
-        judged, args = select.verdict(["run", *cfg_args, "--list", str(evidence / "list.txt"),
-                                   "--ignored", str(evidence / "ignored.txt"), "--output", str(evidence / "run.txt"),
-                                   "--exit", exit_text])
+        judged, args = select.verdict(["run", *cfg_args, f"--list={evidence / 'list.txt'}",
+                                       f"--ignored={evidence / 'ignored.txt'}", f"--output={evidence / 'run.txt'}",
+                                       f"--exit={exit_text}"])
     except SystemExit as error:
         return None, None, [f"the selection judge refused its arguments {cfg_args}: exit {error.code}"]
     return judged, getattr(args, "summaries", None), []
@@ -2433,7 +2450,8 @@ def judged_selection(select, cfg_args, evidence, exit_text):
 def build_receipt(select, job, module, evidence, revision):
     """Return the receipt of the lane's evidence. A completed lane whose report a selection judge writes takes its
     selection verdict, per-target counts and execution count from `judged_selection`, and records beside them the
-    saved `report.json`'s verdict and the `VERDICT_FIELDS` in which it differs."""
+    saved `report.json`'s verdict and the `VERDICT_FIELDS` in which it differs. A lane that is not judged again
+    counts each target's `executed` of its saved report that is a positive integer; any other value counts nothing."""
     evidence = Path(evidence)
     report = read_json(evidence / "report.json") if (evidence / "report.json").exists() else None
     if report is not None and not isinstance(report, dict):
@@ -2464,7 +2482,8 @@ def build_receipt(select, job, module, evidence, revision):
         for summary in summaries.values():
             executed += summary["ok"]
             failed += summary["FAILED"]
-        executions = sum(dict_of(counts).get("executed", 0) for counts in dict_of(basis.get("targets")).values())
+        executions = sum(count for counts in dict_of(basis.get("targets")).values()
+                         if positive(count := dict_of(counts).get("executed")))
     pins = (evidence / "pins.txt").read_text().strip().splitlines() if (evidence / "pins.txt").exists() else []
     lane = f"loom {module}" if job == "loom" else job
     assumptions = ASSUMPTIONS.get(job, [])
@@ -2479,7 +2498,7 @@ def build_receipt(select, job, module, evidence, revision):
                  "module": basis.get("module")}
     if derived:
         saved = report or {}
-        differs = [] if judged is None else [name for name in VERDICT_FIELDS if judged.get(name) != saved.get(name)]
+        differs = [] if judged is None else [name for name in VERDICT_FIELDS if not same_json(judged.get(name), saved.get(name))]
         selection.update(unbound=unbound, report={"credited": bool(saved.get("credited")), "reason": saved.get("reason"),
                                                   "differs": differs})
     return {
@@ -2643,11 +2662,12 @@ def raw_gaps(receipt):
     """Return the (code, reason) refusals a completed receipt earns from the selection judged again from its raw
     evidence: `unbound-input` for each raw file that is missing or malformed, `selection-refused` for a saved
     `report.json` that refused, and `raw-selection-mismatch` for a saved positive whose verdict fields differ from
-    the judgment. A saved refusal stays refused whatever the judgment."""
+    the judgment. A saved refusal stays refused whatever the judgment. The judgment writes `unbound` as a list of
+    reasons; an imported receipt's `unbound` that is no list is one reason, its text."""
     selection = dict_of(receipt.get("selection"))
     saved = dict_of(selection.get("report"))
-    if selection.get("unbound"):
-        return [("unbound-input", reason) for reason in selection["unbound"]]
+    if unbound := selection.get("unbound"):
+        return [("unbound-input", str(reason)) for reason in (unbound if isinstance(unbound, list) else [unbound])]
     if not saved.get("credited"):
         return [("selection-refused", saved.get("reason") or "the saved report.json is not credited")]
     if saved.get("differs"):
@@ -2983,7 +3003,7 @@ def barrier_receipt(evidence):
                          "reason": report.get("reason") or "a declared site lacks a sufficient barrier"})
     elif unbound:
         refusals.append({"code": "unbound-input", "record": None, "reason": unbound})
-    elif differs := [name for name in SCAN_FIELDS if (judged or {}).get(name) != report.get(name)]:
+    elif differs := [name for name in SCAN_FIELDS if not same_json((judged or {}).get(name), report.get(name))]:
         refusals.append({"code": "raw-scan-mismatch", "record": None,
                          "reason": f"report.json differs from the scan judged again from extents.json in {differs}"})
     if (report.get("ci") or {}) != (identity.get("ci") or {}):
@@ -3016,7 +3036,7 @@ def barrier_judgment(evidence, revision, saved=None):
     expects, and, beside a `saved` receipt, `unbound-input` when the saved receipt differs from the derived one in any
     member, its `ci` included, which the derived receipt takes from the bound build identity."""
     derived, refusals = barrier_receipt(evidence)
-    if saved is not None and saved != derived:
+    if saved is not None and not same_json(saved, derived):
         refusals.append({"code": "unbound-input", "record": None, "reason": "the receipt differs from the receipt derived from the evidence"})
     if derived.get("revision") != revision:
         refusals.append({"code": "unbound-revision", "record": None, "reason": f"the scan's revision {derived.get('revision')!r}, expected {revision}"})
@@ -3096,7 +3116,7 @@ def recredit(select, catalog, inventory, receipt, evidence, expected):
         return [{"code": "unbound-input", "record": None, "reason": f"the lane's evidence cannot be judged again: {error}"}]
     refusals = [] if reported else [
         {"code": "unbound-input", "record": None, "reason": "report.json differs from the report derived from the evidence"}]
-    if receipt != derived:
+    if not same_json(receipt, derived):
         refusals.append({"code": "unbound-input", "record": None, "reason": "the receipt differs from the receipt derived from the evidence"})
     return refusals + judged
 
@@ -3109,13 +3129,16 @@ RECEIPT_SHAPES = {"job": (str,), "module": (str, type(None)), "ci": (dict,), "co
 
 def receipt_shape_gap(receipt):
     """Why a saved receipt has no shape aggregation and import read, or None: no JSON object, a `RECEIPT_SHAPES`
-    field of another type (a boolean count included), an executed name or a `ci` member that is no string or null."""
+    field of another type (a boolean count included), no `job` or an empty one, which names no lane to list the
+    receipt under, an executed name or a `ci` member that is no string or null."""
     if not isinstance(receipt, dict):
         return f"receipt.json holds {type(receipt).__name__}, no JSON object"
     for field, kinds in RECEIPT_SHAPES.items():
         value = receipt.get(field)
         if field in receipt and (not isinstance(value, kinds) or isinstance(value, bool)):
             return f"the receipt's {field} is {type(value).__name__}, not {' or '.join(kind.__name__ for kind in kinds)}"
+    if not receipt.get("job"):
+        return "the receipt names no job"
     if not all(isinstance(name, str) for name in receipt.get("executed", [])):
         return "the receipt's executed names hold a value that is no string"
     if not all(value is None or isinstance(value, str) for value in receipt.get("ci", {}).values()):
@@ -3464,7 +3487,7 @@ def main(argv=None):
                         imported.append({"code": "unbound-input", "record": None, "reason": "report.json differs from the report derived from the evidence"})
                 else:
                     derived = build_receipt(select, args.job, args.module, args.evidence, revision)
-                if {k: v for k, v in receipt.items() if k != "ci"} != {k: v for k, v in derived.items() if k != "ci"}:
+                if not same_json({k: v for k, v in receipt.items() if k != "ci"}, {k: v for k, v in derived.items() if k != "ci"}):
                     imported.append({"code": "unbound-input", "record": None, "reason": "the imported receipt differs from the receipt derived from the evidence"})
                 if shaped := [name for name, value in receipt.items() if name in derived and value is not None
                               and derived[name] is not None and type(value) is not type(derived[name])]:

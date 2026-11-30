@@ -655,6 +655,11 @@ pub(crate) type Manifest = (
     crate::failover::records::Ancestry,
 );
 
+/// The checkpoint `source` names, the one a warm load from it restores.
+pub(crate) fn named_by(source: &super::WarmSource) -> NamedCheckpoint {
+    source.named
+}
+
 /// The shard record's manifest: generation, volume, checkpoint, cut and ancestry.
 pub(crate) fn manifest(store: &Shared) -> Manifest {
     let record = restart_tests::shard_now(store);

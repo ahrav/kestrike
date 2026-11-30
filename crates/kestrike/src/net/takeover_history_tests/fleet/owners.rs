@@ -169,16 +169,16 @@ where
     incarnate_read(cell, round, grounds, client, sources).0
 }
 
-/// [`incarnate`], with the tenure its role read named for the host as owner: the tenure of the shard record the
-/// read returned when the role is `Role::Restart` or `Role::Fresh`, and none for a waiting or retired role and for
-/// a role read that failed.
+/// [`incarnate`], with the role its role read returned, none for a role read that failed, and the tenure that read
+/// named for the host as owner: the tenure of the shard record the read returned when the role is `Role::Restart`
+/// or `Role::Fresh`, and none for a waiting or retired role and for a role read that failed.
 pub(super) fn incarnate_read<'w, S, L, R, K>(
     (cell, of, pair): (&Cell, Member, Pair),
     round: u64,
     grounds: &'w Grounds,
     client: &mut Client<S, L>,
     (local, plane, refusals): (&mut R, &mut K, &mut Refusals),
-) -> (Incarnation<'w>, Option<Tenure>)
+) -> (Incarnation<'w>, Option<Role>, Option<Tenure>)
 where
     S: Store,
     L: WatermarkLog,
@@ -190,7 +190,7 @@ where
     let shard = cell.placement.shard;
     let (role, volume, record) = match host::survey(client, shard, &holder) {
         Ok(surveyed) => surveyed,
-        Err(error) => return (Incarnation::Unread(error), None),
+        Err(error) => return (Incarnation::Unread(error), None, None),
     };
     let named = matches!(role, Role::Restart | Role::Fresh).then(|| tenure_at(Target::of(&record)));
     let peers = host::inputs::peers(&holder, &volume, fleet_instance)
@@ -254,7 +254,7 @@ where
         }
         Recovery::Waits => Incarnation::Waits(role),
     };
-    (incarnation, named)
+    (incarnation, Some(role), named)
 }
 
 /// Runs `recovery` with the fencer's `KEEPS_COMMAND` set from `cell`'s kept command, through a guard that clears the
@@ -565,6 +565,7 @@ impl Fleet<'_> {
         };
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];
+        let restores = tenure.warm().map(crate::storage::warm_sim::named_by);
         // The owner's boot nonce is the one of the count this tenure takes once it has started.
         let nonce = super::super::boot_nonce(cell.world.served + 1, 1);
         let started = host::serve::start_up_with_nonce(
@@ -602,6 +603,7 @@ impl Fleet<'_> {
             (client_end, net),
         );
         serving.rising = Some(target);
+        serving.restores = restores;
         live[at] = Some(serving);
         Some(tenure)
     }
@@ -619,12 +621,8 @@ impl Fleet<'_> {
             return self.risen(live, at, None, then, self.round);
         };
         let member = self.cells[at].holder;
-        // Two takeover loads of one host: each rise names the member that started it, so a cell another member
-        // has since taken, and a restart's load, lend no overlap.
-        let takes = |then: &Then| matches!(then, Then::TakeOver { .. });
-        let beside = takes(&then)
-            && (self.rises.iter())
-                .any(|rise| rise.member == member && rise.at != at && takes(&rise.then));
+        // Two takeover loads of one host: a restart's load lends no overlap.
+        let beside = matches!(then, Then::TakeOver { .. }) && self.loads_beside(at);
         self.log.overlapped += u32::from(beside);
         self.rises.push(Rise {
             at,
@@ -662,11 +660,27 @@ impl Fleet<'_> {
         }
     }
 
-    /// The cells whose takeover's warm load is in progress, in the order the loads started.
+    /// The cells of the listed takeover rises, in the order the loads started: a load in progress, and one that
+    /// ended and has yet to run its `then`.
     pub(super) fn takeover_loads(&self) -> impl Iterator<Item = usize> + '_ {
         (self.rises.iter())
             .filter(|rise| matches!(rise.then, Then::TakeOver { .. }))
             .map(|rise| rise.at)
+    }
+
+    /// Whether the member that holds cell `at` has a takeover load in progress at another cell: a listed takeover
+    /// rise that member started, whose client session has not read active after a round (`Rise::active_at`) and
+    /// whose cell still names the member holder. A load whose session is active waits only for the host loop's
+    /// look, and a load of a cell another member has since taken is that member's no longer.
+    pub(super) fn loads_beside(&self, at: usize) -> bool {
+        let member = self.cells[at].holder;
+        self.rises.iter().any(|rise| {
+            matches!(rise.then, Then::TakeOver { .. })
+                && rise.active_at.is_none()
+                && self.cells[rise.at].holder == rise.member
+                && rise.member == member
+                && rise.at != at
+        })
     }
 
     /// Whether a bring-up of cell `at` is in progress.
@@ -677,7 +691,9 @@ impl Fleet<'_> {
     /// Advances each bring-up in progress, in the order they started: one whose bootstrap left its initializing
     /// states activates its load and opens its client session (`Fleet::opened`), and one whose session is active, or
     /// that ended short, runs its `then`. A rise whose cell no longer holds its tenure (a crash or a takeover dropped
-    /// it) runs its `then` with no tenure.
+    /// it) runs its `then` with no tenure. A `then` that swept its recovery ran fleet turns, in which a rise ahead in
+    /// the list may have ended its phase, so the pass starts again from the first rise after each sweep: it returns
+    /// once it has looked at every listed rise with no fleet turn in between.
     ///
     /// # Errors
     ///
@@ -740,14 +756,15 @@ impl Fleet<'_> {
             }
             self.rises.remove(index);
             self.risen(live, at, Some(tenure), then, active)?;
+            // The sweep ran fleet turns, so a rise ahead of this one may have ended its phase.
+            index = 0;
         }
         Ok(())
     }
 
     /// What the host loop does once cell `at`'s bring-up ended: with the tenure whose session opened, its recovery's
     /// sweep and accounting, the recovery's rounds ending at `active`, the round its session became active; with
-    /// none, the hosts' reread of the record alone. The zone's hosts reread the record once the bring-up ended, as
-    /// they did when the host loop waited for it.
+    /// none, the hosts' reread of the record alone. The zone's hosts reread the record once the bring-up ended.
     fn risen(
         &mut self,
         live: &mut Live<'_>,
@@ -994,9 +1011,10 @@ impl<S: Store> Store for Returning<S> {
     }
 }
 
-/// A store that lists the key of each read whose returned value fails the store client's decode for that key: the
-/// record's own decode, and for a volume record or a shard record the key the decoded record names. A read of any
-/// other key kind is listed whatever it returns, since the layer holds no decode for it.
+/// A store that lists the key of each read whose returned value fails the rule `Client::fetch` applies to a volume
+/// record, a shard record or a coverage page: `Tracked::decoded`, the record's own decode, and then `Tracked::names`,
+/// whether the decoded record names the key it was read under. A read of a census or receipt key that returns a value
+/// is listed, since the layer holds no decode for it.
 pub(crate) struct Decoding<S> {
     pub(crate) inner: S,
     pub(crate) failed: Rc<RefCell<Vec<crate::storage::store::Key>>>,
@@ -1008,19 +1026,20 @@ impl<S: Store> Store for Decoding<S> {
         key: &crate::storage::store::Key,
     ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
         use crate::failover::records::CoveragePage;
-        use crate::storage::store::Key;
+        use crate::storage::store::{Item, Key, Tracked};
+        /// Whether `item` decodes as an `R` that names `key`.
+        fn names<R: Tracked>(key: &Key, item: &Item) -> bool {
+            R::decoded(item.value.clone()).is_ok_and(|record| record.names(key))
+        }
         let read = self.inner.read(key);
         if let Ok(Some(item)) = &read {
             let named = match key {
-                Key::Volume(_) => (VolumeRecord::decode(&item.value).ok())
-                    .map(|record| Key::Volume(record.volume)),
-                Key::Shard(_) => {
-                    (ShardRecord::decode(&item.value).ok()).map(|record| Key::Shard(record.shard))
-                }
-                Key::Page(..) => CoveragePage::decode(&item.value).ok().map(|_| *key),
-                _ => None,
+                Key::Volume(_) => names::<VolumeRecord>(key, item),
+                Key::Shard(_) => names::<ShardRecord>(key, item),
+                Key::Page(..) => names::<CoveragePage>(key, item),
+                Key::Standbys(_) | Key::Replacement(_) => false,
             };
-            if named != Some(*key) {
+            if !named {
                 self.failed.borrow_mut().push(*key);
             }
         }
@@ -1156,7 +1175,9 @@ impl Fleet<'_> {
     /// record once more in each period: its own, or the one the index also names. A waiting process whose host the record names owner while another
     /// member holds the cell, the target of a planned handoff, keeps its period too: that period reads the restart
     /// role and ends `Rerun(RoleChanged)`, the host log lists the role change, and the process's next incarnation is
-    /// queued ([`Fleet::queue_rerun`]), as it is after a period that ended `Rerun(Records)` under such a record.
+    /// queued ([`Fleet::queue_rerun`]), as it is after a period that ended `Rerun(Records)` under such a record. When
+    /// the record also names a running standby, the tick steps that standby alone and the waiting process's wait
+    /// ends with no role read; the host log lists the tick (`HostLog::dropped_targets`).
     pub(super) fn standby_waits(&mut self) {
         for at in 0..self.cells.len() {
             let record = self.record_now(at);
@@ -1175,6 +1196,15 @@ impl Fleet<'_> {
                 .map(|(of, ..)| of)
                 .filter(|&of| self.topology.members[of].host == record.owner && runs(of))
                 .filter(|_| !unwaited);
+            // The cell holds one waiting entry and a tick runs one period on it, the standby's first: with both
+            // processes waiting, the one whose host the record names owner loses its entry below and reads no role.
+            if let (Some(standby), Some(target)) = (standby, target) {
+                let host = |member: usize| self.topology.members[member].host.get();
+                let round = self.round - self.host_start;
+                let shard = self.cells[at].placement.shard.get();
+                let dropped = (round, shard, host(target), host(standby));
+                self.log.dropped_targets.push(dropped);
+            }
             let waiter = standby.or(target);
             // A process that the record stopped naming standby, that holds the shard, or whose host stopped publishes
             // no `Standby` for the shard: its wait reads another role, or no wait runs.
@@ -1189,9 +1219,10 @@ impl Fleet<'_> {
             };
             let cell = &self.cells[at];
             // A process whose inbox holds a nomination for the shard's active volume runs its period with the
-            // witness, in `Fleet::take_over`.
+            // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
             let inbox = (member, record.active);
-            if (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
+            let held = (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == inbox);
+            if held || (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
                 continue;
             }
             let Some((pair, local)) = cell.local_of(member) else {
@@ -1267,7 +1298,8 @@ impl Fleet<'_> {
     /// enrollment write. Once the volume record enrolls the pair the persisted record carries, the cell keeps it as
     /// the host's local record. In an enrollment crash cell the period's enrollment write, the one write a wait
     /// issues, ends as the cell names when the cell is the repaired one and the host the one the loop's status names
-    /// for its need.
+    /// for its need. A period that leaves its enrollment write in the store unapplied, as a delayed or parked write,
+    /// panics by name: the cell keeps no persisted record for a write that commits after its period.
     pub(super) fn unnamed_waits(&mut self) {
         use super::hosts::{Scenario, Up};
         use super::reconcile::{Call, Status};
@@ -1380,6 +1412,22 @@ impl Fleet<'_> {
                     self.drop_loop(0);
                 }
             }
+            // The store holds no write of the persisted pair that it has yet to apply. Such a write can enroll the
+            // host at a later request, after the cell dropped the record this period persisted, and the fleet models
+            // no enrollment that commits after its period.
+            if let Some(local) = &persisted {
+                use crate::storage::store::Write;
+                let store = self.store.0.borrow();
+                let deferred = store.deferred(&key).any(|write| {
+                    let (Write::Create(value) | Write::Exact { value, .. }) = write;
+                    let next = VolumeRecord::decode(value).ok();
+                    next.and_then(|next| next.enrolled(of.host)) == Some(local.pair())
+                });
+                assert!(
+                    !deferred,
+                    "host {member}'s enrollment write of s{at} is deferred past its period"
+                );
+            }
             // The host persists its local record before the volume write. Once the volume record enrolls the pair
             // that record carries, after an acknowledged write or one whose unknown reply committed, the cell keeps
             // it; an uncommitted write leaves the host unenrolled for a later period.
@@ -1392,12 +1440,13 @@ impl Fleet<'_> {
         }
     }
 
-    /// Publishes or ends `member`'s `Standby` status for cell `at` from the two records a period's role read
-    /// returned to its client, the volume record first and then the shard record: the member waits as the standby
-    /// they name, or reads another role and publishes no `Standby`. A period whose shard read returned no value, and
-    /// one whose returned records do not decode as the cell's volume and shard records, leaves the status as it is. Both a view period of the waits and a takeover's period with its witness publish
-    /// through it. A period whose records name the member standby and whose production wait published no status at
-    /// that target counts in `HostLog::unpublished_waits`.
+    /// Publishes or ends `member`'s `Standby` status for cell `at` from the two records a period's role read returned
+    /// to its client, the volume record first and then the shard record: the member waits as the standby they name,
+    /// or reads another role and publishes no `Standby`. A period whose role read returned no value for the volume
+    /// record or for the shard record, and one whose returned records do not decode as the cell's volume and shard
+    /// records, leaves the status as it is. Both a view period of the waits and a takeover's period with its witness
+    /// publish through it. A period whose records name the member standby and whose production wait published no
+    /// status at that target counts in `HostLog::unpublished_waits`.
     pub(super) fn publish_read(&mut self, at: usize, member: usize, returned: &RefCell<Returned>) {
         let placement = self.cells[at].placement;
         let read = {
