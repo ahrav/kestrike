@@ -11,7 +11,10 @@ use super::phases::Plan;
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
 The owner runs from the kestrike test build under a fixture authority with harness-saved coverage;
-no shipped binary serves here. Run the ignored case as root in the host's PID namespace:
+no shipped binary serves here. A run overwrites the volume's metadata units and writes the workload's
+objects inside KESTRIKE_CELL_BYTES, and removes the state directory's owner file and soak store: name a
+disposable volume and a state directory of this cell alone.
+Run the ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::measure::measure --nocapture
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
@@ -83,7 +86,8 @@ impl Inputs {
         )?;
         let cycle = number("CYCLE")?;
         let device = path("DEVICE")?;
-        let node = (device.strip_prefix("/dev").ok()).and_then(|node| node.to_str());
+        let node = text("DEVICE")?;
+        let node = node.strip_prefix("/dev/");
         let plain =
             |node: &str| !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric());
         held("DEVICE", node.is_some_and(plain))?;
