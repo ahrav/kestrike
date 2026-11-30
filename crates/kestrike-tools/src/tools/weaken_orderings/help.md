@@ -16,7 +16,12 @@ scoped file holds no element that `analyzed` there lists as cut: each
 test-only element ends at the same offset under every reading that applies
 where it stands, at no `,` that may lie among its own generic arguments or
 closure parameters, and, unless it is an item or a statement, outside
-every macro's tokens. Sites are matched outside comments and literals. A
+every macro's tokens. Orderings are read from the file's tokens as the
+compiler's lexer yields them, outside comments, literals and test-only
+elements: an ordering is `Ordering`, `::` and a variant, each name compared
+with its `r#` dropped, and its call is the parenthesis group that directly
+holds it, its method the identifier behind a `.` before the group. Fence
+calls are matched outside comments and literals. A
 fence call is a call of a path, a leading `::` included, whose last
 segment holds `fence`, declarations and definitions
 aside. An `r#` directly before the fence name, with `::` before it, is
@@ -47,14 +52,50 @@ directly after it. The matcher reads the `op` of an ordering from the
 atomic method, called as `receiver.method(...)`, whose argument it is. A
 compare-exchange's success ordering is an `rmw` and its failure ordering a
 `load`, and `fetch_update`'s set and fetch orderings are an `rmw` and a
-`load`, each read by argument position while no earlier argument holds
-`<` or `>` outside brackets. The one ordering of a `load`, `store`, `swap`
+`load`, each read by argument position while no earlier entry of the
+call's group is `<`, `>`, `->` or `=>`. A call's arguments are split at
+each comma outside an angle list. An operand may start at the group's
+first entry, behind a keyword other than `true` and `false` (a name
+behind `.` or `$` is no keyword), and behind any sign other than `::`,
+`?`, `#`, `$` and a `>` that closed a list. A `<` behind `::`, or behind
+a segment of the path of an `as` cast's type (a path that may be rooted,
+follow `$crate` or a qualified `<..>::`, behind any of `*`, `&`, `const`,
+`mut`, `dyn` and a lifetime), opens a list; a `<` behind `for` opens a
+binder's list; a `<` where an operand may start opens one only where its
+`>` has `::` behind it, as does a `<` directly behind a lifetime
+(`as &'a <Pair<u8, u16> as Tr>::Out`); a `<` inside an open list opens a nested one; and
+every other `<` is an operator, as are the `<` of `<=` and of `<<=`, both
+of `<<` behind an operand, and a `<` behind `_`. These cast types are read
+as no one type, so a comma of their last list splits: a segment behind an
+earlier segment's list (`as a::B<u8>::C<u8, u16>`), a return type behind
+`->` (`as fn(u8) -> Result<u8, u16>`), a path behind a binder
+(`as &dyn for<'a> Tr<'a, u8>`), and a path behind `$` and a name other
+than `crate` (`as ::$m::Word<u8, u16>`). A list closes at the `>` entry
+that pairs its `<`, and the arrows `->` and `=>`, one entry each, close
+none; it ends unclosed at `=>`, at `;`, at a comma directly behind its
+`<`, at a comma directly inside it where it opened behind anything other
+than `::`, `for` or a name, and at the group's end, and its `<` is then an
+operator. A `|` where an operand may start, judged in front of the outer attributes (`#[..]`) directly
+before it, and outside a pattern (from `let` or a loop's `for` to the next comma or an `=` other than that of `..=`),
+opens a closure's parameter list, which the next
+`|` of the group closes, `||` being an empty one; where `->` follows the
+list, the return type passes over each angle list whole to the first `{..}` group, the closure's body,
+or to the closing `|` where a list ends unclosed; no comma among
+them splits an argument. Every other `|` is an operator, and `||` behind
+an operand is one. A method's turbofish is passed over where its `<`,
+behind `::`, closes at the entry directly before the call's group. The
+one ordering of a `load`, `store`, `swap`
 or `fetch_*` call other than `fetch_update` is its last argument: an
-ordering directly in the call's brackets before it is no site, and an
+ordering directly in the call's brackets before it is no site, nor is one
+whose call's group ends inside a list behind `::` or an `as` path that
+opened behind it, and an
 `S::NAME` mention there leaves its constant unread. The `op` of a strength constant, a
 `const NAME: Ordering` item, comes from each `S::NAME` mention in its
 file's scanned production text: the mentions must all sit in atomic calls
-of one op. A constant with no such mention takes its op from `EXTERNAL`,
+of one op, and a mention behind `$` (`$S::NAME`, `$ S::NAME`) leaves its constant unread. A mention names the constant where the two names are equal
+once each U+212A is read as `K`; a mention whose name and the constant's
+both hold another character outside ASCII and differ leaves the constant
+unread, pin or none. A constant with no such mention takes its op from `EXTERNAL`,
 a pin kept by hand and keyed by the defining file and the constant's
 name: `RELOAD` of `storage/credit.rs` reaches `record_credits` in
 `storage/lease.rs` as `S::RELOAD`, and both of its `credit::credits` calls
@@ -161,7 +202,8 @@ keyword loads nothing. A module name may be a raw identifier.
   `($name:ty, $fence:path) => {..}` or that an invocation does not
   directly follow, or a macro that receives `std::sync::atomic::fence`
   and holds no `$fence` call;
-- `scope file`: a production file the kernel package includes by `#[path]`
+- `scope file`: a scoped file or a model source that is no Rust, once for
+  each file, with its line and the token reader's reason; a production file the kernel package includes by `#[path]`
   from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package
   includes from outside the repository, an included file that no module
@@ -193,8 +235,8 @@ keyword loads nothing. A module name may be a raw identifier.
   its tests holds in no message literal of an assertion, a panic or an
   `expect` (the argument after one comma of `assert!` and
   `debug_assert!`, after two of their `_eq` and `_ne` forms, and the first
-  of `panic!`, `unreachable!` and `expect`, or any literal after a `<`, a
-  `>` or a `|` of the bracket's depth), as the whole literal, its text before the first `{`, or the
+  of `panic!`, `unreachable!` and `expect`, where the literal is the
+  argument's one token), as the whole literal, its text before the first `{`, or the
   text after one of its `: ` separators, or that more than one message
   literal of one model source holds; or a GenMC `failure` that is not
   the text of exactly one `c"..."` literal that is the last argument of a
