@@ -532,7 +532,7 @@ fn a_line_standard_output_refuses_exits_120_with_the_error_on_standard_error() {
         "uncaught" => {
             let mut args = table_args(&fixture, &Inputs::base());
             let path = fixture.at("nested.json");
-            fs::write(&path, "[".repeat(995)).expect("the file is written");
+            fs::write(&path, "[".repeat(992)).expect("the file is written");
             spelled(&mut args, "--manifest", path.into_os_string());
             args
         }
@@ -717,21 +717,23 @@ fn nested_line(entered: &Entered, at: usize) {
     assert_eq!(
         entered.err,
         format!(
-            "fis-controller: RecursionError: an array or an object is nested 995 deep at byte {at}\n"
+            "fis-controller: RecursionError: an array or an object is nested 992 deep at byte {at}\n"
         )
     );
 }
 
-/// The profiles file and the operator file are read to a nesting of 994 arrays or objects, and a
-/// file that opens a 995th ends the run with one line and exit 1 before the custody directory is
-/// made. A bracket inside a string opens nothing, and a file the reader refuses ahead of its 995th
-/// bracket is rejected input. The profiles file is read behind a byte-order mark, which the
-/// operator file's read refuses.
+/// The profiles file and the operator file are read to a nesting of 991 arrays or objects, and a
+/// file that opens a 992nd ends the run with one line and exit 1 before the custody directory is
+/// made: brackets alone, a constant inside them, or a syntax error behind them. A bracket inside a
+/// string opens nothing, and a file the reader refuses ahead of its 992nd bracket is rejected
+/// input. The profiles file is read behind a byte-order mark, which the operator file's read
+/// refuses.
 #[test]
-fn an_input_file_nested_995_deep_ends_with_one_line_and_exit_1_and_one_nested_994_deep_is_read() {
+fn an_input_file_nested_992_deep_ends_with_one_line_and_exit_1_and_one_nested_991_deep_is_read() {
     let fixture = Fixture::new("entry-depth");
     let environ = fixture.environ(&[]);
-    let arrays = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let open = |depth: usize| "[".repeat(depth);
+    let arrays = |depth: usize, inner: &str| format!("{}{inner}{}", open(depth), "]".repeat(depth));
     let objects = |depth: usize| {
         format!(
             "{}{{}}{}",
@@ -739,7 +741,7 @@ fn an_input_file_nested_995_deep_ends_with_one_line_and_exit_1_and_one_nested_99
             "}".repeat(depth - 1)
         )
     };
-    let quoted = format!("[\"{}\\\"{}\"]", "[".repeat(600), "{".repeat(600));
+    let quoted = format!("[\"{}\\\"{}\"]", open(600), "{".repeat(600));
     for option in ["--manifest", "--operator"] {
         let run = |text: &str| {
             let mut args = table_args(&fixture, &Inputs::base());
@@ -754,26 +756,40 @@ fn an_input_file_nested_995_deep_ends_with_one_line_and_exit_1_and_one_nested_99
             );
             entered
         };
-        nested_line(&run(&arrays(995)), 994);
-        nested_line(&run(&objects(995)), 5 * 994);
-        nested_line(&run(&format!("{}x", "[".repeat(995))), 994);
-        let marked = run(&format!("\u{feff}{}", arrays(995)));
+        for refused in [
+            arrays(992, ""),
+            arrays(994, ""),
+            arrays(992, "NaN"),
+            format!("{}1 2", open(992)),
+            format!("{}\"abc", open(992)),
+            format!("{}x", open(992)),
+        ] {
+            nested_line(&run(&refused), 991);
+        }
+        nested_line(&run(&objects(992)), 5 * 991);
+        let marked = run(&format!("\u{feff}{}", arrays(992, "")));
         if option == "--manifest" {
-            nested_line(&marked, 994);
+            nested_line(&marked, 991);
         } else {
             assert_eq!(marked.code, Some(2), "a byte-order mark: {marked:?}");
         }
-        for taken in [
-            arrays(994),
-            objects(994),
-            quoted.clone(),
-            format!("{}x", "[".repeat(994)),
-            format!("[x{}", "[".repeat(995)),
+        for (taken, class) in [
+            (arrays(991, ""), "Rejected"),
+            (objects(991), "Rejected"),
+            (arrays(991, "NaN"), "Rejected"),
+            (quoted.clone(), "Rejected"),
+            (format!("{}1 2", open(991)), "JSONDecodeError"),
+            (format!("{}\"abc", open(991)), "JSONDecodeError"),
+            (format!("{}x", open(991)), "JSONDecodeError"),
+            (format!("[x{}", open(992)), "JSONDecodeError"),
         ] {
             let entered = run(&taken);
             assert_eq!(entered.code, Some(2), "{option}: {entered:?}");
             assert!(
-                entered.out.starts_with("rejected input: ") && entered.err.is_empty(),
+                entered
+                    .out
+                    .starts_with(&format!("rejected input: {class}: "))
+                    && entered.err.is_empty(),
                 "{option}: {entered:?}"
             );
         }
@@ -795,35 +811,35 @@ fn with_member(fixture: &Fixture, inputs: &Inputs, arrays: usize) -> Vec<OsStrin
 }
 
 #[test]
-fn a_profiles_file_with_an_unread_member_nested_995_deep_is_refused_before_the_reservation() {
+fn a_profiles_file_with_an_unread_member_nested_992_deep_is_refused_before_the_reservation() {
     let fixture = Fixture::new("entry-depth-member");
     let environ = fixture.environ(&[]);
     let mut inputs = Inputs::base();
     inputs.names = vec![Text::from("fis-read-latency"), Text::from("fis-pause")];
     crate::fis_support::place(&mut inputs.operator, &["volumes"], Some("[]"));
-    let entered = enter(&with_member(&fixture, &inputs, 994), &environ);
+    let entered = enter(&with_member(&fixture, &inputs, 991), &environ);
     assert_eq!(entered.code, Some(1), "{entered:?}");
     assert_eq!(entered.out, "", "{entered:?}");
     assert!(
         entered.err.starts_with(
-            "fis-controller: RecursionError: an array or an object is nested 995 deep at byte "
+            "fis-controller: RecursionError: an array or an object is nested 992 deep at byte "
         ) && entered.err.lines().count() == 1,
         "{entered:?}"
     );
-    no_call(&fixture, "a member nested 995 deep");
+    no_call(&fixture, "a member nested 992 deep");
     assert!(
         !fixture.at("custody").exists(),
         "the run ended before the reservation"
     );
 
-    let control = enter(&with_member(&fixture, &inputs, 993), &environ);
+    let control = enter(&with_member(&fixture, &inputs, 990), &environ);
     assert_eq!(control.code, Some(2), "{control:?}");
     assert!(
         control
             .out
             .starts_with("fis-read-latency: INVALID: empty target list\n")
             && control.out.ends_with("; 5 unrun\n"),
-        "a member nested 994 deep is read and the campaign runs: {control:?}"
+        "a member nested 991 deep is read and the campaign runs: {control:?}"
     );
     assert!(
         fixture.at("custody").join("fis.lock").exists(),
@@ -861,6 +877,11 @@ fn receipts(fixture: &Fixture) -> Vec<String> {
     names
 }
 
+/// A program that starts and reads no state of a fixture. The entry starts the `--aws` child under
+/// the test process's own environment, so a stand-in of the fixture would look for a state the
+/// case did not give it.
+const STARTS: &str = "/usr/bin/true";
+
 #[test]
 fn a_call_limit_past_its_range_is_no_reply_where_the_aws_command_names_no_program() {
     let fixture = Fixture::new("entry-wide-absent");
@@ -891,9 +912,12 @@ fn a_call_limit_past_its_range_is_no_reply_where_the_aws_command_names_no_progra
     assert_eq!(entered.err.matches("receipt: ").count(), 2, "{entered:?}");
     assert_eq!(fixture.calls(), Vec::<String>::new());
 
-    let fixture = Fixture::new("entry-wide-stand-in");
+    let fixture = Fixture::new("entry-wide-started");
     let environ = fixture.environ(&[]);
-    let started = enter(&wide_calls(&fixture), &environ);
+    let mut args = wide_calls(&fixture);
+    assert!(fs::metadata(STARTS).is_ok(), "{STARTS} stands on this host");
+    spelled(&mut args, "--aws", STARTS.into());
+    let started = enter(&args, &environ);
     assert_eq!(
         (started.code, started.out.as_str(), started.err.as_str()),
         (

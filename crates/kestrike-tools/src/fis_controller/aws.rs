@@ -9,7 +9,8 @@
 //! [`Aws::call`] checks `record` after `output` returns, so a pending interruption takes precedence over the child's result.
 
 use std::ffi::OsString;
-use std::process::{Command, Stdio};
+use std::io;
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use super::failure::{Failure, SystemError};
@@ -79,15 +80,12 @@ impl Aws {
             return Ok(false);
         }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let Ok(mut child) = command.spawn() else {
+        let Ok(child) = command.spawn() else {
             return Ok(false);
         };
-        let killed = child.kill();
-        let reaped = child.wait();
+        let stopped = stop(child, Child::kill);
         record.read()?;
-        killed
-            .and(reaped)
-            .map_err(|error| SystemError::of(&error, &[]))?;
+        stopped.map_err(|error| SystemError::of(&error, &[]))?;
         Ok(true)
     }
 
@@ -105,6 +103,20 @@ impl Aws {
         }
         Some(child)
     }
+}
+
+/// Kills `child` with `kill`, closes this process's ends of its output pipes, then reaps it. The
+/// pipes close ahead of the wait, so a child that outlives a failed kill ends at its next write to
+/// them, where a pipe held open and unread would block it once full.
+///
+/// # Errors
+///
+/// The kill's error, else the wait's.
+fn stop(mut child: Child, kill: impl FnOnce(&mut Child) -> io::Result<()>) -> io::Result<()> {
+    let killed = kill(&mut child);
+    drop((child.stdout.take(), child.stderr.take()));
+    let reaped = child.wait();
+    killed.and(reaped.map(drop))
 }
 
 /// An interruption from `record.read()` takes precedence over any `ended` result.

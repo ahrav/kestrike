@@ -159,7 +159,7 @@ fn decoded(bytes: &[u8]) -> Result<Value, Ended> {
 
 /// [`parsed`] counts the outermost array or object as depth 1 and ends the run with an uncaught
 /// `RecursionError` at depth [`NESTING`].
-const NESTING: usize = 995;
+const NESTING: usize = 992;
 
 /// The offset of the first `[` or `{` in `text` that opens depth [`NESTING`]. Only delimiters
 /// outside strings affect the depth.
