@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
-use super::watchdog::Watchdog;
+use super::watchdog::{Disarm, Watchdog};
 
 /// Runs before SPDK's environment init, in order. Mempool ops register here,
 /// before any pool exists, because a pool resolves its ops by name when it is
@@ -575,12 +575,12 @@ impl Environment {
         // `Ok` lets the caller go on to its later teardown steps, which an
         // expiry skips, so a finish whose watchdog had expired by the time
         // the environment finalizer returned ends contained.
-        if watchdog.disarm() {
-            return Err(Unfinished::Contained(Contained {
+        match watchdog.disarm() {
+            Disarm::Ended => Ok(()),
+            Disarm::Expired => Err(Unfinished::Contained(Contained {
                 _owner_thread: PhantomData,
-            }));
+            })),
         }
-        Ok(())
     }
 }
 

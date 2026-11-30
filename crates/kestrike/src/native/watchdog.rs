@@ -92,6 +92,12 @@ pub(crate) struct State {
 /// between the [`Watchdog`] and its thread.
 pub(crate) type Shared = Arc<(Mutex<State>, Condvar)>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Disarm {
+    Ended,
+    Expired,
+}
+
 /// A deadline over one teardown. Dropping it disarms it.
 pub struct Watchdog {
     shared: Shared,
@@ -163,14 +169,16 @@ impl Watchdog {
         expired(&self.shared)
     }
 
-    pub fn disarm(&self) -> bool {
+    pub(crate) fn disarm(&self) -> Disarm {
         let (lock, wake) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        state.done = !state.expired;
-        let expired = state.expired;
+        if state.expired {
+            return Disarm::Expired;
+        }
+        state.done = true;
         drop(state);
         wake.notify_all();
-        expired
+        Disarm::Ended
     }
 
     /// The state the worker decides under, for a test's supervisor to read
