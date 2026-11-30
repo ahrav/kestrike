@@ -7,8 +7,10 @@ use super::owner::{
 };
 use super::sim::Sim;
 use super::state;
+use crate::failover::records::NamedCheckpoint;
 use crate::storage::device::sim::SimDisk;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::Captured;
 
 pub(crate) struct Scratch(std::path::PathBuf);
 
@@ -269,6 +271,13 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
         (
             OwnerFile {
                 session: u64::MAX,
+                captured: Captured {
+                    named: NamedCheckpoint {
+                        session: u64::MAX,
+                        ..file.captured.named
+                    },
+                    ..file.captured
+                },
                 ..file.clone()
             }
             .line(),
