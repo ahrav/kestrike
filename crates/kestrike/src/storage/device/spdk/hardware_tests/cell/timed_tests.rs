@@ -230,3 +230,123 @@ fn a_miss_in_flight_at_the_end_writes_no_fill_row() {
     );
     assert!(samples[1].start_us < 2_400 && samples[1].end_us >= 2_400);
 }
+
+struct Inline<'c> {
+    now: &'c std::cell::Cell<u64>,
+    pending: Vec<u64>,
+    log: Vec<&'static str>,
+}
+
+impl Ops for Inline<'_> {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.log.push("start");
+        if request.key == 0 {
+            self.pending.push(id);
+            self.now.set(self.now.get() + 1_000);
+            return None;
+        }
+        Some(Outcome::Refused)
+    }
+
+    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.log.push("step");
+        ended.extend(self.pending.drain(..).map(|id| (id, Outcome::Acked)));
+    }
+}
+
+fn inline(keys: &[u64]) -> (Vec<Sample>, Vec<&'static str>) {
+    let now = std::cell::Cell::new(1_000);
+    let mut ops = Inline {
+        now: &now,
+        pending: Vec::new(),
+        log: Vec::new(),
+    };
+    let rows: Vec<Row> = keys.iter().map(|&key| row(None, Op::Fill, key)).collect();
+    let mut samples = Vec::new();
+    let mut clock = || {
+        now.set(now.get() + 10);
+        Some(now.get())
+    };
+    let closed = Mode::Closed { cycle: false };
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&rows, &CLASSES),
+        closed,
+        bounds(2, None),
+        &mut samples,
+    );
+    assert!(ended.is_ok());
+    (samples, ops.log)
+}
+
+#[test]
+fn an_outcome_at_start_ends_ahead_of_the_next_start_and_a_step_follows_each_pass() {
+    let (samples, _) = inline(&[7, 0]);
+    assert_eq!(samples[0].outcome, Outcome::Refused);
+    assert_eq!(samples[0].end_us, samples[0].start_us + 10);
+    assert!(samples[0].end_us < samples[1].start_us);
+    assert!(samples[1].end_us >= samples[1].start_us + 1_000);
+
+    let (samples, log) = inline(&[0, 7, 7, 7, 7, 7, 7]);
+    assert_eq!(samples.len(), 7);
+    assert_eq!(log[..4], ["start", "start", "step", "start"]);
+    assert_eq!((samples[1].key, samples[1].outcome), (0, Outcome::Acked));
+}
+
+#[test]
+fn a_closed_miss_is_answered_by_a_fill_under_its_own_start() {
+    let rows = [row(None, Op::Get, 9), row(None, Op::Get, 9)];
+    let (ended, samples, _) = ran(&rows, Mode::Closed { cycle: false }, bounds(1, None), &[]);
+    assert_eq!(ended, Ok(()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.op, sample.outcome))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (Op::Get, Outcome::Miss),
+            (Op::Fill, Outcome::Acked),
+            (Op::Get, Outcome::Hit),
+        ]
+    );
+    assert!(
+        samples
+            .iter()
+            .all(|sample| sample.intended_us == sample.start_us)
+    );
+    assert!(samples[1].start_us > samples[0].end_us);
+}
+
+#[test]
+fn a_clock_that_reaches_the_cut_at_the_issue_reading_starts_no_row() {
+    for (rows, mode) in [
+        ([row(None, Op::Fill, 0)], Mode::Closed { cycle: false }),
+        ([row(Some(0), Op::Get, 0)], Mode::Open { begin_us: 0 }),
+    ] {
+        let mut ops = Scripted {
+            steps: 1,
+            filled: Vec::new(),
+            flights: Vec::new(),
+            most: 0,
+            started: Vec::new(),
+        };
+        let mut readings = [499, 500].into_iter();
+        let mut clock = || readings.next();
+        let cut = Bounds {
+            cut_us: 500,
+            ..bounds(1, None)
+        };
+        let mut samples = Vec::new();
+        let ended = run(
+            &mut ops,
+            &mut clock,
+            (&rows, &CLASSES),
+            mode,
+            cut,
+            &mut samples,
+        );
+        assert_eq!(ended.map_err(|cut| cut.what), Err("limit".to_owned()));
+        assert!(ops.started.is_empty() && samples.is_empty());
+    }
+}
