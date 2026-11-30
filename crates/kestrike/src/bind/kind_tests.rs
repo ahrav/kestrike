@@ -44,36 +44,47 @@ fn bind(binder: &Binder<FakeKernel>, device: DeviceRequest<'_>) -> Result<Mappin
     })
 }
 
-fn admitted() -> [(&'static str, Fixture, DeviceRequest<'static>, &'static str); 5] {
+fn admitted() -> [(
+    &'static str,
+    Fixture,
+    DeviceRequest<'static>,
+    DeviceKind,
+    &'static str,
+); 5] {
     [
         (
             "ebs with no --kind on 8061",
             retyped(EBS_MODEL, 0x8061, VOLUME_SERIAL),
             DeviceRequest::stated(None, VOLUME, None),
+            DeviceKind::Ebs,
             VOLUME_SERIAL,
         ),
         (
             "ebs on 8061",
             retyped(EBS_MODEL, 0x8061, VOLUME_SERIAL),
             DeviceRequest::stated(Some(DeviceKind::Ebs), VOLUME, None),
+            DeviceKind::Ebs,
             VOLUME_SERIAL,
         ),
         (
             "hdd on 8061",
             retyped(EBS_MODEL, 0x8061, VOLUME_SERIAL),
             request(DeviceKind::Hdd, None),
+            DeviceKind::Hdd,
             VOLUME_SERIAL,
         ),
         (
             "nvme on cd01",
             retyped(INSTANCE_MODEL, 0xcd01, STATED),
             request(DeviceKind::Nvme, Some(STATED)),
+            DeviceKind::Nvme,
             STATED,
         ),
         (
             "hdd on cd02",
             retyped(INSTANCE_MODEL, 0xcd02, STATED),
             request(DeviceKind::Hdd, Some(STATED)),
+            DeviceKind::Hdd,
             STATED,
         ),
     ]
@@ -82,7 +93,7 @@ fn admitted() -> [(&'static str, Fixture, DeviceRequest<'static>, &'static str);
 #[test]
 fn each_kind_binds_each_controller_its_rows_admit_and_records_kind_serial_and_pair() {
     let mut wrong = Vec::new();
-    for (case, fixture, device, serial) in admitted() {
+    for (case, fixture, device, kind, serial) in admitted() {
         let binder = new_binder(&fixture);
         let pci = fixture.host.pci_id(BDF);
         let bound = bind(&binder, device).map(|mappings| mappings.nvme);
@@ -98,11 +109,11 @@ fn each_kind_binds_each_controller_its_rows_admit_and_records_kind_serial_and_pa
             continue;
         };
         let lines = [
-            format!("nvme.kind={}\n", device.kind),
+            format!("nvme.kind={kind}\n"),
             format!("nvme.serial={serial}\n"),
             format!("nvme.pci=1d0f:{:04x}\n", pci.map_or(0, |pci| pci.1)),
         ];
-        if (nvme.kind, nvme.serial.as_str(), Some(nvme.pci)) != (device.kind, serial, pci)
+        if (nvme.kind, nvme.serial.as_str(), Some(nvme.pci)) != (kind, serial, pci)
             || !lines.iter().all(|line| text.contains(line.as_str()))
             || read.as_ref() != Some(&nvme)
             || driver.as_deref() != Some("vfio-pci")
@@ -140,7 +151,7 @@ fn edit_record(fixture: &Fixture, text: &str, from: &str, to: &str) {
 #[test]
 fn release_restores_a_record_of_each_kind_whose_live_pair_the_table_admits() {
     let mut wrong = Vec::new();
-    for (case, fixture, device, _) in admitted() {
+    for (case, fixture, device, _, _) in admitted() {
         let outcome = release_after(&fixture, device, |_, _| {});
         let gone = !mappings_path(&fixture.state_dir()).exists();
         if (outcome.0.as_str(), outcome.2.as_deref(), gone) != ("Ok(())", Some("nvme"), true) {
