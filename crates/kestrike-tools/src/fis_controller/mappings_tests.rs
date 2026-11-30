@@ -5,10 +5,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::{
-    LISTED_BYTES, LISTED_VALUES, MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, fill, read_closing,
-    record,
-};
+use super::{MAPPINGS_BYTES, VOLUME_ID_BINDINGS, contents, fill, read_closing, record};
 use crate::fixtures::close;
 use crate::json::{self, Value};
 
@@ -269,11 +266,13 @@ struct Chunks(Vec<Vec<u8>>);
 
 /// `Passes` advances to the next byte sequence on each seek to offset 0.
 /// Both metadata checks read `file`, a regular file.
+/// When `error` is set, the read after a sequence's last byte fails with that error number.
 struct Passes {
     file: fs::File,
     passes: Vec<Vec<u8>>,
     pass: usize,
     at: usize,
+    error: Option<i32>,
 }
 
 impl io::Read for Passes {
@@ -283,6 +282,9 @@ impl io::Read for Passes {
             .get(self.pass)
             .map_or(&[][..], |bytes| &bytes[self.at..]);
         let length = rest.len().min(buffer.len());
+        if let (0, Some(error)) = (length, self.error) {
+            return Err(io::Error::from_raw_os_error(error));
+        }
         buffer[..length].copy_from_slice(&rest[..length]);
         self.at += length;
         Ok(length)
@@ -299,11 +301,16 @@ impl io::Seek for Passes {
 }
 
 fn read_passes(path: &Path, passes: &[&[u8]]) -> Result<Vec<u8>, String> {
+    read_source(path, passes, None)
+}
+
+fn read_source(path: &Path, passes: &[&[u8]], error: Option<i32>) -> Result<Vec<u8>, String> {
     let mut source = Passes {
         file: fs::File::open(path).expect("the mappings file opens"),
         passes: passes.iter().map(|bytes| bytes.to_vec()).collect(),
         pass: 0,
         at: 0,
+        error,
     };
     contents(&mut source, path, |source: &Passes| source.file.metadata())
         .map_err(|error| error.to_string())
@@ -345,6 +352,21 @@ fn two_reads_that_differ_under_equal_metadata_are_refused() {
         read_passes(&path, &[EBS, &longer]),
         changed,
         "the second read is longer"
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+/// `contents` propagates `EIO` even after reading a complete eligible record.
+#[test]
+fn a_failed_read_behind_an_eligible_record_is_the_read_s_error() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    assert!(record(EBS).is_ok(), "the bytes are an eligible record");
+    assert_eq!(read_source(&path, &[EBS, EBS], None), Ok(EBS.to_vec()));
+    assert_eq!(
+        read_source(&path, &[EBS, EBS], Some(libc::EIO)),
+        Err("[Errno 5] Input/output error".to_owned())
     );
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
@@ -487,33 +509,44 @@ fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
         refusal(&many),
         "the mappings record 100001 nvme.kind and 1 nvme.pci lines, which is no EBS volume"
     );
-    let filled = "x".repeat(LISTED_BYTES - "1d0f:8061".len());
+    let filled = "x".repeat(256 - "1d0f:8061".len());
     let at = format!("nvme.volume=vol-0123456789abcdef0\nnvme.kind={filled}\nnvme.pci=1d0f:8061\n");
     assert_eq!(
         refusal(at.as_bytes()),
         format!("the mappings record kind ['{filled}'] on ['1d0f:8061'], which is no EBS volume"),
-        "values of LISTED_BYTES bytes are listed"
+        "values of 256 bytes are listed"
     );
     assert_eq!(
         refusal(at.replacen("nvme.kind=", "nvme.kind=x", 1).as_bytes()),
         "the mappings record 1 nvme.kind and 1 nvme.pci lines, which is no EBS volume",
-        "one byte past LISTED_BYTES"
+        "one byte past 256"
+    );
+    let wide = format!("{}x", "\u{e9}".repeat(123));
+    assert_eq!(wide.len() + "1d0f:8061".len(), 256);
+    let at = format!("nvme.volume=vol-0123456789abcdef0\nnvme.kind={wide}\nnvme.pci=1d0f:8061\n");
+    assert_eq!(
+        refusal(at.as_bytes()),
+        format!("the mappings record kind ['{wide}'] on ['1d0f:8061'], which is no EBS volume"),
+        "two-byte characters that fill 256 bytes are listed"
+    );
+    assert_eq!(
+        refusal(at.replacen("nvme.kind=", "nvme.kind=x", 1).as_bytes()),
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines, which is no EBS volume",
+        "one byte past 256 in 134 characters"
     );
     let repeated = |kinds: usize| [EBS, "nvme.kind=\n".repeat(kinds - 1).as_bytes()].concat();
     assert_eq!(
-        refusal(&repeated(LISTED_VALUES - 1)),
+        refusal(&repeated(7)),
         format!(
             "the mappings record kind ['ebs'{}] on ['1d0f:8061'], which is no EBS volume",
-            ", ''".repeat(LISTED_VALUES - 2)
+            ", ''".repeat(6)
         ),
-        "LISTED_VALUES values are listed"
+        "8 values are listed"
     );
     assert_eq!(
-        refusal(&repeated(LISTED_VALUES)),
-        format!(
-            "the mappings record {LISTED_VALUES} nvme.kind and 1 nvme.pci lines, which is no EBS volume"
-        ),
-        "one value past LISTED_VALUES"
+        refusal(&repeated(8)),
+        "the mappings record 8 nvme.kind and 1 nvme.pci lines, which is no EBS volume",
+        "one value past 8"
     );
 }
 
