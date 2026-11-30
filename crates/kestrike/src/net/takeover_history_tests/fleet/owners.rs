@@ -619,12 +619,8 @@ impl Fleet<'_> {
             return self.risen(live, at, None, then, self.round);
         };
         let member = self.cells[at].holder;
-        // Two takeover loads of one host: each rise names the member that started it, so a cell another member
-        // has since taken, and a restart's load, lend no overlap.
-        let takes = |then: &Then| matches!(then, Then::TakeOver { .. });
-        let beside = takes(&then)
-            && (self.rises.iter())
-                .any(|rise| rise.member == member && rise.at != at && takes(&rise.then));
+        // Two takeover loads of one host: a restart's load lends no overlap.
+        let beside = matches!(then, Then::TakeOver { .. }) && self.loads_beside(at);
         self.log.overlapped += u32::from(beside);
         self.rises.push(Rise {
             at,
@@ -662,11 +658,27 @@ impl Fleet<'_> {
         }
     }
 
-    /// The cells whose takeover's warm load is in progress, in the order the loads started.
+    /// The cells of the listed takeover rises, in the order the loads started: a load in progress, and one that
+    /// ended and has yet to run its `then`.
     pub(super) fn takeover_loads(&self) -> impl Iterator<Item = usize> + '_ {
         (self.rises.iter())
             .filter(|rise| matches!(rise.then, Then::TakeOver { .. }))
             .map(|rise| rise.at)
+    }
+
+    /// Whether the member that holds cell `at` has a takeover load in progress at another cell: a listed takeover
+    /// rise that member started, whose client session has not read active after a round (`Rise::active_at`) and
+    /// whose cell still names the member holder. A load whose session is active waits only for the host loop's
+    /// look, and a load of a cell another member has since taken is that member's no longer.
+    pub(super) fn loads_beside(&self, at: usize) -> bool {
+        let member = self.cells[at].holder;
+        self.rises.iter().any(|rise| {
+            matches!(rise.then, Then::TakeOver { .. })
+                && rise.active_at.is_none()
+                && self.cells[rise.at].holder == rise.member
+                && rise.member == member
+                && rise.at != at
+        })
     }
 
     /// Whether a bring-up of cell `at` is in progress.
@@ -677,7 +689,9 @@ impl Fleet<'_> {
     /// Advances each bring-up in progress, in the order they started: one whose bootstrap left its initializing
     /// states activates its load and opens its client session (`Fleet::opened`), and one whose session is active, or
     /// that ended short, runs its `then`. A rise whose cell no longer holds its tenure (a crash or a takeover dropped
-    /// it) runs its `then` with no tenure.
+    /// it) runs its `then` with no tenure. A `then` that swept its recovery ran fleet turns, in which a rise ahead in
+    /// the list may have ended its phase, so the pass starts again from the first rise after each sweep: it returns
+    /// once it has looked at every listed rise with no fleet turn in between.
     ///
     /// # Errors
     ///
@@ -740,14 +754,15 @@ impl Fleet<'_> {
             }
             self.rises.remove(index);
             self.risen(live, at, Some(tenure), then, active)?;
+            // The sweep ran fleet turns, so a rise ahead of this one may have ended its phase.
+            index = 0;
         }
         Ok(())
     }
 
     /// What the host loop does once cell `at`'s bring-up ended: with the tenure whose session opened, its recovery's
     /// sweep and accounting, the recovery's rounds ending at `active`, the round its session became active; with
-    /// none, the hosts' reread of the record alone. The zone's hosts reread the record once the bring-up ended, as
-    /// they did when the host loop waited for it.
+    /// none, the hosts' reread of the record alone. The zone's hosts reread the record once the bring-up ended.
     fn risen(
         &mut self,
         live: &mut Live<'_>,
