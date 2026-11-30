@@ -108,8 +108,21 @@ pub unsafe trait Native {
     /// The caller meets the named SPDK functions' requirements.
     unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)>;
 
-    /// The namespace `nsid` as `spdk_nvme_ctrlr_get_ns` returns it when SPDK's
-    /// list of active namespaces holds `nsid`, and null otherwise.
+    /// `spdk_nvme_ctrlr_get_first_active_ns`.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the named SPDK function's requirements.
+    unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32;
+
+    /// `spdk_nvme_ctrlr_get_next_active_ns`.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the named SPDK function's requirements.
+    unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32;
+
+    /// `spdk_nvme_ctrlr_get_ns`.
     ///
     /// # Safety
     ///
@@ -361,19 +374,19 @@ unsafe impl Native for Spdk {
         }
     }
 
+    unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe { sys::spdk_nvme_ctrlr_get_first_active_ns(ctrlr) }
+    }
+
+    unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32 {
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe { sys::spdk_nvme_ctrlr_get_next_active_ns(ctrlr, previous) }
+    }
+
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns {
-        // SAFETY: the caller meets the SPDK functions' requirements for the active-namespace walk and the lookup.
-        unsafe {
-            let first = sys::spdk_nvme_ctrlr_get_first_active_ns(ctrlr);
-            let listed = super::checks::namespace_listed(nsid, first, |id| {
-                sys::spdk_nvme_ctrlr_get_next_active_ns(ctrlr, id)
-            });
-            if listed {
-                sys::spdk_nvme_ctrlr_get_ns(ctrlr, nsid)
-            } else {
-                std::ptr::null_mut()
-            }
-        }
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe { sys::spdk_nvme_ctrlr_get_ns(ctrlr, nsid) }
     }
 
     unsafe fn namespace_data(ns: *mut sys::spdk_nvme_ns) -> *const sys::spdk_nvme_ns_data {
