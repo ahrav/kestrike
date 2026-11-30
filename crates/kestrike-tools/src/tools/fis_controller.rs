@@ -23,7 +23,28 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
     let environ: Environ = std::env::vars_os().collect();
     let (mut out, mut err) = (io::stdout(), io::stderr());
     std::panic::set_hook(Box::new(|_| {}));
-    entry(top, args, &environ, &mut out, &mut err, &DELIVERED)
+    reported(
+        || entry(top, args, &environ, &mut out, &mut err, &DELIVERED),
+        &mut io::stderr(),
+    )
+}
+
+/// The silent hook leaves panic reporting to `reported`. When a panic escapes `ran`, `reported`
+/// writes its text on one line to `err` and returns 101, the code of a panic that ends `main`.
+pub fn reported(ran: impl FnOnce() -> u8, err: &mut impl std::io::Write) -> u8 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(ran)) {
+        Ok(code) => code,
+        Err(payload) => {
+            let text = payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a panic that holds no text".to_owned());
+            let line = format!("{NAME}: {}\n", text.replace('\n', " "));
+            let _ = err.write_all(line.as_bytes());
+            101
+        }
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

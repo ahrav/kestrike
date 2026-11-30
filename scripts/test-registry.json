@@ -619,6 +619,7 @@
     {"cfg": "ordinary", "target": "tools", "id": "fis_controller::signalled::a_signal_during_the_stop_s_wait_lets_cleanup_see_the_end_and_lift_the_quarantine", "class": "brittle-bound", "cause": "a process case of the FIS controller; run it with --ignored"},
     {"cfg": "ordinary", "target": "tools", "id": "fis_controller::signalled::a_signal_during_the_template_s_creation_keeps_the_host_quarantined_under_the_tag", "class": "brittle-bound", "cause": "a process case of the FIS controller; run it with --ignored"},
     {"cfg": "ordinary", "target": "tools", "id": "fis_controller::signalled::a_signal_during_the_template_s_creation_leaves_its_tag_discovered_or_recorded", "class": "brittle-bound", "cause": "a process case of the FIS controller; run it with --ignored"},
-    {"cfg": "ordinary", "target": "tools", "id": "fis_controller::signalled::a_signal_stops_the_live_fault_keeps_the_receipt_and_starts_no_later_profile", "class": "brittle-bound", "cause": "a process case of the FIS controller; run it with --ignored"}
+    {"cfg": "ordinary", "target": "tools", "id": "fis_controller::signalled::a_signal_stops_the_live_fault_keeps_the_receipt_and_starts_no_later_profile", "class": "brittle-bound", "cause": "a process case of the FIS controller; run it with --ignored"},
+    {"cfg": "ordinary", "target": "tools", "id": "fis_controller::tool::the_built_tool_holds_an_episode_rejects_input_and_records_a_sigterm", "class": "brittle-bound", "cause": "a process case of the FIS controller; run it with --ignored"}
   ]
 }
