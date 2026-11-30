@@ -1,6 +1,7 @@
 //! The committed manifest with the owner inputs an approved campaign supplies, and the open items that
 //! the check still lists for each package of that manifest.
 
+use crate::hit_gate::run_support::{as_object_mut as object, at_mut as member, text as string};
 use crate::hit_gate::test_support::document;
 use crate::json::{Integer, Object, Value};
 use crate::text::Text;
@@ -8,19 +9,6 @@ use crate::text::Text;
 pub(crate) const CUSTODY: &str = "no repeat binds the host's reservation and a clear custody check at \
                                   its start, so a direct lane run establishes no host exclusion";
 pub(crate) const PROFILES: [&str; 2] = ["cr1-controller-reset", "pk1-process-kill"];
-
-fn object(value: &mut Value) -> &mut Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-fn member<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
-    object(value)
-        .get_mut(key)
-        .unwrap_or_else(|| panic!("the manifest holds {key}"))
-}
 
 fn keys(value: &Value) -> Vec<String> {
     match value {
@@ -30,10 +18,6 @@ fn keys(value: &Value) -> Vec<String> {
             .collect(),
         other => panic!("an object, not {other:?}"),
     }
-}
-
-fn string(text: &str) -> Value {
-    Value::String(Text::from(text))
 }
 
 /// The committed manifest with every platform row supported, both package profiles running on every
@@ -76,8 +60,8 @@ pub(crate) fn filled() -> Value {
     document
 }
 
-/// The open items of package `name` of [`filled`], in the order the check lists them, beside its
-/// unrun legs.
+/// The open items of package `name` of [`filled`] that stand whatever its repeats show, shared items
+/// included, in the order of the per-package list.
 pub(crate) fn open_filled(name: &str) -> Vec<Text> {
     let document = document();
     let Value::Object(manifest) = &document else {
