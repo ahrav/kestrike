@@ -44,10 +44,23 @@ impl Serving {
     }
 
     pub(crate) fn installed() -> Self {
-        assert!(
-            !ACTIVE.swap(true, Ordering::Relaxed),
-            "one serving loop owns SIGTERM at a time"
-        );
+        match Self::try_installed() {
+            Ok(serving) => serving,
+            Err(held) if held.raw_os_error().is_none() => panic!("{held}"),
+            Err(_) => panic!("SIGTERM accepts the close handler"),
+        }
+    }
+
+    pub(crate) fn try_installed() -> std::io::Result<Self> {
+        Self::installed_on(libc::SIGTERM)
+    }
+
+    pub(super) fn installed_on(signal: libc::c_int) -> std::io::Result<Self> {
+        if ACTIVE.swap(true, Ordering::Relaxed) {
+            return Err(std::io::Error::other(
+                "one serving loop owns SIGTERM at a time",
+            ));
+        }
         REQUESTED.store(false, Ordering::Relaxed);
         // SAFETY: the handler performs one atomic store, which is async-signal-safe; a zeroed
         // `sigaction` is a valid value to fill, and `previous` receives the action replaced.
@@ -57,17 +70,15 @@ impl Serving {
             action.sa_flags = libc::SA_RESTART;
             libc::sigemptyset(&mut action.sa_mask);
             let mut previous: libc::sigaction = std::mem::zeroed();
-            (
-                libc::sigaction(libc::SIGTERM, &action, &mut previous),
-                previous,
-            )
+            (libc::sigaction(signal, &action, &mut previous), previous)
         };
         if installed != 0 {
+            let refused = std::io::Error::last_os_error();
             // No `Serving` exists yet to release the flag from `Drop`.
             ACTIVE.store(false, Ordering::Relaxed);
-            panic!("SIGTERM accepts the close handler");
+            return Err(refused);
         }
-        Self {
+        Ok(Self {
             #[cfg(test)]
             start: Instant::now(),
             #[cfg(test)]
@@ -75,7 +86,7 @@ impl Serving {
             #[cfg(test)]
             reported: false,
             previous,
-        }
+        })
     }
 
     /// Whether a SIGTERM ended the loop: `keep` saw the request and printed the

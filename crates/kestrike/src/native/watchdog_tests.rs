@@ -149,6 +149,35 @@ fn armed(gate: Option<Receiver<()>>) -> (Watchdog, Arc<Script>, Arc<Observer>) {
     (watchdog, script, observer)
 }
 
+/// `Scripted` lets a test advance the clock and inspect expiry after dropping the paired `Watchdog`.
+pub(crate) struct Scripted {
+    script: Arc<Script>,
+    shared: Shared,
+}
+
+pub(crate) fn scripted(supervisor: Arc<dyn Supervisor>) -> (Watchdog, Scripted) {
+    let script = Arc::new(Script::default());
+    let watchdog = Watchdog::arm_with(DEADLINE, supervisor, script.clone()).unwrap();
+    let shared = watchdog.shared();
+    (watchdog, Scripted { script, shared })
+}
+
+impl Scripted {
+    /// `pass` waits up to `BOUND` in real time for the worker to record expiry on the scripted clock.
+    pub(crate) fn pass(&self) -> bool {
+        self.script
+            .advance_and_wake(&self.shared, DEADLINE + Duration::from_secs(1));
+        let start = Instant::now();
+        while Arc::strong_count(&self.shared) > 1
+            && !watchdog::expired(&self.shared)
+            && start.elapsed() < BOUND
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        watchdog::expired(&self.shared)
+    }
+}
+
 #[test]
 fn a_disarm_before_the_deadline_joins_the_worker_without_containment() {
     let (watchdog, script, observer) = armed(None);

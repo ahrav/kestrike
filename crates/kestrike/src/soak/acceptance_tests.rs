@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{Judged, Stepped, attach, concluded, drawn, limits, names_mappings, step};
+use crate::bind::{DeviceKind, NvmeBinding, format_pci};
 use crate::entropy::EntropyError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -620,22 +621,48 @@ fn the_soak_s_owner_lock_refuses_a_sibling_of_mappings_before_it_takes_the_lock(
         "{refused:?}"
     );
     assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
-    std::fs::remove_dir_all(&state).unwrap();
+    std::fs::remove_file(state.join("mappings")).unwrap();
+    std::fs::remove_dir(&state).unwrap();
+}
+
+fn bound(nvme: &NvmeBinding) -> String {
+    format!(
+        "{} kind={} serial={} nsid={} pci={} sector_size={} capacity={}",
+        nvme.bdf,
+        nvme.kind,
+        nvme.serial,
+        nvme.nsid,
+        format_pci(nvme.pci),
+        nvme.sector_size,
+        nvme.capacity
+    )
 }
 
 #[test]
-fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stops() {
+fn an_attach_to_another_binding_than_the_checked_read_prints_nothing_and_stops() {
     child(
-        "an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stops",
+        "an_attach_to_another_binding_than_the_checked_read_prints_nothing_and_stops",
         || {
-            let cases = [
-                (0, "0000:5c:1f.0", 0),
-                (0, "0000:5c:1f.3", 1),
-                (0, "0000:5c:1f.4", 2),
-                (1, "0000:5c:1f.1", 0),
+            type Differ = fn(&mut NvmeBinding);
+            let differing: [(&str, Differ); 7] = [
+                ("address", |nvme| nvme.bdf = "0000:5c:1f.9".to_owned()),
+                ("kind", |nvme| {
+                    nvme.kind = match nvme.kind {
+                        DeviceKind::Ebs => DeviceKind::Hdd,
+                        _ => DeviceKind::Ebs,
+                    }
+                }),
+                ("serial", |nvme| nvme.serial.push('x')),
+                ("nsid", |nvme| nvme.nsid = 2),
+                ("pci", |nvme| nvme.pci.1 ^= 1),
+                ("sector size", |nvme| nvme.sector_size = 4096),
+                ("capacity", |nvme| nvme.capacity += 512),
             ];
-            for (row, bdf, differing) in cases {
-                let setup = recorded_attach(row, Live::Recorded, bdf);
+            let cases = (differing.iter().enumerate())
+                .flat_map(|(function, field)| [(0, function, field), (1, function, field)]);
+            for (row, function, (name, differ)) in cases {
+                let bdf = format!("0000:5c:1{}.{function}", ["e", "f"][row]);
+                let setup = recorded_attach(row, Live::Recorded, &bdf);
                 let mappings = setup.lock.mappings().unwrap();
                 let provenance = Provenance {
                     instance: &mappings.instance,
@@ -644,11 +671,7 @@ fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stop
                 };
                 let recorded = mappings.nvme.clone().unwrap();
                 let mut checked = recorded.clone();
-                match differing {
-                    0 => checked.bdf = "0000:5c:1f.9".to_owned(),
-                    1 => checked.serial = format!("{}x", recorded.serial),
-                    _ => checked.nsid = 2,
-                }
+                differ(&mut checked);
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
                 let mut out = Vec::new();
@@ -665,14 +688,72 @@ fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stop
                 assert_eq!(
                     stepped.printed,
                     Err(format!(
-                        "mappings: the attach connected {bdf} serial={} nsid=1, the checked read records {} serial={} nsid={}",
-                        recorded.serial, checked.bdf, checked.serial, checked.nsid
+                        "mappings: the attach connected {}, the checked read records {}",
+                        bound(&recorded),
+                        bound(&checked)
                     )),
-                    "row {row}, field {differing}"
+                    "row {row}, {name}"
                 );
-                assert!(out.is_empty(), "row {row} printed a record");
-                assert_eq!(stepped.watchdog.is_some(), row == 0, "row {row}");
-                assert_eq!(calls().last(), Some(&Call::Detach), "row {row}");
+                assert!(out.is_empty(), "row {row}, {name}: the step printed");
+                assert_eq!(stepped.watchdog.is_some(), row == 0, "row {row}, {name}");
+                assert_eq!(calls().last(), Some(&Call::Detach), "row {row}, {name}");
+            }
+        },
+    );
+}
+
+#[test]
+fn an_attach_refusal_under_another_binding_than_the_checked_read_prints_nothing() {
+    child(
+        "an_attach_refusal_under_another_binding_than_the_checked_read_prints_nothing",
+        || {
+            let live = Live::Serial("vol0fedcba9876543210");
+            let refusal = "attach: identity part=serial read=\"vol0fedcba9876543210\"";
+            for (function, absent) in [(5, false), (6, true)] {
+                let setup = recorded_attach(0, live, &format!("0000:5c:1c.{function}"));
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                    own: own(),
+                };
+                let mut checked = mappings.nvme.clone().unwrap();
+                if absent {
+                    std::fs::remove_file(setup.state.join("mappings")).unwrap();
+                } else {
+                    checked.volume = "vol-0fedcba9876543210".to_owned();
+                }
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    &checked,
+                    limits().unwrap(),
+                    &mut out,
+                )
+                .unwrap();
+                let printed = stepped.printed.unwrap_err();
+                if absent {
+                    assert!(
+                        printed.starts_with("mappings: Io(")
+                            && printed.ends_with("; attach: mappings"),
+                        "{printed}"
+                    );
+                } else {
+                    assert_eq!(
+                        printed,
+                        format!("mappings: the binding differs from the checked read; {refusal}")
+                    );
+                }
+                assert!(out.is_empty(), "the step printed {out:?}");
+                assert_eq!(
+                    (stepped.judged, stepped.watchdog.is_some()),
+                    (Judged::Refused, false)
+                );
             }
         },
     );
@@ -742,5 +823,100 @@ fn the_acceptance_mode_refuses_a_sibling_of_mappings_before_it_takes_the_owner_l
         );
     }
     assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
-    std::fs::remove_dir_all(&state).unwrap();
+    std::fs::remove_file(state.join("mappings")).unwrap();
+    std::fs::remove_dir(&state).unwrap();
+}
+
+#[derive(Default)]
+struct Contained(std::sync::atomic::AtomicUsize);
+
+impl crate::native::Supervisor for Contained {
+    fn contain(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_deadline_that_passes_during_the_arena_s_release_contains_no_finished_teardown() {
+    let supervisor = Arc::new(Contained::default());
+    let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let finished = super::bound::torn_down(
+        watchdog,
+        |watchdog| {
+            assert!(!watchdog.expired(), "the finish ran inside the deadline");
+            Ok::<(), ()>(())
+        },
+        || {
+            assert!(
+                !deadline.pass(),
+                "the deadline passed with the watchdog armed"
+            );
+            Ok(())
+        },
+    );
+    assert_eq!(finished, Ok(()));
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 0);
+    let (watchdog, deadline) = crate::native::watchdog_tests::scripted(supervisor.clone());
+    let expired = super::bound::torn_down(
+        watchdog,
+        |watchdog| {
+            assert!(deadline.pass(), "the deadline passed inside the finish");
+            assert!(watchdog.expired());
+            Err::<(), _>("Expired")
+        },
+        || panic!("an unfinished environment released its arena"),
+    );
+    assert_eq!(expired, Err("environment finish: \"Expired\"".to_owned()));
+    assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn the_owner_lock_refuses_a_supplied_path_through_a_directory_others_can_write() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let scratches = std::env::var_os("HOME")
+        .map_or_else(
+            || std::env::current_dir().unwrap(),
+            std::path::PathBuf::from,
+        )
+        .join(".tmp/kestrike-soak-owner-lock-tests");
+    crate::bind::prepare_state_dir(&scratches, owner).unwrap();
+    let base = crate::scratch::own_dir(&scratches, "linked", 0o700);
+    let (state, private, shared) = (
+        base.join("state"),
+        base.join("private"),
+        base.join("shared"),
+    );
+    for dir in [&state, &private, &shared] {
+        std::fs::DirBuilder::new().create(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(state.join("mappings"), "").unwrap();
+    for dir in [&private, &shared] {
+        std::os::unix::fs::symlink(&state, dir.join("link")).unwrap();
+    }
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = super::bound::owner_lock(&shared.join("link/mappings")).map(|_| ());
+    assert_eq!(
+        refused,
+        Err(format!(
+            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {shared:?}"
+        ))
+    );
+    assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
+    let lock = super::bound::owner_lock(&private.join("link/mappings")).unwrap();
+    assert_eq!(lock.state_dir(), state.canonicalize().unwrap());
+    assert!(state.join("bind.lock").exists());
+    drop(lock);
+    for file in [
+        "state/mappings",
+        "state/bind.lock",
+        "private/link",
+        "shared/link",
+    ] {
+        std::fs::remove_file(base.join(file)).unwrap();
+    }
+    for dir in [&state, &private, &shared, &base] {
+        std::fs::remove_dir(dir).unwrap();
+    }
 }

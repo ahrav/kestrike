@@ -225,11 +225,11 @@ pub use authority::FreshRecords;
 #[cfg(test)]
 pub(crate) use authority::private_read;
 pub(crate) use authority::{AttachAuthority, REFUSAL_PREFIX};
-pub(crate) use binder::VFIO;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
     mappings_path, prepare_state_dir, private_state_dir,
 };
+pub(crate) use binder::{VFIO, private_canonical};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use host::serial_of;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};

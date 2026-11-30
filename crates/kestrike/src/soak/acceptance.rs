@@ -6,8 +6,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::SMOKE;
-use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release};
-use crate::bind::{Host, NvmeBinding, OwnerLock};
+use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
+use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
 use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -106,7 +106,10 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         Ok(env) => env,
         Err(error) => return Err(released(format!("environment: {error:?}"), arena)),
     };
-    let _serving = Serving::installed();
+    let _serving = match Serving::try_installed() {
+        Ok(serving) => serving,
+        Err(error) => return Err(released(format!("SIGTERM: {error}"), arena)),
+    };
     let registration = match ArenaRegistration::register(&env, &arena, DmaPolicy { allow_no_iommu })
     {
         Ok(registration) => registration,
@@ -114,7 +117,7 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     };
     let host = Host::system();
     let mut out = std::io::stdout().lock();
-    let stepped = step::<Spdk>(
+    let mut stepped = step::<Spdk>(
         &host,
         &lock,
         registration,
@@ -123,11 +126,8 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         limits,
         &mut out,
     )?;
-    let finished = stepped.watchdog.as_ref().map(|watchdog| {
-        env.finish(watchdog)
-            .map_err(|error| format!("environment finish: {error:?}"))
-            .and_then(|()| release(arena))
-    });
+    let finished = (stepped.watchdog.take())
+        .map(|watchdog| torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena)));
     concluded(stepped, finished)
 }
 
@@ -163,15 +163,15 @@ pub(super) fn step<N: Native>(
     let disk = match attach::<N>(host, lock, &mut registration, provenance.own, limits) {
         Ok(disk) => disk,
         Err(SpdkAttachError::Unsupplied(record)) => {
-            let printed = match moved(&record, nvme) {
-                Some(error) => Err(error),
-                None => printed(out, &record.report(provenance)),
-            };
+            let printed =
+                moved(&record, nvme).and_then(|()| printed(out, &record.report(provenance)));
             return Ok(refused(printed));
         }
         Err(error) => {
-            let line = format!("kestrike-soak: attach: {error}");
-            return Ok(refused(printed(out, &line)));
+            let printed = rebound(lock, nvme)
+                .map_err(|changed| format!("{changed}; attach: {error}"))
+                .and_then(|()| printed(out, &format_args!("kestrike-soak: attach: {error}")));
+            return Ok(refused(printed));
         }
     };
     let record = disk.acceptance();
@@ -180,10 +180,7 @@ pub(super) fn step<N: Native>(
     } else {
         Judged::Refused
     };
-    let printed = match moved(record, nvme) {
-        Some(error) => Err(error),
-        None => printed(out, &record.report(provenance)),
-    };
+    let printed = moved(record, nvme).and_then(|()| printed(out, &record.report(provenance)));
     let watchdog = disk
         .stop(registration, SMOKE.patience)
         .map_err(|error| match &printed {
@@ -209,17 +206,60 @@ pub(super) fn attach<'l, N: Native>(
     })
 }
 
-fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Option<String> {
+fn bound(
+    address: &str,
+    kind: impl Display,
+    serial: &str,
+    nsid: u32,
+    pci: (u16, u16),
+    geometry: (u32, u64),
+) -> String {
+    let (sector_size, capacity) = geometry;
+    format!(
+        "{address} kind={kind} serial={serial} nsid={nsid} pci={} sector_size={sector_size} capacity={capacity}",
+        format_pci(pci)
+    )
+}
+
+fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(), String> {
     let connected = record.identity();
     let same = connected.address == nvme.bdf
+        && record.kind() == nvme.kind
         && connected.serial == nvme.serial
-        && connected.nsid == nvme.nsid;
-    (!same).then(|| {
-        format!(
-            "mappings: the attach connected {} serial={} nsid={}, the checked read records {} serial={} nsid={}",
-            connected.address, connected.serial, connected.nsid, nvme.bdf, nvme.serial, nvme.nsid
-        )
-    })
+        && connected.nsid == nvme.nsid
+        && connected.pci == nvme.pci
+        && connected.sector_size == nvme.sector_size
+        && connected.capacity == nvme.capacity;
+    if same {
+        return Ok(());
+    }
+    Err(format!(
+        "mappings: the attach connected {}, the checked read records {}",
+        bound(
+            &connected.address,
+            record.kind(),
+            &connected.serial,
+            connected.nsid,
+            connected.pci,
+            (connected.sector_size, connected.capacity),
+        ),
+        bound(
+            &nvme.bdf,
+            nvme.kind,
+            &nvme.serial,
+            nvme.nsid,
+            nvme.pci,
+            (nvme.sector_size, nvme.capacity),
+        ),
+    ))
+}
+
+fn rebound(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
+    match lock.mappings() {
+        Ok(mappings) if mappings.nvme.as_ref() == Some(nvme) => Ok(()),
+        Ok(_) => Err("mappings: the binding differs from the checked read".to_owned()),
+        Err(error) => Err(format!("mappings: {error:?}")),
+    }
 }
 
 fn printed(out: &mut dyn Write, text: &dyn Display) -> Result<(), String> {

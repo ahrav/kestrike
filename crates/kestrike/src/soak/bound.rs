@@ -1,9 +1,10 @@
-use std::io::{Read as _, Write};
+use std::io::Write;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{Closed, Soak, SoakConfig, SoakFailure};
-use crate::bind::{Host, NvmeBinding, OwnerLock};
+use crate::bind::{Host, NvmeBinding, OwnerLock, private_canonical};
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
@@ -246,11 +247,7 @@ pub(super) fn current_cpu() -> Option<u32> {
 }
 
 pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
-    let mut text = String::new();
-    stat.take(STAT_BYTES + 1).read_to_string(&mut text).ok()?;
-    if u64::try_from(text.len()).ok()? > STAT_BYTES {
-        return None;
-    }
+    let text = Host::bounded(stat, STAT_BYTES)?;
     let (_, after_name) = text.rsplit_once(')')?;
     after_name.split_whitespace().nth(36)?.parse().ok()
 }
@@ -538,11 +535,18 @@ pub fn soak_bound<W: Write>(
         &bound,
         receipt,
     )?;
-    let finished = env
-        .finish(&watchdog)
-        .map_err(|error| format!("environment finish: {error:?}"))
-        .and_then(|()| release(arena));
+    let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished)
+}
+
+pub(super) fn torn_down<E: std::fmt::Debug>(
+    watchdog: Watchdog,
+    finish: impl FnOnce(&Watchdog) -> Result<(), E>,
+    release: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let finished = finish(&watchdog).map_err(|error| format!("environment finish: {error:?}"));
+    drop(watchdog);
+    finished.and_then(|()| release())
 }
 
 /// The returned lock guards the parent of `mappings`: a 0700 directory of the current user, outside `/run` and
@@ -558,13 +562,22 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
             mappings.display()
         ));
     }
-    let state = mappings.parent().ok_or("a state directory")?;
-    let lock = OwnerLock::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
-    lock.check_authority_directory().map_err(|error| {
+    let state = match mappings.parent().ok_or("a state directory")? {
+        current if current.as_os_str().is_empty() => Path::new("."),
+        state => state,
+    };
+    let refused = |error: &dyn std::fmt::Debug| {
         format!(
             "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
         )
-    })?;
+    };
+    let owner = std::fs::metadata("/proc/self")
+        .map_err(|error| refused(&error.kind()))?
+        .uid();
+    let state = private_canonical(state, owner).map_err(|component| refused(&component))?;
+    let lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    lock.check_authority_directory()
+        .map_err(|error| refused(&error))?;
     Ok(lock)
 }
 

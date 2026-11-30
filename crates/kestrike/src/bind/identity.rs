@@ -31,7 +31,7 @@ use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
-use super::host::{Host, device_number, is_cache_volume, serial_of};
+use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
 
@@ -1583,7 +1583,7 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
-        Self::read(&self.proc.join("self/mounts"))
+        Self::read_within(&self.proc.join("self/mounts"), MOUNT_TABLE_BYTES)
             .ok_or_else(|| io::Error::other("the mount table is unreadable"))
     }
 
