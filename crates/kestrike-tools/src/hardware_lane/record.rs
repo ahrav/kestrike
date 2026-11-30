@@ -7,8 +7,9 @@
 //! Each rule uses only its arguments and returns a value or a sentence. The rules read decoded values
 //! with Python's semantics: a set keeps the first member of each group of equal members, and a sort
 //! orders numbers by value and strings by code point. Where Python raises on a value (a missing key, a
-//! keyed read on a truthy non-object, or a value that Python rejects during iteration, hashing, sorting
-//! or path joining), the rule returns a [`Text`] fault that names the member read.
+//! keyed read on a non-object, which for a rule that first reads `value or {}` is a truthy one, or a
+//! value that Python rejects during iteration, hashing, sorting or path joining), the rule returns a
+//! [`Text`] fault that names the member read.
 
 use std::borrow::Cow;
 
@@ -221,9 +222,10 @@ pub fn mappings_path(inputs: &Object) -> Result<Option<Value>, Text> {
 }
 
 /// Whether a case's recorded `mappings` names the file its `inputs` point at by its path, digest and
-/// format together. The four tests run in order, and each runs only where every earlier one holds: the
-/// recorded `path` equals the [`mappings_path`] of `inputs`, where `inputs` that are falsy or no object
-/// read as the empty object; `path` is a string that starts with `/`; `sha256` is exactly 64 of
+/// format together. The five tests run in order, and each runs only where every earlier one holds:
+/// `mappings` is an object; the recorded `path` equals the [`mappings_path`] of `inputs`, where `inputs`
+/// that are falsy or no object read as the empty object; `path` is a string that starts with `/`;
+/// `sha256` is exactly 64 of
 /// `0-9a-f`; and `format` is [`MAPPINGS_FORMAT`].
 ///
 /// # Errors
@@ -283,7 +285,8 @@ pub fn acknowledged_exchange(entry: &Object) -> Result<bool, Text> {
 /// The untracked files that stand outside the artifacts directory, both relative to the checkout:
 /// `['unrecorded']` unless `untracked` is an array and `artifacts` a string; every entry of `untracked`
 /// where the parts of `artifacts` are none or start with `..`; else each entry whose leading parts
-/// differ from the parts of `artifacts`. The parts are those of a pure POSIX path, as [`parts`] gives.
+/// differ from the parts of `artifacts`. Absolute paths start with a root part (`/` or `//`); the
+/// remaining parts, or all parts of a relative path, are names with empty and `.` names dropped.
 ///
 /// # Errors
 ///
@@ -439,8 +442,8 @@ pub fn manifest_refusal(name: &Text, row: &Object, profile: &Object) -> Result<O
 ///
 /// # Errors
 ///
-/// The function returns `Err` where [`manifest_refusal`] and [`envelope_gaps`] do, and if the profile
-/// runs on `row` and `row` has no `machine`.
+/// The function returns `Err` where [`manifest_refusal`] or, on a host of the row's machine,
+/// [`envelope_gaps`] does, and if the profile runs on `row` and `row` has no `machine`.
 pub fn platform_defect(
     name: &Text,
     row: &Object,

@@ -619,8 +619,8 @@ fn fault<T: std::fmt::Debug>(result: Result<T, Text>) -> String {
     result.expect_err("the rule faults").to_string()
 }
 
-/// Missing-member faults name the missing key. Type mismatches report the encountered kind and the
-/// operation that required another type.
+/// A missing member's fault names the key. A type mismatch's fault names the kind found, or the two
+/// items that do not sort, and the operation that needed another type.
 #[test]
 fn a_fault_names_the_member_and_the_kind() {
     assert_eq!(
