@@ -123,7 +123,7 @@ pub(crate) fn arena(
     shape: &Shape,
     platform: TestPlatform,
 ) -> Result<BufferArena<TestPlatform>, Refused> {
-    catch_unwind(AssertUnwindSafe(|| shape.arena(platform))).map_err(|_| Refused::new("arena"))
+    (shape.try_arena(platform)).map_err(|why| Refused::new(format!("arena {why}")))
 }
 
 pub(crate) fn unbound(env: Environment) -> Result<(), String> {

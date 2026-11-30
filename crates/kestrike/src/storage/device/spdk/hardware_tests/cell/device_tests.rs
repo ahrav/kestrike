@@ -83,6 +83,7 @@ fn a_refused_session_draw_and_a_refused_arena_are_values() {
         ..shape()
     };
     let refused = arena(&oversized, TestPlatform::heap(4096)).err();
-    assert_eq!(refused, Some(Refused::new("arena")));
+    let named = Refused::new("arena concurrency: the buffer pools");
+    assert_eq!(refused, Some(named));
     assert!(arena(&shape(), TestPlatform::heap(4096)).is_ok());
 }
