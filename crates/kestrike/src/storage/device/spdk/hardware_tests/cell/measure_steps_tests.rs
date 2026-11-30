@@ -34,6 +34,7 @@ fn device(inputs: &Inputs, step: Binding) -> Device {
         size: inputs.bytes + 4096,
         step,
         bound: None,
+        resolved: None,
         boot: "the boot".to_owned(),
     }
 }
@@ -144,6 +145,12 @@ fn the_store_is_advanced_past_the_last_session_of_the_run() {
     assert_eq!(next.get(), 3);
     assert!(!advanced(|| Some(2), 2, 8));
     assert!(!advanced(|| None, 2, 8));
+    let draws = Cell::new(0);
+    let refused = || {
+        draws.set(draws.get() + 1);
+        None
+    };
+    assert!(!advanced(refused, 2, 8) && draws.get() == 1);
     assert!(!advanced(rising, 20, 8));
     assert_eq!(next.get(), 11);
 }
@@ -617,6 +624,12 @@ fn the_samples_are_published_under_the_owner_lock_with_their_digest() {
     let held = state::read(dir, "cell-samples").unwrap();
     assert_eq!(held.as_deref(), Some(SAMPLES));
     assert!(OwnerLock::acquire(dir).is_err());
+    let entry = dir.join("cell-samples");
+    std::fs::remove_file(&entry).unwrap();
+    symlink("/nonexistent/samples", &entry).unwrap();
+    let (lock, unwritten) = published(dir, SAMPLES, Some(lock));
+    assert!(lock.is_some() && unwritten.is_none());
+    assert!(entry.symlink_metadata().is_err());
     drop(lock);
     assert!(persisted(dir).is_ok());
     assert!(persisted(&dir.join("absent/below")).is_err());

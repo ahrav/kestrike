@@ -20,8 +20,8 @@ use super::state;
 use super::tape::Tape;
 use super::tools::{MEASURES, TAPE, judged, sha256_of, sha256_through, taped};
 use crate::bind::{
-    BindError, BindRequest, Binder, DeviceRequest, Host, Mappings, MappingsError, NvmeBinding,
-    OwnerLock, SysfsKernel, VfioPosture, WcManifest, mappings_path, prepare_state_dir,
+    BindError, BindRequest, Binder, Controller, DeviceRequest, Host, Mappings, MappingsError,
+    NvmeBinding, OwnerLock, SysfsKernel, VfioPosture, WcManifest, mappings_path, prepare_state_dir,
 };
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
@@ -119,6 +119,7 @@ pub(crate) struct Device {
     pub(crate) size: u64,
     pub(crate) step: Binding,
     pub(crate) bound: Option<NvmeBinding>,
+    pub(crate) resolved: Option<Controller>,
     pub(crate) boot: String,
 }
 
@@ -178,6 +179,7 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
             size: nvme.capacity,
             step: Binding::Reuse,
             bound: Some(nvme.clone()),
+            resolved: None,
             boot,
         });
     }
@@ -204,7 +206,8 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
         namespace,
         size: controller.capacity,
         step,
-        bound: None,
+        bound: held.map(|(nvme, _)| nvme.clone()),
+        resolved: Some(controller),
         boot,
     })
 }
@@ -451,7 +454,14 @@ pub(crate) enum Stopped {
 }
 
 pub(crate) fn advanced(mut draw: impl FnMut() -> Option<u64>, last: u64, tries: usize) -> bool {
-    (0..tries).any(|_| draw().is_some_and(|session| session > last))
+    for _ in 0..tries {
+        match draw() {
+            Some(session) if session > last => return true,
+            Some(_) => {}
+            None => return false,
+        }
+    }
+    false
 }
 
 fn tenures(
@@ -538,7 +548,8 @@ fn driven(
     let last = ran.opens.iter().filter_map(|open| open.session).max();
     let behind = last.is_some_and(|last| {
         let tries = usize::try_from(last).map_or(usize::MAX, |last| last.saturating_add(2));
-        !advanced(|| drawn(&mut lock), last, tries)
+        let timely = || clock_us().filter(|now| *now < plan.limit_us);
+        !advanced(|| timely().and_then(|_| drawn(&mut lock)), last, tries)
     });
     let stopped = match finish(env, arena) {
         Ok(()) if behind => {
@@ -740,9 +751,13 @@ pub(crate) fn published(
     held: Option<OwnerLock>,
 ) -> (Option<OwnerLock>, Option<String>) {
     let lock = held.or_else(|| OwnerLock::acquire(state).ok());
-    let written = (lock.as_ref())
-        .and_then(|_| state::publish(state, super::record::SAMPLES, text.as_bytes()).ok());
-    (lock, written.map(|()| sha256_of(text.as_bytes())))
+    let name = super::record::SAMPLES;
+    let written = (lock.as_ref()).map(|_| state::publish(state, name, text.as_bytes()));
+    if matches!(written, Some(Err(_))) {
+        let _ = state::remove(state, name);
+    }
+    let digest = matches!(written, Some(Ok(()))).then(|| sha256_of(text.as_bytes()));
+    (lock, digest)
 }
 
 pub(crate) fn guarded(
