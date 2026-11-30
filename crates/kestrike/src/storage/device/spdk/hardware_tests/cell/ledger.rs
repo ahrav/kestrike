@@ -107,23 +107,46 @@ impl Ledger {
 pub(crate) struct Book {
     file: File,
     next: u64,
+    keys: u64,
+    failed: bool,
 }
 
 impl Book {
+    pub(crate) fn over(file: File, keys: u64) -> Self {
+        Self {
+            file,
+            next: 0,
+            keys,
+            failed: false,
+        }
+    }
+
+    fn locked(file: &File) -> Result<(), String> {
+        file.try_lock()
+            .map_err(|error| format!("the ledger has another writer: {error:?}"))
+    }
+
     pub(crate) fn create(dir: &Path, header: &Header) -> Result<Self, String> {
         let failed = |error: std::io::Error| format!("the ledger: {:?}", error.kind());
+        if header.form != FORM {
+            return Err("the ledger's header is of another form".to_owned());
+        }
         let mut file = OpenOptions::new()
             .append(true)
             .create_new(true)
             .mode(0o600)
             .open(dir.join(LEDGER))
             .map_err(failed)?;
+        Self::locked(&file)?;
+        if file.metadata().map_err(failed)?.len() != 0 {
+            return Err("the ledger gained a writer during its creation".to_owned());
+        }
         let line = serde_json::to_string(header).map_err(|error| error.to_string())?;
         file.write_all(format!("{line}\n").as_bytes())
             .and_then(|()| file.sync_all())
             .and_then(|()| state::sync_directory(dir))
             .map_err(failed)?;
-        Ok(Self { file, next: 0 })
+        Ok(Self::over(file, header.keys))
     }
 
     /// Opens a standing ledger once, reads it through that descriptor and truncates the file at its last line feed. Returns `None` for an absent ledger.
@@ -139,6 +162,7 @@ impl Book {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(failed(error)),
         };
+        Self::locked(&file)?;
         let meta = file.metadata().map_err(failed)?;
         if !meta.file_type().is_file() || meta.len() > MAX_LEDGER {
             return Err("the ledger is no regular file of a ledger's size".to_owned());
@@ -147,7 +171,11 @@ impl Book {
         file.read_to_string(&mut text).map_err(failed)?;
         if !text.contains('\n') {
             let line = serde_json::to_string(expected).map_err(|error| error.to_string())?;
-            text = format!("{line}\n");
+            let line = format!("{line}\n");
+            if !line.starts_with(&text) {
+                return Err("the ledger holds no header line of this exercise".to_owned());
+            }
+            text = line;
             file.set_len(0)
                 .and_then(|()| file.seek(SeekFrom::Start(0)))
                 .and_then(|_| file.write_all(text.as_bytes()))
@@ -161,8 +189,11 @@ impl Book {
                 .map_err(failed)?;
         }
         file.seek(SeekFrom::End(0)).map_err(failed)?;
-        let next = ledger.lines.len() as u64;
-        Ok(Some((ledger, Self { file, next })))
+        file.sync_all().map_err(failed)?;
+        state::sync_directory(dir).map_err(failed)?;
+        let mut book = Self::over(file, ledger.header.keys);
+        book.next = ledger.lines.len() as u64;
+        Ok(Some((ledger, book)))
     }
 
     pub(crate) fn append(
@@ -172,6 +203,12 @@ impl Book {
         version: u64,
         session: u64,
     ) -> Result<Line, String> {
+        if self.failed {
+            return Err("the ledger's earlier write or sync failed".to_owned());
+        }
+        if key >= self.keys || version == 0 {
+            return Err("the ledger holds no line of that key or version".to_owned());
+        }
         let wire = Wire {
             seq: self.next,
             op: match op {
@@ -185,9 +222,12 @@ impl Book {
             session,
         };
         let line = serde_json::to_string(&wire).map_err(|error| error.to_string())?;
-        (self.file.write_all(format!("{line}\n").as_bytes()))
-            .and_then(|()| self.file.sync_data())
-            .map_err(|error| format!("the ledger: {:?}", error.kind()))?;
+        let written = (self.file.write_all(format!("{line}\n").as_bytes()))
+            .and_then(|()| self.file.sync_data());
+        if let Err(error) = written {
+            self.failed = true;
+            return Err(format!("the ledger: {:?}", error.kind()));
+        }
         self.next += 1;
         Ok(Line {
             seq: wire.seq,

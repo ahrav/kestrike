@@ -546,7 +546,11 @@ fn a_successor_alone_answers_hits_behind_its_open() {
     let before = former.filled(&mut old, End::Clean);
     let after = successor.filled(&mut new, End::Clean);
     assert!(after.session > before.session);
-    let (theirs, _) = former.ledger();
+    let (mut theirs, _) = former.ledger();
+    let once = pattern();
+    theirs
+        .lines
+        .retain(|line| once.fate(line.key) == Fate::Once);
     let (_, result) =
         successor.checked(&mut new, Event::Successor, Some((&before, &theirs)), plain);
     assert!(verdict(&result).0, "{result:?}");
@@ -602,6 +606,9 @@ fn fill_ends_where_the_owner_refuses_and_check_where_no_owner_answers() {
     assert!(serial_held(cycle.dir(), &foreign).is_err());
     foreign = cycle.base.clone();
     foreign.bytes += 4096;
+    assert!(serial_held(cycle.dir(), &foreign).is_err());
+    foreign = cycle.base.clone();
+    foreign.device = "/dev/nvme2n1".into();
     assert!(serial_held(cycle.dir(), &foreign).is_err());
     assert_eq!(
         serial_held(cycle.dir(), &cycle.base).unwrap(),
@@ -845,6 +852,11 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     );
     let second = noted(2, Opened::Cold, false);
     assert_eq!(clean(dir, 2, &second, base), Ok(false));
+    for status in [2, -1] {
+        cycle.publish("end", 1, &end_record(1, status));
+        assert!(end_status(dir, 1).is_err(), "status {status}");
+        assert!(clean(dir, 2, &second, base).is_err(), "status {status}");
+    }
     cycle.publish("end", 1, &end_record(1, 0));
     assert_eq!(clean(dir, 2, &second, base), Ok(true));
     noted(2, Opened::Refused, false);
@@ -866,4 +878,32 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     assert!(clean(dir, 3, &third, base).is_err(), "another form");
     std::fs::write(dir.join("cell-start.007"), "").unwrap();
     assert_eq!(last_start(dir).unwrap(), 0);
+}
+
+#[test]
+fn a_foreign_answer_to_the_read_behind_a_refill_ends_check_with_no_result() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let (dropped, ()) = cycle.tenure(&mut rig, End::Dropped, |_| ());
+    assert_eq!(dropped.open, Opened::Warm);
+    state::remove(cycle.dir(), state::OWNER).unwrap();
+    let refilled = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&refilled);
+    let (admitted, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, reply: &mut Reply| match request.op {
+                Op::Fill => seen.set(true),
+                Op::Get if seen.get() => reply.replied = Replied::Foreign,
+                _ => {}
+            },
+        })
+    });
+    assert_eq!((admitted.open, admitted.owner_file), (Opened::Cold, false));
+    assert!(refilled.get());
+    assert_eq!(
+        result,
+        Err("the owner is of another run or cycle".to_owned())
+    );
 }

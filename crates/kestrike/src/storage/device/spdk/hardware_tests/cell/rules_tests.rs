@@ -116,6 +116,7 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
     answers[skipped as usize] = Answer::Miss;
     assert_eq!(judged(&answers, &warm, Event::Plain, None), Some("3"));
     answers[judged_key] = held;
+    let lost = answers.clone();
     assert_eq!(
         judged(&answers, &warm, Event::Plain, None),
         None,
@@ -174,6 +175,38 @@ fn the_rules_judge_a_hit_of_the_unjudged_key_and_rules_5_and_6_each_clause() {
         peer: Some((&peer, &theirs)),
     };
     assert_eq!(case.verdict(), Some("6"), "rule 2 holds over both ledgers");
+    let again = ledger_of(vec![Line {
+        session: session(3, 4),
+        ..fill
+    }]);
+    let mut case = Case {
+        ledger: &again,
+        ..case
+    };
+    assert_eq!(case.verdict(), Some("6"), "a later fill clears no cover");
+    let filled_only = ledger_of(vec![fill]);
+    case.peer = Some((&peer, &filled_only));
+    assert_eq!(case.verdict(), None);
+
+    let mut lines = first.lines.clone();
+    lines.push(Line {
+        seq: KEYS,
+        op: Op::Fill,
+        key: skipped,
+        version: 1,
+        session: session(3, 2),
+    });
+    let refilled = ledger_of(lines);
+    let case = Case {
+        pattern: &pattern,
+        ledger: &refilled,
+        open: &warm,
+        clean: true,
+        answers: &lost,
+        event: Event::Plain,
+        peer: None,
+    };
+    assert_eq!(case.verdict(), Some("3"), "a recorded refill ends the skip");
 }
 
 #[test]
@@ -248,6 +281,61 @@ fn the_ledger_is_read_strictly_and_drops_a_torn_last_line() {
     std::os::unix::fs::symlink(dir.join("elsewhere"), &path).unwrap();
     assert!(Book::open(dir, &header).is_err());
     assert!(Book::create(dir, &header).is_err());
+}
+
+#[test]
+fn the_ledger_has_one_writer_and_refuses_what_its_reader_refuses() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let header = Header::new("made-run-1", 4, SEED, 12);
+    let path = dir.join(LEDGER);
+    let foreign = Header {
+        form: 2,
+        ..header.clone()
+    };
+    assert!(Book::create(dir, &foreign).is_err());
+    assert!(!path.exists(), "a foreign form creates no ledger");
+    let mut book = Book::create(dir, &header).unwrap();
+    assert!(Book::open(dir, &header).is_err(), "a created book is live");
+    assert!(book.append(Op::Fill, 12, 1, 77).is_err());
+    assert!(book.append(Op::Fill, 3, 0, 77).is_err());
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(before.iter().filter(|byte| **byte == b'\n').count(), 1);
+    assert_eq!(book.append(Op::Fill, 11, 1, 77).unwrap().seq, 0);
+    drop(book);
+    let (_, mut book) = Book::open(dir, &header).unwrap().unwrap();
+    assert!(Book::open(dir, &header).is_err(), "a reopened book is live");
+    assert!(Book::create(dir, &header).is_err());
+    assert_eq!(book.append(Op::Invalidate, 11, 1, 78).unwrap().seq, 1);
+    drop(book);
+    let (ledger, book) = Book::open(dir, &header).unwrap().unwrap();
+    let rows: Vec<(u64, Op, u64)> = (ledger.lines.iter())
+        .map(|line| (line.seq, line.op, line.session))
+        .collect();
+    assert_eq!(rows, [(0, Op::Fill, 77), (1, Op::Invalidate, 78)]);
+    drop(book);
+
+    let other = serde_json::to_string(&Header::new("made-run-2", 4, SEED, 12)).unwrap();
+    std::fs::write(&path, &other).unwrap();
+    assert!(Book::open(dir, &header).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+    let own = serde_json::to_string(&header).unwrap();
+    for torn in ["", &own[..9]] {
+        std::fs::write(&path, torn).unwrap();
+        let (ledger, mut book) = Book::open(dir, &header).unwrap().unwrap();
+        assert!(ledger.lines.is_empty());
+        assert_eq!(book.append(Op::Fill, 3, 1, 77).unwrap().seq, 0);
+    }
+
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let mut book = Book::over(full, 12);
+    let first = book.append(Op::Fill, 3, 1, 77).unwrap_err();
+    let second = book.append(Op::Fill, 3, 1, 77).unwrap_err();
+    assert!(!first.contains("earlier"), "{first}");
+    assert!(second.contains("earlier"), "{second}");
 }
 
 #[test]
