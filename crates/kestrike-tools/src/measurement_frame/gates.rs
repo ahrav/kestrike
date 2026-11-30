@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock};
 use regex::Regex;
 
 use super::lister::{Declaration, rust_declarations};
-use super::manifest::{Roots, manifest_roots};
+use super::manifest::{Roots, STACK, decode, on_stack};
 use super::patterns::PATHED;
 use super::repository::{Sources, Tracked, tracked};
 use crate::classes::compiled;
@@ -91,14 +91,42 @@ impl Place {
     }
 }
 
-/// The script raises `RecursionError` on a chain of 493 modules and answers on one of 492 (Python
-/// 3.9.25, recursion limit 1000).
 const DEPTH: usize = 512;
+
+impl Walk<'_> {
+    fn entered(&self, target: &Place, below: Option<&Trail<'_>>) -> Result<(), Refusal> {
+        let came: Vec<&Place> = files(below).collect();
+        if came.len() >= DEPTH {
+            return Err(Refusal::fault(text!(
+                "the walk above ",
+                self.relative(came[came.len() - 1])?,
+                " is deeper than ",
+                DEPTH,
+                " modules"
+            )));
+        }
+        let repeated = came
+            .iter()
+            .position(|file| *file == target)
+            .is_some_and(|visit| {
+                came[..=visit]
+                    .iter()
+                    .all(|file| came[visit + 1..].contains(file))
+            });
+        if repeated {
+            return Err(Refusal::fault(text!(
+                "the walk meets ",
+                self.relative(target)?,
+                " again through the same files"
+            )));
+        }
+        Ok(())
+    }
+}
 
 struct Trail<'t> {
     file: &'t Place,
     below: Option<&'t Trail<'t>>,
-    depth: usize,
 }
 
 fn files<'t>(trail: Option<&'t Trail<'t>>) -> impl Iterator<Item = &'t Place> {
@@ -113,8 +141,7 @@ struct Walk<'s> {
 
 impl Walk<'_> {
     fn names(&self, directory: &Place) -> Option<&BTreeSet<Text>> {
-        let key = directory.under(&self.root)?;
-        self.listed.get(&Text::from_os(OsStr::from_bytes(&key)))
+        names_in(&self.listed, &self.root, directory)
     }
 
     fn relative(&self, path: &Place) -> Result<Text, Refusal> {
@@ -153,7 +180,12 @@ impl Walk<'_> {
             .is_some_and(|names| names.contains(&name)))
     }
 
-    fn read(&self, path: &Place, what: &str) -> Result<Vec<u8>, Refusal> {
+    fn read(&self, path: &Place, what: &'static str) -> Result<Vec<u8>, Refusal> {
+        #[cfg(test)]
+        READS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((self.root.path(), path.path(), what));
         read_file(
             &path.path(),
             Form::Path,
@@ -171,6 +203,15 @@ impl Walk<'_> {
             (Kind::Fault, _) => error,
         }
     }
+}
+
+fn names_in<'l>(
+    listed: &'l Tracked,
+    root: &Place,
+    directory: &Place,
+) -> Option<&'l BTreeSet<Text>> {
+    let key = directory.under(root)?;
+    listed.get(&Text::from_os(OsStr::from_bytes(&key)))
 }
 
 fn absent(error: &io::Error) -> bool {
@@ -218,15 +259,15 @@ fn declares_path(text: &Text, name: &[u8]) -> bool {
 }
 
 impl Walk<'_> {
-    fn roots(&self, directory: &Place) -> Result<Option<Roots>, Refusal> {
+    fn roots(&self, directory: &Place) -> Result<Roots, Refusal> {
         let manifest = directory.joined(b"Cargo.toml");
         if !self.held(&manifest)? {
-            return Ok(None);
+            return Ok(Roots::none());
         }
         let data = self
             .read(&manifest, "manifest")
             .map_err(|error| self.wrapped("its manifest ", &manifest, error))?;
-        manifest_roots(&String::from_utf8_lossy(&data)).map(Some)
+        Ok(decode(&String::from_utf8_lossy(&data)))
     }
 
     fn matched_once(&self, directory: &Place, places: &[String], inner: &[u8]) -> bool {
@@ -252,7 +293,7 @@ impl Walk<'_> {
             if !is_crate_root(&inner) {
                 continue;
             }
-            let roots = self.roots(directory)?.unwrap_or_else(Roots::none);
+            let roots = self.roots(directory)?;
             let root = if inner == b"src/lib.rs" {
                 roots.library()
             } else {
@@ -274,29 +315,7 @@ impl Walk<'_> {
     }
 
     fn gates(&mut self, target: &Place, below: Option<&Trail<'_>>) -> Result<bool, Refusal> {
-        if below.is_some_and(|trail| trail.depth >= DEPTH) {
-            let start = files(below).last().unwrap_or(target);
-            return Err(Refusal::fault(text!(
-                "the walk above ",
-                self.relative(start)?,
-                " is deeper than ",
-                DEPTH,
-                " modules"
-            )));
-        }
-        let mut seen: Vec<&Place> = files(below).collect();
-        seen.reverse();
-        let repeated = (0..seen.len()).any(|at| {
-            seen[at] == target && seen[at..].iter().all(|file| seen[..at].contains(file))
-        });
-        drop(seen);
-        if repeated {
-            return Err(Refusal::fault(text!(
-                "the walk meets ",
-                self.relative(target)?,
-                " again through the same files"
-            )));
-        }
+        self.entered(target, below)?;
         if self.rooted(target)? {
             return Ok(false);
         }
@@ -309,7 +328,6 @@ impl Walk<'_> {
         let walked = Trail {
             file: target,
             below,
-            depth: below.map_or(1, |trail| trail.depth + 1),
         };
         let candidates = [
             directory.joined(b"mod.rs"),
@@ -327,10 +345,12 @@ impl Walk<'_> {
         }
         let mut gates = Vec::new();
         for parent in &parents {
-            let data = self
-                .read(parent, "source")
-                .map_err(|error| self.wrapped("its parent module ", parent, error))?;
-            let rows = self.declarations(parent, &data)?;
+            let rows = {
+                let data = self
+                    .read(parent, "source")
+                    .map_err(|error| self.wrapped("its parent module ", parent, error))?;
+                self.declarations(parent, &data)?
+            };
             for row in rows.iter() {
                 if *row.kind() != "module" || !declares_module(row.text().as_bytes(), &name) {
                     continue;
@@ -344,7 +364,7 @@ impl Walk<'_> {
         }
         if gates.iter().all(|gate| *gate)
             && target.name() != b"mod.rs"
-            && !self.beside(target, &walked, below, &mut gates)?
+            && !self.beside(&walked, &mut gates)?
         {
             return Ok(false);
         }
@@ -375,30 +395,26 @@ impl Walk<'_> {
 }
 
 impl Walk<'_> {
-    fn beside(
-        &mut self,
-        target: &Place,
-        walked: &Trail<'_>,
-        below: Option<&Trail<'_>>,
-        gates: &mut Vec<bool>,
-    ) -> Result<bool, Refusal> {
+    fn beside(&mut self, walked: &Trail<'_>, gates: &mut Vec<bool>) -> Result<bool, Refusal> {
+        let target = walked.file;
         let folder = target.parent();
-        let siblings: Vec<Text> = match (target.below(&self.root), self.names(&folder)) {
-            (Some(_), Some(names)) => names
-                .iter()
-                .filter(|name| name.ends_with(&Text::from(".rs")))
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        };
+        let listed = Arc::clone(&self.listed);
+        let names = target
+            .below(&self.root)
+            .and_then(|_| names_in(&listed, &self.root, &folder));
+        let rust = Text::from(".rs");
         let mut unplaced = None;
-        for sibling in siblings {
+        for sibling in names
+            .into_iter()
+            .flatten()
+            .filter(|name| name.ends_with(&rust))
+        {
             let Some(sibling) = sibling.to_os() else {
                 continue;
             };
             let beside = folder.joined(sibling.as_bytes());
             if beside == *target
-                || files(below).any(|file| *file == beside)
+                || files(walked.below).any(|file| *file == beside)
                 || !self.held(&beside)?
             {
                 continue;
@@ -453,23 +469,16 @@ impl Walk<'_> {
 }
 
 pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusal> {
-    std::thread::scope(|scope| {
-        let walker = std::thread::Builder::new()
-            .stack_size(WALK_STACK)
-            .spawn_scoped(scope, || walked(sources, target))
-            .map_err(|error| {
-                Refusal::fault(text!(
-                    "the walk's thread does not start: ",
-                    error.to_string()
-                ))
-            })?;
-        walker
-            .join()
-            .map_err(|panic| std::panic::resume_unwind(panic))?
-    })
+    on_stack(WALK_STACK + STACK, "the walk's thread", || {
+        walked(sources, target)
+    })?
 }
 
 const WALK_STACK: usize = 16 << 20;
+
+#[cfg(test)]
+static READS: std::sync::Mutex<Vec<(PathBuf, PathBuf, &'static str)>> =
+    std::sync::Mutex::new(Vec::new());
 
 fn walked(sources: &mut Sources, target: &Path) -> Result<bool, Refusal> {
     let listed = tracked(sources)?;

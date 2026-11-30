@@ -54,36 +54,37 @@ impl Roots {
 ///
 /// `manifest_roots` returns a fault if spawning the reader thread fails.
 pub fn manifest_roots(manifest: &str) -> Result<Roots, Refusal> {
+    on_stack(STACK, "the manifest's reader thread", || decode(manifest))
+}
+
+pub(super) fn on_stack<T: Send>(
+    stack: usize,
+    subject: &str,
+    work: impl FnOnce() -> T + Send,
+) -> Result<T, Refusal> {
     std::thread::scope(|scope| {
-        let reader = std::thread::Builder::new()
-            .stack_size(STACK)
-            .spawn_scoped(scope, || read(manifest))
+        let worker = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn_scoped(scope, work)
             .map_err(|error| {
-                Refusal::fault(text!(
-                    "the manifest's reader thread does not start: ",
-                    error.to_string()
-                ))
+                Refusal::fault(text!(subject, " does not start: ", error.to_string()))
             })?;
-        reader
+        Ok(worker
             .join()
-            .map_err(|panic| std::panic::resume_unwind(panic))
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 
-const STACK: usize = 64 << 20;
+pub(super) const STACK: usize = 64 << 20;
 
-fn read(manifest: &str) -> Roots {
+pub(super) fn decode(manifest: &str) -> Roots {
     if manifest.starts_with('\u{feff}') {
         return Roots::none();
     }
     let Ok(document) = DeTable::parse(manifest) else {
         return Roots::none();
     };
-    if !document
-        .get_ref()
-        .values()
-        .all(|value| integers(value.get_ref()))
-    {
+    if !integers(document.get_ref()) {
         return Roots::none();
     }
     let document = document.get_ref();
@@ -119,10 +120,6 @@ fn read(manifest: &str) -> Roots {
         Some(_) => None,
     };
     let tables = tables.unwrap_or_default();
-    let text = |table: &DeTable<'_>, key: &str| match table.get(key).map(|value| value.get_ref()) {
-        Some(DeValue::String(value)) => Some(value.to_string()),
-        _ => None,
-    };
     let named = tables
         .iter()
         .filter_map(|table| text(table, "path"))
@@ -133,12 +130,12 @@ fn read(manifest: &str) -> Roots {
     let own = package
         .and_then(|package| text(package, "name"))
         .filter(|own| !own.is_empty());
-    let mut given: BTreeMap<String, usize> = BTreeMap::new();
-    for name in tables.iter().filter_map(|table| text(table, "name")) {
-        *given.entry(name).or_default() += 1;
-    }
     let mut inferred = BTreeSet::new();
     if let Some(own) = own {
+        let mut given: BTreeMap<&str, usize> = BTreeMap::new();
+        for name in tables.iter().filter_map(|table| text(table, "name")) {
+            *given.entry(name).or_default() += 1;
+        }
         inferred = tables
             .iter()
             .filter(|table| !table.contains_key("path"))
@@ -165,11 +162,23 @@ fn read(manifest: &str) -> Roots {
     }
 }
 
+fn text<'t>(table: &'t DeTable<'_>, key: &str) -> Option<&'t str> {
+    match table.get(key).map(|value| value.get_ref()) {
+        Some(DeValue::String(value)) => Some(value.as_ref()),
+        _ => None,
+    }
+}
+
 /// `DeTable::parse` keeps an integer's digits as text unchecked: `integers` holds where each integer
 /// of `value` has at least one digit and every digit is ASCII in its radix, as TOML's grammar asks.
-fn integers(value: &DeValue<'_>) -> bool {
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
+fn integers<'v, 'i>(value: &'v DeTable<'i>) -> bool {
+    let mut pending: Vec<Box<dyn Iterator<Item = &'v DeValue<'i>> + 'v>> =
+        vec![Box::new(value.values().map(|item| item.get_ref()))];
+    while let Some(items) = pending.last_mut() {
+        let Some(value) = items.next() else {
+            pending.pop();
+            continue;
+        };
         match value {
             DeValue::Integer(integer) => {
                 let text = integer.as_str();
@@ -182,8 +191,12 @@ fn integers(value: &DeValue<'_>) -> bool {
                     return false;
                 }
             }
-            DeValue::Array(items) => pending.extend(items.iter().map(|item| item.get_ref())),
-            DeValue::Table(table) => pending.extend(table.values().map(|item| item.get_ref())),
+            DeValue::Array(items) => {
+                pending.push(Box::new(items.iter().map(|item| item.get_ref())))
+            }
+            DeValue::Table(table) => {
+                pending.push(Box::new(table.values().map(|item| item.get_ref())));
+            }
             _ => {}
         }
     }
