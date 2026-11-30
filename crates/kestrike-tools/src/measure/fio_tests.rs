@@ -314,14 +314,28 @@ fn an_absent_percentile_is_refused() {
 }
 
 #[test]
-fn a_rate_job_of_no_runtime_prints_no_line_and_says_so() {
+fn a_rate_job_of_no_runtime_is_refused() {
     let text = nth(OUTPUT, "\"runtime\" : 1001", 0, "\"runtime\" : 0");
-    let verdict = judge(&made(), text.as_bytes()).expect("judged");
-    assert_eq!(verdict.lines().len(), 6);
-    assert_eq!(
-        verdict.notes(),
-        ["raw-write-rate: job write-rate reports a runtime of 0 ms"]
-    );
+    assert_eq!(refused(&text), Refusal::Runtime("write-rate"));
+}
+
+#[test]
+fn a_filename_that_names_no_one_device_is_refused() {
+    let device = "\"filename\" : \"/dev/made\"";
+    for name in ["\"\"", "\"/dev/a:/dev/b\""] {
+        let text = OUTPUT.replacen(device, &format!("\"filename\" : {name}"), 1);
+        assert_eq!(refused(&text), Refusal::Device, "{name}");
+    }
+    let absent = OUTPUT.replacen(&format!("{device},"), "", 1);
+    assert_eq!(refused(&absent), Refusal::Device);
+    let escaped = OUTPUT.replacen(device, "\"filename\" : \"/dev/a\\\\:b\"", 1);
+    assert!(judge(&made(), escaped.as_bytes()).is_ok());
+}
+
+#[test]
+fn a_prefill_that_wrote_less_than_the_span_is_refused() {
+    let text = OUTPUT.replacen("\"io_bytes\" : 1073741824", "\"io_bytes\" : 536870912", 1);
+    assert_eq!(refused(&text), Refusal::Prefill(536870912));
 }
 
 #[test]

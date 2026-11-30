@@ -160,7 +160,10 @@ pub enum Refusal {
     Unreadable(Fault),
     Shape(String),
     Global(String),
+    Device,
     Size,
+    Prefill(u128),
+    Runtime(&'static str),
     Jobs(usize),
     Name(usize),
     Error(&'static str),
@@ -174,7 +177,12 @@ impl fmt::Display for Refusal {
             Refusal::Unreadable(fault) => write!(f, "{fault}"),
             Refusal::Shape(path) => write!(f, "{path}: is missing or of another type"),
             Refusal::Global(key) => write!(f, "global options: {key:?} is no option of the run"),
+            Refusal::Device => write!(f, "global options: filename names no one device"),
             Refusal::Size => write!(f, "global options: size is not sizes.volume_gib * 2^30"),
+            Refusal::Prefill(bytes) => {
+                write!(f, "job prefill: {bytes} bytes written, not the span")
+            }
+            Refusal::Runtime(job) => write!(f, "job {job}: runtime is 0 ms"),
             Refusal::Jobs(count) => write!(f, "jobs: {count} jobs where the job file holds 6"),
             Refusal::Name(at) => write!(f, "jobs[{at}]: the job is not the job file's"),
             Refusal::Error(job) => write!(f, "job {job}: error is not 0"),
@@ -214,6 +222,18 @@ fn integer(members: &Members, key: &str, path: &str) -> Result<u128, Refusal> {
     }
 }
 
+fn one_device(name: &str) -> bool {
+    let mut escaped = false;
+    for byte in name.bytes() {
+        match (escaped, byte) {
+            (false, b'\\') => escaped = true,
+            (false, b':') => return false,
+            _ => escaped = false,
+        }
+    }
+    !name.is_empty()
+}
+
 pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let root = reader::parse(output).map_err(Refusal::Unreadable)?;
     let Value::Object(root) = &root else {
@@ -222,9 +242,11 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let (global, path) = child(root, "global options", "output")?;
     let span = (u128::from(workload.volume_gib()) << 30).to_string();
     let mut sized = false;
+    let mut named = false;
     for (key, value) in global {
         match (key.as_str(), value) {
-            ("filename", Value::Text(_)) => {}
+            ("filename", Value::Text(name)) if one_device(name) => named = true,
+            ("filename", Value::Text(_)) => return Err(Refusal::Device),
             ("filename", _) => return Err(Refusal::Shape(format!("{path}.filename"))),
             ("size", Value::Text(size)) if *size == span => sized = true,
             ("size", _) => return Err(Refusal::Size),
@@ -233,6 +255,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     }
     if !sized {
         return Err(Refusal::Size);
+    }
+    if !named {
+        return Err(Refusal::Device);
     }
     let Value::Array(reported) = get(root, "jobs", "output")? else {
         return Err(Refusal::Shape("output.jobs".to_owned()));
@@ -269,6 +294,12 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         }
         checked.push((job.name, members, path));
     }
+    let (prefill, path) = (checked[0].1, &checked[0].2);
+    let (written, path) = child(prefill, "write", path)?;
+    let bytes = integer(written, "io_bytes", &path)?;
+    if bytes != u128::from(workload.volume_gib()) << 30 {
+        return Err(Refusal::Prefill(bytes));
+    }
     let side = |job: &str, word: &str| -> Result<(&'static str, &Members, String), Refusal> {
         let (name, members, path) = checked
             .iter()
@@ -303,7 +334,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             micros,
         ));
     }
-    let mut notes = Vec::new();
+    let mut rates = Vec::new();
     for (measure, job, word) in [
         ("raw-read-rate", "read-rate", "read"),
         ("raw-write-rate", "write-rate", "write"),
@@ -313,13 +344,14 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         let (bytes, runtime) = (field("io_bytes")?, field("runtime")?);
         let (low, high) = (field("bw_min")? * 1024, field("bw_max")? * 1024);
         if runtime == 0 {
-            notes.push(format!("{measure}: job {job} reports a runtime of 0 ms"));
-            continue;
+            return Err(Refusal::Runtime(job));
         }
-        let value = bytes * 1000 / runtime;
+        rates.push((measure, bytes * 1000 / runtime, low, high));
+    }
+    for (measure, value, low, high) in rates {
         lines.push(Line::clamped(measure, Unit::Count, value, low, high));
     }
-    Ok(Verdict::new(&MEASURES, lines, notes))
+    Ok(Verdict::new(&MEASURES, lines, Vec::new()))
 }
 
 #[cfg(test)]
