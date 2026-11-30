@@ -231,7 +231,12 @@ pub(crate) struct WaveLog {
     /// Each admitted restart that came before the checkpoint of a new tenure it waits for: the round, the zone, the
     /// admitted shard and the earlier admitted shard whose record, read from the store at the admission, kept the
     /// attempt count of its own admission or named no checkpoint of its tenure. The earlier shards read are the
-    /// zone's first admitted restart and every admitted restart of a host of an earlier color.
+    /// zone's first admitted restart and every admitted restart of a host of an earlier color. The wait for an
+    /// earlier restart ends once a tick of its zone's loop after its admission ends with the shard's record showing
+    /// the attempt count above the admission's and a checkpoint of the session of the tenure the record names, or
+    /// showing another owner than the admitted host. An ended wait stays ended through each later restart of that
+    /// shard, such as the one [`WaveCase::Apart`](super::hosts::WaveCase::Apart) runs outside the gate, while the
+    /// tenure that restart opened has yet to name a checkpoint.
     pub(crate) early: Vec<(u64, u16, u32, u32)>,
     /// The duty store's answer to each write that met a step of the cell's fault, and the rounds in which the armed
     /// cell's duty store was down.

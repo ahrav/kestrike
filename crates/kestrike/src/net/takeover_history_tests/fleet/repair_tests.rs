@@ -76,6 +76,16 @@ fn blocked(report: &Report, shard: u32) -> Option<Blocker> {
         .and_then(|settled| settled.blocker)
 }
 
+/// The decisions of a host run less its runnable-actor decisions, of which the run recorded one for each round since
+/// its hosts started.
+fn beyond_actor_turns(report: &Report) -> u64 {
+    assert_eq!(
+        report.actor_turns, report.degraded.end,
+        "one runnable-actor decision a round since the hosts started"
+    );
+    report.decisions - report.actor_turns
+}
+
 /// With no fault, the loop's first survey after warm-up finds each named standby in the boot census, the settle phase
 /// finds every shard served with an enrolled standby the census lists, and the loop makes no store write and no
 /// mutating call from then on (LOOP-FIXPOINT).
@@ -866,11 +876,10 @@ fn two_reconcilers_over_one_census_converge_on_one_designation_per_need_on(root:
     let recon = &report.recon;
     assert!(recon.condition >= 1 && recon.stale() >= 1);
     assert!(recon.raced && recon.race_shard.is_some());
-    let unrepaired = passing(&Config::host_loss(root));
-    let unrepaired = unrepaired.decisions - unrepaired.actor_turns;
+    let unrepaired = beyond_actor_turns(&passing(&Config::host_loss(root)));
     assert!(recon.orders >= 1);
     assert_eq!(
-        report.decisions - report.actor_turns,
+        beyond_actor_turns(&report),
         unrepaired + u64::from(recon.orders)
     );
     let stale = (recon.refusals.iter())
@@ -1431,7 +1440,8 @@ pub(super) fn planted(config: Config, plant: Plant, at: u32) -> Report {
 /// Fast witnesses of the census and settle controls, each an altered copy of a passing root-1 report judged again
 /// by F4 and F5: a census version above the cap fails F4 by its first rule and an uncovered named standby by its
 /// second; s0 left with no standby and no blocker in the re-enrollment run, and s3 left so with its blockers removed
-/// in the full-census run, fail F5 by `UNSETTLED`; a `CensusFull` entered with no refusal fails F5 by `UNBACKED`.
+/// in the full-census run, which ends it under `CensusFull`, fail F5 by `UNSETTLED`; a `CensusFull` entered with no
+/// refusal fails F5 by `UNBACKED`.
 /// The scheduled case runs the live controls ([`census_and_settle_controls_on`]) on roots 1 and 2, and the stranded-s5
 /// control and the unplanted siblings ([`census_and_settle_siblings_on`]) on roots 1 and 2.
 #[test]
@@ -1449,6 +1459,7 @@ fn census_and_settle_controls_fail_f4_and_f5_by_name() {
     let stranded = rejudged(&reenrolled, |report| unsettle(report, 1));
     assert_eq!(stranded.1, Verdict::Fail(unsettled, "shard 1".into()));
 
+    assert_eq!(blocked(&full, 4), Some(Blocker::CensusFull));
     let silent = rejudged(&full, |report| {
         report.recon.blockers.retain(|(_, shard, ..)| *shard != 4);
         unsettle(report, 4);
@@ -1456,9 +1467,7 @@ fn census_and_settle_controls_fail_f4_and_f5_by_name() {
     assert_eq!(silent.1, Verdict::Fail(unsettled, "shard 4".into()));
 
     let unbacked_entry = rejudged(&full, |report| {
-        let seq = (report.recon.refusals.iter().map(|(seq, ..)| *seq)).max();
-        let seq = seq.unwrap_or(0) + 1;
-        (report.recon.blockers).push((seq, 1, Blocker::CensusFull, None));
+        report.recon.block(1, Blocker::CensusFull, None);
     });
     let at = "shard 1 CensusFull".to_owned();
     assert_eq!(unbacked_entry.1, Verdict::Fail(unbacked, at));
@@ -1914,7 +1923,8 @@ fn each_blocker_is_backed_by_its_own_typed_refusal_alone() {
     }
 }
 
-/// A repair run draws decisions beyond the host-loss run's, each round's runnable-actor decision left out of both
+/// A repair run of two reconcilers draws their order beyond the host-loss run's decisions, and a run of one
+/// reconciler draws as many decisions as the host-loss run, each round's runnable-actor decision left out of both
 /// counts, on root 1; the scheduled case replays both runs to equal reports and refuses a tape one byte short.
 #[test]
 fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions() {
@@ -1922,12 +1932,11 @@ fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions() {
 }
 
 fn a_repair_run_draws_its_reconcilers_order_beyond_the_host_loss_decisions_on(root: u64) {
-    let unrepaired = passing(&Config::host_loss(root));
-    let unrepaired = unrepaired.decisions - unrepaired.actor_turns;
+    let unrepaired = beyond_actor_turns(&passing(&Config::host_loss(root)));
     for config in [Config::racing(root), Config::double_loss(root)] {
         let report = passing(&config);
         let reconcilers = config.shape.reconcilers;
-        let drawn_here = report.decisions - report.actor_turns;
+        let drawn_here = beyond_actor_turns(&report);
         assert_eq!(
             drawn_here > unrepaired,
             reconcilers > 1,
@@ -2580,7 +2589,7 @@ fn the_scheduled_row_lists_each_enrollment_crash_cell_the_fast_tier_leaves_out()
 
 /// F6 in a reconciler scenario divides each recovery share over the shape's static roles bound and compares it with
 /// each host's round-sampled peak of roles: the re-enrollment run passes, and its evidence altered to a share built over one
-/// owner on the standby that takes s3 over, and the double loss's altered so on the fresh host its reconciler
+/// owner on the standby that takes s0 and s1 over, and the double loss's altered so on the fresh host its reconciler
 /// designated and that took its shard over, fail by the roles rule. The scheduled case runs the live `WholeShare` controls ([`whole_share_on`]) on root 1.
 #[test]
 fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_roles() {
@@ -2588,8 +2597,11 @@ fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_role
     let report = passing(&Config::reenroll(1));
     assert_eq!(report.verdicts.within_share, Verdict::Pass);
     let whole = |report: &Report, at: usize| {
-        let recovered = report.shards[at].recoveries.last();
-        let host = recovered.expect("the shard's takeover").host;
+        let shard = &report.shards[at];
+        let recovered = shard.recoveries.last();
+        let host = recovered.expect("a recovery of the shard").host;
+        let took = (shard.placement.shard.get(), host.get());
+        assert!(taken(report).contains(&took), "no takeover {took:?}");
         let mut evidence = report.evidence.clone();
         assert_eq!(oracles::within_share(&evidence.host_use), Verdict::Pass);
         let used = (evidence.host_use.iter_mut()).find(|used| used.host == host);
@@ -2603,7 +2615,7 @@ fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_role
         assert!(location.starts_with(&named), "{location}");
         rule
     };
-    assert_eq!(whole(&report, 3), roles);
+    assert_eq!(whole(&report, 0), roles);
     let double = passing(&Config::double_loss(1));
     let fresh = (double.recon.designations.iter())
         .find(|d| d.after_loss && d.repair == Repair::Need(Need::Fresh))
@@ -2631,8 +2643,9 @@ fn a_reconciler_run_judges_the_host_share_over_the_roles_bound_and_the_peak_role
     assert_eq!(judged.rule(), Some(roles), "{judged:?}");
 }
 
-/// The live `WholeShare` controls on `root`: a share built over one owner fails by the roles rule on the standby
-/// that takes s3 over and on a fresh host that takes a shard over after a double loss.
+/// The live `WholeShare` controls on `root`: a share built over one owner fails by the roles rule on H3, the standby
+/// that takes s0 and s1 over, and on a fresh host that takes a shard over after a double loss. The plant's index
+/// names a host by member index.
 fn whole_share_on(root: u64) {
     let whole = planted(Config::reenroll(root), Plant::WholeShare, 3);
     assert_eq!(whole.verdicts.within_share.rule(), Some(oracles::ROLES));

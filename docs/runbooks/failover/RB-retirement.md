@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). Excludes a loss the reconciler judged from EC2 evidence ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -92,9 +92,19 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
       record's session counters: `exhausted`, read as the withdrawal label of that name.
     - At the bump: `bump` with any store class but a failed version condition. Store class `unknown` is a
       retained refusal, handed here by [RB-unknown-write](RB-unknown-write.md); every other class retains nothing.
-    - Between the acknowledged bump and the fencing boundary, nothing retained: the device checks `host-id`,
-      `register`, `acquire`, `report` and `not-sole`, and `hold`, a failed write of the retention marker, which
-      removes the host's local record.
+      Store class `log` or `regression` (`entries.recovery.store`) reads a bump the store committed
+      (`bump_target` in `failover/restart.rs`): the record holds `E = 1` and the request names that tenure. Every
+      other class that carries a request, `unknown` apart, left the record at `E = 0`.
+    - Between the acknowledged bump and the fencing boundary, nothing retained, with the record at `E = 1`: the
+      device checks `host-id`, `register`, `acquire`, `report` and `not-sole`. `host-id` and `register` refuse
+      before the own pair asks for the reservation. An `acquire` that ended with a status of the device left the
+      own pair without it; where that status is a Reservation Conflict, another pair holds. An `acquire` that
+      ended with none can be an Acquire with no completion by the step's deadline (`Failed` in
+      `failover/restart.rs`), which the card can still take after the refusal: the own pair then holds. The entry
+      carries the check and no device status, so it does not say which `acquire` it was. `report` and `not-sole`
+      follow a completed Acquire.
+    - After the fencing boundary and before the activation write, nothing retained: `hold`, a failed write of
+      the retention marker, which removes the host's local record.
     - From the activation write on, each a retained refusal: `write` (a status that does not end the tenure),
       `confirm` (a store error on the confirming write other than an outage, an unknown outcome or a failed
       version condition), `named` (the confirming reread found the shard record naming a checkpoint) and `release`
@@ -138,9 +148,39 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
     stands and the operator escalates to `{escalation_owner}`. Exit B is the one exit that serves it. Taken on a
     retained refusal, exit B is a declared loss both persons choose on the retention, which says nothing of the
     volume's health, and their record says so.
-  - A cause in the host's state directory or in the store that is not retained (`local`, a `persist` shown to be
-    a failed write, `bump` with another store class) does not show that the volume cannot serve and is no ground
-    for exit B. Its host-local fault takes exit A.
+  - A cause in the host's state directory or in the store that is not retained and left the record at `E = 0`
+    (`local`, a `persist` shown to be a failed write, `bump` with a store class other than `unknown`, `log` and
+    `regression`) does not show that the volume cannot serve and is no ground for exit B. Its host-local fault
+    takes exit A.
+  - A cause that left the record at `E = 1` before the own pair asked for the reservation takes neither exit
+    while nobody holds: `bump` with store class `log` or `regression`, `host-id` and `register`. The next start
+    reads `E > 0` and takes the restart sequence, which sends no Register and no Acquire. With nobody holding,
+    it refuses `unheld` at its Report #1 with no flip request and parks (NO-HOLDER-HOLD in
+    `failover/restart.rs`), so exit A's restart would end the request and recover nothing. The request stands;
+    escalate to `{escalation_owner}`. The entry does not say whether another pair took the reservation behind
+    the refused step, and the read of the device's registrants that would is `TBD - BLOCKS EXECUTION`. Where
+    another pair holds, the restart's Report #1 refuses `not-holding` on that holder and repeats the request
+    while the holder stands, and the rules at the head of this Action apply to the holder as the cause.
+  - An `acquire` request is held to the same rule until a read of the device's registrants shows who holds:
+    that read is `TBD - BLOCKS EXECUTION`, and the entry names the check and not the Acquire's device status
+    (step 2). Where nobody holds, the restart refuses `unheld` as above. Where the own pair holds, the card took
+    an Acquire that had missed its deadline, and the restart's self preempt goes on from it as after `report`.
+    Where another pair holds, the Acquire ended in a Reservation Conflict: the restart's Report #1 refuses
+    `not-holding` on that holder and repeats the request while the holder stands, and the rules at the head of
+    this Action apply to the holder as the cause.
+  - A `not-sole` request is held to the same rule until a read of the device's registrants shows which Report it
+    had: that read is `TBD - BLOCKS EXECUTION`, and the entry names the check and not the Report's reading. Where
+    the Report showed no reservation, or the own entry absent or not holding, and no registrant but the own pair
+    and pairs the volume record lists, nobody holds and the restart refuses `unheld` as above. Where it showed a
+    holder, a second record of the own host or a registrant the record does not list, the restart's Report #1
+    judges that table again and repeats the request while the cause stands, and the rules at the head of this
+    Action apply to the cause.
+  - A `report` request follows a completed Acquire: the own pair held when the Report failed, and the cause is
+    that failed Report. The rules at the head of this Action apply to it: a host-local fault takes exit A, and
+    evidence that the volume itself cannot serve takes exit B. Exit A's restart sends no Acquire and judges the
+    reservation at its Report #1. While the own pair holds, its self preempt goes on from it. Where nobody holds
+    by then, it refuses `unheld` as above. A Report that fails again holds the volume with no flip request
+    (DEVICE-FAILURE-HOLD in `failover/restart.rs`): the fault remains, and a rerun follows its removal.
   - A `persist` shown neither retained nor a failed write takes neither exit. Neither does `hold`: its restart
     finds no local record, refuses `Local::Absent` and asks for nothing, so exit A's restart would end the request
     and recover nothing. The request stands; escalate to `{escalation_owner}`.
@@ -189,7 +229,11 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
 - **Timeout:** `{restart_wait}`.
 - **Deviation:** the restart asks for the retirement again: the cause remains; return to step 2. A retained
   refusal (`local` with `next` `flip`, `Local::Retained`) asks again on every restart: return to step 3 and apply
-  its rule for a retained refusal.
+  its rule for a retained refusal. The restart refuses `unheld` (`entries.recovery.check`) with no flip request:
+  a fresh acquisition's request stood at `E = 1` with nobody holding, the request ended with the parked process,
+  and every rerun refuses the same way. Go to
+  [RB-blocker step U1](RB-blocker.md#step-u1-confirm-the-reservation-state) and escalate to
+  `{escalation_owner}`.
 - **Retry or reconcile:** none beyond one restart per removed cause.
 - **Rollback or roll-forward:** none. The restart's bump consumes one attempt of the generation, and its
   Register, preempt and fence stand on the device; a later restart or a stop returns none of them
