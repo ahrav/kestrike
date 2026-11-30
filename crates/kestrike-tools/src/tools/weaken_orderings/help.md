@@ -28,15 +28,17 @@ definition and no site, one behind `$` and before `:` a matcher's
 fragment, and a hook of `HOOKS` called as `S::NAME` whose path the
 matcher delimits (no `$` stands before its first segment) is no site
 while the file defines that hook with at least one body and every such
-body holds no token but doc comments; a hook's body is the first brace
-group behind `fn`, the name, a closed generic list where one follows and
-the parameter group among one group's tokens, outside angle signs and
+body holds no token but doc comments; a hook's body is the brace group
+directly behind `fn`, the name, a closed generic list where one follows
+and the parameter group, or the first brace group behind a return type
+or a `where` clause that follows them, outside angle signs and
 other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
 `stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. An
 `fn NAME` among the tokens of a macro invocation or of a matcher, the
-group directly before an arm's `=>`, or one whose parameter
-group or whose header's end the reader cannot find, as in
-`fn NAME $params {..}`, ends the exemption for that hook in the file, so
+group directly before an arm's `=>` in a `macro_rules!` definition, or
+one whose parameter group or whose header's end the reader cannot find,
+as in `fn NAME $params {..}` and `fn NAME() $body fn other() {}`, ends
+the exemption for that hook in the file, so
 each `S::NAME` call of the file is a site. A
 fence name before a parenthesis group is a call. Its path runs back over
 `::`, names, raw ones included, a turbofish, generic arguments behind a

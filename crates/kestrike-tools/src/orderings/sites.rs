@@ -918,7 +918,16 @@ impl<'t> Members<'t> {
         if self.bracket(parameters) != Some(Bracket::Parenthesis) {
             return None;
         }
-        self.item_body(parameters + 1)
+        let next = parameters + 1;
+        if self.sign(next) == Some(";") || self.bracket(next) == Some(Bracket::Brace) {
+            return Some(next);
+        }
+        let end = (self.sign(next) == Some("->") || self.word(next, "where"))
+            .then(|| self.item_body(next))
+            .flatten()?;
+        let fragment = (next..end)
+            .any(|place| self.sign(place) == Some("$") && self.ident(place + 1) != Some("crate"));
+        (!fragment).then_some(end)
     }
 }
 
@@ -1024,15 +1033,24 @@ impl<'t> Table<'t> {
         })
     }
 
-    /// Whether `=>` directly follows the group at `holder` in its own group, as it follows the matcher
-    /// of a `macro_rules!` arm.
     fn matcher(&self, holder: usize) -> bool {
         let entries = self.tokens.entries();
         let Some(Token::Group { close, .. }) = self.entry(holder).map(Entry::kind) else {
             return false;
         };
         let next = entries.partition_point(|entry| entry.range().start <= *close);
-        self.sign(next) == Some("=>") && entries[next].group() == entries[holder].group()
+        let arrow =
+            self.sign(next) == Some("=>") && entries[next].group() == entries[holder].group();
+        let Some(name) = entries[holder].group().and_then(|body| self.before(body)) else {
+            return arrow;
+        };
+        let fragment = self.before(name).filter(|&at| self.sign(at) == Some("$"));
+        let bang = self.before(fragment.unwrap_or(name));
+        let rules = bang.and_then(|bang| self.before(bang));
+        arrow
+            && self.ident(name).is_some()
+            && bang.is_none_or(|bang| self.sign(bang) == Some("!"))
+            && rules.is_none_or(|word| self.ident(word) == Some("macro_rules"))
     }
 
     fn opened(&self, group: Option<usize>) -> Option<usize> {
