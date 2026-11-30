@@ -175,14 +175,6 @@ enum Falsified {
     Foreign,
 }
 
-struct Ungated;
-
-impl Drop for Ungated {
-    fn drop(&mut self) {
-        crate::storage::volume::UNGATED.set(true);
-    }
-}
-
 fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::TestPlatform> {
     let pools = [
         PoolKind::ReadResponse,
@@ -215,8 +207,7 @@ fn gate_over(falsified: Falsified, index: usize) -> (crate::storage::MetadataOut
     let bdf = format!("0000:5d:1c.{index}");
     let setup = recorded_attach(1, Live::Recorded, &bdf);
     let _assumed = assume_supplies(DeviceKind::Nvme);
-    let _ungated = Ungated;
-    crate::storage::volume::UNGATED.set(false);
+    let _gated = crate::storage::volume::gated();
     let (env, arena) = (Environment::detached(), gate_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut disk = attach(&setup, &setup.lock, &mut registration).unwrap();

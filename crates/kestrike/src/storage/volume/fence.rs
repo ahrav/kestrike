@@ -147,6 +147,23 @@ thread_local! {
     pub(crate) static UNGATED: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
+/// `Ungated` restores the previous [`UNGATED`] value on drop, an assertion's unwinding included.
+#[cfg(test)]
+pub(crate) struct Ungated(bool);
+
+#[cfg(test)]
+impl Drop for Ungated {
+    fn drop(&mut self) {
+        UNGATED.set(self.0);
+    }
+}
+
+/// Clears the test-only ungated pass on this thread until the returned guard drops.
+#[cfg(test)]
+pub(crate) fn gated() -> Ungated {
+    Ungated(UNGATED.replace(false))
+}
+
 /// Why the attach refused at its gate, with no medium command issued.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateRefusal {

@@ -3,24 +3,11 @@ use super::super::readiness::State;
 use super::super::recovery::MetadataOutcome;
 use super::super::volume_fixture::{BUFFER, DEPTH, TICK, device_with, fixture_format};
 use super::bootstrap_tests::{arena, attach_with, read_starts, run, writes};
-use super::fence::UNGATED;
+use super::fence::{UNGATED, gated};
 use super::gate_fixture::{medium, reserving, ticks};
 use super::volume_tests::storage as plain;
 use super::{Fenced, GateRefusal};
 use crate::storage::ServingAuthority;
-
-pub(super) struct Ungated;
-
-impl Drop for Ungated {
-    fn drop(&mut self) {
-        UNGATED.set(true);
-    }
-}
-
-pub(super) fn gated() -> Ungated {
-    UNGATED.set(false);
-    Ungated
-}
 
 fn single_reach() -> (SimDisk, SimControl) {
     let (disk, control) = device_with(7, BUFFER);
@@ -72,6 +59,10 @@ fn a_single_reach_gate_waits_while_the_authority_holds_neither_a_token_nor_a_pen
     let (disk, control) = single_reach();
     let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture_standby());
     ticks(&mut volume, &control, 32);
+    assert!(
+        !volume.metadata_ready(),
+        "a waiting single-reach gate reports no metadata work"
+    );
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
     assert_eq!(volume.readiness(), State::Detached);
     assert_eq!(medium(&control), 0);
@@ -154,9 +145,11 @@ fn a_statement_that_ends_before_the_gate_step_refuses_unsupported_with_no_medium
     assert_eq!(medium(&control), 0);
 }
 
-fn neither_statement_refuses_unsupported(ungated: bool) {
+#[test]
+#[should_panic(expected = "a driver that states neither statement refuses Unsupported")]
+fn negative_control_the_ungated_pass_left_set_passes_a_driver_that_states_neither() {
     let _gated = gated();
-    UNGATED.set(ungated);
+    UNGATED.set(true);
     let (arena, storage) = (arena(), plain(2));
     let (disk, control) = device_with(7, BUFFER);
     let mut volume = attach_with(&storage, &arena, disk, ServingAuthority::fixture());
@@ -167,12 +160,6 @@ fn neither_statement_refuses_unsupported(ungated: bool) {
         "a driver that states neither statement refuses Unsupported"
     );
     assert_eq!(medium(&control), 0);
-}
-
-#[test]
-#[should_panic(expected = "a driver that states neither statement refuses Unsupported")]
-fn negative_control_the_ungated_pass_left_set_passes_a_driver_that_states_neither() {
-    neither_statement_refuses_unsupported(true);
 }
 
 /// `refuses_both` submits one read, checks its refusal, then one write over the same range and checks its refusal.
