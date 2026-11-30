@@ -3571,7 +3571,7 @@ class Controller(unittest.TestCase):
                                   artifacts=str(self.state / "artifacts"), lane="true", manifest="")
         path = self.state / "record-mappings"
         rows = record_rows()
-        self.assertEqual(len(rows), 20)
+        self.assertEqual(len(rows), 21)
         for row in rows:
             want = row["want"]
             with self.subTest(mappings=row["mappings"]):

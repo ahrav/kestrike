@@ -333,8 +333,9 @@ def mapped_volume():
         raise Rejected(f"the mappings file is larger than {MAPPINGS_BYTES} bytes")
     text = data.decode(errors="replace")
     kinds, pairs = [], []
-    for line in text.split("\n"):
-        key, _, value = (line[:-1] if line.endswith("\r") else line).partition("=")
+    fields = text.split("\n")
+    for at, line in enumerate(fields):
+        key, _, value = (line[:-1] if at < len(fields) - 1 and line.endswith("\r") else line).partition("=")
         if key == "nvme.kind":
             kinds.append(value)
         elif key == "nvme.pci":

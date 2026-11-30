@@ -21,8 +21,8 @@ const VOLUME_ID_BINDINGS: [(&str, &str); 2] = [("ebs", "1d0f:8061"), ("hdd", "1d
 
 /// `mapped_volume` checks the binding against the same bounded read that supplies the volume.
 /// The first `=` separates key and value; a line with no `=` yields an empty value.
-/// A form feed keeps the following text in the same mappings value, even when the text begins with
-/// `nvme.kind` or `nvme.pci`.
+/// The reader counts `nvme.kind` and `nvme.pci` keys only at the start of the input or immediately
+/// after LF.
 /// It returns the value of the first `nvme.volume` line when the read also holds exactly one
 /// `nvme.kind` line and exactly one `nvme.pci` line whose values, compared as text, are a pair of
 /// `VOLUME_ID_BINDINGS`.
@@ -65,8 +65,11 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
     }
     let decoded = String::from_utf8_lossy(data);
     let (mut kinds, mut pairs) = (Vec::new(), Vec::new());
-    for line in decoded.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    for line in decoded.split_inclusive('\n') {
+        let line = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
         match line.split_once('=').unwrap_or((line, "")) {
             ("nvme.kind", value) => kinds.push(Text::from(value)),
             ("nvme.pci", value) => pairs.push(Text::from(value)),
