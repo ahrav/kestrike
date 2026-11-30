@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use toml::de::{DeTable, DeValue};
 
+use crate::hit_gate::Refusal;
 use crate::paths::normalize;
+use crate::text::text;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Roots {
@@ -47,7 +49,30 @@ impl Roots {
 ///   `true` enables automatic binary discovery.
 /// - `manifest_roots` leaves both sets empty if `bin` has a non-array value, an array element has a
 ///   non-table value, or an explicit `path` has a non-string value.
-pub fn manifest_roots(manifest: &str) -> Roots {
+///
+/// # Errors
+///
+/// `manifest_roots` returns a fault if spawning the reader thread fails.
+pub fn manifest_roots(manifest: &str) -> Result<Roots, Refusal> {
+    std::thread::scope(|scope| {
+        let reader = std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(scope, || read(manifest))
+            .map_err(|error| {
+                Refusal::fault(text!(
+                    "the manifest's reader thread does not start: ",
+                    error.to_string()
+                ))
+            })?;
+        reader
+            .join()
+            .map_err(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+const STACK: usize = 64 << 20;
+
+fn read(manifest: &str) -> Roots {
     if manifest.starts_with('\u{feff}') {
         return Roots::none();
     }
@@ -146,19 +171,26 @@ pub fn manifest_roots(manifest: &str) -> Roots {
 /// `DeTable::parse` keeps an integer's digits as text unchecked: `integers` holds where each integer
 /// of `value` has at least one digit and every digit is ASCII in its radix, as TOML's grammar asks.
 fn integers(value: &DeValue<'_>) -> bool {
-    match value {
-        DeValue::Integer(integer) => {
-            let text = integer.as_str();
-            let digits = match integer.radix() {
-                10 => text.strip_prefix(['+', '-']).unwrap_or(text),
-                _ => text,
-            };
-            !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(integer.radix()))
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            DeValue::Integer(integer) => {
+                let text = integer.as_str();
+                let digits = match integer.radix() {
+                    10 => text.strip_prefix(['+', '-']).unwrap_or(text),
+                    _ => text,
+                };
+                if digits.is_empty() || !digits.chars().all(|digit| digit.is_digit(integer.radix()))
+                {
+                    return false;
+                }
+            }
+            DeValue::Array(items) => pending.extend(items.iter().map(|item| item.get_ref())),
+            DeValue::Table(table) => pending.extend(table.values().map(|item| item.get_ref())),
+            _ => {}
         }
-        DeValue::Array(items) => items.iter().all(|item| integers(item.get_ref())),
-        DeValue::Table(table) => table.values().all(|item| integers(item.get_ref())),
-        _ => true,
     }
+    true
 }
 
 #[cfg(test)]

@@ -89,7 +89,11 @@ fn row(name: &str) -> (String, Option<Roots>) {
 fn agreed(name: &str) -> Roots {
     let (text, expected) = row(name);
     let expected = expected.unwrap_or_else(|| panic!("the interpreter gave {name} its roots"));
-    assert_eq!(manifest_roots(&text), expected, "{name}");
+    assert_eq!(
+        manifest_roots(&text).expect("the reader thread starts"),
+        expected,
+        "{name}"
+    );
     expected
 }
 
@@ -258,15 +262,23 @@ fn a_text_that_starts_with_u_feff_gives_no_root_though_the_reader_takes_it() {
     let (text, _) = row("bom");
     assert!(DeTable::parse(&text).is_ok());
     assert_eq!(agreed("bom"), Roots::none());
-    let bare = manifest_roots(text.trim_start_matches('\u{feff}'));
+    let bare =
+        manifest_roots(text.trim_start_matches('\u{feff}')).expect("the reader thread starts");
     assert!(!bare.library() && bare.autobins());
-    assert_eq!(agreed("bom_inside"), manifest_roots(&row("bom_inside").0));
+    assert_eq!(
+        agreed("bom_inside"),
+        manifest_roots(&row("bom_inside").0).expect("the reader thread starts")
+    );
 }
 
 fn differs(name: &str, parsed: bool, found: &Roots) {
     let (text, expected) = row(name);
     assert_eq!(DeTable::parse(&text).is_ok(), parsed, "{name}");
-    assert_eq!(manifest_roots(&text), *found, "{name}");
+    assert_eq!(
+        manifest_roots(&text).expect("the reader thread starts"),
+        *found,
+        "{name}"
+    );
     assert_ne!(expected.as_ref(), Some(found), "{name}");
 }
 
@@ -379,4 +391,27 @@ fn a_dotted_key_that_extends_an_array_of_tables_is_refused() {
     assert_eq!(row("array_of_tables_dotted").1, Some(only_autobins()));
     differs("array_of_tables_dotted", false, &Roots::none());
     assert_eq!(agreed("array_of_tables_header"), only_autobins());
+}
+
+#[test]
+fn autolib_false_leaves_the_library_in_place() {
+    assert!(agreed("autolib_false").library());
+}
+
+#[test]
+fn the_deepest_tree_the_reader_admits_gives_its_roots() {
+    let (text, _) = row("deepest_tree");
+    assert_eq!(agreed("deepest_tree"), only_autobins());
+    let deeper =
+        text.replacen("at = ", "at = { k = ", 1)
+            .replacen("\n[package]", " }\n[package]", 1);
+    std::thread::Builder::new()
+        .stack_size(super::STACK)
+        .spawn(move || {
+            assert!(DeTable::parse(&text).is_ok());
+            assert!(DeTable::parse(&deeper).is_err());
+        })
+        .expect("the case's thread starts")
+        .join()
+        .expect("the case's thread ends");
 }

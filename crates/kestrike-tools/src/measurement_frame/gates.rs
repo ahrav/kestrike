@@ -91,6 +91,18 @@ impl Place {
     }
 }
 
+const DEPTH: usize = 512;
+
+struct Trail<'t> {
+    file: &'t Place,
+    below: Option<&'t Trail<'t>>,
+    depth: usize,
+}
+
+fn files<'t>(trail: Option<&'t Trail<'t>>) -> impl Iterator<Item = &'t Place> {
+    std::iter::successors(trail, |trail| trail.below).map(|trail| trail.file)
+}
+
 struct Walk<'s> {
     sources: &'s mut Sources,
     listed: Arc<Tracked>,
@@ -211,7 +223,7 @@ impl Walk<'_> {
         let data = self
             .read(&manifest, "manifest")
             .map_err(|error| self.wrapped("its manifest ", &manifest, error))?;
-        Ok(Some(manifest_roots(&String::from_utf8_lossy(&data))))
+        manifest_roots(&String::from_utf8_lossy(&data)).map(Some)
     }
 
     fn matched_once(&self, directory: &Place, places: &[String], inner: &[u8]) -> bool {
@@ -258,12 +270,23 @@ impl Walk<'_> {
             .map_err(|error| self.wrapped("its parent module ", path, error))
     }
 
-    fn gates(&mut self, target: &Place, below: &[Place]) -> Result<bool, Refusal> {
-        // At a prior visit to `target`, `below[..at]` held the files seen so far; a visit whose files
-        // add none to that set repeats that visit.
-        let repeated = (0..below.len()).any(|at| {
-            below[at] == *target && below[at..].iter().all(|file| below[..at].contains(file))
+    fn gates(&mut self, target: &Place, below: Option<&Trail<'_>>) -> Result<bool, Refusal> {
+        if below.is_some_and(|trail| trail.depth >= DEPTH) {
+            let start = files(below).last().unwrap_or(target);
+            return Err(Refusal::fault(text!(
+                "the walk above ",
+                self.relative(start)?,
+                " is deeper than ",
+                DEPTH,
+                " modules"
+            )));
+        }
+        let mut seen: Vec<&Place> = files(below).collect();
+        seen.reverse();
+        let repeated = (0..seen.len()).any(|at| {
+            seen[at] == target && seen[at..].iter().all(|file| seen[..at].contains(file))
         });
+        drop(seen);
         if repeated {
             return Err(Refusal::fault(text!(
                 "the walk meets ",
@@ -280,7 +303,11 @@ impl Walk<'_> {
         } else {
             (target.stem().to_vec(), folder.clone())
         };
-        let walked: Vec<Place> = below.iter().chain([target]).cloned().collect();
+        let walked = Trail {
+            file: target,
+            below,
+            depth: below.map_or(1, |trail| trail.depth + 1),
+        };
         let candidates = [
             directory.joined(b"mod.rs"),
             directory.joined(b"lib.rs"),
@@ -309,7 +336,7 @@ impl Walk<'_> {
                     gates.push(true);
                     continue;
                 }
-                gates.push(self.gates(parent, &walked)?);
+                gates.push(self.gates(parent, Some(&walked))?);
             }
         }
         if gates.iter().all(|gate| *gate)
@@ -348,8 +375,8 @@ impl Walk<'_> {
     fn beside(
         &mut self,
         target: &Place,
-        walked: &[Place],
-        below: &[Place],
+        walked: &Trail<'_>,
+        below: Option<&Trail<'_>>,
         gates: &mut Vec<bool>,
     ) -> Result<bool, Refusal> {
         let folder = target.parent();
@@ -367,7 +394,10 @@ impl Walk<'_> {
                 continue;
             };
             let beside = folder.joined(sibling.as_bytes());
-            if beside == *target || below.contains(&beside) || !self.held(&beside)? {
+            if beside == *target
+                || files(below).any(|file| *file == beside)
+                || !self.held(&beside)?
+            {
                 continue;
             }
             let read = self
@@ -396,7 +426,7 @@ impl Walk<'_> {
                     found.push(true);
                     continue;
                 }
-                match self.gates(&beside, walked) {
+                match self.gates(&beside, Some(walked)) {
                     Ok(gate) => found.push(gate),
                     Err(error) if error.kind() == Kind::Refused => {
                         refused = Some(error);
@@ -427,7 +457,7 @@ pub fn parent_gates(sources: &mut Sources, target: &Path) -> Result<bool, Refusa
         listed,
         root,
     };
-    walk.gates(&Place::new(target.as_os_str().as_bytes()), &[])
+    walk.gates(&Place::new(target.as_os_str().as_bytes()), None)
 }
 
 #[cfg(test)]

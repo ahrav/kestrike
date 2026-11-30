@@ -701,3 +701,147 @@ fn a_crate_root_s_path_has_the_forms_the_interpreter_matched() {
         assert_eq!(super::is_crate_root(inner.as_bytes()), *root, "{inner:?}");
     }
 }
+
+/// The walk matches `mod r#type;` in `src/lib.rs` to the tracked path `src/r#type.rs` and returns
+/// `Outcome::Value(false)`.
+#[test]
+fn a_raw_module_line_declares_the_file_that_spells_its_prefix() {
+    assert_eq!(agreed("raw_identifier_literal"), Outcome::Value(false));
+}
+
+/// With `[lib] path = "src/other.rs"`, the walk returns `Outcome::Value(true)` for `src/other.rs`
+/// through the gated `mod other;` of `src/main.rs`.
+#[test]
+fn a_library_outside_the_default_paths_is_walked_as_a_module() {
+    assert_eq!(agreed("lib_path_outside_layout"), Outcome::Value(true));
+    assert_eq!(
+        agreed("lib_path_outside_layout_no_line"),
+        refused("no `mod other;` line in src/main.rs declares src/other.rs")
+    );
+}
+
+/// With the library moved, the walk returns `Outcome::Value(true)` for `src/lib.rs` whether or not
+/// a `[[bin]]` names that path.
+#[test]
+fn a_binary_at_the_library_s_default_path_is_no_root() {
+    assert_eq!(agreed("bin_path_lib_rs"), Outcome::Value(true));
+    assert_eq!(agreed("bin_path_lib_rs_without_bin"), Outcome::Value(true));
+}
+
+/// The walk counts the plain `mod a;` of `src/sub/lib.rs` for `src/sub/a.rs` and returns
+/// `Outcome::Value(false)`.
+#[test]
+fn a_lib_rs_that_is_no_crate_root_counts_as_its_sibling_s_parent() {
+    assert_eq!(agreed("nested_lib_sibling"), Outcome::Value(false));
+}
+
+/// The walk refuses `src/bin/part.rs` where its one `#[path]` line is gated, and returns
+/// `Outcome::Value(false)` where that line is ungated.
+#[test]
+fn a_gated_path_line_beside_a_file_with_no_file_above_is_refused() {
+    contrast("path_gated_no_file_above", "path_production_no_file_above");
+    assert_eq!(
+        agreed("path_gated_no_file_above"),
+        refused("no file above src/bin/part.rs declares it, and it is no crate root")
+    );
+}
+
+/// The walk skips the plain `mod shared;` of `src/bin/tool.rs` and returns `Outcome::Value(true)`
+/// from the gated line of `src/bin/main.rs`.
+#[test]
+fn a_plain_module_line_of_a_binary_root_beside_counts_for_nothing() {
+    assert_eq!(agreed("sibling_bin_plain_mod"), Outcome::Value(true));
+}
+
+/// The walk skips `#[path = "sub/x.rs"]` in `src/lib.rs` and returns `Outcome::Value(true)` for
+/// `src/sub/x.rs`.
+#[test]
+fn a_path_line_in_a_file_of_another_directory_counts_for_nothing() {
+    assert_eq!(agreed("path_other_directory"), Outcome::Value(true));
+}
+
+/// Under `autolib = false` the walk returns `Outcome::Value(false)` for `src/lib.rs`.
+#[test]
+fn autolib_false_leaves_the_library_s_root_in_place() {
+    assert_eq!(agreed("autolib_false"), Outcome::Value(false));
+}
+
+/// The walk counts the index entry of the removed `src/bin/tool/main.rs` as a place of `tool`.
+#[test]
+fn a_tracked_place_gone_from_the_tree_counts_for_a_binary_s_name() {
+    contrast("bin_by_name_second_gone", "bin_by_name_second_absent");
+}
+
+/// The walk returns `Outcome::Value(false)` for `orphan.rs` beside the tracked `Cargo.toml`.
+#[test]
+fn a_file_beside_a_manifest_with_no_file_above_answers_not_gated() {
+    assert_eq!(agreed("orphan_beside_manifest"), Outcome::Value(false));
+}
+
+/// The walk skips a `#[path]` line whose module name holds U+0301 and returns
+/// `Outcome::Value(true)`; with the name `xy` it returns `Outcome::Value(false)`.
+#[test]
+fn a_path_line_whose_name_holds_a_combining_mark_declares_nothing() {
+    contrast("path_mark_name", "path_mark_name_ascii");
+}
+
+#[test]
+fn two_lines_of_one_parent_and_files_that_name_each_other_give_the_recorded_answers() {
+    assert_eq!(agreed("duplicate_rows"), Outcome::Value(false));
+    assert_eq!(
+        agreed("mutual_paths"),
+        refused("no `mod z;` line in src/lib.rs declares src/z.rs")
+    );
+}
+
+fn chain(files: usize) -> Outcome {
+    let scratch = Scratch::new("gates");
+    let root = scratch.0.join("tree");
+    fs::create_dir(&root).expect("the tree is made");
+    let tools = replay(&scratch.0);
+    fs::write(root.join("Cargo.toml"), "[package]\nname = \"p\"\n")
+        .expect("the manifest is written");
+    let mut paths = vec![PathBuf::from("src/lib.rs")];
+    let mut directory = PathBuf::from("src");
+    for _ in 1..files {
+        paths.push(directory.join("a.rs"));
+        directory.push("a");
+    }
+    for (at, path) in paths.iter().enumerate() {
+        let place = root.join(path);
+        fs::create_dir_all(place.parent().expect("a file has a directory"))
+            .expect("its directory is made");
+        let data: &[u8] = if at + 1 == paths.len() {
+            b""
+        } else {
+            b"mod a;\n"
+        };
+        fs::write(&place, data).expect("the file is written");
+    }
+    git(&root, &["init", "--quiet"]);
+    git(&root, &["add", "--all"]);
+    let mut sources =
+        Sources::new(root.clone(), root.clone(), environ()).with_cargo(tools.into_os_string());
+    let target = root.join(paths.last().expect("the chain holds a file"));
+    let found = parent_gates(&mut sources, &target);
+    outcome(found, &root)
+}
+
+#[test]
+fn a_walk_of_512_modules_answers_and_one_of_513_is_a_fault() {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(|| {
+            assert_eq!(chain(512), Outcome::Value(false));
+            let deepest = format!("src/{}a.rs", "a/".repeat(511));
+            assert_eq!(
+                chain(513),
+                Outcome::Raises(Text::from(format!(
+                    "the walk above {deepest} is deeper than 512 modules"
+                )))
+            );
+        })
+        .expect("the case's thread starts")
+        .join()
+        .expect("the case's thread ends");
+}
