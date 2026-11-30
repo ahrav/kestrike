@@ -307,16 +307,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     }
 
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
-        let (start, mut out) = (Instant::now(), Vec::with_capacity(8));
-        let (_, disk) = crate::storage::volume_fixture::close_and_release(
-            volume,
-            |_| start.elapsed() < PATIENCE,
-            |volume| {
-                let _ = volume.poll_storage(0, &mut out);
-                out.clear();
-            },
-        );
-        self.stop_driver(disk).expect("the driver stops");
+        super::owner::shut(self, volume).expect("the driver stops");
     }
 }
 
