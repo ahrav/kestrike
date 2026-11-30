@@ -206,12 +206,6 @@ pub fn experiment(
     Ok(None)
 }
 
-/// `ask` makes one call of `words` through [`call`]. For `None`, the words of a request that no OS
-/// argument can carry, `ask` reads `record` and answers no reply with no clock read and no seam call.
-///
-/// # Errors
-///
-/// The errors of [`call`]; for `None`, the signal a stored signal under an armed `record` raises.
 pub(super) fn ask(
     seam: &mut impl Seam,
     deadlines: &Deadlines,
@@ -223,6 +217,7 @@ pub(super) fn ask(
         Some(words) => call(seam, deadlines, record, words, deadline),
         None => {
             record.read()?;
+            seam.command()?;
             Ok(None)
         }
     }
