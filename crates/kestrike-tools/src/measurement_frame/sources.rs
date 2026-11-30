@@ -27,7 +27,9 @@ use crate::text::{Text, text};
 /// # Errors
 ///
 /// `resolve` returns [`Refusal::fault`] if `source` is not an object or `target` lies outside the
-/// root. It also propagates faults of the read, the lister, the Python child and `parent_gates`.
+/// root. A given `target` is an absolute, resolved path, as `repository_path` returns it, since the
+/// root check compares components. `resolve` also propagates faults of the read, the lister, the
+/// Python child and `parent_gates`.
 pub fn resolve(
     sources: &mut Sources,
     source: &Value,
@@ -40,14 +42,14 @@ pub fn resolve(
             "an anchor to resolve is no object",
         )));
     };
-    let (Some(Value::String(path)), Some(Value::String(symbol))) =
-        (members.get("path"), members.get("symbol"))
-    else {
-        return Ok(Some(Text::from("names no path and symbol")));
+    let (path, symbol) = match (members.get("path"), members.get("symbol")) {
+        (Some(Value::String(path)), Some(Value::String(symbol)))
+            if !path.is_empty() && !symbol.is_empty() =>
+        {
+            (path, symbol)
+        }
+        _ => return Ok(Some(Text::from("names no path and symbol"))),
     };
-    if path.is_empty() || symbol.is_empty() {
-        return Ok(Some(Text::from("names no path and symbol")));
-    }
     let variant = VARIANT.fullmatch(symbol);
     if !(DECLARATION.fullmatch(symbol) || variant) {
         return Ok(Some(text!(
@@ -74,20 +76,21 @@ pub fn resolve(
             )));
         }
     };
-    let parts: Vec<Text> = match target.strip_prefix(sources.root()) {
-        Ok(below) => below
-            .components()
-            .map(|part| Text::from_os(part.as_os_str()))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    if parts.is_empty() {
-        return Err(Refusal::fault(text!(
-            "the source ",
-            Text::from_os(target.as_os_str()).repr(),
-            " is not below the root"
-        )));
-    }
+    let below = target
+        .strip_prefix(sources.root())
+        .ok()
+        .filter(|below| below.components().next().is_some())
+        .ok_or_else(|| {
+            Refusal::fault(text!(
+                "the source ",
+                Text::from_os(target.as_os_str()).repr(),
+                " is not below the root"
+            ))
+        })?;
+    let parts: Vec<Text> = below
+        .components()
+        .map(|part| Text::from_os(part.as_os_str()))
+        .collect();
     let tested = || text!("producer ", path, " is test code");
     if producer && test_code(&parts)? {
         return Ok(Some(tested()));
@@ -155,39 +158,36 @@ pub fn resolve(
 /// returns `Some(declared)`, `names` requires the bytes after `name`'s `pub ` or `pub(...) ` prefix
 /// to equal `declared`.
 fn names(symbol: &Text, name: &Text) -> bool {
-    let Some(declared) = scoped(symbol.as_bytes()) else {
-        return name == symbol;
-    };
-    let Some(rest) = name.as_bytes().strip_prefix(b"pub") else {
-        return false;
-    };
-    let rest = match rest.strip_prefix(b"(") {
-        Some(inside) => match inside.iter().position(|&byte| byte == b')') {
-            Some(end) => &inside[end + 1..],
-            None => return false,
-        },
-        None => rest,
-    };
-    rest.strip_prefix(b" ") == Some(declared)
+    match scoped(symbol.as_bytes()) {
+        None => name == symbol,
+        Some(declared) => unscoped(name.as_bytes(), |_| true) == Some(declared),
+    }
 }
 
 /// `scoped` returns `Some(suffix)` after `pub ` or `pub(scope) ` when the suffix is LF-free and any
 /// scope consists of one or more lowercase ASCII letters. Otherwise it returns `None`.
 fn scoped(symbol: &[u8]) -> Option<&[u8]> {
-    let rest = symbol.strip_prefix(b"pub")?;
+    unscoped(symbol, |scope| {
+        !scope.is_empty() && scope.iter().all(u8::is_ascii_lowercase)
+    })
+    .filter(|declared| !declared.contains(&b'\n'))
+}
+
+/// `unscoped` returns the bytes after `pub ` or after `pub(<scope>) `, where the scope ends at the
+/// first `)` and passes `allowed`.
+fn unscoped(text: &[u8], allowed: impl Fn(&[u8]) -> bool) -> Option<&[u8]> {
+    let rest = text.strip_prefix(b"pub")?;
     let rest = match rest.strip_prefix(b"(") {
         Some(inside) => {
             let end = inside.iter().position(|&byte| byte == b')')?;
-            let scope = &inside[..end];
-            if scope.is_empty() || !scope.iter().all(u8::is_ascii_lowercase) {
+            if !allowed(&inside[..end]) {
                 return None;
             }
             &inside[end + 1..]
         }
         None => rest,
     };
-    let declared = rest.strip_prefix(b" ")?;
-    (!declared.contains(&b'\n')).then_some(declared)
+    rest.strip_prefix(b" ")
 }
 
 fn keyed(members: &Object, keys: &[&str]) -> bool {
@@ -204,12 +204,17 @@ fn keyed(members: &Object, keys: &[&str]) -> bool {
 /// `source_problem` propagates errors from [`resolve`] for producers and anchored campaigns.
 pub fn source_problem(sources: &mut Sources, source: &Value) -> Result<Option<Text>, Refusal> {
     let problem = |sentence: &str| Ok(Some(Text::from(sentence)));
-    let Value::Object(members) = source else {
-        return problem("kind is not one of ('producer', 'campaign', 'ticket', 'handoff')");
+    let kind = match source {
+        Value::Object(members) => match members.get("kind") {
+            Some(Value::String(kind)) if SOURCES.iter().any(|known| *kind == *known) => {
+                Some((members, kind))
+            }
+            _ => None,
+        },
+        _ => None,
     };
-    let kind = match members.get("kind") {
-        Some(Value::String(kind)) if SOURCES.iter().any(|known| *kind == *known) => kind,
-        _ => return problem("kind is not one of ('producer', 'campaign', 'ticket', 'handoff')"),
+    let Some((members, kind)) = kind else {
+        return problem("kind is not one of ('producer', 'campaign', 'ticket', 'handoff')");
     };
     if *kind == "producer" {
         if !keyed(members, &["kind", "path", "symbol"]) {
@@ -229,22 +234,20 @@ pub fn source_problem(sources: &mut Sources, source: &Value) -> Result<Option<Te
             Ok(None)
         };
     }
-    let (Some(Value::String(owner)), true) =
-        (members.get("owner"), members.get("draft").is_some_and(text))
-    else {
-        return Ok(Some(text!(
-            "a ",
-            kind,
-            " source names no owner or no draft text"
-        )));
+    let owner = match members.get("owner") {
+        Some(Value::String(owner))
+            if !owner.is_empty() && members.get("draft").is_some_and(text) =>
+        {
+            owner
+        }
+        _ => {
+            return Ok(Some(text!(
+                "a ",
+                kind,
+                " source names no owner or no draft text"
+            )));
+        }
     };
-    if owner.is_empty() {
-        return Ok(Some(text!(
-            "a ",
-            kind,
-            " source names no owner or no draft text"
-        )));
-    }
     if *kind == "ticket" {
         let shaped = keyed(members, &["kind", "owner", "draft"]) && TICKET.fullmatch(owner);
         return if shaped {
@@ -280,11 +283,17 @@ fn labelled(labels: Option<&Value>) -> bool {
             let Value::Array(values) = values else {
                 return false;
             };
-            let mut seen = BTreeSet::new();
+            let distinct: BTreeSet<&[u8]> = values
+                .iter()
+                .filter_map(|value| match value {
+                    Value::String(value) => Some(value.as_bytes()),
+                    _ => None,
+                })
+                .collect();
             !values.is_empty()
+                && distinct.len() == values.len()
                 && values.iter().all(|value| {
-                    matches!(value, Value::String(value)
-                        if allowed.iter().any(|known| *value == *known) && seen.insert(value.as_bytes()))
+                    matches!(value, Value::String(value) if allowed.iter().any(|known| *value == *known))
                 })
         })
 }

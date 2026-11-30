@@ -208,10 +208,10 @@ row to [Rules held twice](#rules-held-twice).
 A case that starts a child gives it a PATH of one scratch directory and writes each program the tool
 starts there as a stand-in script, so the crate's test run needs no Quint, no cargo mutants and no
 Python, with one exception: where a tool sends Python text of its own to python3 (src/plants/child.rs,
-src/links/question.rs, the measurement frame's declarations file by its whole path, and no other without
-a ruling), named cases of its test file run that text under /usr/bin/python3 through a stand-in that
-execs it, on files the case writes, load no tracked file, assert nothing the interpreter words, fail on a
-host without the interpreter, and are deleted with the text by the port of the files it reads.
+src/links/question.rs, src/measurement_frame/declarations.rs, and no other without a ruling), named cases
+of its test file run that text under /usr/bin/python3 through a stand-in that execs it, on files the case
+writes, load no tracked file, assert nothing the interpreter words, fail on a host without the
+interpreter, and are deleted with the text by the port of the files it reads.
 
 In both directories the build script checks each entry whose name starts with a byte other than `.` and
 that is a directory, a link to one, or named `*.rs`; the directory's own root (`src/tools/mod.rs`,

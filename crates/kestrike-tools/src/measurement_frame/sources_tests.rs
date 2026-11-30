@@ -9,16 +9,10 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::sources_support::{Replayed, recorded, replayed};
+use crate::measurement_frame::test_support::members;
 use crate::measurement_frame::tracked_tree::{environ, git, starts};
 use crate::paths::tests::Scratch;
 use crate::text::Text;
-
-fn members(value: &Value) -> &Object {
-    match value {
-        Value::Object(members) => members,
-        other => panic!("an object, not {other:?}"),
-    }
-}
 
 fn items(value: Option<&Value>) -> &[Value] {
     match value {
@@ -170,18 +164,23 @@ fn answers(name: &str) {
     for tree in case(name).iter().map(members) {
         let label = word(tree.get("label"));
         let planted = planted(tree);
+        let asks = items(tree.get("asks"));
+        let unrun = |ask: &Object| matches!(ask.get("unrun"), Some(Value::Bool(true)));
+        let absent = planted.scratch.0.join("absent-cargo");
+        let shown = absent.to_str().expect("a scratch path is UTF-8").to_owned();
         let mut sources = planted.sources(tree);
-        for ask in items(tree.get("asks")).iter().map(members) {
+        if asks.iter().map(members).any(unrun) {
+            sources = sources.with_cargo(absent.clone().into());
+        }
+        for ask in asks.iter().map(members) {
             let upto = ask.get("upto").map(|upto| word(Some(upto)));
-            let found = if matches!(ask.get("unrun"), Some(Value::Bool(true))) {
-                let absent = planted.scratch.0.join("absent-cargo");
-                let mut unrun = planted.sources(tree).with_cargo(absent.clone().into());
-                planted.asked(&mut unrun, ask).map(|found| {
-                    found.map(|problem| problem.replace(absent.to_str().expect("UTF-8"), "cargo"))
-                })
-            } else {
-                planted.asked(&mut sources, ask)
-            };
+            let found = planted
+                .asked(&mut sources, ask)
+                .map(|found| found.map(|problem| problem.replace(&shown, "cargo")));
+            if unrun(ask) {
+                fs::hard_link(&planted.stand_ins.cargo, &absent)
+                    .expect("the working cargo takes the path that named no file");
+            }
             let found = found.unwrap_or_else(|fault| panic!("{label}: {ask:?} faults: {fault:?}"));
             let expected = match ask.get("problem") {
                 Some(Value::Null) => None,
@@ -282,6 +281,11 @@ fn given_content_is_judged_in_the_given_target() {
     answers("given_content_is_judged_in_the_given_target");
 }
 
+#[test]
+fn a_linked_or_untracked_source_resolves_by_its_target() {
+    answers("a_linked_or_untracked_source_resolves_by_its_target");
+}
+
 fn anchor(path: &str, symbol: &str) -> Value {
     let mut anchor = Object::new();
     anchor.insert("path", Value::String(Text::from(path)));
@@ -359,6 +363,10 @@ fn a_campaign_target_outside_the_root_is_a_fault() {
     let fault = resolve(&mut sources, &source, false, Some(content), Some(&outside))
         .expect_err("a target outside the root faults");
     assert_eq!(fault.kind(), Kind::Fault);
+    assert_eq!(
+        fault.sentence().to_string(),
+        format!("the source '{}' is not below the root", outside.display())
+    );
     let inside = planted.root.join("src/lib.rs");
     let found = resolve(&mut sources, &source, false, Some(content), Some(&inside));
     assert_eq!(found.expect("a target below the root resolves"), None);

@@ -1,10 +1,11 @@
 {
  "recorded": {
-  "commit": "62af0fd7b01b1e1e889f09c7e133c38b63394fbe",
+  "commit": "f4add65c51fb87a4273ac672476014ddbb82e10f",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
-  "libc": "glibc 2.34"
+  "libc": "glibc 2.34",
+  "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e"
  },
  "cases": [
   {
@@ -4351,6 +4352,31 @@
       {
        "source": {
         "kind": "ticket",
+        "owner": "",
+        "draft": "d"
+       },
+       "problem": "a ticket source names no owner or no draft text"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published"
+         ],
+         "bound": [
+          "entries",
+          "words"
+         ]
+        }
+       },
+       "problem": "a handoff source names no owner or no draft text"
+      },
+      {
+       "source": {
+        "kind": "ticket",
         "owner": 12,
         "draft": "d"
        },
@@ -4936,6 +4962,113 @@
         "target": null
        },
        "problem": "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_linked_or_untracked_source_resolves_by_its_target",
+   "trees": [
+    {
+     "label": "linked",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "notes.md",
+       "fn producer\n"
+      ],
+      [
+       "tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "extra.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "extra.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [
+      [
+       "alias.rs",
+       "<root>/src/lib.rs"
+      ],
+      [
+       "alias_notes.rs",
+       "<root>/notes.md"
+      ],
+      [
+       "linked.py",
+       "<root>/tool.py"
+      ]
+     ],
+     "fifos": [],
+     "above": [],
+     "untracked": [
+      "extra.py",
+      "extra.rs"
+     ],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "alias.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "alias_notes.rs",
+        "symbol": "fn producer"
+       },
+       "problem": "source alias_notes.rs is neither Rust nor Python, the sources this check reads"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "linked.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "extra.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "extra.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
       }
      ]
     }

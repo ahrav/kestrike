@@ -55,6 +55,8 @@ impl Sources {
         self.emptied()
     }
 
+    /// `with_python` preserves `tracked` and `listed` because their contents are independent of the
+    /// Python command.
     pub fn with_python(mut self, python: OsString) -> Self {
         self.python = python;
         self

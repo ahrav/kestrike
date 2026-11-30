@@ -18,7 +18,7 @@ use crate::text::{Text, text};
 /// `def <name>` or `class <name>` behind the first line `declared`. If `ast.parse` raises
 /// `SyntaxError` or `ValueError`, the program writes `refused` and then the exception's text. It
 /// exits 0 after either reply.
-pub(super) const PROGRAM: &str = r#"import ast, sys
+const PROGRAM: &str = r#"import ast, sys
 source = sys.stdin.buffer.read().decode('utf-8')
 try:
     pending = [ast.parse(source)]
@@ -48,9 +48,9 @@ const ARGS: [&str; 4] = ["-I", "-B", "-c", PROGRAM];
 /// For a `refused` header, `python_declarations` returns [`Refusal::refused`] with
 /// `does not parse as Python: <message>`. `<message>` contains the text after the header, excluding
 /// the final line feed. The function returns [`Refusal::fault`] for a child that did not start,
-/// passed the limit or exited unsuccessfully. Invalid UTF-8 in standard output or a reply header
-/// other than `declared` or `refused` produces a fault. `python_declarations` propagates errors from
-/// `output_within` unchanged.
+/// passed the limit or exited unsuccessfully. Invalid UTF-8 in standard output, a reply without a
+/// final line feed or a reply header other than `declared` or `refused` produces a fault.
+/// `python_declarations` propagates errors from `output_within` unchanged.
 pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<Text>, Refusal> {
     let named = Text::from_os(sources.python());
     let fault = |tail: Text| Refusal::fault(text!("`", named, "` ", tail));
@@ -88,13 +88,14 @@ pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<
             error.utf8_error().to_string()
         ))
     })?;
-    let (first, rest) = reply.split_once('\n').unwrap_or((&reply, ""));
+    let Some(body) = reply.strip_suffix('\n') else {
+        return Err(fault(Text::from("replied with no final line feed")));
+    };
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
     match first {
-        "declared" => Ok(rest.split_terminator('\n').map(Text::from).collect()),
-        "refused" => Err(Refusal::refused(text!(
-            "does not parse as Python: ",
-            rest.strip_suffix('\n').unwrap_or(rest)
-        ))),
+        "declared" if rest.is_empty() => Ok(BTreeSet::new()),
+        "declared" => Ok(rest.split('\n').map(Text::from).collect()),
+        "refused" => Err(Refusal::refused(text!("does not parse as Python: ", rest))),
         other => Err(fault(text!(
             "replied ",
             Text::from(other).repr(),
