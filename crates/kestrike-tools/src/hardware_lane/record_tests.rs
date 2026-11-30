@@ -110,7 +110,14 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
             (Some(returned), None, Ok(value)) => {
                 assert_eq!(value, &as_written(returned), "{function} {arguments:?}");
             }
-            (None, Some(_), Err(fault)) => assert!(!fault.is_empty(), "{function} {arguments:?}"),
+            (None, Some(Value::String(class)), Err(fault)) => {
+                let absent = fault.to_string().contains(" holds no `");
+                assert_eq!(
+                    absent,
+                    *class == "KeyError",
+                    "{function} {arguments:?}: {fault}"
+                );
+            }
             _ => panic!("{function} {arguments:?} gives {result:?} against {row:?}"),
         }
         let raised = row.get("raised").is_some();
@@ -118,23 +125,36 @@ fn every_rule_returns_each_recorded_value_or_a_fault_where_the_script_raised() {
             rules.push((function, raised));
         }
     }
-    let functions: Vec<&Text> = rules.iter().map(|(function, _)| *function).collect();
-    for function in &functions {
-        assert!(
-            rules.contains(&(function, false)),
-            "{function} has a returned row"
-        );
-    }
-    assert_eq!(
-        rules.len(),
-        12 + 10,
-        "the rules and those with a raised row: {rules:?}"
-    );
+    let named = |raised: bool| {
+        let mut names: Vec<String> = rules
+            .iter()
+            .filter(|(_, kind)| *kind == raised)
+            .map(|(function, _)| function.to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    let mut every = vec![
+        "acknowledged_exchange",
+        "case_arguments",
+        "declared_inputs_differ",
+        "envelope_gaps",
+        "function_gap",
+        "manifest_refusal",
+        "mappings_identity",
+        "mappings_path",
+        "ordinal",
+        "platform_defect",
+        "recorded_row",
+        "stray_untracked",
+    ];
+    assert_eq!(named(false), every);
+    every.retain(|name| !["ordinal", "recorded_row"].contains(name));
+    assert_eq!(named(true), every);
 }
 
 #[test]
 fn the_constants_are_the_recorded_values() {
-    assert_eq!(RECORDED.get("MAPPINGS_FORMAT"), Some(&value(r#""3""#)));
     assert_eq!(
         RECORDED.get("MAPPINGS_FORMAT").map(text),
         Some(&Text::from(MAPPINGS_FORMAT))
@@ -264,7 +284,7 @@ fn a_cpu_feature_the_host_lacks_is_the_one_gap() {
         ["the host lacks the envelope's cpu_features ['crc', 'neon']"]
     );
     let holding = host(r#"{"cpu_features": ["fp", "neon", "crc"]}"#);
-    assert_eq!(gaps(&wanted, &holding), [""; 0]);
+    assert!(gaps(&wanted, &holding).is_empty());
 }
 
 /// A falsy wanted `cpu_features` is a gap written by `str()`, and a truthy one the host holds is none.
@@ -275,10 +295,7 @@ fn a_falsy_wanted_cpu_features_is_the_one_gap() {
         let gap = format!("the host lacks the envelope's cpu_features {written}");
         assert_eq!(gaps(&row, &host("{}")), [gap]);
     }
-    assert_eq!(
-        gaps(&row(r#"{"cpu_features": ["fp"]}"#), &host("{}")),
-        [""; 0]
-    );
+    assert!(gaps(&row(r#"{"cpu_features": ["fp"]}"#), &host("{}")).is_empty());
 }
 
 #[test]
@@ -291,7 +308,7 @@ fn a_device_the_host_presents_otherwise_is_the_one_gap() {
         ]
     );
     let same = host(r#"{"devices": {"0000:00:1f.0": "0x1d0f:0x0065"}}"#);
-    assert_eq!(gaps(&row("{}"), &same), [""; 0]);
+    assert!(gaps(&row("{}"), &same).is_empty());
 }
 
 /// A falsy wanted `devices` is a gap that writes it twice by `str()`, and a truthy one the host
@@ -304,7 +321,7 @@ fn a_falsy_wanted_devices_is_the_one_gap() {
         assert_eq!(gaps(&row, &host("{}")), [gap]);
     }
     let declared = row(r#"{"devices": {"0000:00:1f.0": "0x1d0f:0x0065"}}"#);
-    assert_eq!(gaps(&declared, &host("{}")), [""; 0]);
+    assert!(gaps(&declared, &host("{}")).is_empty());
 }
 
 /// For each field in `OBSERVED` except `cpu_features` and `devices`, a host value that differs is the
@@ -327,7 +344,7 @@ fn each_other_field_the_host_holds_otherwise_is_the_one_gap() {
             r#"{{"{field}": {}}}"#,
             json::text(envelope.get(field).unwrap())
         ));
-        assert_eq!(gaps(&row("{}"), &same), [""; 0], "{field}");
+        assert!(gaps(&row("{}"), &same).is_empty(), "{field}");
     }
 }
 
@@ -494,7 +511,7 @@ fn the_mappings_path_joins_as_a_posix_path_does() {
 }
 
 const IDENTIFIED: &str = r#"{"inputs": {"KESTRIKE_MAPPINGS": "/m"}, "mappings": {"path": "/m",
-    "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "format": "3"}}"#;
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "format": "4"}}"#;
 
 fn identified(member: &str, recorded: &str) -> bool {
     let mut entry = parsed(IDENTIFIED);
@@ -509,18 +526,22 @@ fn identified(member: &str, recorded: &str) -> bool {
 fn each_conjunct_of_the_mappings_identity_fails_alone() {
     assert!(mappings_identity(&parsed(IDENTIFIED)).expect("the case reads"));
     let digest = "0000000000000000000000000000000000000000000000000000000000000000";
+    let hex = "0123456789abcdef".repeat(4);
+    assert!(identified("sha256", &format!(r#""{hex}""#)));
     for (member, recorded) in [
         ("path", r#""/n""#.to_owned()),
         ("sha256", format!(r#""{digest}\n""#)),
         ("sha256", format!(r#""{}""#, &digest[1..])),
-        ("format", r#""4""#.to_owned()),
-        ("format", "3".to_owned()),
+        ("sha256", format!(r#""{digest}0""#)),
+        ("sha256", format!(r#""{}""#, "g".repeat(64))),
+        ("format", r#""3""#.to_owned()),
+        ("format", r#""5""#.to_owned()),
+        ("format", "4".to_owned()),
     ] {
         assert!(!identified(member, &recorded), "{member} {recorded}");
     }
-    let relative = r#"{"inputs": {"KESTRIKE_MAPPINGS": "m"}, "mappings": {"path": "m",
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "format": "3"}}"#;
-    assert!(!mappings_identity(&parsed(relative)).expect("the case reads"));
+    let relative = IDENTIFIED.replace(r#""/m""#, r#""m""#);
+    assert!(!mappings_identity(&parsed(&relative)).expect("the case reads"));
 }
 
 fn acknowledged(inputs: &str, exchange: &str) -> bool {

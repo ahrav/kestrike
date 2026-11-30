@@ -20,7 +20,7 @@ use crate::python::{equal, iterated, less, repr, same, str_of, truthy};
 use crate::text::{Text, text};
 
 /// The mappings format that a case's recorded mappings must name.
-pub const MAPPINGS_FORMAT: &str = "3";
+pub const MAPPINGS_FORMAT: &str = "4";
 
 /// The inputs of a case that name a path the case opens.
 pub const PATH_INPUTS: [&str; 2] = ["KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR"];
@@ -56,10 +56,12 @@ fn keyed<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
 fn string<'a>(value: &'a Value, at: &str) -> Result<&'a Text, Text> {
     match value {
         Value::String(text) => Ok(text),
-        other => match Item::Entry(other).starts_with("") {
-            Err(fault) => Err(shaped(at, &fault)),
-            Ok(_) => unreachable!("`starts_with` refuses every entry that is no string"),
-        },
+        other => Err(shaped(
+            at,
+            &Item::Entry(other)
+                .starts_with("")
+                .expect_err("`starts_with` refuses every entry that is no string"),
+        )),
     }
 }
 
@@ -78,8 +80,9 @@ fn set_items<'a>(value: &'a Value, at: &str) -> Result<Cow<'a, [Value]>, Text> {
 fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Value> {
     let mut kept: Vec<&Value> = Vec::new();
     for item in items {
-        let equal_to = |other: &Value| same(other, item);
-        if !kept.iter().any(|other| equal_to(other)) && !taken.iter().any(equal_to) {
+        if !kept.iter().any(|other| same(other, item))
+            && !taken.iter().any(|other| same(other, item))
+        {
             kept.push(item);
         }
     }
@@ -88,7 +91,8 @@ fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Value> {
 
 /// `sorted(items)` for scalar items, a stable binary insertion. Python raises on a pair it cannot order
 /// by `<` when a list of at least two scalars contains null or mixes strings and numbers. The fault at
-/// `at` names the first item and the first later item incomparable with it.
+/// `at` names the first item and the first later item incomparable with it. `less` is no total order
+/// over NaN, and the standard sorts may panic on such a comparator.
 fn sorted<'a>(mut items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Text> {
     if let Some((first, rest)) = items.split_first()
         && let Some(other) = rest.iter().find(|other| less(first, other).is_none())
@@ -202,14 +206,14 @@ pub fn declared_inputs_differ(role: &Object, inputs: &Value) -> Result<Object, T
 /// The function returns `Err` if it uses `KESTRIKE_RELEASE_STATE_DIR` and the value has a non-string
 /// type.
 pub fn mappings_path(inputs: &Object) -> Result<Option<Value>, Text> {
-    if let Some(path) = inputs.get(PATH_INPUTS[0]) {
+    if let Some(path) = inputs.get("KESTRIKE_MAPPINGS") {
         return Ok(Some(path.clone()));
     }
-    let Some(directory) = inputs.get(PATH_INPUTS[1]) else {
+    let Some(directory) = inputs.get("KESTRIKE_RELEASE_STATE_DIR") else {
         return Ok(None);
     };
     let mut path = string(directory, "the input `KESTRIKE_RELEASE_STATE_DIR`")?.clone();
-    if !path.is_empty() && !path.ends_with(&Text::from("/")) {
+    if !path.is_empty() && !path.as_bytes().ends_with(b"/") {
         path.push_str("/");
     }
     path.push_str("mappings");
@@ -225,7 +229,7 @@ pub fn mappings_path(inputs: &Object) -> Result<Option<Value>, Text> {
 /// # Errors
 ///
 /// The function returns `Err` where [`mappings_path`] does, and where the first test holds for
-/// `mappings` without a `path` beside `inputs` that name no path.
+/// `mappings` without a `path` beside `inputs` whose mappings path is null or absent.
 pub fn mappings_identity(entry: &Object) -> Result<bool, Text> {
     let Some(Value::Object(facts)) = entry.get("mappings") else {
         return Ok(false);
@@ -246,7 +250,7 @@ pub fn mappings_identity(entry: &Object) -> Result<bool, Text> {
         matches!(value, Value::String(digest) if digest.as_bytes().len() == 64
             && digest.as_bytes().iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
     };
-    Ok(path.starts_with(&Text::from("/"))
+    Ok(path.as_bytes().starts_with(b"/")
         && facts.get("sha256").is_some_and(digest)
         && matches!(facts.get("format"), Some(Value::String(format)) if *format == MAPPINGS_FORMAT))
 }
@@ -268,7 +272,7 @@ pub fn acknowledged_exchange(entry: &Object) -> Result<bool, Text> {
         return Ok(false);
     };
     let inputs = object_or_empty(entry.get("inputs"), "the case's `inputs`")?;
-    let request = text!("contain ", str_of(keyed(inputs, PATH_INPUTS[0])));
+    let request = text!("contain ", str_of(keyed(inputs, "KESTRIKE_MAPPINGS")));
     Ok(
         matches!(exchange.get("request"), Some(Value::String(sent)) if *sent == request)
             && matches!(exchange.get("acknowledged"), Some(Value::Bool(true)))
