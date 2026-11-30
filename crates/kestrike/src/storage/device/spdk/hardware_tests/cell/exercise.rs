@@ -113,7 +113,9 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
         .ok_or("the state directory holds no identity record")?;
     let value: Value = serde_json::from_str(&text).map_err(|_| "the identity record")?;
     let serial = value["serial"].as_str().ok_or("the identity record")?;
-    let namespace = value["namespace"].as_str().ok_or("the identity record")?;
+    let namespace = (base.device.file_name())
+        .and_then(|name| name.to_str())
+        .ok_or("the device's name")?;
     if super::record::identity(base, serial, namespace) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
@@ -207,9 +209,10 @@ fn held(
 pub(crate) fn end_status(dir: &Path, ordinal: u64) -> Result<Option<i64>, String> {
     match held(dir, "end", ordinal, None)? {
         None => Ok(None),
-        Some(value) => {
-            (value["status"].as_i64().map(Some)).ok_or("the end record's status".to_owned())
-        }
+        Some(value) => (value["status"].as_i64())
+            .filter(|status| matches!(status, 0 | 1))
+            .map(Some)
+            .ok_or("the end record's status".to_owned()),
     }
 }
 
@@ -353,7 +356,7 @@ pub(crate) fn check(
     let (mut first_us, mut last_us) = (None::<u64>, None);
     if open.open != Opened::Refused {
         let call = call.ok_or("no owner answers")?;
-        let mut read = |key: u64, ledger: &Ledger| -> Result<Answer, String> {
+        let mut read = |call: &mut dyn Call, key: u64, ledger: &Ledger| -> Result<Answer, String> {
             let answer = match call.call(asked(pattern, Op::Get, key, 0))?.replied {
                 Replied::Hit {
                     version,
@@ -375,9 +378,8 @@ pub(crate) fn check(
             Ok(answer)
         };
         for key in 0..pattern.keys {
-            answers.push(read(key, &ledger)?);
+            answers.push(read(call, key, &ledger)?);
         }
-        drop(read);
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
             .filter(|&key| admitted && answers[key as usize] == Answer::Miss)
             .filter_map(|key| Some((key, filled(&ledger, key)?)))
@@ -394,24 +396,7 @@ pub(crate) fn check(
             ledger.lines.push(line);
         }
         for &(key, _) in &missed {
-            let answer = match call.call(asked(pattern, Op::Get, key, 0))?.replied {
-                Replied::Hit {
-                    version,
-                    bytes,
-                    at_us,
-                } => {
-                    first_us = Some(first_us.map_or(at_us, |first| first.min(at_us)));
-                    last_us = clock();
-                    Answer::Hit {
-                        version,
-                        bytes,
-                        at_us,
-                    }
-                }
-                Replied::Miss => Answer::Miss,
-                _ => Answer::Other,
-            };
-            answers[key as usize] = answer;
+            answers[key as usize] = read(call, key, &ledger)?;
         }
     }
     let case = Case {
