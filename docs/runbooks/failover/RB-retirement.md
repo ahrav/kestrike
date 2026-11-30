@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 4 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). Excludes a loss the reconciler judged from EC2 evidence ([RB-correlated-hold](RB-correlated-hold.md)) and a planned withdrawal, which keeps the volume. |
@@ -152,8 +152,18 @@ HOST-LOSS-KEEPS-VOLUME). The reconciler admits a request only while the shard re
     (`local`, a `persist` shown to be a failed write, `bump` with a store class other than `unknown`, `log` and
     `regression`) does not show that the volume cannot serve and is no ground for exit B. Its host-local fault
     takes exit A.
+  - `bump` with store class `log` or `regression` is outside the bullet above, whose `bump` has a store class
+    that is none of `unknown`, `log` and `regression`. It takes neither exit, and its request does not stand.
+    The store committed the bump, which left the record at `E = 1` before the own pair asked for the
+    reservation, and the host's store client withdrew on it: the client refuses every later request. The park's
+    first role read is refused there and ends the incarnation (`Rerun::Records` in `host/exit.rs`, `wait_with`
+    in `host/serve.rs`), and the request ends with it, at most one view period after it appeared. The cause is
+    the host's watermark alarm, which no exit of this runbook removes. Read the entry's `entries.watermark` and
+    follow [RB-store-degraded step 1](RB-store-degraded.md#step-1-confirm-the-outage), a host owner's withdrawn
+    client: `log` leads to the host's failed watermark log, and `regression` or `checkpoint` to the store
+    restore.
   - A cause that left the record at `E = 1` before the own pair asked for the reservation takes neither exit
-    while nobody holds: `bump` with store class `log` or `regression`, `host-id` and `register`. The next start
+    while nobody holds: `host-id` and `register`. The next start
     reads `E > 0` and takes the restart sequence, which sends no Register and no Acquire. With nobody holding,
     it refuses `unheld` at its Report #1 with no flip request and parks (NO-HOLDER-HOLD in
     `failover/restart.rs`), so exit A's restart would end the request and recover nothing. The request stands;
