@@ -1,5 +1,8 @@
 //! The sign test's power ([`sign_power`], [`floor_powers`]) and the pilot floor it sizes ([`pilot_floor`]),
 //! over the normal tail of [`exceedance`] and a private log-gamma. `erf` and `pow` are the C library's.
+//! Each double is one `f64` operation per written step, in source order and unfused; reordering or
+//! combining operations can change result bits. Both cap comparisons evaluate to `false` for a NaN, so
+//! the caps keep it.
 
 use std::iter::FusedIterator;
 
@@ -8,8 +11,9 @@ use super::vocabulary::MAX_CELLS;
 use crate::hit_gate::Refusal;
 use crate::text::Text;
 
-// SAFETY: both declarations match the C library's signatures, and both functions accept every `f64`
-// value, so a call with any arguments is sound.
+// SAFETY: both declarations match the C library's signatures. Each function takes its doubles by value,
+// reads and writes no memory the caller passes, and accepts every `f64` value, so a call with any
+// arguments is sound.
 unsafe extern "C" {
     safe fn erf(x: f64) -> f64;
     safe fn pow(x: f64, y: f64) -> f64;
@@ -130,8 +134,10 @@ fn lgamma(x: f64) -> Result<f64, Refusal> {
     Ok(r)
 }
 
-/// `P(Binomial(n, q) < k)`, summed term by term; a fault where `q` is 1 or more, or at the term `i == n`
-/// that a `k` above `n` reaches.
+/// `P(Binomial(n, q) < k)`, summed term by term and capped at 1.0. At `q <= 0` the result is 1.0 for a
+/// `k` above 0 and 0.0 at 0, whatever `n` is; at a NaN `q` it is 0.0 at a `k` of 0 and NaN for `k` from 1
+/// to `n`. A fault where `q` is 1 or more, at any `k`, and, for `q` between 0 and 1 or NaN, at the term
+/// `i == n` that a `k` above `n` reaches.
 pub fn sign_power(n: u64, k: u64, q: f64) -> Result<f64, Refusal> {
     if q <= 0.0 {
         return Ok(certain(k));
@@ -220,7 +226,10 @@ fn mass(n: u64, j: u64, log_q: f64, log_p: f64) -> Result<f64, Refusal> {
 }
 
 impl Carried {
-    /// `n - j` and `n - 1` stay at or above 0 because each pair has `rank <= n` and `n >= 1`; the
+    /// Advances `below` from the previous pair to `(n, rank)`: one count up at the old rank subtracts `q`
+    /// times the mass at `(n - 1, k - 1)`, then adds the mass at `(n, j)` for each `k <= j < rank`. The
+    /// caller passes `n` one above the previous call's count and a `rank` no lower than the previous
+    /// rank. `n - j` and `n - 1` stay at or above 0 because each pair has `rank <= n` and `n >= 1`; the
     /// `self.k != 0` guard keeps `self.k - 1` at or above 0.
     fn step(&mut self, n: u64, rank: u64) -> Result<f64, Refusal> {
         if self.k != 0 {

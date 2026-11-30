@@ -93,11 +93,36 @@ pub(crate) fn within(expected: f64, got: f64, bound: Bound, arm: Comparison) -> 
     if !expected.is_finite() || !got.is_finite() {
         return false;
     }
-    let difference = (expected - got).abs();
     match bound {
-        Bound::Absolute => difference <= ABSOLUTE,
-        Bound::Relative if expected.abs() < f64::MIN_POSITIVE => difference <= f64::MIN_POSITIVE,
-        Bound::Relative => difference <= RELATIVE * expected.abs(),
+        Bound::Absolute => {
+            let difference = expected - got;
+            let back = difference - expected;
+            let residual = (expected - (difference - back)) + (-got - back);
+            match difference.abs().partial_cmp(&ABSOLUTE) {
+                Some(std::cmp::Ordering::Less) => true,
+                Some(std::cmp::Ordering::Equal) => {
+                    residual == 0.0 || (residual < 0.0) != (difference < 0.0)
+                }
+                _ => false,
+            }
+        }
+        Bound::Relative if expected.abs() < f64::MIN_POSITIVE => {
+            (expected - got).abs() <= f64::MIN_POSITIVE
+        }
+        // Division by `RELATIVE` is exact when the quotient is finite; overflow fails the comparison. The
+        // subtraction `expected - got` is exact wherever `got` is within a factor of 2 of `expected`.
+        Bound::Relative => (expected - got).abs() / RELATIVE <= expected.abs(),
+    }
+}
+
+/// The rule [`within`] applies for `bound` under `arm`, in the words a failure message prints.
+pub(crate) fn rule(bound: Bound, arm: Comparison) -> &'static str {
+    match (arm, bound) {
+        (Comparison::Bits, _) => "equal bits",
+        (Comparison::OneUnit, Bound::Absolute) => "an absolute difference of 2^-53",
+        (Comparison::OneUnit, Bound::Relative) => {
+            "a relative difference of 2^-40, or the least normal double below it"
+        }
     }
 }
 

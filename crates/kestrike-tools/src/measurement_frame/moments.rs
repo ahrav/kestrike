@@ -11,7 +11,8 @@ fn refusal(sentence: &str) -> Refusal {
 }
 
 /// The middle of `values` in ascending order, or the mean `(a + b) / 2` of the two middle ones; a fault
-/// where `values` is empty or holds a NaN. The sort is stable, so of equal zeros the earlier stays first.
+/// where `values` is empty or holds a NaN. Equal values keep their input order, so of equal zeros the
+/// earlier stays first.
 pub fn median(values: &[f64]) -> Result<f64, Refusal> {
     if values.iter().any(|x| x.is_nan()) {
         return Err(refusal("a value of the median is NaN"));
@@ -19,17 +20,23 @@ pub fn median(values: &[f64]) -> Result<f64, Refusal> {
     if values.is_empty() {
         return Err(refusal("the median takes at least one value"));
     }
-    let mut sorted = Vec::new();
-    sorted
+    let mut order: Vec<usize> = Vec::new();
+    order
         .try_reserve_exact(values.len())
         .map_err(|_| refusal("the median's copy exceeds the memory the allocator grants"))?;
-    sorted.extend_from_slice(values);
-    sorted.sort_by(|a, b| a.partial_cmp(b).expect("the values hold no NaN"));
-    let n = sorted.len();
+    order.extend(0..values.len());
+    order.sort_unstable_by(|&a, &b| {
+        values[a]
+            .partial_cmp(&values[b])
+            .expect("the values hold no NaN")
+            .then(a.cmp(&b))
+    });
+    let n = order.len();
+    let at = |i: usize| values[order[i]];
     Ok(if n % 2 == 1 {
-        sorted[n / 2]
+        at(n / 2)
     } else {
-        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+        (at(n / 2 - 1) + at(n / 2)) / 2.0
     })
 }
 
@@ -88,10 +95,11 @@ pub fn stdev(values: &[f64]) -> Result<f64, Refusal> {
     if values.len() < 2 {
         return Err(refusal("the deviation takes at least two values"));
     }
+    let n = u64::try_from(values.len()).expect("a slice's length fits a u64");
+    let divisor = divisor(n)?;
     if values.iter().any(|x| !x.is_finite()) {
         return Err(refusal("a value of the deviation is no finite number"));
     }
-    let n = u64::try_from(values.len()).expect("a slice's length fits a u64");
     let mut total = Sum::new();
     for &x in values {
         total.add(x)?;
@@ -111,20 +119,23 @@ pub fn stdev(values: &[f64]) -> Result<f64, Refusal> {
         deviations.add(d)?;
     }
     let (u, _) = deviations.signed()?;
-    variance(&squares, &u, n).map(f64::sqrt)
+    variance(&squares, &u, n, divisor).map(f64::sqrt)
+}
+
+/// `n (n - 1)` for `n >= 2`; a fault where it passes `u64::MAX`, at more than 2³² values.
+fn divisor(n: u64) -> Result<u64, Refusal> {
+    n.checked_mul(n - 1)
+        .ok_or_else(|| refusal("the deviation's count of values exceeds 2^32"))
 }
 
 /// `(T - U * U / n) / (n - 1)` rounded once, for `T` and `U` in units of 2⁻¹⁰⁷⁴: the numerator
-/// `n T 2¹⁰⁷⁴ - U²` is in units of 2⁻²¹⁴⁸ and the divisor is `n (n - 1)`.
-fn variance(t: &Natural, u: &Natural, n: u64) -> Result<f64, Refusal> {
+/// `n T 2¹⁰⁷⁴ - U²` is in units of 2⁻²¹⁴⁸ and `divisor` is `n (n - 1)`.
+fn variance(t: &Natural, u: &Natural, n: u64, divisor: u64) -> Result<f64, Refusal> {
     let scaled = t.product(n)?.shifted(1074)?;
     let square = u.times(u)?;
     if square > scaled {
         return Err(refusal("the sum of squared deviations is negative"));
     }
-    let divisor = n
-        .checked_mul(n - 1)
-        .ok_or_else(|| refusal("the deviation's count of values exceeds 2^32"))?;
     scaled.difference(&square)?.nearest(divisor, -2148)
 }
 

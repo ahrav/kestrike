@@ -4,8 +4,8 @@ use crate::json::Value;
 use crate::measurement_frame::numbers::ranks;
 use crate::measurement_frame::numbers_support::{Comparison, fewest, word};
 use crate::measurement_frame::power_support::{
-    ABSOLUTE, Bound, RELATIVE, arm, brute_floor, count, double, hex, recording, rows, sentence,
-    within,
+    ABSOLUTE, Bound, RELATIVE, arm, brute_floor, count, double, hex, recording, rows, rule,
+    sentence, within,
 };
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::vocabulary::FAMILY;
@@ -82,8 +82,9 @@ fn each_recorded_quotient_gives_the_recorded_exceedance_under_the_hosts_comparis
         let got = exceedance(double(s), double(tolerance));
         assert!(
             within(double(expected), got, Bound::Absolute, arm),
-            "{entry:?} gives {} under the comparison {arm:?}",
-            hex(got)
+            "{entry:?} gives {} under {}",
+            hex(got),
+            rule(Bound::Absolute, arm)
         );
     }
 }
@@ -98,14 +99,15 @@ fn each_recorded_count_rank_and_exceedance_gives_the_recorded_sign_power() {
         let got = sign_power(count(n), count(k), double(q)).expect("a recorded power");
         assert!(
             within(double(expected), got, Bound::Relative, arm),
-            "{entry:?} gives {} under the comparison {arm:?}",
-            hex(got)
+            "{entry:?} gives {} under {}",
+            hex(got),
+            rule(Bound::Relative, arm)
         );
     }
 }
 
-/// A scan recorded `every` holds each triple to its limit; one recorded `steps` holds each triple whose
-/// rank differs from the preceding rank (initially zero), plus the final triple.
+/// Each recorded scan yields one triple per count in order from 1 through `limit`, and the recorded
+/// triples end where the scan ends.
 #[test]
 fn each_recorded_scan_gives_the_recorded_triples() {
     let arm = arm();
@@ -113,35 +115,32 @@ fn each_recorded_scan_gives_the_recorded_triples() {
         let [tail, q, limit, kind, triples] = items(entry) else {
             panic!("a tail, an exceedance, a limit, a kind and triples, not {entry:?}");
         };
-        let scan: Vec<(u64, u64, f64)> = floor_powers(double(tail), double(q), count(limit))
-            .collect::<Result<_, _>>()
-            .expect("a recorded scan");
-        assert_eq!(scan.len() as u64, count(limit), "{tail:?} {q:?}");
-        let kept: Vec<&(u64, u64, f64)> = match kind {
-            Value::String(word) if *word == "every" => scan.iter().collect(),
-            Value::String(word) if *word == "steps" => scan
-                .iter()
-                .enumerate()
-                .filter(|&(at, triple)| {
-                    at + 1 == scan.len() || triple.1 != if at == 0 { 0 } else { scan[at - 1].1 }
-                })
-                .map(|(_, triple)| triple)
-                .collect(),
-            other => panic!("a scan of every triple or of the steps, not {other:?}"),
-        };
-        let recorded = items(triples);
-        assert_eq!(kept.len(), recorded.len(), "{tail:?} {q:?} {kind:?}");
-        for (&&(n, k, p), row) in kept.iter().zip(recorded) {
+        assert_eq!(kind, &Value::String("every".into()), "{entry:?}");
+        let mut recorded = items(triples).iter();
+        let mut taken = 0u64;
+        for triple in floor_powers(double(tail), double(q), count(limit)) {
+            let (n, k, p) = triple.expect("a recorded scan");
+            taken += 1;
+            assert_eq!(n, taken, "{tail:?} {q:?}");
+            let row = recorded
+                .next()
+                .expect("a recorded triple for each of the scan's");
             let [rn, rk, rp] = items(row) else {
                 panic!("a triple, not {row:?}");
             };
             assert_eq!((n, k), (count(rn), count(rk)), "{tail:?} {q:?}");
             assert!(
                 within(double(rp), p, Bound::Relative, arm),
-                "{tail:?} {q:?} at {n} gives {} under the comparison {arm:?}",
-                hex(p)
+                "{tail:?} {q:?} at {n} gives {} under {}",
+                hex(p),
+                rule(Bound::Relative, arm)
             );
         }
+        assert_eq!(taken, count(limit), "{tail:?} {q:?}");
+        assert!(
+            recorded.next().is_none(),
+            "{tail:?} {q:?}: a triple past the scan"
+        );
     }
 }
 
@@ -161,52 +160,66 @@ fn each_recorded_pilot_gives_the_recorded_floor() {
     }
 }
 
+/// Each row names a function of this file or of the moments' tests, and its class is the one the script
+/// raises for its operands; a row of any other name fails the case.
 #[test]
 fn each_input_on_which_the_script_raises_is_a_fault() {
     let mut seen = 0;
     for entry in rows("raises") {
-        let [name, arguments, _class] = items(entry) else {
+        let [name, arguments, class] = items(entry) else {
             panic!("a function, its arguments and a class, not {entry:?}");
         };
-        let (fault, expected) = match (word(name), items(arguments)) {
+        let ((fault, expected), raised) = match (word(name), items(arguments)) {
             ("sign_power", [n, k, q]) => (
-                sentence(sign_power(count(n), count(k), double(q))),
-                if double(q) >= 1.0 {
-                    EXCEEDANCE_FAULT
-                } else {
-                    RANK_FAULT
-                },
+                (
+                    sentence(sign_power(count(n), count(k), double(q))),
+                    if double(q) >= 1.0 {
+                        EXCEEDANCE_FAULT
+                    } else {
+                        RANK_FAULT
+                    },
+                ),
+                "ValueError",
             ),
             ("floor_powers", [tail, q, limit]) => {
                 let mut scan = floor_powers(double(tail), double(q), count(limit));
                 let fault = sentence(scan.next().expect("a first item"));
-                let expected = if double(q) >= 1.0 {
-                    EXCEEDANCE_FAULT
+                if double(q) >= 1.0 {
+                    ((fault, EXCEEDANCE_FAULT), "ValueError")
+                } else if double(tail).is_infinite() {
+                    ((fault, TAIL_FAULT), "OverflowError")
                 } else {
-                    TAIL_FAULT
-                };
-                (fault, expected)
+                    ((fault, TAIL_FAULT), "ValueError")
+                }
             }
             ("pilot_floor", [tail, wanted, s, tolerance]) => (
-                sentence(pilot_floor(
-                    double(tail),
-                    double(wanted),
-                    double(s),
-                    double(tolerance),
-                )),
-                if word(s) == "0000000000000001" {
-                    EXCEEDANCE_FAULT
-                } else {
-                    TAIL_FAULT
-                },
+                (
+                    sentence(pilot_floor(
+                        double(tail),
+                        double(wanted),
+                        double(s),
+                        double(tolerance),
+                    )),
+                    if word(s) == "0000000000000001" {
+                        EXCEEDANCE_FAULT
+                    } else {
+                        TAIL_FAULT
+                    },
+                ),
+                "ValueError",
             ),
             ("lgamma", [x]) => (
-                sentence(lgamma(double(x))),
-                "log-gamma is past the largest double",
+                (
+                    sentence(lgamma(double(x))),
+                    "log-gamma is past the largest double",
+                ),
+                "OverflowError",
             ),
-            _ => continue,
+            ("median" | "stdev", _) => continue,
+            _ => panic!("a row of a known function, not {entry:?}"),
         };
         assert_eq!(fault, expected, "{entry:?}");
+        assert_eq!(word(class), raised, "{entry:?}");
         seen += 1;
     }
     assert_eq!(seen, 15);
@@ -221,6 +234,10 @@ fn each_log_gamma_argument_outside_the_whole_numbers_from_1_is_a_fault_where_the
             panic!("a function, its arguments and the interpreter's value, not {entry:?}");
         };
         let ("lgamma", [x]) = (word(name), items(arguments)) else {
+            assert!(
+                matches!(word(name), "median" | "stdev"),
+                "a row of a known function, not {entry:?}"
+            );
             continue;
         };
         assert!(double(value).is_finite(), "{entry:?}");
@@ -485,4 +502,88 @@ fn a_value_changed_in_its_last_bit_fails_the_bit_comparison_and_meets_the_bounds
         Bound::Relative,
         Comparison::OneUnit
     ));
+}
+
+#[test]
+fn the_bounds_are_2_to_the_minus_53_and_2_to_the_minus_40_and_hold_at_their_edges_exactly() {
+    assert_eq!(ABSOLUTE.to_bits(), 0x3ca0_0000_0000_0000);
+    assert_eq!(RELATIVE.to_bits(), 0x3d70_0000_0000_0000);
+    let unit = Comparison::OneUnit;
+    let half = f64::from_bits(0x3ca0_0000_0000_0000);
+    let below_half = f64::from_bits(0x3c9f_ffff_ffff_ffff);
+    let epsilon = f64::from_bits(0x3cb0_0000_0000_0000);
+    assert!(within(epsilon, half, Bound::Absolute, unit));
+    assert!(!within(epsilon, below_half, Bound::Absolute, unit));
+    assert!(!within(below_half, epsilon, Bound::Absolute, unit));
+    let expected = f64::from_bits(0x016f_ffff_ffff_fa69);
+    assert!(within(
+        expected,
+        f64::from_bits(0x016f_ffff_ffff_da6a),
+        Bound::Relative,
+        unit
+    ));
+    assert!(!within(
+        expected,
+        f64::from_bits(0x016f_ffff_ffff_da69),
+        Bound::Relative,
+        unit
+    ));
+    assert!(within(1.0, 1.0 + RELATIVE, Bound::Relative, unit));
+    assert!(!within(f64::MAX, f64::MAX / 2.0, Bound::Relative, unit));
+}
+
+#[test]
+fn a_carried_power_above_1_is_1_below_0_is_0_and_nan_stays_nan() {
+    let q = 0.3;
+    for (below, expected) in [(2.0, 1.0), (0.5, 0.5), (-1.0, 0.0)] {
+        let mut carried = Carried {
+            q,
+            log_q: q.ln(),
+            log_p: (-q).ln_1p(),
+            below,
+            k: 0,
+        };
+        assert_eq!(hex(carried.step(1, 0).unwrap()), hex(expected), "{below}");
+    }
+    let mut carried = Carried {
+        q,
+        log_q: q.ln(),
+        log_p: (-q).ln_1p(),
+        below: f64::NAN,
+        k: 0,
+    };
+    assert!(carried.step(1, 0).unwrap().is_nan());
+}
+
+#[test]
+fn the_pilot_floor_returns_none_ahead_of_the_scan_at_an_exceedance_of_exactly_one_half_and_scans_at_a_power_equal_to_the_tail()
+ {
+    assert_eq!(exceedance(1.0, 0.0), 0.5);
+    assert_eq!(pilot_floor(f64::NEG_INFINITY, 0.9, 1.0, 0.0).unwrap(), None);
+    assert!(exceedance(1.0, 1e-9) < 0.5);
+    assert_eq!(
+        sentence(pilot_floor(f64::NEG_INFINITY, 0.9, 1.0, 1e-9)),
+        TAIL_FAULT
+    );
+    let tail = 0.05 / 22.0;
+    let one = f64::from_bits(1);
+    assert_eq!(
+        sentence(pilot_floor(tail, tail, one, -1.0)),
+        EXCEEDANCE_FAULT
+    );
+    assert_eq!(
+        pilot_floor(tail, tail * 1.0000001, one, -1.0).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn the_pilot_floor_asks_for_the_bytes_of_a_scan_that_stops_at_its_floor() {
+    let tail = 0.05 / (2 * FAMILY.len()) as f64;
+    let q = exceedance(1.0, 1.0);
+    let (floor, pilot) = asked(|| pilot_floor(tail, 0.9, 1.0, 1.0));
+    assert_eq!(floor.unwrap(), Some(34));
+    let scan = |limit: u64| asked(|| floor_powers(tail, q, limit).map(Result::unwrap).last()).1;
+    assert_eq!(pilot, scan(34));
+    assert_ne!(pilot, scan(35), "one more triple asks for more bytes");
 }

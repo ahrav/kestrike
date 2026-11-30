@@ -1,4 +1,5 @@
 use super::*;
+use crate::heap::asked;
 use crate::measurement_frame::numbers_support::word;
 use crate::measurement_frame::power_support::{double, hex, rows, sentence};
 use crate::measurement_frame::test_support::items;
@@ -9,6 +10,7 @@ fn values(row: &crate::json::Value) -> Vec<f64> {
 
 const SQUARE_FAULT: &str = "a deviation's square is past the largest double";
 const QUOTIENT_FAULT: &str = "the integer's quotient is past the largest double";
+const NEGATIVE_FAULT: &str = "the sum of squared deviations is negative";
 
 #[test]
 fn each_recorded_list_gives_the_recorded_median_on_every_host() {
@@ -62,33 +64,41 @@ fn a_square_by_pow_gives_the_recorded_bits_where_the_product_differs() {
     assert_ne!(hex((2.0 * product).sqrt()), hex(expected));
 }
 
+/// Each row names a function of this file or of the power's tests, and its class is the one the script
+/// raises for its operands; a row of any other name fails the case.
 #[test]
 fn each_input_on_which_the_script_raises_is_a_fault() {
     let mut seen = 0;
     for entry in rows("raises") {
-        let [name, arguments, _class] = items(entry) else {
+        let [name, arguments, class] = items(entry) else {
             panic!("a function, its arguments and a class, not {entry:?}");
         };
         let given = || values(arguments);
-        let (fault, expected) = match word(name) {
+        let (fault, expected, raised) = match word(name) {
             "median" => (
                 sentence(median(&given())),
                 "the median takes at least one value",
+                "StatisticsError",
             ),
             "stdev" => {
-                let expected = match given().first().map(|x| hex(*x)).as_deref() {
-                    None | Some("3ff0000000000000") => "the deviation takes at least two values",
-                    Some("5fef06d5a4bf631f") => QUOTIENT_FAULT,
-                    Some(_) => SQUARE_FAULT,
+                let (expected, raised) = match given().first().map(|x| hex(*x)).as_deref() {
+                    None | Some("3ff0000000000000") => {
+                        ("the deviation takes at least two values", "StatisticsError")
+                    }
+                    Some("5fef06d5a4bf631f") => (QUOTIENT_FAULT, "OverflowError"),
+                    Some("0000000000000000") => (NEGATIVE_FAULT, "AssertionError"),
+                    Some(_) => (SQUARE_FAULT, "OverflowError"),
                 };
-                (sentence(stdev(&given())), expected)
+                (sentence(stdev(&given())), expected, raised)
             }
-            _ => continue,
+            "sign_power" | "floor_powers" | "pilot_floor" | "lgamma" => continue,
+            _ => panic!("a row of a known function, not {entry:?}"),
         };
         assert_eq!(fault, expected, "{entry:?}");
+        assert_eq!(word(class), raised, "{entry:?}");
         seen += 1;
     }
-    assert_eq!(seen, 6);
+    assert_eq!(seen, 7);
 }
 
 #[test]
@@ -96,19 +106,27 @@ fn a_nan_median_value_and_a_nonfinite_deviation_value_are_faults_where_the_inter
  {
     let mut seen = 0;
     for entry in rows("differences") {
-        let [name, arguments, _value] = items(entry) else {
+        let [name, arguments, value] = items(entry) else {
             panic!("a function, its arguments and the interpreter's value, not {entry:?}");
         };
+        let value = double(value);
         let (fault, expected) = match word(name) {
-            "median" => (
-                sentence(median(&values(arguments))),
-                "a value of the median is NaN",
-            ),
-            "stdev" => (
-                sentence(stdev(&values(arguments))),
-                "a value of the deviation is no finite number",
-            ),
-            _ => continue,
+            "median" => {
+                assert!(value.is_finite(), "{entry:?}");
+                (
+                    sentence(median(&values(arguments))),
+                    "a value of the median is NaN",
+                )
+            }
+            "stdev" => {
+                assert!(value.is_nan(), "{entry:?}");
+                (
+                    sentence(stdev(&values(arguments))),
+                    "a value of the deviation is no finite number",
+                )
+            }
+            "lgamma" => continue,
+            _ => panic!("a row of a known function, not {entry:?}"),
         };
         assert_eq!(fault, expected, "{entry:?}");
         seen += 1;
@@ -180,28 +198,37 @@ fn natural(value: u64) -> Natural {
 
 #[test]
 fn a_negative_sum_of_squared_deviations_is_a_fault() {
+    assert_eq!(sentence(stdev(&[0.0, f64::from_bits(1)])), NEGATIVE_FAULT);
+    assert_eq!(hex(stdev(&[0.0, f64::from_bits(2)]).unwrap()), hex(0.0));
     assert_eq!(
-        sentence(variance(&Natural::zero(), &natural(1), 2)),
-        "the sum of squared deviations is negative"
+        sentence(variance(&Natural::zero(), &natural(1), 2, 2)),
+        NEGATIVE_FAULT
     );
     assert_eq!(
-        variance(&Natural::zero(), &Natural::zero(), 2).unwrap(),
+        variance(&Natural::zero(), &Natural::zero(), 2, 2).unwrap(),
         0.0
     );
     let u = natural(1).shifted(538).unwrap();
-    assert_eq!(
-        sentence(variance(&natural(1), &u, 2)),
-        "the sum of squared deviations is negative"
-    );
-    assert!(variance(&natural(1), &natural(1).shifted(537).unwrap(), 2).is_ok());
+    assert_eq!(sentence(variance(&natural(1), &u, 2, 2)), NEGATIVE_FAULT);
+    assert!(variance(&natural(1), &natural(1).shifted(537).unwrap(), 2, 2).is_ok());
 }
 
 #[test]
 fn a_count_whose_product_with_the_count_below_passes_2_to_the_64_is_a_fault() {
     let last = 1u64 << 32;
-    assert!(variance(&natural(1), &Natural::zero(), last).is_ok());
+    assert_eq!(divisor(last).unwrap(), last * (last - 1));
     assert_eq!(
-        sentence(variance(&natural(1), &Natural::zero(), last + 1)),
+        sentence(divisor(last + 1)),
         "the deviation's count of values exceeds 2^32"
     );
+}
+
+#[test]
+fn the_median_asks_the_allocator_for_one_index_buffer_alone() {
+    let given: Vec<f64> = (0..4096u32)
+        .map(|i| f64::from(i.wrapping_mul(2_654_435_761) % 4096))
+        .collect();
+    let (got, bytes) = asked(|| median(&given));
+    assert_eq!(got.unwrap(), 2047.5);
+    assert_eq!(bytes, given.len() * std::mem::size_of::<usize>());
 }

@@ -421,9 +421,6 @@ fn the_nearest_double_is_within_half_a_unit_of_the_exact_quotient() {
     for round in 0..4000 {
         let count = 1 + round % 5;
         let numerator = normal((0..count).map(|_| next()).collect());
-        if numerator.limbs.is_empty() {
-            continue;
-        }
         let divisor = match round % 3 {
             0 => next() | 1,
             1 => next() >> (next() % 64) | 1,
