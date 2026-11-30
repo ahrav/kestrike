@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use crate::failover::identity::{Exhid, Key};
 use crate::native::{Environment, registration_tests};
 use crate::storage::device::connect::stop;
 use crate::storage::device::{
-    Call, Live, Scripted, calls, isolated, recorded_attach, scripted_attached,
+    Call, Live, Scripted, calls, isolated, on_detach, recorded_attach, scripted_attached,
     scripted_device_commanded,
 };
 use crate::storage::{
@@ -76,6 +77,7 @@ fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
         &setup.lock,
         registration,
         provenance,
+        &nvme.bdf,
         limits().unwrap(),
         out,
     )
@@ -269,6 +271,7 @@ fn the_first_line_names_the_instance_and_boot_the_step_is_given() {
                 &setup.lock,
                 registration,
                 provenance,
+                "0000:5c:1c.2",
                 limits().unwrap(),
                 &mut out,
             )
@@ -428,6 +431,7 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 &setup.lock,
                 registration,
                 provenance,
+                "0000:5c:1d.3",
                 limits().unwrap(),
                 &mut Closed,
             );
@@ -462,8 +466,11 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
             const BDF: &str = "0000:5c:1e.1";
             let written = Arc::new(Mutex::new(Vec::new()));
             let out = Arc::clone(&written);
+            let rolled_back = Arc::new(AtomicBool::new(false));
+            let detached = Arc::clone(&rolled_back);
             let stepping = std::thread::spawn(move || {
                 let setup = recorded_attach(1, Live::DetachRefused, BDF);
+                on_detach(Box::new(move || detached.store(true, Ordering::SeqCst)));
                 let mappings = setup.lock.mappings().unwrap();
                 let provenance = Provenance {
                     instance: &mappings.instance,
@@ -477,13 +484,17 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     &setup.lock,
                     registration,
                     provenance,
+                    BDF,
                     limits().unwrap(),
                     &mut Shared(out),
                 ));
             });
             let attaching = Instant::now();
-            while !scripted_attached(BDF) {
-                assert!(!stepping.is_finished(), "the step ended before it attached");
+            while !(scripted_attached(BDF) && rolled_back.load(Ordering::SeqCst)) {
+                assert!(
+                    !stepping.is_finished(),
+                    "the step ended before its rollback detach"
+                );
                 assert!(
                     attaching.elapsed() < Duration::from_secs(60),
                     "the step attached nothing"
@@ -580,6 +591,75 @@ fn the_current_cpu_is_field_39_of_a_stat_file_within_its_bound() {
     assert_eq!(super::bound::cpu_in(padded.as_bytes()), Some(39));
     let oversized = format!("{padded} ");
     assert_eq!(super::bound::cpu_in(oversized.as_bytes()), None);
+    let mut endless = Endless(0);
+    assert_eq!(super::bound::cpu_in(&mut endless), None);
+    assert_eq!(endless.0, 4097, "the read stops one byte past the bound");
+}
+
+struct Endless(usize);
+
+impl std::io::Read for Endless {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        assert!(self.0 <= 4097, "the read went past the bound");
+        bytes.fill(b' ');
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+}
+
+#[test]
+fn the_soak_s_owner_lock_refuses_a_sibling_of_mappings_before_it_takes_the_lock() {
+    let state = crate::scratch::own_dir(&std::env::temp_dir(), "owner-lock-sibling", 0o700);
+    std::fs::write(state.join("mappings"), "").unwrap();
+    let refused = super::bound::owner_lock(&state.join("sibling")).map(|_| ());
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.starts_with("a mappings path")),
+        "{refused:?}"
+    );
+    assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
+    std::fs::remove_dir_all(&state).unwrap();
+}
+
+#[test]
+fn an_attach_to_another_address_than_the_checked_read_prints_nothing_and_stops() {
+    child(
+        "an_attach_to_another_address_than_the_checked_read_prints_nothing_and_stops",
+        || {
+            for (row, bdf) in [(0, "0000:5c:1f.0"), (1, "0000:5c:1f.1")] {
+                let setup = recorded_attach(row, Live::Recorded, bdf);
+                let mappings = setup.lock.mappings().unwrap();
+                let provenance = Provenance {
+                    instance: &mappings.instance,
+                    boot: &mappings.boot,
+                    own: own(),
+                };
+                let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                let (registration, _) = registration_tests::registered_counted(&env, &arena);
+                let mut out = Vec::new();
+                let stepped = step::<Scripted>(
+                    setup.host(),
+                    &setup.lock,
+                    registration,
+                    provenance,
+                    "0000:5c:1f.9",
+                    limits().unwrap(),
+                    &mut out,
+                )
+                .unwrap();
+                assert_eq!(
+                    stepped.printed,
+                    Err(format!(
+                        "mappings: the attach connected {bdf}, the checked read records 0000:5c:1f.9"
+                    ))
+                );
+                assert!(out.is_empty(), "row {row} printed a record");
+                assert_eq!(stepped.watchdog.is_some(), row == 0, "row {row}");
+                assert_eq!(calls().last(), Some(&Call::Detach), "row {row}");
+            }
+        },
+    );
 }
 
 #[test]

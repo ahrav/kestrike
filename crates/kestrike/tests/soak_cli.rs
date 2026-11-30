@@ -427,7 +427,11 @@ fn the_acceptance_mode_refuses_another_selector_value_and_a_missing_mappings_pat
     let before = entries(&dir);
     let mappings = dir.join("mappings");
     let notes = dir.join("notes");
+    let slashed = dir.join("mappings/");
+    let dotted = dir.join("mappings/.");
     for (selector, path) in [
+        ("1", Some(slashed.as_path())),
+        ("1", Some(dotted.as_path())),
         ("0", Some(mappings.as_path())),
         ("", Some(mappings.as_path())),
         ("yes", Some(mappings.as_path())),

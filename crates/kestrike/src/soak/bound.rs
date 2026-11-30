@@ -539,6 +539,12 @@ pub fn soak_bound<W: Write>(
 ///
 /// `mappings` lacks a parent, `OwnerLock::acquire` fails, or the parent violates the directory requirements above.
 pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
+    if !super::acceptance::names_mappings(mappings) {
+        return Err(format!(
+            "a mappings path whose last component is `mappings`: {}",
+            mappings.display()
+        ));
+    }
     let state = mappings.parent().ok_or("a state directory")?;
     let lock = OwnerLock::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
     lock.check_authority_directory().map_err(|error| {

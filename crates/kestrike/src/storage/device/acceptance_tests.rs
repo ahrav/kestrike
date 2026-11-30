@@ -488,24 +488,28 @@ fn every_derive_refusal_writes_one_code_and_its_values_as_field_value_pairs() {
 
 #[test]
 fn each_ownership_flag_writes_under_its_own_name() {
-    let reading = OwnershipReading {
-        extended_host_id: true,
-        reservations: false,
-        share_fits: false,
-    };
-    assert_eq!(
-        reading.to_string(),
-        "extended_host_id=true reservations=false share_fits=false"
-    );
-    let reading = OwnershipReading {
-        extended_host_id: false,
-        reservations: true,
-        share_fits: true,
-    };
-    assert_eq!(
-        reading.to_string(),
-        "extended_host_id=false reservations=true share_fits=true"
-    );
+    let cases = [
+        (
+            (true, false, false),
+            "extended_host_id=true reservations=false share_fits=false",
+        ),
+        (
+            (false, true, false),
+            "extended_host_id=false reservations=true share_fits=false",
+        ),
+        (
+            (false, false, true),
+            "extended_host_id=false reservations=false share_fits=true",
+        ),
+    ];
+    for ((extended_host_id, reservations, share_fits), text) in cases {
+        let reading = OwnershipReading {
+            extended_host_id,
+            reservations,
+            share_fits,
+        };
+        assert_eq!(reading.to_string(), text);
+    }
 }
 
 #[test]

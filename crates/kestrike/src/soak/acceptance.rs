@@ -16,8 +16,8 @@ use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
 use crate::storage::device::connect::{Inspected, attach_or_hold};
 use crate::storage::{
-    BufferArena, EngineBudget, LinuxPlatform, Native, Provenance, ReservationLimits,
-    SpdkAttachError, SpdkDisk,
+    BufferArena, DeviceAcceptance, EngineBudget, LinuxPlatform, Native, Provenance,
+    ReservationLimits, SpdkAttachError, SpdkDisk,
 };
 
 /// `Accepted` means the driver attached and every supply verdict of its record is accepted. `Refused` covers both an
@@ -83,12 +83,6 @@ fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
 }
 
 pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged, String> {
-    if !names_mappings(mappings) {
-        return Err(format!(
-            "a mappings path whose last component is `mappings`: {}",
-            mappings.display()
-        ));
-    }
     let lock = owner_lock(mappings)?;
     let Recorded {
         instance,
@@ -120,7 +114,15 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     };
     let host = Host::system();
     let mut out = std::io::stdout().lock();
-    let stepped = step::<Spdk>(&host, &lock, registration, provenance, limits, &mut out)?;
+    let stepped = step::<Spdk>(
+        &host,
+        &lock,
+        registration,
+        provenance,
+        &nvme.bdf,
+        limits,
+        &mut out,
+    )?;
     let finished = stepped.watchdog.as_ref().map(|watchdog| {
         env.finish(watchdog)
             .map_err(|error| format!("environment finish: {error:?}"))
@@ -149,6 +151,7 @@ pub(super) fn step<N: Native>(
     lock: &OwnerLock,
     mut registration: ArenaRegistration<'_>,
     provenance: Provenance<'_>,
+    address: &str,
     limits: ReservationLimits,
     out: &mut dyn Write,
 ) -> Result<Stepped, String> {
@@ -160,7 +163,11 @@ pub(super) fn step<N: Native>(
     let disk = match attach::<N>(host, lock, &mut registration, provenance.own, limits) {
         Ok(disk) => disk,
         Err(SpdkAttachError::Unsupplied(record)) => {
-            return Ok(refused(printed(out, &record.report(provenance))));
+            let printed = match moved(&record, address) {
+                Some(error) => Err(error),
+                None => printed(out, &record.report(provenance)),
+            };
+            return Ok(refused(printed));
         }
         Err(error) => {
             let line = format!("kestrike-soak: attach: {error}");
@@ -173,7 +180,10 @@ pub(super) fn step<N: Native>(
     } else {
         Judged::Refused
     };
-    let printed = printed(out, &record.report(provenance));
+    let printed = match moved(record, address) {
+        Some(error) => Err(error),
+        None => printed(out, &record.report(provenance)),
+    };
     let watchdog = disk
         .stop(registration, SMOKE.patience)
         .map_err(|error| match &printed {
@@ -196,6 +206,13 @@ pub(super) fn attach<'l, N: Native>(
 ) -> Result<Inspected<'l, N>, SpdkAttachError> {
     attach_or_hold(registration, |registration| {
         SpdkDisk::<N>::inspect(host, lock, registration, SPDK, own, limits)
+    })
+}
+
+fn moved(record: &DeviceAcceptance, address: &str) -> Option<String> {
+    let connected = &record.identity().address;
+    (connected != address).then(|| {
+        format!("mappings: the attach connected {connected}, the checked read records {address}")
     })
 }
 

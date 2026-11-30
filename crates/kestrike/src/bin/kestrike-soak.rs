@@ -28,7 +28,6 @@
 //! ```
 
 use std::env::VarError;
-use std::ffi::OsStr;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -91,7 +90,7 @@ fn soak() -> ExitCode {
         );
         return ExitCode::from(2);
     };
-    if Path::new(&mappings).file_name() != Some(OsStr::new("mappings")) {
+    if !names_mappings(Path::new(&mappings)) {
         eprintln!("kestrike-soak: KESTRIKE_MAPPINGS names the state directory's `mappings` file");
         return ExitCode::from(2);
     }
