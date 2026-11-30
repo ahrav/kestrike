@@ -114,6 +114,10 @@ fn a_planted_device_kind_under_index_fails_the_check_by_name_and_passes_under_a_
         "crates/kestrike/src/bin/kestrike-bind.rs.planted.rs",
         "crates/kestrike/src/bin/kestrike-bind-planted.rs",
         "crates/kestrike-tools/src/planted_kind.rs",
+        "crates/kestrike/src/index/contests.rs",
+        "crates/kestrike/src/index/tests_planted.rs",
+        "crates/kestrike/src/index/planted_tests.rs.rs",
+        "crates/kestrike/src/index/protests/kind.rs",
     ] {
         assert_eq!(
             planted(unlisted, text),
