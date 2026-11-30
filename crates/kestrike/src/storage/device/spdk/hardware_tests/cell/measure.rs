@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::{FileExt, FileTypeExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -193,12 +193,13 @@ fn kernel_read(device: &Path, serial: &str, limit_us: u64) -> Result<String, Str
         }
     };
     let node = device.file_name().and_then(|name| name.to_str());
-    let held = node.and_then(|node| {
-        let sysfs = Path::new("/sys/block").join(node).join("device/serial");
-        fs::read_to_string(sysfs).ok()
-    });
-    if held.as_deref().map(str::trim) != Some(serial) {
-        return Ok("SerialMismatch".to_owned());
+    let sysfs = Path::new("/sys/block")
+        .join(node.unwrap_or_default())
+        .join("device/serial");
+    match fs::read_to_string(sysfs) {
+        Ok(held) if held.trim() == serial => {}
+        Ok(_) => return Ok("SerialMismatch".to_owned()),
+        Err(error) => return Ok(format!("SerialUnread {:?}", error.kind())),
     }
     let mut buffer = vec![0u8; 2 * BLOCK];
     let at = buffer.as_ptr().align_offset(BLOCK);
@@ -253,32 +254,58 @@ fn finished(inputs: &Inputs, ended: Ended) -> i32 {
     ended.exit
 }
 
-pub(crate) fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
-    let inputs = match Inputs::read(var) {
-        Ok(inputs) => inputs,
-        Err(name) => return usage(&name),
-    };
-    let Some(limit_us) =
-        clock_us().and_then(|first| first.checked_add(inputs.limit_s.checked_mul(1_000_000)?))
-    else {
-        return usage("the clock");
-    };
-    let Ok(bytes) = fs::read(&inputs.workload) else {
-        return usage("KESTRIKE_CELL_WORKLOAD");
-    };
-    let workload = match Workload::parse(&bytes) {
-        Ok(workload) => workload,
-        Err(error) => return usage(&format!("KESTRIKE_CELL_WORKLOAD: {error}")),
-    };
+pub(crate) struct Checked {
+    pub(crate) inputs: Inputs,
+    pub(crate) workload: Workload,
+    pub(crate) plan: Plan,
+    bytes: Vec<u8>,
+    limit_us: u64,
+}
+
+pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
+    let inputs = Inputs::read(var)?;
+    let limit_us = clock_us()
+        .and_then(|first| first.checked_add(inputs.limit_s.checked_mul(1_000_000)?))
+        .ok_or("the clock")?;
+    let bytes = fs::read(&inputs.workload).map_err(|_| "KESTRIKE_CELL_WORKLOAD")?;
+    let workload =
+        Workload::parse(&bytes).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     if !workload.seeds.contains(&inputs.seed) {
-        return usage("KESTRIKE_CELL_SEED");
+        return Err("KESTRIKE_CELL_SEED".to_owned());
     }
-    let Some(plan) = workload.plan(&inputs.run, inputs.bytes, limit_us) else {
-        return usage("KESTRIKE_CELL_WORKLOAD: a figure past the address space");
-    };
+    let plan = workload
+        .plan(&inputs.run, inputs.bytes, limit_us)
+        .ok_or("KESTRIKE_CELL_WORKLOAD: a figure past the address space")?;
     if inputs.bytes != workload.volume_bytes() || plan.shape.layout().is_err() {
-        return usage("KESTRIKE_CELL_BYTES");
+        return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
+    let regular = |path: &Path| fs::metadata(path).ok().filter(|meta| meta.is_file());
+    if !regular(&inputs.tools).is_some_and(|meta| meta.permissions().mode() & 0o111 != 0) {
+        return Err("KESTRIKE_CELL_TOOLS".to_owned());
+    }
+    if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_none()) {
+        return Err("KESTRIKE_CELL_TARGETS".to_owned());
+    }
+    Ok(Checked {
+        inputs,
+        workload,
+        plan,
+        bytes,
+        limit_us,
+    })
+}
+
+fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
+    let Checked {
+        inputs,
+        workload,
+        plan,
+        bytes,
+        limit_us,
+    } = match checked(var) {
+        Ok(checked) => checked,
+        Err(reason) => return usage(&reason),
+    };
     let host = Host::system();
     // SAFETY: The `geteuid` contract permits an unconditional call.
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
@@ -318,18 +345,6 @@ pub(crate) fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         Ok(manifest) => manifest,
         Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error:?}")),
     };
-    let regular = |path: &Path| fs::metadata(path).is_ok_and(|meta| meta.is_file());
-    if !regular(&inputs.tools) {
-        return usage("KESTRIKE_CELL_TOOLS");
-    }
-    if inputs
-        .targets
-        .as_deref()
-        .is_some_and(|targets| !regular(targets))
-    {
-        return usage("KESTRIKE_CELL_TARGETS");
-    }
-
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: std::env::current_exe()

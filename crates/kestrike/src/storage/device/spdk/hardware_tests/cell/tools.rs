@@ -47,9 +47,11 @@ pub(crate) fn tool(
     name: &str,
     (clock, limit_us): Clock<'_>,
 ) -> Result<(i32, String), String> {
-    let staged = inputs
-        .state
-        .join(format!(".{name}.{}.out", std::process::id()));
+    let staged = inputs.state.join(format!(
+        ".{name}.{}.{}.out",
+        std::process::id(),
+        clock().unwrap_or(0)
+    ));
     let out = OpenOptions::new()
         .write(true)
         .create_new(true)

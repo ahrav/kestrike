@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::inputs::{Inputs, Workload};
-use super::measure::{command, sealed};
+use super::measure::{checked, sealed};
 use super::owner_tests::Scratch;
 use super::phases::Ran;
 use super::phases_tests::{SAMPLES, TAPE, plan, ran};
@@ -397,9 +397,9 @@ fn the_mappings_file_and_the_identity_record_decide_the_bind() {
     assert_ne!(identity(&inputs, "vol0abc", "nvme2n1"), line);
 }
 
-/// A missing variable, another class, a seed outside the workload's seeds, a byte count that differs from `sizes.volume_gib * 2^30`, an unreadable workload file and a malformed one each end the command with status 2 and leave the state directory absent.
+/// The whole set of variables reads; another class, a seed outside the workload's seeds, a byte count that differs from `sizes.volume_gib * 2^30`, an unreadable or malformed workload file, a tools path that is absent or has no execute bit and an absent targets file are each refused by name, with the state directory still absent.
 #[test]
-fn a_refused_input_exits_2_and_leaves_the_state_directory_absent() {
+fn a_refused_input_is_named_before_any_effect() {
     let scratch = Scratch::new();
     let state = scratch.path().join("state");
     let mut whole = variables(&state);
@@ -409,24 +409,55 @@ fn a_refused_input_exits_2_and_leaves_the_state_directory_absent() {
         "KESTRIKE_CELL_WORKLOAD".to_owned(),
         workload.to_str().unwrap().to_owned(),
     );
-    let exit = |change: &dyn Fn(&mut HashMap<String, String>)| {
+    let refusal = |name: &str, value: &str| {
         let mut changed = whole.clone();
-        change(&mut changed);
-        command(&|name| changed.get(name).cloned())
+        changed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
+        checked(&|name| changed.get(name).cloned()).err()
     };
-    let set = |name: &'static str, value: &'static str| {
-        move |map: &mut HashMap<String, String>| {
-            map.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
-        }
-    };
-    assert_eq!(exit(&|map| drop(map.remove("KESTRIKE_CELL_RUN"))), 2);
-    assert_eq!(exit(&set("CLASS", "pilot")), 2);
-    assert_eq!(exit(&set("SEED", "9")), 2);
-    assert_eq!(exit(&set("BYTES", "2147483648")), 2);
-    assert_eq!(exit(&set("WORKLOAD", "/nonexistent/workload.json")), 2);
+    let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
+    assert_eq!(read.plan.shape.bytes, 1073741824);
+    assert_eq!(read.workload.kind, "made");
+    let named = |name: &str| Some(format!("KESTRIKE_CELL_{name}"));
+    assert_eq!(refusal("CLASS", "pilot"), named("CLASS"));
+    assert_eq!(refusal("SEED", "9"), named("SEED"));
+    assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
+    assert_eq!(
+        refusal("WORKLOAD", "/nonexistent/w.json"),
+        named("WORKLOAD")
+    );
+    assert_eq!(refusal("TOOLS", workload.to_str().unwrap()), named("TOOLS"));
+    assert_eq!(refusal("TOOLS", "/nonexistent/tools"), named("TOOLS"));
+    let mut candidate = whole.clone();
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    candidate.insert(
+        "KESTRIKE_CELL_TARGETS".to_owned(),
+        "/nonexistent/t".to_owned(),
+    );
+    let refused = checked(&|name| candidate.get(name).cloned()).err();
+    assert_eq!(refused, named("TARGETS"));
     std::fs::write(&workload, "{").unwrap();
-    assert_eq!(exit(&|_| ()), 2);
+    let malformed = checked(&|name| whole.get(name).cloned()).err().unwrap();
+    assert!(
+        malformed.starts_with("KESTRIKE_CELL_WORKLOAD: "),
+        "{malformed}"
+    );
     assert!(!state.exists());
+}
+
+/// The fixture tape's header holds the digest of the fixture workload file, its kind and one of its seeds, and the file's plan is the one the warm five-phase test runs.
+#[test]
+fn the_single_extent_fixture_gives_its_tape_and_its_plan() {
+    let bytes = include_bytes!("fixtures/workload.json");
+    let workload = Workload::parse(bytes).unwrap();
+    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+    assert_eq!(tape.header.workload_sha256, super::tools::sha256_of(bytes));
+    assert_eq!(
+        (tape.header.kind.as_str(), tape.header.seed),
+        ("made-warm", 7)
+    );
+    assert!(workload.seeds.contains(&7));
+    let plan = workload.plan("made-run-1", 67108864, u64::MAX).unwrap();
+    assert_eq!(plan, super::phases_tests::planned(200_000));
 }
 
 /// A record that syncs is the state directory's `cell-record` line and leaves the end as it was; a record that fails to sync ends with exit 1, no `MEASURE` line and a record that says so.
