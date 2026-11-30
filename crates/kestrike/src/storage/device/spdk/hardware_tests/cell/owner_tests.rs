@@ -1,7 +1,7 @@
 //! The owner over the simulated disk: each state of the owner file, a refused session, an invalidation and zeroing.
 
 use super::cap::Capped;
-use super::ops::{Class, Local, Op, Ops, Outcome, Request};
+use super::ops::{Class, Local, Op, Ops, Outcome, Request, content};
 use super::owner::{
     OpenRecord, Opened, OwnerFile, Shape, Storages, Tenure, clean_stop, open, stop, zero,
 };
@@ -73,11 +73,40 @@ fn drive_under<'a>(
             }
             ops.step(&mut ended);
             for (id, outcome) in ended.drain(..) {
-                outcomes[id as usize] = Some(outcome);
+                let second = outcomes[id as usize].replace(outcome);
+                assert_eq!(second, None, "operation {id} ended twice");
             }
         }
     }
     assert_eq!(ops.in_flight(), 0, "{outcomes:?}");
+    (outcomes.into_iter())
+        .map(|outcome| outcome.expect("ended"))
+        .collect()
+}
+
+fn overlapped<'a>(
+    rig: &mut Sim<'a>,
+    dir: &std::path::Path,
+    tenure: &mut Tenure<'_, 'a, Capped<SimDisk>>,
+    requests: &[Request],
+) -> Vec<Outcome> {
+    let shape = shape();
+    let mut ops = Local::new(rig, dir, tenure, SEED, &shape.classes).expect("a reader");
+    let mut outcomes: Vec<_> = (requests.iter().enumerate())
+        .map(|(id, request)| ops.start(id as u64, *request))
+        .collect();
+    assert_eq!(ops.in_flight(), requests.len(), "{outcomes:?}");
+    let mut ended = Vec::new();
+    for _ in 0..65536 {
+        if ops.in_flight() == 0 {
+            break;
+        }
+        ops.step(&mut ended);
+        for (id, outcome) in ended.drain(..) {
+            let second = outcomes[id as usize].replace(outcome);
+            assert_eq!(second, None, "operation {id} ended twice");
+        }
+    }
     (outcomes.into_iter())
         .map(|outcome| outcome.expect("ended"))
         .collect()
@@ -134,6 +163,22 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
         (Opened::Cold, "Open")
     );
     assert!(!first.owner_file && !first.fallback);
+    assert_eq!(first.generation, Some(3));
+    assert_eq!(first.session.map(|session| session >> 32), Some(3));
+    assert_eq!(
+        first.json(),
+        serde_json::json!({
+            "open": "cold",
+            "reason_code": "Open",
+            "format_version": 0x8004,
+            "generation": 3,
+            "session": first.session,
+            "owner_file": false,
+            "fallback": null,
+            "authority": "fixture",
+            "coverage": "harness",
+        })
+    );
     let acked = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
     assert!(
         acked.iter().all(|&outcome| outcome == Outcome::Acked),
@@ -155,6 +200,20 @@ fn a_clean_stop_opens_warm_and_serves_every_filled_key() {
     );
     assert!(second.owner_file && !second.fallback);
     assert!(second.session > Some(file.session));
+    assert_eq!(
+        second.json(),
+        serde_json::json!({
+            "open": "warm",
+            "reason_code": "Open",
+            "format_version": 0x8004,
+            "generation": 3,
+            "session": second.session,
+            "owner_file": true,
+            "fallback": null,
+            "authority": "fixture",
+            "coverage": "harness",
+        })
+    );
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Get));
     assert!(
         hits.iter().all(|&outcome| outcome == Outcome::Hit),
@@ -381,9 +440,9 @@ fn an_invalidation_is_acknowledged_and_zeroing_leaves_no_saved_state() {
     std::fs::create_dir(&store).unwrap();
     std::fs::write(store.join("watermark"), b"x").unwrap();
     let prefix = shape().layout().unwrap().units as usize * crate::storage::IO_UNIT;
-    assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));
+    let marked = prefix + 4 * crate::storage::IO_UNIT;
+    rig.media.borrow_mut()[..marked].fill(0xA5);
     let payload = rig.media.borrow()[prefix..].to_vec();
-    assert!(payload.iter().any(|&byte| byte != 0));
 
     let whole = rig.media.borrow().to_vec();
     for bytes in [prefix as u64, prefix as u64 + 1, 0] {
@@ -410,6 +469,102 @@ fn an_invalidation_is_acknowledged_and_zeroing_leaves_no_saved_state() {
     stop(&mut rig, tenure).unwrap();
 }
 
+/// `zero` removes a leftover `soak-store.removed` directory with its entries, beside a live store and alone. A regular file at either store path makes `zero` return an error and leaves the file's contents intact.
+#[test]
+fn zeroing_removes_a_leftover_store_and_refuses_a_regular_file_at_a_store_path() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let store = scratch.path().join(crate::soak::STORE_DIR);
+    let removed = scratch.path().join("soak-store.removed");
+    for dir in [&store, &removed] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("watermark"), b"x").unwrap();
+    }
+    zero(&mut rig, scratch.path(), &shape()).unwrap();
+    assert!(!store.exists() && !removed.exists());
+
+    std::fs::create_dir(&removed).unwrap();
+    std::fs::write(removed.join("watermark"), b"x").unwrap();
+    zero(&mut rig, scratch.path(), &shape()).unwrap();
+    assert!(!removed.exists());
+
+    std::fs::write(&store, b"kept").unwrap();
+    let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+    assert_eq!(cut.what, "soak-store is no directory");
+    assert_eq!(std::fs::read(&store).unwrap(), b"kept");
+    std::fs::remove_file(&store).unwrap();
+    std::fs::write(&removed, b"kept").unwrap();
+    let cut = zero(&mut rig, scratch.path(), &shape()).unwrap_err();
+    assert_eq!(cut.what, "the removed soak-store is no directory");
+    assert_eq!(std::fs::read(&removed).unwrap(), b"kept");
+}
+
+#[test]
+fn the_owner_file_line_of_a_fixed_value_is_one_literal() {
+    let session = (3 << 32) + 2;
+    let file = OwnerFile {
+        serial: "vol0simulated".to_owned(),
+        session,
+        captured: Captured {
+            named: NamedCheckpoint {
+                slot: 1,
+                session,
+                capture: 1,
+                units: 2,
+            },
+            entries: 12,
+        },
+    };
+    let line = concat!(
+        r#"{"checkpoint":"captured slot 1 session 12884901890 capture 1 units 2 entries 12","#,
+        r#""form":1,"serial":"vol0simulated","session":12884901890}"#,
+        "\n"
+    );
+    assert_eq!(file.line(), line);
+    assert_eq!(OwnerFile::parse(line), Some(file));
+}
+
+/// For the 61-byte cases tested, changing only the seed, key, or version, or swapping key and version, changes the first eight bytes. For `(6, 3, 1)`, the 61-byte pattern matches the first 61 bytes of the 64-byte pattern.
+#[test]
+fn the_pattern_changes_with_each_of_seed_key_and_version() {
+    let base = content(6, 3, 1, 61);
+    assert_eq!(base.len(), 61);
+    assert_eq!(base, content(6, 3, 1, 61));
+    for (seed, key, version) in [(7, 3, 1), (6, 4, 1), (6, 3, 2), (6, 1, 3)] {
+        let other = content(seed, key, version, 61);
+        assert_ne!(other, base, "{seed} {key} {version}");
+        assert_ne!(other[..8], base[..8], "{seed} {key} {version}");
+    }
+    assert_eq!(content(6, 3, 1, 64)[..61], base[..]);
+    assert!(content(6, 3, 1, 0).is_empty());
+}
+
+/// Each overlapping get completes under its own id: a key filled under `SEED` yields `Outcome::Hit`, and a key filled under `SEED ^ 1` yields `Outcome::Error`, in either request order.
+#[test]
+fn operations_in_flight_together_each_end_once_under_their_own_id() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let fills = [request(Op::Fill, 0), request(Op::Fill, 1)];
+    let acked = overlapped(&mut rig, scratch.path(), &mut tenure, &fills);
+    assert_eq!(acked, [Outcome::Acked, Outcome::Acked]);
+    let foreign = [request(Op::Fill, 2)];
+    let acked = drive_under(&mut rig, scratch.path(), &mut tenure, (SEED ^ 1, &foreign));
+    assert_eq!(acked, [Outcome::Acked]);
+    for (gets, outcomes) in [
+        ([2, 1], [Outcome::Error, Outcome::Hit]),
+        ([0, 2], [Outcome::Hit, Outcome::Error]),
+    ] {
+        let gets = gets.map(|key| request(Op::Get, key));
+        let read = overlapped(&mut rig, scratch.path(), &mut tenure, &gets);
+        assert_eq!(read, outcomes);
+    }
+    stop(&mut rig, tenure).unwrap();
+}
+
 /// A get counts as a hit only with the pattern's bytes: the same records read under another seed each read `error`, and so does each get once every payload byte on the medium is flipped.
 #[test]
 fn a_get_of_other_bytes_or_of_a_damaged_record_reads_error() {
@@ -422,6 +577,17 @@ fn a_get_of_other_bytes_or_of_a_damaged_record_reads_error() {
     let gets = all(Op::Get);
     let hits = drive(&mut rig, scratch.path(), &mut tenure, &gets);
     assert!(hits.iter().all(|&outcome| outcome == Outcome::Hit));
+    let newer = Request {
+        version: 2,
+        ..request(Op::Fill, 0)
+    };
+    let replaced = drive(
+        &mut rig,
+        scratch.path(),
+        &mut tenure,
+        &[newer, request(Op::Get, 0)],
+    );
+    assert_eq!(replaced, [Outcome::Acked, Outcome::Hit]);
     let other = drive_under(&mut rig, scratch.path(), &mut tenure, (SEED ^ 1, &gets));
     assert!(
         other.iter().all(|&outcome| outcome == Outcome::Error),

@@ -4,8 +4,9 @@ use super::cap::{CapRefusal, Capped};
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::volume_fixture::{arena, attached, config_for};
 use crate::storage::{
-    CommandTable, CommandToken, DeviceRange, Disk, EngineBudget, IO_UNIT, Operation, PoolKind,
-    QuiesceStatus, Refusal, RefusalReason, Terminal,
+    CommandTable, CommandToken, DeviceRange, Disk, EngineBudget, Fenced, IO_UNIT, Operation,
+    PoolKind, QuiesceStatus, Refusal, RefusalReason, ReportError, ReservationCommand, Terminal,
+    gate_fixture,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -78,6 +79,45 @@ fn the_wrapper_refuses_a_range_past_the_cap_itself() {
     let gone = Err(RefusalReason::DeviceGone);
     assert_eq!(submit(&mut capped, Operation::Write, 5, cap, UNIT), gone);
     assert_eq!(control.device(cap as usize, UNIT as usize), marker);
+}
+
+#[test]
+fn the_wrapper_forwards_the_reservation_methods_to_the_inner_driver() {
+    let (disk, _control) = attached(config_for(7));
+    let cap = disk.geometry().capacity - UNIT;
+    let (disk, registry) = gate_fixture::reserving(disk);
+    let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+    assert_eq!(capped.reservation_limits(), Some(gate_fixture::limits()));
+    registry.borrow_mut().report_check = Some(ReportError::DuplicateKey);
+    assert_eq!(
+        capped.check_reservation_report(&[]),
+        Err(ReportError::DuplicateKey)
+    );
+    registry.borrow_mut().report_check = None;
+    capped.service();
+    capped.admit_medium(&Fenced::assumed());
+    let seen = |registry: &gate_fixture::Control| {
+        let registry = registry.borrow();
+        (
+            registry.services,
+            registry.admissions.len(),
+            registry.log.clone(),
+        )
+    };
+    assert_eq!(seen(&registry), (1, 1, Vec::new()));
+    let arena = gate_fixture::arena();
+    let mut table = CommandTable::new(capped, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    let report = ReservationCommand::Report { not_before: 0 };
+    let token = table.submit_reservation(report, 0).unwrap();
+    assert_eq!(registry.borrow().log, [report]);
+    let mut out = Vec::with_capacity(4);
+    table.poll(&mut out);
+    assert!(
+        matches!(out.as_slice(), [Terminal::Reservation { token: ended, status: Some(_), .. }] if *ended == token),
+        "{out:?}"
+    );
 }
 
 /// A cap of zero, one off the unit and one above the device are refused with the driver handed back; the device's own capacity is accepted.
