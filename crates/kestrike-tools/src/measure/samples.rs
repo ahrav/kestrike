@@ -7,11 +7,13 @@
 //! `"command_us":N` for `restart` and `refill`) and closed by `{"phase":NAME,"end_us":N}`. Between
 //! the two stand rows `[intended_us,start_us,end_us,op,key,bytes,outcome]`. Each JSON value starts
 //! at the first byte of its line and ends immediately before the line feed. The reader accepts
-//! JSON white space between tokens.
+//! JSON white space between tokens. Every line, the header and the phase lines included, holds at
+//! most [`LINE_MAX_BYTES`] bytes ahead of its line feed, white space counted; the reader refuses a
+//! longer line at its number before parsing it.
 //!
 //! All timestamps use the same monotonic clock. Each phase present in an accepted file appears
 //! once and closes with `previous.end_us <= begin_us <= end_us`. A commanded phase satisfies
-//! `previous.end_us <= command_us <= end_us`. Each row in a phase satisfies
+//! `previous.end_us <= begin_us <= command_us <= end_us`. Each row in a phase satisfies
 //! `origin <= intended_us <= start_us <= end_us` and
 //! `begin_us <= end_us <= phase.end_us`, where `origin` is `command_us` in a commanded phase and
 //! `begin_us` in the others. A row of `load`, `saturation` or `refill` has
