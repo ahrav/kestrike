@@ -514,26 +514,37 @@ fn serial_grammar_refuses_a_stated_serial_outside_its_grammar_after_the_volume_i
 fn a_stated_serial_needs_a_volume_id_the_cache_accepts() {
     let mut wrong = Vec::new();
     for volume in ["vol-0123456789ABCDEF0", "vol-0123456789abcdef01", "VOL0123"] {
-        let fixture = retyped(INSTANCE_MODEL, 0xcd01, STATED);
-        let device = DeviceRequest {
-            kind: DeviceKind::Nvme,
-            volume,
-            serial: Some(STATED),
-        };
-        let outcome = refused(&fixture, device);
-        if outcome != (Err(IdentityError::VolumeId), true) {
-            wrong.push(format!("{volume}: {outcome:?}"));
+        for serial in [STATED, "", "AWS9"] {
+            let fixture = retyped(INSTANCE_MODEL, 0xcd01, STATED);
+            let device = DeviceRequest {
+                kind: DeviceKind::Nvme,
+                volume,
+                serial: Some(serial),
+            };
+            let outcome = refused(&fixture, device);
+            if outcome != (Err(IdentityError::VolumeId), true) {
+                wrong.push(format!("{volume} {serial:?}: {outcome:?}"));
+            }
         }
     }
-    for volume in ["vol-0", "vol0123456789abcdef0"] {
-        let fixture = retyped(INSTANCE_MODEL, 0xcd01, STATED);
-        let device = DeviceRequest {
-            kind: DeviceKind::Nvme,
-            volume,
-            serial: Some(STATED),
-        };
-        if let Err(error) = bind(&new_binder(&fixture), device) {
-            wrong.push(format!("{volume}: {error:?}"));
+    for (volume, recorded) in [
+        ("vol-0", "vol-0"),
+        ("vol0123456789abcdef0", "vol-0123456789abcdef0"),
+    ] {
+        for (kind, device) in [(DeviceKind::Nvme, 0xcd01), (DeviceKind::Hdd, 0xcd02)] {
+            let fixture = retyped(INSTANCE_MODEL, device, STATED);
+            let request = DeviceRequest {
+                kind,
+                volume,
+                serial: Some(STATED),
+            };
+            let bound = bind(&new_binder(&fixture), request).map(|mappings| mappings.nvme);
+            let text = fs::read_to_string(mappings_path(&fixture.state_dir())).unwrap_or_default();
+            let line = format!("\nnvme.volume={recorded}\n");
+            match bound {
+                Ok(Some(nvme)) if nvme.volume == recorded && text.contains(&line) => {}
+                other => wrong.push(format!("{volume} {kind}: {other:?} {text:?}")),
+            }
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
