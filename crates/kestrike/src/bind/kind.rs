@@ -56,9 +56,8 @@ pub fn is_serial(text: &str) -> bool {
 }
 
 /// `volume` is the cache's name for the device. On a row whose serial is
-/// the volume ID, `volume` also finds the controller. On a row whose serial
-/// is stated, `serial` finds the controller and the bind records `volume`
-/// as the operator gives it.
+/// the volume ID, `volume` also finds the controller. On a row that takes a
+/// stated serial, `serial` finds the controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceRequest<'r> {
     pub kind: DeviceKind,

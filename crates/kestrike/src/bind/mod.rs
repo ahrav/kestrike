@@ -230,7 +230,7 @@ pub use binder::{
 };
 pub use eni::{Eni, EniError, NetState, is_eni_id};
 pub(crate) use host::serial_of;
-pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_volume_id};
+pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use identity::ControllerIdentity;
 pub use identity::{Controller, IdentityError};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};

@@ -31,10 +31,9 @@ use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
-use super::host::{Host, device_number, serial_of, volume_id_of};
+use super::host::{Host, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
-use crate::failover::identity::is_volume;
 
 /// The EBS controller's PCI vendor and device.
 const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
@@ -311,7 +310,7 @@ impl Host {
         let volume_serial = serial_of(device.volume).ok_or(IdentityError::VolumeId)?;
         // A stated serial identifies the controller, so resolution validates
         // the volume ID as a cache name.
-        if device.serial.is_some() && !volume_id_of(device.volume).is_some_and(|v| is_volume(&v)) {
+        if device.serial.is_some() && !is_cache_volume(device.volume) {
             return Err(IdentityError::VolumeId);
         }
         let serial = match device.serial {
