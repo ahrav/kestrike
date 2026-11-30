@@ -138,6 +138,12 @@ fn form(text: &str) -> (String, Vec<String>, Vec<Phase>) {
                     assert_eq!((&open.name, open.end_us), (&name, None), "{line}");
                     let end = phase["end_us"].as_u64().unwrap();
                     assert!(open.rows.iter().all(|row| row.end_us <= end), "{line}");
+                    let first = open.command_us.unwrap_or(open.begin_us);
+                    assert!(open.begin_us <= first && first <= end, "{line}");
+                    assert!(
+                        open.rows.iter().all(|row| first <= row.intended_us),
+                        "{line}"
+                    );
                     open.end_us = Some(end);
                 }
             }
