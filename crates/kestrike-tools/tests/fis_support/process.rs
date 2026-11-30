@@ -23,7 +23,7 @@ pub(crate) const PLATFORM: &str = "x86_64-nitro-ebs";
 
 const HOST_CUSTODY: &str = "/var/tmp/kestrike-hardware-custody";
 
-const MARKERS: [&str; 40] = [
+const MARKERS: [&str; 41] = [
     "done",
     "stopped",
     "flaked",
@@ -64,6 +64,7 @@ const MARKERS: [&str; 40] = [
     "stopped-ids.log",
     "describe-holds.log",
     "setup-ended",
+    "lane-locks.log",
 ];
 
 pub(crate) fn volume(changes: &[(&str, Value)]) -> Value {
