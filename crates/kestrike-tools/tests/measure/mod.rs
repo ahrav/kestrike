@@ -11,6 +11,7 @@ use kestrike_tools::measure::workload::Workload;
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_tokens::{self, Bracket, Kind};
 
+mod impls;
 mod samples;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -546,6 +547,8 @@ const KEYWORDS: [&str; 22] = [
     "match", "move", "mut", "pub", "ref", "return", "static", "use", "where", "while",
 ];
 
+/// The seal's cases read the tokens of the sealed files through `scan` and the impl headers of the
+/// crate's other source files through `impls::outside`.
 fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Result<(), String> {
     let stem = file.strip_suffix(".rs").expect("a Rust file");
     let submodule = file != "mod.rs" && file != "measure_tape.rs";
@@ -810,6 +813,86 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     ] {
         let text = format!("{clean}{ungated}");
         assert!(scanned(&text, "tape.rs").is_err(), "{ungated}");
+    }
+}
+
+#[test]
+fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
+    let top = package().join("../..");
+    let sealed = sealed();
+    let mut types = Vec::new();
+    for path in &sealed {
+        let text = String::from_utf8(read(&top.join(path))).expect("UTF-8");
+        types.extend(impls::declared(&text, &["struct", "enum"]).expect("the file lexes"));
+    }
+    assert!(types.iter().any(|name| name == "Workload"), "{types:?}");
+    let mut pending = vec![package().join("src")];
+    let mut files = 0;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).expect("the directory lists") {
+            let entry = entry.expect("the entry reads");
+            let path = entry.path();
+            if entry.file_type().expect("the entry's type reads").is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let inside = path.strip_prefix(package()).expect("a path of the package");
+            let name = format!("crates/kestrike-tools/{}", inside.display());
+            if !name.ends_with(".rs") || sealed.contains(&name) {
+                continue;
+            }
+            let text = String::from_utf8(read(&path)).expect("UTF-8");
+            if types.iter().any(|name| text.contains(name.as_str())) {
+                assert_eq!(impls::outside(&text, &types), Ok(()), "{name}");
+            }
+            files += 1;
+        }
+    }
+    assert!(files > sealed.len(), "{files} files read");
+    let json = String::from_utf8(read(&package().join("src/json.rs"))).expect("UTF-8");
+    let line = json.lines().count() + 1;
+    for (planted, at, name) in [
+        (
+            "impl crate::measure::workload::Workload { pub(crate) fn outside_rows(&self) -> u64 { 7 } }",
+            0,
+            "Workload",
+        ),
+        (
+            "impl std::fmt::Display for Workload { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }",
+            0,
+            "Workload",
+        ),
+        ("impl<T> Holder<T> for Share where T: Copy {}", 0, "Share"),
+        ("unsafe impl Send for TapeError {}", 0, "TapeError"),
+        (
+            "use crate::measure::workload::Workload as W;\nimpl W {}",
+            1,
+            "W",
+        ),
+        (
+            "type W = crate::measure::workload::Workload;\nimpl W {}",
+            1,
+            "W",
+        ),
+        (
+            "mod decoy { pub struct Workload; }\nimpl crate::measure::workload::Workload {}",
+            1,
+            "Workload",
+        ),
+    ] {
+        let text = format!("{json}{planted}\n");
+        let refusal = Err(format!("line {}: an impl of {name}", line + at));
+        assert_eq!(impls::outside(&text, &types), refusal, "{planted}");
+    }
+    for admitted in [
+        "impl From<&Workload> for Other {}",
+        "impl<T: Into<Workload>> Holder<T> for Other where T: AsRef<Workload> {}",
+        "fn rows() -> impl Iterator<Item = Workload> { std::iter::empty() }",
+        "fn take(workload: impl AsRef<Workload>) {}",
+        "struct Workload;\nimpl Workload {}",
+    ] {
+        let text = format!("{json}{admitted}\n");
+        assert_eq!(impls::outside(&text, &types), Ok(()), "{admitted}");
     }
 }
 
