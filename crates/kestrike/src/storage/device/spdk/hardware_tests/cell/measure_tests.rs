@@ -84,6 +84,9 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
         ("CYCLE", "+1"),
         ("DEVICE", "/dev/../etc/passwd"),
         ("DEVICE", "nvme1n1"),
+        ("DEVICE", "/dev/nvme1n1/"),
+        ("DEVICE", "/dev/nvme1n1/."),
+        ("DEVICE", "/dev/"),
         ("BYTES", "4097"),
         ("BYTES", "0"),
         ("BYTES", "18446744073709551616"),
@@ -359,7 +362,12 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     assert_eq!((end.exit, &end.record["cut"]), (1, &"bind: Posture".into()));
 
     let samples = scratch.path().join("samples");
-    for body in ["echo 'MEASURE {}'; exit 1", "echo 'MEASURE {}'; echo other"] {
+    for body in [
+        "echo 'MEASURE {}'; exit 1",
+        "echo 'MEASURE {}'; echo other",
+        "echo 'MEASURE {}'; echo 'MEASURE {'",
+        "echo 'MEASURE {} x'",
+    ] {
         stand_in(&inputs, body);
         let judge = || judged(&inputs, &samples, (&mut clock(), u64::MAX));
         let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());

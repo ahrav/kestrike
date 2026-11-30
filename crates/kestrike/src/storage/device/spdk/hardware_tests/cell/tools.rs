@@ -145,7 +145,13 @@ pub(crate) fn judged(
         return Err(format!("measure-judge exited {code}"));
     }
     let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    match lines.iter().find(|line| !line.starts_with("MEASURE {")) {
+    let whole = |line: &&String| {
+        let object = line
+            .strip_prefix("MEASURE ")
+            .filter(|json| json.starts_with('{'));
+        object.is_some_and(|json| serde_json::from_str::<serde_json::Value>(json).is_ok())
+    };
+    match lines.iter().find(|line| !whole(line)) {
         Some(line) => Err(format!("measure-judge printed {line:?}")),
         None => Ok(lines),
     }
