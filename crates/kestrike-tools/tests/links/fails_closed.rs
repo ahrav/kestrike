@@ -2,6 +2,7 @@ use std::fs;
 
 use kestrike_tools::json::{Integer, Value};
 use kestrike_tools::links::Outcome;
+use kestrike_tools::text::Text;
 
 use super::anchors::{PLANTED, add_anchor};
 use super::support::{ALL, MODEL, REGISTRY, Tree, ended, lines, models_of, object, string};
@@ -164,10 +165,14 @@ fn fails_closed() {
         tree.models("runner", &ALL);
         tree.file("file-undecoded");
         add_anchor(tree, PLANTED, "fn x(", None);
-        ended(&format!(
-            "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: \
-             {} is not UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
-            tree.path(PLANTED).display()
+        let head =
+            "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: ";
+        let tail =
+            " is not UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte";
+        let path = Text::from_os(tree.path(PLANTED).as_os_str());
+        Outcome::Ended(Text::join(
+            "",
+            [&Text::from(head), &path, &Text::from(tail)],
         ))
     });
     child_row("read-exit", |tree| {

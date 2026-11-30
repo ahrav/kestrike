@@ -1266,3 +1266,21 @@ fn the_anchor_path_rule_refuses_the_empty_path_and_passes_one_dot() {
         assert!(!spelled(path), "{path}");
     }
 }
+
+#[test]
+fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_quote() {
+    let points = |text: &str| text.chars().map(u32::from).collect::<Vec<u32>>();
+    let places = |code: &str, quote: &str| {
+        let code = points(code);
+        super::anchor::places(&code, &code, &points(quote))
+    };
+    assert_eq!(places("aaa", "aa"), [0, 1]);
+    assert_eq!(places("xya", "a"), [2]);
+    assert_eq!(places("ab", "abc"), Vec::<usize>::new());
+    let (code, masked) = (points("say(\"ok\")"), points("say(\"   )"));
+    assert_eq!(
+        super::anchor::places(&code, &masked, &points("ok")),
+        Vec::<usize>::new()
+    );
+    assert_eq!(super::anchor::places(&code, &masked, &points("\"ok")), [4]);
+}

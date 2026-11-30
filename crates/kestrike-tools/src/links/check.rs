@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use super::anchor::{Across, anchor, within};
+use super::anchor::{Across, anchor, resolved_under};
 use super::next;
 use super::registry::{self, ACTION, Model, Registry};
 use super::{Definitions, Failed, Failure, Links, Started, start};
@@ -213,7 +213,7 @@ fn judge(root: &Path, registry: &Registry, asker: &mut Asker<'_>) -> Result<Vec<
         }
         for (number, held) in row.anchors.iter().flatten().enumerate() {
             let label = text!(label, " anchor ", number);
-            anchor(asker, &mut across, root, &label, held, &mut refusals)?;
+            refusals.extend(anchor(asker, &mut across, root, &label, held)?);
         }
     }
     for (model, actions) in &known {
@@ -232,7 +232,7 @@ fn inside(root: &Path, path: &Text) -> Option<(Text, OsString)> {
     if head != "tla" || name.is_empty() || name == "." {
         return None;
     }
-    within(root, path)?;
+    resolved_under(root, path)?;
     Some((name, path.to_os()?))
 }
 

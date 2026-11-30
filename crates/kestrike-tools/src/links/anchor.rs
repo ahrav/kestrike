@@ -37,28 +37,13 @@ struct Points {
     masked: Vec<u32>,
 }
 
-/// `anchor` checks a registry-admitted anchor under `label` and pushes its one refusal, if any, to
-/// `refusals`.
+/// `anchor` checks a registry-admitted anchor under `label` and returns its one refusal, if any.
 ///
 /// # Errors
 ///
 /// A cited file that cannot be read, a failed step of the judge or a result of another type from it,
 /// a digest over text that UTF-8 cannot encode, and every [`End`] of [`Asker::ask`].
 pub(super) fn anchor(
-    asker: &mut Asker<'_>,
-    across: &mut Across,
-    root: &Path,
-    label: &Text,
-    anchor: &Object,
-    refusals: &mut Vec<Text>,
-) -> Result<(), End> {
-    if let Some(line) = refusal(asker, across, root, label, anchor)? {
-        refusals.push(line);
-    }
-    Ok(())
-}
-
-fn refusal(
     asker: &mut Asker<'_>,
     across: &mut Across,
     root: &Path,
@@ -79,15 +64,15 @@ fn refusal(
         )));
     }
     let no_file = || Ok(Some(text!(label, ": ", cited, " is no file of the tree")));
-    let Some(resolved) = within(root, cited) else {
+    let Some(resolved) = resolved_under(root, cited) else {
         return no_file();
     };
+    if !resolved.is_file() {
+        return no_file();
+    }
     let rust = cited.ends_with(&Text::from(".rs"));
     let read: Vec<u32>;
     let (code, masked) = if rust {
-        if !resolved.is_file() {
-            return no_file();
-        }
         let points = judged(asker, across, label, cited, &resolved)?;
         (&points.code[..], &points.masked[..])
     } else {
@@ -119,8 +104,10 @@ fn refusal(
             cited
         )));
     }
-    let Some(Value::String(digest)) = anchor.get("digest") else {
-        return Ok(None);
+    let digest = match anchor.get("digest") {
+        None => return Ok(None),
+        Some(Value::String(digest)) => digest,
+        Some(_) => unreachable!("the registry admits a digest only as 64 lowercase hex digits"),
     };
     if !rust {
         return Ok(Some(text!(
@@ -157,7 +144,9 @@ fn refusal(
     }))
 }
 
-fn places(code: &[u32], masked: &[u32], wanted: &[u32]) -> Vec<usize> {
+/// `places` returns each offset of `wanted`, a non-empty quote, in `code` whose span in `masked`
+/// holds a non-whitespace code point. The next search starts at `found + 1`, so matches can overlap.
+pub(super) fn places(code: &[u32], masked: &[u32], wanted: &[u32]) -> Vec<usize> {
     let mut places = Vec::new();
     let mut at = find(code, wanted, 0);
     while let Some(found) = at {
@@ -181,7 +170,12 @@ pub(super) fn spelled(path: &Text) -> bool {
         && !bytes.split(|&byte| byte == b'/').any(|part| part == b"..")
 }
 
-pub(super) fn within(root: &Path, cited: &Text) -> Option<PathBuf> {
+/// `resolved_under` resolves `cited` under `root`, the caller's resolved root, and returns the
+/// resolved path where its components stand under `root` with the same root spelling. A NUL, a
+/// surrogate that no file name encodes and a resolve that fails give `None`. The resolve keeps the
+/// components behind a looping link as written, so the returned path can hold a link that a later
+/// open follows out of `root`.
+pub(super) fn resolved_under(root: &Path, cited: &Text) -> Option<PathBuf> {
     let file = cited.to_os().filter(|file| !file.as_bytes().contains(&0))?;
     let resolved = crate::paths::resolve(&root.join(file)).ok()?;
     let same_root = crate::paths::root(resolved.as_os_str().as_bytes())
@@ -248,21 +242,17 @@ enum Opened {
     Text(String),
 }
 
-/// `opened` opens `resolved` once, tests the opened file and reads it through that descriptor with
-/// the registry's decoder. `O_NONBLOCK` lets `opened` open a FIFO without waiting for a writer, and
-/// the test then returns `Opened::NoFile` for it. If the open fails, `opened` returns
-/// `Opened::Failed` where the path's metadata names a regular file and `Opened::NoFile` otherwise.
+/// `opened` opens `resolved` for reading and checks that the descriptor names a regular file. For a
+/// regular file, `opened` reads through that descriptor and decodes the bytes with the registry's
+/// decoder.
 fn opened(resolved: &Path) -> Opened {
     let open = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .custom_flags(libc::O_NOCTTY)
         .open(resolved);
     let mut file = match open {
         Ok(file) => file,
-        Err(error) if resolved.is_file() => {
-            return Opened::Failed(error.to_string());
-        }
-        Err(_) => return Opened::NoFile,
+        Err(error) => return Opened::Failed(error.to_string()),
     };
     if !file.metadata().is_ok_and(|meta| meta.is_file()) {
         return Opened::NoFile;
@@ -326,6 +316,9 @@ fn repr_of(point: u32) -> String {
         .repr()
 }
 
+/// `item` returns the text of `code` from `start` through the brace that closes the first `{` at or
+/// after `end`, with its white space runs collapsed, or the reason that span breaks a rule. Every
+/// brace, bracket and `=>` it counts is read in `masked`.
 fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u32>, String> {
     let quoted = cut(masked, start, end);
     let (mut braces, mut depth) = (0_isize, 0_isize);
@@ -393,7 +386,7 @@ fn item(code: &[u32], masked: &[u32], start: usize, end: usize) -> Result<Vec<u3
             {
                 return Err("the expression continues after the span's closing brace".to_owned());
             }
-            return Ok(collapsed(cut(code, start, close + 1)));
+            return Ok(spaced_runs(cut(code, start, close + 1)));
         }
     }
     Err("the braces after the quote never balance".to_owned())
@@ -408,7 +401,7 @@ fn else_word(text: &[u32]) -> bool {
             .is_none_or(|&point| !char::from_u32(point).is_some_and(crate::classes::is_word))
 }
 
-fn collapsed(text: &[u32]) -> Vec<u32> {
+fn spaced_runs(text: &[u32]) -> Vec<u32> {
     let mut out = Vec::with_capacity(text.len());
     let mut spaced = false;
     for &point in text {
@@ -426,14 +419,14 @@ fn collapsed(text: &[u32]) -> Vec<u32> {
 /// `encoded` returns the UTF-8 text of `body`. A surrogate produces the `UnicodeEncodeError` line
 /// that `str.encode("utf-8")` raises, which reports the positions of the first surrogate run.
 fn encoded(body: &[u32]) -> Result<String, End> {
-    let Some(first) = body
+    let first = match body
         .iter()
-        .position(|&point| char::from_u32(point).is_none())
-    else {
-        return Ok(body
-            .iter()
-            .filter_map(|&point| char::from_u32(point))
-            .collect());
+        .enumerate()
+        .map(|(at, &point)| char::from_u32(point).ok_or(at))
+        .collect::<Result<String, usize>>()
+    {
+        Ok(text) => return Ok(text),
+        Err(first) => first,
     };
     let run = body[first..]
         .iter()

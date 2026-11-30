@@ -615,12 +615,8 @@ fn a_cited_link_that_resolves_under_a_root_of_two_slashes_is_no_file_of_the_tree
     for looped in [true, false] {
         let mut tree = Tree::new("two-slashes");
         symlink("loop", tree.path("docs/loop")).expect("the loop is made");
-        let target = tree.path("docs/anchors.txt");
-        let target = if looped {
-            format!("loop//{}", target.display())
-        } else {
-            target.display().to_string()
-        };
+        let mut target = std::ffi::OsString::from(if looped { "loop//" } else { "" });
+        target.push(tree.path("docs/anchors.txt"));
         symlink(target, tree.path("docs/twisted.txt")).expect("the link is made");
         let at = add_anchor(&tree, "docs/twisted.txt", "CBegin site", None);
         tree.models("runner", &ALL);
@@ -720,6 +716,7 @@ fn a_place_whose_masked_span_starts_blank_counts() {
 #[test]
 fn a_mask_shorter_than_the_code_cuts_each_slice_at_its_end() {
     let (tree, _) = planted("mask-short", "file-mask-short", "fn a(", None);
+    add_anchor(&tree, PLANTED, "fn a()", None);
     let at = add_anchor(&tree, PLANTED, "fn b(", None);
     holds(
         &tree,
@@ -747,4 +744,213 @@ fn a_cited_path_with_a_lone_high_surrogate_is_no_file_of_the_tree() {
     let refusal = Text::join("", [&label, &path, &Text::from(" is no file of the tree")]);
     assert_eq!(tree.check(), Outcome::Refused(vec![refusal]));
     tree.asked();
+}
+
+fn anchor_on(tree: &Tree, name: &str, path: &str, quote: &str, digest: Option<&str>) -> String {
+    let mut number = 0;
+    tree.change_row(name, |rows, at| {
+        let anchors = anchors(&mut rows[at]);
+        anchors.push(anchor_of(path, quote, digest));
+        number = anchors.len() - 1;
+    });
+    format!("{MODEL} action {name} anchor {number}")
+}
+
+#[test]
+fn a_missing_text_file_and_a_dangling_link_are_no_file_of_the_tree() {
+    for path in ["docs/absent.txt", "docs/dangling.txt"] {
+        let mut tree = Tree::new("absent-text");
+        symlink("absent.txt", tree.path("docs/dangling.txt")).expect("the link is made");
+        let at = add_anchor(&tree, path, "one", None);
+        tree.models("runner", &ALL);
+        holds(&tree, &[&format!("{at}: {path} is no file of the tree")]);
+    }
+}
+
+#[test]
+fn an_absent_quote_on_a_text_file_with_a_digest_gives_the_count_line() {
+    let mut tree = Tree::new("count-first");
+    fs::write(tree.path("tla/Planted.txt"), "Fresh == {1}\n").expect("the file is written");
+    let at = add_anchor(&tree, "tla/Planted.txt", "Stale ==", Some(&zeros()));
+    tree.models("runner", &ALL);
+    holds(
+        &tree,
+        &[&format!(
+            "{at}: the quote 'Stale ==' occurs 0 times in tla/Planted.txt"
+        )],
+    );
+}
+
+#[test]
+fn a_text_citation_of_a_rust_file_is_read_by_the_check() {
+    let mut tree = Tree::new("inc-link");
+    fs::create_dir_all(tree.path("crates/planted")).expect("the directory is made");
+    fs::write(tree.path(PLANTED), "// only here\n").expect("the file is written");
+    symlink("item.rs", tree.path("crates/planted/link.inc")).expect("the link is made");
+    add_anchor(&tree, "crates/planted/link.inc", "only here", None);
+    let at = add_anchor(
+        &tree,
+        "crates/planted/link.inc",
+        "only here",
+        Some(&zeros()),
+    );
+    tree.models("runner", &ALL);
+    holds(
+        &tree,
+        &[&format!(
+            "{at}: a digest needs a Rust item, and crates/planted/link.inc is no Rust file"
+        )],
+    );
+    assert_eq!(tree.requests().len(), 9, "the nine model requests alone");
+}
+
+#[test]
+fn two_cited_paths_each_take_their_own_answer() {
+    let mut tree = Tree::new("own-answers");
+    tree.models("runner", &ALL);
+    tree.file("file-item");
+    tree.file("file-pipe");
+    add_anchor(&tree, PLANTED, "fn braces(", None);
+    add_anchor(&tree, "docs/pipe.rs", "one", None);
+    let item = add_anchor(&tree, PLANTED, "one", None);
+    let pipe = add_anchor(&tree, "docs/pipe.rs", "fn braces(", None);
+    holds(
+        &tree,
+        &[
+            &format!("{item}: the quote 'one' occurs 0 times in {PLANTED}"),
+            &format!("{pipe}: the quote 'fn braces(' occurs 0 times in docs/pipe.rs"),
+        ],
+    );
+    assert_eq!(tree.requests().len(), 11);
+}
+
+/// The ending anchor stands between a refused anchor and an anchor on another Rust path; in the
+/// control the middle anchor's file answers, so the refusal stays and the third path is asked.
+#[test]
+fn an_ending_anchor_drops_the_refusals_before_it_and_asks_nothing_behind_it() {
+    for ends in [true, false] {
+        let mut tree = Tree::new("ending");
+        tree.models("runner", &ALL);
+        tree.file(if ends {
+            "file-mask-raises"
+        } else {
+            "file-item"
+        });
+        tree.file("file-pipe");
+        let first = add_anchor(&tree, "docs/anchors.txt", "absent site", None);
+        let middle = add_anchor(&tree, PLANTED, "fn braces(", None);
+        add_anchor(&tree, "docs/pipe.rs", "one", None);
+        let refused =
+            format!("{first}: the quote 'absent site' occurs 0 times in docs/anchors.txt");
+        if ends {
+            let line = format!("{middle}: the literals of {PLANTED} cannot be masked: planted");
+            assert_eq!(tree.check(), ended(&line));
+            assert_eq!(tree.requests(), tree.expected()[..10]);
+        } else {
+            holds(&tree, &[&refused]);
+            assert_eq!(tree.requests().len(), 11);
+        }
+    }
+}
+
+#[test]
+fn a_row_refused_by_a_row_rule_checks_its_anchors_and_an_unenrolled_row_checks_none() {
+    let mut tree = Tree::new("row-rules");
+    tree.change_row("CBegin", |rows, at| {
+        object(&mut rows[at]).insert("abstraction", string("no code site"));
+    });
+    let at = anchor_on(&tree, "CBegin", "docs/anchors.txt", "absent site", None);
+    tree.models("runner", &ALL);
+    holds(
+        &tree,
+        &[
+            &format!(
+                "{MODEL} action CBegin: the row holds both of an anchor and an abstraction text"
+            ),
+            &format!("{at}: the quote 'absent site' occurs 0 times in docs/anchors.txt"),
+        ],
+    );
+    let mut tree = Tree::new("row-unenrolled");
+    tree.change_row("CBegin", |rows, at| {
+        let mut row = rows[at].clone();
+        object(&mut row).insert("model", string("tla/NotEnrolled.tla"));
+        anchors(&mut row).push(anchor_of("docs/anchors.txt", "absent site", None));
+        rows.push(row);
+    });
+    tree.models("runner", &ALL);
+    holds(
+        &tree,
+        &["tla/NotEnrolled.tla action CBegin: the row's model is not enrolled"],
+    );
+}
+
+#[test]
+fn line_feeds_in_a_literal_ahead_of_a_dot_and_behind_a_block_read_as_white_space() {
+    let (tree, inside) = planted("newlines", "file-newlines", "x\ny", None);
+    let behind = add_anchor(&tree, PLANTED, "let a = S", Some(&zeros()));
+    holds(
+        &tree,
+        &[
+            &format!("{inside}: the quote 'x\\ny' occurs 0 times in {PLANTED}"),
+            &format!(
+                "{behind}: the quote 'let a = S' carries a digest but has no item body: the \
+                 expression continues after the span's closing brace"
+            ),
+        ],
+    );
+    let (tree, at) = planted("closed", "file-body-8", "fn first() {}\n", Some(&zeros()));
+    holds(
+        &tree,
+        &[&format!(
+            "{at}: the quote 'fn first() {{}}\\n' carries a digest but has no item body: the quote \
+             ends with a closed block"
+        )],
+    );
+}
+
+#[test]
+fn a_bracket_and_an_arrow_inside_literals_ahead_of_the_first_brace_read_in_the_mask() {
+    let arm = "b92a3d087d00a5af086f0fcd4fd937bed1a316845fc2726a67d6433e98620e8b";
+    let (tree, _) = planted(
+        "arm-literal",
+        "file-arm-literal",
+        "\"=>\" | \"x\" =>",
+        Some(arm),
+    );
+    holds(&tree, &[]);
+    let bracket = "fba888b3b3402ef78db986d0893f0eaa381db8dc1847c75323ef44f3a47036a8";
+    let (tree, _) = planted(
+        "bracket-literal",
+        "file-bracket-literal",
+        "fn m(",
+        Some(bracket),
+    );
+    holds(&tree, &[]);
+}
+
+#[test]
+fn a_quote_of_characters_of_several_bytes_counts_once_and_keeps_its_digest() {
+    let digest = "5b53c5f77388cbb52865f1e96551060cb333002a8596429ee9def4b666561ae8";
+    let (tree, _) = planted("wide", "file-wide-quote", "\u{e9}t\u{e9}", None);
+    add_anchor(&tree, PLANTED, "fn \u{e9}t\u{e9}(", Some(digest));
+    holds(&tree, &[]);
+}
+
+#[test]
+fn white_space_inside_a_literal_collapses_in_the_digest() {
+    let digest = "497f0b8da43866b12875d2a9fd98d0e745aeef68230d26e9852ae58b76930feb";
+    let (tree, _) = planted(
+        "literal-spaces",
+        "file-literal-spaces",
+        "fn t(",
+        Some(digest),
+    );
+    holds(&tree, &[]);
+}
+
+#[test]
+fn a_quote_that_starts_with_white_space_keeps_one_space_in_the_digest() {
+    let digest = "24c949363b5c213ea74443399e38f3b1242dd1f946195feceb12b7236a40ecff";
+    let (tree, _) = planted("leading", "file-item", "\nfn other(", Some(digest));
+    holds(&tree, &[]);
 }
