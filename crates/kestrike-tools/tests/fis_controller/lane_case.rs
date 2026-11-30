@@ -139,13 +139,15 @@ fn begin(
         .enumerate()
         .map(|(at, name)| (OsString::from(name), OsString::from(format!("value {at}"))))
         .collect();
+    let base: Vec<(OsString, OsString)> = std::env::vars_os().collect();
     let launch = Launch {
         words: &words,
+        base: &base,
         environment: &environment,
         log: &file,
         reservation,
     };
-    let case = LaneStart::new(std::env::vars_os().collect()).start(&launch);
+    let case = LaneStart.start(&launch);
     drop(file);
     (case, state, log)
 }
@@ -287,9 +289,7 @@ fn the_real_case_keeps_the_case_contract() {
     );
 }
 
-/// Starts `words` under `base` with `added` and the reservation or without, the log in `scratch`; a
-/// start that fails because another thread's forked child still holds the program open for writing
-/// is made again.
+/// `start_under` uses the reservation when supplied and writes the log in `scratch`.
 fn start_under(
     base: Environ,
     words: &[OsString],
@@ -305,22 +305,12 @@ fn start_under(
         .expect("the log opens");
     let launch = Launch {
         words,
+        base: &base,
         environment: added,
         log: &file,
         reservation,
     };
-    let begun = Instant::now();
-    loop {
-        match LaneStart::new(base.clone()).start(&launch) {
-            Err(error)
-                if error.raw_os_error() == Some(libc::ETXTBSY)
-                    && begun.elapsed() < Duration::from_secs(20) =>
-            {
-                thread::sleep(Duration::from_millis(10));
-            }
-            other => return other,
-        }
-    }
+    LaneStart.start(&launch)
 }
 
 /// Starts `words` under the test process's environment, as [`start_under`] does.
@@ -367,8 +357,8 @@ fn a_program_with_no_interpreter_line_starts_only_through_execvp() {
         } else {
             body.to_owned()
         };
-        let program = scratch.file("program", text.as_bytes());
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("it runs");
+        let program = scratch.path().join("program");
+        crate::restart::executable(&program, &text);
         let first = if bare {
             OsString::from("program")
         } else {
@@ -808,16 +798,24 @@ fn the_real_case_receives_an_empty_added_name_and_the_last_entry_of_a_name() {
     }
 }
 
-/// A start's debug text names how many variables it holds and none of their values.
 #[test]
 fn a_start_s_debug_text_holds_no_value_of_its_environment() {
-    let start = LaneStart::new(vec![(
+    let base = vec![(
         OsString::from("AWS_SECRET_ACCESS_KEY"),
         OsString::from("sentinel-value-4711"),
-    )]);
+    )];
+    let log = fs::File::open("/dev/null").expect("the log opens");
+    let start = Launch {
+        words: &[],
+        base: &base,
+        environment: &base,
+        log: &log,
+        reservation: None,
+    };
     let text = format!("{start:?}");
     assert!(!text.contains("sentinel-value-4711"), "{text}");
-    assert!(text.contains("variables: 1"), "{text}");
+    assert!(text.contains("base_variables: 1"), "{text}");
+    assert!(text.contains(" variables: 1"), "{text}");
 }
 
 /// An invocation's debug text names how many variables its environment holds and none of their

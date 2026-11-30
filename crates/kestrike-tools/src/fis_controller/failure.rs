@@ -73,6 +73,7 @@ pub enum Failure {
     /// [`Deadlines::new`](super::Deadlines::new) takes, or a sleep or a call past the range of the
     /// clock's sleep or of the call's timeout; the text says which.
     Refused(Text),
+    Overflow(Text),
     /// A reply, a file or a record the step reads has no shape the step takes; the text says which.
     Unreadable(Text),
     /// The signal record raised the signal.
@@ -83,7 +84,7 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::System(error) => error.fmt(f),
-            Self::Refused(text) | Self::Unreadable(text) => text.fmt(f),
+            Self::Refused(text) | Self::Overflow(text) | Self::Unreadable(text) => text.fmt(f),
             Self::Interrupted(signal) => write!(f, "{signal} arrived"),
         }
     }
@@ -96,6 +97,7 @@ impl Failure {
         let class = match self {
             Self::System(error) => error.errno().map_or("OSError", os_error_class),
             Self::Refused(_) => "Stop",
+            Self::Overflow(_) => "OverflowError",
             Self::Unreadable(_) => "Unreadable",
             Self::Interrupted(_) => "KeyboardInterrupt",
         };
@@ -103,7 +105,9 @@ impl Failure {
         classed.push_str(": ");
         match self {
             Self::System(error) => classed.push_text(&error.text),
-            Self::Refused(text) | Self::Unreadable(text) => classed.push_text(text),
+            Self::Refused(text) | Self::Overflow(text) | Self::Unreadable(text) => {
+                classed.push_text(text);
+            }
             Self::Interrupted(_) => classed.push_str(&self.to_string()),
         }
         classed
