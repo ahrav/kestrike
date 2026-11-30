@@ -17,6 +17,7 @@ use crate::paths::Outside;
 use crate::paths::tests::{Scratch, names_in};
 use crate::plants::{Creation, Staging, UNANNOUNCED, publish_staged};
 use crate::process::Interrupt;
+use crate::restart::{Start, started_again};
 
 const RUN_FENCE: &str = "fill-run-fence";
 const FIRST: &str = "storage::fill_model::two_owners_on_one_key_and_a_servicer_observing_the_run";
@@ -513,6 +514,7 @@ fn a_panic_under_the_plant_restores_the_file_and_resumes() {
 }
 
 const FSIZE_ROLE: &str = "KESTRIKE_WEAKEN_PLANT_FSIZE_ROLE";
+const FSIZE_STARTED: &str = "KESTRIKE_WEAKEN_PLANT_FSIZE_STARTED";
 
 /// A plant whose staged write fails, here past the soft file size limit with SIGXFSZ ignored, reads as a
 /// plant that changed: exit 4 with that sentence, the body never runs, and the file holds its unweakened
@@ -520,7 +522,8 @@ const FSIZE_ROLE: &str = "KESTRIKE_WEAKEN_PLANT_FSIZE_ROLE";
 /// limit binds no other case.
 #[test]
 fn a_plant_that_cannot_be_written_reads_as_a_changed_plant() {
-    if let Some(at) = std::env::var_os(FSIZE_ROLE) {
+    if started_again(FSIZE_STARTED).is_some() {
+        let at = std::env::var_os(FSIZE_ROLE).expect("the role is given a directory");
         let (scoped, row) = scoped_copy(
             Path::new(&at),
             SCOPED,
@@ -552,27 +555,31 @@ fn a_plant_that_cannot_be_written_reads_as_a_changed_plant() {
         std::process::exit(if ok { 0 } else { 3 });
     }
     let scratch = Scratch::new("weaken-fsize");
-    let status = fsize_role(&scratch.0);
+    let (status, start) = fsize_role(&scratch.0);
     assert_eq!(
         status.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&status.stderr)
     );
+    start.expect_taken();
 }
 
-fn fsize_role(at: &Path) -> std::process::Output {
+fn fsize_role(at: &Path) -> (std::process::Output, Start) {
     let name = module_path!()
         .split_once("::")
         .map_or("", |(_, rest)| rest)
         .to_owned()
         + "::a_plant_that_cannot_be_written_reads_as_a_changed_plant";
-    std::process::Command::new(std::env::current_exe().expect("the test executable"))
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    command
         .args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(FSIZE_ROLE, at)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the role runs")
+        .stdin(std::process::Stdio::null());
+    let start = Start::of(&mut command, FSIZE_STARTED);
+    let output = command.output().expect("the role runs");
+    (output, start)
 }
 
 /// When the directory named by `FSIZE_ROLE` already contains `copy/`, the role exits with code 101,
@@ -583,15 +590,26 @@ fn the_plant_role_leaves_a_directory_it_did_not_make() {
     let sentinel = scratch.0.join("sentinel.txt");
     fs::write(&sentinel, "kept\n").expect("written");
     fs::create_dir(scratch.0.join("copy")).expect("made");
-    let role = fsize_role(&scratch.0);
+    let (role, start) = fsize_role(&scratch.0);
     assert_eq!(
         role.status.code(),
         Some(101),
         "the role fails at the taken copy: {}",
         String::from_utf8_lossy(&role.stderr)
     );
+    start.expect_taken();
     assert_eq!(fs::read_to_string(&sentinel).expect("reads"), "kept\n");
     assert!(scratch.0.join("copy").is_dir());
+}
+
+#[test]
+fn the_plant_role_runs_only_with_the_token_of_its_start() {
+    for name in [
+        "a_plant_that_cannot_be_written_reads_as_a_changed_plant",
+        "the_plant_role_leaves_a_directory_it_did_not_make",
+    ] {
+        crate::restart::runs_its_own_rows(module_path!(), name, FSIZE_STARTED, &[FSIZE_ROLE], 1);
+    }
 }
 
 /// A signal recorded before the report's last check leaves no `report.json` and no staging file and

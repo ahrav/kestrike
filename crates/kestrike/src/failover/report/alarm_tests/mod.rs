@@ -1383,20 +1383,37 @@ fn record_row(id: &str, source: &str) -> Value {
     row
 }
 
+/// Asserts that `row` reads a signal of `scope`, `entries` or `zones`. The helpers below judge the entries or zone
+/// parts a producer published; a row on a signal of the record itself reads the host state or the status fields the
+/// fixture writer seals around them.
+fn in_scope(row: &Value, scope: &str) {
+    let (id, signal) = (row["id"].as_str().unwrap(), row["signal"].as_str().unwrap());
+    assert_eq!(scope_of(signal), Some(scope), "{id}: a signal of {scope}");
+}
+
+/// How many times `row` fires over `steps`. `row` reads a signal of `scope` and `steps` holds at least one record: a
+/// count over none reads zero for every row.
+fn fired_in(row: &Value, scope: &str, steps: &[controls::Step]) -> usize {
+    in_scope(row, scope);
+    let id = row["id"].as_str().unwrap();
+    assert!(!steps.is_empty(), "{id}: no record to judge");
+    fired(row, steps).len()
+}
+
 /// How many times the shipped report row `id` fires over `entries`, each sealed in order as one report of host 1
-/// by one fixture writer, one fixture step apart, and accepted. The emitter tests beside the deciding code judge
-/// with it the entries that code published.
+/// by one fixture writer, one fixture step apart, and accepted. The row reads an entry signal and `entries` holds at
+/// least one entry. The emitter tests beside the deciding code judge with it the entries that code published.
 pub(crate) fn fired_on_entries(
     id: &str,
     entries: &[crate::failover::report::VolumeEntry],
 ) -> usize {
     let steps: Vec<controls::Step> = entries.iter().map(|entry| report(*entry)).collect();
-    fired(&record_row(id, "report"), &steps).len()
+    fired_in(&record_row(id, "report"), "entries", &steps)
 }
 
 /// How many times the shipped status row `id` fires over `parts`, each sealed in order as one status of its own by
-/// one fixture writer, one fixture step apart, and accepted. The emitter tests beside the deciding code judge with it
-/// the zone parts that code built.
+/// one fixture writer, one fixture step apart, and accepted. The row reads a zone signal and `parts` holds at least
+/// one part. The emitter tests beside the deciding code judge with it the zone parts that code built.
 pub(crate) fn fired_on_parts(
     id: &str,
     parts: &[crate::failover::report::status::ZonePart],
@@ -1404,22 +1421,21 @@ pub(crate) fn fired_on_parts(
     let steps: Vec<controls::Step> = (parts.iter())
         .map(|part| controls::Step::Status(vec![part.clone()]))
         .collect();
-    fired(&record_row(id, "status"), &steps).len()
+    fired_in(&record_row(id, "status"), "zones", &steps)
 }
 
 /// The value the shipped report row `id` reads from `entry`, sealed as one report of host 1 and accepted: the
-/// contract view's field at the row's signal, which the entry must hold.
+/// contract view's field at the row's signal, an entry signal, which the entry must hold.
 pub(crate) fn signal_on_entry(id: &str, entry: crate::failover::report::VolumeEntry) -> Value {
     let row = record_row(id, "report");
+    in_scope(&row, "entries");
     let (inputs, refused) = controls::sealed(&[report(entry)]);
     assert_eq!(refused, [], "{id}: the report is accepted");
     let Input::Record { view, .. } = &inputs[0] else {
         panic!("{id}: a report")
     };
-    let signal = row["signal"].as_str().unwrap();
-    assert_eq!(scope_of(signal), Some("entries"), "{id}: an entry signal");
     let entry = view["entries"].get(0).expect("the sealed entry");
-    field(view, entry, signal)
+    field(view, entry, row["signal"].as_str().unwrap())
         .expect("the entry holds the signal")
         .clone()
 }
@@ -1428,6 +1444,50 @@ pub(crate) fn signal_on_entry(id: &str, entry: crate::failover::report::VolumeEn
 pub(crate) fn window_of(id: &str) -> usize {
     let window = &row(&catalog(), id)["window"]["reports"];
     usize::try_from(window.as_u64().expect("a window in records")).unwrap()
+}
+
+/// The entry count judges the entries it is given: `self-suspect-host` reads the host's detector, which the fixture's
+/// host state decides whatever the entries hold, so the count refuses the row.
+#[test]
+#[should_panic(expected = "self-suspect-host: a signal of entries")]
+fn the_entry_count_refuses_a_row_that_reads_the_host() {
+    fired_on_entries("self-suspect-host", &[controls::owner()]);
+}
+
+/// The entry signal is a field of the entry it is given: `producer-missing` reads the host's missing-producer gauge,
+/// which the report holds outside its entries, so the helper refuses the row.
+#[test]
+#[should_panic(expected = "producer-missing: a signal of entries")]
+fn the_entry_signal_refuses_a_row_that_reads_the_host() {
+    signal_on_entry("producer-missing", controls::owner());
+}
+
+/// The part count judges the zone parts it is given. The control plants a status row that reads the status itself,
+/// `self-suspect-zone` on the status's `sequence`, which the validator admits and the count refuses.
+#[test]
+#[should_panic(expected = "self-suspect-zone: a signal of zones")]
+fn the_part_count_refuses_a_row_that_reads_the_status_itself() {
+    let mut catalog = catalog();
+    let at = row_at(&catalog, "self-suspect-zone");
+    catalog["rows"][at]["signal"] = "sequence".into();
+    assert_eq!(validate(&catalog, &controls::names()), []);
+    let steps = [controls::Step::Status(vec![part(1, 1)])];
+    fired_in(&catalog["rows"][at], "zones", &steps);
+}
+
+/// A count over no entry reads zero for every row, a silent row's value, so the entry count refuses an empty slice.
+#[test]
+#[should_panic(expected = "exit-restarting: no record to judge")]
+fn the_entry_count_refuses_an_empty_slice() {
+    fired_on_entries("exit-restarting", &[]);
+}
+
+/// A count over no zone part reads zero for every row, a silent row's value, so the part count refuses an empty
+/// slice.
+#[test]
+#[should_panic(expected = "attach-failed: no record to judge")]
+fn the_part_count_refuses_an_empty_slice() {
+    fired_on_parts("attach-failed", &[]);
 }
 
 /// The shipped catalog validates against the pinned contracts: every route is in `routes`, each row has one control

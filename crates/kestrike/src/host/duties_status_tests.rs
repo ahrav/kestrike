@@ -647,8 +647,9 @@ fn churned(
 /// `handoff-due`: the suffix's handoff bound raises the duties' roll flag, and the entry copies it as `roll_due`.
 /// A tenure whose stored record names no standby cannot roll, so it keeps serving and every status from the bound on
 /// reads the row's control value through the row's window, which fires the row once. The same tenure with its standby
-/// named rolls at the bound: its statuses before the bound read the clean value, the roll ends the tenure
-/// `Rerun(Planned)` inside the window, and the row stays silent.
+/// named rolls at the bound, which its handoff signal raised: its sampled statuses read the clean value before the
+/// bound and the control value from it, the roll ends the tenure `Rerun(Planned)` inside the window, and the row
+/// stays silent.
 #[test]
 fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
@@ -676,12 +677,24 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
     let Churned {
         exit,
         entries: rolled,
-        ..
+        raised_by,
     } = churned(policy(), true, false, 2 * window + 4);
     assert_eq!(
         exit,
         Exit::Rerun(crate::host::Rerun::Planned),
         "the named tenure rolls"
+    );
+    assert!(
+        raised_by.is_some_and(|due| due.handoff),
+        "the suffix's handoff signal rolled the named tenure: {raised_by:?}"
+    );
+    let bound = (rolled.iter()).position(|entry| entry.roll_due == Some(true));
+    let bound = bound.expect("a status of the named tenure reads roll_due raised");
+    assert!(
+        rolled[bound..]
+            .iter()
+            .all(|entry| entry.roll_due == Some(true)),
+        "roll_due stays raised until the roll ends the tenure: {rolled:?}"
     );
     let sampled = (rolled.iter()).find(|entry| entry.roll_due.is_some());
     let twin = controls::Twin {
@@ -697,7 +710,7 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
 /// suffix signal reads the publication due, and the entry copies it as `publication_due`. Duties with no capture
 /// policy cannot publish, so every status from then on reads the row's control value through the row's window, which
 /// fires the row once. The same churn under a capture policy publishes a checkpoint, whose settled floor clears the
-/// signal on a later status: the statuses after it read the clean value and the row stays silent.
+/// signal on a later status: that status and every one after it read the clean value, and the row stays silent.
 #[test]
 fn a_due_publication_no_capture_runs_gives_the_publication_stuck_row() {
     use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
@@ -732,6 +745,13 @@ fn a_due_publication_no_capture_runs_gives_the_publication_stuck_row() {
     assert!(
         cleared.is_some(),
         "the capture's Publish clears the signal: {published:?}"
+    );
+    let cleared = raised.unwrap() + cleared.unwrap();
+    assert!(
+        published[cleared..]
+            .iter()
+            .all(|entry| entry.publication_due == Some(false)),
+        "the signal stays clear after the Publish: {published:?}"
     );
     let twin = controls::Twin {
         fault: stuck.last().unwrap().publication_due,

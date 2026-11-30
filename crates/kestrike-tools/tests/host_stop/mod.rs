@@ -23,7 +23,8 @@ use crate::restart::{expect_child, own_proc, started_again, without_token};
 
 /// The variable that names the window a re-started test executable runs.
 const ROLE: &str = "HOST_STOP_WINDOW";
-/// The variable that names the directory a re-started test executable works in.
+/// The environment variable named by `PLACE` identifies the directory where `started_again` checks
+/// for the parent's token.
 const PLACE: &str = "HOST_STOP_PLACE";
 /// The longest wait for a file another process writes.
 const MARKER_LIMIT: Duration = Duration::from_secs(30);
@@ -337,7 +338,7 @@ fn window() -> Option<(String, PathBuf)> {
     Some((window, place))
 }
 
-const PARENTS: [(&str, usize); 9] = [
+const PARENTS: [(&str, usize); 11] = [
     (
         "host_stop::evidence::a_second_holder_is_refused_and_the_lock_frees_on_drop",
         1,
@@ -372,6 +373,14 @@ const PARENTS: [(&str, usize); 9] = [
     ),
     (
         "host_stop::signals::an_ignored_sigchld_refuses_the_call_before_any_child_starts",
+        1,
+    ),
+    (
+        "host_stop::signals::install_each_catches_an_ignored_sigterm_and_sigint_and_leaves_an_unnamed_signal_ignored",
+        1,
+    ),
+    (
+        "host_stop::signals::install_each_unblocks_a_named_signal_so_one_pending_under_an_inherited_block_reaches_the_record",
         1,
     ),
 ];

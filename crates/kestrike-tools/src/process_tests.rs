@@ -4,6 +4,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use super::{Interrupt, Interrupted, capture};
+use crate::restart::{Start, runs_its_own_rows, started_again};
 
 #[test]
 fn a_recorded_signal_kills_a_captured_child_and_returns_the_interruption() {
@@ -1106,7 +1107,7 @@ fn mask_holds(signal: i32) -> bool {
 /// both of the role's streams.
 #[test]
 fn a_blocked_signal_is_recorded_once_the_mask_is_set_back() {
-    if std::env::var_os(BLOCKED_ROLE).is_some() {
+    if started_again(BLOCKED_ROLE).is_some() {
         super::install_handlers().expect("the handlers stand");
         // SAFETY: `sigemptyset` initializes the set before `sigaddset` and `pthread_sigmask` read it.
         unsafe {
@@ -1148,8 +1149,8 @@ fn a_blocked_signal_is_recorded_once_the_mask_is_set_back() {
         .to_owned()
         + "::a_blocked_signal_is_recorded_once_the_mask_is_set_back";
     let mut role = Command::new(std::env::current_exe().expect("the test executable"));
-    role.args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"])
-        .env(BLOCKED_ROLE, "1");
+    role.args([name.as_str(), "--exact", "--nocapture", "--test-threads=1"]);
+    let start = Start::of(&mut role, BLOCKED_ROLE);
     // SAFETY: the hook runs in the forked child before `exec` and calls only `signal`, `sigemptyset`,
     // `sigaddset` and `pthread_sigmask`, which are async-signal-safe, on a local set.
     unsafe {
@@ -1171,6 +1172,18 @@ fn a_blocked_signal_is_recorded_once_the_mask_is_set_back() {
         output.status,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+    start.expect_taken();
+}
+
+#[test]
+fn the_blocked_role_runs_only_with_the_token_of_its_start() {
+    runs_its_own_rows(
+        module_path!(),
+        "a_blocked_signal_is_recorded_once_the_mask_is_set_back",
+        BLOCKED_ROLE,
+        &[],
+        1,
     );
 }
 
