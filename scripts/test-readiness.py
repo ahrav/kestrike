@@ -3259,6 +3259,235 @@ class Runbooks(unittest.TestCase):
         self.assertIn("every unreleased restart of another release and every unreleased handoff reads verified", before)
         self.assertIn("A restart of this release may stand", before)
 
+    def test_a_committed_rollback_reads_every_state_an_accepted_command_leaves_and_routes_a_hold_and_a_halt(self):
+        # An accepted rollback reads any installed-wave state in its own tick; `held` and `halted` are read on.
+        submit = self.step("RB-rollback.md", 2)
+        seen = submit.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        self.assertIn("it reads `Accepted`", seen)
+        for state in ("`admitting`:", "`verifying`:", "`held` with its reason:", "`halted` with its reason:",
+                      "`done`:"):
+            self.assertIn(state, seen)
+        for mark in ("the tick latches again after it takes the command",
+                     "at once where no host of the color owns a shard"):
+            self.assertIn(mark, seen)
+        deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("`Accepted` with `held` or `halted`", "[RB-wave](RB-wave.md) step 4 or step 5",
+                     "Do not send it again to move the state"):
+            self.assertIn(mark, deviation)
+        ready = self.step("RB-rollback.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
+        self.assertIn("step 2's command reads `Accepted`", ready)
+        self.assertNotIn("admitted", ready)
+
+    def test_a_committed_rollback_proves_what_the_gate_checks_and_names_the_accepted_commands_that_keep_a_halt(self):
+        # `Gate::start` returns `Accepted` for two commands before it clears a halt, and it refuses a release or
+        # an authorization on more than the target's format set.
+        text = " ".join((ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8").split())
+        code = text.partition("## What the code does")[2].partition("### Step 1:")[0]
+        for mark in ("It clears a latched halt when the gate installs it (`Gate::start`)",
+                     "Two rollbacks read `Accepted` and change nothing, a latched halt included",
+                     "a repeat of the installed release under the installed authorization",
+                     "a rollback of an earlier color of the installed release"):
+            self.assertIn(mark, code)
+        submit = self.step("RB-rollback.md", 2)
+        proof = submit.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        for mark in ("one for every digest a fresh host of the zone reports", "The authorization names this zone",
+                     "the release's target digest", "a color of the release's color order",
+                     "its `until_us` lies ahead of the gate's clock", "`observed_us` in `status.json`"):
+            self.assertIn(mark, proof)
+        deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("A rollback clears the halt only when the gate installs it",
+                     "A repeat of the installed release under the installed authorization",
+                     "a rollback of an earlier color of the installed release, read `Accepted` and change nothing",
+                     "Read that halt by [RB-wave](RB-wave.md) step 5 and clear it by step 6"):
+            self.assertIn(mark, deviation)
+        self.assertNotIn("Only an accepted rollback clears the halt", deviation)
+
+    def test_a_committed_rollback_halts_on_either_direction_and_reads_a_host_with_no_shard_apart_from_done(self):
+        # `rollout::compatible` fails in both directions, and `Gate::color_done` reads a host that owns no shard
+        # done whatever build it reports.
+        compare = self.step("RB-rollback.md", 1)
+        missing = compare.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        for mark in ("halts `digest` for a build whose format set the release lacks",
+                     "`incompatible` for a build that fails `rollout::compatible` against the target in either "
+                     "direction"):
+            self.assertIn(mark, missing)
+        self.assertNotIn("lacks or cannot read", missing)
+        rollback = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
+        verification = re.search(r"^\| Verification \|.*$", rollback, re.M)
+        assert verification is not None
+        done = verification.group().partition("; or step 1's")[0]
+        for mark in ("a host of the color that owns no shard takes no restart",
+                     "reads done whatever build it reports, `Gate::color_done`", "read its digest apart",
+                     "one that still reports the newer artifact is not rolled back"):
+            self.assertIn(mark, done)
+
+    def test_a_committed_entry_anchors_the_command_function_its_runbook_sends_a_gate_command_through(self):
+        # `ZoneLoop::command` refuses a command by itself, so a change of it reaches a rehearsed runbook that names
+        # it only where the entry anchors it.
+        entries, _ = rd.read_index(LIVE["files"]["runbooks_sha256"])
+        senders = [e for e in entries if "`ZoneLoop::command`" in (ROOT / e["file"]).read_text(encoding="utf-8")]
+        self.assertIn("RB-rollback", [e["id"] for e in senders])
+        function = ("crates/kestrike/src/failover/zone_loop/deploy.rs", "pub fn command")
+        self.assertEqual([e["id"] for e in senders
+                          if function not in {(a["path"], a["symbol"]) for a in e["actions"]}], [])
+
+    def test_a_committed_rollback_states_the_effect_classes_of_the_wave_steps_it_follows(self):
+        # RB-rollback reaches a resume and an abandon through RB-wave; its header and its steps state their classes.
+        def effect(name, number):
+            return self.step(name, number).partition("**Effect:**")[2].partition("- **Precondition:**")[0].strip()
+        strongest = "IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED"
+        self.assertEqual(effect("RB-wave.md", 7), strongest)
+        self.assertEqual(effect("RB-wave.md", 6), "REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED")
+        rollback = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
+        highest = re.search(r"^\| Highest effect and overlays \| (.*) \|$", rollback, re.M)
+        assert highest is not None
+        self.assertTrue(highest.group(1).startswith(f"{strongest} (an abandon by RB-wave step 7, which step 2's "
+                                                    "`busy` deviation and step 3 reach); "), highest.group(1))
+        self.assertIn("TWO-PERSON-REQUIRED for step 2 and for a resume in step 3 (RB-wave step 6)", highest.group(1))
+        followed = effect("RB-rollback.md", 3)
+        for mark in ("a resume (step 6) is TWO-PERSON-REQUIRED", f"an abandon (step 7) is {strongest}"):
+            self.assertIn(mark, followed)
+        busy = self.step("RB-rollback.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("by an approved `Abandon` ([RB-wave](RB-wave.md) step 7: IRREVERSIBLE, TWO-PERSON-REQUIRED)",
+                      busy)
+
+    def test_a_committed_rollback_names_the_finished_wave_that_neither_holds_nor_halts_on_an_uncompared_host(self):
+        # `Gate::advance` reads a color that owns no shard done ahead of the `stale` hold, and `Gate::latch` latches
+        # no halt for a finished wave, so the gate's own check never reaches a host step 1 could not compare.
+        compare = self.step("RB-rollback.md", 1)
+        missing = compare.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        promise, _, exception = missing.partition("so no restart is admitted on the missing comparison. ")
+        self.assertIn("holds the wave `stale`", promise)
+        exception = exception.partition("A family fails in")[0]
+        for mark in ("Where no host of the color owns a shard the gate gives no `stale` hold",
+                     "the wave reads `done` ahead of it (`Gate::advance`)",
+                     "that color is also the last of the release's color order the gate gives no halt either",
+                     "it latches none for a finished wave with no unreleased action (`Gate::latch`)",
+                     "halts nothing", "has compared nothing for the host with no fresh report",
+                     "wait for that host's fresh report and compare its set by this step before the controller "
+                     "moves a host of the color outside the gate"):
+            self.assertIn(mark, exception)
+        seen = self.step("RB-rollback.md", 2).partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        self.assertIn("(`Gate::color_done`), there ahead of the `stale` hold (step 1's deviation)", seen)
+
+    def test_a_committed_rollback_proves_the_authorization_past_the_actuation_clock_of_the_tick_that_takes_it(self):
+        # `Gate::start` compares `until_us` with the `now_us` of the tick's `ZoneLoop::actuate`, which lies up to one
+        # tick period past the tick's start that `observed_us` prints, and a queued command waits for a deploy phase.
+        submit = self.step("RB-rollback.md", 2)
+        proof = submit.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        clock = proof.partition("its `until_us` lies ahead of the gate's clock")[2]
+        for mark in ("That clock is the loop's at the tick's actuation (`ZoneLoop::actuate` in "
+                     "`failover/zone_loop/actuate.rs`, which runs the deploy phase)",
+                     "at or after the tick's start, which `observed_us` in `status.json` prints",
+                     "less than one tick period (`tick_us`) past it",
+                     "A queued command waits for the first tick whose actuation reads the zone view",
+                     "an `until_us` that only passes the newest `observed_us` proves nothing",
+                     "ahead of that `observed_us` by every tick the command can wait and one tick period more",
+                     "A shorter margin can read `Refused` with `authorization`"):
+            self.assertIn(mark, clock)
+        self.assertNotIn("reads at each tick's start", proof)
+        entries, _ = rd.read_index(LIVE["files"]["runbooks_sha256"])
+        anchored = {(a["path"], a["symbol"]) for e in entries if e["id"] == "RB-rollback" for a in e["actions"]}
+        self.assertIn(("crates/kestrike/src/failover/zone_loop/actuate.rs", "pub fn actuate"), anchored)
+
+    def test_a_committed_rollback_says_a_refusal_stops_no_wave_in_flight_and_routes_its_stop(self):
+        # `Gate::start` changes no gate state on a refusal and `Gate::tick` runs `Gate::advance` behind it, so a wave
+        # installed before a refused rollback can admit its next restart in the refusal's own tick.
+        stop = "[RB-emergency-stop](RB-emergency-stop.md)"
+        text = (ROOT / rd.RUNBOOKS / "RB-rollback.md").read_text(encoding="utf-8")
+        code = " ".join(text.partition("## What the code does")[2].partition("### Step 1:")[0].split())
+        for mark in ("is refused before any restart toward it is admitted",
+                     "a latched halt stays latched and an installed wave stays installed",
+                     "A refusal stops nothing: the tick that refuses the command still runs the wave installed "
+                     "before it (`Gate::tick`)",
+                     "while that wave is unfinished, not halted and not held, the tick can admit its next restart",
+                     f"The gate's commands carry no halt; a wave that must not go on is stopped by {stop}"):
+            self.assertIn(mark, code)
+        submit = self.step("RB-rollback.md", 2)
+        seen = submit.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
+        self.assertIn("reads `Refused` with `digest` or `incompatible` and the rollback admits nothing", seen)
+        deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        refused = deviation.partition("`Refused` with `digest` or `incompatible`: **the procedure ends**. ")[2]
+        refused = refused.partition("`Refused` with `busy`")[0]
+        for mark in ("The rollback restarts no host; do not restart hosts by hand",
+                     "No refusal of this step stops a wave that was installed before the command",
+                     "that wave goes on and can admit its next restart in the tick of the refusal (`Gate::tick`)",
+                     f"Stop it by {stop} where it must not go on",
+                     "otherwise follow it by [RB-wave](RB-wave.md)"):
+            self.assertIn(mark, refused)
+        self.assertNotIn("No host restarts;", deviation)
+        fails = self.step("RB-rollback.md", 1).partition("A family fails in either direction:")[2]
+        self.assertIn(f"A wave in flight goes on past that end: stop it by {stop} where it must not go on",
+                      fails.partition("The one exception is")[0])
+        rows = {}
+        for row in ("Outcome", "Verification"):
+            match = re.search(rf"^\| {row} \|.*$", text, re.M)
+            assert match is not None, row
+            rows[row] = match.group()
+        self.assertIn("the procedure ends before the rollback restarts any host", rows["Outcome"])
+        self.assertIn(f"a wave already in flight goes on unless {stop} stops it", rows["Outcome"])
+        self.assertIn("no host restarted toward the earlier artifact (a wave in flight before the command keeps "
+                      "admitting its own restarts)", rows["Verification"])
+        rehearsal = " ".join(text.partition("## Rehearsal (game day GD-13)")[2].split())
+        self.assertIn("the refused command admits nothing, no host restarts toward that artifact, and the gate's "
+                      "state, a latched halt and an installed wave included, stays as it was", rehearsal)
+
+    def test_a_committed_rollback_binds_the_release_id_in_its_target_proof_and_its_authorization_refusal(self):
+        # `Gate::start` refuses `authorization` for a release id the gate holds toward another digest or under
+        # another descriptor, so a release that changed is sent under a new id.
+        submit = self.step("RB-rollback.md", 2)
+        proof = submit.partition("**Target proof:**")[2].partition("- **Action:**")[0]
+        bound = proof.partition("(step 1's list). ")[2].partition("The authorization names this zone")[0]
+        for mark in ("The release id is bound to no other target or descriptor",
+                     "the gate holds no restart of that id toward another digest",
+                     "the installed release carries that id only where it equals this release in every field "
+                     "(`Gate::start`)",
+                     "a release that changed in a field, its target, configuration, policy, color order or "
+                     "format list, takes a new release id",
+                     "A new release id carries no evidence of the old one (`Gate::verified` reads evidence by "
+                     "release id): send it for the first color of its color order",
+                     "Sent for a later color it reads `Refused` with `order` while a host of an earlier color owns "
+                     "a shard",
+                     "its wave restarts again each host that owns a shard, the hosts the old id already moved "
+                     "included"):
+            self.assertIn(mark, bound)
+        deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        named = deviation.partition("`Refused` with `authorization`, `rebuilding`, `store` or `order`:")[2]
+        for mark in ("`authorization` also reads for a release id bound to another target or descriptor",
+                     "the authorization itself can be in order", "send the changed release under a new release id",
+                     "for the first color of its color order, since the new id carries no evidence of the old one",
+                     "`order` reads where a color ahead of the command's in the release's color order is not done "
+                     "under this release id (`Gate::start`): send the release for that color first"):
+            self.assertIn(mark, named.partition("A rollback clears the halt only when the gate installs it")[0])
+        start = self.step("RB-wave.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
+        self.assertIn("or the release id is bound to another target or descriptor", start)
+
+    def test_a_committed_wave_and_the_gates_docs_end_a_halt_by_a_rollback_the_gate_installs(self):
+        # `Gate::start` returns `Accepted` twice ahead of the line that clears a halt, so RB-wave, which RB-rollback
+        # step 2 sends the operator to for that halt, and the gate's own docs name the install and not the decision.
+        wave = (ROOT / rd.RUNBOOKS / "RB-wave.md").read_text(encoding="utf-8")
+        code = " ".join(wave.partition("## What the code does")[2].partition("### Step 1:")[0].split())
+        for mark in ("`Halted` latches until `Resume` or a `Rollback` the gate installs (`Gate::start`",
+                     "a repeat of the installed release under its authorization, and a rollback of an earlier color "
+                     "of it, read `Accepted` and keep the halt)"):
+            self.assertIn(mark, code)
+        gate_rs = (ROOT / "crates/kestrike/src/failover/rollout/gate.rs").read_text(encoding="utf-8")
+        docs = " ".join(line.strip().removeprefix("///").strip() for line in gate_rs.splitlines()
+                        if line.strip().startswith("///"))
+        for mark in ("the state stays until `Resume` or a `Rollback` the gate installs",
+                     "Once the gate installs it, it also clears a latched halt"):
+            self.assertIn(mark, docs)
+        for text in (code, docs):
+            self.assertNotIn("an admitted `Rollback`", text)
+        catalog = json.loads((ROOT / "verification/obligations.json").read_text(encoding="utf-8"))
+        halts = [row["invariant"] for row in catalog["records"]
+                 if row["id"] == "deploy-gate-admission-grading-and-halts"]
+        self.assertEqual(len(halts), 1)
+        self.assertIn("each halt input latches until a Resume that finds it cleared or a Rollback the gate installs;",
+                      halts[0])
+        deviation = self.step("RB-rollback.md", 2).partition("**Deviation:**")[2]
+        self.assertIn("Read that halt by [RB-wave](RB-wave.md) step 5 and clear it by step 6", deviation)
+
     def test_a_committed_runbook_orders_a_batch_splits_own_entry_and_guards_a_hosts_rollback(self):
         start = self.step("RB-wave.md", 2).partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
         self.assertIn("the `Resume` first and the `Start` after it", start)

@@ -128,7 +128,9 @@ pub enum Command {
         release: Release,
         authorization: Authorization,
     },
-    /// A forward wave whose target is a retained earlier artifact. It also clears a latched halt.
+    /// A forward wave whose target is a retained earlier artifact. Once the gate installs it, it also clears a
+    /// latched halt. A repeat of the installed release and authorization, and an earlier color of the installed
+    /// release, return `Accepted` without an install and leave the halt.
     Rollback {
         release: Release,
         authorization: Authorization,
@@ -175,7 +177,9 @@ pub enum State {
     /// A hold input stands; the gate rechecks it each tick without a `Resume`. An expired authorization clears only
     /// when the controller supplies a current one.
     Held,
-    /// A halt input latched; the state stays until `Resume` or an admitted `Rollback`.
+    /// A halt input latched; the state stays until `Resume` or a `Rollback` the gate installs. A `Rollback` that
+    /// returns `Accepted` without an install, a repeat of the installed release and authorization or an earlier
+    /// color of the installed release, leaves the halt.
     Halted,
     /// Every host of the installed color holds full evidence for each shard it owns.
     Done,

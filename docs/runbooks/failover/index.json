@@ -1300,8 +1300,23 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
+     "symbol": "pub fn command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "pub fn actuate",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/storage/store/watermark.rs",
      "symbol": "pub enum Regression",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/status.rs",
+     "symbol": "pub fn document",
      "sha256": null
     }
    ],
