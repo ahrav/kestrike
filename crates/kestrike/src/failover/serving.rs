@@ -602,11 +602,7 @@ impl Machine {
                 if let Err(reason) = self.reported_token(report) {
                     return Outcome::Stayed(reason);
                 }
-                if self.expired_at.is_some_and(|at| report.submitted_at <= at) {
-                    return Outcome::Stayed(Reason::BeforeExpiry);
-                }
-                let until = self.renew(report.submitted_at);
-                self.move_to(self.state, Effect::Renew { until })
+                self.renew_after_close(report.submitted_at)
             }
             S::PreBoundary => Outcome::Stayed(Reason::BeforeBoundary),
             S::Withdrawn => Outcome::Stayed(Reason::Withdrawn),
@@ -634,6 +630,11 @@ impl Machine {
         if !self.renews_on_reads() {
             return Outcome::Stayed(Reason::Availability);
         }
+        self.renew_after_close(at)
+    }
+
+    /// A closed window reopens only on evidence sent after its close.
+    fn renew_after_close(&mut self, at: u64) -> Outcome {
         if self.expired_at.is_some_and(|closed| at <= closed) {
             return Outcome::Stayed(Reason::BeforeExpiry);
         }

@@ -35,8 +35,6 @@ pub(crate) trait Tenancy {
     fn basis(&self) -> Option<Basis>;
     fn state(&self) -> State;
     fn report_period(&self) -> u64;
-    /// `last_sample` returns the authority's latest serving-clock sample.
-    fn last_sample(&self) -> u64;
     /// `sample` returns a fresh serving-clock sample. [`Owner`] passes `now_us` to `serving_now`; [`Volume`] calls
     /// `serving_now()`.
     fn sample(&mut self, now_us: u64) -> u64;
@@ -55,9 +53,6 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Tenancy for Owner<'_, 'a, '_, P
     }
     fn report_period(&self) -> u64 {
         Owner::report_period(self)
-    }
-    fn last_sample(&self) -> u64 {
-        self.serving_sample()
     }
     fn sample(&mut self, now_us: u64) -> u64 {
         self.serving_now(now_us)
@@ -79,9 +74,6 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
     }
     fn report_period(&self) -> u64 {
         Volume::report_period(self)
-    }
-    fn last_sample(&self) -> u64 {
-        self.serving_sample()
     }
     fn sample(&mut self, _now_us: u64) -> u64 {
         self.serving_now()
@@ -157,13 +149,15 @@ impl<'c> Renewal<'c> {
     }
 
     /// A read is due for a machine that crossed on [`Basis::Record`] and is in `Recovering` or `Serving`: the first
-    /// read at once, and each later one once the latest serving sample reaches the last `sent_at` plus the bounds'
+    /// read at once, and each later one once a fresh serving sample reaches the last `sent_at` plus the bounds'
     /// Report period.
-    pub(crate) fn due(&self, tenancy: &impl Tenancy) -> bool {
+    pub(crate) fn due(&self, tenancy: &mut impl Tenancy, now_us: u64) -> bool {
         tenancy.basis() == Some(Basis::Record)
             && matches!(tenancy.state(), State::Recovering | State::Serving)
             && self.sent_at.is_none_or(|sent_at| {
-                tenancy.last_sample() >= sent_at.saturating_add(tenancy.report_period())
+                sent_at
+                    .checked_add(tenancy.report_period())
+                    .is_some_and(|due| tenancy.sample(now_us) >= due)
             })
     }
 }

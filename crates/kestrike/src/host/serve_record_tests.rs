@@ -350,20 +350,23 @@ fn from_live_a_read_gap_past_the_window_or_a_failed_read_stops_admission_and_a_n
         assert_eq!(owner.authority_report().refusal, None, "admission resumes");
         world.clock.set(world.now() + STEP);
         world.timed.outage.set((world.now(), u64::MAX));
+        world.timed.latency.set(STEP);
+        let before = world.serving();
         assert_eq!(
             renewal.read(&mut owner, world.now()),
             Err(StoreError::Unavailable)
+        );
+        assert_eq!(
+            world.serving(),
+            before + STEP,
+            "premise: the failed read took time"
         );
         let failed = renewal.sent_at().expect("the failed read");
         assert!(
             failed > sent_at,
             "premise: the failed read takes its own sample"
         );
-        assert_eq!(
-            failed,
-            world.serving(),
-            "the send time is a fresh serving sample"
-        );
+        assert_eq!(failed, before, "the send time is a fresh serving sample");
         assert_eq!(
             owner.serving_window(),
             (Some(sent_at), Some(failed), Some(failed)),
@@ -899,7 +902,7 @@ fn a_read_on_a_report_basis_volume_sends_nothing_and_keeps_its_window() {
     let mut renewal = Renewal::new(&mut client);
     assert_eq!(renewal.read(&mut attached, 0), Ok(()));
     assert!(
-        !renewal.due(&attached),
+        !renewal.due(&mut attached, 0),
         "a Report-basis volume reads nothing"
     );
     assert_eq!(attached.serving_window(), before, "both bounds stay");

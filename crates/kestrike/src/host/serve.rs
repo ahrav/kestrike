@@ -204,7 +204,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             let now = now_us();
             match records {
                 Some(records) => {
-                    let read = records.due(owner).then(|| records.read(owner, now));
+                    let read = records.due(owner, now).then(|| records.read(owner, now));
                     if let Some(Err(error)) = read
                         && error != StoreError::Unavailable
                     {
