@@ -546,7 +546,11 @@ fn a_successor_alone_answers_hits_behind_its_open() {
     let before = former.filled(&mut old, End::Clean);
     let after = successor.filled(&mut new, End::Clean);
     assert!(after.session > before.session);
-    let (theirs, _) = former.ledger();
+    let (mut theirs, _) = former.ledger();
+    let once = pattern();
+    theirs
+        .lines
+        .retain(|line| once.fate(line.key) == Fate::Once);
     let (_, result) =
         successor.checked(&mut new, Event::Successor, Some((&before, &theirs)), plain);
     assert!(verdict(&result).0, "{result:?}");
