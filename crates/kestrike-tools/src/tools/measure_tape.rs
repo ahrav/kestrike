@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+use crate::measure::fio;
 use crate::measure::input;
 use crate::measure::tape::{self, TapeError};
 use crate::measure::workload::Workload;
@@ -12,11 +13,17 @@ pub const NAME: &str = "measure-tape";
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 
-const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N";
+const USAGE: &str = "usage: measure-tape tape --workload FILE --seed N
+       measure-tape fio-job --workload FILE";
+
+enum Word {
+    Tape(Option<u64>),
+    FioJob,
+}
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let mut err = io::stderr();
-    let (path, seed) = match arguments(args) {
+    let (word, path) = match arguments(args) {
         Ok(found) => found,
         Err(reason) => {
             let _ = writeln!(err, "{NAME}: {reason}\n{USAGE}");
@@ -32,13 +39,22 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             return 1;
         }
     };
-    let written = match seed.filter(|seed| workload.seeds().contains(seed)) {
-        Some(seed) => io::stdout()
-            .as_fd()
-            .try_clone_to_owned()
-            .map_err(TapeError::from)
-            .and_then(|out| tape::write(&workload, seed, &mut io::BufWriter::new(File::from(out)))),
-        None => Err(TapeError::Seed),
+    let out = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(TapeError::from);
+    let written = match word {
+        Word::Tape(seed) => match seed.filter(|seed| workload.seeds().contains(seed)) {
+            Some(seed) => out.and_then(|out| {
+                tape::write(&workload, seed, &mut io::BufWriter::new(File::from(out)))
+            }),
+            None => Err(TapeError::Seed),
+        },
+        Word::FioJob => out.and_then(|out| {
+            let mut out = File::from(out);
+            out.write_all(fio::job_file(&workload).as_bytes())
+                .map_err(TapeError::from)
+        }),
     };
     match written {
         Ok(()) => 0,
@@ -47,18 +63,23 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             1
         }
         Err(TapeError::Write(error)) => {
-            let _ = writeln!(err, "{NAME}: the tape is not written whole: {error}");
+            let _ = writeln!(err, "{NAME}: the output is not written whole: {error}");
             3
         }
     }
 }
 
-fn arguments(args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
-    let rest = match args.split_first() {
-        Some((word, rest)) if word == "tape" => rest,
+fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
+    let (word, rest) = match args.split_first() {
+        Some((word, rest)) if word == "tape" || word == "fio-job" => (word, rest),
         Some((word, _)) => return Err(format!("unknown word {word:?}")),
         None => return Err("the word is missing".to_owned()),
     };
+    if word == "fio-job" {
+        let [workload] = input::flags(rest, ["--workload"])?;
+        let workload = workload.ok_or("--workload is missing")?;
+        return Ok((Word::FioJob, PathBuf::from(workload)));
+    }
     let [workload, seed] = input::flags(rest, ["--workload", "--seed"])?;
     let workload = workload.ok_or("--workload is missing")?;
     let seed = seed.ok_or("--seed is missing")?;
@@ -66,5 +87,5 @@ fn arguments(args: &[OsString]) -> Result<(PathBuf, Option<u64>), String> {
         .to_str()
         .filter(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
         .ok_or(format!("the seed {seed:?} is no integer"))?;
-    Ok((PathBuf::from(workload), digits.parse().ok()))
+    Ok((Word::Tape(digits.parse().ok()), PathBuf::from(workload)))
 }

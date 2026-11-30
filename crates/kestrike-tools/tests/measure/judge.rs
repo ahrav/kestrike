@@ -17,6 +17,15 @@ fn judge(args: &[&str]) -> Output {
         .expect("the binary starts")
 }
 
+fn tape(args: &[&str]) -> Output {
+    Command::new(BINARY)
+        .arg(package().join("../.."))
+        .arg("measure-tape")
+        .args(args)
+        .output()
+        .expect("the binary starts")
+}
+
 fn samples(extra: &[&str]) -> Output {
     let (workload, samples) = (path("workload.json"), path("samples.jsonl"));
     let mut args = vec!["samples", "--workload", &workload, "--samples", &samples];
@@ -82,12 +91,54 @@ fn two_runs_on_the_golden_samples_file_print_the_golden_measure_lines() {
     );
 }
 
+#[test]
+fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
+    let (workload, output) = (path("workload.json"), path("fio.json"));
+    let run = judge(&["fio", "--workload", &workload, "--output", &output]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("raw-measures.txt")));
+    let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(lines.lines().count(), 7);
+    assert!(
+        lines
+            .lines()
+            .all(|line| line.starts_with("MEASURE {\"target\": \"made.raw-"))
+    );
+}
+
+#[test]
+fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
+    let workload = path("workload.json");
+    let run = tape(&["fio-job", "--workload", &workload]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("job.fio")));
+    let text = String::from_utf8(run.stdout).expect("UTF-8");
+    assert!(!text.contains("filename") && !text.contains("size="));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
+    assert_ne!(made, flushed);
+    let workload = scratch.file("flush.json", flushed.as_bytes());
+    let run = tape(&["fio-job", "--workload", &workload]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("job-flush.fio")));
+    let plain = String::from_utf8(read(&golden("job.fio"))).expect("UTF-8");
+    let with = String::from_utf8(run.stdout).expect("UTF-8");
+    assert_eq!(with.replace("fsync=1\n", ""), plain);
+    assert_eq!(with.matches("fsync=1\n").count(), 2);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let scratch = Scratch::new();
     let two = r#"{"kind": "made", "targets": [
-        {"target": "made.origin-load"}, {"target": "made.hit-throughput"}
+        {"target": "made.origin-load"}, {"target": "made.raw-read-p50"}, {"target": "made.hit-throughput"}
     ]}"#;
     let two = scratch.file("two.json", two.as_bytes());
     let run = samples(&["--targets", &two]);
@@ -103,6 +154,20 @@ fn a_targets_file_with_two_rows_gives_two_lines_and_one_with_none_gives_none() {
     let run = samples(&["--targets", &empty]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
+    let (workload, output) = (path("workload.json"), path("fio.json"));
+    let run = judge(&[
+        "fio",
+        "--workload",
+        &workload,
+        "--output",
+        &output,
+        "--targets",
+        &two,
+    ]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let lines = String::from_utf8(run.stdout.clone()).expect("UTF-8");
+    assert_eq!(lines.lines().count(), 1);
+    assert!(lines.starts_with("MEASURE {\"target\": \"made.raw-read-p50\""));
 }
 
 #[cfg(target_os = "linux")]
@@ -156,7 +221,17 @@ fn a_refused_input_exits_1_with_no_line() {
             "targets: the key is missing",
         ),
         (
-            judge(&["samples", "--workload", &workload, "--samples", "/dev/null"]),
+            judge(&[
+                "fio",
+                "--workload",
+                &workload,
+                "--output",
+                &path("samples.jsonl"),
+            ]),
+            "bytes behind",
+        ),
+        (
+            judge(&["fio", "--workload", &workload, "--output", "/dev/null"]),
             "no regular file",
         ),
     ];
@@ -168,7 +243,7 @@ fn a_refused_input_exits_1_with_no_line() {
 }
 
 #[test]
-fn a_usage_fault_exits_2_with_no_output() {
+fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     let (workload, file) = (path("workload.json"), path("samples.jsonl"));
     let cases: [&[&str]; 8] = [
         &[],
@@ -186,7 +261,7 @@ fn a_usage_fault_exits_2_with_no_output() {
         ],
         &["samples", "--workload", &workload, "--output", &file],
         &["fio", "--workload", &workload, "--samples", &file],
-        &["samples", "--workload", &workload, "--samples"],
+        &["fio", "--workload", &workload, "--output"],
     ];
     for args in cases {
         let run = judge(args);
@@ -197,7 +272,14 @@ fn a_usage_fault_exits_2_with_no_output() {
             text.contains("usage: measure-judge samples"),
             "{args:?}: {text}"
         );
+        assert!(
+            text.contains("intended issue of an operation that starts late"),
+            "{text}"
+        );
     }
+    let run = tape(&["fio-job", "--workload", &workload, "--seed", "6"]);
+    assert_eq!(run.status.code(), Some(2));
+    assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
 }
 
 #[test]

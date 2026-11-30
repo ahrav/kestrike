@@ -11,6 +11,7 @@ macro_rules! accessors {
 }
 
 pub mod bounds;
+pub mod fio;
 pub mod input;
 pub mod judge;
 pub mod reader;

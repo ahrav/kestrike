@@ -1,0 +1,304 @@
+//! [`job_file`] derives an `fio` job file from a workload, and [`judge`] reads the JSON output of
+//! one run of that file into the seven `raw-` lines. [`split`] uses the largest-remainder method
+//! to convert `sizes.weights` to whole percentages.
+
+use std::fmt;
+
+use super::judge::{Line, Unit, Verdict};
+use super::reader::{self, Fault, Value};
+use super::workload::Workload;
+
+pub const MEASURES: [&str; 7] = [
+    "raw-read-p50",
+    "raw-read-p90",
+    "raw-read-p99",
+    "raw-read-large-p99",
+    "raw-write-p99",
+    "raw-read-rate",
+    "raw-write-rate",
+];
+
+const BLOCK: u128 = 4096;
+const PERCENT: u128 = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Job {
+    name: &'static str,
+    options: Vec<(&'static str, String)>,
+}
+
+impl Job {
+    accessors!(copied { name: &'static str } borrowed { options: [(&'static str, String)] });
+}
+
+fn rounded(bytes: u64) -> u128 {
+    u128::from(bytes).div_ceil(BLOCK) * BLOCK
+}
+
+fn split(workload: &Workload) -> Vec<(u128, u128)> {
+    let weights = workload.weights();
+    let total: u128 = weights.iter().map(|&weight| u128::from(weight)).sum();
+    let mut shares: Vec<(usize, u128, u128)> = weights
+        .iter()
+        .enumerate()
+        .map(|(class, &weight)| {
+            let scaled = u128::from(weight) * PERCENT;
+            (class, scaled / total, scaled % total)
+        })
+        .collect();
+    let given: u128 = shares.iter().map(|share| share.1).sum();
+    let mut order: Vec<usize> = (0..shares.len()).collect();
+    order.sort_by_key(|&class| (std::cmp::Reverse(shares[class].2), class));
+    for &class in order.iter().take((PERCENT - given) as usize) {
+        shares[class].1 += 1;
+    }
+    shares.retain(|share| share.1 > 0);
+    let sizes = workload.object_bytes();
+    shares
+        .into_iter()
+        .map(|(class, percent, _)| (rounded(sizes[class]), percent))
+        .collect()
+}
+
+fn byte_rate(split: &[(u128, u128)], requests: u128) -> u128 {
+    let bytes: u128 = split.iter().map(|(size, percent)| size * percent).sum();
+    (requests * bytes).div_ceil(PERCENT)
+}
+
+pub fn jobs(workload: &Workload) -> Vec<Job> {
+    let split = split(workload);
+    let bssplit = split
+        .iter()
+        .map(|(size, percent)| format!("{size}/{percent}"))
+        .collect::<Vec<String>>()
+        .join(":");
+    let rate = u128::from(workload.requests_per_second());
+    let share = workload.miss_share();
+    let writes = (rate * u128::from(share.numerator()))
+        .div_ceil(u128::from(share.denominator()))
+        .max(1);
+    let large = workload.large_object_bytes();
+    let classes = workload.weights().iter().zip(workload.object_bytes());
+    let large_weight: u128 = classes
+        .filter(|(_, size)| **size == large)
+        .map(|(weight, _)| u128::from(*weight))
+        .sum();
+    let total: u128 = workload.weights().iter().map(|&w| u128::from(w)).sum();
+    let large_rate = (rate * large_weight).div_ceil(total).max(1);
+    let depth = workload.concurrency().to_string();
+    let job = |name: &'static str, seconds: Option<u64>, rest: Vec<(&'static str, String)>| {
+        let mut options: Vec<(&'static str, String)> = [
+            ("stonewall", "1"),
+            ("direct", "1"),
+            ("ioengine", "libaio"),
+            ("lat_percentiles", "1"),
+            ("clat_percentiles", "0"),
+            ("percentile_list", "50:90:99"),
+        ]
+        .map(|(key, value)| (key, value.to_owned()))
+        .into();
+        if let Some(seconds) = seconds {
+            options.push(("bwavgtime", (u128::from(seconds) * 100).to_string()));
+        }
+        options.extend(rest);
+        if let Some(seconds) = seconds {
+            options.push(("runtime", seconds.to_string()));
+            options.push(("time_based", "1".to_owned()));
+        }
+        if name.starts_with("write") && workload.raw_flush() {
+            options.push(("fsync", "1".to_owned()));
+        }
+        Job { name, options }
+    };
+    let sized = |rw: &str, rate: Option<u128>| {
+        let mut options = vec![("rw", rw.to_owned())];
+        if rw == "randread" {
+            options.push(("norandommap", "1".to_owned()));
+        }
+        options.push(("bssplit", bssplit.clone()));
+        options.extend(rate.map(|rate| ("rate", byte_rate(&split, rate).to_string())));
+        options.push(("iodepth", depth.clone()));
+        options
+    };
+    let large_options = vec![
+        ("rw", "randread".to_owned()),
+        ("norandommap", "1".to_owned()),
+        ("bs", rounded(large).to_string()),
+        ("rate_iops", large_rate.to_string()),
+        ("iodepth", depth.clone()),
+    ];
+    let prefill = vec![("rw", "write".to_owned()), ("bs", "1048576".to_owned())];
+    let (steady, saturation) = (Some(workload.steady_s()), Some(workload.saturation_s()));
+    vec![
+        job("prefill", None, prefill),
+        job("read", steady, sized("randread", Some(rate))),
+        job("read-large", steady, large_options),
+        job("write", steady, sized("write", Some(writes))),
+        job("read-rate", saturation, sized("randread", None)),
+        job("write-rate", saturation, sized("write", None)),
+    ]
+}
+
+pub fn job_file(workload: &Workload) -> String {
+    let sections: Vec<String> = jobs(workload)
+        .iter()
+        .map(|job| {
+            let options: String = job
+                .options
+                .iter()
+                .map(|(key, value)| format!("{key}={value}\n"))
+                .collect();
+            format!("[{}]\n{options}", job.name)
+        })
+        .collect();
+    sections.join("\n")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Unreadable(Fault),
+    Shape(String),
+    Global(String),
+    Size,
+    Jobs(usize),
+    Name(usize),
+    Error(&'static str),
+    Options(&'static str),
+    Percentile(&'static str, &'static str),
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Unreadable(fault) => write!(f, "{fault}"),
+            Refusal::Shape(path) => write!(f, "{path}: is missing or of another type"),
+            Refusal::Global(key) => write!(f, "global options: {key:?} is no option of the run"),
+            Refusal::Size => write!(f, "global options: size is not sizes.volume_gib * 2^30"),
+            Refusal::Jobs(count) => write!(f, "jobs: {count} jobs where the job file holds 6"),
+            Refusal::Name(at) => write!(f, "jobs[{at}]: the job is not the job file's"),
+            Refusal::Error(job) => write!(f, "job {job}: error is not 0"),
+            Refusal::Options(job) => write!(f, "job {job}: its options are not the job file's"),
+            Refusal::Percentile(job, key) => write!(f, "job {job}: lat_ns lacks percentile {key}"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+type Members = [(String, Value)];
+
+fn object<'v>(value: &'v Value, path: &str) -> Result<&'v Members, Refusal> {
+    match value {
+        Value::Object(members) => Ok(members),
+        _ => Err(Refusal::Shape(path.to_owned())),
+    }
+}
+
+fn get<'v>(members: &'v Members, key: &str, path: &str) -> Result<&'v Value, Refusal> {
+    let found = members.iter().find(|(name, _)| name == key);
+    found
+        .map(|(_, value)| value)
+        .ok_or(Refusal::Shape(format!("{path}.{key}")))
+}
+
+fn integer(members: &Members, key: &str, path: &str) -> Result<u128, Refusal> {
+    match get(members, key, path)? {
+        Value::Integer(value) => Ok(u128::from(*value)),
+        _ => Err(Refusal::Shape(format!("{path}.{key}"))),
+    }
+}
+
+pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
+    let root = reader::parse(output).map_err(Refusal::Unreadable)?;
+    let root = object(&root, "output")?;
+    let global = object(get(root, "global options", "output")?, "global options")?;
+    let span = (u128::from(workload.volume_gib()) << 30).to_string();
+    let mut sized = false;
+    for (key, value) in global {
+        match (key.as_str(), value) {
+            ("filename", Value::Text(_)) => {}
+            ("size", Value::Text(size)) if *size == span => sized = true,
+            ("size", _) => return Err(Refusal::Size),
+            _ => return Err(Refusal::Global(key.clone())),
+        }
+    }
+    if !sized {
+        return Err(Refusal::Size);
+    }
+    let Value::Array(reported) = get(root, "jobs", "output")? else {
+        return Err(Refusal::Shape("output.jobs".to_owned()));
+    };
+    let expected = jobs(workload);
+    if reported.len() != expected.len() {
+        return Err(Refusal::Jobs(reported.len()));
+    }
+    let mut checked = Vec::with_capacity(expected.len());
+    for (at, (value, job)) in reported.iter().zip(&expected).enumerate() {
+        let path = format!("jobs[{at}]");
+        let members = object(value, &path)?;
+        if !matches!(get(members, "jobname", &path)?, Value::Text(name) if name == job.name) {
+            return Err(Refusal::Name(at));
+        }
+        if integer(members, "error", &path)? != 0 {
+            return Err(Refusal::Error(job.name));
+        }
+        let options = object(get(members, "job options", &path)?, &path)?;
+        let same = options.len() == job.options.len()
+            && options
+                .iter()
+                .zip(&job.options)
+                .all(|((key, value), (name, given))| {
+                    key == name && matches!(value, Value::Text(text) if text == given)
+                });
+        if !same {
+            return Err(Refusal::Options(job.name));
+        }
+        checked.push((job.name, members, path));
+    }
+    let side = |at: usize, word: &str| -> Result<(&'static str, &Members, String), Refusal> {
+        let (name, members, path) = &checked[at];
+        let side = get(members, word, path)?;
+        let path = format!("{path}.{word}");
+        Ok((name, object(side, &path)?, path))
+    };
+    let mut lines = Vec::new();
+    for (measure, at, word, key) in [
+        ("raw-read-p50", 1, "read", "50.000000"),
+        ("raw-read-p90", 1, "read", "90.000000"),
+        ("raw-read-p99", 1, "read", "99.000000"),
+        ("raw-read-large-p99", 2, "read", "99.000000"),
+        ("raw-write-p99", 3, "write", "99.000000"),
+    ] {
+        let (job, members, path) = side(at, word)?;
+        let latency = object(get(members, "lat_ns", &path)?, &path)?;
+        let percentiles =
+            get(latency, "percentile", &path).map_err(|_| Refusal::Percentile(job, key))?;
+        let percentiles = object(percentiles, &path)?;
+        let micros =
+            integer(percentiles, key, &path).map_err(|_| Refusal::Percentile(job, key))? / 1000;
+        lines.push(Line::clamped(measure, Unit::Millis, micros, micros, micros));
+    }
+    let mut notes = Vec::new();
+    for (measure, at, word) in [("raw-read-rate", 4, "read"), ("raw-write-rate", 5, "write")] {
+        let (job, members, path) = side(at, word)?;
+        let field = |key| integer(members, key, &path);
+        let (bytes, runtime) = (field("io_bytes")?, field("runtime")?);
+        let (low, high) = (field("bw_min")? * 1024, field("bw_max")? * 1024);
+        if runtime == 0 {
+            notes.push(format!("{measure}: job {job} reports a runtime of 0 ms"));
+            continue;
+        }
+        lines.push(Line::clamped(
+            measure,
+            Unit::Count,
+            bytes * 1000 / runtime,
+            low,
+            high,
+        ));
+    }
+    Ok(Verdict::new(lines, notes))
+}
+
+#[cfg(test)]
+#[path = "fio_tests.rs"]
+mod tests;

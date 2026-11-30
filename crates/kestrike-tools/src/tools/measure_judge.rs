@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+use crate::measure::fio;
 use crate::measure::input;
 use crate::measure::judge::{self, Verdict};
 use crate::measure::samples::Samples;
@@ -14,10 +15,22 @@ pub const NAME: &str = "measure-judge";
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
+const OUTPUT_MAX_BYTES: u64 = 1 << 24;
 
-const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]";
+const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE [--targets FILE]
+       measure-judge fio --workload FILE --output FILE [--targets FILE]
+The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
+rate it does not count from the intended issue of an operation that starts late, and its lat_ns
+holds no wait for a free slot of the queue depth.";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Word {
+    Samples,
+    Fio,
+}
 
 struct Paths {
+    word: Word,
     workload: PathBuf,
     input: PathBuf,
     targets: Option<PathBuf>,
@@ -43,7 +56,9 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         let _ = writeln!(err, "{NAME}: {note}");
     }
     let lines = verdict.lines().iter();
-    let text: String = lines.map(|line| format!("{}\n", line.render(&kind))).collect();
+    let text: String = lines
+        .map(|line| format!("{}\n", line.render(&kind)))
+        .collect();
     let written = io::stdout()
         .as_fd()
         .try_clone_to_owned()
@@ -63,9 +78,14 @@ fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
     let bytes = read(&paths.workload, FILE_MAX_BYTES)?;
     let workload =
         Workload::read(&bytes).map_err(|refusal| named(&paths.workload, refusal.to_string()))?;
+    let measures: Vec<&str> = judge::MEASURES
+        .iter()
+        .chain(&fio::MEASURES)
+        .copied()
+        .collect();
     let targets = match &paths.targets {
         Some(path) => {
-            let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, &judge::MEASURES)
+            let targets = Targets::read(&read(path, FILE_MAX_BYTES)?, &measures)
                 .map_err(|refusal| named(path, refusal.to_string()))?;
             if targets.kind() != workload.kind() {
                 let reason = "names another kind than the workload file".to_owned();
@@ -75,29 +95,43 @@ fn judged(paths: &Paths) -> Result<(Verdict, String), String> {
         }
         None => None,
     };
-    let bytes = read(&paths.input, SAMPLES_MAX_BYTES)?;
-    let samples =
-        Samples::read(&bytes).map_err(|refusal| named(&paths.input, refusal.to_string()))?;
-    let verdict = judge::judge(&workload, &samples)
-        .map_err(|refusal| named(&paths.input, refusal.to_string()))?;
+    let verdict = match paths.word {
+        Word::Samples => {
+            let bytes = read(&paths.input, SAMPLES_MAX_BYTES)?;
+            let samples = Samples::read(&bytes)
+                .map_err(|refusal| named(&paths.input, refusal.to_string()))?;
+            judge::judge(&workload, &samples)
+                .map_err(|refusal| named(&paths.input, refusal.to_string()))?
+        }
+        Word::Fio => {
+            let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
+            fio::judge(&workload, &bytes)
+                .map_err(|refusal| named(&paths.input, refusal.to_string()))?
+        }
+    };
+    let own: &[&str] = match paths.word {
+        Word::Samples => &judge::MEASURES,
+        Word::Fio => &fio::MEASURES,
+    };
     let verdict = match &targets {
-        Some(targets) => verdict.select(targets, &judge::MEASURES),
+        Some(targets) => verdict.select(targets, own),
         None => verdict,
     };
     Ok((verdict, workload.kind().to_owned()))
 }
 
 fn arguments(args: &[OsString]) -> Result<Paths, String> {
-    let rest = match args.split_first() {
-        Some((word, rest)) if word == "samples" => rest,
+    let (word, input, rest) = match args.split_first() {
+        Some((word, rest)) if word == "samples" => (Word::Samples, "--samples", rest),
+        Some((word, rest)) if word == "fio" => (Word::Fio, "--output", rest),
         Some((word, _)) => return Err(format!("unknown word {word:?}")),
         None => return Err("the word is missing".to_owned()),
     };
-    let [workload, samples, targets] =
-        input::flags(rest, ["--workload", "--samples", "--targets"])?;
+    let [workload, given, targets] = input::flags(rest, ["--workload", input, "--targets"])?;
     Ok(Paths {
+        word,
         workload: PathBuf::from(workload.ok_or("--workload is missing")?),
-        input: PathBuf::from(samples.ok_or("--samples is missing")?),
+        input: PathBuf::from(given.ok_or(format!("{input} is missing"))?),
         targets: targets.map(PathBuf::from),
     })
 }
