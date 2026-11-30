@@ -175,9 +175,9 @@ fn the_rows_of_the_library_s_own_sentence_and_of_each_stated_difference_are_coun
         ("derive differs 219", 2),
         ("differs 182", 7),
         ("differs 191", 11),
-        ("differs order", 7),
+        ("differs order", 10),
         ("differs repr", 1),
-        ("line 184", 137),
+        ("line 184", 149),
         ("line 198", 44),
     ];
     let expected: BTreeMap<String, usize> = expected

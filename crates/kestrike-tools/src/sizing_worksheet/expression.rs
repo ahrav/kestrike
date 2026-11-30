@@ -525,6 +525,7 @@ impl Lexer<'_> {
             ',' => Token::Comma,
             '=' if self.ascii(self.at + 1) == Some('=') => Token::Other,
             '=' => Token::Equals,
+            '\'' | '"' if !self.string(self.at) => Token::Other,
             '~' | '[' | '{' | '\'' | '"' => Token::Foreign,
             _ => Token::Other,
         };
@@ -645,6 +646,46 @@ impl Lexer<'_> {
 
     fn digit_at(&self, at: usize, radix: u32) -> Option<u32> {
         self.ascii(at).and_then(|c| c.to_digit(radix))
+    }
+
+    /// Returns `true` when the quote at `at` opens a string that closes before the text ends: a
+    /// triple-quoted string at three quotes in a row, a single-quoted one at its quote before any line
+    /// break a backslash leaves unescaped. The scanner returns `false` on a NUL or surrogate code point.
+    fn string(&self, at: usize) -> bool {
+        let quote = self.code(at);
+        if self.code(at + 1) == quote && self.code(at + 2) != quote {
+            return true;
+        }
+        let triple = self.code(at + 1) == quote;
+        let size = if triple { 3 } else { 1 };
+        let mut index = at + size;
+        let mut run = 0;
+        let foreign = |code: u32| code == 0 || (0xd800..=0xdfff).contains(&code);
+        while run != size {
+            let Some(code) = self.code(index) else {
+                return false;
+            };
+            if foreign(code) {
+                return false;
+            }
+            index += 1;
+            if Some(code) == quote {
+                run += 1;
+                continue;
+            }
+            run = 0;
+            if code == BACKSLASH {
+                index += match (self.code(index), self.code(index + 1)) {
+                    (None, _) => return false,
+                    (Some(escaped), _) if foreign(escaped) => return false,
+                    (Some(CARRIAGE_RETURN), Some(LINE_FEED)) => 2,
+                    _ => 1,
+                };
+            } else if !triple && (code == LINE_FEED || code == CARRIAGE_RETURN) {
+                return false;
+            }
+        }
+        true
     }
 }
 
