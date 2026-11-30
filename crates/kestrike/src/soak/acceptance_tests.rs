@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{Judged, Stepped, attach, concluded, drawn, limits, names_mappings, step};
-use crate::bind::NvmeBinding;
 use crate::entropy::EntropyError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -629,7 +628,13 @@ fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stop
     child(
         "an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stops",
         || {
-            for (row, bdf) in [(0, "0000:5c:1f.0"), (1, "0000:5c:1f.1")] {
+            let cases = [
+                (0, "0000:5c:1f.0", 0),
+                (0, "0000:5c:1f.3", 1),
+                (0, "0000:5c:1f.4", 2),
+                (1, "0000:5c:1f.1", 0),
+            ];
+            for (row, bdf, differing) in cases {
                 let setup = recorded_attach(row, Live::Recorded, bdf);
                 let mappings = setup.lock.mappings().unwrap();
                 let provenance = Provenance {
@@ -638,10 +643,12 @@ fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stop
                     own: own(),
                 };
                 let recorded = mappings.nvme.clone().unwrap();
-                let checked = NvmeBinding {
-                    serial: format!("{}x", recorded.serial),
-                    ..recorded.clone()
-                };
+                let mut checked = recorded.clone();
+                match differing {
+                    0 => checked.bdf = "0000:5c:1f.9".to_owned(),
+                    1 => checked.serial = format!("{}x", recorded.serial),
+                    _ => checked.nsid = 2,
+                }
                 let (env, arena) = (Environment::detached(), registration_tests::new_arena());
                 let (registration, _) = registration_tests::registered_counted(&env, &arena);
                 let mut out = Vec::new();
@@ -658,9 +665,10 @@ fn an_attach_to_another_controller_than_the_checked_read_prints_nothing_and_stop
                 assert_eq!(
                     stepped.printed,
                     Err(format!(
-                        "mappings: the attach connected {bdf} serial={serial} nsid=1, the checked read records {bdf} serial={serial}x nsid=1",
-                        serial = recorded.serial
-                    ))
+                        "mappings: the attach connected {bdf} serial={} nsid=1, the checked read records {} serial={} nsid={}",
+                        recorded.serial, checked.bdf, checked.serial, checked.nsid
+                    )),
+                    "row {row}, field {differing}"
                 );
                 assert!(out.is_empty(), "row {row} printed a record");
                 assert_eq!(stepped.watchdog.is_some(), row == 0, "row {row}");

@@ -28,6 +28,7 @@
 //! ```
 
 use std::env::VarError;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -55,13 +56,13 @@ fn acceptance() -> ExitCode {
     let Some(mappings) = std::env::var_os("KESTRIKE_MAPPINGS")
         .filter(|mappings| names_mappings(Path::new(mappings)))
     else {
-        eprintln!("{ACCEPTANCE_USAGE}");
+        let _ = writeln!(std::io::stderr().lock(), "{ACCEPTANCE_USAGE}");
         return ExitCode::from(2);
     };
     match device_acceptance(mappings.as_ref(), allow_no_iommu()) {
         Ok(judged) => ExitCode::from(judged.status()),
         Err(error) => {
-            eprintln!("kestrike-soak: {error}");
+            let _ = writeln!(std::io::stderr().lock(), "kestrike-soak: {error}");
             ExitCode::from(2)
         }
     }
@@ -72,7 +73,7 @@ fn main() -> ExitCode {
         None => soak(),
         Some(value) if value == "1" => acceptance(),
         Some(_) => {
-            eprintln!("{ACCEPTANCE_USAGE}");
+            let _ = writeln!(std::io::stderr().lock(), "{ACCEPTANCE_USAGE}");
             ExitCode::from(2)
         }
     }
