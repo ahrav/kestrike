@@ -661,7 +661,6 @@ fn a_declared_family_other_than_the_hosts_gives_each_host_the_family_reason() {
     }
     admitted("admitted");
     admitted("admitted, family undeclared");
-    admitted("an empty family");
 }
 
 #[test]
@@ -829,12 +828,7 @@ fn a_later_host_with_an_earlier_id_replaces_its_entry_in_place() {
         .map(|(id, _)| id)
         .collect();
     assert_eq!(order, ["h2", "h1"]);
-    for label in [
-        "an instance twice",
-        "another word for the clock",
-        "an empty id",
-        "another member",
-    ] {
+    for label in ["an instance twice", "another member"] {
         admitted(label);
     }
 }
@@ -946,6 +940,13 @@ fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
         (0, "holds no boolean under reference"),
         (0, "holds no boolean under reference"),
         (1, "holds no boolean under reference"),
+        (1, "holds an empty text under id"),
+        (1, "holds an empty text under instance"),
+        (0, "holds an empty text under cpu_family"),
+        (
+            1,
+            "holds a text under clock other than trusted and untrusted",
+        ),
     ];
     assert_eq!(off_shape.len(), faults.len());
     let mut carried = 0;
@@ -970,7 +971,7 @@ fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
         assert_eq!(opens.opened(), Vec::<String>::new(), "{row:?}");
     }
     assert_eq!(
-        carried, 7,
+        carried, 11,
         "the rows on which the script carries a value on"
     );
 }
