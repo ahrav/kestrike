@@ -21,11 +21,12 @@ use super::refusal::{
     tool_failure,
 };
 use crate::classes::{compiled, is_word};
-use crate::genmc::{bodies, normalized, read_source};
+use crate::genmc::{bodies, normalized, read_decoded};
 use crate::json::{Integer, Text, Value};
 use crate::orderings::check::{STAND_IN_PLANES, normal_forms};
 use crate::paths::{confined, joined};
 use crate::python::{WORD, equal, repr, same, str_of, truthy};
+use crate::text::{LONE_RETURN, lone_return, newlines};
 
 static ORDERING: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"^(?:{w}+::)*Ordering::({w}+)$", w = *WORD)));
@@ -168,7 +169,9 @@ impl Sources<'_> {
     ///
     /// # Errors
     ///
-    /// A tool failure for a path that names no file under the root, which is not read;
+    /// The method returns a tool failure before reading an absolute path, a path containing a `..`
+    /// component, or a path that escapes the root through a link. It also returns a tool failure for a
+    /// file that holds a lone `\r`, with its line;
     /// [`Error::Value`] for a path that holds a NUL byte or bytes that are no UTF-8; [`Error::Os`] for a
     /// failed read.
     fn normalized(&mut self, path: &str) -> Result<String, Error> {
@@ -180,7 +183,11 @@ impl Sources<'_> {
             let named = format!("the declared file {}", Text::from(path).repr());
             tool_failure(outside.named(named).to_string())
         })?;
-        let text = normalized(&read_source(self.root, path).map_err(read_error)?);
+        let text = read_decoded(self.root, path).map_err(read_error)?;
+        if let Some(line) = lone_return(&text) {
+            return Err(tool_failure(format!("{path}:{line}: {LONE_RETURN}")));
+        }
+        let text = normalized(&newlines(text));
         self.read.insert(path.to_owned(), text.clone());
         Ok(text)
     }

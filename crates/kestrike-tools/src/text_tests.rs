@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::python::say;
-use crate::text::{Text, escaped, is_space};
+use crate::text::{LONE_RETURN, Text, escaped, is_space, lone_return, newlines};
 
 fn text(codes: &[u32]) -> Text {
     Text::from_code_points(codes.iter().copied()).expect("each code point is at most U+10FFFF")
@@ -359,4 +359,33 @@ fn escaped_writes_each_scalar_value_as_repr_writes_it_inside_its_quotes() {
     }
     let printable = "a'b\"c\\'d";
     assert_eq!(escaped(printable), printable);
+}
+
+#[test]
+fn lone_return_gives_the_line_of_the_first_carriage_return_no_line_feed_follows() {
+    let rows: [(&str, Option<usize>); 14] = [
+        ("", None),
+        ("a\nb\n", None),
+        ("a\r\nb\r\n", None),
+        ("\r\n", None),
+        ("\r", Some(1)),
+        ("a\r", Some(1)),
+        ("a\nb\r", Some(2)),
+        ("a\rb\n", Some(1)),
+        ("a\r\nb\rc\n", Some(2)),
+        ("a\r\r\nb\n", Some(1)),
+        ("a\r\n\rb\n", Some(2)),
+        ("a\n\n// b\r/*\n", Some(3)),
+        ("a\r\nb\r\nc\rd\re\n", Some(3)),
+        ("\u{e9}\n\u{2028}\u{85}\r", Some(2)),
+    ];
+    for (text, line) in rows {
+        assert_eq!(lone_return(text), line, "{text:?}");
+        assert_eq!(
+            lone_return(&newlines(text.to_owned())),
+            None,
+            "{text:?} with its line ends read as line feeds"
+        );
+    }
+    assert_eq!(LONE_RETURN, "a carriage return with no line feed behind it");
 }

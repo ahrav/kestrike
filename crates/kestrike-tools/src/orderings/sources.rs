@@ -50,7 +50,7 @@ use super::sites::{
     Members, SourceRefusal, direct_entries, ident, in_production, lexed_alike, line_of, opener,
 };
 use crate::classes::{SPACE, WORD, bounded_iter, compiled, is_word};
-use crate::genmc::{INCLUDED, check_names, is_file, no_nul, read_text, under_target, walk};
+use crate::genmc::{INCLUDED, check_names, is_file, no_nul, under_target, walk};
 use crate::json::{Text, Value};
 use crate::paths::{
     Outside, confined, joined, name, normalize, parent, parts, plain, pure, reached, resolve,
@@ -67,7 +67,8 @@ const CRATE: &str = "crates/kestrike/src";
 /// The name of every refusal this module gives.
 const SCOPE_FILE: &str = "scope file";
 
-/// A reader of repository paths: the text at a path relative to the checkout's top, or the error of
+/// `Reader` returns the text at a checkout-relative path with the file's original line endings, or the
+/// error of
 /// reading it, [`io::ErrorKind::NotFound`] for a file that does not exist and the error of
 /// [`Outside::into_error`] for a path it refuses, unread, as outside the checkout.
 pub type Reader<'r> = &'r dyn Fn(&str) -> io::Result<String>;
@@ -76,28 +77,16 @@ pub type Reader<'r> = &'r dyn Fn(&str) -> io::Result<String>;
 /// [`package_sources`](crate::genmc::package_sources) lists them, or the error that stops the walk.
 pub type PackageWalk<'w> = &'w dyn Fn(&Path, &Path) -> io::Result<Vec<PathBuf>>;
 
-/// The text `read` gives for the repository path `path` once [`confined`] finds it under the checkout
-/// `root`; a path it refuses is not read.
+/// The Rust source `read` gives for the repository path `path` once [`confined`] finds it under the
+/// checkout `root`, with each `\r\n` normalized to `\n`; confinement failure returns before `read` runs.
 ///
 /// # Errors
 ///
-/// The error of [`Outside::into_error`] for a refused path, which names `path`, and the error of `read`.
+/// The error of [`Outside::into_error`] for a refused path, which names `path`, the error of `read`,
+/// and the error of [`SourceRefusal::into_error`] for a text that holds a lone `\r`.
 pub fn confined_text(root: &Path, path: &str, read: Reader<'_>) -> io::Result<String> {
     confined(root, Path::new(path)).map_err(Outside::into_error)?;
-    read(path)
-}
-
-/// The text `read` gives for the repository path `path` once [`confined`] finds it under `root`, `None`
-/// for a read that fails.
-///
-/// # Errors
-///
-/// The refusal of a path outside the checkout, by [`confined`] or by the reader.
-fn text_or_none(root: &Path, path: &str, read: Reader<'_>) -> Result<Option<String>, Outside> {
-    match confined_text(root, path, read) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) => Outside::from_error(error).map_or(Ok(None), Err),
-    }
+    SourceRefusal::lines(read(path)?).map_err(SourceRefusal::into_error)
 }
 
 /// The repository path of the place that `path` reaches under the checkout `root`, where `path` is a
@@ -1101,16 +1090,22 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
 ///
 /// [`Unread::Outside`] when the walk cannot establish that a path or a path attribute's target stays
 /// within the checkout, and [`Unread::NoRust`] when the token reader refuses a module file whose
-/// declarations the walk reads.
+/// declarations the walk reads or a file the walk reads holds a lone `\r`.
 pub fn module_file(
     test: &str,
     root: &Path,
     read: Reader<'_>,
 ) -> Result<Option<(String, String)>, Unread> {
     let text_at = |path: &str| {
-        placed(root, path)
-            .and_then(|placed| text_or_none(root, &placed, read))
-            .map_err(Unread::Outside)
+        let placed = placed(root, path).map_err(Unread::Outside)?;
+        match confined_text(root, &placed, read) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) => match SourceRefusal::of(&error) {
+                Some(refusal) => Err(no_rust(path, refusal)),
+                None => Outside::from_error(error)
+                    .map_or(Ok(None), |outside| Err(Unread::Outside(outside))),
+            },
+        }
     };
     let mut names: Vec<&str> = test.split("::").collect();
     names.pop();
@@ -1727,7 +1722,8 @@ pub fn include_defects(
 /// path attribute. `read` gives each source's text by its path relative to `tree`, the path a holder
 /// is listed and read again under, so a reader that keeps each path's first result reads each source
 /// once; a source whose path is no UTF-8, which `read` cannot name, is read where it stands. A source
-/// that cannot be read holds none.
+/// with a read error contributes no holder unless `read` reports an `Outside` error, which
+/// `path_holders` propagates, or the read fails on a lone `\r`, which makes the source a holder.
 ///
 /// The crate's source directory and each source stand under `tree`, as [`confined`] and [`within`]
 /// decide it: the directory is asked before it is listed, and each source before it is read and
@@ -1755,13 +1751,15 @@ fn path_holders(tree: &Path, read: Reader<'_>) -> io::Result<Vec<String>> {
         let relative = path.strip_prefix(tree).unwrap_or(&path);
         let text = match relative.to_str() {
             Some(relative) => read(relative),
-            None => read_text(&path),
+            None => std::fs::read_to_string(&path)
+                .and_then(|text| SourceRefusal::lines(text).map_err(SourceRefusal::into_error)),
         };
+        let lone = matches!(&text, Err(error) if SourceRefusal::of(error).is_some());
         let text = match text {
             Err(error) if Outside::of(&error).is_some() => return Err(error),
             text => text.unwrap_or_default(),
         };
-        if !path_attributes(&text).is_empty() {
+        if lone || !path_attributes(&text).is_empty() {
             holders.push(text_of(relative)?);
         }
     }
@@ -1804,6 +1802,8 @@ enum Source {
     Text(String),
     Absent,
     Failed(String),
+    /// The file holds a lone `\r`.
+    Refused(SourceRefusal),
 }
 
 /// The production and excluded files the kernel package includes from outside itself, and the
@@ -1879,7 +1879,10 @@ impl Classifier<'_> {
                 Ok(text) => Source::Text(text),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Source::Absent,
                 Err(error) if Outside::of(&error).is_some() => return Err(error),
-                Err(error) => Source::Failed(error.to_string()),
+                Err(error) => match SourceRefusal::of(&error) {
+                    Some(refusal) => Source::Refused(refusal.clone()),
+                    None => Source::Failed(error.to_string()),
+                },
             };
             self.texts.insert(module.to_owned(), source);
         }
@@ -2036,6 +2039,11 @@ impl Classifier<'_> {
                 ));
                 found[0] = first(found[0], Some(Standing::Unreadable));
             }
+            if let Source::Refused(refusal) = &source {
+                self.scope.unread.insert(module.clone());
+                self.once(no_rust(module, refusal).to_string());
+                found[0] = first(found[0], Some(Standing::Unreadable));
+            }
             let is_root = self.roots.contains(module);
             let Source::Text(text) = source else {
                 continue;
@@ -2132,12 +2140,16 @@ pub fn scope_files(
         depth: 0,
     };
     for holder in path_holders(tree, &confining)? {
-        if let Source::Text(text) = classifier.source(&holder)? {
-            for name in declared_names(&text) {
-                let holders = classifier.pathed.entry(name).or_default();
-                holders.insert(holder.clone());
+        match classifier.source(&holder)? {
+            Source::Text(text) => {
+                for name in declared_names(&text) {
+                    let holders = classifier.pathed.entry(name).or_default();
+                    holders.insert(holder.clone());
+                }
+                classifier.holders.push(holder);
             }
-            classifier.holders.push(holder);
+            Source::Refused(_) => classifier.holders.push(holder),
+            Source::Absent | Source::Failed(_) => {}
         }
     }
     for path in package_walk(package, root)? {

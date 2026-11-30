@@ -10,6 +10,7 @@ use crate::json::{Text, Value};
 use crate::paths::name;
 use crate::python::repr;
 use crate::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
+use crate::text::{LONE_RETURN, lone_return};
 
 /// [`KEYWORDS`] holds the strict and reserved keywords of `EDITION`, and `_`.
 #[cfg(test)]
@@ -32,7 +33,7 @@ pub(super) struct Guard {
     pub(super) checks: Vec<String>,
     /// The path attribute comparison of each source the token reader accepts, in key order.
     pub(super) paths: Vec<String>,
-    /// The keys of the sources the token reader refuses.
+    /// The keys of the sources the token reader refuses and of those that hold a lone `\r`.
     pub(super) refused: BTreeSet<String>,
 }
 
@@ -65,6 +66,11 @@ pub(super) fn guard(
                 continue;
             }
         };
+        if let Some(line) = lone_return(text) {
+            found.refused.insert(key.clone());
+            found.checks.push(format!("{}{LONE_RETURN}", place(line)));
+            continue;
+        }
         let reading = Reading::of(text, &tokens);
         found.checks.extend(
             compare_checks(text, &reading)
@@ -505,9 +511,9 @@ fn compare_checks(text: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
 type Places = BTreeMap<usize, (usize, usize)>;
 
 fn compare_paths(raw: &str, normalized: &str, reading: &Reading<'_>) -> Vec<(usize, String)> {
-    let mut counts: BTreeMap<(usize, usize, Option<&str>), Places> = BTreeMap::new();
+    let mut counts: BTreeMap<(usize, Option<&str>), Places> = BTreeMap::new();
     for (line, hash, path) in &reading.attributes {
-        let places = counts.entry((*line, *line, path.as_deref())).or_default();
+        let places = counts.entry((*line, path.as_deref())).or_default();
         places.entry(*hash).or_default().1 += 1;
     }
     let lines = Lines::of(normalized);
@@ -517,24 +523,18 @@ fn compare_paths(raw: &str, normalized: &str, reading: &Reading<'_>) -> Vec<(usi
         let hash = whole.start() + whole.as_str().find('#').expect("INCLUDED holds `#`");
         let path = found.get(1).expect("INCLUDED has group 1").as_str();
         let line = lines.at(hash);
-        let (fed, dropped) = fed[line - 1];
-        let places = counts.entry((fed, line, Some(path))).or_default();
-        places.entry(hash + dropped).or_default().0 += 1;
+        let places = counts.entry((line, Some(path))).or_default();
+        places.entry(hash + fed[line - 1]).or_default().0 += 1;
     }
     counts
         .into_iter()
         .flat_map(|(key, places)| unshared(&places).into_iter().map(move |pair| (key, pair)))
-        .map(|((line, scanned, path), (by_scan, by_tokens))| {
+        .map(|((line, path), (by_scan, by_tokens))| {
             let named = path.map_or_else(|| "no text".to_owned(), |path| Text::from(path).repr());
-            let shifted = if scanned == line {
-                String::new()
-            } else {
-                format!(", which the include scan reads as line {scanned}")
-            };
             (
                 line,
                 format!(
-                    "the tokens read {by_tokens} and the include scan reads {by_scan} path attributes with the text {named} on this line{shifted}"
+                    "the tokens read {by_tokens} and the include scan reads {by_scan} path attributes with the text {named} on this line"
                 ),
             )
         })
@@ -561,20 +561,16 @@ fn unshared(places: &Places) -> Vec<(usize, usize)> {
     vec![places.values().fold((0, 0), sum)]
 }
 
-/// `fed_lines` maps each normalized line to its line counted by line feeds in `raw` and to the
-/// number of `\r\n` pairs ahead of it, each one byte shorter in the normalized text.
-fn fed_lines(raw: &str) -> Vec<(usize, usize)> {
-    let bytes = raw.as_bytes();
-    let (mut line, mut dropped) = (1, 0);
-    let mut fed = vec![(line, dropped)];
-    for (at, &byte) in bytes.iter().enumerate() {
+/// `fed_lines` returns the count of preceding `\r` bytes for each line of `raw`. When every `\r`
+/// starts a `\r\n` pair, the count equals the number of bytes removed before the line by CRLF
+/// normalization.
+fn fed_lines(raw: &str) -> Vec<usize> {
+    let mut dropped = 0;
+    let mut fed = vec![dropped];
+    for byte in raw.bytes() {
         match byte {
-            b'\n' => {
-                line += 1;
-                fed.push((line, dropped));
-            }
-            b'\r' if bytes.get(at + 1) == Some(&b'\n') => dropped += 1,
-            b'\r' => fed.push((line, dropped)),
+            b'\n' => fed.push(dropped),
+            b'\r' => dropped += 1,
             _ => {}
         }
     }

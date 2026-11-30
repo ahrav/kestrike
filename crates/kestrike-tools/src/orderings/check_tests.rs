@@ -6172,3 +6172,94 @@ fn a_module_named_with_a_lone_surrogate_is_one_nothing_declares() {
     );
     assert_eq!(lookup(&named(&[&surrogate, &inline])), None);
 }
+
+const LONE: &str = "a carriage return with no line feed behind it";
+
+#[test]
+fn a_rust_source_with_a_lone_carriage_return_is_refused_once_beside_its_crlf_control() {
+    let line_of = |path: &str, marker: &str| {
+        let before = committed(path);
+        let before = before.split(marker).next().expect("the marker stands");
+        before.matches('\n').count() + 1
+    };
+    let declaration = "\nmod fill;\n";
+    let at = line_of(FILL, ANCHOR);
+    let before = |planted: &str| source(FILL, ANCHOR, &format!("{planted}{ANCHOR}"));
+    let rows: [(&str, &str, String, usize); 6] = [
+        (
+            "a line comment's tail that reads as a live attribute",
+            FILL,
+            before("// note\r#[cfg(test)]\n"),
+            at,
+        ),
+        (
+            "a commented fence that reads as a site",
+            FILL,
+            before("// note\rfence(Ordering::SeqCst);\n"),
+            at,
+        ),
+        (
+            "between two tokens outside a comment",
+            FILL,
+            before("fn stray()\r{}\n"),
+            at,
+        ),
+        (
+            "the file's last byte",
+            FILL,
+            format!("{}\r", committed(FILL)),
+            committed(FILL).matches('\n').count() + 1,
+        ),
+        (
+            "a module file below the root",
+            STORAGE,
+            source(STORAGE, declaration, &format!("\n// a\rb{declaration}")),
+            line_of(STORAGE, declaration) + 1,
+        ),
+        (
+            "a crate source that no declaration of the scope names",
+            SLOT,
+            format!("{}// a\rb\n", committed(SLOT)),
+            committed(SLOT).matches('\n').count() + 1,
+        ),
+    ];
+    for (label, path, planted, line) in rows {
+        let (report, code) = checked(vec![(path, text(planted.clone()))]);
+        assert_eq!(code, 1, "{label}: {report:?}");
+        let listed = messages_of(&report, "scope file");
+        assert_eq!(listed.len(), items(member(&report, "refusals")).len());
+        assert_eq!(listed[0], format!("{path}:{line}: {LONE}"), "{label}");
+        let unlisted = " is listed and the kernel package includes no production file there";
+        assert!(
+            listed[1..].iter().all(|other| other.ends_with(unlisted)),
+            "{label}: {listed:?}"
+        );
+        assert_eq!(listed.len() > 1, path == STORAGE, "{label}: {listed:?}");
+        let fed = |end: &str| checked(vec![(path, text(planted.replace('\r', end)))]);
+        assert_eq!(fed("\r\n"), fed("\n"), "{label}'s control");
+    }
+}
+
+#[test]
+fn a_file_with_crlf_line_ends_and_a_record_with_any_line_ends_read_as_the_committed_tree() {
+    let expected = checked(vec![]);
+    assert_eq!(expected.1, 0, "{:?}", expected.0);
+    for path in [FILL, STORAGE, TREE, LIB, SLOT] {
+        let fed = committed(path).replace('\n', "\r\n");
+        assert_eq!(checked(vec![(path, text(fed))]), expected, "{path}");
+    }
+    for end in ["\r\n", "\r"] {
+        let fed = committed(CATALOG).replace('\n', end);
+        assert_eq!(checked(vec![(CATALOG, text(fed))]), expected, "{end:?}");
+    }
+    let broken = |end: &str| checked(vec![(CATALOG, text(format!("{{{end}{end}]")))]);
+    let (report, code) = broken("\n");
+    assert_eq!(code, 2, "{report:?}");
+    assert!(
+        matches!(member(&report, "error"), Value::String(error) if error.to_string().ends_with(" at byte 3")),
+        "{report:?}"
+    );
+    for end in ["\r\n", "\r"] {
+        assert_eq!(broken(end), (report.clone(), code), "{end:?}");
+    }
+}

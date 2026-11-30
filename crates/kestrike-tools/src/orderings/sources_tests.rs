@@ -6682,3 +6682,154 @@ fn the_classification_credits_names_of_letters_numbers_and_underscores() {
         }
     }
 }
+
+const LONE: &str = "a carriage return with no line feed behind it";
+
+#[test]
+fn the_lookup_refuses_a_file_with_a_lone_carriage_return_beside_its_crlf_control() {
+    let model = "crates/kestrike/src/model.rs";
+    let other = "crates/kestrike/src/other.rs";
+    let below = "crates/kestrike/src/g.rs";
+    let asserting = "fn t() {\n    assert!(held, \"the record holds\");\n}\n";
+    let hidden = "// note\r/*\nemit!();\n// */\n";
+    type Files<'f> = Vec<(&'f str, String)>;
+    let looked = |files: &Files<'_>, test: &str, end: &str| {
+        let read = |path: &str| -> io::Result<String> {
+            files
+                .iter()
+                .find(|(file, _)| *file == path)
+                .map(|(_, text)| text.replace('\r', end))
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        };
+        let file = super::module_file(test, &top(), &read)
+            .map(|found| found.map(|(path, _)| path))
+            .map_err(|unread| unread.to_string());
+        let site = super::loom_site(test, "the record holds", &top(), &read)
+            .map_err(|unread| unread.to_string());
+        (file, site)
+    };
+    let tree = |text: &str| (TREE, text.to_owned());
+    let lib = (LIB, SPLICE.to_owned());
+    let plain = (model, asserting.to_owned());
+    type Row<'f> = (&'f str, Files<'f>, &'f str, &'f str, usize, &'f str, usize);
+    let rows: [Row<'_>; 8] = [
+        (
+            "an item invocation of a module file hidden behind a line comment",
+            vec![
+                tree(&format!("{hidden}mod model;\n")),
+                lib.clone(),
+                plain.clone(),
+            ],
+            "model::t",
+            TREE,
+            1,
+            model,
+            2,
+        ),
+        (
+            "an item invocation of the root wrapper hidden behind a line comment",
+            vec![
+                tree("mod model;\n"),
+                (LIB, format!("{SPLICE}{hidden}")),
+                plain.clone(),
+            ],
+            "model::t",
+            LIB,
+            2,
+            model,
+            2,
+        ),
+        (
+            "a path attribute behind a line comment",
+            vec![
+                tree("// note\r#[path = \"other.rs\"]\nmod model;\n"),
+                lib.clone(),
+                plain.clone(),
+                (other, format!("\n{asserting}")),
+            ],
+            "model::t",
+            TREE,
+            1,
+            other,
+            3,
+        ),
+        (
+            "a module file below the root",
+            vec![
+                tree("mod g;\n"),
+                lib.clone(),
+                (below, "// a\rb\nmod model;\n".to_owned()),
+                ("crates/kestrike/src/g/model.rs", asserting.to_owned()),
+            ],
+            "g::model::t",
+            below,
+            1,
+            "crates/kestrike/src/g/model.rs",
+            2,
+        ),
+        (
+            "a model source above the assertion a failure names",
+            vec![
+                tree("mod model;\n"),
+                lib.clone(),
+                (model, format!("// a\rb\n{asserting}")),
+            ],
+            "model::t",
+            model,
+            1,
+            model,
+            4,
+        ),
+        (
+            "between two tokens outside a comment",
+            vec![tree("mod\rmodel;\n"), lib.clone(), plain.clone()],
+            "model::t",
+            TREE,
+            1,
+            model,
+            2,
+        ),
+        (
+            "the last byte of a model source",
+            vec![
+                tree("mod model;\n"),
+                lib.clone(),
+                (model, format!("{asserting}\r")),
+            ],
+            "model::t",
+            model,
+            4,
+            model,
+            2,
+        ),
+        (
+            "the last byte of the root wrapper",
+            vec![
+                tree("mod model;\n"),
+                (LIB, format!("{SPLICE}\r")),
+                plain.clone(),
+            ],
+            "model::t",
+            LIB,
+            2,
+            model,
+            2,
+        ),
+    ];
+    for (label, files, test, refused, line, found, at) in rows {
+        let unread = format!("{refused}:{line}: {LONE}");
+        assert_eq!(
+            looked(&files, test, "\r"),
+            (Err(unread.clone()), Err(unread)),
+            "{label}"
+        );
+        let fed = looked(&files, test, "\n");
+        let site = (found.to_owned(), at);
+        assert_eq!(
+            fed,
+            (Ok(Some(found.to_owned())), Ok(Some(site))),
+            "{label} with line feeds"
+        );
+        assert_eq!(looked(&files, test, "\r\n"), fed, "{label}'s control");
+    }
+}

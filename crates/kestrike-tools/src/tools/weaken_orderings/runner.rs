@@ -26,7 +26,7 @@ use crate::genmc::evidence::{Roots, check_config};
 use crate::genmc::input::listed;
 use crate::genmc::refusal::Error;
 use crate::genmc::transcription::check_transcription;
-use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_source};
+use crate::genmc::{check_names, is_case_name, is_file, name_refusal, read_decoded};
 use crate::json::{self, Integer, Object, Text, Value};
 use crate::orderings::check::{GENMC, Models, OUTSIDE, family_kernel, lookup_name, row_entries};
 use crate::orderings::sources::{Reader, Unread, diagnostic_sites, kernel_texts, module_file};
@@ -83,9 +83,8 @@ impl Failure {
     }
 }
 
-/// One read of a file: its text, with `\r\n` and a lone `\r` read as `\n`, the SHA-256 of its bytes,
-/// and `exact`, which is true when the text equals the bytes, so that writing the text restores the
-/// file.
+/// One read of a file: its text with the file's own line endings, the SHA-256 of its bytes, and
+/// `exact`, which is true when the text holds no `\r`, so that writing the text restores the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Source {
     pub(super) text: String,
@@ -100,11 +99,10 @@ impl Source {
     ///
     /// Invalid UTF-8 in `bytes` produces the same error as reading the file as text.
     pub(super) fn of(mut bytes: &[u8]) -> io::Result<Self> {
-        let (digest, held) = (hexdigest(bytes), bytes);
-        let mut decoded = String::new();
-        bytes.read_to_string(&mut decoded)?;
-        let text = newlines(decoded);
-        let exact = text.as_bytes() == held;
+        let digest = hexdigest(bytes);
+        let mut text = String::new();
+        bytes.read_to_string(&mut text)?;
+        let exact = !text.contains('\r');
         Ok(Self {
             text,
             digest,
@@ -376,13 +374,11 @@ impl<'l> Runner<'l> {
         })
     }
 
-    /// `read` is the text of `path` in the copy as it stands, with `\r\n` and a lone `\r` read as `\n`.
-    ///
     /// # Errors
     ///
     /// The read fails, as when the file cannot be read as UTF-8.
     pub(super) fn read(&self, path: &str) -> io::Result<String> {
-        read_source(&self.copy, path)
+        read_decoded(&self.copy, path)
     }
 
     /// `source` reads `path` in the copy once and returns the text [`Runner::read`] gives with the

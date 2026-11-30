@@ -119,6 +119,21 @@ pub fn read_text(path: &Path) -> io::Result<String> {
     fs::read_to_string(path).map(newlines)
 }
 
+/// The text of `path`, relative to the checkout's top `top`, decoded as UTF-8 with the file's own line
+/// endings; empty and `.` components of `path` name nothing.
+///
+/// # Errors
+///
+/// `read_decoded` returns the error of opening or reading the file, and an error of kind
+/// [`io::ErrorKind::InvalidData`] for bytes that are no UTF-8.
+pub fn read_decoded(top: &Path, path: &str) -> io::Result<String> {
+    let relative: PathBuf = Path::new(path)
+        .components()
+        .filter(|component| *component != Component::CurDir)
+        .collect();
+    fs::read_to_string(top.join(relative))
+}
+
 /// The text of `path`, relative to the checkout's top `top`, as [`read_text`] reads it; empty and `.`
 /// components of `path` name nothing.
 ///
@@ -126,11 +141,7 @@ pub fn read_text(path: &Path) -> io::Result<String> {
 ///
 /// `read_source` returns the error [`read_text`] returns.
 pub fn read_source(top: &Path, path: &str) -> io::Result<String> {
-    let relative: PathBuf = Path::new(path)
-        .components()
-        .filter(|component| *component != Component::CurDir)
-        .collect();
-    read_text(&top.join(relative))
+    read_decoded(top, path).map(newlines)
 }
 
 /// The metadata of `path` with links followed, or `None` for a path that names no file.
