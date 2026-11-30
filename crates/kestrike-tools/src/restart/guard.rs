@@ -1,19 +1,21 @@
 //! In each restarting unit test, a role runs only after its process claims the token for its start.
 
-use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
+use super::bounded::bounded;
+use super::claimed_line;
+use super::own::Own;
 use super::ran::Ran;
-use super::token::{expect_child, started_again, unclaimed};
-use super::{Start, claimed_line};
+use super::token::{expect_child, started_again};
 use crate::paths::tests::{Scratch, names_in};
-use crate::process::{GRACE, GroupStop, POLL, drain, joined, refuse_ignored_sigchld, stop_group};
 
 const LIMIT: Duration = Duration::from_secs(120);
-
-const GIVEN: &str = "the role is given";
 
 fn case_id(module: &str, name: &str) -> String {
     let (_, path) = module
@@ -22,50 +24,72 @@ fn case_id(module: &str, name: &str) -> String {
     format!("{path}::{name}")
 }
 
-fn bounded(mut command: Command, limit: Duration) -> Output {
-    let shown = format!("{command:?}");
-    if let Err(reason) = refuse_ignored_sigchld() {
-        panic!("{shown} is not started: {reason}");
+/// A process whose environment names no profile file writes `default_<hash>_<pid>.profraw` into its
+/// working directory when its build is instrumented for coverage.
+fn profile(name: &OsStr) -> bool {
+    let name = name.as_bytes();
+    name.starts_with(b"default_") && name.ends_with(b".profraw")
+}
+
+/// `beside_profiles` lists the names in `directory` in ascending order and leaves out each regular
+/// file whose name [`profile`] accepts. It keeps matching directories and symbolic links.
+/// `beside_profiles` matches raw name bytes and returns retained names as lossy UTF-8.
+pub(crate) fn beside_profiles(directory: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(directory).expect("a directory lists") {
+        let entry = entry.expect("a directory lists");
+        let kind = entry.file_type().expect("an entry has a type");
+        if !(profile(&entry.file_name()) && kind.is_file()) {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
     }
-    let mut child = command
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the command starts");
-    let stop = GroupStop::new(Duration::ZERO, None, Some(GRACE), POLL);
-    let readers = drain(child.stdout.take()).and_then(|out| Ok((out, drain(child.stderr.take())?)));
-    let (out, err) = match readers {
-        Ok(readers) => readers,
-        Err(error) => {
-            let stopped = stop_group(&mut child, &stop);
-            panic!("{shown} has no reader: {error}; its group was stopped: {stopped:?}");
+    names.sort_unstable();
+    names
+}
+
+/// `Holds` records the bytes of a regular file, the target of a symbolic link, or just the kind of
+/// any other entry. [`tree`] traverses directories.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Holds {
+    Directory,
+    File(Vec<u8>),
+    Link(OsString),
+    Other,
+}
+
+/// `tree` lists each entry below `directory` by its path from there, with its mode and what it
+/// holds, in ascending order. It reads each name as the directory gives it.
+fn tree(directory: &Path) -> Vec<(PathBuf, u32, Holds)> {
+    let mut listed = Vec::new();
+    let mut pending = vec![directory.to_owned()];
+    while let Some(at) = pending.pop() {
+        for entry in fs::read_dir(&at).expect("a directory lists") {
+            let path = entry.expect("a directory lists").path();
+            let status = fs::symlink_metadata(&path).expect("an entry has a status");
+            let holds = if status.is_dir() {
+                pending.push(path.clone());
+                Holds::Directory
+            } else if status.is_file() {
+                Holds::File(fs::read(&path).expect("a regular file reads"))
+            } else if status.is_symlink() {
+                Holds::Link(fs::read_link(&path).expect("a link reads").into_os_string())
+            } else {
+                Holds::Other
+            };
+            let below = path
+                .strip_prefix(directory)
+                .expect("an entry lies below the directory")
+                .to_owned();
+            listed.push((below, status.mode(), holds));
         }
-    };
-    let begun = Instant::now();
-    let status = loop {
-        if out.is_finished()
-            && err.is_finished()
-            && let Some(status) = child.try_wait().expect("the child is waited for")
-        {
-            break status;
-        }
-        if begun.elapsed() > limit {
-            let stopped = stop_group(&mut child, &stop);
-            panic!("{shown} ran past {limit:?}; its group was stopped: {stopped:?}");
-        }
-        std::thread::sleep(POLL);
-    };
-    Output {
-        status,
-        stdout: joined(out).expect("standard output reads"),
-        stderr: joined(err).expect("standard error reads"),
     }
+    listed.sort_unstable();
+    listed
 }
 
 struct Rooms {
     named: Scratch,
+    input: Scratch,
     working: Scratch,
     temporary: Scratch,
 }
@@ -74,33 +98,60 @@ impl Rooms {
     fn new() -> Self {
         Self {
             named: Scratch::new("named"),
+            input: Scratch::new("input"),
             working: Scratch::new("working"),
             temporary: Scratch::new("temporary"),
         }
     }
 
-    fn ran(&self, id: &str, shows: bool, start: &str, inputs: &[&str], input: &Path) -> Ran {
-        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    /// `finished` runs `command` with the case `id` alone, in the working directory and with the
+    /// `TMPDIR` of these rooms, within [`LIMIT`].
+    ///
+    /// # Panics
+    ///
+    /// [`beside_profiles`] lists an entry of the working directory once the run has ended.
+    fn finished(&self, mut command: Command, id: &str, shows: bool) -> Ran {
         command.args(["--exact", id]);
         if shows {
             command.arg("--nocapture");
         }
         command
             .arg("--test-threads=1")
-            .env(start, &self.named.0)
             .env("TMPDIR", &self.temporary.0)
             .current_dir(&self.working.0);
-        for name in inputs {
-            command.env(name, input);
-        }
         let output = bounded(command, LIMIT);
         let ran = Ran::of(id, output, names_in(&self.named.0));
         assert_eq!(
-            names_in(&self.working.0),
+            beside_profiles(&self.working.0),
             Vec::<String>::new(),
             "the working directory gained an entry\n{}",
             ran.shown
         );
+        ran
+    }
+
+    /// `ran` runs the case `id` as [`Rooms::finished`] does, with `start` naming the start
+    /// directory and each of `inputs` naming `input`.
+    fn ran(&self, id: &str, shows: bool, start: &str, inputs: &[&str], input: &Path) -> Ran {
+        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+        command.env(start, &self.named.0);
+        for name in inputs {
+            command.env(name, input);
+        }
+        self.finished(command, id, shows)
+    }
+
+    /// `claimed` runs the case `id` as [`Rooms::ran`] does, with a token in the start directory.
+    ///
+    /// # Panics
+    ///
+    /// The start directory holds its token once the run has ended, or another directory stands
+    /// at its path.
+    fn claimed(&self, id: &str, start: &str, inputs: &[&str], input: &Path) -> Ran {
+        let own = Own::of(&self.named.0);
+        expect_child(&self.named.0);
+        let ran = self.ran(id, false, start, inputs, input);
+        assert!(own.taken_at(&self.named.0), "{}", ran.shown);
         ran
     }
 }
@@ -126,136 +177,230 @@ pub(crate) fn runs_its_own_rows(
     );
 }
 
-/// With an empty start directory, the case must pass even when its input path is missing.
-/// With a start token and the same missing input path, the case must claim the token.
-pub(crate) fn role_needs_its_token(module: &str, name: &str, start: &str, inputs: &[&str]) {
+/// `passes_under` runs the case alone in a test executable that `/usr/bin/env` starts with
+/// `options`, which set the signal state the case inherits.
+///
+/// # Panics
+///
+/// The case fails, or it ends past [`LIMIT`].
+pub(crate) fn passes_under(module: &str, name: &str, options: &[&str]) {
     let id = case_id(module, name);
     let rooms = Rooms::new();
-    let input = rooms.named.0.join("missing");
-    rooms.ran(&id, false, start, inputs, &input).passed();
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .args(options)
+        .arg(std::env::current_exe().expect("the test executable"));
+    rooms.finished(command, &id, false).passed();
+}
+
+/// `role_needs_its_token` runs the role's case four times, each in directories of its own.
+/// `usable` fills the input directory with what the role reads.
+///
+/// 1. An empty start directory and a missing input path: the case passes and leaves the start
+///    directory empty.
+/// 2. A start token and a missing path in the second run's input directory: the case claims the
+///    token, exits with code 101, and prints `first_read`, the diagnostic from the role's first
+///    read of the path.
+/// 3. An empty start directory and the usable input: the case passes and leaves the input and the
+///    start directory as they stood.
+/// 4. A start token and the usable input: the case claims the token, passes, leaves the start
+///    directory empty and changes the input. Runs 3 and 4 use separate directories that `usable`
+///    fills, so run 4 shows that run 3 would see a role that ran.
+pub(crate) fn role_needs_its_token(
+    module: &str,
+    name: &str,
+    start: &str,
+    inputs: &[&str],
+    usable: &dyn Fn(&Path),
+    first_read: &str,
+) {
+    let id = case_id(module, name);
     let rooms = Rooms::new();
-    let input = rooms.named.0.join("missing");
-    expect_child(&rooms.named.0);
-    let ran = rooms.ran(&id, false, start, inputs, &input);
-    assert!(!unclaimed(&rooms.named.0), "{}", ran.shown);
-    assert!(!ran.shown.contains(GIVEN), "{}", ran.shown);
+    let absent = rooms.input.0.join("missing");
+    rooms.ran(&id, false, start, inputs, &absent).passed();
+
+    let rooms = Rooms::new();
+    let absent = rooms.input.0.join("missing");
+    let ran = rooms.claimed(&id, start, inputs, &absent);
+    assert_eq!(ran.output.status.code(), Some(101), "{}", ran.shown);
+    assert!(ran.shown.contains(first_read), "{}", ran.shown);
+
+    let rooms = Rooms::new();
+    usable(&rooms.input.0);
+    let stood = tree(&rooms.input.0);
+    let ran = rooms.ran(&id, false, start, inputs, &rooms.input.0);
+    ran.passed();
+    assert_eq!(tree(&rooms.input.0), stood, "{}", ran.shown);
+
+    let rooms = Rooms::new();
+    usable(&rooms.input.0);
+    let stood = tree(&rooms.input.0);
+    let ran = rooms.claimed(&id, start, inputs, &rooms.input.0);
+    ran.passed();
+    assert_ne!(
+        tree(&rooms.input.0),
+        stood,
+        "the role left its input as it stood\n{}",
+        ran.shown
+    );
 }
 
-const REAPED: &str = "KESTRIKE_TOOLS_RESTART_REAPED";
-const REAPED_MODE: &str = "KESTRIKE_TOOLS_RESTART_REAPED_MODE";
+const LEAVES: &str = "KESTRIKE_TOOLS_RESTART_LEAVES";
+const LEAVES_NAME: &str = "KESTRIKE_TOOLS_RESTART_LEAVES_NAME";
 
-fn sigchld(mode: &str) {
-    // SAFETY: all-zero bytes are a valid `sigaction` whose action is `SIG_DFL`, `action` outlives the
-    // call, and the caller runs one case alone in its process.
-    let set = unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        match mode {
-            "ignored" => action.sa_sigaction = libc::SIG_IGN,
-            "nocldwait" => action.sa_flags = libc::SA_NOCLDWAIT,
-            "default" => {}
-            other => panic!("no SIGCHLD mode {other}"),
-        }
-        libc::sigaction(libc::SIGCHLD, &action, std::ptr::null_mut())
-    };
-    assert_eq!(set, 0, "sigaction: {}", std::io::Error::last_os_error());
-}
-
-fn reaped_role() {
-    use std::io::Read;
-    use std::os::fd::AsRawFd;
-    let mode = std::env::var(REAPED_MODE).expect("the role is given a mode");
-    sigchld(&mode);
-    let (mut reader, writer) = std::io::pipe().expect("a pipe is made");
-    // SAFETY: `writer` is open, and `F_SETFD` with no flag clears its close-on-exec flag.
-    let kept = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) };
-    assert_eq!(kept, 0, "fcntl: {}", std::io::Error::last_os_error());
-    let mut child = Command::new("/bin/sh");
-    child
-        .args(["-c", "echo started > \"/proc/self/fd/$1\"", "sh"])
-        .arg(writer.as_raw_fd().to_string());
-    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        bounded(child, Duration::from_secs(60))
-    }));
-    drop(writer);
-    // After `drop(writer)`, any started child keeps the pipe open until exit.
-    // `read_to_string` reaches EOF only after the child's write end closes.
-    let mut written = String::new();
-    reader
-        .read_to_string(&mut written)
-        .expect("the pipe reads to its end");
-    match (mode.as_str(), ended) {
-        ("default", Ok(output)) => {
-            assert!(output.status.success(), "{output:?}");
-            assert_eq!(written, "started\n", "the child wrote to the inherited end");
-        }
-        ("ignored" | "nocldwait", Err(payload)) => {
-            let message = payload
-                .downcast_ref::<String>()
-                .expect("the panic carries a formatted message");
-            assert!(message.contains(" is not started: SIGCHLD "), "{message}");
-            assert_eq!(written, "", "no child inherited the write end");
-        }
-        (mode, ended) => panic!("{mode}: {:?}", ended.map(|output| output.status)),
-    }
-}
-
+/// A run passes its check of the working directory with a [`profile`] file there, and fails it
+/// with the entry's name for any other file.
 #[test]
-fn a_bounded_run_is_refused_where_the_kernel_reaps_the_child() {
-    if started_again(REAPED).is_some() {
-        reaped_role();
+fn a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry() {
+    if started_again(LEAVES).is_some() {
+        let name = std::env::var_os(LEAVES_NAME).expect("the role is given a name");
+        assert!(crate::paths::single(&name), "{name:?} is one name");
+        fs::File::create_new(&name).expect("the role creates its file");
         return;
     }
     let id = case_id(
         module_path!(),
-        "a_bounded_run_is_refused_where_the_kernel_reaps_the_child",
+        "a_run_s_working_directory_may_gain_a_profile_file_and_no_other_entry",
     );
-    for mode in ["ignored", "nocldwait", "default"] {
-        let mut command = Command::new(std::env::current_exe().expect("the test executable"));
-        command
-            .args(["--exact", &id, "--test-threads=1"])
-            .env(REAPED_MODE, mode);
-        let start = Start::of(&mut command, REAPED);
-        let ran = Ran::of(mode, bounded(command, LIMIT), Vec::new());
-        ran.passed();
-        start.expect_taken();
+    for (name, tolerated) in [
+        ("default_11400714819323198485_4242.profraw", true),
+        ("default.profraw", false),
+        ("default_1_2.profdata", false),
+        ("left", false),
+    ] {
+        let rooms = Rooms::new();
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rooms.claimed(&id, LEAVES, &[LEAVES_NAME], Path::new(name))
+        }));
+        let mut made = names_in(&rooms.working.0);
+        made.retain(|entry| entry == name || !profile(entry.as_ref()));
+        assert_eq!(made, [name], "the role made its file");
+        match ran {
+            Ok(ran) => {
+                assert!(tolerated, "{name}: {}", ran.shown);
+                ran.passed();
+            }
+            Err(payload) => {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .expect("the panic carries a formatted message");
+                assert!(!tolerated, "{name}: {message}");
+                assert!(
+                    message.contains("the working directory gained an entry")
+                        && message.contains(&format!("{name:?}")),
+                    "{name}: {message}"
+                );
+            }
+        }
     }
 }
 
 #[test]
-fn a_run_past_its_limit_is_stopped_with_its_group() {
-    let tag = format!("600.7{}", std::process::id());
-    let mut command = Command::new("/bin/sh");
-    command.args(["-c", "/usr/bin/sleep \"$1\" & wait", "sh", &tag]);
-    let limit = Duration::from_millis(500);
-    let payload =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded(command, limit)))
-            .expect_err("the child runs past its limit");
+fn a_profile_name_is_passed_over_for_a_regular_file_alone() {
+    let scratch = Scratch::new("profiles");
+    let at = |name: &str| scratch.0.join(name);
+    fs::write(at("default_1_2.profraw"), "").expect("the file is written");
+    fs::create_dir(at("default_3_4.profraw")).expect("the directory is made");
+    std::os::unix::fs::symlink("default_1_2.profraw", at("default_5_6.profraw"))
+        .expect("the link is made");
+    assert_eq!(
+        beside_profiles(&scratch.0),
+        ["default_3_4.profraw", "default_5_6.profraw"]
+    );
+    let raw = OsStr::from_bytes(b"default_7_\xff.profraw");
+    let lossy = raw.to_string_lossy().into_owned();
+    fs::write(at(&lossy), "").expect("the file is written");
+    std::os::unix::fs::symlink("default_1_2.profraw", scratch.0.join(raw))
+        .expect("the link is made");
+    assert_eq!(
+        beside_profiles(&scratch.0),
+        ["default_3_4.profraw", "default_5_6.profraw", &lossy],
+        "a link whose name reads lossily as a profile file's is listed"
+    );
+}
+
+#[test]
+fn the_input_s_listing_changes_with_a_file_s_bytes_its_mode_and_a_link_s_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("listing");
+    let (file, link) = (scratch.0.join("below/file"), scratch.0.join("link"));
+    fs::create_dir(scratch.0.join("below")).expect("the directory is made");
+    fs::write(&file, "ab").expect("the file is written");
+    std::os::unix::fs::symlink("below", &link).expect("the link is made");
+    let stood = tree(&scratch.0);
+    assert_eq!(stood.len(), 3, "the link's target is not walked: {stood:?}");
+    assert_eq!(tree(&scratch.0), stood);
+    fs::write(&file, "cd").expect("the file is rewritten");
+    let rewritten = tree(&scratch.0);
+    assert_ne!(rewritten, stood, "a rewrite of equal length");
+    let mode = fs::metadata(&file).expect("the file has a status").mode();
+    fs::set_permissions(&file, fs::Permissions::from_mode(mode ^ 0o100)).expect("the mode is set");
+    let changed = tree(&scratch.0);
+    assert_ne!(changed, rewritten, "a change of mode");
+    fs::remove_file(&link).expect("the link is removed");
+    std::os::unix::fs::symlink("below/file", &link).expect("the link is made");
+    let retargeted = tree(&scratch.0);
+    assert_ne!(retargeted, changed, "another target of the link");
+    fs::remove_file(&link).expect("the link is removed");
+    std::os::unix::fs::symlink("below/file/", &link).expect("the link is made");
+    assert_ne!(tree(&scratch.0), retargeted, "a trailing separator");
+}
+
+const UNGUARDED: &str = "KESTRIKE_TOOLS_RESTART_UNGUARDED";
+const GUARDED: &str = "KESTRIKE_TOOLS_RESTART_GUARDED";
+const MARKED: &str = "KESTRIKE_TOOLS_RESTART_MARKED";
+
+fn marks(directory: &std::ffi::OsStr) {
+    fs::write(Path::new(directory).join("ran"), "").expect("the role writes its mark");
+}
+
+/// The `ran` mark lets `role_needs_its_token` detect the unguarded write on its third run.
+#[test]
+fn unguarded_role() {
+    let Some(directory) = std::env::var_os(MARKED) else {
+        return;
+    };
+    if started_again(UNGUARDED).is_some() || Path::new(&directory).is_dir() {
+        marks(&directory);
+    }
+}
+
+#[test]
+fn guarded_role() {
+    if started_again(GUARDED).is_some() {
+        marks(&std::env::var_os(MARKED).expect("the role is given a directory"));
+    }
+}
+
+#[test]
+fn the_guard_fails_a_role_that_runs_without_a_token_where_its_input_exists() {
+    let first_read = "the role writes its mark";
+    role_needs_its_token(
+        module_path!(),
+        "guarded_role",
+        GUARDED,
+        &[MARKED],
+        &|_| {},
+        first_read,
+    );
+    let failed = std::panic::catch_unwind(|| {
+        let name = "unguarded_role";
+        role_needs_its_token(
+            module_path!(),
+            name,
+            UNGUARDED,
+            &[MARKED],
+            &|_| {},
+            first_read,
+        );
+    });
+    let payload = failed.expect_err("the guard fails the unguarded role");
     let message = payload
         .downcast_ref::<String>()
         .expect("the panic carries a formatted message");
     assert!(
-        message.contains(" ran past 500ms; its group was stopped: Ok(Reaped("),
-        "{message}"
+        message.contains("restart::guard::unguarded_role: exit status: 0")
+            && message.contains("\"ran\""),
+        "the third run names the role's mark in its input: {message}"
     );
-    let needle = format!("sleep\0{tag}\0");
-    let runs = || {
-        std::fs::read_dir("/proc")
-            .expect("procfs is mounted")
-            .filter_map(Result::ok)
-            .any(|entry| {
-                std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| {
-                    cmdline
-                        .windows(needle.len())
-                        .any(|window| window == needle.as_bytes())
-                })
-            })
-    };
-    let begun = Instant::now();
-    while runs() {
-        assert!(
-            begun.elapsed() < Duration::from_secs(30),
-            "the sleeper of the stopped group ends"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
