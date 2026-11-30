@@ -193,14 +193,16 @@ fn printed(run: &Run, injection: &str, id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// `write_run` writes `receipt.json` and the two raw artifacts of repeat 1 of `run.package` under
-/// `campaign` into `directory`, each by an exclusive create.
-pub(crate) fn write_run(directory: &Path, campaign: &str, run: &Run) -> Written {
+/// `write_run` writes `receipt.json` and the two raw artifacts of repeat `repeat` of `run.package`
+/// under `campaign` into `directory`, each by an exclusive create. The run identity ends in
+/// `-r<repeat>`. The caller must supply a separate `directory` for each repeat to avoid a
+/// `receipt.json` collision.
+pub(crate) fn write_run(directory: &Path, campaign: &str, repeat: u64, run: &Run) -> Written {
     let document = run.document.as_ref().unwrap_or(&MANIFEST);
     let spec = package(document, run.package);
     let field = |key: &str| spec.get(key).cloned().expect("the package names its key");
     let case = case(document, &spec);
-    let id = format!("{campaign}-{}-r1", run.package);
+    let id = format!("{campaign}-{}-r{repeat}", run.package);
     let injection = match text(&field("injection")) {
         "controller-disable" => "controller-reset",
         _ => "process-kill",

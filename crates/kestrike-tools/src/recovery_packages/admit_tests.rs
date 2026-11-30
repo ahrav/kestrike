@@ -99,7 +99,7 @@ fn admitted(case: &Case, name: &str) -> (Result<Repeat, Refusal>, String) {
     if case.built {
         run.document = Some(document.clone());
     }
-    let written = write_run(&scratch.0, campaign(case.package), &run);
+    let written = write_run(&scratch.0, campaign(case.package), 1, &run);
     (case.after)(&written);
     let files = object([
         ("receipt", digest(&written.receipt)),
@@ -1144,7 +1144,7 @@ fn the_lane_judges_the_one_receipt_under_the_manifest_digest_and_revision_once()
         Ok(answer.take())
     };
     let scratch = Scratch::new("recovery-admit");
-    let written = write_run(&scratch.0, campaign("CR-1"), &Run::new("CR-1"));
+    let written = write_run(&scratch.0, campaign("CR-1"), 1, &Run::new("CR-1"));
     let spec = package(&MANIFEST, "CR-1");
     let refusal = admit(
         &lane,
