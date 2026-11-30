@@ -70,10 +70,10 @@ pub(super) fn member<'a>(value: &'a Value, key: &str, what: &str) -> Result<&'a 
     let Value::Object(object) = value else {
         return Err(not_object(what, value));
     };
-    lacking(object, key, what)
+    member_of(object, key, what)
 }
 
-fn lacking<'a>(object: &'a Object, key: &str, what: &str) -> Result<&'a Value, Refusal> {
+fn member_of<'a>(object: &'a Object, key: &str, what: &str) -> Result<&'a Value, Refusal> {
     object
         .get(key)
         .ok_or_else(|| Refusal::fault(text!(what, " lacks the member ", key)))
@@ -161,8 +161,8 @@ pub fn judge_cell(
         (_, other) => return Err(not_object(CELL, other)),
     };
     let kind = match fields {
-        Some(fields) if is_class(lacking(fields, "class", CELL)?)? => {
-            let evidence = lacking(fields, "evidence", CELL)?;
+        Some(fields) if is_class(member_of(fields, "class", CELL)?)? => {
+            let evidence = member_of(fields, "evidence", CELL)?;
             EVIDENCE
                 .into_iter()
                 .find(|kind| matches!(evidence, Value::String(named) if *named == *kind))
@@ -179,7 +179,7 @@ pub fn judge_cell(
         &string(kind),
         "the term's evidence",
     )? {
-        let field = str_of(lacking(fields, "field", CELL)?);
+        let field = str_of(member_of(fields, "field", CELL)?);
         return Ok(unjudged(Value::String(text!(
             "field ",
             field,
@@ -188,13 +188,13 @@ pub fn judge_cell(
             " evidence; a column credits only its own kind"
         ))));
     }
-    let named = || lacking(fields, "host", CELL).map(str_of);
+    let named = || member_of(fields, "host", CELL).map(str_of);
     let present = truthy(host);
     let mut reasons = Vec::new();
     if !present {
         reasons.push(text!(
             "the cell names an undeclared host ",
-            repr(lacking(fields, "host", CELL)?)
+            repr(member_of(fields, "host", CELL)?)
         ));
     }
     if present && !truthy(member(host, "admitted", "the host")?) {
@@ -347,7 +347,7 @@ fn bound_entry(
     mut reasons: Vec<Value>,
     summarize_samples: impl FnOnce(&Value, &Value) -> Result<Summarized, Refusal>,
 ) -> Result<Object, Refusal> {
-    let field = lacking(fields, "field", CELL)?;
+    let field = member_of(fields, "field", CELL)?;
     let reader = match field {
         Value::String(name) if READERS.iter().any(|reader| *name == *reader) => Some(name),
         _ => None,
@@ -381,7 +381,7 @@ fn bound_entry(
     identity.insert("id", id.clone());
     identity.insert("workload", workload.clone());
     entry.insert("run", Value::Object(identity));
-    let stratum = lacking(fields, "stratum", CELL)?;
+    let stratum = member_of(fields, "stratum", CELL)?;
     let phase = member(run, "phase", RUN)?;
     let mut mismatch = Vec::new();
     if !equal(stratum, phase) {
