@@ -1,9 +1,10 @@
 use std::sync::LazyLock;
 
 use super::*;
+use crate::heap::asked;
 use crate::hit_gate::Kind;
 use crate::json;
-use crate::measurement_frame::edits_support::apply;
+use crate::measurement_frame::edits_support::{apply, line_of, string as string_of};
 use crate::measurement_frame::test_support::{items, members};
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -49,10 +50,12 @@ fn edits(name: &str) -> &'static Value {
 }
 
 pub(crate) fn name(row: &Object) -> String {
-    match row.get("name") {
-        Some(Value::String(name)) => name.to_string(),
-        other => panic!("a row is named, not {other:?}"),
-    }
+    string_of(row.get("name").expect("a row has a name")).to_string()
+}
+
+pub(crate) fn input<'a>(row: &'a Object, key: &str) -> &'a Value {
+    row.get(key)
+        .unwrap_or_else(|| panic!("{} holds its input {key}", name(row)))
 }
 
 /// The recorded outcome holds `value` where the script returned and `raises` where it raised; a raise
@@ -77,7 +80,10 @@ fn inputs(edits: &Value) -> Object {
         .expect("the document holds the base")
         .clone();
     apply(&mut inputs, edits);
-    members(&inputs).clone()
+    match inputs {
+        Value::Object(inputs) => inputs,
+        other => panic!("the edited base is an object, not {other:?}"),
+    }
 }
 
 fn judge(
@@ -151,10 +157,17 @@ fn recorded_reasons(name: &str) -> Vec<String> {
 
 const TAKEN: &str = "a taken cell";
 
+/// The row on which `python::repr` and Python 3.9 part: the library writes U+0378, which Unicode 13.0
+/// leaves unassigned, as it is between the quotes, where the script writes its escape.
+pub(crate) const UNASSIGNED: &str = "an undeclared host whose name holds an unassigned code point";
+
 #[test]
 fn every_recorded_entry_and_call_is_the_scripts() {
     for recorded in rows("judge_cell") {
         let recorded = members(recorded);
+        if name(recorded) == UNASSIGNED {
+            continue;
+        }
         let (entry, calls) = judged(recorded.get("edits").expect("a row holds its edits"));
         assert_outcome(recorded, entry.map(Value::Object));
         let outcome = members(recorded.get("outcome").expect("a row records its outcome"));
@@ -171,8 +184,7 @@ fn every_recorded_entry_and_call_is_the_scripts() {
 fn every_recorded_platform_problem_is_the_scripts() {
     for recorded in rows("platform_problem") {
         let recorded = members(recorded);
-        let input = |key: &str| recorded.get(key).expect("a row holds its inputs");
-        let problem = platform_problem(input("row"), input("platforms"));
+        let problem = platform_problem(input(recorded, "row"), input(recorded, "platforms"));
         assert_outcome(
             recorded,
             problem.map(|problem| problem.map_or(Value::Null, Value::String)),
@@ -184,13 +196,12 @@ fn every_recorded_platform_problem_is_the_scripts() {
 enum Place {
     Alone,
     BeforeTheRun,
-    AfterTheRun,
     With(&'static str),
 }
 
 #[test]
 fn each_way_out_and_reason_fires_alone_beside_the_taken_cell() {
-    use Place::{AfterTheRun, Alone, BeforeTheRun, With};
+    use Place::{Alone, BeforeTheRun, With};
     let named = "the cell names no frame field, class or evidence kind";
     let unbound =
         "the hit gate admitted these samples for no non-null candidate-arm run of a decided cell";
@@ -271,13 +282,8 @@ fn each_way_out_and_reason_fires_alone_beside_the_taken_cell() {
             "host h1 is not hit-gate run run-2's client instance i-h1",
             Alone,
         ),
-        (
-            "no summaries with a reason",
-            "cell samples 'x' is unreadable",
-            AfterTheRun,
-        ),
     ];
-    let taken = reasons_of(TAKEN);
+    let taken = recorded_reasons(TAKEN);
     for (name, reason, place) in cases {
         assert_eq!(items(edits(name)).len(), 1, "{name} changes one property");
         assert!(!taken.iter().any(|got| got == reason), "{name}");
@@ -285,7 +291,6 @@ fn each_way_out_and_reason_fires_alone_beside_the_taken_cell() {
         let expected = match place {
             Alone => vec![reason],
             BeforeTheRun => [vec![reason], taken.clone()].concat(),
-            AfterTheRun => [taken.clone(), vec![reason]].concat(),
             With(companion) => vec![reason, companion.to_string()],
         };
         assert_eq!(reasons_of(name), expected, "{name}");
@@ -363,13 +368,7 @@ fn a_supported_of_one_null_or_absent_reads_the_hardware_label() {
 }
 
 #[test]
-fn the_samples_reasons_and_a_pairs_reasons_join_in_their_order() {
-    let missing = entry_of("no summaries with a reason");
-    assert!(missing.get("summary").is_none());
-    assert_eq!(
-        reasons(&missing).last().map(String::as_str),
-        Some("cell samples 'x' is unreadable")
-    );
+fn the_pairs_reasons_join_ahead_of_the_samples_reasons() {
     let paired = entry_of("summaries whose pair holds reasons");
     let mut expected = recorded_reasons(TAKEN);
     expected.extend(["only 3 requests".to_string(), "late".to_string()]);
@@ -402,7 +401,7 @@ fn the_effective_header_takes_the_cells_values_in_the_headers_order() {
     );
 }
 
-const JUDGE_FAULTS: [(&str, &str); 38] = [
+const JUDGE_FAULTS: [(&str, &str); 46] = [
     (
         "a class that is a list",
         "the cell's class is of type list, which names no key",
@@ -540,6 +539,29 @@ const JUDGE_FAULTS: [(&str, &str); 38] = [
         "a cell without a stratum",
         "the cell lacks the member stratum",
     ),
+    (
+        "a class that is a list on a cell without evidence",
+        "the cell's class is of type list, which names no key",
+    ),
+    ("an empty term", "the term lacks the member evidence"),
+    ("an empty bound run", "the bound run lacks the member run"),
+    ("empty summaries", "the summaries hold no field hit_latency"),
+    (
+        "a host that is not admitted on a cell without a host",
+        "the cell lacks the member host",
+    ),
+    (
+        "an untrusted clock on a cell without a host",
+        "the cell lacks the member host",
+    ),
+    (
+        "a CPU family other than the host's on a cell without a host",
+        "the cell lacks the member host",
+    ),
+    (
+        "a host other than the run's client on a cell without a host",
+        "the cell lacks the member host",
+    ),
 ];
 
 const PLATFORM_FAULTS: [(&str, &str); 6] = [
@@ -610,10 +632,9 @@ fn each_fault_names_the_value_read() {
     assert_eq!(faults("platform_problem"), named);
     for (name, sentence) in PLATFORM_FAULTS {
         let recorded = row("platform_problem", name);
-        let input = |key: &str| recorded.get(key).expect("a row holds its inputs");
         assert_fault(
             name,
-            platform_problem(input("row"), input("platforms")),
+            platform_problem(input(recorded, "row"), input(recorded, "platforms")),
             sentence,
         );
     }
@@ -622,11 +643,24 @@ fn each_fault_names_the_value_read() {
 #[test]
 fn a_refusal_of_the_samples_summary_reaches_the_caller() {
     let base = inputs(&Value::Array(Vec::new()));
-    let entry = judge(&base, |_, _| {
-        Err(Refusal::fault(Text::from("the samples are unreadable")))
-    });
-    assert_fault("a refused summary", entry, "the samples are unreadable");
+    for refusal in [
+        Refusal::refused(Text::from("the samples are withheld")),
+        Refusal::fault(Text::from("the samples are unreadable")),
+    ] {
+        let expected = (refusal.kind(), refusal.to_string());
+        let got = judge(&base, |_, _| Err(refusal)).expect_err("the refusal returns");
+        assert_eq!((got.kind(), got.to_string()), expected);
+    }
     assert!(judged(&Value::Array(Vec::new())).0.is_ok());
+}
+
+#[test]
+fn an_unassigned_code_point_stands_as_it_is_where_the_script_writes_its_escape() {
+    let recorded = recorded_reasons(UNASSIGNED);
+    assert_eq!(recorded[0], "the cell names an undeclared host '\\u0378'");
+    let got = reasons_of(UNASSIGNED);
+    assert_eq!(got[0], "the cell names an undeclared host '\u{378}'");
+    assert_eq!(got[1..], recorded[1..]);
 }
 
 #[test]
@@ -636,7 +670,7 @@ fn a_host_the_samples_reasons_and_a_pairs_reasons_each_fire_beside_their_control
         reasons_of(unhosted),
         [
             vec!["the cell names an undeclared host 'h1'".to_string()],
-            reasons_of("no samples"),
+            recorded_reasons("no samples"),
         ]
         .concat()
     );
@@ -645,20 +679,25 @@ fn a_host_the_samples_reasons_and_a_pairs_reasons_each_fire_beside_their_control
     let none = entry_of("no summaries");
     let with = entry_of("no summaries with a reason");
     assert!(none.get("summary").is_none() && with.get("summary").is_none());
+    assert_eq!(reasons(&none), recorded_reasons("no summaries"));
     assert_eq!(
         reasons(&with),
         [
-            reasons(&none),
+            recorded_reasons("no summaries"),
             vec!["cell samples 'x' is unreadable".to_string()]
         ]
         .concat()
     );
-    let taken = entry_of(TAKEN);
+    let taken = members(
+        members(row("judge_cell", TAKEN).get("outcome").expect("an outcome"))
+            .get("value")
+            .expect("an entry"),
+    );
     let paired = entry_of("summaries whose pair alone holds reasons");
     assert_eq!(paired.get("summary"), taken.get("summary"));
     assert_eq!(
         reasons(&paired),
-        [reasons(&taken), vec!["only 3 requests".to_string()]].concat()
+        [recorded_reasons(TAKEN), vec!["only 3 requests".to_string()]].concat()
     );
 }
 
@@ -713,34 +752,74 @@ fn the_document_names_its_commit_and_interpreter() {
         other => panic!("a commit, not {other:?}"),
     };
     assert!(super::super::COMMIT.fullmatch(commit), "{commit}");
-    assert_eq!(
-        recorded.get("python"),
-        Some(&Value::String(Text::from("3.9.25")))
-    );
+    assert_eq!(*commit, "d2e3613afd5e6e8fb3a4914b20a3a272db435df1");
+    assert_eq!(recorded.get("python"), Some(&string("3.9.25")));
 }
 
 /// A row's `line` is a line of the function its section judges, or 1495, where the lookup of a
 /// platform row raises; a row that returns may hold null, and a row that raises holds the line.
 #[test]
 fn each_rows_line_stands_in_its_functions_lines() {
-    for (section, lines) in [("judge_cell", 1498..=1553), ("columns", 2132..=2155)] {
+    for (section, lines) in [
+        ("judge_cell", 1498..=1553),
+        ("platform_problem", 1488..=1495),
+        ("columns", 2132..=2155),
+        ("frame_gaps", 2162..=2168),
+        ("hardware_gaps", 2171..=2177),
+    ] {
         for recorded in rows(section) {
+            let line = line_of(recorded);
             let recorded = members(recorded);
             let raises = members(recorded.get("outcome").expect("a row records its outcome"))
                 .get("raises")
                 .is_some();
-            match recorded.get("line") {
-                Some(Value::Null) if !raises => {}
-                Some(Value::Integer(line)) => {
-                    let line: u64 = line.to_string().parse().expect("a line number");
-                    assert!(
-                        lines.contains(&line) || line == 1495,
-                        "{}: {line}",
-                        name(recorded)
-                    );
-                }
-                other => panic!("{}: a line, not {other:?}", name(recorded)),
+            match line {
+                None => assert!(!raises, "{}: a raise names its line", name(recorded)),
+                Some(line) => assert!(
+                    lines.contains(&line) || line == 1495,
+                    "{}: {line}",
+                    name(recorded)
+                ),
             }
         }
     }
+}
+
+const PAIRED: &str = "the summary of field hit_latency";
+
+/// A pair of 10,000 code points or keys faults with that count, and its rejection asks the allocator
+/// for less than 4,096 bytes in all.
+#[test]
+fn a_pair_of_another_length_faults_before_its_members_are_listed() {
+    let summaries = |pair: Value| {
+        let mut summaries = Object::new();
+        summaries.insert("hit_latency", pair);
+        summaries
+    };
+    let long = Value::String(Text::from("\u{e9}".repeat(10_000)));
+    let wide = json::parse(&format!(
+        "{{{}}}",
+        (0..10_000)
+            .map(|key| format!("\"{key}\": {key}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ))
+    .expect("a wide object");
+    for pair in [long, wide] {
+        let summaries = summaries(pair);
+        let (got, bytes) = asked(|| pair_of(summaries));
+        assert_fault(
+            "a long pair",
+            got,
+            &format!("{PAIRED} holds 10000 members, not 2"),
+        );
+        assert!(bytes < 4096, "{bytes}");
+    }
+    let (summary, more) =
+        pair_of(summaries(Value::String(Text::from("\u{e9}a")))).expect("a text of two");
+    assert_eq!((summary, more), (string("\u{e9}"), vec![string("a")]));
+}
+
+fn pair_of(summaries: Object) -> Result<(Value, Vec<Value>), Refusal> {
+    pair(summaries, "hit_latency")
 }
