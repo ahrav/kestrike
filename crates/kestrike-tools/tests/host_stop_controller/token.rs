@@ -2,11 +2,12 @@ use std::fs;
 
 use super::listing_top;
 use crate::host_stop_support::Scratch;
-use crate::restart::{TOKEN, claimed, expect_child, unclaimed};
+use crate::restart::{TOKEN, claimed, claimed_by, expect_child, unclaimed};
 
-/// A directory with no token names no child, and neither does a missing one; a directory with the
-/// token names a child once, and the token is gone after it. An entry at the token's name that
-/// cannot be removed as a file, here a directory, panics.
+/// `claimed` returns `None` when the directory or its `TOKEN` entry is missing. When the parent PID
+/// matches the token creator's PID, `claimed_by` returns the directory and consumes the token. When
+/// the token creator calls `claimed`, the call returns `None` and leaves the token available for
+/// its child. `claimed` panics if it cannot read the `TOKEN` entry as a file.
 #[test]
 fn a_directory_names_a_child_once_and_only_with_the_parents_token() {
     let scratch = Scratch::new("token");
@@ -16,17 +17,25 @@ fn a_directory_names_a_child_once_and_only_with_the_parents_token() {
     assert_eq!(claimed(missing), None, "no directory stands");
     expect_child(&scratch.0);
     assert!(unclaimed(&scratch.0));
-    assert_eq!(claimed(place.clone()), Some(scratch.0.clone()));
+    let own = std::process::id();
+    assert_eq!(claimed(place.clone()), None, "the starter's own question");
+    assert!(unclaimed(&scratch.0));
+    assert_eq!(
+        claimed_by(place.clone(), own),
+        Some(scratch.0.clone()),
+        "a child of the starter"
+    );
     assert!(!unclaimed(&scratch.0));
     assert_eq!(listing_top(&scratch.0), Vec::<String>::new());
-    assert_eq!(claimed(place.clone()), None, "the token names one start");
+    assert_eq!(
+        claimed_by(place.clone(), own),
+        None,
+        "the token names one start"
+    );
     fs::create_dir(scratch.0.join(TOKEN)).expect("a directory takes the token's name");
     let payload = std::panic::catch_unwind(|| claimed(place)).expect_err("the entry stays");
     let message = payload
         .downcast_ref::<String>()
         .expect("the panic carries a formatted message");
-    assert!(
-        message.contains("stands and cannot be removed"),
-        "{message}"
-    );
+    assert!(message.contains("stands and cannot be read"), "{message}");
 }

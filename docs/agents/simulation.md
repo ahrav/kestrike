@@ -356,10 +356,16 @@ by [the class table](#classify-every-result).
 ### Score the planted defects
 
 `verification/plants/` holds one directory a planted defect: `plant.patch`,
-a diff against the head that restores a fixed defect, and `plant.json`, which
+a diff against the head that restores a fixed defect or removes or narrows
+one condition the head holds, and `plant.json`, which
 names the fix, its regression test (`proof`), the profiles the run sweeps for
 it, which the rule below selects (`expected`), and the cause of a miss
-(`miss_cause`). No crate compiles a plant. The runner refuses a plant whose
+(`miss_cause`). A plant of a removed or narrowed condition says in `restores`
+that it restores no fixed defect, takes the next free `row`, names in `fix`
+the pull request that added the plant and the commit that pull request's
+branch was cut from, and takes a test of the condition as its `proof`. The
+score counts both kinds in `n`. No crate compiles a plant. The runner refuses
+a plant whose
 files differ from the commit it scores. Commit the plants, then run the store
 from a checkout of the head, with that head's `campaign` on `PATH` and a
 `Cargo.lock` built there:
@@ -432,7 +438,8 @@ Start a plant's scratch traces from the cluster profiles for a plant under
 a planted line, as a scratch trace at that line shows, and no other, with one
 exception. Leave out a profile with no passing run on the unpatched head at
 the default counts, such as `cluster-long`, when other expected profiles
-remain, and give the reason in the evidence sentence. The runner does not
+remain, and give the reason in the evidence sentence. An `expected` entry is
+a traced profile, a scripted history's among them. The runner does not
 sweep the head: a `no_pass` in the planted sweep blocks a miss, and a plant
 that lets such a profile pass could still miss. Give a plant that sweeps miss
 a `miss_cause` with one sentence of evidence and one of these causes:
