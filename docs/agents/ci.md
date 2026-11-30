@@ -83,8 +83,8 @@ when the step's test selection or the nightly pin changes.
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
   `pr` profile holds 45 harnesses. With no memory bound the lane's run of
   42 of them, build included, took 527 seconds and its verification 779
-  CPU-seconds. The
-  longest harness is the ownership round-trip proof,
+  CPU-seconds. In that run the
+  longest harness was the ownership round-trip proof,
   `net::ownership::verification::ownership_fields_round_trip_at_every_byte_and_close_flags_state_and_reserved_bytes`,
   at 96 seconds and a peak of 4.2 GiB. The lane's CBMC argument keeps that
   proof inside the profile: its 65-byte body is one element past CBMC's
@@ -160,7 +160,13 @@ when the step's test selection or the nightly pin changes.
   limits, alone on a 32-vCPU Graviton4 share, three runs peaked at 8.63,
   7.15 and 7.14 GiB in 931, 833 and 829 seconds with no memory-high event;
   the first built the crate inside its memory scope and the other two ran
-  with the build cached. A `pr` run above the
+  with the build cached. No time of a single harness inside those runs is
+  recorded here. Measured alone, the CBMC process of the pending-count proof
+  took 256 seconds, and those of its role-only control, its inverted-role
+  control and the last-free-slot proof took 133, 123 and 100 seconds (the
+  record `census-pending-count-exempts-the-standby-role-verified` of
+  `verification/obligations.json`), each more than the 96 seconds the
+  ownership proof took inside the 42-harness run. A `pr` run above the
   line needs a smaller `pr` budget first, measured in three runs. The lane runs each
   profile in the batches that
   `verification/kani/expected.json` declares through its `batch_budget`

@@ -2054,6 +2054,32 @@ fn a_standby_entry_reads_unrecorded_for_an_attach_bound_to_another_instance() {
     assert_eq!(role(instance_of(d_host())), Some(RecordedRole::Unrecorded));
 }
 
+/// The waiting entry of an enrolled host on the volume the shard record names active reads `Standby` while that
+/// volume's record reads neither retired nor deleted: in the state `Active`, and in the state `Fresh`, which a flip
+/// leaves on the volume it names active. It reads `Unrecorded` once the record reads retired or deleted. The entry
+/// carries the record's own state in each case.
+#[test]
+fn a_standby_entry_reads_standby_only_on_a_named_volume_neither_retired_nor_deleted() {
+    use crate::failover::records::{VolumeRecord, VolumeState};
+    use crate::failover::report::RecordedRole;
+    let record = shard_record();
+    let holder = holder_of(c_host());
+    let read = |state| {
+        let volume = VolumeRecord { state, ..with_c() };
+        assert_eq!(record.active, volume.volume, "the named volume");
+        assert!(volume.enrolled(c_host()).is_some());
+        let status = super::recover::standing((&holder, shard(), run(7)), &volume, &record);
+        let entry = status.entry.unwrap();
+        (entry.role, entry.volume_state)
+    };
+    for state in [VolumeState::Fresh, VolumeState::Active] {
+        assert_eq!(read(state), (Some(RecordedRole::Standby), Some(state)));
+    }
+    for state in [VolumeState::Retired, VolumeState::Deleted] {
+        assert_eq!(read(state), (Some(RecordedRole::Unrecorded), Some(state)));
+    }
+}
+
 /// The flip of the stored shard record, as the reconciler's client writes it: the spare becomes the active volume
 /// under its host at the next generation and `E = 0`.
 fn flip(store: &Shared) {
@@ -2114,4 +2140,66 @@ fn the_spares_host_issues_role_reads_only_until_a_flip_makes_it_fresh() {
         "the spare's host"
     );
     assert_eq!(link.status.take(), None, "the Fresh read publishes nothing");
+}
+
+/// STANDBY-PUBLISHES from a retired role: C, the enrolled named standby, waits on the volume a flip displaces. The
+/// read before the flip publishes C's standby entry. Each read after it classifies `Retired`, since C's volume
+/// record shows active while the shard record names the spare, and publishes phase `Standby` at the flipped
+/// record's `(g, owner, E)` with no tenure and an entry in the role `Unrecorded`, not named, though the volume
+/// record still enrolls C's pair. The arm waits on with role reads only until the stop flag ends it.
+#[test]
+fn an_enrolled_standby_on_a_displaced_volume_publishes_unrecorded_from_a_retired_read() {
+    use crate::failover::records::VolumeState;
+    use crate::failover::report::{Phase, RecordedRole};
+    let store = store_with_spare(shard_record(), with_c());
+    let before = c_standing(&store);
+    let registry = own_holds();
+    let link = super::Link::default();
+    let now = Cell::new(0);
+    let mut published = Vec::new();
+    let stood = stood(
+        &store,
+        &Standby {
+            link: Some(&link),
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            published.push(link.status.take());
+            if period == 2 {
+                flip(&store);
+            }
+            stop.store(period == 4, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(stood.calls, two_reads().repeat(3), "role reads only");
+    assert_eq!(stood.device, "unconnected");
+    assert!(commands(&registry).is_empty(), "no device command");
+    let flipped = shard_now(&store);
+    assert_ne!(flipped.active, volume_id(), "the flip named the spare");
+    let after = role(&mut client(&store), shard(), &holder_of(c_host()));
+    assert_eq!(after, Ok(Role::Retired), "C's role after the flip");
+    assert!(volume_now(&store).enrolled(c_host()).is_some());
+    assert_eq!(published.len(), 4);
+    assert_eq!(published[..2], [None, Some(before)], "before the flip");
+    for status in &published[2..] {
+        let status = status.expect("a retired read publishes");
+        let entry = status.entry.unwrap();
+        assert_eq!(
+            (status.phase, status.tenure, status.target),
+            (Phase::Standby, None, Some(Target::of(&flipped)))
+        );
+        assert_eq!(
+            (entry.role, entry.named, entry.volume_state),
+            (
+                Some(RecordedRole::Unrecorded),
+                Some(false),
+                Some(VolumeState::Active)
+            ),
+            "off the active volume"
+        );
+        assert_eq!((entry.tenure, entry.serving), (None, None));
+    }
 }
