@@ -303,18 +303,14 @@ fn drop_restoration(fixture: &mut Fixture) {
 }
 
 fn restored_after_the_seal(at: Value, plants: &[Plant<'_>]) -> Fixture {
-    let mut before: Vec<Plant<'_>> = vec![&drop_restoration];
-    before.extend_from_slice(plants);
-    let restoration = row(&[
-        ("instance", text("i-h1")),
-        ("state", text("running")),
-        ("time", at),
-        ("reviewed_sha256", Value::Null),
-    ]);
-    let put = move |fixture: &mut Fixture| {
-        fixture.put("injection/restoration.json", restoration.clone());
-    };
-    resealed(&before, &put)
+    let dated = restored(at);
+    let mut before = plants.to_vec();
+    before.push(&dated);
+    resealed(&before, &|fixture: &mut Fixture| {
+        object_mut(field_mut(fixture.file(SEAL), "files"))
+            .remove("injection/restoration.json")
+            .expect("the seal names the restoration");
+    })
 }
 
 #[test]
@@ -406,8 +402,9 @@ fn sentence_or_judged(judging: &Judging, fixture: &Fixture) -> String {
 fn an_unsealed_restoration_stands_from_the_run_windows_end_plus_the_clock_error() {
     let judging = Judging::blocked_alone();
     let unstopped: Plant<'_> = &unstopped;
-    // As doubles, 1400.1 less 1000.1 is 399.9999999999999; the last row's decimal values differ by 400.
-    let rows: [(&str, &str, &[Plant<'_>], bool); 11] = [
+    // As doubles, 1400.1 - 1000.1 is 399.9999999999999 and 400 + 0.10000000000000002 is 400.1. In exact
+    // decimal arithmetic, 1400.1 - 1000.1 = 400 and 400.1 - 0.10000000000000002 = 399.99999999999999998.
+    let rows: [(&str, &str, &[Plant<'_>], bool); 12] = [
         ("30", "99", &[unstopped], false),
         ("30", "399", &[], false),
         ("30", "429", &[], false),
@@ -419,6 +416,7 @@ fn an_unsealed_restoration_stands_from_the_run_windows_end_plus_the_clock_error(
         ("0.5", "400.25", &[], false),
         ("0.5", "400.5", &[], true),
         ("1000.1", "1400.1", &[], true),
+        ("0.10000000000000002", "400.1", &[], false),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (error, time, marks, stands_unsealed) in rows {
@@ -445,6 +443,19 @@ fn an_unsealed_restoration_stands_from_the_run_windows_end_plus_the_clock_error(
         expected.push(((error, time), unsealed, "judged".to_owned()));
     }
     assert_eq!(found, expected);
+    let before_the_stop = "injection/restoration.json precedes the stop request, the stopped \
+                           report or the abort mark";
+    let stopped: [(Fixture, &str); 2] = [
+        (planted(&[&restored(int(99))]), before_the_stop),
+        (
+            restored_after_the_seal(int(99), &[]),
+            "injection/restoration.json stands unsealed and dates 99, less than the clock error \
+             after the run window's end 400, so the seal must name it",
+        ),
+    ];
+    for (fixture, expected) in &stopped {
+        assert_eq!(sentence_or_judged(&judging, fixture), *expected);
+    }
 }
 
 type Boxed = Box<dyn Fn(&mut Fixture)>;
