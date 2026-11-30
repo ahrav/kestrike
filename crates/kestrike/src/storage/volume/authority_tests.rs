@@ -1951,18 +1951,33 @@ fn an_owner_poll_replaces_the_recorded_pairs_only_when_its_volume_record_changes
 
 /// A non-holding registrant whose recorded pair pins its host's live attach reads `Recorded`. Once the owner poll's
 /// volume record ends that attach, by a detach event or by the entry's ended mark, the next Report reads `Ended`.
-/// Every Report also lists a second standby's recorded pair under its own derived key, which sorts between the own
+/// Those Reports also list a second standby's recorded pair under its own derived key, which sorts between the own
 /// pair's key and the first standby's legacy key: the label reads `Ended` when either standby's attach ends, with the
-/// other one live, and `Recorded` while both are live.
+/// other one live, and `Recorded` while both are live. A last Report, once both standbys' registrations are gone,
+/// lists the own pair alone and reads `Sole` beside a record that still ends an attach. Each judgment reads the same
+/// while the tenure recovers and while it serves, the state the `registrant-ended` alarm row filters on, and the
+/// entry labels of the `Ended` and `Sole` Reports are that row's control values.
 #[test]
 fn a_registrant_recorded_for_an_ended_attach_reads_ended() {
+    for state in [State::Recovering, State::Serving] {
+        ended_registrant_rounds(state);
+    }
+}
+
+/// Passes the attach gate, which leaves the tenure `Recovering`, moves it to `state`, and reads one Report a round:
+/// the volume record of the round's owner poll decides which standby's attach ended, and the last round's Report
+/// lists the own pair alone.
+fn ended_registrant_rounds(state: State) {
     use super::gate_fixture::{arena, attach_reserving, foreign, own};
     use crate::failover::evidence::{Pair, Registrant};
     use crate::failover::identity::Exhid;
     use crate::failover::poll::{Reads, Verdict};
     use crate::failover::poll_tests::{enrolled, listed, owner, report_of, serving, volume};
     use crate::failover::records::{EventKind, Host, VolumeState};
+    use crate::failover::report::Registrants;
+    use crate::failover::report::alarm_tests::controls;
     use crate::failover::retire::Target;
+    use crate::failover::serving::Readiness;
     let holder = owner();
     let standby = Host::new(holder.host.get() + 100).unwrap();
     let kept_host = Host::new(holder.host.get() + 101).unwrap();
@@ -1996,6 +2011,10 @@ fn a_registrant_recorded_for_an_ended_attach_reads_ended() {
     let time = Rc::new(Cell::new(0));
     dev.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
     super::gate_fixture::ticks(&mut dev, &control, 64);
+    if state == State::Serving {
+        let token = dev.serving_token().expect("the gate passed");
+        dev.authority_event(Event::Readiness(Readiness::ReadReady { token }));
+    }
     registry.borrow_mut().entries.extend([
         Registrant {
             cntlid: 20,
@@ -2023,10 +2042,15 @@ fn a_registrant_recorded_for_an_ended_attach_reads_ended() {
         (&marked, super::RegistrantJudgment::Ended),
         (&live, super::RegistrantJudgment::Recorded),
         (&kept_ended, super::RegistrantJudgment::Ended),
+        (&kept_ended, super::RegistrantJudgment::Sole),
     ]
     .into_iter()
     .enumerate()
     {
+        if judgment == super::RegistrantJudgment::Sole {
+            // Both standbys' registrations are gone, so the Report lists the own pair alone.
+            (registry.borrow_mut().entries).retain(|entry| entry.pair == own());
+        }
         let reads = Reads {
             shard: Some(&shard),
             volume: Some(record),
@@ -2054,9 +2078,9 @@ fn a_registrant_recorded_for_an_ended_attach_reads_ended() {
         time.set(1_000 * (round as u64 + 1));
         super::gate_fixture::ticks(&mut dev, &control, 8);
         let report = dev.authority_report();
-        assert_eq!(report.registrants, Some(judgment), "round {round}");
-        assert!(
-            matches!(report.state, State::Recovering | State::Serving),
+        assert_eq!(
+            (report.state, report.registrants),
+            (state, Some(judgment)),
             "round {round}"
         );
         assert_eq!(
@@ -2064,6 +2088,16 @@ fn a_registrant_recorded_for_an_ended_attach_reads_ended() {
             (None, None, false),
             "round {round}"
         );
+        let label = report.registrants.map(Registrants::from);
+        match judgment {
+            super::RegistrantJudgment::Ended => {
+                assert_eq!(label, controls::registrant_ended().fault, "round {round}")
+            }
+            super::RegistrantJudgment::Sole => {
+                assert_eq!(label, controls::registrant_ended().clean, "round {round}")
+            }
+            super::RegistrantJudgment::Recorded | super::RegistrantJudgment::Refused(_) => {}
+        }
     }
 }
 

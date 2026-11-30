@@ -439,7 +439,7 @@ fn a_sleep_past_the_clock_s_range_is_refused() {
         let napped = rules(1e10, 60.0, None).nap(&mut clock, &mut record, &[deadline]);
         match deadline {
             None => {
-                assert!(matches!(napped, Err(Failure::Refused(_))), "{napped:?}");
+                assert!(matches!(napped, Err(Failure::Overflow(_))), "{napped:?}");
                 assert!(clock.sleeps().is_empty(), "no sleep is made");
             }
             Some(_) => {
@@ -542,6 +542,7 @@ fn a_stored_signal_ends_a_call_before_the_seam_is_asked() {
     let lane = [OsString::from("lane")];
     let launch = Launch {
         words: &lane,
+        base: &[],
         environment: &[],
         log: &log,
         reservation: None,
@@ -731,7 +732,7 @@ fn a_stored_signal_ends_a_poll_past_the_clock_s_range_as_an_interruption() {
                 Err(Failure::Interrupted(Interrupted(Signal::Terminate)))
             );
         } else {
-            assert!(matches!(napped, Err(Failure::Refused(_))), "{napped:?}");
+            assert!(matches!(napped, Err(Failure::Overflow(_))), "{napped:?}");
         }
         assert!(clock.sleeps().is_empty(), "signalled {signalled}");
     }
@@ -756,7 +757,7 @@ fn the_call_s_cap_holds_to_the_nanosecond() {
             assert_eq!(limit, Ok(Some(longest)), "{seconds}");
         } else {
             assert!(
-                matches!(limit, Err(Failure::Refused(_))),
+                matches!(limit, Err(Failure::Overflow(_))),
                 "{seconds}: {limit:?}"
             );
         }
@@ -766,7 +767,7 @@ fn the_call_s_cap_holds_to_the_nanosecond() {
             assert_eq!(got, Ok(None), "{seconds}");
         } else {
             assert!(
-                matches!(got, Err(Failure::Refused(_))),
+                matches!(got, Err(Failure::Overflow(_))),
                 "{seconds}: {got:?}"
             );
         }

@@ -138,7 +138,8 @@ impl Pass<'_> {
     ///
     /// # Errors
     ///
-    /// The kernel's error when the queue cannot be read.
+    /// The kernel's error when the queue cannot be read, or when it does not
+    /// tell whether a directory the pass found absent is absent now.
     pub(super) fn still(&self) -> io::Result<bool> {
         self.changes.report()?;
         let watches = self.watches.borrow();
@@ -146,7 +147,20 @@ impl Pass<'_> {
         let changed = reported[self.began..]
             .iter()
             .any(|watch| *watch < 0 || watches.contains(watch));
-        let appeared = (self.absent.borrow().iter()).any(|dir| dir.symlink_metadata().is_ok());
+        // Only `NotFound` shows a directory absent; any other failure leaves
+        // its presence unknown, as it does at the `watch` call.
+        let mut appeared = false;
+        for dir in self.absent.borrow().iter() {
+            match dir.symlink_metadata() {
+                Ok(_) => appeared = true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(!changed && !appeared)
     }
 }
+
+#[cfg(test)]
+#[path = "changes_absent_tests.rs"]
+mod absent_tests;

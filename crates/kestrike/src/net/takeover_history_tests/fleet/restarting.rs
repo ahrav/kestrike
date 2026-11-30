@@ -586,8 +586,9 @@ impl Fleet<'_> {
     }
 
     /// Logs the incarnation of `closed` with `ending`. Under the `DeviceAhead` plant an incarnation that ended
-    /// refused or unread first logs one more Report on cell `at`'s reservation table and then reads its commands
-    /// again from that table, so the table is the one source of the Report in the incarnation's log.
+    /// refused or unread first logs one more Report on cell `at`'s reservation table, issued as the pair its device
+    /// double issues its commands under (`Cell::local_of`), and then reads its commands again from that table, so
+    /// the table is the one source of the Report in the incarnation's log.
     pub(super) fn restart_end(&mut self, at: usize, closed: Option<Closed>, ending: Ending) {
         let Some(mut closed) = closed else {
             return;
@@ -602,9 +603,15 @@ impl Fleet<'_> {
                 | Ending::Discarded
         );
         if refused && self.config.planted(super::Plant::DeviceAhead) {
-            let table = std::rc::Rc::clone(&self.cells[at].world.reservation);
+            let cell = &self.cells[at];
+            let (pair, _) = (cell.local_of(member)).expect("the incarnation's local record");
+            let table = std::rc::Rc::clone(&cell.world.reservation);
             let report = crate::storage::ReservationCommand::Report { not_before: 0 };
-            table.borrow_mut().log.push(report);
+            {
+                let mut table = table.borrow_mut();
+                table.log.push(report);
+                table.issuers.push(pair);
+            }
             closed.commands = super::owners::commands_since(&table, closed.logged);
             self.planted = true;
         }
