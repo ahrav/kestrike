@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::{open_on, supported, target};
+use super::{open_on, reserved, supported, target};
 
 #[test]
 fn the_target_is_64_bit_linux_on_x86_64_or_aarch64() {
@@ -32,4 +32,14 @@ fn the_open_refuses_another_target_before_it_opens_the_path() {
     assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
     let opened = open_on(&absent, "linux", "aarch64").expect_err("no such file");
     assert_eq!(opened.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_reservation_the_allocator_refuses_reads_as_out_of_memory() {
+    let refused = reserved(u64::MAX / 2)
+        .expect("the length fits a usize")
+        .expect_err("the reservation is refused");
+    assert_eq!(refused.kind(), std::io::ErrorKind::OutOfMemory);
+    let small = reserved(10).expect("fits").expect("reserved");
+    assert!(small.capacity() >= 11 && small.is_empty());
 }

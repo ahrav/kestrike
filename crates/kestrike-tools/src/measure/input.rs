@@ -93,6 +93,15 @@ fn open_on(path: &Path, os: &str, arch: &str) -> io::Result<File> {
 /// file reports a length above `limit`, `file` returns `Err` before reading. `file` then reads at
 /// most `limit.saturating_add(1)` bytes and returns `Err` if the byte count exceeds `limit`, for
 /// a file that grows after reporting its length.
+fn reserved(length: u64) -> Result<io::Result<Vec<u8>>, std::num::TryFromIntError> {
+    let room = usize::try_from(length)?.saturating_add(1);
+    let mut bytes = Vec::new();
+    Ok(bytes
+        .try_reserve_exact(room)
+        .map(|()| bytes)
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory)))
+}
+
 pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let longer = || io::Error::other(format!("the file is longer than {limit} bytes"));
     let mut bytes = Vec::new();
@@ -104,10 +113,7 @@ pub fn file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
             if length > limit {
                 return Err(longer());
             }
-            let room = usize::try_from(length).map_err(|_| longer())? + 1;
-            bytes
-                .try_reserve_exact(room)
-                .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+            bytes = reserved(length).map_err(|_| longer())??;
             let length = file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
             match length as u64 > limit {
                 true => Err(longer()),
