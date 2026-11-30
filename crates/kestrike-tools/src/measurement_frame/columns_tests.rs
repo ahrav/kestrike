@@ -190,11 +190,22 @@ fn a_list_stratum_with_an_unassigned_code_point_fills_the_row_of_its_literal_nam
         (recorded.get(literal), recorded.get(escaped)),
         (Some(&string("unrun")), Some(&string("pass")))
     );
-    let got = filled(edits("columns", UNASSIGNED_STRATUM)).expect("columns");
-    let got = rows_of_column(&got, "hardware", "warm-takeover");
+    let mut got = filled(edits("columns", UNASSIGNED_STRATUM)).expect("columns");
+    let rows = rows_of_column(&got, "hardware", "warm-takeover");
     assert_eq!(
-        (got.get(literal), got.get(escaped)),
+        (rows.get(literal), rows.get(escaped)),
         (Some(&string("pass")), Some(&string("unrun")))
+    );
+    if let Some(Value::Object(column)) = got.get_mut("hardware")
+        && let Some(Value::Object(classes)) = column.get_mut("rows")
+        && let Some(Value::Object(rows)) = classes.get_mut("warm-takeover")
+    {
+        rows.insert(literal, string("unrun"));
+        rows.insert(escaped, string("pass"));
+    }
+    assert_eq!(
+        json::line(&Value::Object(got)),
+        json::line(&Value::Object(recorded_columns(UNASSIGNED_STRATUM).clone()))
     );
 }
 

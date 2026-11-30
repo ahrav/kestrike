@@ -658,9 +658,23 @@ fn a_refusal_of_the_samples_summary_reaches_the_caller() {
 fn an_unassigned_code_point_stands_as_it_is_where_the_script_writes_its_escape() {
     let recorded = recorded_reasons(UNASSIGNED);
     assert_eq!(recorded[0], "the cell names an undeclared host '\\u0378'");
-    let got = reasons_of(UNASSIGNED);
+    let (entry, calls) = judged(edits(UNASSIGNED));
+    let mut entry = entry.expect("an entry");
+    let got = reasons(&entry);
     assert_eq!(got[0], "the cell names an undeclared host '\u{378}'");
     assert_eq!(got[1..], recorded[1..]);
+    let outcome = members(input(row("judge_cell", UNASSIGNED), "outcome"));
+    let mut expected = members(input(outcome, "value")).clone();
+    entry.remove("reasons");
+    expected.remove("reasons");
+    assert_eq!(
+        json::line(&Value::Object(entry)),
+        json::line(&Value::Object(expected))
+    );
+    assert_eq!(
+        json::line(&Value::Array(calls)),
+        json::line(input(outcome, "calls"))
+    );
 }
 
 #[test]
@@ -776,7 +790,7 @@ fn each_rows_line_stands_in_its_functions_lines() {
             match line {
                 None => assert!(!raises, "{}: a raise names its line", name(recorded)),
                 Some(line) => assert!(
-                    lines.contains(&line) || line == 1495,
+                    lines.contains(&line) || (line == 1495 && section != "frame_gaps"),
                     "{}: {line}",
                     name(recorded)
                 ),
