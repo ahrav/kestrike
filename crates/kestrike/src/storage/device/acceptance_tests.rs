@@ -375,7 +375,7 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
 /// on S2; `ebs` accepts S2 for the same units, and a record of a local kind
 /// stays unsupplied.
 #[test]
-fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_by_one_derivation_and_a_4096_byte_floor() {
+fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_s2() {
     let derive = |refusal| SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
     let cached = derive(DeriveRefusal::Ineligible(
         ProfileRefusal::VolatileWriteCache,
@@ -431,6 +431,17 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_by_one_derivation_and_a_40
                 ..NVME_CD01
             }),
             Some((4, UnitSource::Standard)),
+            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, ACCEPTED_S2],
+        ),
+        (
+            "seven vendor blocks: 3,584 bytes",
+            facts(Fields {
+                nsfeat: 0x10,
+                vendor: Some((6, 6, 0)),
+                ..HDD_8061
+            }),
+            Some((7, UnitSource::Vendor)),
             [ACCEPTED_S1, NO_MECHANISM],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),

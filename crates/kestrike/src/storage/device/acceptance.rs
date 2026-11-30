@@ -20,13 +20,14 @@
 //!   reads [`Observation::Undecodable`] with its [`IdentifyMalformed`], and
 //!   S4 reads nothing at attach.
 //! - The verdict is the judgment of the one mechanism [`mechanism`] gives
-//!   the kind for the supply. A kind with none reads
+//!   the kind for the supply, subject to the floor when the supply is S2
+//!   and the kind is `nvme` or `hdd`. A kind with none reads
 //!   [`SupplyRefusal::NoMechanism`]; a mechanism that refuses reads its
 //!   refusal; an accepting mechanism reads its [`Mechanism`] code. A new
 //!   mechanism is a change of the table alone, and the record keeps its
 //!   shape.
-//! - On `nvme` and `hdd`, S2 requires a derived unit of at least
-//!   [`UNIT_BYTES`] bytes. For a smaller derived unit, S2 records
+//! - The S2 floor: on `nvme` and `hdd`, S2 requires a derived unit of at
+//!   least [`UNIT_BYTES`] bytes. For a smaller derived unit, S2 records
 //!   [`SupplyRefusal::NoMechanism`].
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
@@ -83,8 +84,8 @@ pub enum Mechanism {
 /// Why a supply is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupplyRefusal {
-    /// [`mechanism`] returns `None` for the kind and supply, or S2's derived
-    /// unit is smaller than `atomic_floor(kind)` bytes.
+    /// [`mechanism`] returns `None` for the kind and supply, or, on `nvme`
+    /// and `hdd`, S2's derived unit is below [`UNIT_BYTES`] bytes.
     NoMechanism,
     /// The persistence profile's derivation refused.
     Derive(DeriveRefusal),
@@ -199,16 +200,19 @@ const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
     }
 }
 
+/// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
+/// record's S2 verdict also applies the S2 floor.
 pub fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
 }
 
-/// S2 accepts a derived unit of at least this many bytes: [`UNIT_BYTES`] on
-/// `nvme` and `hdd`, and zero on `ebs`, so every unit `ebs` derives meets it.
-const fn atomic_floor(kind: DeviceKind) -> u64 {
+/// The smallest derived unit in bytes that S2's mechanism accepts on `kind`:
+/// [`UNIT_BYTES`] on `nvme` and `hdd`. On `ebs` S2 accepts every derived
+/// unit.
+const fn atomic_floor(kind: DeviceKind) -> Option<u64> {
     match kind {
-        DeviceKind::Ebs => 0,
-        DeviceKind::Nvme | DeviceKind::Hdd => UNIT_BYTES,
+        DeviceKind::Ebs => None,
+        DeviceKind::Nvme | DeviceKind::Hdd => Some(UNIT_BYTES),
     }
 }
 
@@ -260,30 +264,34 @@ impl DeviceAcceptance {
         facts: &AttachFacts,
         share_fits: bool,
     ) -> Self {
-        let derives =
-            row[Supply::Durable.index()].is_some() || row[Supply::Atomic.index()].is_some();
-        let derived = derives.then(|| PersistenceProfile::derive(facts));
-        let mut row = row;
-        if let Some(Ok(profile)) = &derived
-            && profile
-                .unit()
-                .saturating_mul(u64::from(profile.sector_size()))
-                < atomic_floor(kind)
-        {
-            row[Supply::Atomic.index()] = None;
-        }
         let has = |supply: Supply| row[supply.index()];
-        let verdict = |supply, refusal: Option<DeriveRefusal>| match (has(supply), refusal) {
+        let derived = (has(Supply::Durable).is_some() || has(Supply::Atomic).is_some())
+            .then(|| PersistenceProfile::derive(facts));
+        let verdict = |supply, refusal: Option<SupplyRefusal>| match (has(supply), refusal) {
             (None, _) => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
-            (Some(_), Some(refusal)) => SupplyVerdict::Refused(SupplyRefusal::Derive(refusal)),
+            (Some(_), Some(refusal)) => SupplyVerdict::Refused(refusal),
             (Some(mechanism), None) => SupplyVerdict::Accepted(mechanism),
         };
         let (durable_refusal, atomic_refusal, unit) = match derived {
-            Some(Ok(profile)) => (None, None, Some((profile.unit(), profile.unit_source()))),
-            Some(Err(refusal @ DeriveRefusal::Ineligible(_))) => {
-                (Some(refusal), Some(refusal), None)
+            Some(Ok(profile)) => {
+                let unit_bytes = profile
+                    .unit()
+                    .saturating_mul(u64::from(profile.sector_size()));
+                let below_floor = atomic_floor(kind).is_some_and(|floor| unit_bytes < floor);
+                (
+                    None,
+                    below_floor.then_some(SupplyRefusal::NoMechanism),
+                    Some((profile.unit(), profile.unit_source())),
+                )
             }
-            Some(Err(refusal @ DeriveRefusal::Atomics(_))) => (None, Some(refusal), None),
+            Some(Err(refusal @ DeriveRefusal::Ineligible(_))) => (
+                Some(SupplyRefusal::Derive(refusal)),
+                Some(SupplyRefusal::Derive(refusal)),
+                None,
+            ),
+            Some(Err(refusal @ DeriveRefusal::Atomics(_))) => {
+                (None, Some(SupplyRefusal::Derive(refusal)), None)
+            }
             None => (None, None, None),
         };
         let decoded = facts.identify.decoded();
@@ -355,7 +363,9 @@ impl DeviceAcceptance {
         ]
     }
 
-    /// Whether the kind lacks a mechanism for some supply.
+    /// Whether some slot reads [`SupplyRefusal::NoMechanism`]: the kind has
+    /// no mechanism for the supply, or S2's derived unit is below the kind's
+    /// floor.
     pub fn unsupplied(&self) -> bool {
         self.verdicts()
             .contains(&SupplyVerdict::Refused(SupplyRefusal::NoMechanism))

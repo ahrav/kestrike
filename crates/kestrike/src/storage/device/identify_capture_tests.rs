@@ -2,7 +2,7 @@
 
 use sha2::{Digest, Sha256};
 
-use super::identify::IdentifyFacts;
+use super::identify::{IdentifyFacts, TransferLimits};
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{
     AtomicsRefusal, DeriveRefusal, PersistenceProfile, ProfileRefusal, UnitSource,
@@ -62,114 +62,40 @@ fn assert_holds(fields: Fields, captured: &Captured) {
     assert_eq!(decoded.oncs, captured.oncs, "ONCS");
     assert_eq!(decoded.oncs >> 5 & 1, 0, "ONCS bit 5, reservations");
     assert_eq!(decoded.mdts, captured.mdts, "MDTS");
-    let limits = facts.identify.transfer();
-    assert_eq!(limits.command, captured.command, "largest command");
-    assert_eq!(u64::from(limits.command), 4096 << captured.mdts);
+    assert_eq!(
+        facts.identify.transfer(),
+        TransferLimits {
+            namespace_max: captured.command,
+            boundary: 0,
+            command: captured.command,
+        },
+        "largest command, no stripe"
+    );
+    assert_eq!(u64::from(captured.command), 4096 << captured.mdts);
 }
 
-fn changed(fields: Fields) -> [(&'static str, Fields); 14] {
-    let (unit, granularity, boundary) = fields.vendor.unwrap_or((0, 0, 0));
-    [
-        (
-            "vid",
-            Fields {
-                vid: fields.vid ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "serial",
-            Fields {
-                serial: "AWS0000000000000000F",
-                ..fields
-            },
-        ),
-        (
-            "model",
-            Fields {
-                model: "Amazon EC2 NVMe",
-                ..fields
-            },
-        ),
-        (
-            "mdts",
-            Fields {
-                mdts: fields.mdts ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "ctratt",
-            Fields {
-                ctratt: fields.ctratt ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "oncs",
-            Fields {
-                oncs: fields.oncs ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "vwc",
-            Fields {
-                vwc: fields.vwc ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "awupf",
-            Fields {
-                awupf: fields.awupf ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "nsfeat",
-            Fields {
-                nsfeat: fields.nsfeat ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "lbads",
-            Fields {
-                lbads: 12,
-                ..fields
-            },
-        ),
-        (
-            "nawupf",
-            Fields {
-                nawupf: fields.nawupf ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "nabo",
-            Fields {
-                nabo: fields.nabo ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "nabspf",
-            Fields {
-                nabspf: fields.nabspf ^ 1,
-                ..fields
-            },
-        ),
-        (
-            "vendor",
-            Fields {
-                vendor: Some((unit ^ 1, granularity, boundary)),
-                ..fields
-            },
-        ),
-    ]
-}
+type Change = (&'static str, fn(&mut Fields));
+
+/// Each entry varies a single field that the builder writes to the Identify pages.
+const CHANGES: [Change; 14] = [
+    ("vid", |f| f.vid ^= 1),
+    ("serial", |f| f.serial = "AWS0000000000000000F"),
+    ("model", |f| f.model = "Amazon EC2 NVMe"),
+    ("mdts", |f| f.mdts ^= 1),
+    ("ctratt", |f| f.ctratt ^= 1),
+    ("oncs", |f| f.oncs ^= 1),
+    ("vwc", |f| f.vwc ^= 1),
+    ("awupf", |f| f.awupf ^= 1),
+    ("nsfeat", |f| f.nsfeat ^= 1),
+    ("lbads", |f| f.lbads = 12),
+    ("nawupf", |f| f.nawupf ^= 1),
+    ("nabo", |f| f.nabo ^= 1),
+    ("nabspf", |f| f.nabspf ^= 1),
+    ("vendor", |f| {
+        let (unit, granularity, boundary) = f.vendor.unwrap_or((0, 0, 0));
+        f.vendor = Some((unit ^ 1, granularity, boundary));
+    }),
+];
 
 fn assert_digest(fields: Fields, recorded: &str) {
     assert_eq!(
@@ -177,13 +103,21 @@ fn assert_digest(fields: Fields, recorded: &str) {
         recorded,
         "the pages differ from the capture's"
     );
-    for (name, changed) in changed(fields) {
+    for (name, change) in CHANGES {
+        let mut changed = fields;
+        change(&mut changed);
         assert_ne!(
             digest(changed),
             recorded,
             "a changed {name} keeps the digest"
         );
     }
+}
+
+fn assert_made_serial(serial: &str) {
+    let digits = serial.strip_prefix("AWS").expect("an AWS serial");
+    assert_eq!(digits.len(), 17, "{serial}");
+    assert!(digits.bytes().all(|b| b.is_ascii_hexdigit()), "{serial}");
 }
 
 #[test]
@@ -205,6 +139,7 @@ fn the_nvme_cd01_fixture_holds_its_capture_under_its_recorded_digest() {
             command: 131_072,
         },
     );
+    assert_made_serial(NVME_CD01.serial);
     assert_digest(
         NVME_CD01,
         "76493a950e0146fb8e05599c2257738d7f548a175249d4c6f4e068a8df28e496",
@@ -230,6 +165,7 @@ fn the_hdd_cd02_fixture_holds_its_capture_under_its_recorded_digest() {
             command: 2_097_152,
         },
     );
+    assert_made_serial(HDD_CD02.serial);
     assert_digest(
         HDD_CD02,
         "79f8e2b85c4fd5d79eac513cb85a35eada439ffc35cc45019acad2bd58cb0f24",
@@ -313,8 +249,16 @@ fn profile_refusal_volatile_write_cache_refuses_the_hdd_cd02_capture_on_its_cach
     );
 }
 
+/// `HDD_CD02` records VWC as `1`, so clearing bit 0 yields `0`; `0b110`
+/// keeps bit 0 clear while setting bits 1 and 2.
 #[test]
 fn negative_control_the_hdd_cd02_capture_with_its_cache_bit_cleared_derives_a_profile() {
+    assert_eq!(
+        derive(HDD_CD02).err(),
+        Some(DeriveRefusal::Ineligible(
+            ProfileRefusal::VolatileWriteCache
+        ))
+    );
     for vwc in [0, 0b110] {
         let profile = derive(Fields { vwc, ..HDD_CD02 })
             .expect("with VWC bit 0 clear the cd02 capture derives a profile");

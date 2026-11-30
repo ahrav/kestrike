@@ -752,21 +752,21 @@ fn holds(
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
 
 /// For local rows, `local_record` returns the unit and S1 to S4 verdicts
-/// that `SpdkAttachError::Unsupplied` carries. The one-block unit of `nvme`
-/// on `cd01` is below S2's bound, and `hdd` on `cd02` reports a volatile
+/// that `SpdkAttachError::Unsupplied` carries. The 512-byte unit of `nvme`
+/// on `cd01` is below the 4,096-byte S2 floor, and `hdd` on `cd02` reports a volatile
 /// write cache.
-fn local_record(index: usize) -> (Option<(u64, UnitSource)>, [SupplyVerdict; 4]) {
+fn local_record(recorded: &Recorded) -> (Option<(u64, UnitSource)>, [SupplyVerdict; 4]) {
     let durable = SupplyVerdict::Accepted(Mechanism::CompletionWithoutVolatileCache);
     let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
         ProfileRefusal::VolatileWriteCache,
     )));
-    match index {
-        1 => (
+    match (recorded.kind, recorded.pci) {
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01)) => (
             Some((1, UnitSource::OneBlock)),
             [durable, NO_MECHANISM, NO_MECHANISM, NO_MECHANISM],
         ),
-        2 => (None, [cached, cached, NO_MECHANISM, NO_MECHANISM]),
-        3 => (
+        (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => (None, [cached, cached, NO_MECHANISM, NO_MECHANISM]),
+        (DeviceKind::Hdd, (0x1d0f, 0x8061)) => (
             Some((32, UnitSource::Both)),
             [
                 durable,
@@ -775,7 +775,7 @@ fn local_record(index: usize) -> (Option<(u64, UnitSource)>, [SupplyVerdict; 4])
                 NO_MECHANISM,
             ],
         ),
-        _ => panic!("RECORDED[{index}] is no local row"),
+        (kind, pci) => panic!("{kind} on {pci:04x?} is no local row"),
     }
 }
 
@@ -831,7 +831,7 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
         };
         let unsupplied = match &refused {
             Err(SpdkAttachError::Unsupplied(record)) => {
-                let (unit, verdicts) = local_record(index);
+                let (unit, verdicts) = local_record(recorded);
                 record.kind() == recorded.kind
                     && *record.identity() == identity
                     && holds(record, readings(recorded, unit, true), verdicts)
@@ -1108,7 +1108,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             .err();
             let expected = match &refused {
                 Some(SpdkAttachError::Unsupplied(record)) => {
-                    let (unit, verdicts) = local_record(index);
+                    let (unit, verdicts) = local_record(recorded);
                     error.is_none() && holds(record, readings(recorded, unit, false), verdicts)
                 }
                 other => *other == error,
@@ -1420,7 +1420,7 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut wrong = Vec::new();
-    for (ctratt, reservations) in [(true, false), (false, true)] {
+    for (ctratt, reservations) in [(true, false), (false, true), (true, true)] {
         let bdf = format!("scripted:s3-apart-{ctratt}-{reservations}");
         let live = Recorded {
             fields: Fields {
