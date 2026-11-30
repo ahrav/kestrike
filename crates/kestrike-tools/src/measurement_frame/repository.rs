@@ -55,8 +55,8 @@ impl Sources {
         self.emptied()
     }
 
-    /// `with_python` preserves `tracked` and `listed` because their contents are independent of the
-    /// Python command.
+    /// `with_python` sets the Python command and keeps the cached listing of tracked files, the
+    /// lister's path and the lister's rows, which come from Git and Cargo alone.
     pub fn with_python(mut self, python: OsString) -> Self {
         self.python = python;
         self

@@ -15,7 +15,7 @@ use crate::rust_tokens::{self, Bracket, Entry, Kind, LiteralKind, Tokens};
 #[cfg(test)]
 const EDITION: &str = "2024";
 
-const KEYWORDS: &[&str] = &[
+pub(super) const KEYWORDS: &[&str] = &[
     "Self", "_", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
     "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
     "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",

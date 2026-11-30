@@ -56,6 +56,7 @@ use super::fixture::{
     BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, VOLUME, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
+use super::kind::DeviceRequest;
 use super::mappings::{EniBinding, Mappings};
 use crate::exact_child::{self, ExactChild};
 
@@ -561,7 +562,7 @@ fn bind_both(binder: &Binder<FakeKernel>) -> Result<Mappings, BindError> {
     let metadata = FakeMetadata::new();
     let manifest = Fixture::manifest_of(&binder.host);
     binder.bind(&BindRequest {
-        volume: Some(VOLUME),
+        device: Some(DeviceRequest::ebs(VOLUME)),
         eni: Some(EniRequest {
             id: ENI,
             peers: &PEERS,

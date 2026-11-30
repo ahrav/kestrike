@@ -1,8 +1,10 @@
-//! The module confines the parse of a Python source to a child process, so the caller's limit bounds
-//! it.
+//! The module parses a Python source in a child process that runs under the time limit of a
+//! `Sources` value.
 
 use std::collections::BTreeSet;
+use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 use super::child::{Ended, output_within};
 use super::repository::{Sources, lossy};
@@ -42,34 +44,50 @@ sys.stdout.buffer.write(reply.encode('utf-8'))
 
 const ARGS: [&str; 4] = ["-I", "-B", "-c", PROGRAM];
 
+/// Python 3.11 and later take the interpreter's location from these variables under `-I` as well,
+/// and look for a virtual environment's configuration beside it.
+const LAUNCHERS: [&str; 2] = ["PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__"];
+
 /// `python_declarations` returns the distinct declaration texts for functions, asynchronous functions
 /// and classes directly in the module's body of `content` or in the body of a class found that way:
 /// `def <name>` for a function of either kind and `class <name>` for a class. It starts the Python
-/// command of `sources` in the build directory with the environment and time limit from `sources`.
-/// The call must be the child's only waiter. The caller must keep SIGCHLD at its default disposition
-/// or install a handler without `SA_NOCLDWAIT` until the call returns.
+/// command of `sources` by the path `located` gives, in the build directory, with the environment and
+/// the time limit of `sources`. The limit counts from the spawn's return over the write of the input,
+/// the end of both output streams and the child's exit; the wait for the child after its kill at the
+/// limit has no bound.
+///
+/// The call trusts the interpreter it starts. `-I` ignores `PYTHONPATH`, `PYTHONHOME` and
+/// `PYTHONWARNINGS`; the interpreter's installation, its standard library and its site initialization
+/// run as installed.
+///
+/// The call must be the child's only waiter until the child is reaped. Until the call returns, the
+/// caller keeps SIGCHLD at its default disposition or at a handler without `SA_NOCLDWAIT`, and keeps
+/// SIGPIPE ignored, as Rust's runtime sets it before `main`, so that a child that closes its input
+/// early ends the write of the input.
 ///
 /// # Errors
 ///
 /// For a `refused` header, `python_declarations` returns [`Refusal::refused`] with
 /// `does not parse as Python: <message>`. `<message>` contains the text after the header's line,
-/// excluding the final line feed. The function returns [`Refusal::fault`] for a Python command named
-/// without a slash where the environment of `sources` holds no `PATH`, and for a child that did not
-/// start, passed the limit or exited unsuccessfully. Invalid UTF-8 in standard output, a reply without
-/// a final line feed, a reply header other than `declared` or `refused`, a `refused` header with no
-/// line behind it and a row behind `declared` other than `def <name>` or `class <name>` produce a
-/// fault. `python_declarations` propagates errors from `output_within` unchanged.
+/// excluding the final line feed. The function returns [`Refusal::fault`] before any start where the
+/// environment of `sources` sets `PYTHONEXECUTABLE` or `__PYVENV_LAUNCHER__` to a value that is not
+/// empty, and where `located` finds no command. It returns a fault for a child that did not start,
+/// passed the limit or exited unsuccessfully; for SIGCHLD ignored or carrying `SA_NOCLDWAIT` at the
+/// start; for a failed poll, read or write of a pipe, output that cannot be held in memory, a failed
+/// kill or a failed wait; and for a reply that `replied` faults.
 pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<Text>, Refusal> {
     let named = Text::from_os(sources.python());
     let fault = |tail: Text| Refusal::fault(text!("`", named, "` ", tail));
-    if !sources.python().as_bytes().contains(&b'/') && get(sources.environ(), "PATH").is_none() {
-        return Err(fault(Text::from(
-            "did not run: a command named without a slash needs a PATH in the environment",
-        )));
+    let launcher = LAUNCHERS
+        .into_iter()
+        .find(|name| get(sources.environ(), name).is_some_and(|value| !value.is_empty()));
+    if let Some(launcher) = launcher {
+        return Err(fault(text!("did not run: the environment sets ", launcher)));
     }
+    let program = located(sources).map_err(|reason| fault(text!("did not run: ", reason)))?;
     let limit = sources.limit();
     let started = output_within(
-        sources.python(),
+        program.as_os_str(),
         &ARGS,
         sources.build(),
         sources.environ(),
@@ -101,6 +119,42 @@ pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<
             error.utf8_error().to_string()
         ))
     })?;
+    replied(&reply, &fault)
+}
+
+/// `located` returns the path the child starts: the Python command of `sources` where it holds a
+/// slash, and otherwise the first regular file of that name that this process may execute in a
+/// directory of the environment's `PATH`, with an empty or relative entry taken under the build
+/// directory, where the child starts. The interpreter places its installation by this path, its
+/// `argv[0]`.
+fn located(sources: &Sources) -> Result<PathBuf, &'static str> {
+    let python = sources.python();
+    if python.as_bytes().contains(&b'/') {
+        return Ok(PathBuf::from(python));
+    }
+    let path = get(sources.environ(), "PATH")
+        .ok_or("a command named without a slash needs a PATH in the environment")?;
+    std::env::split_paths(path)
+        .map(|entry| sources.build().join(entry).join(python))
+        .find(|candidate| executable(candidate))
+        .ok_or("no directory of the PATH in the environment holds an executable file of that name")
+}
+
+/// `executable` holds where `path` names a regular file that this process may execute by its
+/// effective user and groups, which the kernel checks at the start.
+fn executable(path: &Path) -> bool {
+    let Ok(name) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    path.metadata().is_ok_and(|status| status.is_file())
+        // SAFETY: `name` is a NUL-terminated string that outlives the call, and `faccessat` takes
+        // its other three arguments by value.
+        && unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
+}
+
+/// `replied` reads the reply of the child: `declared` and one row for each declaration, or `refused`
+/// and the parser's message, each line ending with a line feed. Every other form is a fault.
+fn replied(reply: &str, fault: &dyn Fn(Text) -> Refusal) -> Result<BTreeSet<Text>, Refusal> {
     let Some(body) = reply.strip_suffix('\n') else {
         return Err(fault(Text::from("replied with no final line feed")));
     };
@@ -137,14 +191,22 @@ pub fn python_declarations(sources: &Sources, content: &str) -> Result<BTreeSet<
     }
 }
 
+/// `declares` holds for `def <name>` and `class <name>`, where an ASCII character of the name is a
+/// letter, `_` or, past the first, a digit, and any other character is neither whitespace nor a
+/// control. A letter or a number outside ASCII passes whatever Unicode release the interpreter holds.
 fn declares(row: &str) -> bool {
     row.strip_prefix("def ")
         .or_else(|| row.strip_prefix("class "))
         .is_some_and(|name| {
-            !name.is_empty()
-                && !name
-                    .chars()
-                    .any(|letter| letter.is_whitespace() || letter.is_control())
+            name.chars().enumerate().all(|(at, letter)| {
+                if letter.is_ascii() {
+                    letter == '_'
+                        || letter.is_ascii_alphabetic()
+                        || (at > 0 && letter.is_ascii_digit())
+                } else {
+                    !(letter.is_whitespace() || letter.is_control())
+                }
+            }) && !name.is_empty()
         })
 }
 
