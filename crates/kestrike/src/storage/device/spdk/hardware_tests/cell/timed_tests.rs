@@ -565,3 +565,50 @@ fn a_clock_that_reaches_the_cut_at_the_issue_reading_starts_no_row() {
         assert!(ops.most == 0 && samples.is_empty());
     }
 }
+
+struct Paired(Vec<(u64, u64)>);
+
+impl Ops for Paired {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.0.push((id, request.key));
+        None
+    }
+
+    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let outcome = |key| match key {
+            7 => Outcome::Refused,
+            _ => Outcome::Acked,
+        };
+        ended.extend(self.0.drain(..).map(|(id, key)| (id, outcome(key))));
+    }
+}
+
+#[test]
+fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_deadline_first() {
+    let rows = [row(None, Op::Fill, 7), row(None, Op::Fill, 1)];
+    for (cut_us, named) in [(1_000_000, "fill refused"), (1_050, "limit")] {
+        let filling = Bounds {
+            filling: true,
+            cut_us,
+            ..bounds(2, None)
+        };
+        let (mut now, mut samples) = (1_000, Vec::new());
+        let mut clock = || {
+            now += 10;
+            Some(now)
+        };
+        let ended = run(
+            &mut Paired(Vec::new()),
+            &mut clock,
+            (&rows, &CLASSES),
+            Mode::Closed { cycle: false },
+            filling,
+            &mut kept(&mut samples),
+        );
+        assert_eq!(ended.map_err(|cut| cut.what), Err(named.to_owned()));
+        let read: Vec<_> = (samples.iter())
+            .map(|sample| (sample.key, sample.outcome))
+            .collect();
+        assert_eq!(read, [(7, Outcome::Refused), (1, Outcome::Acked)]);
+    }
+}

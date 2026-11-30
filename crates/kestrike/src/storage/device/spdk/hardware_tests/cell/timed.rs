@@ -86,9 +86,6 @@ pub(crate) fn run(
             bytes: body(&flight.request),
             outcome,
         })?;
-        if bounds.filling && op == Op::Fill && outcome != Outcome::Acked {
-            return Err(Cut::new(format!("fill {}", outcome.word())));
-        }
         if (op, outcome) == (Op::Get, Outcome::Miss) {
             let fill = Request {
                 op: Op::Fill,
@@ -97,7 +94,8 @@ pub(crate) fn run(
             };
             answers.push_back((flight.intended_us, fill));
         }
-        Ok(())
+        let unfilled = bounds.filling && op == Op::Fill && outcome != Outcome::Acked;
+        Ok(unfilled.then(|| Cut::new(format!("fill {}", outcome.word()))))
     };
     let left = |at: u64, next: usize, answers: &VecDeque<(u64, Request)>| {
         bounds.until_us.is_none_or(|until| at < until)
@@ -154,9 +152,12 @@ pub(crate) fn run(
                 Some(outcome) => {
                     at = now()?;
                     served |= !matches!(outcome, Outcome::Refused | Outcome::Error);
-                    finish(flight, outcome, at, &mut answers)?;
+                    let unfilled = finish(flight, outcome, at, &mut answers)?;
                     if at >= bounds.cut_us {
                         return Err(Cut::new(bounds.cut));
+                    }
+                    if let Some(cut) = unfilled {
+                        return Err(cut);
                     }
                 }
                 None => flights.push(flight),
@@ -178,14 +179,19 @@ pub(crate) fn run(
         }
         ops.step(&mut ended);
         let end_us = now()?;
+        let mut unfilled = None;
         for (id, outcome) in ended.drain(..) {
             let Some(at) = flights.iter().position(|flight| flight.id == id) else {
                 return Err(Cut::new("an unknown operation ended"));
             };
-            finish(flights.swap_remove(at), outcome, end_us, &mut answers)?;
+            let cut = finish(flights.swap_remove(at), outcome, end_us, &mut answers)?;
+            unfilled = unfilled.or(cut);
         }
         if end_us >= bounds.cut_us {
             return Err(Cut::new(bounds.cut));
+        }
+        if let Some(cut) = unfilled {
+            return Err(cut);
         }
         if flights.is_empty() && !left(end_us, next, &answers) {
             return Ok(end_us);
