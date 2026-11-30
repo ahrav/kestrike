@@ -905,9 +905,14 @@ fn the_store_listing_reads_none_for_an_absent_store_alone() {
     fs::write(&store, b"a file").unwrap();
     let file = std::panic::catch_unwind(|| store_files(&state)).is_err();
     fs::remove_file(&store).unwrap();
-    std::os::unix::fs::symlink(&state, &store).unwrap();
+    let elsewhere = state.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::write(elsewhere.join("a"), b"one").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &store).unwrap();
     let link = std::panic::catch_unwind(|| store_files(&state)).is_err();
     fs::remove_file(&store).unwrap();
+    fs::remove_file(elsewhere.join("a")).unwrap();
+    fs::remove_dir(&elsewhere).unwrap();
     remove(&state);
     assert_eq!(absent, None);
     assert_eq!(empty, Some(Vec::new()));
