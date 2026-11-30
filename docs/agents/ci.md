@@ -437,9 +437,15 @@ when the step's test selection or the nightly pin changes.
   Activation replaces each `if:` with the heavy jobs' condition and moves both
   to `HEAVY_JOBS`; their summaries also report no coverage credit while pending.
 - Quarantine runs after preflight, independent of the workspace, as a
-  diagnostic outside the gate. The FIS controller suite,
-  `scripts/test-fis-controller.py`, runs in its own job outside the gate; a
-  pull request's author runs it locally.
+  diagnostic outside the gate. The FIS controller's process cases run in the
+  job `fis-controller` outside the gate, on the schedule and on dispatch
+  alone, as
+  `cargo test -p kestrike-tools --test tools -- --ignored fis_controller::`
+  with the workspace lane's profile values, and the job fails where that
+  filter passes no case. A pull request that changes the controller has its
+  author run that command on a Linux checkout under the pinned stable
+  toolchain (`STABLE` of the workflow's `env` block), with the host's
+  `python3` and `git` at `/usr/bin`, and see a nonzero count of passed cases.
 
 The Rust gate requires every selected lane except the advisory ASan lane to
 succeed and checks that unselected heavy lanes are skipped on pull requests and
@@ -543,18 +549,48 @@ the hardware harness self-tests, so live devices run only a revision whose
 fault matrix passed. All three jobs are outside the gate. The hardware job runs
 `scripts/hardware-lane.py sweep` over the roles `KESTRIKE_HARDWARE_ROLES`
 names from `scripts/hardware-profiles.json`; the FIS job runs
-`scripts/fis-controller.py campaign` over the profiles
+`bash scripts/tool.sh fis-controller campaign` over the profiles
 `KESTRIKE_FIS_PROFILES` names from `scripts/fis-profiles.json`, after the
-FIS controller suite succeeded in the completed attempt. A host's profiles
+FIS controller's process cases succeeded in the completed attempt. A host's profiles
 share one attachment mode, since its one volume admits one: the `single`
 profiles need Multi-Attach disabled, and the `-multi-attach` profiles need
 Multi-Attach enabled with exactly one settled attachment, the declared one.
-The FIS controller suite's fake AWS covers that guard; it is no hardware or
+The controller's cases with the `aws` stand-in cover that guard; they are no hardware or
 provider qualification. A campaign lists the other mode's profiles as unrun,
 so with the checked-in manifest the matrix is covered once the campaigns on
-hosts of each mode together leave every profile with a HELD receipt. Each
-script's header
+hosts of each mode together leave every profile with a HELD receipt. The
+header of `scripts/hardware-lane.py`
 states its envelope, custody markers, exit codes, and operator procedure.
+
+The FIS controller's `episode` exits 0 for HELD, 1 for DISPROVEN or
+INCONCLUSIVE, 2 for INVALID or rejected input, 4 when the case left custody
+held or the custody marker could not be written or removed, and 5 when
+interrupted. Both commands exit 4 before any call while a custody marker under
+`--custody` holds the host or another controller or sweep holds the host's
+reservation. `campaign` exits 2 for rejected input, else with the most severe
+episode's code, held custody first, and starts no profile after one that left
+custody held, was interrupted or left its fault's end unconfirmed. The
+launcher's own failure exits 127, and a panic that leaves the controller's
+entry exits 101 with one line. Before the template's creation the controller
+writes the custody marker `<custody>/fis-<episode>.json`, which names the
+creation's tag and the start's token. It removes the marker once the template
+is confirmed gone, the experiment ended and the volume reads ok, or when no
+start was requested; otherwise the marker holds across reboots while the
+fault's end or the template is in doubt, and for the current boot while only
+the case's custody is unknown. A HELD verdict is the episode's result, and a
+held host is one a marker or the reservation holds. The controller reads the
+volumes' attachments at discrete times, so the operator contract's volumes are
+disposable ones that only the controller's role may attach or detach, which the
+account's IAM policy holds through the fault.
+
+The campaign supervisor's episode starts `bash <--fis> fis-controller episode`
+with the controller's options, so `--fis` names the launcher,
+`scripts/tool.sh` by default; a sweep and a fleet still start `python3` with
+the lane. The launcher's build, where one is due, runs inside `--wall`, and a
+stop of the supervisor during that build ends `bash` and records the run as
+Held, which takes a disposition. Building the tool before the run
+(`bash scripts/tool.sh fis-controller --help`) leaves the episode's time to the
+controller.
 
 The manifest holds three platform rows: `x86_64-nitro-ebs` and one aarch64
 row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and
@@ -867,7 +903,7 @@ campaign through `scripts/hit-gate.py` and a fault-injection episode's lane
 receipt through `scripts/hardware-lane.py`. A HELD episode verifies only when
 it names the SHA-256 of that lane receipt, the digest of its pinned profile
 row and the SHA-256 of the pinned `scripts/fis-profiles.json` bytes, which
-`scripts/fis-controller.py` records in a credited episode, and when
+`crates/kestrike-tools/src/fis_controller/` records in a credited episode, and when
 the lane receipt's observed events witness the fault window the episode names:
 a timeout after the controller's fault-start mark, then restored bytes after
 its fault-end mark or the named stop under the fault. The episode's status and

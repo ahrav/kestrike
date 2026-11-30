@@ -1197,23 +1197,33 @@ jobs:
           retention-days: ${{ job.status == 'success' && 14 || 90 }}
           if-no-files-found: error
 
-  # The FIS controller suite runs its fakes for about seven minutes, a long test by the lane admission rule, so it
-  # runs on the schedule and on dispatch after the workspace, in a job of its own that no lane needs and the gate
-  # leaves outside, as the quarantine lane is: a failure here is diagnostic and holds back no other lane. A pull
-  # request's author runs the suite locally.
   fis-controller:
     if: >-
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch'
     needs: workspace
     runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: FIS controller tests
-        run: python3 scripts/test-fis-controller.py
+      - name: Pinned toolchains
+        run: >-
+          exec timeout --kill-after=60s 10m
+          bash scripts/rust-lane.sh toolchains
+      - name: FIS controller process cases
+        env:
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: |
+          set -o pipefail
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          timeout --kill-after=60s 15m \
+            cargo "+$STABLE" test -p kestrike-tools --test tools -- --ignored fis_controller:: 2>&1 | tee "$log"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed;' "$log" \
+            || { echo "the filter fis_controller:: ran no process case" >&2; exit 1; }
 
   rust-gate:
     if: always() && (github.event_name != 'pull_request' || !cancelled())
