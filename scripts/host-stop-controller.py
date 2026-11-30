@@ -1377,7 +1377,11 @@ def main(argv=None, call=aws_cli, clock=time.time, sleep=time.sleep, elapsed=tim
     except Refusal as error:
         say(f"host-stop-controller: refused: {error}" + ("" if error.written else "; nothing written"), err=True)
     except Interrupted as interrupted:
-        say(f"host-stop-controller: signal {interrupted} before any mark; nothing written", err=True)
+        # A signal raises to here only from `run` before it makes `injection/` and from `seal` before its mark's write
+        # is held, both after the arguments are read.
+        end = ("before the seal's mark; collected.json is unwritten and the run's marks stand as they were"
+               if args.command == "seal" else "before any mark; nothing written")
+        say(f"host-stop-controller: signal {interrupted} {end}", err=True)
     except Exception as error:
         written = f"marks written: {controller.written}" if controller.written else "nothing written"
         say(f"host-stop-controller: {type(error).__name__}: {error}; {written}", err=True)

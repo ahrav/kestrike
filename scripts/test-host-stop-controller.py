@@ -2915,7 +2915,8 @@ class Judged(Case):
             return real(name, rel, dir_fd)
         self.patch(hsc, "synced", signalled)
         self.assertEqual(self.seal(root), 2, self.output)
-        self.assertIn("signal SIGTERM", self.output)
+        self.assertIn("signal SIGTERM before the seal's mark; collected.json is unwritten and the run's marks stand as "
+                      "they were", self.output)
         self.assertFalse((root / "injection" / "collected.json").exists())
         hsc.unlock(hsc.lock(root / "injection"))
 
@@ -2942,7 +2943,8 @@ class Judged(Case):
             return real(controller)
         self.patch(hsc.Controller, "hold", signalled)
         self.assertEqual(self.seal(root), 2, self.output)
-        self.assertIn("signal SIGTERM", self.output)
+        self.assertIn("signal SIGTERM before the seal's mark; collected.json is unwritten and the run's marks stand as "
+                      "they were", self.output)
         self.assertFalse((root / "injection" / "collected.json").exists())
         hsc.unlock(hsc.lock(root / "injection"))
 
