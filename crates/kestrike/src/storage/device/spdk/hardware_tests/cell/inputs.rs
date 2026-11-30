@@ -336,8 +336,9 @@ impl Workload {
     }
 
     pub(crate) fn held(&self, shape: &Shape) -> Result<(), String> {
-        let held =
-            (shape.large_objects()).map_err(|error| format!("KESTRIKE_CELL_BYTES: {error}"))?;
+        let named = |error: String| format!("KESTRIKE_CELL_BYTES: {error}");
+        shape.prefix().map_err(named)?;
+        let held = shape.large_objects().map_err(named)?;
         let records = self.object_bytes.iter().zip(&self.metadata_bytes);
         let weighed = records
             .zip(&self.weights)

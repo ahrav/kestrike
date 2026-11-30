@@ -749,3 +749,35 @@ fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
     let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
     assert_eq!(filling, Err(refused.to_owned()));
 }
+
+#[test]
+fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
+    let small = changed(
+        "\"object_bytes\":[4096,1048576]",
+        "\"object_bytes\":[4096,200000]",
+    );
+    let small = small.replacen(
+        "\"large_object_bytes\":1048576",
+        "\"large_object_bytes\":200000",
+        1,
+    );
+    let small = small.replacen(
+        "\"requests_per_second\":3",
+        "\"requests_per_second\":500",
+        1,
+    );
+    let workload = Workload::parse(small.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
+    assert_eq!(plan.shape.large_objects(), Ok(0));
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let (load, saturation) = ([1; 8], [(7, 1); 8]);
+    let opened = |new: u64| -> Vec<(u64, usize)> {
+        let hits = (0..1500 - new).map(|at| (at % 8, 1));
+        hits.chain((0..new).map(|at| (8 + at, 1))).collect()
+    };
+    let fitting = workload.sized(&plan, &taped(&load, 500, &opened(200), &saturation));
+    assert_eq!(fitting.unwrap().shape.keys, 208);
+    let filling = workload.sized(&plan, &taped(&load, 500, &opened(1450), &saturation));
+    let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
+    assert_eq!(filling, Err(refused.to_owned()));
+}
