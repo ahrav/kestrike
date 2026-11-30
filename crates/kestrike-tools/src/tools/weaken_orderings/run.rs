@@ -27,7 +27,7 @@ use crate::process::{
 };
 use crate::production_text::blanked;
 use crate::python::{hexdigest, repr, returncode, str_of, truthy};
-use crate::text::text;
+use crate::text::{newlines, text};
 
 /// The paths whose difference from `HEAD` refuses a run: the tools crate, which holds the judgments the
 /// run makes, the build's configuration, the launcher and the workflow whose `STABLE` pin it builds
@@ -594,7 +594,9 @@ fn selection(
     let mut inexact = BTreeSet::new();
     for name in &files {
         let source = recorded(checked, &name.to_string()).map_err(Halt::failed)?;
-        scoped.originals.insert(name.clone(), source.text.clone());
+        scoped
+            .originals
+            .insert(name.clone(), newlines(source.text.clone()));
         scoped.digests.insert(name.clone(), source.digest.clone());
         if !source.exact {
             inexact.insert(name.clone());

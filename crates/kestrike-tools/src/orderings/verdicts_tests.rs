@@ -9,7 +9,7 @@ use crate::genmc::case::tests::{
     DEPARTURE, FREED, POSITIVE, POSITIVE_GRAPH, case_of, declaration, line_of, packaged, root,
     violation, violation_graph,
 };
-use crate::genmc::read_source;
+use crate::genmc::read_decoded;
 use crate::json::{Integer, Text, Value};
 use crate::orderings::sources::tests::loom_site;
 use crate::paths::tests::Scratch;
@@ -346,7 +346,7 @@ fn a_loom_kill_needs_the_named_assertion_at_its_location() {
     }
     assert_eq!(verdict(&failed(&at, named), None), Verdict::NoVerdict);
     let top = root();
-    let read = |path: &str| read_source(&top, path);
+    let read = |path: &str| read_decoded(&top, path);
     assert_eq!(
         loom_site(RUN_TEST, RUN_FAILURE, &read),
         Some((FILL_MODEL.to_owned(), 333))

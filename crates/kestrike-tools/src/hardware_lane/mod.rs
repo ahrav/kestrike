@@ -22,6 +22,7 @@
 //! The module's one effect is the read in [`read_manifest`] of the file its caller names.
 
 mod arguments;
+mod artifact;
 mod constants;
 mod defects;
 mod error;
@@ -30,6 +31,7 @@ mod record;
 mod shape;
 
 pub use arguments::{PLATFORM_NAMED_BY, episode_name, finite_seconds, platform_refusal};
+pub use artifact::artifact_name;
 pub use constants::{
     CASE_KEYS, CHANNEL, CONTROLLER_SECONDS, CUSTODY_DIR, DISPOSITIONS, ENVELOPE_FIELDS,
     ENVIRONMENT_NAME, EPISODE_NAME, HELD, IDENTITY_LINES, INTERRUPTED, MANIFEST, OBSERVED,
