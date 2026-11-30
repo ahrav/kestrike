@@ -2161,7 +2161,34 @@ impl Fleet<'_> {
         }
     }
 
+    /// Under [`Plant::BlockerKept`], once the planted cell carries `VolumeImpaired` or `CorrelatedHold`: a survey
+    /// whose row of the cell's shard names another blocker or none takes the carried blocker and its state on that
+    /// row and loses the shard's steps, so the fleet collects a row that never clears the blocker and the actuation
+    /// repairs nothing of the shard.
+    fn plant_kept_blocker(&mut self, survey: &mut Survey) {
+        let super::Profile::Hostile(Plant::BlockerKept, at) = self.config.profile else {
+            return;
+        };
+        let Some(cell) = self.cells.get(at as usize) else {
+            return;
+        };
+        let state = match cell.blocker {
+            Some(Blocker::VolumeImpaired) => ShardState::VolumeImpaired,
+            Some(Blocker::CorrelatedHold) => ShardState::ReplacementHeld,
+            _ => return,
+        };
+        let (shard, kept) = (cell.placement.shard, cell.blocker);
+        let mut rows = survey.status.shards.iter_mut();
+        let Some(row) = rows.find(|row| row.shard == shard && row.blocker != kept) else {
+            return;
+        };
+        (row.state, row.blocker) = (state, kept);
+        survey.plan.steps.retain(|step| step.shard() != shard);
+        self.planted = true;
+    }
+
     fn plant_survey(&mut self, survey: &mut Survey) {
+        self.plant_kept_blocker(survey);
         if self.config.planted(Plant::DetachWithheld) && self.zone_log.returned {
             let detaching = |step: &Step| matches!(step, Step::Detach { .. });
             let before = survey.plan.steps.len();
