@@ -4,9 +4,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use super::json::{self, Field, Value};
-use super::ops::Class;
+use super::ops::{Class, Request};
 use super::owner::Shape;
 use super::phases::Plan;
+use super::tape::Tape;
+use super::timed::Row;
 
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
@@ -298,10 +300,7 @@ impl Workload {
         self.volume_gib << 30
     }
 
-    /// The plan of a run: a key for each object of the population and for each row of the open section, which bounds that section's misses.
     pub(crate) fn plan(&self, run: &str, bytes: u64, limit_us: u64) -> Option<Plan> {
-        let rows =
-            (self.requests_per_second).checked_mul(self.steady_s.max(self.restart_span_s))?;
         let classes = (self.metadata_bytes.iter().zip(&self.object_bytes))
             .map(|(&metadata, &body)| {
                 Some(Class {
@@ -313,7 +312,7 @@ impl Workload {
         Some(Plan {
             shape: Shape {
                 bytes,
-                keys: self.population_objects.checked_add(rows)?,
+                keys: self.population_objects,
                 classes,
                 concurrency: self.concurrency,
             },
@@ -326,6 +325,66 @@ impl Workload {
             refill_cap_s: self.refill_cap_s,
             limit_us,
             samples_limit: super::samples::FILE_LIMIT,
+        })
+    }
+
+    /// `sized` budgets one key per population object plus one per new key of the tape's open section.
+    pub(crate) fn sized(&self, plan: &Plan, tape: &Tape) -> Result<Plan, String> {
+        let population = self.population_objects;
+        let classes = plan.shape.classes.len();
+        let rows = (self.requests_per_second)
+            .checked_mul(self.steady_s.max(self.restart_span_s))
+            .ok_or("the tape: the open section's rows")?;
+        let counts = [&tape.load, &tape.open, &tape.saturation].map(|rows| rows.len() as u64);
+        if counts != [population, rows, population] || tape.rate != self.requests_per_second {
+            return Err(format!(
+                "the tape: sections of {counts:?} rows at rate {}, and the workload gives {:?} at rate {}",
+                tape.rate,
+                [population, rows, population],
+                self.requests_per_second
+            ));
+        }
+        let fills =
+            |(at, row): (usize, &Row)| row.request.key == at as u64 && row.request.class < classes;
+        if let Some(at) = tape.load.iter().enumerate().position(|row| !fills(row)) {
+            return Err(format!(
+                "the tape: load row {at} is not the fill of key {at} in a class"
+            ));
+        }
+        let filled = |request: &Request| {
+            let row = usize::try_from(request.key)
+                .ok()
+                .and_then(|at| tape.load.get(at));
+            row.is_some_and(|row| row.request.class == request.class)
+        };
+        let mut misses = 0u64;
+        for (at, row) in tape.open.iter().enumerate() {
+            let new = population.checked_add(misses) == Some(row.request.key);
+            if new && row.request.class < classes {
+                misses += 1;
+            } else if !filled(&row.request) {
+                return Err(format!(
+                    "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor the next new key",
+                    row.request.key, row.request.class
+                ));
+            }
+        }
+        if let Some(at) = tape.saturation.iter().position(|row| !filled(&row.request)) {
+            return Err(format!(
+                "the tape: saturation row {at} reads no filled key in its class"
+            ));
+        }
+        let keys = population
+            .checked_add(misses)
+            .ok_or("the tape: the key count")?;
+        let shape = Shape {
+            keys,
+            ..plan.shape.clone()
+        };
+        shape.layout()?;
+        Ok(Plan {
+            shape,
+            ..plan.clone()
         })
     }
 }

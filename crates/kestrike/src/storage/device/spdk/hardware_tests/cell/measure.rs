@@ -646,6 +646,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
                 (&mut now, limit_us),
             );
             let ran = staged(tape, &mut now, limit_us, |tape| {
+                let plan = workload.sized(&plan, tape)?;
                 tenures(&inputs, &device.serial, &plan, tape)
             });
             concluded(ran, || release(&device.serial, &binder, limit_us))

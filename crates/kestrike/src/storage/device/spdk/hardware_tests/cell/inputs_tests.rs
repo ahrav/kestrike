@@ -8,6 +8,8 @@ use super::inputs::{Inputs, Workload};
 use super::measure::checked;
 use super::measure_tests::{WORKLOAD, variables};
 use super::owner_tests::Scratch;
+use super::phases_tests::TAPE;
+use super::tape::Tape;
 
 fn fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
@@ -120,6 +122,113 @@ fn refused(from: &str, to: &str) -> String {
 }
 
 const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+fn taped(load: &[usize], rate: u64, open: &[(u64, usize)], saturation: &[(u64, usize)]) -> Tape {
+    let mut text =
+        format!("{{\"form\":1,\"kind\":\"made\",\"seed\":6,\"workload_sha256\":\"{ZEROS}\"}}\n");
+    text += &format!("{{\"section\":\"load\",\"rows\":{}}}\n", load.len());
+    for (key, class) in load.iter().enumerate() {
+        text += &format!("[null,\"fill\",{key},{class},1]\n");
+    }
+    let rows = open.len();
+    text += &format!("{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}\n");
+    for (at, (key, class)) in open.iter().enumerate() {
+        let offset = at as u128 * 1_000_000 / u128::from(rate);
+        text += &format!("[{offset},\"get\",{key},{class},1]\n");
+    }
+    let rows = saturation.len();
+    text += &format!("{{\"section\":\"saturation\",\"rows\":{rows}}}\n");
+    for (key, class) in saturation {
+        text += &format!("[null,\"get\",{key},{class},1]\n");
+    }
+    Tape::parse(&text).unwrap()
+}
+
+#[test]
+fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    assert_eq!(plan.shape.keys, 8);
+    let golden = workload.sized(&plan, &Tape::parse(TAPE).unwrap()).unwrap();
+    assert_eq!(golden.shape.keys, 8 + 2);
+    let mut budget = golden.clone();
+    budget.shape.keys = 8;
+    assert_eq!(budget, plan);
+
+    let (load, saturation) = ([1; 8], [(7, 1); 8]);
+    let hits: Vec<(u64, usize)> = (0..9).map(|at| (at % 8, 1)).collect();
+    let none = workload
+        .sized(&plan, &taped(&load, 3, &hits, &saturation))
+        .unwrap();
+    assert_eq!(none, plan);
+    let mut one = hits.clone();
+    one[4] = (8, 0);
+    let sized = workload
+        .sized(&plan, &taped(&load, 3, &one, &saturation))
+        .unwrap();
+    assert_eq!(sized.shape.keys, 9);
+    let mut two = one.clone();
+    two[8] = (9, 1);
+    let sized = workload
+        .sized(&plan, &taped(&load, 3, &two, &saturation))
+        .unwrap();
+    assert_eq!(sized.shape.keys, 10);
+
+    let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":2000");
+    let busy = busy.replacen("\"steady_s\":2", "\"steady_s\":300", 1);
+    let busy = busy.replacen("\"miss_share\":0.25", "\"miss_share\":0", 1);
+    let workload = Workload::parse(busy.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    assert_eq!(plan.shape.keys, 8);
+    let hits: Vec<(u64, usize)> = (0..600_000).map(|at| (at % 8, 1)).collect();
+    let sized = workload
+        .sized(&plan, &taped(&load, 2000, &hits, &saturation))
+        .unwrap();
+    assert_eq!(sized, plan);
+    assert_eq!(sized.shape.layout(), plan.shape.layout());
+}
+
+#[test]
+fn a_tape_of_other_rows_than_the_workloads_is_refused() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let (load, saturation) = ([1, 0, 1, 1, 1, 1, 1, 1], [(7, 1); 8]);
+    let hits: Vec<(u64, usize)> = (0..9)
+        .map(|at| (at % 8, 1 - usize::from(at % 8 == 1)))
+        .collect();
+    let whole = taped(&load, 3, &hits, &saturation);
+    assert_eq!(workload.sized(&plan, &whole), Ok(plan.clone()));
+    let refused = |change: &dyn Fn(&mut Tape)| {
+        let mut tape = whole.clone();
+        change(&mut tape);
+        workload.sized(&plan, &tape).unwrap_err()
+    };
+    let dimensions = "the tape: sections of";
+    assert!(refused(&|tape| tape.load.truncate(7)).starts_with(dimensions));
+    assert!(refused(&|tape| tape.open.truncate(8)).starts_with(dimensions));
+    assert!(refused(&|tape| tape.open.push(tape.open[0])).starts_with(dimensions));
+    assert!(refused(&|tape| tape.saturation.truncate(7)).starts_with(dimensions));
+    assert!(refused(&|tape| tape.rate = 4).starts_with(dimensions));
+    let load = "the tape: load row 2 ";
+    assert!(refused(&|tape| tape.load[2].request.key = 3).starts_with(load));
+    assert!(refused(&|tape| tape.load[2].request.class = 2).starts_with(load));
+    let open = "the tape: open row 4 ";
+    assert!(refused(&|tape| tape.open[4].request.key = 9).starts_with(open));
+    assert!(refused(&|tape| tape.open[4].request.class = 0).starts_with(open));
+    assert!(refused(&|tape| tape.open[4].request.class = 2).starts_with(open));
+    let new = |tape: &mut Tape, at: usize, class: usize| {
+        (tape.open[at].request.key, tape.open[at].request.class) = (8, class);
+    };
+    assert!(refused(&|tape| new(tape, 4, 2)).starts_with(open));
+    let again = |tape: &mut Tape| {
+        new(tape, 2, 0);
+        new(tape, 4, 0);
+    };
+    assert!(refused(&again).starts_with(open));
+    let saturation = "the tape: saturation row 5 ";
+    assert!(refused(&|tape| tape.saturation[5].request.key = 8).starts_with(saturation));
+    assert!(refused(&|tape| tape.saturation[5].request.class = 0).starts_with(saturation));
+}
 
 #[test]
 fn a_workload_file_reads_in_each_form_the_tape_generator_reads() {
