@@ -750,6 +750,44 @@ fn a_recorded_local_device_is_invalid_with_nothing_described_or_started() {
     }
 }
 
+/// During template creation, the mappings file changes to identify a local NVMe device for the same
+/// volume. The check before the start rereads the file and rejects the target as INVALID; the
+/// controller records the template ID and leaves the status at NOT_STARTED.
+#[test]
+fn a_record_that_turns_local_behind_the_template_s_creation_is_refused_ahead_of_the_start() {
+    let mut scene = Scene::new("local-behind-creation", "fis-read-latency");
+    let eligible = volume(&[]);
+    scene.replies(vec![
+        describes(&eligible),
+        describes(&eligible),
+        create(Some(CREATED), 1.0),
+    ]);
+    scene.ready_at(T0 + 0.01, 1);
+    scene.plane.clock.post_at(
+        T0 + 0.75,
+        scene.path("mappings"),
+        Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
+    );
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        ran.verdict(),
+        (
+            "INVALID".to_owned(),
+            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume".to_owned()
+        )
+    );
+    assert_eq!(
+        scene.calls(),
+        [DESCRIBE, DESCRIBE, CREATE],
+        "the record was refused with nothing described behind the creation and nothing started"
+    );
+    assert_eq!(ran.text("template_id"), "EXT1");
+    assert_eq!(ran.status(), "NOT_STARTED");
+    assert!(ran.started, "the case had started");
+    assert_eq!(ran.requested_ns, None, "no start was requested");
+}
+
 /// The case starts with the lane's words, the five variables, the reservation and its output in
 /// `fis-<episode>.case.log`, truncated at the start; the launch identity names the lane profile and
 /// role, the episode, the checkout's revision and the mappings file's facts; the run's deadline is
