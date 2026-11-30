@@ -213,14 +213,16 @@ fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
     let crc = Crc32c::detect();
     let old = match zeroed {
         true => vec![0; UNIT_LEN],
-        false => packed(1, &[Record::Insert(wide(3, 40, 2))])[0].to_vec(),
+        false => packed(1, &[Record::Insert(wide(3, 40, 200))])[0].to_vec(),
     };
-    let new = packed(
-        9,
-        &[Record::Insert(wide(0, 0, 3)), Record::Insert(wide(1, 8, 1))],
-    )[0]
-    .to_vec();
+    let new = packed(9, &[Record::Insert(wide(0, 0, 200))])[0].to_vec();
+    assert_ne!(
+        old[1024..1536],
+        new[1024..1536],
+        "the images differ past their first sector"
+    );
     let mut seen = [0; 2];
+    let mut refused = None;
     for mix in 0..MIXES {
         let torn = landing(&old, &new, mix);
         for (lsn, image) in [(1, &old), (9, &new)] {
@@ -232,15 +234,23 @@ fn delta_matrix(zeroed: bool) -> Result<[u32; 2], String> {
                 {
                     seen[1] += 1
                 }
-                other => {
+                Ok(_) => {
                     return Err(format!(
-                        "a torn delta landing decoded as a block: landing {mix} read at LSN {lsn}: {other:?}"
+                        "a torn delta landing decoded as a block: landing {mix} read at LSN {lsn}"
+                    ));
+                }
+                Err(other) => {
+                    refused.get_or_insert(format!(
+                        "a delta landing met another refusal: landing {mix} read at LSN {lsn}: {other:?}"
                     ));
                 }
             }
         }
     }
-    Ok(seen)
+    match refused {
+        Some(refused) => Err(refused),
+        None => Ok(seen),
+    }
 }
 
 fn first_sector_splits() -> Result<u32, String> {
