@@ -2,7 +2,8 @@
 //! at its commit.
 //!
 //! [`admit_hosts`] reads the outcome file each host names, and [`registration`] reads blobs through the
-//! caller's `held`.
+//! caller's `held`. The checks read each [`Object`] as a set of keys, so each object they are given
+//! must hold each key once.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -56,6 +57,8 @@ pub fn campaign_id(
     Ok(text!("measure-", id))
 }
 
+/// The shape of a revision and of a baseline: `commit` names a full commit id, `patch_sha256` a
+/// digest, and the object has exactly those two keys.
 pub fn is_revision(value: &Value) -> bool {
     let Value::Object(members) = value else {
         return false;
@@ -178,9 +181,13 @@ fn cell_shape(cell: &Value) -> bool {
     let named = ["class", "field", "stratum", "evidence", "host"]
         .iter()
         .all(|key| cell.get(key).is_some_and(text));
-    let (true, Some(evidence), Value::Object(header_kinds)) =
-        (named, cell.get("evidence"), &*HEADER)
-    else {
+    if !named {
+        return false;
+    }
+    let Some(evidence) = cell.get("evidence") else {
+        return false;
+    };
+    let Value::Object(header_kinds) = &*HEADER else {
         return false;
     };
     let held = |key: &Text| matches!(header_kinds.get_text(key), Some(Value::Array(kinds)) if kinds.contains(evidence));
@@ -310,7 +317,11 @@ impl<'a> Host<'a> {
             ))
         };
         let Value::Object(members) = host else {
-            return Err(off("object"));
+            return Err(Refusal::fault(text!(
+                "the campaign's host at index ",
+                at,
+                " is no object"
+            )));
         };
         let named = |key: &str| match members.get(key) {
             Some(Value::String(name)) => Ok(name),
@@ -336,11 +347,9 @@ impl<'a> Host<'a> {
     }
 }
 
-struct Entry<'a> {
-    id: &'a Text,
-    instance: &'a Text,
-    cpu_family: &'a Text,
-    clock: &'a Text,
+struct Entry<'h, 'a> {
+    host: &'h Host<'a>,
+    digest: Option<&'a Text>,
     reasons: Vec<Text>,
 }
 
@@ -349,12 +358,12 @@ struct Entry<'a> {
 /// passed, and `family` is the header's `cpu_family`, null while undeclared.
 ///
 /// A host's own reasons come first, in order: jobs and physical cores that are not both integers from
-/// 1, or more jobs than cores; a declared `family` other than the host's under [`equal`]; and the
-/// problem [`evidence_problem`] gives for the host's `outcome`. A second pass adds at most one reason
-/// per host, from the first pass's reasons and digests: a CPU family with other than one reference
-/// host, a reference host with a reason of its own, or an outcome digest other than the reference's.
-/// Each host's outcome file receives one read, in list order. A later host with an earlier host's `id`
-/// replaces that host's entry at the entry's position and replaces the digest under that `id`.
+/// 1 to 2⁶⁴ − 1, or more jobs than cores; a declared `family` other than the host's under [`equal`];
+/// and the problem [`evidence_problem`] gives for the host's `outcome`. A second pass adds at most one
+/// reason per host, from the first pass's reasons and digests: a CPU family with other than one
+/// reference host, a reference host with a reason of its own, or an outcome digest other than the
+/// reference's. Each host's outcome file receives one read, in list order. A later host with an
+/// earlier host's `id` replaces that host's entry and digest at the entry's position.
 ///
 /// # Errors
 ///
@@ -368,45 +377,47 @@ pub fn admit_hosts(hosts: &[Value], family: &Value) -> Result<Object, Refusal> {
         .map(|(at, host)| Host::read(at, host))
         .collect::<Result<Vec<_>, _>>()?;
     let mut places: BTreeMap<&Text, usize> = BTreeMap::new();
-    let mut entries: Vec<Entry<'_>> = Vec::new();
-    let mut digests: BTreeMap<&Text, Option<&Text>> = BTreeMap::new();
+    let mut entries: Vec<Entry<'_, '_>> = Vec::new();
+    let mut place_of = Vec::with_capacity(hosts.len());
     for host in &hosts {
         let (reasons, digest) = own_reasons(host, family)?;
         let entry = Entry {
-            id: host.id,
-            instance: host.instance,
-            cpu_family: host.cpu_family,
-            clock: host.clock,
+            host,
+            digest,
             reasons,
         };
-        match places.get(host.id) {
-            Some(&at) => entries[at] = entry,
-            None => {
-                places.insert(host.id, entries.len());
-                entries.push(entry);
-            }
+        let at = *places.entry(host.id).or_insert(entries.len());
+        if at == entries.len() {
+            entries.push(entry);
+        } else {
+            entries[at] = entry;
         }
-        digests.insert(host.id, digest);
+        place_of.push(at);
     }
-    let alone: BTreeMap<&Text, bool> = entries
+    let alone: Vec<bool> = entries
         .iter()
-        .map(|entry| (entry.id, entry.reasons.is_empty()))
+        .map(|entry| entry.reasons.is_empty())
         .collect();
-    let mut references: BTreeMap<&Text, Vec<&Text>> = BTreeMap::new();
-    for host in hosts.iter().filter(|host| host.reference) {
-        references.entry(host.cpu_family).or_default().push(host.id);
+    let mut references: BTreeMap<&Text, Vec<(usize, &Text)>> = BTreeMap::new();
+    for (host, &at) in hosts.iter().zip(&place_of) {
+        if host.reference {
+            references
+                .entry(host.cpu_family)
+                .or_default()
+                .push((at, host.id));
+        }
     }
-    for host in &hosts {
+    for (host, &at) in hosts.iter().zip(&place_of) {
         let found = references
             .get(host.cpu_family)
             .map_or(&[][..], Vec::as_slice);
         let reason = match found {
-            [reference] if alone.get(reference) != Some(&true) => Some(text!(
+            [(first, reference)] if !alone[*first] => Some(text!(
                 "reference host ",
                 reference,
                 " is not admitted on its own"
             )),
-            [reference] if digests.get(host.id) != digests.get(reference) => Some(text!(
+            [(first, reference)] if entries[at].digest != entries[*first].digest => Some(text!(
                 "host ",
                 host.id,
                 "'s outcome digest differs from reference host ",
@@ -422,7 +433,7 @@ pub fn admit_hosts(hosts: &[Value], family: &Value) -> Result<Object, Refusal> {
                 " reference hosts, not one"
             )),
         };
-        if let (Some(reason), Some(&at)) = (reason, places.get(host.id)) {
+        if let Some(reason) = reason {
             entries[at].reasons.push(reason);
         }
     }
@@ -478,30 +489,38 @@ fn own_reasons<'a>(
     Ok((reasons, digest))
 }
 
-fn sha256_of(reference: &Value) -> Option<&Text> {
-    match reference {
-        Value::Object(members) => match members.get("sha256") {
-            Some(Value::String(sha256)) => Some(sha256),
-            _ => None,
-        },
+fn member_at<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(members) => members.get(key),
         _ => None,
     }
 }
 
-fn admissions(entries: Vec<Entry<'_>>) -> Object {
+fn text_at<'a>(value: &'a Value, key: &str) -> Option<&'a Text> {
+    match member_at(value, key) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+fn sha256_of(reference: &Value) -> Option<&Text> {
+    text_at(reference, "sha256")
+}
+
+fn admissions(entries: Vec<Entry<'_, '_>>) -> Object {
     let mut out = Object::new();
     for entry in entries {
         let admitted = entry.reasons.is_empty();
         let mut admission = Object::new();
-        admission.insert("instance", Value::String(entry.instance.clone()));
-        admission.insert("cpu_family", Value::String(entry.cpu_family.clone()));
-        admission.insert("clock", Value::String(entry.clock.clone()));
+        admission.insert("instance", Value::String(entry.host.instance.clone()));
+        admission.insert("cpu_family", Value::String(entry.host.cpu_family.clone()));
+        admission.insert("clock", Value::String(entry.host.clock.clone()));
         admission.insert(
             "reasons",
             Value::Array(entry.reasons.into_iter().map(Value::String).collect()),
         );
         admission.insert("admitted", Value::Bool(admitted));
-        out.insert(entry.id.clone(), Value::Object(admission));
+        out.insert(entry.host.id.clone(), Value::Object(admission));
     }
     out
 }
@@ -566,27 +585,13 @@ pub fn registration(
 }
 
 fn commit_of(campaign: &Value) -> Option<&Text> {
-    let Value::Object(campaign) = campaign else {
-        return None;
-    };
-    let Some(Value::Object(revision)) = campaign.get("revision") else {
-        return None;
-    };
-    match revision.get("commit") {
-        Some(Value::String(commit)) => Some(commit),
-        _ => None,
-    }
+    text_at(member_at(campaign, "revision")?, "commit")
 }
 
 fn pin_of<'a>(campaign: &'a Value, kind: &str) -> Option<(&'a Integer, &'a Text)> {
-    let Value::Object(campaign) = campaign else {
-        return None;
-    };
-    let Some(Value::Object(pin)) = campaign.get(kind) else {
-        return None;
-    };
-    match (pin.get("version"), pin.get("sha256")) {
-        (Some(Value::Integer(version)), Some(Value::String(sha256))) => Some((version, sha256)),
+    let pin = member_at(campaign, kind)?;
+    match (member_at(pin, "version"), text_at(pin, "sha256")) {
+        (Some(Value::Integer(version)), Some(sha256)) => Some((version, sha256)),
         _ => None,
     }
 }

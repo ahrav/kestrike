@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::json;
+use crate::measurement_frame::edits_support::string;
 use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::Scratch;
 
@@ -31,13 +32,6 @@ fn recorded(name: &str) -> &'static Value {
 
 fn rows(name: &str) -> &'static [Value] {
     items(recorded(name))
-}
-
-fn string(value: &Value) -> &Text {
-    match value {
-        Value::String(text) => text,
-        other => panic!("a text, not {other:?}"),
-    }
 }
 
 fn word(value: &Value) -> &str {
@@ -254,11 +248,25 @@ fn each_way_alone(key: &str) {
         "{key}: {taken} taken, {refused} refused"
     );
     let named = format!("the campaign's ['{key}'] are off their types");
+    let mut kept = 0;
     for row in rows("check_shape").iter().map(items) {
         if alone(&row[0]) && row[1] != Value::Null {
             assert!(word(&row[1]).starts_with(&named), "{row:?}");
         }
+        let dropped = matches!(items(&row[0]), [edit] if items(&items(edit)[0]).len() == 1
+            && members(&items(edit)[1]).get("drop").is_some());
+        if alone(&row[0]) && row[1] == Value::Null && !dropped {
+            kept += 1;
+        }
     }
+    assert!(kept >= 1, "{key}: a value edit of the key is taken");
+}
+
+#[test]
+fn the_shape_table_tests_each_campaign_key_once() {
+    let mut keys: Vec<&str> = SHAPES.iter().map(|&(key, _)| key).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, CAMPAIGN_KEYS);
 }
 
 #[test]
@@ -426,45 +434,36 @@ fn lists_at_their_bounds_are_taken_and_one_past_is_refused() {
     assert_eq!(shaped(|edits| *edits == positions(5)), (0, 1));
 }
 
-fn placed(value: &Value, place: &Text) -> Value {
+fn map_texts(value: &Value, leaf: &dyn Fn(&Text) -> Text) -> Value {
     match value {
-        Value::String(text) => Value::String(text.replace(&Text::from("<dir>"), place)),
-        Value::Array(list) => Value::Array(list.iter().map(|item| placed(item, place)).collect()),
+        Value::String(text) => Value::String(leaf(text)),
+        Value::Array(list) => Value::Array(list.iter().map(|item| map_texts(item, leaf)).collect()),
         Value::Object(object) => {
-            let mut placed_object = Object::new();
+            let mut mapped = Object::new();
             for (key, member) in object.iter() {
-                placed_object.insert(key.clone(), placed(member, place));
+                mapped.insert(key.clone(), map_texts(member, leaf));
             }
-            Value::Object(placed_object)
+            Value::Object(mapped)
         }
         other => other.clone(),
     }
 }
 
+fn placed(value: &Value, place: &Text) -> Value {
+    map_texts(value, &|text| text.replace(&Text::from("<dir>"), place))
+}
+
 /// `normalized` replaces `place` with `<dir>` in each text and truncates it after the first
 /// `is unreadable: `, where the system's reason follows.
 fn normalized(value: &Value, place: &Text) -> Value {
-    match value {
-        Value::String(text) => {
-            let shown = text.replace(place, &Text::from("<dir>")).to_string();
-            let marker = "is unreadable: ";
-            Value::String(Text::from(match shown.find(marker) {
-                Some(at) => &shown[..at + marker.len()],
-                None => shown.as_str(),
-            }))
-        }
-        Value::Array(list) => {
-            Value::Array(list.iter().map(|item| normalized(item, place)).collect())
-        }
-        Value::Object(object) => {
-            let mut shown = Object::new();
-            for (key, member) in object.iter() {
-                shown.insert(key.clone(), normalized(member, place));
-            }
-            Value::Object(shown)
-        }
-        other => other.clone(),
-    }
+    map_texts(value, &|text| {
+        let shown = text.replace(place, &Text::from("<dir>")).to_string();
+        let marker = "is unreadable: ";
+        Text::from(match shown.find(marker) {
+            Some(at) => &shown[..at + marker.len()],
+            None => shown.as_str(),
+        })
+    })
 }
 
 /// `Outcomes` owns a fresh scratch directory whose `outcomes` subdirectory holds the recorded files
@@ -706,6 +705,11 @@ fn a_family_with_other_than_one_reference_gives_the_count_reason() {
         "a family without a reference",
         &["CPU family g3 has 0 reference hosts, not one"],
     );
+    let first = reasons("two references, the first with a reason");
+    let count = "CPU family g4 has 2 reference hosts, not one";
+    assert_eq!(first[0].1.len(), 2);
+    assert_eq!(first[0].1[1], count);
+    assert_eq!(first[1].1, [count]);
     admitted("a reference alone");
 }
 
@@ -753,6 +757,27 @@ fn a_later_host_with_an_earlier_id_replaces_its_entry_in_place() {
     ] {
         assert_eq!(reasons(label), [("h1".to_owned(), Vec::new())], "{label}");
     }
+    h2_alone(
+        "an id twice, a later digest differs",
+        &["host h2's outcome digest differs from reference host h1's"],
+    );
+    let count = "CPU family g4 has 0 reference hosts, not one".to_owned();
+    assert_eq!(
+        reasons("an id twice, no reference"),
+        [("h1".to_owned(), vec![count.clone(), count])]
+    );
+    let across = reasons("an id twice across families");
+    assert_eq!(
+        across,
+        [
+            (
+                "h1".to_owned(),
+                vec!["CPU family g3 has 0 reference hosts, not one".to_owned()]
+            ),
+            ("h2".to_owned(), Vec::new())
+        ],
+        "the second pass reads the reference's reasons as the first pass left them"
+    );
     let order: Vec<String> = reasons("the reference second")
         .into_iter()
         .map(|(id, _)| id)
@@ -769,7 +794,8 @@ fn a_later_host_with_an_earlier_id_replaces_its_entry_in_place() {
 }
 
 /// `Opens` reads the inotify queue of one directory, which records each open and each close of a
-/// file read there; the close between two opens of one file keeps the queue from merging them.
+/// file read there. The close between two sequential opens of one file keeps the queue from merging
+/// them.
 struct Opens(File);
 
 impl Opens {
@@ -805,19 +831,22 @@ impl Opens {
                 Err(error) => panic!("the watch's queue reads: {error}"),
             };
             assert!(read > 0, "the watch's queue ended");
+            let head = std::mem::size_of::<libc::inotify_event>();
             let mut at = 0;
             while at < read {
                 let field = |offset: usize| {
                     let bytes = &records[at + offset..at + offset + 4];
                     u32::from_ne_bytes(bytes.try_into().expect("four bytes"))
                 };
-                let (mask, length) = (field(4), field(12) as usize);
-                let name = &records[at + 16..at + 16 + length];
+                let mask = field(std::mem::offset_of!(libc::inotify_event, mask));
+                let length = usize::try_from(field(std::mem::offset_of!(libc::inotify_event, len)))
+                    .expect("a name length fits in usize");
+                let name = &records[at + head..at + head + length];
                 if mask & libc::IN_OPEN != 0 {
                     let end = name.iter().position(|&byte| byte == 0).unwrap_or(length);
                     names.push(String::from_utf8_lossy(&name[..end]).into_owned());
                 }
-                at += 16 + length;
+                at += head + length;
             }
         }
     }
@@ -855,10 +884,14 @@ fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
     assert_eq!(opened_by("a reference alone"), ["a"]);
     let off_shape = rows("admit_hosts_off_shape");
     assert_eq!(off_shape.len(), 14);
+    let mut carried = 0;
     for row in off_shape {
-        let [hosts, family, _] = items(row) else {
+        let [hosts, family, script] = items(row) else {
             panic!("a row of hosts, a family and the script's outcome, not {row:?}");
         };
+        if members(script).get("admitted").is_some() {
+            carried += 1;
+        }
         let outcomes = Outcomes::new();
         let mut opens = Opens::of(outcomes.path());
         let fault = outcomes
@@ -867,6 +900,20 @@ fn a_host_off_the_shape_is_a_fault_before_any_outcome_file_is_opened() {
         assert_eq!(fault.kind(), Kind::Fault, "{fault}");
         assert_eq!(opens.opened(), Vec::<String>::new(), "{row:?}");
     }
+    assert_eq!(
+        carried, 7,
+        "the rows on which the script carries a value on"
+    );
+    let [hosts, family, _] = items(&off_shape[1]) else {
+        panic!("a row of hosts, a family and the script's outcome");
+    };
+    let fault = Outcomes::new()
+        .admit(hosts, family)
+        .expect_err("a host that is no object is a fault");
+    assert_eq!(
+        fault.sentence().to_string(),
+        "the campaign's host at index 1 is no object"
+    );
 }
 
 #[test]
@@ -1066,33 +1113,42 @@ fn a_version_in_a_reason_is_written_in_decimal() {
 fn a_campaign_off_the_shape_is_a_fault() {
     let off_shape = rows("registration_off_shape");
     assert_eq!(off_shape.len(), 12);
+    let mut carried = 0;
     for row in off_shape {
-        let [edits, table, _, _] = items(row) else {
+        let [edits, table, script, _] = items(row) else {
             panic!("a row of edits, a table, the script's outcome and its reads, not {row:?}");
         };
         let (found, reads) = registered(edits, table);
         let refused = members(table)
             .iter()
             .any(|(_, op)| members(op).get("refused").is_some());
+        let script = members(script).get("reasons");
         if refused {
-            let [_, _, script, _] = items(row) else {
-                panic!("a row of four members");
-            };
-            let reasons = items(
-                members(script)
-                    .get("reasons")
-                    .expect("the script's reasons"),
-            );
+            let reasons = items(script.expect("the script's reasons"));
             let reasons: Vec<&Text> = reasons.iter().map(string).collect();
             let found = found.expect("a refused read is a reason");
             assert_eq!(found.iter().collect::<Vec<_>>(), reasons, "{row:?}");
             continue;
+        }
+        if script.is_some() {
+            carried += 1;
         }
         let fault = found.expect_err("a campaign off the shape is a fault");
         assert_eq!(fault.kind(), Kind::Fault, "{row:?}: {fault}");
         let commitless = first_keys(edits) == [Some("revision")];
         assert_eq!(reads.len(), if commitless { 0 } else { 3 }, "{row:?}");
     }
+    assert_eq!(carried, 4, "the rows on which the script gives reasons");
+    let [edits, table, ..] = items(&off_shape[1]) else {
+        panic!("a row of edits and a table");
+    };
+    let fault = registered(edits, table)
+        .0
+        .expect_err("a revision of 5 is a fault");
+    assert_eq!(
+        fault.sentence().to_string(),
+        "the campaign's revision holds no text commit"
+    );
     assert_eq!(
         outcome("all held").expect("the reasons"),
         Vec::<String>::new()
