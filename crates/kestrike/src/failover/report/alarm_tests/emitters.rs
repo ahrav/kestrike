@@ -8,7 +8,9 @@
 //! [`super::fired_on_entries`] or [`super::fired_on_parts`].
 //! `quorum-unreachable` compares the zone part's blocker counts with its control pair in
 //! `zone_loop::tests::unserved`, and `sources-unread` the zone part's four source flags with its control pair in
-//! `zone_loop::tests::tick`.
+//! `zone_loop::tests::tick`. `instances-unread` compares the zone part's instance flag with its control pair there,
+//! over a tick whose instance listing alone fails, and judges the parts the loop built with
+//! [`super::fired_on_parts`].
 //! `status-absent` asserts, in the reconciler service's `runs` tests, one sealed status a tick, the default tick
 //! period inside the row's window, and that a run whose second tick fails to publish keeps the first tick's sealed
 //! status, which a reader that accepted that status refuses as a duplicate. Those tests re-execute their test binary

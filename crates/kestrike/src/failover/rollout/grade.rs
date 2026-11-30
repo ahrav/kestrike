@@ -15,16 +15,16 @@ use crate::net::ownership::session_of;
 pub enum Grade {
     /// Basic evidence holds; `full` when full evidence holds too.
     Healthy { full: bool },
-    /// A refused restart, a hold, a withdrawal other than the planned one, or a warm load with slot damage, a
-    /// damaged suffix or omitted entries; `grade` tests these before basic evidence.
+    /// A takeover by a transfer's target, a refused restart, a hold, a withdrawal other than the planned one, or a
+    /// warm load with slot damage, a damaged suffix or omitted entries; `grade` tests these before basic evidence.
     Unhealthy(Reason),
     /// Evidence is missing, stale or short of basic evidence.
     Inconclusive,
 }
 
-/// A transfer's target that serves at the tenure one above the admitted one, or reports a takeover recovery there,
-/// grades [`Reason::Takeover`]: the planned transfer writes that tenure unactivated and its target serves only from
-/// its own bump.
+/// A transfer's target that reports a takeover recovery at the record's tenure, or that serves at the tenure one
+/// above the admitted one, grades [`Reason::Takeover`] before any evidence is read: the planned transfer writes that
+/// tenure unactivated and its target serves only from its own bump, a restart.
 ///
 /// Basic evidence requires the record to match the admitted generation, reach the admitted attempt count plus one for
 /// a restart and plus two for a transfer (its write and its target's own bump), and name
@@ -99,20 +99,30 @@ pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) ->
     }
 }
 
-/// Whether a transfer's target serves, or reports a takeover recovery, at the tenure one above the admitted one. The
-/// planned transfer writes that tenure unactivated and the target serves from its own bump one higher, so service at
-/// it is the standby's takeover.
+/// Whether the transfer's target holds the shard by a takeover. The record names the target owner at the admitted
+/// generation and the target's entry stands at the record's tenure. Every write that changes a record's owner within
+/// a generation raises its attempt count, so such a record stands above the admitted count. Either of two readings
+/// of the entry then names a takeover:
+///
+/// - Its last recovery ran the takeover sequence. A planned target activates by a restart of its own and reports
+///   that restart, so this kind names a takeover at every count, the one a completed transfer ends on included.
+/// - It serves while the record stands one attempt above the admitted count. The planned transfer writes that tenure
+///   unactivated and the target serves from its own bump one higher, so service there is the standby's takeover
+///   whatever kind the entry reports.
+///
+/// Above that first tenure the kind is the only reading: an entry that reports no kind, or the kind of a restart
+/// the target ran after its takeover, grades as a transfer's target does.
 fn took_over(action: &Action, record: &ShardRecord, entry: &VolumeEntry) -> bool {
     let ActionKind::Transfer { target } = action.kind else {
         return false;
     };
     let (_, generation, attempts) = action.shard;
+    let written = Some(record.attempts) == attempts.checked_add(1);
     record.generation == generation
-        && Some(record.attempts) == attempts.checked_add(1)
         && record.owner == target
         && at_record(entry, record)
-        && (entry.serving == Some(Serving::Serving)
-            || entry.recovery.kind == Some(RecoveryKind::Takeover))
+        && (entry.recovery.kind == Some(RecoveryKind::Takeover)
+            || (written && entry.serving == Some(Serving::Serving)))
 }
 
 /// The report's entry of the record's shard and active volume that names the owner role or no role.

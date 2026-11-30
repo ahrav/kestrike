@@ -5,6 +5,7 @@ mod cell;
 pub(crate) mod child;
 mod columns;
 mod comparison;
+mod declarations;
 #[cfg(test)]
 pub(crate) mod edits_support;
 mod floors;
@@ -28,6 +29,12 @@ pub(crate) mod records_support;
 #[cfg(test)]
 pub(crate) mod replay;
 mod repository;
+mod samples;
+#[cfg(test)]
+pub(crate) mod samples_support;
+mod sources;
+#[cfg(test)]
+pub(crate) mod sources_support;
 mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -41,6 +48,7 @@ pub use campaign::{admit_hosts, campaign_id, check_shape, is_revision, registrat
 pub use cell::{Summarized, judge_cell, platform_problem};
 pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
 pub use comparison::check_comparison;
+pub use declarations::python_declarations;
 pub use floors::floor_kind;
 pub use gates::parent_gates;
 pub use level::{level, wilson};
@@ -60,6 +68,8 @@ pub use records::{
     retired,
 };
 pub use repository::{Sources, Tracked, git_show, prior_log, test_code, tracked};
+pub use samples::{parse_samples, per_request, summarize};
+pub use sources::{resolve, source_problem};
 pub use statistics::check_statistics;
 pub use values::{
     VALUES, ValueTest, Values, digest, fraction, is_pin, is_ref, malformed, text, texts,
