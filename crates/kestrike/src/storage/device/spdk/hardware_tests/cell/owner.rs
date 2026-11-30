@@ -307,7 +307,7 @@ impl OwnerFile {
             session: object.get("session")?.as_u64()?,
             captured: Captured::parse(object.get("checkpoint")?.as_str()?)?,
         };
-        (file.line() == text).then_some(file)
+        (file.session == file.captured.named.session && file.line() == text).then_some(file)
     }
 }
 

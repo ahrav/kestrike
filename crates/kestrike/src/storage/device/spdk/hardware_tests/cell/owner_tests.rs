@@ -274,6 +274,14 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
             .line(),
             "Session",
         ),
+        (
+            OwnerFile {
+                session: file.session - 1,
+                ..file.clone()
+            }
+            .line(),
+            "OwnerFile",
+        ),
         (file.line().replace("\"form\":1", "\"form\":2"), "OwnerFile"),
         (format!("{} ", file.line()), "OwnerFile"),
     ]
