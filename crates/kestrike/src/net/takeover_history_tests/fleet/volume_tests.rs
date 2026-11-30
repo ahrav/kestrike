@@ -28,6 +28,13 @@ pub(super) fn passing(config: &Config) -> Report {
     report
 }
 
+/// `config`'s run with a passing credit, whose tape replays to an equal report.
+pub(super) fn passing_and_replayed(config: &Config) -> Report {
+    let report = passing(config);
+    assert_eq!(replay(config, &report.recording()), Ok(report.clone()));
+    report
+}
+
 /// The blockers the log entered for `shard`, in order.
 pub(super) fn entered(report: &Report, shard: u32) -> Vec<Blocker> {
     let blockers = report.recon.blockers.iter();

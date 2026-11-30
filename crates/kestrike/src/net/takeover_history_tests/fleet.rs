@@ -2239,7 +2239,23 @@ pub(crate) fn replay(config: &Config, recording: &Recording) -> Result<Report, S
         let recorded = recording.identity.clone();
         return Err(Stopped::Identity { recorded, replayed });
     }
+    #[cfg(test)]
+    REPLAYS.with(|count| count.set(count.get() + 1));
     play(config, || Draws::replay(recording.tape.clone()))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The calls of [`replay`] on this thread that ran a configuration from its recording's tape; a call refused
+    /// for the recording's identity counts none.
+    static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The calling thread's count of [`replay`] calls that ran a tape. A test reads it before and after a check that
+/// states a replay, so the check fails when it replays nothing.
+#[cfg(test)]
+pub(crate) fn replays() -> u64 {
+    REPLAYS.with(std::cell::Cell::get)
 }
 
 fn play(config: &Config, draws: impl FnOnce() -> Draws) -> Result<Report, Stopped> {
