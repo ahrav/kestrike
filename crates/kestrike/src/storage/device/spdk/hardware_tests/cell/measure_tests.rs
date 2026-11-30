@@ -848,3 +848,91 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
     assert!(end.record["io"].is_null());
 }
+
+#[test]
+fn the_record_names_the_four_storage_constants_the_storage_is_built_with() {
+    let storage = plan().shape.storage().unwrap();
+    let io = io_shape(&storage).unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let attached = Provenance {
+        io: Some(io),
+        ..provenance()
+    };
+    let label = Ok("ok".to_owned());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        label,
+        || Ok(Vec::new()),
+        attached,
+    );
+    let named = &end.record["io"];
+    assert_eq!(named["read_commands"], storage.read_commands);
+    assert_eq!(named["read_ahead"], storage.read_ahead);
+    assert_eq!(
+        named["buffer_bytes"],
+        crate::storage::volume_fixture::BUFFER
+    );
+    let keys = ["read_commands", "read_ahead", "buffer_bytes", "table_depth"];
+    let four: Vec<u64> = keys
+        .iter()
+        .map(|key| named[*key].as_u64().unwrap())
+        .collect();
+    assert_eq!(four, [4, 0, 16384, 8]);
+    assert_eq!(
+        (&end.record["authority"], &end.record["coverage"]),
+        (&"fixture".into(), &"harness".into())
+    );
+}
+
+#[test]
+fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
+    let storage = plan().shape.storage().unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let long = "\u{e9}".repeat(40_000);
+    let noted = Provenance {
+        io: io_shape(&storage).ok(),
+        limit_reached: true,
+        unstopped: true,
+        teardown: Some(long.clone()),
+        ..provenance()
+    };
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let refused = Err(long.clone());
+    let end = ended(
+        (&inputs, "made"),
+        Err(long.clone()),
+        refused,
+        unstarted,
+        noted,
+    );
+    let line = format!("RECORD {}", end.record);
+    assert!(line.len() <= 4096, "{}", line.len());
+    for key in ["cut", "teardown", "release"] {
+        let text = end.record[key].as_str().unwrap();
+        assert!(
+            long.starts_with(text) && (255..=256).contains(&text.len()),
+            "{key}"
+        );
+    }
+    let judged = Provenance {
+        io: io_shape(&storage).ok(),
+        ..provenance()
+    };
+    let judge = || Err(long.clone());
+    let end = ended((&inputs, "made"), Ok(&ran), Ok(long.clone()), judge, judged);
+    let line = format!("RECORD {}", end.record);
+    assert!(line.len() <= 4096, "{}", line.len());
+    for key in ["kernel_read", "judge"] {
+        let text = end.record[key].as_str().unwrap();
+        assert!(
+            long.starts_with(text) && (255..=256).contains(&text.len()),
+            "{key}"
+        );
+    }
+    assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
+}
