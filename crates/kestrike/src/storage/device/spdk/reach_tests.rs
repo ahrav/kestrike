@@ -426,3 +426,130 @@ fn a_second_open_ends_at_the_owner_lock_or_the_device_lock_with_no_device_comman
 fn negative_control_a_device_lock_under_another_host_root_lets_the_second_open_through() {
     second_open("0000:5d:1e.1", true);
 }
+
+type Run<'l> = (
+    Result<(), crate::failover::single_reach::SingleReachCheck>,
+    Option<SpdkDisk<'l, Scripted>>,
+);
+
+fn restart_over_native<'l>(
+    store: &crate::storage::store::sim::Shared,
+    connect: impl FnOnce() -> crate::storage::device::connect::Connected<SpdkDisk<'l, Scripted>>,
+    arena: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
+) -> Run<'l> {
+    use crate::failover::single_reach::tests::{instance, restart_for};
+    use crate::host::fencer::{Fencer, Release};
+    let gate = crate::host::HostGate::qualified();
+    let mut fencer = Fencer::single_reach(&gate, connect, arena);
+    let holder = crate::failover::restart::tests::restart().holder;
+    let run = restart_for(holder, instance())
+        .run(
+            &mut crate::storage::store_tests::client(store),
+            &crate::failover::restart::tests::sample(),
+            &mut fencer,
+        )
+        .map(drop)
+        .map_err(|refused| refused.check);
+    let disk = match fencer.release() {
+        Release::Driver(disk) => Some(disk),
+        Release::Unconnected => None,
+        Release::Outstanding(_) => panic!("the single-reach fencer submits no command"),
+    };
+    (run, disk)
+}
+
+#[test]
+fn each_single_reach_restart_s_first_native_call_is_the_connect_and_the_ready_read_follows_it() {
+    use crate::failover::single_reach::tests::{instance, restart_store, single};
+    let bdf = "0000:5d:1f.0";
+    let setup = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let store = restart_store(single(
+        crate::failover::restart::tests::shard_record(3),
+        instance(),
+    ));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    for incarnation in 0..2 {
+        let before = calls().len();
+        let mut registration = registration_tests::ready(&env, &arena);
+        let connect = || {
+            ready_reads(3);
+            attach(&setup, &setup.lock, &mut registration)
+                .map(|disk| {
+                    let own = disk.own();
+                    (disk, own)
+                })
+                .map_err(crate::storage::device::connect::ConnectError::Attach)
+        };
+        let (run, disk) = restart_over_native(&store, connect, &arena);
+        assert_eq!(run, Ok(()), "{incarnation}: the restart reaches FB");
+        let log = calls()[before..].to_vec();
+        let connect = log.iter().position(|call| *call == Call::Connect);
+        assert_eq!(
+            log.iter().position(|call| *call != Call::ConnectOptions),
+            connect,
+            "{incarnation}: the first native call on the function is the connect: {log:?}"
+        );
+        let after = &log[connect.unwrap() + 1..];
+        assert!(
+            after.contains(&Call::Registers),
+            "{incarnation}: the ready read follows: {log:?}"
+        );
+        assert_eq!(device_commands(&log), 0, "{incarnation}: no device command");
+        assert_eq!(
+            crate::failover::restart::tests::shard_now(&store).attempts,
+            4 + incarnation
+        );
+        finish(disk.expect("the driver comes back"), registration);
+    }
+}
+
+#[test]
+fn a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump() {
+    use crate::failover::single_reach::tests::{instance, restart_store, single};
+    let bdf = "0000:5d:1f.1";
+    let owner = recorded_attach(1, Live::Recorded, bdf);
+    let _assumed = assume_supplies(DeviceKind::Nvme);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let held = attach(&owner, &owner.lock, &mut registration).unwrap();
+    let record = single(crate::failover::restart::tests::shard_record(3), instance());
+    let store = restart_store(record);
+    let other = Setup::new();
+    std::fs::copy(owner.state.join("mappings"), other.state.join("mappings")).unwrap();
+    let (second_env, second_arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut second = registration_tests::ready(&second_env, &second_arena);
+    let before = calls();
+    assert!(attached().remove(bdf));
+    let connect = || {
+        SpdkDisk::<Scripted>::attach_restart(
+            owner.host(),
+            &other.lock,
+            &mut second,
+            CONFIG,
+            crate::failover::assignment_tests::record(),
+            limits(),
+        )
+        .map(|disk| {
+            let own = disk.own();
+            (disk, own)
+        })
+        .map_err(crate::storage::device::connect::ConnectError::Attach)
+    };
+    let (run, disk) = restart_over_native(&store, connect, &second_arena);
+    attached().insert(bdf.to_owned());
+    assert_eq!(
+        run,
+        Err(crate::failover::single_reach::SingleReachCheck::Driver(
+            crate::failover::restart::Driver::LiveQueues
+        ))
+    );
+    assert!(disk.is_none());
+    assert_eq!(calls(), before, "the second open reaches no native call");
+    assert_eq!(
+        crate::failover::restart::tests::shard_now(&store),
+        record,
+        "the record's version stays: no bump"
+    );
+    finish(held, registration);
+}

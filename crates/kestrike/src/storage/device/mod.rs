@@ -183,6 +183,7 @@ pub use profile::{
     UnitSource, completion_is_durable,
 };
 pub use reach::SingleReach;
+pub(crate) use reach::reach_of;
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;

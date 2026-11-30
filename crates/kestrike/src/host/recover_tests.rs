@@ -2,7 +2,9 @@ use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
 use super::inputs_tests::inputs_of;
-use super::recover::{Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role};
+use super::recover::{
+    Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
+};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::Peer;
@@ -309,7 +311,7 @@ pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        Role::Restart,
+        (Role::Restart, Reached::Shared),
         (&inputs_of(identity.host), &[]),
         Sources {
             client: &mut Client::open(store, MemLog::default()).unwrap(),
@@ -354,7 +356,7 @@ pub(super) fn recovered_on<'a>(
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        role,
+        (role, Reached::Shared),
         (&inputs(), &[]),
         Sources {
             client: &mut client(store),
@@ -854,7 +856,7 @@ where
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
         &HostGate::qualified(),
-        role,
+        (role, Reached::Shared),
         (&inputs(), peers),
         Sources {
             client: &mut client,

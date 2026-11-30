@@ -8,6 +8,7 @@ use std::fmt;
 
 use super::{AttachError, GateRefusal};
 use crate::bind::IdentityError;
+use crate::failover::single_reach::SingleReachCheck;
 use crate::storage::device::{
     AtomicsRefusal, DeriveRefusal, ProfileRefusal, SpdkAttachError, SupplyRefusal,
 };
@@ -26,6 +27,7 @@ pub enum OpenReason {
     Metadata(MetadataOutcome),
     Load(LoadRefusal),
     OwnerLock(std::io::ErrorKind),
+    SingleReach(SingleReachCheck),
     OpenedWarm,
     OpenedCold,
     OpenedFresh,
@@ -125,6 +127,12 @@ coded!(MetadataOutcome:
     TiedRoots, StaleSession, EntropyUnavailable, MetadataFailed, Collided, ForeignFormat { slot, version };
     wraps Unfenced, Unloadable
 );
+coded!(SingleReachCheck:
+    Records(error), Deposed, Reach(reach), Fresh, Restart, Volume(trigger), Exhausted(refusal), SuffixOnly, Origin,
+    Local(local), Persist(error), EnrollRefused(refusal), EnrollWrite(error), Driver(driver), Ready(failed),
+    Statement(statement), Bump(error), Mint, Confirm(error), Superseded, Named, Coverage(refused);
+    wraps Attach
+);
 coded!(LoadRefusal:
     Limits, Memory, Bounds, Key, Slot, Overlap, Units, Entries, StaleWrite, Unreadable, Unrestorable
 );
@@ -143,6 +151,7 @@ impl fmt::Display for OpenReason {
             Self::Metadata(outcome) => outcome.write_code(f),
             Self::Load(refusal) => refusal.write_code(f),
             Self::OwnerLock(kind) => write!(f, "OpenReason::OwnerLock error={kind:?}"),
+            Self::SingleReach(check) => check.write_code(f),
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),
             Self::OpenedFresh => f.write_str("opened fresh"),

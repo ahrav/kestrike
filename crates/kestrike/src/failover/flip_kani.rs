@@ -28,10 +28,13 @@
 
 #[cfg(kani)]
 mod verification {
+    use super::super::attachments::InstanceId;
     use super::super::flip::{
-        FlipRefusal, TenureRefusal, bumped, designated, flipped, taken_over, transferred,
+        FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, taken_over, transferred,
     };
-    use super::super::records::{ATTEMPTS_MAX, Ancestry, Host, MAX_CHAIN, ShardRecord};
+    use super::super::records::{
+        ATTEMPTS_MAX, Ancestry, Execution, Host, MAX_CHAIN, ShardRecord, TenureBinding,
+    };
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{host, shard, shard_record, target};
     use crate::net::ownership::{Shard, ShardGeneration};
@@ -41,6 +44,9 @@ mod verification {
     enum Writer {
         Flip,
         Bump,
+        Bound {
+            binding: TenureBinding,
+        },
         Takeover {
             target: Target,
             successor: Host,
@@ -76,9 +82,15 @@ mod verification {
             1 => read.owner,
             _ => host(),
         };
-        match kani::any::<u8>() % 5 {
+        match kani::any::<u8>() % 6 {
             0 => Writer::Flip,
             1 => Writer::Bump,
+            5 => Writer::Bound {
+                binding: TenureBinding {
+                    instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
+                    execution: Execution::new(kani::any()),
+                },
+            },
             2 => Writer::Takeover {
                 target,
                 successor: named,
@@ -100,6 +112,7 @@ mod verification {
         match writer {
             Writer::Flip => flipped(read).map_err(Refused::Flip),
             Writer::Bump => bumped(read).map_err(Refused::Tenure),
+            Writer::Bound { binding } => bound(read, binding).map_err(Refused::Tenure),
             Writer::Takeover { target, successor } => {
                 taken_over(read, target, successor).map_err(Refused::Tenure)
             }
@@ -126,7 +139,9 @@ mod verification {
                     None
                 }
             }
-            Writer::Bump => exhausted.then_some(Refused::Tenure(TenureRefusal::AttemptsExhausted)),
+            Writer::Bump | Writer::Bound { .. } => {
+                exhausted.then_some(Refused::Tenure(TenureRefusal::AttemptsExhausted))
+            }
             Writer::Takeover { target, successor } => {
                 let stale = (read.generation, read.owner, read.attempts)
                     != (target.generation, target.owner, target.attempts)
@@ -185,6 +200,11 @@ mod verification {
                 attempts: read.attempts + 1,
                 ..*read
             },
+            Writer::Bound { binding } => ShardRecord {
+                attempts: read.attempts + 1,
+                binding: Some(binding),
+                ..*read
+            },
             Writer::Takeover { successor, .. } => ShardRecord {
                 owner: successor,
                 attempts: read.attempts + 1,
@@ -206,7 +226,7 @@ mod verification {
 
     /// Over one write of any tenure writer over any read record: the writer refuses exactly on its rule's condition
     /// with its rule's refusal, and a written record is the one its rule names; the designation keeps `(g, owner, E)`
-    /// and changes only the standby, and every other writer raises `(g, E)` in lexicographic order. Nineteen covers
+    /// and changes only the standby, and every other writer raises `(g, E)` in lexicographic order. The covers
     /// witness reachable cases: each writer's write, the flip and the bump from a read with a full ancestry, a
     /// checkpoint, a nonzero cut and a standby, each refusal arm, a takeover by the named successor whose stale target
     /// and exhausted `E` overlap, a flip with no spare at the last generation, and for the transfer its stale refusal,
@@ -234,7 +254,11 @@ mod verification {
                         } == read
                     );
                 }
-                Writer::Flip | Writer::Bump | Writer::Takeover { .. } | Writer::Transfer { .. } => {
+                Writer::Flip
+                | Writer::Bump
+                | Writer::Bound { .. }
+                | Writer::Takeover { .. }
+                | Writer::Transfer { .. } => {
                     // "every other writer raises (g, E)"
                     assert!(after > before);
                 }
@@ -243,6 +267,7 @@ mod verification {
         let takeover = matches!(writer, Writer::Takeover { .. });
         let designation = matches!(writer, Writer::Designation { .. });
         let transfer = matches!(writer, Writer::Transfer { .. });
+        let bound = matches!(writer, Writer::Bound { .. });
         let exhausted = Err(Refused::Tenure(TenureRefusal::AttemptsExhausted));
         let stale = Err(Refused::Tenure(TenureRefusal::Target));
         let populated = read.ancestry.as_slice().len() == MAX_CHAIN
@@ -256,6 +281,8 @@ mod verification {
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::NoSpare)));
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::GenerationExhausted)));
         kani::cover!(next == exhausted && writer == Writer::Bump);
+        kani::cover!(next.is_ok() && bound && read.binding.is_none());
+        kani::cover!(next == exhausted && bound);
         kani::cover!(next == exhausted && takeover);
         kani::cover!(next == stale && takeover);
         kani::cover!(next == stale && designation);
@@ -275,9 +302,11 @@ mod verification {
                     && read.owner != target
                     && read.checkpoint.is_some()
             }
-            Writer::Flip | Writer::Bump | Writer::Takeover { .. } | Writer::Designation { .. } => {
-                false
-            }
+            Writer::Flip
+            | Writer::Bump
+            | Writer::Bound { .. }
+            | Writer::Takeover { .. }
+            | Writer::Designation { .. } => false,
         };
         kani::cover!(next == stale && shard_alone);
         // An otherwise eligible transfer that names no checkpoint, and one whose target is the record's owner, each
@@ -296,9 +325,11 @@ mod verification {
                     tenure && read.owner == target && read.checkpoint.is_some(),
                 )
             }
-            Writer::Flip | Writer::Bump | Writer::Takeover { .. } | Writer::Designation { .. } => {
-                (false, false)
-            }
+            Writer::Flip
+            | Writer::Bump
+            | Writer::Bound { .. }
+            | Writer::Takeover { .. }
+            | Writer::Designation { .. } => (false, false),
         };
         kani::cover!(next == stale && checkpoint_alone);
         kani::cover!(next == stale && owner_alone);
@@ -306,9 +337,11 @@ mod verification {
             Writer::Takeover { target, successor } => {
                 Target::of(&read) != target && read.standby == Some(successor)
             }
-            Writer::Flip | Writer::Bump | Writer::Designation { .. } | Writer::Transfer { .. } => {
-                false
-            }
+            Writer::Flip
+            | Writer::Bump
+            | Writer::Bound { .. }
+            | Writer::Designation { .. }
+            | Writer::Transfer { .. } => false,
         };
         kani::cover!(next == stale && overlap && read.attempts >= ATTEMPTS_MAX);
         kani::cover!(

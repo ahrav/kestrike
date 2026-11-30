@@ -334,6 +334,28 @@ const ROWS: &[(&str, &str)] = &[
     ("LoadRefusal::Unreadable", "a_failed_read_loses_its_entries_and_raises_the_unreadable_alarm"),
     ("LoadRefusal::Unrestorable", "an_unrestorable_entry_refuses_the_attempt_and_frees_no_unit"),
     ("OpenReason::OwnerLock", "a_second_open_ends_at_the_owner_lock_or_the_device_lock_with_no_device_command"),
+    ("SingleReachCheck::Records", "single_reach_check_records_reruns_on_an_unread_record"),
+    ("SingleReachCheck::Deposed", "single_reach_check_deposed_on_another_owner"),
+    ("SingleReachCheck::Reach", "single_reach_check_reach_on_a_record_of_another_reach"),
+    ("SingleReachCheck::Fresh", "single_reach_check_fresh_at_e_zero"),
+    ("SingleReachCheck::Restart", "single_reach_check_restart_above_e_zero"),
+    ("SingleReachCheck::Volume", "single_reach_check_volume_on_a_retired_volume"),
+    ("SingleReachCheck::Exhausted", "single_reach_check_exhausted_at_attempts_max"),
+    ("SingleReachCheck::SuffixOnly", "single_reach_check_suffix_only_without_a_checkpoint"),
+    ("SingleReachCheck::Origin", "single_reach_check_origin_ends_with_its_code"),
+    ("SingleReachCheck::Local", "single_reach_check_local_on_an_absent_local_record"),
+    ("SingleReachCheck::Persist", "single_reach_check_persist_on_a_failed_local_write"),
+    ("SingleReachCheck::EnrollRefused", "single_reach_check_enroll_refused_for_an_unattached_host"),
+    ("SingleReachCheck::EnrollWrite", "single_reach_check_enroll_write_on_an_unacknowledged_enrollment"),
+    ("SingleReachCheck::Driver", "a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump"),
+    ("SingleReachCheck::Ready", "single_reach_check_ready_on_a_failed_ready_wait"),
+    ("SingleReachCheck::Statement", "each_pair_of_reach_and_statement_ends_with_the_sequences_code"),
+    ("SingleReachCheck::Bump", "single_reach_check_bump_on_a_moved_record"),
+    ("SingleReachCheck::Mint", "single_reach_check_mint_when_the_statement_ends_after_the_bump"),
+    ("SingleReachCheck::Confirm", "single_reach_check_confirm_on_an_unavailable_store"),
+    ("SingleReachCheck::Superseded", "single_reach_check_superseded_when_another_tenure_moves_the_record"),
+    ("SingleReachCheck::Named", "single_reach_check_named_when_a_checkpoint_appears"),
+    ("SingleReachCheck::Coverage", "single_reach_check_coverage_on_a_newer_fence"),
     ("opened warm", "open_reason_opened_warm"),
     ("opened cold", "open_reason_opened_cold"),
     ("opened fresh", "open_reason_opened_fresh"),
@@ -367,13 +389,14 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Metadata(_) => listed::<MetadataOutcome>(),
         OpenReason::Load(_) => listed::<LoadRefusal>(),
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
+        OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 14] {
+fn samples() -> [OpenReason; 15] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -386,6 +409,7 @@ fn samples() -> [OpenReason; 14] {
         OpenReason::Metadata(MetadataOutcome::Open),
         OpenReason::Load(LoadRefusal::Memory),
         OpenReason::OwnerLock(std::io::ErrorKind::WouldBlock),
+        OpenReason::SingleReach(crate::failover::single_reach::SingleReachCheck::Mint),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -422,6 +446,7 @@ fn each_wrapper_is_absent_from_the_codes_and_prints_the_code_of_its_inner_value(
         wraps::<DeriveRefusal>(),
         wraps::<SupplyRefusal>(),
         wraps::<MetadataOutcome>(),
+        wraps::<crate::failover::single_reach::SingleReachCheck>(),
     ]
     .concat();
     assert_eq!(
@@ -433,6 +458,7 @@ fn each_wrapper_is_absent_from_the_codes_and_prints_the_code_of_its_inner_value(
             "SupplyRefusal::Derive",
             "MetadataOutcome::Unfenced",
             "MetadataOutcome::Unloadable",
+            "SingleReachCheck::Attach",
         ]
     );
     let codes = codes();

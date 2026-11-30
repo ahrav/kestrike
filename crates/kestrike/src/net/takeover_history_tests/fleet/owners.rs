@@ -221,7 +221,7 @@ where
     let (recovered, kept) = keeping(cell, || {
         host::recover(
             &gate,
-            role,
+            (role, host::Reached::Shared),
             (&inputs, &peers),
             sources,
             fencer,

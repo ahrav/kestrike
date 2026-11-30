@@ -7,7 +7,7 @@
 //! the recovery attempt is the incarnation's recorded outcome; a process leaving a park records no second one.
 
 use crate::failover::retire::Target;
-use crate::failover::{fresh, restart};
+use crate::failover::{fresh, restart, single_reach};
 
 /// How one incarnation ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,4 +143,5 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
+    SingleReach(single_reach::SingleReachCheck),
 }

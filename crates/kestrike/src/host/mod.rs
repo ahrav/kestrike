@@ -61,8 +61,8 @@ pub use inputs::Inputs;
 pub use lane::{Done, Job, Lane};
 pub use link::{Inbound, Incarnation, Link, Status};
 pub use recover::{
-    Ended, Recovery, Role, Signals, Sources, Tenure, hand_over, held_status, recover, role,
-    stand_by, survey,
+    Ended, Reached, Recovery, Role, Signals, Sources, Tenure, hand_over, held_status, recover,
+    role, stand_by, survey,
 };
 pub use serve::{
     Attachment, BringUp, Custody, Endpoint, Served, Teardown, Unbrought, bring_up, serve, teardown,
@@ -77,6 +77,8 @@ mod exit_tests;
 mod fencer_tests;
 #[cfg(test)]
 mod inputs_tests;
+#[cfg(test)]
+mod recover_reach_tests;
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]

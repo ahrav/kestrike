@@ -2,7 +2,7 @@
 //! and end on it, and copies [`RecoveryStatus::recovery`] into the entry's recovery part.
 
 use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass};
-use crate::failover::{fresh, restart, takeover};
+use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
 use crate::storage::store::StoreError;
 
@@ -187,6 +187,51 @@ impl From<&takeover::Refused> for RecoveryRefusal {
             store: store.map(StoreClass::from),
             lineage: false,
         }
+    }
+}
+
+impl From<&single_reach::Refused> for RecoveryRefusal {
+    fn from(refused: &single_reach::Refused) -> Self {
+        let (check, store, hold) = single_reach_check(&refused.check);
+        let next = match hold {
+            true => RecoveryNext::Hold,
+            false => RecoveryNext::Stop,
+        };
+        Self {
+            check,
+            next,
+            store: store.map(StoreClass::from),
+            lineage: false,
+        }
+    }
+}
+
+fn single_reach_check(
+    check: &single_reach::SingleReachCheck,
+) -> (RecoveryCheck, Option<&StoreError>, bool) {
+    use RecoveryCheck as R;
+    use single_reach::SingleReachCheck as C;
+    match check {
+        C::Records(error) => (R::Records, Some(error), false),
+        C::Deposed => (R::Deposed, None, false),
+        C::Reach(_) => (R::Records, None, false),
+        C::Fresh => (R::Fresh, None, false),
+        C::Restart => (R::Restart, None, false),
+        C::Volume(_) => (R::Volume, None, false),
+        C::Exhausted(_) => (R::Exhausted, None, false),
+        C::SuffixOnly => (R::SuffixOnly, None, false),
+        C::Origin => (R::Origin, None, false),
+        C::Local(_) => (R::Local, None, false),
+        C::EnrollRefused(_) => (R::EnrollRefused, None, false),
+        C::Superseded => (R::Superseded, None, false),
+        C::Persist(_) => (R::Persist, None, true),
+        C::EnrollWrite(error) => (R::EnrollWrite, Some(error), true),
+        C::Driver(_) | C::Attach(_) | C::Statement(_) => (R::Driver, None, true),
+        C::Ready(_) | C::Mint => (R::Ready, None, true),
+        C::Bump(error) => (R::Bump, Some(error), true),
+        C::Confirm(error) => (R::Confirm, Some(error), true),
+        C::Named => (R::Named, None, true),
+        C::Coverage(refused) => (R::Coverage, fence_store(refused), true),
     }
 }
 

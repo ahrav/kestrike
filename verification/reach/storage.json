@@ -676,6 +676,7 @@
 {"enum":"storage::volume::open::OpenReason","variant":"Metadata","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"Load","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"OwnerLock","sites":[],"state":"unmeasured"},
+{"enum":"storage::volume::open::OpenReason","variant":"SingleReach","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"OpenedWarm","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"OpenedCold","sites":[],"state":"unmeasured"},
 {"enum":"storage::volume::open::OpenReason","variant":"OpenedFresh","sites":[],"state":"unmeasured"},

@@ -8,7 +8,8 @@
 //! `(g, n)` (`NoEpochReuse` over store-derived sessions).
 //!
 //! [`bumped`] and [`taken_over`] keep `g` and raise `E` by one, the bump keeping the owner and the standby and the
-//! takeover naming the standby owner and clearing the standby; [`designated`] names a standby and keeps every other
+//! takeover naming the standby owner and clearing the standby; [`bound`] is a single-reach bump that also records
+//! the binding; [`designated`] names a standby and keeps every other
 //! field. So every tenure writer either keeps `(g, E)` and changes only the standby, or raises `(g, E)` in
 //! lexicographic order, and one write never returns a shard record's `(g, owner, E)` to an earlier value: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
@@ -20,7 +21,9 @@
 //! volume record's retired state after the flip commits, so a volume record showing active while the shard record
 //! names another volume refuses (`RetiredVolumeNeverReturns`, the flip half).
 
-use super::records::{ATTEMPTS_MAX, Ancestry, Host, ShardRecord, VolumeRecord, VolumeState};
+use super::records::{
+    ATTEMPTS_MAX, Ancestry, Host, ShardRecord, TenureBinding, VolumeRecord, VolumeState,
+};
 use super::retire::Target;
 use crate::net::ownership::{Shard, ShardGeneration};
 
@@ -81,6 +84,18 @@ pub enum TenureRefusal {
 /// [`TenureRefusal::AttemptsExhausted`] when `read`'s `E` is at [`ATTEMPTS_MAX`] or above.
 pub fn bumped(read: &ShardRecord) -> Result<ShardRecord, TenureRefusal> {
     consumed(read, read.owner, read.standby)
+}
+
+/// A single-reach bump records the tenure's instance and execution incarnation in the same write that increments `E`.
+///
+/// # Errors
+///
+/// [`TenureRefusal::AttemptsExhausted`] when `read`'s `E` is at [`ATTEMPTS_MAX`] or above.
+pub fn bound(read: &ShardRecord, binding: TenureBinding) -> Result<ShardRecord, TenureRefusal> {
+    Ok(ShardRecord {
+        binding: Some(binding),
+        ..bumped(read)?
+    })
 }
 
 /// The record the takeover by `successor` of `read` at `target` writes: `successor` as owner, `E` raised by one and

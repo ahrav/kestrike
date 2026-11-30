@@ -286,14 +286,14 @@ impl Refused {
 /// pairs of the enrollment's volume record, which seed the serving authority's admitted set.
 #[derive(Debug)]
 pub struct Activated {
-    session: Session,
-    fenced: Fenced,
-    fencing: Fencing,
-    recorded: Vec<Pair>,
+    pub(super) session: Session,
+    pub(super) fenced: Fenced,
+    pub(super) fencing: Fencing,
+    pub(super) recorded: Vec<Pair>,
     /// The subset of `recorded` that the enrollment's volume record associates with an ended attach.
-    ended: Vec<Pair>,
+    pub(super) ended: Vec<Pair>,
     /// The number of the attach entry for which the enrollment's volume record enrolls the own pair.
-    attach: Option<u32>,
+    pub(super) attach: Option<u32>,
 }
 
 impl Activated {

@@ -1,0 +1,395 @@
+//! The single-reach restart and fresh sequences bring the owner to the fencing boundary (FB) on a device that one
+//! host alone reaches.
+
+use sha2::{Digest, Sha256};
+
+use crate::failover::admission::AdmissionError;
+use crate::failover::attachments::Peer;
+use crate::failover::bounds::Bounds;
+use crate::failover::evidence::Pair;
+use crate::failover::fresh::{Activated, LocalRecords};
+use crate::failover::poll::{Contradiction, Holder, contradiction};
+use crate::failover::records::{
+    CreationSource, EXECUTION, Enrollment, Execution, Label, Lineage, Reach, ShardRecord,
+    TenureBinding, VolumeRecord,
+};
+use crate::failover::restart::{
+    self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
+};
+use crate::failover::retire::{Role, Target, Trigger};
+use crate::net::ownership::Shard;
+use crate::storage::page_coverage::{FenceRefused, Fencing};
+use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
+use crate::storage::{Fenced, Session, SessionRefusal, SpdkAttachError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Statement {
+    Limits,
+    SingleReach,
+    Both,
+    Neither,
+}
+
+impl Statement {
+    pub(crate) fn of(limits: bool, single_reach: bool) -> Self {
+        match (limits, single_reach) {
+            (true, false) => Self::Limits,
+            (false, true) => Self::SingleReach,
+            (true, true) => Self::Both,
+            (false, false) => Self::Neither,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    Driver(Driver),
+    Attach(SpdkAttachError),
+}
+
+pub trait Device {
+    fn built(&self) -> Statement;
+
+    fn start(&mut self) -> Result<(), Start>;
+
+    fn ready(&mut self) -> Result<Statement, Failed>;
+
+    fn mint(&self, own: Pair) -> Option<Fenced>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SingleReachCheck {
+    Records(StoreError),
+    Deposed,
+    Reach(Reach),
+    Fresh,
+    Restart,
+    Volume(Trigger),
+    Exhausted(SessionRefusal),
+    SuffixOnly,
+    Origin,
+    Local(Local),
+    Persist(AdmissionError),
+    EnrollRefused(Enrollment),
+    EnrollWrite(StoreError),
+    Driver(Driver),
+    Attach(SpdkAttachError),
+    Ready(Failed),
+    Statement(Statement),
+    Bump(StoreError),
+    Mint,
+    Confirm(StoreError),
+    Superseded,
+    Named,
+    Coverage(FenceRefused),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub check: SingleReachCheck,
+    pub recovery: Option<Target>,
+}
+
+impl From<Start> for SingleReachCheck {
+    fn from(start: Start) -> Self {
+        match start {
+            Start::Driver(driver) => Self::Driver(driver),
+            Start::Attach(error) => Self::Attach(error),
+        }
+    }
+}
+
+pub fn execution(observable: &[u8]) -> Execution {
+    let mut bytes = [0; EXECUTION];
+    match <[u8; EXECUTION]>::try_from(observable) {
+        Ok(exact) => bytes = exact,
+        Err(_) => bytes.copy_from_slice(&Sha256::digest(observable)[..EXECUTION]),
+    }
+    Execution::new(bytes)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Restart<'a> {
+    pub shard: Shard,
+    pub holder: Holder,
+    pub reach: Reach,
+    pub execution: Execution,
+    pub peers: &'a [Peer],
+    pub intervals: usize,
+}
+
+impl Restart<'_> {
+    pub fn run<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &impl LocalSource,
+        device: &mut impl Device,
+    ) -> Result<(Restarted, Option<Label>), Refused> {
+        let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
+        let (record, volume) = (*shard.value(), volume.into_value());
+        let read = Target::of(&record);
+        let refuse = |check| Refused {
+            check,
+            recovery: Some(read),
+        };
+        if record.attempts == 0 {
+            return Err(refuse(SingleReachCheck::Fresh));
+        }
+        judge(&self.holder, self.peers, &record, &volume).map_err(refuse)?;
+        if record.checkpoint.is_none() && !record.ancestry.as_slice().is_empty() {
+            return Err(refuse(SingleReachCheck::SuffixOnly));
+        }
+        let own = restart::bound(&self.holder, local, &volume)
+            .map_err(|local| refuse(SingleReachCheck::Local(local)))?;
+        connect(device).map_err(refuse)?;
+        let (session, committed) = bump(client, &shard, self.binding(), read)?;
+        let target = session.target();
+        let bumped = |check| Refused {
+            check,
+            recovery: Some(target),
+        };
+        let fenced = device.mint(own).ok_or(bumped(SingleReachCheck::Mint))?;
+        let attach = volume.pinned_attach(self.holder.host, own);
+        let restarted = Restarted::complete(
+            client,
+            (committed.value(), &volume),
+            (session, fenced, volume.recorded_pairs(), attach),
+            self.intervals,
+        )
+        .map_err(|refused| bumped(SingleReachCheck::Coverage(refused)))?;
+        Ok((restarted, committed.value().label))
+    }
+
+    fn binding(&self) -> TenureBinding {
+        TenureBinding {
+            instance: self.holder.instance,
+            execution: self.execution,
+        }
+    }
+}
+
+fn records<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    shard: Shard,
+    holder: &Holder,
+    reach: Reach,
+) -> Result<(Read<ShardRecord>, Read<VolumeRecord>), Refused> {
+    let unread = |error| Refused {
+        check: SingleReachCheck::Records(error),
+        recovery: None,
+    };
+    let volume = client
+        .read::<VolumeRecord>(Key::Volume(holder.volume))
+        .map_err(unread)?;
+    let shard = client
+        .read::<ShardRecord>(Key::Shard(shard))
+        .map_err(unread)?;
+    let record = shard.value();
+    let refuse = |check| Refused {
+        check,
+        recovery: None,
+    };
+    if record.active != holder.volume || record.owner != holder.host {
+        return Err(refuse(SingleReachCheck::Deposed));
+    }
+    if record.reach != reach {
+        return Err(refuse(SingleReachCheck::Reach(record.reach)));
+    }
+    Ok((shard, volume))
+}
+
+fn judge(
+    holder: &Holder,
+    peers: &[Peer],
+    shard: &ShardRecord,
+    volume: &VolumeRecord,
+) -> Result<(), SingleReachCheck> {
+    match contradiction(Role::Active, Some(peers), None, holder, shard, volume) {
+        None => {}
+        Some(Contradiction::Retire(trigger)) => return Err(SingleReachCheck::Volume(trigger)),
+        Some(Contradiction::Ended) => return Err(SingleReachCheck::Local(Local::Ended)),
+    }
+    exhausted(shard).map_err(SingleReachCheck::Exhausted)
+}
+
+fn connect(device: &mut impl Device) -> Result<(), SingleReachCheck> {
+    device.start().map_err(SingleReachCheck::from)?;
+    let ready = device.ready();
+    #[cfg(test)]
+    let ready = match tests::planted(tests::Plant::AcceptsUnready) {
+        true => ready.or(Ok(Statement::SingleReach)),
+        false => ready,
+    };
+    match ready.map_err(SingleReachCheck::Ready)? {
+        Statement::SingleReach => Ok(()),
+        statement => Err(SingleReachCheck::Statement(statement)),
+    }
+}
+
+fn bump<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    shard: &Read<ShardRecord>,
+    binding: TenureBinding,
+    read: Target,
+) -> Result<(Session, Read<ShardRecord>), Refused> {
+    #[cfg(test)]
+    if tests::planted(tests::Plant::MintWithoutBump) {
+        let session = crate::storage::session_at(read.generation.get(), read.attempts);
+        return Ok((session, shard.clone()));
+    }
+    let bumped = client.bump_bound(shard, binding).map_err(|error| Refused {
+        recovery: Some(bump_target(&error, read)),
+        check: SingleReachCheck::Bump(error),
+    })?;
+    let committed = bumped.committed().clone();
+    let session = Session::activate(bumped)
+        .expect("the record step refused an exhausted generation or attempt counter");
+    Ok((session, committed))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Fresh {
+    pub shard: Shard,
+    pub holder: Holder,
+    pub reach: Reach,
+    pub execution: Execution,
+    pub bounds: Bounds,
+    pub intervals: usize,
+}
+
+impl Fresh {
+    pub fn run<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        local: &mut impl LocalRecords,
+        device: &mut impl Device,
+    ) -> Result<(Activated, Option<Label>), Refused> {
+        let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
+        let record = *shard.value();
+        let read = Target::of(&record);
+        let refuse = |check| Refused {
+            check,
+            recovery: Some(read),
+        };
+        if record.attempts > 0 {
+            return Err(refuse(SingleReachCheck::Restart));
+        }
+        judge(&self.holder, &[], &record, volume.value()).map_err(refuse)?;
+        let held = volume.value();
+        if held.source != CreationSource::Provisioned || held.lineage != Lineage::None {
+            return Err(refuse(SingleReachCheck::Origin));
+        }
+        let host = self.holder.host;
+        let Some(key) = held.enrollment_key(host) else {
+            let refusal = match held.live(host) {
+                Some(_) => Enrollment::Key,
+                None => Enrollment::Unattached,
+            };
+            return Err(refuse(SingleReachCheck::EnrollRefused(refusal)));
+        };
+        let persisted = local
+            .persist(&self.holder, read.attempts, key)
+            .map_err(|error| refuse(SingleReachCheck::Persist(error)))?;
+        if !self.holder.binds(persisted.binding()) {
+            return Err(refuse(SingleReachCheck::Local(Local::Binding)));
+        }
+        #[cfg(test)]
+        if tests::planted(tests::Plant::RetainsMarker) {
+            let _ = local.retain_refusal(&persisted);
+        }
+        let own = persisted.pair();
+        let enrolled = match held.enroll(host, own, &self.bounds) {
+            Ok(Some(next)) => client
+                .replace(&volume, next)
+                .map_err(|error| refuse(SingleReachCheck::EnrollWrite(error)))?,
+            Ok(None) => volume,
+            Err(refusal) => return Err(refuse(SingleReachCheck::EnrollRefused(refusal))),
+        };
+        self.acquire(client, device, (&shard, &enrolled), own)
+    }
+
+    fn acquire<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        device: &mut impl Device,
+        (shard, enrolled): (&Read<ShardRecord>, &Read<VolumeRecord>),
+        own: Pair,
+    ) -> Result<(Activated, Option<Label>), Refused> {
+        let read = Target::of(shard.value());
+        let built = device.built();
+        if built != Statement::SingleReach {
+            return Err(Refused {
+                check: SingleReachCheck::Statement(built),
+                recovery: Some(read),
+            });
+        }
+        #[cfg(test)]
+        if tests::planted(tests::Plant::ConnectBeforeBump) {
+            let _ = connect(device);
+        }
+        let binding = TenureBinding {
+            instance: self.holder.instance,
+            execution: self.execution,
+        };
+        let (session, committed) = bump(client, shard, binding, read)?;
+        let own_target = session.target();
+        let refuse = |check| Refused {
+            check,
+            recovery: Some(own_target),
+        };
+        connect(device).map_err(refuse)?;
+        let fenced = device.mint(own).ok_or(refuse(SingleReachCheck::Mint))?;
+        let confirmed = self
+            .confirm(client, own_target, &committed)
+            .map_err(refuse)?;
+        let fencing = Fencing::fenced(
+            client,
+            confirmed.value(),
+            &session,
+            self.intervals,
+            FENCE_ROUNDS,
+        )
+        .map_err(|refused| refuse(SingleReachCheck::Coverage(refused)))?;
+        let volume = enrolled.value();
+        let activated = Activated {
+            session,
+            fenced,
+            fencing,
+            recorded: volume.recorded_pairs(),
+            ended: volume.ended_attach_pairs().copied().collect(),
+            attach: volume.pinned_attach(self.holder.host, own),
+        };
+        Ok((activated, confirmed.value().label))
+    }
+
+    fn confirm<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        own: Target,
+        bumped: &Read<ShardRecord>,
+    ) -> Result<Read<ShardRecord>, SingleReachCheck> {
+        if bumped.value().checkpoint.is_none() {
+            match client.replace(bumped, *bumped.value()) {
+                Err(StoreError::Refused(Refusal::Condition)) => {}
+                result => return result.map_err(SingleReachCheck::Confirm),
+            }
+        }
+        let read = client
+            .read::<ShardRecord>(Key::Shard(self.shard))
+            .map_err(SingleReachCheck::Confirm)?;
+        let record = *read.value();
+        if Target::of(&record) != own || record.active != self.holder.volume {
+            return Err(SingleReachCheck::Superseded);
+        }
+        if record.checkpoint.is_some() {
+            return Err(SingleReachCheck::Named);
+        }
+        client
+            .replace(&read, record)
+            .map_err(SingleReachCheck::Confirm)
+    }
+}
+
+#[cfg(test)]
+#[path = "single_reach_tests.rs"]
+pub(crate) mod tests;
