@@ -3413,6 +3413,69 @@ fn a_witness_held_by_a_paused_host_s_period_waits_for_the_host_s_resume() {
     );
 }
 
+/// The held witness's period is one period until it ends: while it waits for the outcome of a GET in flight to its
+/// shard, its process runs no period of its wait beside it. s5's standby H1 holds a witness whose hold is over, a
+/// GET to s5 is in flight, and s5's record names H1 owner at the next attempt, so any period of H1's process ends
+/// `Rerun(RoleChanged)` at its role read. The host loop starts the held period at a round in which the standby
+/// waits run, and the period waits there for the GET. The process ends once, at the held period's role read: the
+/// one attempt logged is that period's, and s5 lists no exit of a wait with no witness.
+#[test]
+fn a_held_witness_s_period_that_waits_for_a_get_runs_no_period_of_its_process_s_wait_beside_it() {
+    let (at, member) = (5, 1);
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        // The next turn runs the standbys' waits.
+        while !fleet.round.is_multiple_of(DUTY_VIEW_US / ROUND_US) {
+            fleet.turn(live);
+        }
+        assert!(fleet.cells[at].waiting.is_some_and(|(of, ..)| of == member));
+        assert_eq!(fleet.cells[at].wait_exits, []);
+        let before = fleet.record_now(at);
+        let host = fleet.topology.members[member].host;
+        let taken = ShardRecord {
+            owner: host,
+            standby: None,
+            attempts: before.attempts + 1,
+            ..before
+        };
+        commit_shard(fleet, &taken);
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: before.shard,
+            target: crate::failover::retire::Target::of(&before),
+            until_us: u64::MAX,
+        };
+        fleet.witness_hold = Some((0, false));
+        fleet.held_witness = Some(((member, before.active, witness, 0), fleet.round));
+        fleet.send(live, at, 0, Purpose::Neighbour);
+        assert!(fleet.flights.iter().any(|flight| flight.at == at));
+        let sent = fleet.round;
+        fleet.run_hosts(live, slots)?;
+        assert_eq!((fleet.held_witness, fleet.witness_hold), (None, None));
+        let attempts: Vec<(u64, Option<&str>)> = (fleet.log.takeovers.iter())
+            .map(|attempt| (attempt.host, attempt.refused.as_deref()))
+            .collect();
+        assert_eq!(attempts, [(host.get(), Some("Rerun(RoleChanged)"))]);
+        let ended = fleet.host_start + fleet.log.takeovers[0].round;
+        assert!(ended > sent, "the held period waited for the GET's outcome");
+        assert_eq!(
+            fleet.cells[at].wait_exits,
+            [],
+            "a wait's period of the held period's process ran beside it"
+        );
+        Ok(())
+    });
+    ran.expect("a run inside the limits");
+}
+
 /// A lost host that returns as owner after unknown takeover replies that did not commit restarts over slots of its
 /// own: H0 crashes and its crash heals five rounds later, and H3's takeovers of s0 and s1 each time out at their
 /// compare-and-swap with a write that did not commit (`Rerun::Takeover`). The records still name H0 owner of both when

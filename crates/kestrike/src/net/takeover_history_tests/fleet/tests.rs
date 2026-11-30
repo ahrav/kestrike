@@ -3625,7 +3625,10 @@ fn a_volume_record_read_that_no_committed_version_holds_fails_the_scenario_by_na
 /// The volume-record cap is judged over every committed version of every volume record: the attach-closed run
 /// passes it, and its evidence altered to hold, for a volume no shard names, three versions of which the middle one
 /// alone has a fourth live attach fails `OVER_ATTACHED` naming that volume and that version's store version, which
-/// is not its position in the history, while every shard's own peak stays at three.
+/// is not its position in the history, while every shard's own peak stays at three. A run reads each shard's peak
+/// from the same histories, so its report of a fourth live attach on a shard's volume holds that version beside the
+/// shard's peak of four: the evidence altered to hold both, a version after the volume's last and the peak, fails
+/// naming the volume and that version.
 #[test]
 fn a_fourth_live_attach_on_any_committed_volume_version_fails_the_attach_cap() {
     use crate::failover::records::{AttachmentEvent, EventKind, MAX_ATTACHED};
@@ -3663,6 +3666,33 @@ fn a_fourth_live_attach_on_any_committed_volume_version_fails_the_attach_cap() {
     let at = format!("volume {} version 5 holds 4", spare.as_str());
     assert_eq!(
         hosts::expected(&crowded),
+        Verdict::Fail(hosts::OVER_ATTACHED, at)
+    );
+    let mut reported = closed.clone();
+    let (_, mut fourth) = most.clone();
+    let volume = fourth.volume;
+    fourth.events.push(AttachmentEvent {
+        seq: fourth.next,
+        host: Host::new(9_999).unwrap(),
+        ..template
+    });
+    fourth.next += 1;
+    let histories = &mut reported.evidence.volume_histories;
+    let history = histories.iter_mut().find(|(of, _)| *of == volume);
+    let versions = &mut history.expect("the volume's history").1;
+    let next = versions.last().expect("a committed version").0 + 1;
+    versions.push((next, fourth));
+    let cell = (closed.shards.iter()).position(|cell| cell.placement.volume == volume);
+    let cell = cell.expect("the shard on the volume");
+    let peak = oracles::most_attached(&reported.evidence.volume_histories, volume);
+    reported.evidence.attached[cell].1 = peak;
+    assert_eq!(
+        reported.evidence.attached[cell],
+        (closed.shards[cell].placement.shard, MAX_ATTACHED + 1)
+    );
+    let at = format!("volume {} version {next} holds 4", volume.as_str());
+    assert_eq!(
+        hosts::expected(&reported),
         Verdict::Fail(hosts::OVER_ATTACHED, at)
     );
 }

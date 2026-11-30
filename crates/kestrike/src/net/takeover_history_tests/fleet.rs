@@ -3378,9 +3378,10 @@ struct Fleet<'c> {
     park_unpublished: bool,
     /// The held witness: the entry the standby's period read out of its inbox, and the round of that read. The
     /// inbox holds no entry for its member and volume from then on, so `Fleet::deliver` queues a later witness
-    /// behind it and replaces nothing. The host loop stays open while a witness is held, the stalled process runs
-    /// no other period, and a crash of its host drops the witness unread and ends the hold. While its host is
-    /// paused the held period does not end and the host loop does not wait for it; it ends once the host runs.
+    /// behind it and replaces nothing. The witness stays held until its period ends (`Fleet::run_hosts`). The host
+    /// loop stays open while a witness is held, the stalled process runs no other period, and a crash of its host
+    /// drops the witness unread and ends the hold. While its host is paused the held period does not end and the
+    /// host loop does not wait for it; it ends once the host runs.
     held_witness: Option<(
         (
             usize,

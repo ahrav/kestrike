@@ -1993,18 +1993,21 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             return Err(Verdict::Fail(UNNAMED_SUCCESSOR, at));
         }
     }
-    if let Some((shard, attached)) = (report.evidence.attached.iter())
-        .find(|(_, attached)| *attached > crate::failover::records::MAX_ATTACHED)
-    {
-        let at = format!("shard {} holds {attached}", shard.get());
-        return Err(Verdict::Fail(OVER_ATTACHED, at));
-    }
     let evidence = &report.evidence;
     let cap = crate::failover::records::MAX_ATTACHED;
+    // The histories are judged first: a run's report reads each shard's peak from them, so a failure of the cap
+    // names the volume and store version of the first version over it. The shard's peak fails a report whose
+    // `attached` alone is over the cap.
     if let Some((volume, version, live)) =
         super::oracles::over_attached(&evidence.volume_histories, cap)
     {
         let at = format!("volume {} version {version} holds {live}", volume.as_str());
+        return Err(Verdict::Fail(OVER_ATTACHED, at));
+    }
+    if let Some((shard, attached)) =
+        (evidence.attached.iter()).find(|(_, attached)| *attached > cap)
+    {
+        let at = format!("shard {} holds {attached}", shard.get());
         return Err(Verdict::Fail(OVER_ATTACHED, at));
     }
     let reads = evidence.pair_reads.iter();
@@ -4191,11 +4194,12 @@ impl<'c> Fleet<'c> {
                 && self.round >= since + rounds
                 && self.hosts[held.0].up != Up::Paused
             {
-                // The held witness's period runs with the hold still set, which tells it from every other period.
-                self.held_witness = None;
+                // The held witness's period runs with the witness still held and the hold still set: the two tell it
+                // from every other period, and its process runs no period of its wait until it ends, the rounds it
+                // waits for a GET's outcome among them.
                 let (member, volume, witness, at) = held;
                 let taken = self.take_over(live, slots, member, (volume, witness, at));
-                self.witness_hold = None;
+                (self.held_witness, self.witness_hold) = (None, None);
                 taken?;
                 continue;
             }
@@ -4697,8 +4701,9 @@ impl<'c> Fleet<'c> {
             return Ok(());
         }
         // The planted defect of the lapsed-witness case: the held witness's period reads it at its send time.
-        let sent_clock =
-            self.witness_hold.is_some_and(|(_, sent)| sent) && self.held_witness.is_none();
+        let held =
+            (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == (member, volume));
+        let sent_clock = self.witness_hold.is_some_and(|(_, sent)| sent) && held;
         let read_at = if sent_clock { received } else { consumed };
         // The tenure the takeover deposes keeps serving the GETs in flight to it until each has its outcome, as
         // `serve::teardown` holds an ended tenure: the takeover waits for them.
