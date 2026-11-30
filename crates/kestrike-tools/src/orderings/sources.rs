@@ -406,10 +406,11 @@ enum Reach {
     Arguments,
 }
 
-/// The names one macro invocation holds directly behind `mod`, at any depth. A name's flag is true
-/// where a brace group follows it in which every `mod` stands before a name and a brace group, and
-/// every `mod` of the invocation stands before a name.
-type Forms = Vec<(String, bool)>;
+/// The names one macro invocation holds directly behind `mod`, at any depth. A name's first flag is
+/// true where a brace group follows it in which every `mod` stands before a name and a brace group,
+/// and every `mod` of the invocation stands before a name. Its second flag is true where its `mod`
+/// is a direct entry of the invocation's group.
+type Forms = Vec<(String, bool, bool)>;
 
 /// The macro paths whose invocation declares no module, each compared with an invocation's path as
 /// its tokens spell it. An entry opens with `::` and a crate's name, and the lookup takes that name
@@ -800,7 +801,8 @@ fn declarations(
                                     let next = loose.partition_point(|&start| start < body.start);
                                     loose.get(next).is_none_or(|&start| start >= body.end)
                                 });
-                                Some((name.to_owned(), braced && !unnamed))
+                                let outer = entries[index].group() == Some(items[held].0);
+                                Some((name.to_owned(), braced && !unnamed, outer))
                             })
                             .collect();
                         if !mods.is_empty() || !CLEARED.contains(&path.as_str()) {
@@ -1100,15 +1102,18 @@ fn loads(root: &Path, module: &str, child: &str, source: &str, live: bool) -> Lo
 /// at file scope or in the current inline module. The walk follows a unique match when the
 /// containing module has no opaque macro invocations among its items. A module that nothing
 /// declares under an entered inline module ends the walk in the enclosing file when the inline
-/// module has no opaque invocation, or when the undeclared module is last in the path and the one
-/// opaque invocation contains `mod`, the undeclared module's name and a brace group, a name directly
-/// behind each of its `mod`s, and that brace form at every name [`folded`] equal to the module's or,
-/// for a module's name outside ASCII, at every name outside ASCII. All other combinations of matching
-/// declarations and opaque invocations yield `None`. The walk uses tokens as written, including
-/// `cfg` attributes and macro invocations. The walk returns a newly reached file before reading its
-/// declarations if the path is exhausted on entry. At the crate root the walk follows a unique match
-/// when each file of [`WRAPPERS`] is readable, holds `::core::include!("mod.rs");` as its one opaque
-/// item invocation, and gives each module at its top another name than the match.
+/// module has no opaque invocation, or when the undeclared module is last in the path and the inline
+/// module's one opaque invocation meets three conditions. Among the direct entries of its group,
+/// `mod` precedes a name whose [`folded`] value equals the undeclared module's and a brace group. At
+/// every depth of its tokens, each `mod` precedes a name. At every depth, each `mod` before a name
+/// [`folded`] equal to the module's or, for a module's name outside ASCII, before a name outside
+/// ASCII, precedes that name and a brace group in which each `mod` precedes a name and a brace
+/// group. All other combinations of matching declarations and opaque invocations yield `None`. The
+/// walk uses tokens as written, including `cfg` attributes and macro invocations. The walk returns a
+/// newly reached file before reading its declarations if the path is exhausted on entry. At the
+/// crate root the walk follows a unique match when each file of [`WRAPPERS`] is readable, holds
+/// `::core::include!("mod.rs");` as its one opaque item invocation, and gives each module at its top
+/// another name than the match.
 ///
 /// # Errors
 ///
@@ -1211,8 +1216,12 @@ pub fn module_file(
                     return false;
                 };
                 rest.is_empty()
-                    && forms.iter().any(|(name, _)| folded(name) == sought)
-                    && forms.iter().all(|(name, braced)| *braced || !alike(name))
+                    && forms
+                        .iter()
+                        .any(|(name, _, outer)| *outer && folded(name) == sought)
+                    && forms
+                        .iter()
+                        .all(|(name, braced, _)| *braced || !alike(name))
             };
             match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
                 0 if !prefix.is_empty() && (opaque.is_empty() || emitted()) => {

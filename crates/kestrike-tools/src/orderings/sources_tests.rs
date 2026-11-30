@@ -5729,6 +5729,30 @@ fn the_lookup_reads_the_item_invocations_of_the_module_it_stands_in() {
             "g::\u{fc}::t",
             found(TREE),
         ),
+        (
+            "a brace body of the sought name inside another module's brace body",
+            inline("mod g { m! { mod outer { mod model {} } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body that holds another module's brace body",
+            inline("mod g { m! { mod outer { mod model {} } } }\n"),
+            "g::outer::t",
+            found(TREE),
+        ),
+        (
+            "a brace body of the sought name inside a function's body",
+            inline("mod g { m! { fn f() { mod model {} } } }\n"),
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a brace body that holds a module of its own name",
+            inline("mod g { m! { mod model { mod model {} } } }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
