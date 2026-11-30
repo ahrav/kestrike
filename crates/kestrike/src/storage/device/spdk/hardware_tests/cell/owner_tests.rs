@@ -1301,7 +1301,7 @@ fn an_open_calls_its_attach_hook_once_just_ahead_of_its_first_attach() {
     let mut rig = Sim::new(&arena, shape().bytes);
     let owner = scratch.path().join(state::OWNER);
     let mut seen = Vec::new();
-    let mut opened = |rig: &mut Sim<'_>, seen: &mut Vec<bool>| {
+    let opened = |rig: &mut Sim<'_>, seen: &mut Vec<bool>| {
         let storages = Storages::default();
         let mut hook = || seen.push(owner.exists());
         let (record, tenure) = open(rig, scratch.path(), &shape(), &storages, &mut hook);
