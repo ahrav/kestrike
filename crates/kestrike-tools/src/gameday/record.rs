@@ -78,6 +78,12 @@ pub trait RecordFiles: Files {
         }
     }
 
+    /// `hold` returns a second descriptor of `file`. While it is open, the file's inode number stays
+    /// allocated after `close` takes the first descriptor and after the file's last name is removed.
+    fn hold(&self, file: &File) -> io::Result<File> {
+        file.try_clone()
+    }
+
     /// `close` returns errors from `close(2)` that dropping `file` discards.
     fn close(&self, file: File) -> io::Result<()> {
         crate::fixtures::close(file)
@@ -330,7 +336,9 @@ fn publish(
         Refusal::new(said!("the record cannot be written: ", strerror(&error))).into()
     };
     let written = write_all(files, &file, data).and_then(|()| files.fsync(&file));
-    let created = file_id(&file, c"", libc::AT_EMPTY_PATH);
+    let held = files
+        .hold(&file)
+        .and_then(|held| Ok((file_id(&held, c"", libc::AT_EMPTY_PATH)?, held)));
     let closed = files.close(file);
     closed.map_err(unwritten)?;
     written.map_err(unwritten)?;
@@ -338,10 +346,11 @@ fn publish(
         return Ok(());
     };
     // `link_name` can create the destination entry and still report an error. `standing` checks
-    // that entry against the `FileId` captured before close.
+    // that entry against the `FileId` of the created file. `held` stays open through the check,
+    // so the file system keeps that inode number allocated to the created file.
     let exists = error.raw_os_error() == Some(libc::EEXIST);
     let standing =
-        created.and_then(|created| files.standing(&target.directory, created, &target.name));
+        held.and_then(|(created, _held)| files.standing(&target.directory, created, &target.name));
     let appeared = || {
         Refusal::new(said!(
             target.record,

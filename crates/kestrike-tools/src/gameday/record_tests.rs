@@ -118,6 +118,8 @@ struct Fake {
     link: LinkStep,
     look: LookStep,
     after_link: Edit,
+    held_at_look: Cell<Option<bool>>,
+    failing_hold: bool,
     swap: Edit,
     panicking: bool,
     panicking_sync: bool,
@@ -223,6 +225,7 @@ impl RecordFiles for Fake {
 
     fn standing(&self, directory: &File, created: FileId, to: &OsStr) -> io::Result<Standing> {
         self.order.borrow_mut().push("look");
+        self.held_at_look.set(Some(holds(created)));
         match self.look {
             LookStep::Real => Disk.standing(directory, created, to),
             LookStep::Fails(code) => Err(io::Error::from_raw_os_error(code)),
@@ -232,6 +235,13 @@ impl RecordFiles for Fake {
                 Path::new(to).join("beneath").as_os_str(),
             ),
         }
+    }
+
+    fn hold(&self, file: &File) -> io::Result<File> {
+        if self.failing_hold {
+            return Err(io::Error::from_raw_os_error(libc::EMFILE));
+        }
+        Disk.hold(file)
     }
 
     fn close(&self, file: File) -> io::Result<()> {
@@ -257,6 +267,15 @@ impl RecordFiles for Fake {
 
 fn lexists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
+}
+
+/// An open descriptor keeps the file's inode number allocated after its last name is removed.
+fn holds(created: FileId) -> bool {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .flatten()
+        .filter_map(|descriptor| fs::metadata(descriptor.path()).ok())
+        .any(|status| (status.dev(), status.ino()) == created)
 }
 
 fn written(root: &Path, fixture: &Fixture) -> PathBuf {
@@ -1392,6 +1411,79 @@ fn a_temporary_name_replaced_between_the_link_and_the_look_changes_neither_answe
             ["file sync", "close", "link", "look", "unlink"]
         );
     }
+}
+
+#[test]
+fn the_created_file_stays_open_through_the_look_once_its_temporary_name_is_gone() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let (top, stands) = (scratch.0.clone(), record.clone());
+    let fake = Fake {
+        link: LinkStep::Fails(libc::EIO),
+        after_link: edit(true, move || {
+            fs::remove_file(temporary_in(&top)).expect("removed");
+            fs::write(&stands, b"another writer's record\n").expect("written");
+        }),
+        ..Fake::default()
+    };
+    let appeared = format!(
+        "{} appeared while the judge wrote it; it is left as it stands; no record written",
+        record.display()
+    );
+    refused_with(write_record(&target, b"x\n", &fake).map(|()| 0), &appeared);
+    assert_eq!(
+        fake.held_at_look.get(),
+        Some(true),
+        "the created file has no name at the look, and an open descriptor keeps its inode number"
+    );
+    let stands = fs::read(&record).expect("the other record reads");
+    assert_eq!(stands, b"another writer's record\n");
+    assert_eq!(names_in(&scratch.0), ["record.json"]);
+    assert_eq!(
+        *fake.order.borrow(),
+        ["file sync", "close", "link", "look", "unlink"]
+    );
+}
+
+#[test]
+fn a_failed_hold_publishes_behind_a_made_link_and_may_stand_behind_a_link_error() {
+    let scratch = Scratch::new("gameday-record");
+    let root = held_dir();
+    let record = scratch.0.join("record.json");
+    let target = check_target(root.as_os_str(), record.as_os_str(), &Disk).expect("checked");
+    let may_stand = format!(
+        "{} may stand: the link to its name failed (Input/output error) and its name cannot be \
+         compared with the file the judge wrote (Too many open files), so the link's outcome is not \
+         known and it is no judged record",
+        record.display()
+    );
+    let unwritten = "the record cannot be written: Input/output error; no record written";
+    for failing_hold in [true, false] {
+        let fake = Fake {
+            link: LinkStep::Fails(libc::EIO),
+            failing_hold,
+            ..Fake::default()
+        };
+        let unrecorded = write_record(&target, b"x\n", &fake).expect_err("the link failed");
+        let expected = if failing_hold { &may_stand } else { unwritten };
+        assert_eq!(unrecorded.line().to_string(), *expected);
+        assert_eq!(unrecorded.written(), failing_hold);
+        let looked = fake.order.borrow().contains(&"look");
+        assert_eq!(looked, !failing_hold, "the look needs the held file");
+        assert!(names_in(&scratch.0).is_empty(), "{failing_hold}");
+    }
+    let fake = Fake {
+        failing_hold: true,
+        ..Fake::default()
+    };
+    assert_eq!(write_record(&target, b"x\n", &fake), Ok(()));
+    assert_eq!(fs::read(&record).expect("the record reads"), b"x\n");
+    assert_eq!(
+        *fake.order.borrow(),
+        ["file sync", "close", "link", "unlink", "dir sync"]
+    );
 }
 
 #[test]

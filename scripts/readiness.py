@@ -2504,11 +2504,13 @@ if set(GAMEDAY_CONFIRMS) != set(GAMEDAY_JUDGES):
                      "exactly where a function confirms its run record by that judge's rerun")
 
 
-def exit_code(child):
+def exit_code(child, options=0):
     """The exit code of the started `child`, read by one wait of this process, or None where that wait finds no child:
-    SIGCHLD's disposition discarded the status or another wait took it. `Popen.wait` reads such a child as exit 0."""
+    SIGCHLD's disposition discarded the status or another wait took it. `Popen.wait` reads such a child as exit 0.
+    With `options` os.WNOHANG the wait returns at once, and a child that still runs gives None and keeps
+    `child.returncode` None."""
     try:
-        child.returncode = os.waitstatus_to_exitcode(os.waitpid(child.pid, 0)[1])
+        pid, status = os.waitpid(child.pid, options)
     except ChildProcessError:
         child.returncode = 0
         return None
@@ -2516,6 +2518,8 @@ def exit_code(child):
         child.kill()
         child.wait()
         raise
+    if pid:
+        child.returncode = os.waitstatus_to_exitcode(status)
     return child.returncode
 
 
@@ -3295,51 +3299,61 @@ def checkout_commit(lane):
         raise Refusal(f"the checkout's commit cannot be read: {error}") from error
 
 
-def drained(*pipes):
-    """The bytes of each of the open `pipes` to its end, each read as it has bytes ready, so a child that fills one
-    pipe while another is read goes on."""
+def drained(child):
+    """The exit code of the started `child`, as `exit_code` reads it, and the bytes of its standard output and its
+    standard error. The two pipes are read together, each as it has bytes ready, so a child that fills one pipe while
+    the other is read goes on. Once the child has exited, the bytes the pipes hold are taken and the read ends, so a
+    process the child left holding a pipe is not waited for."""
+    pipes, code = (child.stdout, child.stderr), None
     held = {pipe: bytearray() for pipe in pipes}
     with selectors.DefaultSelector() as ready:
         for pipe in pipes:
             ready.register(pipe, selectors.EVENT_READ)
         while ready.get_map():
-            for key, _ in ready.select():
+            if child.returncode is None:
+                code = exit_code(child, os.WNOHANG)
+            keys = ready.select(0.05 if child.returncode is None else 0)
+            for key, _ in keys:
                 if chunk := os.read(key.fd, 1 << 16):
                     held[key.fileobj] += chunk
                 else:
                     ready.unregister(key.fileobj)
-    return [bytes(held[pipe]) for pipe in pipes]
+            if not keys and child.returncode is not None:
+                break
+    if child.returncode is None:
+        code = exit_code(child)
+    return (code, *(bytes(held[pipe]) for pipe in pipes))
 
 
 def modified_files(root=ROOT):
     """The tracked files of the checkout at `root` that git does not show to hold their commit's bytes: each one that
     differs from the commit in the working tree or in the index, and each one an index flag (assume-unchanged or
     skip-worktree) leaves out of that comparison. Untracked files are left out. A Refusal when git cannot read the
-    checkout or the exit status of a git child is lost. Git's two streams are read through pipes to their ends, then
-    its exit status, and the streams are decoded behind a status that was read."""
+    checkout or the exit status of a git child is lost. Git's two streams are read through pipes until git has exited
+    (`drained`). A name is git's bytes for it turned to text by `os.fsdecode`, so a name that is no UTF-8 is listed,
+    and git's standard error is decoded for a nonzero exit alone, with each byte off UTF-8 escaped."""
     def git(*args):
         try:
             with subprocess.Popen(["git", "--no-optional-locks", "-C", str(root), *args], stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE) as child:
                 try:
-                    streams = drained(child.stdout, child.stderr)
+                    code, printed, said = drained(child)
                 except BaseException:
                     child.kill()
                     raise
-                code = exit_code(child)
         except OSError as error:
             raise Refusal(f"the checkout's state cannot be read: {error}") from error
         if code is None:
             raise Refusal(f"the checkout's state cannot be read: the exit status of git {args[0]} was lost")
-        printed, said = (io.TextIOWrapper(io.BytesIO(stream)).read() for stream in streams)
         if code != 0:
-            raise Refusal(f"the checkout's state cannot be read: git {args[0]} exited {code}: {said.strip()}")
+            raise Refusal(f"the checkout's state cannot be read: git {args[0]} exited {code}: "
+                          f"{said.decode('utf-8', 'backslashreplace').strip()}")
         return printed
 
     changed = {line[3:] for line in git("status", "--porcelain", "--untracked-files=no").splitlines()}
     # `ls-files -v` tags an entry H when git compares it and with another letter when a flag hides it.
-    hidden = {entry[2:] for entry in git("ls-files", "-v", "-z").split("\0") if entry and entry[0] != "H"}
-    return sorted(changed | hidden)
+    hidden = {entry[2:] for entry in git("ls-files", "-v", "-z").split(b"\0") if entry and entry[:1] != b"H"}
+    return sorted(os.fsdecode(name) for name in changed | hidden)
 
 
 def main(argv=None):

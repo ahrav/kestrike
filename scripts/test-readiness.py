@@ -34,6 +34,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import typing
 import unittest
@@ -7274,6 +7275,62 @@ class Command(unittest.TestCase):
             self.assertEqual(limited(), (0, "[]\n", ""))
             tracked.write_text("edited\n")
             self.assertEqual(limited(), (0, '["tracked.txt"]\n', ""))
+
+    def test_a_process_that_git_leaves_holding_its_standard_error_is_not_waited_for(self):
+        """A stand-in git that starts a holder, prints one changed file for `status` and exits 0. The holder keeps the
+        stand-in's standard error open while a file of this case stands, for 30 seconds at most. The checkout is read
+        with the printed file inside ten seconds, and both holders still run then."""
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            stand_in, holder = Path(temp) / "git", Path(temp) / "git.holder"
+            live, started = Path(temp) / "git.holder.live", Path(temp) / "git.started"
+            holder.write_text("#!/bin/sh\nn=0\nwhile [ -e \"$0.live\" ] && [ $n -lt 300 ]; do\n"
+                              f"  {shutil.which('sleep')} 0.1\n  n=$((n + 1))\ndone\n")
+            stand_in.write_text("#!/bin/sh\n\"$0.holder\" >/dev/null &\necho $! >>\"$0.started\"\n"
+                                "case \" $* \" in *' status '*) printf ' M seen.txt\\n' ;; esac\n")
+            holder.chmod(0o755)
+            stand_in.chmod(0o755)
+            live.write_text("")
+            try:
+                began = time.monotonic()
+                with mock.patch.dict(os.environ, {"PATH": f"{temp}:{os.environ['PATH']}"}):
+                    listed = rd.modified_files(Path(temp))
+                took = time.monotonic() - began
+                holders = [int(pid) for pid in started.read_text().split()]
+                self.assertEqual((listed, len(holders)), (["seen.txt"], 2))
+                self.assertLess(took, 10)
+                for pid in holders:
+                    self.assertIsNone(os.kill(pid, 0), "a holder runs on behind the read")
+            finally:
+                live.unlink()
+
+    def test_a_tracked_name_that_is_no_utf8_is_read_as_git_writes_it(self):
+        """A checkout that tracks a file whose name is no UTF-8. Clean, it reads as clean. Edited, `git status` names
+        the file in its quoted form and, with `core.quotePath` off, by its bytes. Hidden by an index flag,
+        `git ls-files` names it by its bytes. A refusal passes git's standard error on with such a byte escaped."""
+        with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
+            def git(*args):
+                subprocess.run(["git", "-C", temp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                *args], capture_output=True, check=True)
+
+            name = os.fsdecode(b"caf\xe9.txt")
+            named = Path(temp) / name
+            named.write_bytes(b"committed\n")
+            git("init", "--quiet")
+            git("add", "--all")
+            git("commit", "--quiet", "-m", "one")
+            self.assertEqual(rd.modified_files(Path(temp)), [])
+            named.write_bytes(b"edited\n")
+            self.assertEqual(rd.modified_files(Path(temp)), ['"caf\\351.txt"'])
+            git("config", "core.quotePath", "false")
+            self.assertEqual(rd.modified_files(Path(temp)), [name])
+            git("commit", "--quiet", "-am", "two")
+            self.assertEqual(rd.modified_files(Path(temp)), [])
+            git("update-index", "--assume-unchanged", name)
+            self.assertEqual(rd.modified_files(Path(temp)), [name])
+            with self.assertRaises(rd.Refusal) as caught:
+                rd.modified_files(Path(temp) / os.fsdecode(b"absent\xff"))
+            self.assertIn("cannot be read: git status exited 128: ", str(caught.exception))
+            self.assertIn("absent\\xff", str(caught.exception))
 
     def test_judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision(self):
         with tempfile.TemporaryDirectory(prefix="readiness-") as temp:
