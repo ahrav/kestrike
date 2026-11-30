@@ -144,9 +144,13 @@ grades only items off the floors, so a missed budget is a gap an exception may c
 safety floor item keeps its simulation safety item on the floor beside it. GAMEDAY_SAFETY fixes the items of each
 package that stay on the safety floor, so no exception covers a staged safety failure, each item of a package carries
 the `guardrail` invalidator and, where the package names a profile, the `manifest` one, and each item of a tabletop
-carries the `runbook` invalidator, since the tabletop walks a runbook; so does each item of a package whose oracle's
-`expected` names the runbook index (RUNBOOK_INDEX), since a runbook's new revision voids the link its run observed.
-The label declares the change and the digest below does not read the index. A package's digest is `canonical` of its
+carries the `runbook` invalidator, since the tabletop walks a runbook; so does each item of a rehearsal that lists a
+runbook, since its run carries out that runbook's procedure and a changed step changes what the run must show; and so
+does each item of a package whose oracle's `expected` names the runbook index (RUNBOOK_INDEX), since a runbook's new
+revision voids the link its run observed. A causal package injects a fault and states its expected outcome in its own
+entry, which its digest covers; the runbooks it lists supply the reads, waits and approvals its prerequisites name, so
+its items owe no `runbook` label by that list. The label declares the change, and the digest below reads neither a
+runbook file nor the index. A package's digest is `canonical` of its
 entry without its `judge`, the run rule, the budgets its clauses name and, when it names a profile, the profile's row
 with the manifest fields the controller reads for it, so a change to one of them stales only the run records of the
 packages that read it. A row
@@ -210,10 +214,11 @@ GAMEDAY_PREREQUISITES counts, a package that grades no item, whose clause items 
 not the items citing it, whose class is none of its items' classes, or whose graded class cites it under no cell of its
 kind; a bounded clause that grades a floor item; a package whose safety floor items are not the ones GAMEDAY_SAFETY
 fixes; a tabletop with a profile, a restoration other than `automatic`, a floor item or an item without the `runbook`
-invalidator; a package item without the `guardrail` invalidator or, where its package names a profile, the `manifest`
-one; a package that stops or restarts hosts, a partition or an AZ (HOST_STOPS) without the guardrails HOST_GUARD or with
-an `automatic` restoration; and a class row of its own whose safety floor lacks its simulation item while it leaves
-simulation unexcluded.
+invalidator; a rehearsal that lists a runbook, or a package whose oracle reads the runbook index, with an item without
+that invalidator; a package item without the `guardrail` invalidator or, where its package names a profile, the
+`manifest` one; a package that stops or restarts hosts, a partition or an AZ (HOST_STOPS) without the guardrails
+HOST_GUARD or with an `automatic` restoration; and a class row of its own whose safety floor lacks its simulation item
+while it leaves simulation unexcluded.
 
 On a well-formed record it prints a JSON report and then the line NOT READY, and exits 0: `gates`, every gate that reads
 `lifted: false`, in record order; `open`, each gate whose lift this check contradicts with the contradictions a lift
@@ -541,8 +546,8 @@ GAMEDAY_BOUNDS = {"GD-1": {("planned-handoff-dark-time", "planned-handoff-stagin
                   "GD-14": {("alarm-delivery-time", "paging-route-drill-staging")}}
 GAMEDAY_ACTIONS = {"GD-8": "aws:ebs:pause-volume-io"}
 RUNBOOK_INDEX = "runbook index"
-GAMEDAY_PREREQUISITES = {"GD-1": 8, "GD-2": 6, "GD-3": 7, "GD-4": 5, "GD-5": 6, "GD-6": 7, "GD-7": 6, "GD-8": 8,
-                         "GD-9": 5, "GD-10": 6, "GD-11": 4, "GD-12": 7, "GD-13": 9, "GD-14": 4}
+GAMEDAY_PREREQUISITES = {"GD-1": 11, "GD-2": 6, "GD-3": 7, "GD-4": 5, "GD-5": 6, "GD-6": 7, "GD-7": 6, "GD-8": 8,
+                         "GD-9": 5, "GD-10": 6, "GD-11": 4, "GD-12": 9, "GD-13": 11, "GD-14": 4}
 GAMEDAY_SAFETY = {"GD-1": ["planned-handoff-staging-safety"], "GD-2": ["host-loss-multi-shard-staging-safety"],
                   "GD-3": ["owner-standby-loss-staging-safety"], "GD-4": ["partition-loss-staging-safety"],
                   "GD-5": ["az-loss-return-staging-safety"], "GD-6": ["store-outage-staging-safety"],
@@ -2325,8 +2330,9 @@ def package_digest(e, rule, budgets, fis):
 def check_gamedays(record, ctx):
     """Refuse a package whose items are not the items citing it, whose class is none of its items' classes, that a
     class citing it does not grade or a class it grades does not cite under its kind, whose bounded clause grades a
-    floor item, whose safety floor items are not the ones GAMEDAY_SAFETY fixes, or that is a tabletop grading a floor
-    item or an item no runbook change invalidates; return each entry's mode, kind, digest and blocking reasons, and the
+    floor item, whose safety floor items are not the ones GAMEDAY_SAFETY fixes, that is a tabletop grading a floor
+    item, or that is a tabletop, a rehearsal that lists a runbook or a package whose oracle reads the runbook index and
+    grades an item no runbook change invalidates; return each entry's mode, kind, digest and blocking reasons, and the
     gamedays and budgets reasons."""
     packages = ctx["packages"]
     if packages is None:
@@ -2356,12 +2362,12 @@ def check_gamedays(record, ctx):
         held, fixed = sorted(i for i in e["items"] if items[i]["floor"] == "safety"), GAMEDAY_SAFETY.get(name, [])
         need(held == fixed, f"{name} holds the safety floor items {held}, not the items {fixed} GAMEDAY_SAFETY fixes: "
              "no exception covers a staged safety failure")
-        stale = [i for i in e["items"] if e["mode"] == "tabletop" and "runbook" not in items[i]["invalidators"]]
-        need(not stale, f"{name} is a tabletop of a runbook, and its items {stale} lack the runbook invalidator")
-        unbound = [i for i in e["items"] if RUNBOOK_INDEX in e["oracle"]["expected"]
-                   and "runbook" not in items[i]["invalidators"]]
-        need(not unbound, f"{name}'s oracle reads the runbook index, and its items {unbound} lack the runbook "
-             "invalidator")
+        unbound = [i for i in e["items"] if "runbook" not in items[i]["invalidators"]]
+        for reads, why in ((e["mode"] == "tabletop", f"{name} is a tabletop of a runbook"),
+                           (e["mode"] == "rehearsal" and bool(e["runbooks"]),
+                            f"{name} rehearses the runbooks {e['runbooks']}"),
+                           (RUNBOOK_INDEX in e["oracle"]["expected"], f"{name}'s oracle reads the runbook index")):
+            need(not (reads and unbound), f"{why}, and its items {unbound} lack the runbook invalidator")
         owed = ["guardrail", *(["manifest"] if e["injection"]["profile"] is not None else [])]
         unlabeled = [i for i in e["items"] if not set(owed) <= set(items[i]["invalidators"])]
         need(not unlabeled, f"{name} items {unlabeled} lack the invalidators {owed} of a package's run")
