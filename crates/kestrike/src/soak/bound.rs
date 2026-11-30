@@ -426,9 +426,7 @@ fn storage_indexed(
 /// state directory passed the state-directory rule, given the locked state
 /// directory, so a run the lock refuses touches no file the running soak
 /// writes. The mappings check requires the driver to attach the recorded
-/// kind. Each run past the mappings check bumps the shard
-/// record's attempt counter in the state directory's soak store, creating the
-/// store on a first run, so a run refused later still consumes one attempt.
+/// kind.
 ///
 /// The run opens its instance metadata session after the arena registration
 /// and before the attach, so an unreachable metadata service refuses the run
