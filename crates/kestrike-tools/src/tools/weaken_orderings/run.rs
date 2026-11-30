@@ -530,10 +530,7 @@ struct Selection {
 }
 
 /// `selection` reads `catalog`: every row, or each row `selected` names, each row's label from
-/// its catalog position, and the scoped files with their texts and digests. A scoped file's text, its
-/// digest and whether a text restore reproduces its bytes are those of the one read `checked` holds
-/// for it, the read the copy's check made. The bytes the copy holds for the file at the selection are
-/// compared with that digest and give no part of it.
+/// its catalog position, and the scoped files with their texts and digests.
 ///
 /// # Errors
 ///
@@ -662,8 +659,8 @@ struct Recorded<'r> {
 }
 
 impl Recorded<'_> {
-    /// `read` gives the text or the failure of the one backing read of `path`, made at its first
-    /// request, as [`recorded`] gives them at that request and at each later one.
+    /// `read` makes one backing read of `path`, at the first request for the path, and returns the
+    /// text or the failure [`recorded`] gives for the path at every request.
     fn read(&self, path: &str) -> io::Result<String> {
         let mut seen = self.seen.borrow_mut();
         if !seen.contains_key(path) {
@@ -673,15 +670,6 @@ impl Recorded<'_> {
     }
 }
 
-/// `checked_catalog` runs the catalog check on `copy`, as its own checkout root and crate tree, with
-/// each path the check asks its reader for read once through `read`, and returns the catalog the check
-/// accepted, each of those paths with the result of its one read, and the model source the check held
-/// each loom test of a `kill` or an `unrun` entry to.
-///
-/// # Errors
-///
-/// A refusal of exit 2 that quotes the check's refusals or its error; a failure where the check read
-/// no catalog or the catalog it read does not parse.
 fn checked_catalog(
     read: &dyn Fn(&str) -> io::Result<Source>,
     copy: &Path,
@@ -719,15 +707,6 @@ fn checked_catalog(
     Ok((catalog, seen, models))
 }
 
-/// `selected_from` is the run's steps behind its copy's check, whose catalog, recorded reads and model
-/// sources `checked` holds: it remembers the checked model sources, prepares the runner with the
-/// declaration the check read, and selects the rows with the scoped files as the check read them. The
-/// runner reads no checked text from the copy here.
-///
-/// # Errors
-///
-/// A recorded signal, and the halts of [`Runner::remember_models`], [`Runner::prepare`] and
-/// [`selection`].
 fn selected_from(
     runner: &mut Runner<'_>,
     checked: &(Value, Checked, Models),

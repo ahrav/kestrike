@@ -6,16 +6,6 @@
 //! and a copy that differs ends the run before any file of it is used. A GenMC case name and a loom test's log name are each one plain
 //! file-name component before a path is built from them or a lane starts; that holds the name alone, and
 //! the work directory they are joined to is the caller's.
-//!
-//! The run keeps what the copy's check read. The check asks its reader once for each path, and
-//! [`Checked`] keeps the result of that read. The catalog, the GenMC declaration the run keeps, and
-//! each scoped file's text, digest and fitness for a text restore come from those results, and the
-//! model source of each loom test of a `kill` or an `unrun` entry is the one the check held the test
-//! to. A file that changes in the copy behind the check changes none of them. The run reads the copy
-//! again by name where it compares a scoped file with its recorded digest, lists the kernel package
-//! for the names of its kernel files, looks up the model of a test the check held to none, and judges
-//! a GenMC case: that judgment reads the declaration's package, the kernel file and the declared
-//! files in the copy.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,7 +81,8 @@ impl Failure {
 }
 
 /// One read of a file: its text, with `\r\n` and a lone `\r` read as `\n`, the SHA-256 of its bytes,
-/// and whether the text is those bytes, so that writing the text gives the file again.
+/// and `exact`, which is true when the text equals the bytes, so that writing the text restores the
+/// file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Source {
     pub(super) text: String,
@@ -104,7 +95,7 @@ impl Source {
     ///
     /// # Errors
     ///
-    /// Bytes that are no UTF-8, with the error a read of the file as text gives.
+    /// Invalid UTF-8 in `bytes` produces the same error as reading the file as text.
     pub(super) fn of(mut bytes: &[u8]) -> io::Result<Self> {
         let (digest, held) = (hexdigest(bytes), bytes);
         let mut decoded = String::new();
@@ -119,17 +110,17 @@ impl Source {
     }
 }
 
-/// `Checked` maps each path the check read to the result of its one read: the file as [`Source`] holds
-/// it, or the read's failure.
+/// `Checked` maps each path the check read to the result of its one read: the file as a [`Source`],
+/// or the read's failure.
 pub(super) type Checked = BTreeMap<String, Result<Source, Failure>>;
 
 /// `recorded` is the read `checked` holds for `path`.
 ///
 /// # Errors
 ///
-/// The recorded failure of that read: a refusal of a path outside the checkout as the error
-/// [`Outside::into_error`] makes of it, any other error with the kind and the text it held. A path the
-/// check did not read fails with a sentence that names it.
+/// `recorded` returns the failure of that read: [`Outside::into_error`] for a path outside the
+/// checkout, and for any other failure an error with the recorded kind and text. A path absent from
+/// `checked` gives an error that names the path.
 pub(super) fn recorded<'c>(checked: &'c Checked, path: &str) -> io::Result<&'c Source> {
     match checked.get(path) {
         Some(Ok(source)) => Ok(source),
@@ -141,8 +132,8 @@ pub(super) fn recorded<'c>(checked: &'c Checked, path: &str) -> io::Result<&'c S
     }
 }
 
-/// `replaying` reads from `checked` alone: each path gives the text or the failure of the check's one
-/// read of it, as [`recorded`] gives them, so no file is read through it.
+/// `replaying` is a reader over `checked` alone: for each path it returns the text or the failure
+/// that [`recorded`] gives.
 pub(super) fn replaying(checked: &Checked) -> impl Fn(&str) -> io::Result<String> + '_ {
     move |path| recorded(checked, path).map(|source| source.text.clone())
 }
@@ -387,12 +378,8 @@ impl<'l> Runner<'l> {
         read_source(&self.copy, path)
     }
 
-    /// `source` is one read of `path` in the copy as it stands: the text [`Runner::read`] gives, with
-    /// the digest of the bytes read; empty and `.` components of `path` name nothing.
-    ///
-    /// # Errors
-    ///
-    /// The read fails, as [`Runner::read`] fails.
+    /// `source` reads `path` in the copy once and returns the text [`Runner::read`] gives with the
+    /// digest of the bytes read.
     pub(super) fn source(&self, path: &str) -> io::Result<Source> {
         let relative: PathBuf = Path::new(path)
             .components()
@@ -426,10 +413,10 @@ impl<'l> Runner<'l> {
         Ok(found)
     }
 
-    /// `remember_models` gives each loom test of a `kill` or an `unrun` entry of `catalog` the model
-    /// source `models` holds for it, the file's name and the text the copy's check held the test to, in
-    /// place of any model the cache holds for the test. It looks up no module and reads no file, so the
-    /// model a test is judged against is the one the check validated, whatever the copy holds by then.
+    /// `remember_models` stores, for each loom test of a `kill` or an `unrun` entry of `catalog`, the
+    /// model source `models` holds for the test: the file's name and the text the copy's check
+    /// validated the test against. The stored source replaces any model the cache holds for the test.
+    /// Each test uses the validated model even if the copy changes after the check.
     ///
     /// # Errors
     ///
@@ -486,11 +473,8 @@ impl<'l> Runner<'l> {
         }
     }
 
-    /// `prepare` takes the copy's GenMC declaration from `read` and reads the copy's kernel texts, once
-    /// the check has accepted the copy, and holds each case name the declaration reads to
-    /// [`check_names`]. The run passes the reader of the texts the copy's check read, so the
-    /// declaration it keeps for its profiles and judgments is the one the check accepted. The kernel
-    /// texts are read from the copy as it stands, for the names of the kernel files.
+    /// `prepare` takes the copy's GenMC declaration from `read`, reads the copy's kernel texts for the
+    /// names of the kernel files, and validates each declared case name with [`check_names`].
     ///
     /// # Errors
     ///

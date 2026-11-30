@@ -413,7 +413,7 @@ struct Malformed(&'static str);
 
 /// The model source the check found for each loom test of a `kill` or an `unrun` entry, under the
 /// test's full name: the file's name as [`module_file`] gives it, and the text the check read for it.
-/// A test keeps the first source found for it, which every entry that names the test is held to.
+/// The check uses the first source it finds for a test to validate every entry that names the test.
 pub type Models = BTreeMap<Text, (String, String)>;
 
 /// Where a row's checks read a loom test's model source: the checkout root each module file stands
@@ -672,9 +672,9 @@ fn check_disposition(
 /// Refuses each of `tests`, the positive tests of a `kill` or `unrun` entry of `row` in `lane`, whose
 /// model source or kernel file cannot be found, and an entry `failure` that those sources do not hold:
 /// for `loom` as a message literal of each, or held by more than one of a source's literals, for `genmc`
-/// as one `check!` message of each. The first model source found for a loom test is kept in
-/// `reading.models` under the test's full name, and a later entry that names the test is held to that
-/// source with no second lookup.
+/// as one `check!` message of each. `check_failure` stores the first model source it finds for a loom
+/// test in `reading.models` under the test's full name and uses that source to validate each later
+/// entry that names the test.
 fn check_failure(
     row: &Row<'_>,
     entry: &Object,
@@ -1324,8 +1324,9 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 /// files, the crate's sources and module files, and each loom test's model source come from `read`,
 /// the kernel package is walked under the checkout `root`, and the crate sources, of which those that
 /// hold a path attribute can declare an included file, are listed under `tree` and read by their
-/// paths relative to it, each held to `root` first. A crate source whose path is no UTF-8, which
-/// `read` cannot name, is read where it stands. The kernel texts and the include
+/// paths relative to it, each held to `root` first. When a crate source's path contains invalid
+/// UTF-8, the check reads the file directly under `tree`, because `read` requires a text path. The
+/// kernel texts and the include
 /// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
 ///
@@ -1346,9 +1347,9 @@ pub fn check(
 }
 
 /// The report and the exit code of [`check`], and the model sources it found for the loom tests of the
-/// `kill` and `unrun` entries. A check that exits 0 held every such test of the catalog to the one
-/// source kept for it, so a caller that judges those tests later reads their model sources here, as
-/// the check validated them. A check that refuses may have found a source for some tests alone.
+/// `kill` and `unrun` entries. A check that exits 0 validated every such test of the catalog against
+/// the one source kept for the test. Callers can reuse the returned sources to judge those tests. A
+/// check that refuses returns the sources it found up to its refusal.
 pub fn check_models(
     read: Reader<'_>,
     root: &Path,
