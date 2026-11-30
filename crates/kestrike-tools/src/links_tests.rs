@@ -1251,3 +1251,16 @@ fn an_inheritable_standard_error_above_two_stays_out_of_the_child() {
     assert!(!numbers.contains(&given.as_str()), "{listed}");
     drop(reader);
 }
+
+/// The path rule refuses an empty path, which normalizes to `.`, and passes `.` itself, which a
+/// pure POSIX path keeps as its own normal form.
+#[test]
+fn the_anchor_path_rule_refuses_the_empty_path_and_passes_one_dot() {
+    let spelled = |path: &str| super::anchor::spelled(&Text::from(path));
+    assert!(!spelled(""));
+    assert!(spelled("."));
+    assert!(spelled("crates/planted/item.rs"));
+    for path in ["./x", "x//y", "x/", "/x", "//x", "x/../y", ".."] {
+        assert!(!spelled(path), "{path}");
+    }
+}

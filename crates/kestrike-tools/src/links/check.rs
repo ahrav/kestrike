@@ -59,6 +59,10 @@ pub(super) fn typed(what: &str, class: &Text) -> Text {
     )
 }
 
+/// Each anchor of a row passes where its path is a tree-relative path in normal form that resolves to
+/// a regular file inside `root`, its quote occurs once in that file's code, comments and the inside
+/// of string and character literals excluded, and its digest, where it has one, equals the digest of
+/// the Rust item the quote opens.
 #[must_use]
 pub fn check(
     root: &Path,

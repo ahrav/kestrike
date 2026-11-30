@@ -220,6 +220,34 @@ impl Tree {
         self.exchanges.push((request, answer.to_owned()));
     }
 
+    /// `file` writes the planted text of the record `name` at its request's resolved path under the
+    /// root and appends a `file` exchange: the record's `cited` path and `self.root.join(resolved)`,
+    /// answered with the record's answer. A planted byte that is no UTF-8 stands in the record as the
+    /// surrogate that `Text::to_os` turns back into that byte.
+    pub(super) fn file(&mut self, name: &str) {
+        let entry = &record(name)[1];
+        let request = member(entry, "request");
+        let os = |value: &Value| match value {
+            Value::String(text) => text.to_os().expect("a recorded text names bytes"),
+            _ => panic!("a recorded text"),
+        };
+        let path = self.root.join(os(member(request, "resolved")));
+        let parent = path.parent().expect("a planted file has a directory");
+        fs::create_dir_all(parent).expect("the planted file's directory is made");
+        fs::write(&path, os(member(entry, "planted")).as_encoded_bytes())
+            .expect("the planted file is written");
+        let mut asked = Object::new();
+        asked.insert("ask", string("file"));
+        asked.insert("cited", member(request, "cited").clone());
+        asked.insert("resolved", Value::String(Text::from_os(path.as_os_str())));
+        let number = self.exchanges.len() + 1;
+        let answered = (
+            line(number, &Value::Object(asked)),
+            line(number, member(entry, "answer")),
+        );
+        self.exchanges.push(answered);
+    }
+
     pub(super) fn enroll(&self, path: Value, first: bool) {
         let mut data = self.registry();
         let mut enrolled = Object::new();

@@ -3,6 +3,7 @@ use std::fs;
 use kestrike_tools::json::{Integer, Value};
 use kestrike_tools::links::Outcome;
 
+use super::anchors::{PLANTED, add_anchor};
 use super::support::{ALL, MODEL, REGISTRY, Tree, ended, lines, models_of, object, string};
 
 fn first_anchor(tree: &Tree, name: &str, change: impl FnOnce(&mut kestrike_tools::json::Object)) {
@@ -149,6 +150,31 @@ fn fails_closed() {
         tree.model("no-next");
         tree.models("runner", &ALL[1..]);
         lines(&["tla/Lifecycle.tla: the model defines no Next"])
+    });
+    child_row("unclosed", |tree| {
+        tree.models("runner", &ALL);
+        tree.file("file-unclosed");
+        add_anchor(tree, PLANTED, "fn x(", None);
+        ended(
+            "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: \
+             crates/planted/item.rs:2 opens a block comment that never closes",
+        )
+    });
+    child_row("undecoded", |tree| {
+        tree.models("runner", &ALL);
+        tree.file("file-undecoded");
+        add_anchor(tree, PLANTED, "fn x(", None);
+        ended(
+            "tla/Lifecycle.tla action CAbandon anchor 1: crates/planted/item.rs cannot be read: \
+             crates/planted/item.rs is not UTF-8: 'utf-8' codec can't decode byte 0xff in position \
+             0: invalid start byte",
+        )
+    });
+    child_row("read-exit", |tree| {
+        tree.models("runner", &ALL);
+        tree.file("file-read-exit");
+        add_anchor(tree, PLANTED, "fn x(", None);
+        ended("the check stopped on SystemExit: 0")
     });
     child_row("load-judge", |tree| {
         tree.load("load-judge");
