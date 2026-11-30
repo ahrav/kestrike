@@ -4927,6 +4927,87 @@ fn the_lookup_counts_each_place_of_a_module() {
             "a::t",
             found(TREE),
         ),
+        (
+            "a file module inside an inline module among a macro's tokens",
+            vec![(TREE, "mod g { m! { mod model { mod inner; } } }\n")],
+            "g::model::inner::t",
+            Ok(None),
+        ),
+        (
+            "a macro of the file that declares its argument as a file",
+            vec![(
+                TREE,
+                "macro_rules! declare { ($n:ident) => { mod $n; }; }\nmod g { declare!(model); }\n",
+            )],
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a macro of the file that declares its argument inline",
+            vec![(
+                TREE,
+                "macro_rules! declare { ($n:ident) => { mod $n {} }; }\nmod g { declare!(model); }\n",
+            )],
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a macro of the file that declares a file, invoked under an inline module",
+            vec![(
+                TREE,
+                "macro_rules! d { () => { mod model; }; }\nmod g { d!(); }\n",
+            )],
+            "g::model::t",
+            Ok(None),
+        ),
+        (
+            "a macro of the file that declares an inline module, invoked under an inline module",
+            vec![(
+                TREE,
+                "macro_rules! d { () => { mod model {} }; }\nmod g { d!(); }\n",
+            )],
+            "g::model::t",
+            found(TREE),
+        ),
+        (
+            "a path declaration beside another spelling outside ASCII among a macro's tokens",
+            vec![
+                (
+                    TREE,
+                    "#[path = \"x.rs\"]\nmod \u{e9};\nm! { mod e\u{301} {} }\n",
+                ),
+                ("crates/kestrike/src/x.rs", ""),
+            ],
+            "\u{e9}::t",
+            Ok(None),
+        ),
+        (
+            "a path declaration outside ASCII beside an ASCII name among a macro's tokens",
+            vec![
+                (TREE, "#[path = \"x.rs\"]\nmod \u{e9};\nm! { mod x {} }\n"),
+                ("crates/kestrike/src/x.rs", ""),
+            ],
+            "\u{e9}::t",
+            found("crates/kestrike/src/x.rs"),
+        ),
+        (
+            "a declaration beside an invocation of the file's macro inside a function body",
+            vec![
+                (
+                    TREE,
+                    "macro_rules! emit { () => { mod model {} }; }\nfn f() { emit!(); }\nmod model;\n",
+                ),
+                (model, ""),
+            ],
+            "model::t",
+            found(model),
+        ),
+        (
+            "a declaration beside its name among a macro's tokens inside a function body",
+            vec![(TREE, "fn f() { m! { mod a {} } }\nmod a;\n"), (a, "")],
+            "a::t",
+            found(a),
+        ),
     ];
     for (label, files, test, expected) in rows {
         assert_eq!(lookup(files, test), expected, "{label}");
@@ -5040,6 +5121,43 @@ fn a_refused_root_leaves_its_path_include_unreadable() {
         messages(scope.refusals()),
         [format!("{home}:2: {}", refusal.reason()).as_str()]
     );
+}
+
+#[test]
+fn a_declaration_the_name_filter_passes_over_refuses_its_module_file() {
+    let classify = |name: &str| {
+        let include = format!("crates/kestrike/src/{name}/leaf.rs");
+        let scratch = planted_package(&[&include], None);
+        let root = format!(
+            "{}mod {name} {{ mod leaf; }}\n#[cfg(test)]\n#[path = \"{name}/leaf.rs\"]\nmod helper;\n",
+            committed(TREE)
+        );
+        let line = root.lines().count() - 3;
+        let read = reader(vec![(TREE, text(root)), (&include, text(String::new()))]);
+        let scope = scope_files(
+            &package_of(&scratch),
+            &root_of(&scratch),
+            &read,
+            &top(),
+            &package_sources,
+        )
+        .expect("the scope reads");
+        let refusals: Vec<String> = messages(scope.refusals())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        (
+            scope.included().contains(&include),
+            refusals,
+            format!("{TREE}:{line}: a module declaration whose name the scope rule cannot read"),
+        )
+    };
+    let (included, refusals, refusal) = classify("a\u{b7}b");
+    assert!(!included);
+    assert_eq!(refusals, [refusal]);
+    let (included, refusals, _) = classify("ab");
+    assert!(included);
+    assert_eq!(refusals, Vec::<String>::new());
 }
 
 #[test]
@@ -5164,6 +5282,8 @@ fn the_classification_reads_each_declaration_the_lexer_yields() {
     let escape = |line: usize| {
         format!("{STORAGE}:{line}: the path attribute holds an escape the scope rule cannot read")
     };
+    let unnamed =
+        format!("{STORAGE}:1: a module declaration whose name the scope rule cannot read");
     let attributed = "#[path = \"credit_steps.rs\"]\nmod steps;\n";
     let labeled = |name: &str| {
         format!(
@@ -5347,14 +5467,14 @@ fn the_classification_reads_each_declaration_the_lexer_yields() {
             "mod a\u{b7}b;\n".to_owned(),
             vec![],
             vec![],
-            vec![],
+            vec![unnamed.clone()],
         ),
         (
             "U+203F in a name",
             "mod a\u{203f}b;\n".to_owned(),
             vec![],
             vec![],
-            vec![],
+            vec![unnamed.clone()],
         ),
         (
             "a name of letters alone",
@@ -5371,7 +5491,7 @@ fn the_classification_reads_each_declaration_the_lexer_yields() {
             "mod cafe\u{301} { mod steps; }\n".to_owned(),
             vec![],
             vec![],
-            vec![],
+            vec![unnamed.clone()],
         ),
         (
             "a path declaration among an attribute's arguments",
@@ -5627,38 +5747,35 @@ fn the_classification_pairs_a_path_attribute_with_its_declaration() {
 #[test]
 fn the_classification_credits_names_of_letters_numbers_and_underscores() {
     let child = "crates/kestrike/src/storage";
-    let bare = |source: &str, live: bool| {
-        loads(&top(), STORAGE, child, source, live)
-            .bare
-            .into_iter()
-            .collect::<Vec<_>>()
+    let read = |source: &str, live: bool| {
+        let declared = loads(&top(), STORAGE, child, source, live);
+        let refusals: Vec<String> = declared
+            .refusals
+            .iter()
+            .map(|refusal| refusal.message.clone())
+            .collect();
+        (declared.bare.into_iter().collect::<Vec<_>>(), refusals)
     };
+    let unnamed =
+        format!("{STORAGE}:1: a module declaration whose name the scope rule cannot read");
     for live in [false, true] {
-        assert_eq!(
-            bare("mod e\u{301};\n", live),
-            Vec::<String>::new(),
-            "live {live}"
-        );
-        assert_eq!(
-            bare("mod \u{212a};\n", live),
-            Vec::<String>::new(),
-            "live {live}"
-        );
-        assert_eq!(
-            bare("mod \u{e9};\n", live),
-            [
-                "crates/kestrike/src/storage/\u{e9}.rs",
-                "crates/kestrike/src/storage/\u{e9}/mod.rs"
-            ],
-            "live {live}"
-        );
-        assert_eq!(
-            bare("mod \u{2126};\n", live),
-            [
-                "crates/kestrike/src/storage/\u{2126}.rs",
-                "crates/kestrike/src/storage/\u{2126}/mod.rs"
-            ],
-            "live {live}"
-        );
+        for refused in ["mod e\u{301};\n", "mod \u{212a};\n"] {
+            assert_eq!(
+                read(refused, live),
+                (vec![], vec![unnamed.clone()]),
+                "{refused:?}, live {live}"
+            );
+        }
+        for name in ["\u{e9}", "\u{2126}"] {
+            let files = vec![
+                format!("crates/kestrike/src/storage/{name}.rs"),
+                format!("crates/kestrike/src/storage/{name}/mod.rs"),
+            ];
+            assert_eq!(
+                read(&format!("mod {name};\n"), live),
+                (files, vec![]),
+                "{name}, live {live}"
+            );
+        }
     }
 }

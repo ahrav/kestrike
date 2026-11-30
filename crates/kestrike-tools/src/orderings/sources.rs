@@ -690,22 +690,39 @@ fn declarations(
                         .take_while(|&index| entries[index].range().start < *close)
                         .filter(|&index| live(&entries[index]))
                         .collect();
-                    let named = inside.iter().filter_map(|&index| {
-                        let level = entries[index].group();
-                        let next = entries.get(index + 1).filter(|next| {
-                            keyword(source, &entries[index], "mod") && next.group() == level
-                        })?;
-                        let last = entries.get(index + 2).filter(|last| last.group() == level);
-                        let filed = last.is_some_and(|last| sign(source, last, ";"));
-                        Some((ident(source, next)?, filed))
+                    let mods: Vec<(&str, Range<usize>, bool)> = inside
+                        .iter()
+                        .filter_map(|&index| {
+                            let level = entries[index].group();
+                            let beside = |at: usize| {
+                                entries
+                                    .get(index + at)
+                                    .filter(|entry| entry.group() == level)
+                            };
+                            let next =
+                                beside(1).filter(|_| keyword(source, &entries[index], "mod"))?;
+                            let variable = sign(source, next, "$");
+                            let name = if variable { "$" } else { ident(source, next)? };
+                            let last = beside(2 + usize::from(variable));
+                            let filed = last.is_some_and(|last| sign(source, last, ";"));
+                            Some((name, last.map_or(0..0, Entry::range), filed))
+                        })
+                        .collect();
+                    let named = mods.iter().map(|(name, body, filed)| {
+                        let within = |(_, at, filed): &(&str, Range<usize>, bool)| {
+                            *filed && body.start < at.start && at.end <= body.end
+                        };
+                        (*name, *filed || mods.iter().any(within))
                     });
-                    if held == at + 2 {
+                    if held == at + 2 && reach == Reach::Items {
                         invoked
                             .extend(ident(source, items[at].1).map(|name| (name, prefix.clone())));
-                        for (name, filed) in named {
+                        for (name, filed) in named.filter(|(name, _)| *name != "$") {
                             hold(&mut found.in_macros, &prefix, name, filed);
                         }
-                    } else if let Some(name) = ident(source, items[at + 2].1) {
+                    } else if held == at + 3
+                        && let Some(name) = ident(source, items[at + 2].1)
+                    {
                         defined.entry(name).or_default().extend(named);
                     }
                     let marked = inside.iter().any(|&index| {
@@ -847,6 +864,13 @@ fn modules(
                 .chain([&declaration.name])
                 .all(words)
         {
+            let refusal = Refusal::scope(format!(
+                "{module}:{}: a module declaration whose name the scope rule cannot read",
+                line_of(source, declaration.start)
+            ));
+            if !found.loads.refusals.contains(&refusal) {
+                found.loads.refusals.push(refusal);
+            }
             continue;
         }
         let inside = &declaration.prefix;
@@ -1040,16 +1064,15 @@ pub fn module_file(
             for (_, place) in spellings {
                 places.insert(place.clone().map_err(Unread::Outside)?);
             }
+            let alike = |name: &str| {
+                !name.contains("::")
+                    && (folded(name) == folded(first) || (!name.is_ascii() && !first.is_ascii()))
+            };
             let spelled_otherwise = declared
                 .names
                 .range(head.clone()..)
                 .map_while(|name| name.strip_prefix(&head))
-                .any(|name| {
-                    !name.contains("::")
-                        && name != first
-                        && ((!name.is_ascii() && !first.is_ascii())
-                            || folded(name) == folded(first))
-                });
+                .any(|name| name != first && alike(name));
             if spelled_otherwise {
                 for (recorded, place) in declared.kin.get(&folded(&key)).into_iter().flatten() {
                     if let Err(outside) = place
@@ -1064,9 +1087,19 @@ pub fn module_file(
                 return Ok(None);
             }
             let bare = declared.bare.contains(&key);
-            let held = declared.in_macros.get(&folded(&key));
+            let among = folded(&head);
+            let held = declared
+                .in_macros
+                .range(among.clone()..)
+                .map_while(|(name, filed)| Some((name.strip_prefix(&among)?, *filed)))
+                .filter(|(name, _)| alike(name))
+                .map(|(_, filed)| filed)
+                .reduce(|any, filed| any || filed);
+            let marked = declared.in_macros.get(&format!("{among}$")) == Some(&true);
             match places.len() + usize::from(bare) + usize::from(inline.is_some()) {
-                0 if !prefix.is_empty() && held != Some(&true) => return Ok(Some((path, text))),
+                0 if !prefix.is_empty() && held != Some(true) && !marked => {
+                    return Ok(Some((path, text)));
+                }
                 1 if held.is_none() => {}
                 _ => return Ok(None),
             }

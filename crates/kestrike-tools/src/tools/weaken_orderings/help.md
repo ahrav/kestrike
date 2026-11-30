@@ -153,17 +153,25 @@ stand there. An inline module keeps the walk in its file, and its children
 load from the directory its name adds; a file ends the inline prefix. A
 module that nothing declares directly inside an entered inline module
 ends the walk in the file it stands in, unless the tokens of a macro
-name it ahead of a `;`. The tokens of a macro invocation under the same
-inline modules, and of a `macro_rules!` definition in this file that
-such an invocation names, name each module they hold behind `mod`; a
-macro defined in another file names none. The lookup gives no model source
+declare it as a file. The tokens of a macro invocation that stands among
+the items of the same inline modules, and of a `macro_rules!` definition
+in this file that such an invocation names, name each module they hold
+behind `mod`, and
+declare it as a file where a `;` follows its name or where the brace
+group behind its name holds a `mod` and a name ahead of a `;`. A
+definition that holds `mod $` in that form declares so every name that
+nothing declares under its invocation's inline modules. A name the
+tokens hold stands for a module of that name, of a name equal to it once
+U+212A reads as `K`, and of any name outside ASCII where it is one. A
+macro defined in another file, and an invocation inside a function body
+or another block of code, name none. The lookup gives no model source
 for a module counted other than once, for one whose path attribute holds
 an escape, for one with a direct path attribute whose value is other than
 one unsuffixed string literal, for one whose first direct path attribute
 follows a `cfg_attr` path to another target, for one whose declarations
 spell their first direct path attributes two ways, for one counted once
-that the tokens of a macro name, for one nothing declares that they name
-ahead of a `;`,
+that the tokens of a macro name, for one nothing declares that they
+declare as a file,
 for a name holding `/`, for a name outside ASCII where the file declares
 another such name beside it or one equal to it once U+212A reads as `K`,
 and for a file below an inline module that a path attribute names or
@@ -231,7 +239,9 @@ holds every path attribute of a declaration to the checkout but one with
 an escape. Among
 the tokens of a macro, the group behind a name and `!` or behind
 `macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
-nothing. A module name may be a raw identifier.
+nothing. A module name may be a raw identifier. A module file is refused
+where it declares a module whose name, or the name of an inline module
+around it, holds a character outside letters, numbers and `_`, or U+212A.
 
 `check` refuses, each by name:
 
@@ -264,7 +274,9 @@ nothing. A module name may be a raw identifier.
   only a path attribute outside its module files and the crate root
   declares, a module file that cannot be read, a module file that the
   token reader refuses, a module file holding
-  a path attribute the scope rule cannot read, or a path attribute or a
+  a path attribute the scope rule cannot read, a module file declaring a
+  module whose name or inline module holds a character outside letters,
+  numbers and `_`, or U+212A, or a path attribute or a
   `mod` keyword among a macro's tokens, a live path attribute of a
   package source that the shared include scanner misses or a match of
   that scanner outside live code, an include path holding an escape, an
