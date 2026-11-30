@@ -136,7 +136,12 @@ impl fmt::Display for Refusal {
             Problem::BeforeBegin => write!(f, "ends before its phase's begin_us"),
             Problem::BeforeCommand => write!(f, "is intended before its phase's command_us"),
             Problem::EndBeforeBegin => write!(f, "closes its phase before its begin_us"),
-            Problem::BeforePrevious => write!(f, "opens its phase before the previous end_us"),
+            Problem::BeforePrevious => {
+                write!(
+                    f,
+                    "holds a begin_us or command_us before the previous end_us"
+                )
+            }
             Problem::CommandAfterEnd => write!(f, "holds a command_us after its phase's end_us"),
             Problem::NoLineFeed => write!(f, "ends with no line feed"),
             Problem::Space => write!(f, "holds white space around its value"),

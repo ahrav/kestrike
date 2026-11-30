@@ -470,7 +470,7 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
         ),
         (
             Problem::BeforePrevious,
-            "line 7: opens its phase before the previous end_us",
+            "line 7: holds a begin_us or command_us before the previous end_us",
         ),
         (
             Problem::CommandAfterEnd,
