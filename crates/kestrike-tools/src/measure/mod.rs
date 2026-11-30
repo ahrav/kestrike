@@ -11,6 +11,7 @@ macro_rules! accessors {
 }
 
 pub mod reader;
+pub mod samples;
 pub mod sha256;
 pub mod tape;
 pub mod workload;
