@@ -19,11 +19,11 @@ use super::actuate::{After, Cell, Faults, Hook, reconciler_client, shard, stored
 use super::observe::{S, condition, error, in_use, volume};
 use super::world::{AttachFault, Provisioner};
 
-fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
+pub(super) fn warning() -> crate::failover::zone_loop::evidence::VolumeCondition {
     condition(ListedVolumeState::InUse, VolumeStatus::Warning)
 }
 
-fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
+pub(super) fn receipt(cell: &Cell, number: u32) -> Option<Receipt> {
     let key = Key::Replacement(shard(number));
     let item = cell.store().0.borrow().current(&key).cloned();
     item.map(|item| Receipt::decode(&item.value).unwrap())
@@ -1967,6 +1967,59 @@ fn a_displaced_volume_is_retired_after_the_directory_omits_its_shard() {
         assert_eq!((state, kept, written), expected, "flips {flips}");
         assert_eq!(flipped(&cell, &lost), flips, "flips {flips}");
     }
+}
+
+/// RETIRE-DISPLACED takes the tick's write ahead of the release of a census entry outside the view. At one write
+/// per tick, shard 1 flips and the retirement of its displaced volume fails, and the next directory lists no
+/// shard. Shard 2's record names its standby, so the census keeps its slot and every tick asks for its release,
+/// which waits. The loop retires the displaced volume, and the kept slot stays.
+#[test]
+fn a_kept_slot_outside_the_view_leaves_the_ticks_one_write_to_a_displaced_volumes_retirement() {
+    let mut config = super::config::config_of(8);
+    config.writes_per_tick = 1;
+    let mut cell = Cell::with(4, 2, true, config.validate().unwrap());
+    cell.run_until(400, Cell::designated);
+    let lost = cell.shard(1);
+    let first = lost.active;
+    cell.fixture.world.volume(first, error());
+    for _ in 0..400 {
+        if flipped(&cell, &lost) {
+            break;
+        }
+        if cell.shard(1).spare.is_some() {
+            fail_next_write_to(&cell, Key::Volume(first), Some(Key::Shard(shard(1))));
+        }
+        cell.tick();
+    }
+    assert!(flipped(&cell, &lost));
+    assert_eq!(record_of(&cell, first).state, VolumeState::Active);
+    assert!(cell.zone.displaced.contains(&(shard(1), first)));
+    *cell.hook.borrow_mut() = None;
+    *cell.after.borrow_mut() = None;
+    cell.faults.borrow_mut().at = None;
+    let mut listing = cell.fixture.listing.clone().unwrap();
+    listing.shards.clear();
+    listing.version += 1;
+    cell.fixture.listing = Some(listing);
+    let kept = super::actuate::census_of(cell.store())
+        .unwrap()
+        .slot(shard(2));
+    assert_eq!(kept.map(|slot| slot.host), cell.shard(2).standby);
+    let mut waited = 0;
+    for _ in 0..8 {
+        let outcomes = cell.tick().1;
+        waited += (outcomes.iter())
+            .filter(|outcome| {
+                matches!(outcome.step, Step::Release { shard: held, .. } if held == shard(2))
+                    && outcome.verdict == Verdict::Wait(Reason::Moved)
+            })
+            .count();
+    }
+    assert_eq!(record_of(&cell, first).state, VolumeState::Retired);
+    assert!(!cell.zone.displaced.contains(&(shard(1), first)));
+    assert!(waited > 0, "shard 2's kept slot takes its release");
+    let census = super::actuate::census_of(cell.store()).unwrap();
+    assert_eq!(census.slot(shard(2)), kept);
 }
 
 /// A rejection whose write failed waits while the directory omits its shard: the plan holds no step for the shard,

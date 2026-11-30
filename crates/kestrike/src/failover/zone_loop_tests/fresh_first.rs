@@ -18,7 +18,7 @@ use crate::storage::store::sim::Arm;
 
 use super::actuate::{
     After, Cell, Faults, Hook, Loop, Site, census_of, hosts_of, keeps_volume, order_breaks, owner,
-    shard,
+    shard, take_over,
 };
 use super::config::config_of;
 use super::directory::instance;
@@ -129,23 +129,6 @@ fn act(cell: &mut Cell, survey: &Survey) {
 fn lose_and_wait(cell: &mut Cell, hosts: &[Host]) {
     let survey = first_lost(cell, hosts, act);
     act(cell, &survey);
-}
-
-/// Shard 4's named standby takes it over, and the census entry names the new owner at the earlier target.
-fn take_over(cell: &Cell) -> Host {
-    let mut client = owner(cell.store());
-    let read = client
-        .read::<ShardRecord>(Key::Shard(shard(TAKEN)))
-        .unwrap();
-    let successor = read.value().standby.unwrap();
-    client
-        .take_over(&read, Target::of(read.value()), successor)
-        .unwrap();
-    let record = cell.shard(TAKEN);
-    let entry = census_of(cell.store()).unwrap().slot(shard(TAKEN)).unwrap();
-    assert_eq!((record.owner, record.standby), (successor, None));
-    assert!(entry.host == successor && entry.target != Target::of(&record));
-    successor
 }
 
 fn reserves(survey: &Survey, number: u32) -> bool {
@@ -306,7 +289,7 @@ fn a_refused_fresh_need_takes_the_slot_of_a_taken_over_shards_stale_entry() {
         &mut cell,
         &[owner_of(TAKEN, HOSTS), owner_of(OUTSIDE, HOSTS)],
     );
-    let successor = take_over(&cell);
+    let successor = take_over(&cell, TAKEN);
     let counted = before(&cell);
     let before = cell.snapshot();
     let mut withholds = 0;
@@ -334,7 +317,7 @@ fn a_refused_fresh_need_takes_the_slot_of_a_taken_over_shards_stale_entry() {
         &mut control,
         &[owner_of(TAKEN, HOSTS), owner_of(OUTSIDE, HOSTS)],
     );
-    take_over(&control);
+    take_over(&control, TAKEN);
     let before = control.snapshot();
     let (mut withholds, mut reserved) = (0, 0);
     for _ in 0..140 {
@@ -513,7 +496,7 @@ fn a_fresh_need_no_place_frees_for_leaves_a_lost_standbys_replacement_its_unit()
 fn a_standby_contender_leaves_a_taken_over_shard_its_slot() {
     let mut cell = designated_but_outside();
     lose_and_wait(&mut cell, &[owner_of(TAKEN, HOSTS)]);
-    let successor = take_over(&cell);
+    let successor = take_over(&cell, TAKEN);
     for _ in 0..80 {
         let (survey, _) = cell.tick();
         assert!(!withheld(&survey));
@@ -539,7 +522,7 @@ fn a_standby_contender_leaves_a_taken_over_shard_its_slot() {
 fn a_fresh_need_after_an_admitted_re_reservation_stays_refused() {
     let mut cell = designated_but_outside();
     lose_and_wait(&mut cell, &[owner_of(TAKEN, HOSTS)]);
-    take_over(&cell);
+    take_over(&cell, TAKEN);
     let mut admitted = false;
     for _ in 0..60 {
         let (survey, _) = cell.tick();
@@ -686,7 +669,7 @@ fn two_loops_racing_a_re_reservation_against_a_release_end_as_the_winning_write_
     ] {
         let (mut cell, second) = two_loops();
         lose_under_both(&mut cell, &second, &[owner_of(TAKEN, HOSTS)]);
-        let successor = take_over(&cell);
+        let successor = take_over(&cell, TAKEN);
         let outside = owner_of(OUTSIDE, HOSTS);
         cell.lose(outside.get());
         let mut race = None;
@@ -810,7 +793,7 @@ fn a_crash_at_every_fresh_first_effect_with_a_second_loop_ends_in_one_state() {
             &second,
             &[owner_of(TAKEN, HOSTS), owner_of(OUTSIDE, HOSTS)],
         );
-        let successor = take_over(&cell);
+        let successor = take_over(&cell, TAKEN);
         let mut faults = cell.faults.borrow_mut();
         faults.effects = 0;
         faults.sites.clear();

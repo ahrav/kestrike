@@ -893,6 +893,11 @@ pub(crate) const ALARM_UNSEALED: &str =
 pub(crate) const ALARM_NOT_JUDGED: &str = "the scenario states no expected alarm set";
 pub(crate) const ALARM_PLANTED: &str = "a planted run's alarm set is not judged";
 pub(crate) const ALARM_INCOMPLETE: &str = "a scenario's alarm set was not judged";
+/// The order check's rule, which the doc of `WaveLog::early` states in full. "Its zone's first admitted restart" stands
+/// for the canary of the admitted restart's release in its zone, which is the first admitted restart of that release
+/// that no retry replaced, and "a restart of an earlier color" for one of that release. A retry is admitted on its
+/// parent's host, shard and tenure, so while a zone holds one release the canary is the zone's first restart, admitted
+/// again where it was retried. The text is part of a failing run's summary line, which the run's digest hashes.
 pub(crate) const WAVE_EARLY: &str = "an admitted restart came before the checkpoint of a new tenure it waits for: its zone's first admitted restart, or a restart of an earlier color";
 
 pub(crate) const UNCOMMITTED_PAIRS: &str = "a judgment read a volume record that differs from its committed version at the read's store version";

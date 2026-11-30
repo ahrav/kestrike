@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use super::eni::{Eni, NetState};
 use super::fixture::Live;
 use super::host::serial_of;
+use super::kind::DeviceKind;
 use super::lock::OwnerLock;
 use super::mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 use super::wc::{WcManifest, WcModule};
@@ -33,6 +34,9 @@ pub(crate) fn sample(original_override: Option<&str>) -> Mappings {
             capacity: 64 << 30,
             original_driver: "nvme".into(),
             original_override: original_override.map(str::to_owned),
+            kind: DeviceKind::Ebs,
+            serial: "vol0123456789abcdef0".into(),
+            pci: (0x1d0f, 0x8061),
         }),
         eni: None,
     }
@@ -402,7 +406,7 @@ fn a_file_over_the_byte_bound_refuses_as_invalid_data_before_its_parse() {
     let dir = scratch("over-the-bound");
     let path = dir.join("mappings");
     let mut file = fs::File::create(&path).unwrap();
-    file.write_all(b"format=3\n").unwrap();
+    file.write_all(b"format=4\n").unwrap();
     let line = b"nvme.bdf=0000:00:1f.0\n";
     let lines = usize::try_from(super::mappings::MAPPINGS_BYTES).unwrap() / line.len() + 1;
     for _ in 0..lines {
@@ -417,9 +421,10 @@ fn a_file_over_the_byte_bound_refuses_as_invalid_data_before_its_parse() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// The recorded MTU round-trips at 1500 and at 9001, and a file naming
-/// format 2 without the MTU, or format 4 with a key this format lacks,
-/// refuses as `Version`.
+/// The recorded MTU round-trips at 1500 and at 9001. `Mappings::read`
+/// returns `Version` for a file that declares `format=3` and omits the MTU,
+/// and for one that declares `format=5` and holds a key outside the
+/// reader's schema.
 #[test]
 fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
     let dir = scratch("mtu");
@@ -435,11 +440,11 @@ fn the_eni_s_mtu_round_trips_in_the_current_format_alone() {
         assert!(text.contains(&format!("eni.mtu={mtu}\n")), "{text}");
         assert_eq!(Mappings::read(&path).unwrap(), client);
         let previous = text
-            .replace("format=3\n", "format=2\n")
+            .replace("format=4\n", "format=3\n")
             .replace(&format!("eni.mtu={mtu}\n"), "");
         fs::write(&path, previous).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
-        let later = text.replace("format=3\n", "format=4\neni.later=1\n");
+        let later = text.replace("format=4\n", "format=5\neni.later=1\n");
         fs::write(&path, later).unwrap();
         assert!(matches!(Mappings::read(&path), Err(MappingsError::Version)));
     }
