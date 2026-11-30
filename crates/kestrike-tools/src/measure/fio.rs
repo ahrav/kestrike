@@ -366,7 +366,7 @@ fn integer(members: &Members, key: &str, path: &str) -> Result<u128, Refusal> {
 fn one_device(name: &str) -> bool {
     let bytes = name.as_bytes();
     let rewritten = |byte: &u8| matches!(byte, b';' | b'#') || byte.is_ascii_control();
-    if name.trim() != name || bytes.iter().any(rewritten) {
+    if name.trim() != name || name == "-" || bytes.iter().any(rewritten) {
         return false;
     }
     let separated = bytes
@@ -460,6 +460,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         child(members, word, path)
     };
     let mut lines = Vec::new();
+    let mut previous: Option<(&str, u128)> = None;
     for (measure, job, word, key) in [
         ("raw-read-p50", "read", "read", "50.000000"),
         ("raw-read-p90", "read", "read", "90.000000"),
@@ -483,13 +484,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             Some(_) => return Err(Refusal::Shape(format!("{path}.percentile.{key}"))),
             None => return Err(absent),
         };
-        if job == "read"
-            && lines
-                .last()
-                .is_some_and(|line: &Line| line.value() > nanos / 1000)
-        {
+        if previous.is_some_and(|(before, earlier)| before == job && earlier > nanos) {
             return Err(Refusal::Order(job));
         }
+        previous = Some((job, nanos));
         let micros = nanos / 1000;
         lines.push(Line::clamped(
             measure,

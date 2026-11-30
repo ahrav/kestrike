@@ -901,3 +901,75 @@ fn classes_that_round_to_one_block_share_one_split_entry() {
         "{lost}"
     );
 }
+
+#[test]
+fn the_reserved_name_dash_is_no_device() {
+    let text = OUTPUT.replacen("\"filename\" : \"/dev/made\"", "\"filename\" : \"-\"", 1);
+    assert_eq!(refused(&text), Refusal::Device);
+}
+
+#[test]
+fn a_rare_class_merged_into_its_block_and_a_colliding_split_rate_follow_the_group() {
+    let merged = weights("2048, 4096", "1, 300");
+    assert_eq!(split(&merged), [(4096, 100)]);
+    assert_eq!(fit(&merged), Ok(()));
+    let colliding = weights("8076, 8192, 16384", "1, 1, 2");
+    assert_eq!(split(&colliding), [(8192, 50), (16384, 50)]);
+    let rate = option_of(&colliding, "read", "rate").expect("a rate");
+    assert_eq!(rate, byte_rate(&[(8192, 50), (16384, 50)], 3).to_string());
+    let sizes: Vec<String> = (1..=64).map(|n| (4000 + n).to_string()).collect();
+    let ones = vec!["1"; 64].join(", ");
+    let one_block = weights(&sizes.join(", "), &ones);
+    assert_eq!(split(&one_block), [(4096, 100)]);
+}
+
+#[test]
+fn an_output_without_allow_file_create_is_refused() {
+    let dropped = nth(OUTPUT, "        \"allow_file_create\" : \"0\",\n", 1, "");
+    assert_eq!(refused(&dropped), Refusal::Options("read"));
+}
+
+#[test]
+fn falling_percentiles_within_one_microsecond_are_refused() {
+    let first = OUTPUT.find("\"jobname\" : \"read\"").expect("the read job");
+    let p50 = OUTPUT[first..].find("\"50.000000\" : ").expect("p50") + first + 14;
+    let p50_end = p50 + OUTPUT[p50..].find(',').expect("a comma");
+    let p90 = OUTPUT[first..].find("\"90.000000\" : ").expect("p90") + first + 14;
+    let p90_end = p90 + OUTPUT[p90..].find(',').expect("a comma");
+    let text = format!(
+        "{}3000999{}3000500{}",
+        &OUTPUT[..p50],
+        &OUTPUT[p50_end..p90],
+        &OUTPUT[p90_end..]
+    );
+    assert_eq!(refused(&text), Refusal::Order("read"));
+}
+
+#[test]
+fn each_rate_job_alone_is_refused_for_a_short_runtime_and_for_no_bytes() {
+    for (job, side, runtime, bytes) in [
+        ("read-rate", "read", "1003", "1049624576"),
+        ("write-rate", "write", "1001", "658505728"),
+    ] {
+        let first = OUTPUT
+            .find(&format!("\"jobname\" : \"{job}\""))
+            .expect("the job");
+        let at = OUTPUT[first..]
+            .find(&format!("\"{side}\" : {{"))
+            .expect("the side")
+            + first;
+        let tail = &OUTPUT[at..];
+        let short = format!(
+            "{}{}",
+            &OUTPUT[..at],
+            tail.replacen(&format!("\"runtime\" : {runtime}"), "\"runtime\" : 980", 1)
+        );
+        assert_eq!(refused(&short), Refusal::Short(job), "{job}");
+        let empty = format!(
+            "{}{}",
+            &OUTPUT[..at],
+            tail.replacen(&format!("\"io_bytes\" : {bytes}"), "\"io_bytes\" : 0", 1)
+        );
+        assert_eq!(refused(&empty), Refusal::NoBytes(job), "{job}");
+    }
+}
