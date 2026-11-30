@@ -294,21 +294,33 @@ def direct_scratch(own):
     are passed, in which this host lets the test write a file that takes O_DIRECT, the flag `seal` sets to read each
     file past the page cache. The shared-memory file system comes first because each mark's write syncs the file and
     its directory, which costs a disk flush on a disk-backed file system. `tempfile.mkdtemp` makes each case's
-    directory private (mode 0700) under it, and each case removes its directory at its end. A host where none of the
-    three serves O_DIRECT ends the self-test with a message that names them."""
+    directory private (mode 0700) under it, and each case removes its directory at its end. A directory is passed for
+    one of two causes: it takes no file (it is missing, cannot be made or refuses the write), or its file system
+    answers the change of flags with EINVAL, the error that refuses O_DIRECT. Any other error of the change of flags
+    ends the self-test as itself. A host where all three are passed ends the self-test with a message that names
+    each with its cause."""
     tried = (Path(os.sep, "dev", "shm"), Path(tempfile.gettempdir()), own)
+    passed = []
     for directory in tried:
         try:
             if directory == own:
                 own.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with tempfile.TemporaryFile(dir=directory) as probe:
-                fcntl.fcntl(probe.fileno(), fcntl.F_SETFL, fcntl.fcntl(probe.fileno(), fcntl.F_GETFL) | os.O_DIRECT)
-        except OSError:
+            probe = tempfile.TemporaryFile(dir=directory)
+        except OSError as error:
+            passed.append(f"{directory} takes no file ({error.strerror})")
             continue
+        with probe:
+            try:
+                fcntl.fcntl(probe.fileno(), fcntl.F_SETFL, fcntl.fcntl(probe.fileno(), fcntl.F_GETFL) | os.O_DIRECT)
+            except OSError as error:
+                if error.errno != errno.EINVAL:
+                    raise
+                passed.append(f"{directory}'s file system refuses the flag ({error.strerror})")
+                continue
         return str(directory)
-    raise SystemExit(f"no file system under {', '.join(map(str, tried))} serves O_DIRECT, which seal needs to read "
-                     "each file past the page cache: run this self-test with one of them on a disk file system, or "
-                     "on tmpfs from Linux 6.6 on")
+    raise SystemExit(f"none of {', '.join(map(str, tried))} takes a file with O_DIRECT set, which seal needs to read "
+                     f"each file past the page cache: {'; '.join(passed)}. Run this self-test with one of them "
+                     "writable and on a disk file system, or on tmpfs from Linux 6.6 on")
 
 
 SCRATCH = direct_scratch(clone_top(ROOT) / "target" / "test-host-stop-controller")
@@ -3435,8 +3447,9 @@ esac
 
 
 class Scratch(unittest.TestCase):
-    """`direct_scratch` passes a directory whose file system refuses O_DIRECT, makes the checkout's own directory when
-    it reaches it, and ends the self-test naming all three where none serves the flag."""
+    """`direct_scratch` passes a directory that takes no file and one whose file system refuses O_DIRECT, makes the
+    checkout's own directory when it reaches it, ends the self-test naming all three with the cause each was passed for
+    where none is left, and lets any other error of the change of flags end it."""
 
     def test_the_clone_top_of_a_linked_worktree_is_its_clone_and_of_a_plain_directory_the_directory(self):
         # The hook's worktree is a linked worktree under the temporary directory, which may refuse O_DIRECT; the
@@ -3501,12 +3514,43 @@ class Scratch(unittest.TestCase):
             self.assertEqual(direct_scratch(linked), str(linked))
         with patched(fcntl, "fcntl", serving()), self.assertRaises(SystemExit) as ended:
             direct_scratch(own)
-        self.assertIn(f"no file system under /dev/shm, {tempfile.gettempdir()}, {own} serves O_DIRECT",
+        self.assertIn(f"none of /dev/shm, {tempfile.gettempdir()}, {own} takes a file with O_DIRECT set",
                       str(ended.exception))
+        # Each directory passed stands in the message with its own cause. The temporary directory and `own` take a
+        # file on every host, so the stand-in's refusal is the cause of both.
+        self.assertIn(f"; {tempfile.gettempdir()}'s file system refuses the flag (Invalid argument); "
+                      f"{own}'s file system refuses the flag (Invalid argument). ", str(ended.exception))
+        # A directory that takes no file is passed for that, under the error it returned and no refused flag: a
+        # temporary directory that is missing gives way to `own`, and an `own` that cannot be made under a regular
+        # file ends the self-test.
+        missing, blocked = top / "missing", top / "file" / "own"
+        (top / "file").write_bytes(b"")
+        with patched(tempfile, "tempdir", str(missing)):
+            with patched(fcntl, "fcntl", serving(own)):
+                self.assertEqual(direct_scratch(own), str(own))
+            with patched(fcntl, "fcntl", serving()), self.assertRaises(SystemExit) as ended:
+                direct_scratch(blocked)
+        self.assertIn(f"; {missing} takes no file ({os.strerror(errno.ENOENT)}); "
+                      f"{blocked} takes no file ({os.strerror(errno.ENOTDIR)}). ", str(ended.exception))
         # The stand-in refuses the change of flags alone, as such a tmpfs does: a read of the flags of a file outside
         # every served directory returns them.
         with patched(fcntl, "fcntl", serving()), tempfile.TemporaryFile(dir=top) as unserved:
             self.assertEqual(fcntl.fcntl(unserved.fileno(), fcntl.F_GETFL), real(unserved.fileno(), fcntl.F_GETFL))
+
+    def test_an_error_of_the_change_of_flags_other_than_einval_ends_the_self_test_as_itself(self):
+        # EINVAL is the one error by which a file system refuses O_DIRECT. A change of flags that fails otherwise
+        # tells nothing of the flag, so no directory is passed for it and no message names O_DIRECT as its cause.
+        real, fault = fcntl.fcntl, OSError(errno.EPERM, "Operation not permitted")
+
+        def failing(fd, command, *argument):
+            if command == fcntl.F_SETFL:
+                raise fault
+            return real(fd, command, *argument)
+        top = Path(tempfile.mkdtemp(prefix="host-stop-scratch.", dir=SCRATCH))
+        self.addCleanup(shutil.rmtree, top)
+        with patched(fcntl, "fcntl", failing), self.assertRaises((OSError, SystemExit)) as ended:
+            direct_scratch(top / "own")
+        self.assertIs(ended.exception, fault)
 
 
 class Bytecode(unittest.TestCase):

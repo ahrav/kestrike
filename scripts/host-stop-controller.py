@@ -18,9 +18,11 @@ counts a suspend, and a stop leaves only while the two clocks have moved within 
 run's start. `roles.json` holds the SHA-256 of the `--package` bytes, which the judge requires `DIR/package.json` to
 hold: the operator copies the package there first. The operator file, the snapshot and the reviewed record stay outside
 DIR, where the judge admits no file outside its layout. Marks need Linux: DIR's file system takes unnamed files
-(`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name. The operator keeps DIR on a file system that serves
-`O_DIRECT` reads (a disk file system; tmpfs from Linux 6.6 on): `seal` reads each file there past the page cache and
-refuses a DIR whose file system refuses such a read.
+(`O_TMPFILE`), and `/proc/self/fd` resolves to link one to a name. The operator keeps DIR on a disk file system whose
+`O_DIRECT` read reaches storage: `seal` reads each file there past the page cache and refuses a DIR whose file system
+refuses such a read. tmpfs from Linux 6.6 on and ext4 mounted `data=journal` take the flag and answer the read from
+their cache, so a seal there passes with its read-back showing no more than the first read, and tmpfs holds no file
+across a restart of the host.
 
 The operator file, kept outside the repository:
   {region, identity, approval, instances, snapshot, snapshot_max_age_seconds, alarms, effect_timeout_seconds,

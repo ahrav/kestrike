@@ -1418,9 +1418,12 @@ first and asking for it to be written again from its source, then syncs
 the judge's loader over the bytes it seals with the mark it would write, so
 it refuses evidence the loader would refuse; the judge's witness checks
 against `roles.json` run in the judge alone. Keep a game-day run's evidence
-directory on a file system that serves `O_DIRECT` reads (a disk file system,
-or tmpfs from Linux 6.6 on): `seal` refuses a DIR whose file system refuses
-such a read. The seal names a restoration
+directory on a disk file system whose `O_DIRECT` read reaches storage: `seal`
+refuses a DIR whose file system refuses such a read. tmpfs from Linux 6.6 on
+and ext4 mounted `data=journal` take the flag and answer the read from their
+cache, so a seal there passes with its read-back showing no more than the
+first read, and tmpfs holds no file across a restart of the host. The seal
+names a restoration
 that stands, so an operator who started the target before the seal runs
 `restore` first. A `restore` after the seal reads DIR as the judge does
 before any call, refuses a package other than the approval's and any evidence
