@@ -75,29 +75,46 @@ fn is_identity(text: &Text) -> bool {
 /// A `directory` that is no directory or whose status cannot be read, and one whose listing is refused
 /// for permission, give none.
 ///
+/// A group still holds memory while a recorded member lives with its recorded start time. Once none
+/// does, `held_custody` attempts to remove the marker in two cases: the group has no live process, or
+/// the marker records members and the live process whose pid is the group's number is not one of
+/// them, by its pid or by its start time. `held_custody` treats the mismatch as PID reuse.
+///
 /// The judgment admits work only under the host reservation: a caller takes [`reserve_host`] before
 /// this read and holds it, itself or through a child, while the cases it admits run, and reads an empty
 /// result as a free host only once it has checked that the directory can be listed and written.
 /// Removal is by name, so a marker written under the same name between its read and its removal is
 /// removed on the earlier marker's judgment. The reservation keeps out the writers of every other
-/// holder and not a child that shares the caller's reservation, so a caller reads the markers before
-/// it starts a child that writes them, and not again while such a child runs.
+/// holder. Three writers share the caller's reservation: a child started with it, a descendant of
+/// that child that inherits the descriptor and runs after the child ends, and another thread of the
+/// caller. A caller must call `held_custody` before it starts a child that writes markers, call it
+/// again only after that child and every process that inherited the descriptor from it have ended,
+/// and call it only while no other thread of the caller writes a marker.
 ///
 /// A start time is field 22 of a `stat` record, in clock ticks since boot as the reader's PID view of
 /// `proc` and its time namespace's boottime offset give it. The start times a marker records compare
 /// with the ones read here only where this read shares the marker writer's PID view and boottime
 /// offset; a matching boot identity alone does not make them comparable.
 ///
-/// `proc`, each marker and the boot identity are opened in the form of [`paths::pure_bytes`], so an
-/// empty `proc` reads as `.`; the check that `directory` is a directory takes its spelling as given.
+/// `held_custody` uses [`paths::pure_bytes`] to open `proc`, each marker, and the boot identity; the
+/// check that `directory` is a directory takes its spelling as given.
 ///
 /// [`reserve_host`]: super::reserve_host
 ///
 /// # Errors
 ///
-/// A listing of `directory` that fails otherwise, a member key of more digits than an integer holds,
-/// and the errors of reading the process table.
+/// `held_custody` returns [`CustodyError::Processes`] for an empty `proc` before it reads the boot
+/// identity or lists `directory`. `held_custody` returns an empty result for permission denial and
+/// [`CustodyError::Listing`] for other directory listing errors. It returns [`CustodyError::Number`]
+/// for a member key of more digits than an integer holds, and the errors of reading the process
+/// table.
 pub fn held_custody(directory: &Path, proc: &Path, boot: &Path) -> Result<Vec<Text>, CustodyError> {
+    if proc.as_os_str().is_empty() {
+        return Err(CustodyError::Processes(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the path of the process table is empty",
+        )));
+    }
     let mut held = Vec::new();
     let current = boot_id(boot);
     let proc = pure(proc);

@@ -89,7 +89,7 @@
    ],
    "runbooks": [],
    "items": ["host-loss-multi-shard-staging", "host-loss-multi-shard-staging-safety"],
-   "judge": "scripts/gameday-judge.py"
+   "judge": "gameday-judge"
   },
   {
    "id": "GD-3",
