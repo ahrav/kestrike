@@ -58,11 +58,8 @@ pub(crate) struct Provenance {
     pub(crate) unstopped: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Released {
-    pub(crate) release: Result<(), String>,
-    pub(crate) kernel_read: Option<String>,
-}
+/// `Ok` contains the post-release kernel read's label; `Err` contains the reason for failure.
+pub(crate) type Released = Result<String, String>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ended {
@@ -85,8 +82,8 @@ pub(crate) fn ended(
     };
     let ran = ran.ok();
     let whole = ran.filter(|ran| ran.cut.is_none() && ran.samples.whole());
-    let verdict = match (whole, &released.release) {
-        (Some(_), Ok(())) if !provenance.limit_reached && provenance.teardown.is_none() => {
+    let verdict = match (whole, &released) {
+        (Some(_), Ok(_)) if !provenance.limit_reached && provenance.teardown.is_none() => {
             Some(judge())
         }
         _ => None,
@@ -119,8 +116,8 @@ pub(crate) fn ended(
         "cut": cut,
         "teardown": provenance.teardown,
         "unstopped": if provenance.unstopped { Some(UNSTOPPED_NOTE) } else { None },
-        "release": released.release.err(),
-        "kernel_read": released.kernel_read,
+        "release": released.as_ref().err(),
+        "kernel_read": released.as_ref().ok(),
         "judge": verdict.and_then(Result::err),
         "measures": measures.len(),
         "verdict": if exit == 0 && measures.is_empty() { Some("none") } else { None },

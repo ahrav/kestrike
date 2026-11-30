@@ -352,10 +352,7 @@ pub(crate) fn concluded(
         Stopped::Unproven(what) => (Some(what), true),
     };
     let released = if unstopped {
-        Released {
-            release: Err("no release behind an unproven driver stop".to_owned()),
-            kernel_read: None,
-        }
+        Err("no release behind an unproven driver stop".to_owned())
     } else {
         release()
     };
@@ -423,24 +420,15 @@ fn kernel_read(host: &Host, serial: &str) -> Option<String> {
 }
 
 fn release(serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
-    let refused = |why: String| Released {
-        release: Err(format!("release: {why}")),
-        kernel_read: None,
-    };
-    let recorded = OwnerLock::acquire(&binder.state_dir)
-        .map_err(|error| format!("the owner lock: {:?}", error.kind()))
-        .and_then(|lock| {
-            let (instance, boot) =
-                (binder.host.instance_and_boot()).ok_or("the host's identity")?;
-            admitted_volume(&lock, (&instance, &boot), serial)
-                .map_err(|refused| format!("the mappings file: {}", refused.code))
-        });
-    if let Err(why) = recorded {
-        return refused(why);
-    }
-    if let Err(error) = binder.release(&[]) {
-        return refused(error.to_string());
-    }
+    let lock = OwnerLock::acquire(&binder.state_dir)
+        .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
+    let (instance, boot) = (binder.host.instance_and_boot()).ok_or("release: the host's identity")?;
+    admitted_volume(&lock, (&instance, &boot), serial)
+        .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
+    drop(lock);
+    binder
+        .release(&[])
+        .map_err(|error| format!("release: {error}"))?;
     let mut now = clock_us;
     let read = awaited(
         || kernel_read(&binder.host, serial),
@@ -448,16 +436,7 @@ fn release(serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Release
         limit_us,
         || std::thread::sleep(NODE_POLL),
     );
-    match read {
-        Some(read) => Released {
-            release: Ok(()),
-            kernel_read: Some(read),
-        },
-        None => Released {
-            release: Err("the volume's block node did not return inside the limit".to_owned()),
-            kernel_read: None,
-        },
-    }
+    read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
 }
 
 pub(crate) fn sealed_by(
@@ -644,14 +623,8 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: match standing {
-            Standing::None => Released {
-                release: Err("no bind stood".to_owned()),
-                kernel_read: None,
-            },
-            Standing::Stale => Released {
-                release: Err("a mappings file of another boot stands".to_owned()),
-                kernel_read: None,
-            },
+            Standing::None => Err("no bind stood".to_owned()),
+            Standing::Stale => Err("a mappings file of another boot stands".to_owned()),
             Standing::Unrestored => release(&device.serial, &binder, limit_us),
         },
         teardown: None,

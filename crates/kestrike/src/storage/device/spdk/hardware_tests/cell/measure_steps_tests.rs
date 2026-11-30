@@ -175,8 +175,7 @@ fn an_unproven_driver_stop_skips_the_release_and_tells_the_operator_to_reboot() 
     let end = concluded(Ok((whole(&scratch), unproven)), || {
         panic!("a release ran behind an unproven driver stop")
     });
-    assert!(end.unstopped && end.released.release.is_err());
-    assert_eq!(end.released.kernel_read, None);
+    assert!(end.unstopped && end.released.is_err());
     let stopped = super::record::Provenance {
         teardown: end.teardown.clone(),
         unstopped: end.unstopped,

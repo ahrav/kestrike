@@ -336,10 +336,7 @@ pub(crate) fn provenance() -> Provenance {
 }
 
 pub(crate) fn released() -> Released {
-    Released {
-        release: Ok(()),
-        kernel_read: Some("ok".to_owned()),
-    }
+    Ok("ok".to_owned())
 }
 
 pub(crate) fn whole(scratch: &Scratch) -> Ran {
@@ -427,10 +424,7 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
     let line = r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#;
-    let unread = Released {
-        release: Ok(()),
-        kernel_read: Some("Uncategorized".to_owned()),
-    };
+    let unread: Released = Ok("Uncategorized".to_owned());
     let judge = || Ok(vec![line.to_owned()]);
     let end = ended((&inputs, "made"), Ok(&ran), unread, judge, provenance());
     assert_eq!(
@@ -512,10 +506,7 @@ fn a_cut_run_a_refused_release_and_a_failed_judge_end_with_exit_1_and_no_line() 
     );
 
     let ran = whole(&scratch);
-    let refused = Released {
-        release: Err("release: VfioInUse".to_owned()),
-        kernel_read: None,
-    };
+    let refused: Released = Err("release: VfioInUse".to_owned());
     let limit = Provenance {
         limit_reached: true,
         ..provenance()
