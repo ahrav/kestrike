@@ -236,3 +236,214 @@ fn each_operation_on_many_limbs_is_the_exact_decimal_operation() {
         }
     }
 }
+
+#[test]
+fn the_product_of_two_is_the_u128_product_across_a_limb() {
+    for a in VALUES {
+        for b in VALUES {
+            if let Some(expected) = a.checked_mul(b) {
+                let product = natural(a).times(&natural(b)).unwrap();
+                assert_eq!(wide(&product), expected, "{a} * {b}");
+            }
+        }
+    }
+    let square = natural(u128::MAX).times(&natural(u128::MAX)).unwrap();
+    assert_eq!(square.limbs, [1, 0, u64::MAX - 1, u64::MAX]);
+    assert_eq!(
+        natural(0).times(&natural(u128::MAX)).unwrap(),
+        Natural::zero()
+    );
+}
+
+#[test]
+fn the_product_of_two_on_many_limbs_is_the_exact_decimal_product() {
+    let values = operands();
+    for a in &values {
+        for b in &values {
+            assert_eq!(
+                decimal(&a.times(b).unwrap()),
+                decimal(a).product(&decimal(b))
+            );
+        }
+    }
+}
+
+fn double(result: Result<f64, Refusal>) -> u64 {
+    result.expect("the quotient is a double").to_bits()
+}
+
+/// `VALUES` and seven integers at or beside a rounding midpoint give `value as f64`, and a left shift by
+/// `bits` with an exponent of `-bits` gives the same double.
+#[test]
+fn the_nearest_double_of_an_integer_is_the_u128_conversion() {
+    let ties = [
+        (1u128 << 53) + 1,
+        (1 << 53) + 3,
+        (1 << 54) + 2,
+        (1 << 54) + 3,
+        (1 << 127) + (1 << 74),
+        (1 << 127) + (1 << 74) + 1,
+        (1 << 127) + (3 << 74),
+    ];
+    for value in VALUES.into_iter().chain(ties) {
+        let expected = (value as f64).to_bits();
+        assert_eq!(double(natural(value).nearest(1, 0)), expected, "{value}");
+        for bits in [1, 64, 65, 200, 1000] {
+            let carried = natural(value).shifted(bits).unwrap();
+            let got = double(carried.nearest(1, -(bits as i64)));
+            assert_eq!(got, expected, "{value} << {bits}");
+        }
+        let low = natural(value)
+            .shifted(300)
+            .unwrap()
+            .sum(&natural(1))
+            .unwrap();
+        let beside = (value as f64).to_bits();
+        assert!(
+            double(low.nearest(1, -300)) >= beside,
+            "{value} and a bit below"
+        );
+    }
+}
+
+#[test]
+fn the_nearest_double_rounds_a_quotient_at_a_tie_to_even_and_beside_one_to_the_nearer() {
+    let tie = (1u64 << 53) + 1;
+    let exact = natural(u128::from(tie) * 3);
+    assert_eq!(double(exact.nearest(3, 0)), (2f64.powi(53)).to_bits());
+    let above = exact.sum(&natural(1)).unwrap();
+    assert_eq!(double(above.nearest(3, 0)), (2f64.powi(53) + 2.0).to_bits());
+    let below = exact.difference(&natural(1)).unwrap();
+    assert_eq!(double(below.nearest(3, 0)), (2f64.powi(53)).to_bits());
+    let odd = natural(u128::from(tie + 2) * 3);
+    assert_eq!(double(odd.nearest(3, 0)), (2f64.powi(53) + 4.0).to_bits());
+    assert_eq!(double(natural(1).nearest(3, 0)), (1.0f64 / 3.0).to_bits());
+    assert_eq!(double(natural(2).nearest(3, -1)), (1.0f64 / 3.0).to_bits());
+    assert_eq!(double(natural(0).nearest(7, 5000)), 0);
+}
+
+#[test]
+fn the_nearest_double_of_a_subnormal_quotient_keeps_the_least_bit_of_2_to_the_minus_1074() {
+    assert_eq!(double(natural(1).nearest(1, -1074)), 1);
+    assert_eq!(double(natural(1).nearest(1, -1075)), 0);
+    assert_eq!(double(natural(3).nearest(1, -1075)), 2);
+    assert_eq!(double(natural(3).nearest(1, -1076)), 1);
+    assert_eq!(double(natural(1).nearest(3, -1073)), 1);
+    assert_eq!(double(natural(1).nearest(3, -1074)), 0);
+    assert_eq!(double(natural(1).nearest(1, -5000)), 0);
+    let least_normal = f64::MIN_POSITIVE.to_bits();
+    assert_eq!(
+        double(natural((1 << 53) - 1).nearest(1, -1075)),
+        least_normal
+    );
+    assert_eq!(
+        double(natural((1 << 53) - 3).nearest(1, -1075)),
+        least_normal - 2
+    );
+    assert_eq!(
+        double(natural((1 << 52) - 1).nearest(1, -1074)),
+        least_normal - 1
+    );
+}
+
+#[test]
+fn a_quotient_that_rounds_to_2_to_the_1024_is_a_fault_and_one_below_is_the_largest_double() {
+    let sentence = "the integer's quotient is past the largest double";
+    let past = [
+        natural(1).nearest(1, 1024),
+        natural((1 << 54) - 1).nearest(1, 970),
+        natural(((1 << 54) - 1) * 5).nearest(5, 970),
+    ];
+    for result in past {
+        let refusal = result.expect_err("the quotient is past the largest double");
+        assert_eq!(refusal.kind(), Kind::Fault);
+        assert_eq!(refusal.sentence().clone(), sentence);
+    }
+    let below = natural((1 << 55) - 3).nearest(1, 969);
+    assert_eq!(double(below), f64::MAX.to_bits());
+    assert_eq!(
+        double(natural(1).nearest(1, 1023)),
+        2f64.powi(1023).to_bits()
+    );
+    let by_zero = natural(1).nearest(0, 0).expect_err("the divisor is 0");
+    assert_eq!(
+        by_zero.sentence().clone(),
+        "the integer's quotient is by zero"
+    );
+}
+
+/// `against` returns the exact ordering of `value * 2^exponent` relative to
+/// `(numerator / divisor) * 2^power` for a positive `divisor`.
+fn against(
+    value: &Natural,
+    exponent: i64,
+    numerator: &Natural,
+    divisor: u64,
+    power: i64,
+) -> Ordering {
+    let left = value.product(divisor).unwrap();
+    let shift = exponent - power;
+    if shift >= 0 {
+        left.shifted(shift as u64).unwrap().cmp(numerator)
+    } else {
+        left.cmp(&numerator.shifted(shift.unsigned_abs()).unwrap())
+    }
+}
+
+/// Sampled numerators of up to five limbs, at powers that put the quotient below 2^999 and into the
+/// subnormal range, give a double within half a unit of the exact quotient on both sides, with an even
+/// mantissa at a midpoint.
+#[test]
+fn the_nearest_double_is_within_half_a_unit_of_the_exact_quotient() {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for round in 0..4000 {
+        let count = 1 + round % 5;
+        let numerator = normal((0..count).map(|_| next()).collect());
+        if numerator.limbs.is_empty() {
+            continue;
+        }
+        let divisor = match round % 3 {
+            0 => next() | 1,
+            1 => next() >> (next() % 64) | 1,
+            _ => 3,
+        };
+        let length = numerator.limbs.len() as i64 * 64;
+        let power = (next() % 2200) as i64 - 1200 - length;
+        let Ok(got) = numerator.nearest(divisor, power) else {
+            continue;
+        };
+        let bits = got.to_bits();
+        let field = (bits >> 52) as i64;
+        let (mantissa, least) = if field == 0 {
+            (bits, -1074)
+        } else {
+            (bits & ((1 << 52) - 1) | 1 << 52, field - 1075)
+        };
+        let high = natural(u128::from(2 * mantissa + 1));
+        let low = if mantissa == 1 << 52 && field > 1 {
+            (natural(u128::from(4 * mantissa - 1)), least - 2)
+        } else {
+            (
+                natural(u128::from((2 * mantissa).saturating_sub(1))),
+                least - 1,
+            )
+        };
+        let up = against(&high, least - 1, &numerator, divisor, power);
+        let down = against(&low.0, low.1, &numerator, divisor, power);
+        let even = mantissa % 2 == 0;
+        assert!(
+            up == Ordering::Greater || up == Ordering::Equal && even,
+            "{numerator:?} / {divisor} * 2^{power} gives {got:e} below half a unit under it"
+        );
+        assert!(
+            down == Ordering::Less || down == Ordering::Equal && even || mantissa == 0,
+            "{numerator:?} / {divisor} * 2^{power} gives {got:e} above half a unit over it"
+        );
+    }
+}
