@@ -1939,7 +1939,7 @@ fn every_recorded_campaign_row_is_read_by_a_case_of_this_file() {
         .filter(|name| !["worst", "campaign_id"].contains(name))
         .collect();
     names.dedup();
-    assert_eq!(names.len(), 66);
+    assert_eq!(names.len(), 71);
     for name in names {
         let name = name.strip_prefix("new/").unwrap_or(name);
         assert!(
@@ -2025,4 +2025,106 @@ fn each_later_repeat_is_compared_with_the_first_admitted_one() {
     let apart = c.judge("CR-1", runs, &document);
     assert!(!reasons(&apart).iter().any(|reason| reason.contains(SHARED)));
     c.finished();
+}
+
+fn alone(
+    c: &mut Campaigns,
+    document: &Value,
+    fired: &Value,
+    control: &Value,
+) -> (Vec<String>, Vec<String>) {
+    let fired = reasons(&c.judged(document, fired));
+    let control = reasons(&c.judged(document, control));
+    c.finished();
+    (fired, control)
+}
+
+#[test]
+fn each_campaign_reason_fires_alone_beside_a_campaign_without_it() {
+    let mut c = Campaigns::new("new/a_campaign_id_off_its_manifest_alone");
+    let mut tagged = safety("CR-1", &STANDING);
+    let tag = object([
+        ("key", string("kestrike-campaign")),
+        ("value", string("package-0")),
+    ]);
+    object_of(&mut tagged).insert("tag", tag);
+    let off = fielded(
+        "CR-1",
+        &[("campaign", string("package-0")), ("safety", tagged)],
+    );
+    let (fired, control) = alone(&mut c, &manifest(), &off, &shaped(&[]));
+    let id = format!(
+        "the campaign id is not {}, the one campaign of this manifest, package and revision",
+        campaign("CR-1")
+    );
+    assert_eq!((fired, control), (vec![id], vec![]));
+
+    let mut c = Campaigns::new("new/a_stop_alone");
+    let document = filled();
+    let first = c.run(1, &run("CR-1", &document));
+    let mut refused = run("CR-1", &document);
+    refused.credited = false;
+    let failed = c.run(2, &refused);
+    let runs = vec![first, failed];
+    let reason = &roster(&document)[0];
+    let at_stop = stopped(runs.clone(), stop(2, reason));
+    let (fired, control) = alone(
+        &mut c,
+        &document,
+        &at_stop,
+        &Value::Object(campaign_of("CR-1", runs)),
+    );
+    assert_eq!(
+        fired,
+        [format!("the campaign stopped at repeat 2: {reason}")]
+    );
+    assert_eq!(
+        control,
+        ["repeat 2 is missing evidence and the campaign records no stop at it"]
+    );
+
+    let mut c = Campaigns::new("new/a_missing_repeat_alone");
+    let mut refused = Run::new("CR-1");
+    refused.credited = false;
+    let failed = c.run(1, &refused);
+    let admitted = c.run(1, &Run::new("CR-1"));
+    let (fired, control) = alone(
+        &mut c,
+        &manifest(),
+        &Value::Object(campaign_of("CR-1", vec![failed])),
+        &Value::Object(campaign_of("CR-1", vec![admitted])),
+    );
+    let missing = "repeat 1 is missing evidence and the campaign records no stop at it";
+    assert_eq!((fired, control), (vec![missing.to_owned()], vec![]));
+
+    let mut c = Campaigns::new("new/a_count_off_the_declared_one_alone");
+    let first = c.run(1, &run("CR-1", &document));
+    let second = c.run(2, &run("CR-1", &document));
+    let (fired, control) = alone(
+        &mut c,
+        &document,
+        &Value::Object(campaign_of("CR-1", vec![first.clone()])),
+        &Value::Object(campaign_of("CR-1", vec![first, second])),
+    );
+    let declared = "the campaign ran 1 repeats, not the declared 2";
+    assert_eq!((fired, control), (vec![declared.to_owned()], vec![]));
+
+    let mut c = Campaigns::new("new/a_safety_gap_alone");
+    let runs: Vec<Value> = (1..=2)
+        .map(|repeat| c.run(repeat, &run("CR-1", &document)))
+        .collect();
+    let short = with_fields(
+        "CR-1",
+        runs.clone(),
+        &[("safety", safety("CR-1", &["i-1"]))],
+    );
+    let (fired, control) = alone(
+        &mut c,
+        &document,
+        &short,
+        &Value::Object(campaign_of("CR-1", runs)),
+    );
+    let gap = "the admitted runs bind ['vol-1'], which the safety manifest lists neither as creates nor \
+               as standing";
+    assert_eq!((fired, control), (vec![gap.to_owned()], vec![]));
 }
