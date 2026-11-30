@@ -1,10 +1,16 @@
 use std::sync::LazyLock;
 
-use super::power::{exceedance, raised};
+use super::power::exceedance;
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::numbers_support::{Comparison, comparison, word};
 use crate::natural::Natural;
+
+// SAFETY: the declaration matches the C library's `double pow(double, double)`, and `pow` accepts every
+// pair of `f64` values by value, so a call with any arguments is sound.
+unsafe extern "C" {
+    safe fn pow(x: f64, y: f64) -> f64;
+}
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
     match json::parse_unique(include_str!("recorded_power.json"))
@@ -68,14 +74,29 @@ pub(crate) const ABSOLUTE: f64 = 1.0 / 9_007_199_254_740_992.0;
 /// 2⁻⁴⁰, the relative bound of a power on a host other than the recording's.
 pub(crate) const RELATIVE: f64 = 1.0 / 1_099_511_627_776.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Bound {
     /// [`ABSOLUTE`], for [`exceedance`].
     Absolute,
-    /// The bound equals `f64::MIN_POSITIVE` when `expected.abs() < f64::MIN_POSITIVE`; otherwise it equals
-    /// `RELATIVE * expected.abs()`.
-    Relative,
+    /// The payload holds [`scale`], an upper bound on each term's exponent magnitude. The tolerance equals
+    /// `f64::MIN_POSITIVE` when `expected.abs() < f64::MIN_POSITIVE`; otherwise it equals the larger of
+    /// `RELATIVE` and `scale * PER_SCALE`, times `expected.abs()`.
+    Relative(f64),
 }
+
+/// `scale` returns `k |ln q| + n |ln(1 - q)|`, an upper bound on each term's exponent magnitude in
+/// `P(Binomial(n, q) < k)`; it returns 0 for a `q` outside (0, 1).
+pub(crate) fn scale(n: u64, k: u64, q: f64) -> f64 {
+    if q > 0.0 && q < 1.0 {
+        k as f64 * q.ln().abs() + n as f64 * (-q).ln_1p().abs()
+    } else {
+        0.0
+    }
+}
+
+/// 2⁻⁵¹. [`Bound::Relative`] uses `scale * PER_SCALE` as the relative tolerance when that product exceeds
+/// `RELATIVE` and `expected.abs() >= f64::MIN_POSITIVE`.
+pub(crate) const PER_SCALE: f64 = 1.0 / 2_251_799_813_685_248.0;
 
 /// Whether `got` meets the recorded `expected`: a NaN where `expected` is a NaN, whatever their sign and
 /// payload bits; otherwise equal bits under [`Comparison::Bits`], and under [`Comparison::OneUnit`] also two
@@ -106,12 +127,15 @@ pub(crate) fn within(expected: f64, got: f64, bound: Bound, arm: Comparison) -> 
                 _ => false,
             }
         }
-        Bound::Relative if expected.abs() < f64::MIN_POSITIVE => {
+        Bound::Relative(_) if expected.abs() < f64::MIN_POSITIVE => {
             (expected - got).abs() <= f64::MIN_POSITIVE
+        }
+        Bound::Relative(scale) if scale * PER_SCALE > RELATIVE => {
+            (expected - got).abs() <= scale * PER_SCALE * expected.abs()
         }
         // Division by `RELATIVE` is exact when the quotient is finite; overflow fails the comparison. The
         // subtraction `expected - got` is exact wherever `got` is within a factor of 2 of `expected`.
-        Bound::Relative => (expected - got).abs() / RELATIVE <= expected.abs(),
+        Bound::Relative(_) => (expected - got).abs() / RELATIVE <= expected.abs(),
     }
 }
 
@@ -120,8 +144,8 @@ pub(crate) fn rule(bound: Bound, arm: Comparison) -> &'static str {
     match (arm, bound) {
         (Comparison::Bits, _) => "equal bits",
         (Comparison::OneUnit, Bound::Absolute) => "an absolute difference of 2^-53",
-        (Comparison::OneUnit, Bound::Relative) => {
-            "a relative difference of 2^-40, or the least normal double below it"
+        (Comparison::OneUnit, Bound::Relative(_)) => {
+            "a relative difference of the larger of 2^-40 and scale * 2^-51, or the least normal double below it"
         }
     }
 }
@@ -171,7 +195,7 @@ pub(crate) fn brute_floor(tail: f64, wanted: f64, s: f64, tolerance: f64) -> Opt
             let c = binomial
                 .nearest(1, 0)
                 .expect("a binomial below the largest double");
-            reach += c * raised(q, k as f64) * raised(1.0 - q, (n - k) as f64);
+            reach += c * pow(q, k as f64) * pow(1.0 - q, (n - k) as f64);
             k += 1;
             binomial = binomial
                 .product(n - k + 1)

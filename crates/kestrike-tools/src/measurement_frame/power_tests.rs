@@ -4,8 +4,8 @@ use crate::json::Value;
 use crate::measurement_frame::numbers::ranks;
 use crate::measurement_frame::numbers_support::{Comparison, fewest, word};
 use crate::measurement_frame::power_support::{
-    ABSOLUTE, Bound, RELATIVE, arm, brute_floor, count, double, hex, recording, rows, rule,
-    sentence, within,
+    ABSOLUTE, Bound, PER_SCALE, RELATIVE, arm, brute_floor, count, double, hex, recording, rows,
+    rule, scale, sentence, within,
 };
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::vocabulary::FAMILY;
@@ -54,8 +54,9 @@ fn the_recording_host_compares_bits_and_refuses_a_value_changed_in_its_last_bit(
     };
     let got = sign_power(count(n), count(k), double(q)).unwrap();
     let changed = f64::from_bits(double(expected).to_bits() ^ 1);
-    assert!(within(double(expected), got, Bound::Relative, arm()));
-    assert!(!within(changed, got, Bound::Relative, arm()));
+    let bound = Bound::Relative(scale(count(n), count(k), double(q)));
+    assert!(within(double(expected), got, bound, arm()));
+    assert!(!within(changed, got, bound, arm()));
 }
 
 #[test]
@@ -97,11 +98,12 @@ fn each_recorded_count_rank_and_exceedance_gives_the_recorded_sign_power() {
             panic!("a count, a rank, an exceedance and a power, not {entry:?}");
         };
         let got = sign_power(count(n), count(k), double(q)).expect("a recorded power");
+        let bound = Bound::Relative(scale(count(n), count(k), double(q)));
         assert!(
-            within(double(expected), got, Bound::Relative, arm),
+            within(double(expected), got, bound, arm),
             "{entry:?} gives {} under {}",
             hex(got),
-            rule(Bound::Relative, arm)
+            rule(bound, arm)
         );
     }
 }
@@ -129,11 +131,12 @@ fn each_recorded_scan_gives_the_recorded_triples() {
                 panic!("a triple, not {row:?}");
             };
             assert_eq!((n, k), (count(rn), count(rk)), "{tail:?} {q:?}");
+            let bound = Bound::Relative(scale(n, k, double(q)));
             assert!(
-                within(double(rp), p, Bound::Relative, arm),
+                within(double(rp), p, bound, arm),
                 "{tail:?} {q:?} at {n} gives {} under {}",
                 hex(p),
-                rule(Bound::Relative, arm)
+                rule(bound, arm)
             );
         }
         assert_eq!(taken, count(limit), "{tail:?} {q:?}");
@@ -461,7 +464,7 @@ fn the_floor_scan_carries_each_horizons_power_and_agrees_with_the_direct_sum() {
 fn a_value_changed_in_its_last_bit_fails_the_bit_comparison_and_meets_the_bounds() {
     for x in [0.3, 1.0 - 1e-9, 1e-300, f64::from_bits(5)] {
         let changed = f64::from_bits(x.to_bits() ^ 1);
-        for bound in [Bound::Absolute, Bound::Relative] {
+        for bound in [Bound::Absolute, Bound::Relative(0.0)] {
             assert!(
                 !within(x, changed, bound, Comparison::Bits),
                 "{x} {bound:?}"
@@ -474,9 +477,9 @@ fn a_value_changed_in_its_last_bit_fails_the_bit_comparison_and_meets_the_bounds
     }
     let negative = f64::from_bits(f64::NAN.to_bits() | 1 << 63);
     for arm in [Comparison::Bits, Comparison::OneUnit] {
-        assert!(within(f64::NAN, negative, Bound::Relative, arm));
-        assert!(!within(f64::NAN, 1.0, Bound::Relative, arm));
-        assert!(!within(1.0, negative, Bound::Relative, arm));
+        assert!(within(f64::NAN, negative, Bound::Relative(0.0), arm));
+        assert!(!within(f64::NAN, 1.0, Bound::Relative(0.0), arm));
+        assert!(!within(1.0, negative, Bound::Relative(0.0), arm));
     }
     assert!(!within(
         0.5,
@@ -487,19 +490,19 @@ fn a_value_changed_in_its_last_bit_fails_the_bit_comparison_and_meets_the_bounds
     assert!(!within(
         1.0,
         1.0 + 2.0 * RELATIVE,
-        Bound::Relative,
+        Bound::Relative(0.0),
         Comparison::OneUnit
     ));
     assert!(!within(
         1e-310,
         1e-310 + 3.0 * f64::MIN_POSITIVE,
-        Bound::Relative,
+        Bound::Relative(0.0),
         Comparison::OneUnit
     ));
     assert!(!within(
         1.0,
         f64::INFINITY,
-        Bound::Relative,
+        Bound::Relative(0.0),
         Comparison::OneUnit
     ));
 }
@@ -519,17 +522,22 @@ fn the_bounds_are_2_to_the_minus_53_and_2_to_the_minus_40_and_hold_at_their_edge
     assert!(within(
         expected,
         f64::from_bits(0x016f_ffff_ffff_da6a),
-        Bound::Relative,
+        Bound::Relative(0.0),
         unit
     ));
     assert!(!within(
         expected,
         f64::from_bits(0x016f_ffff_ffff_da69),
-        Bound::Relative,
+        Bound::Relative(0.0),
         unit
     ));
-    assert!(within(1.0, 1.0 + RELATIVE, Bound::Relative, unit));
-    assert!(!within(f64::MAX, f64::MAX / 2.0, Bound::Relative, unit));
+    assert!(within(1.0, 1.0 + RELATIVE, Bound::Relative(0.0), unit));
+    assert!(!within(
+        f64::MAX,
+        f64::MAX / 2.0,
+        Bound::Relative(0.0),
+        unit
+    ));
 }
 
 #[test]
@@ -586,4 +594,43 @@ fn the_pilot_floor_asks_for_the_bytes_of_a_scan_that_stops_at_its_floor() {
     let scan = |limit: u64| asked(|| floor_powers(tail, q, limit).map(Result::unwrap).last()).1;
     assert_eq!(pilot, scan(34));
     assert_ne!(pilot, scan(35), "one more triple asks for more bytes");
+}
+
+#[test]
+fn the_relative_bound_grows_with_the_rows_exponent_magnitude() {
+    let mut largest = (0.0, 0.0);
+    for entry in rows("sign_power") {
+        let row = items(entry);
+        let value = double(&row[3]);
+        let row_scale = scale(count(&row[0]), count(&row[1]), double(&row[2]));
+        if value.is_normal() && row_scale > largest.0 {
+            largest = (row_scale, value);
+        }
+    }
+    for entry in rows("floor_powers") {
+        let row = items(entry);
+        let q = double(&row[1]);
+        for triple in items(&row[4]) {
+            let triple = items(triple);
+            let value = double(&triple[2]);
+            let row_scale = scale(count(&triple[0]), count(&triple[1]), q);
+            if value.is_normal() && row_scale > largest.0 {
+                largest = (row_scale, value);
+            }
+        }
+    }
+    let (row_scale, value) = largest;
+    assert!(row_scale * PER_SCALE > RELATIVE, "{row_scale}");
+    let bound = Bound::Relative(row_scale);
+    let modelled = value * (1.0 + row_scale * PER_SCALE / 2.0);
+    assert!(
+        within(value, modelled, bound, Comparison::OneUnit),
+        "{row_scale}"
+    );
+    let past = value * (1.0 + 4.0 * row_scale * PER_SCALE);
+    assert!(
+        !within(value, past, bound, Comparison::OneUnit),
+        "{row_scale}"
+    );
+    assert!(!within(value, modelled, bound, Comparison::Bits));
 }

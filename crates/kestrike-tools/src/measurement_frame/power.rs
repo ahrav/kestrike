@@ -23,11 +23,6 @@ unsafe extern "C" {
 /// stays.
 static TWO: f64 = 2.0;
 
-#[cfg(test)]
-pub(super) fn raised(x: f64, y: f64) -> f64 {
-    pow(x, y)
-}
-
 /// `pow(|x|, 2.0)`, which can differ from `x * x` in the last bit; an infinity at a finite `x` is an
 /// overflow, which `stdev` refuses.
 pub(super) fn square(x: f64) -> f64 {
