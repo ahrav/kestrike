@@ -1134,6 +1134,15 @@ class Files(unittest.TestCase):
 
             with mock.patch.object(gate.os, "close", side_effect=failed):
                 self.assertEqual(gate.read_file(path, "file"), b"x" * 64)
+                # Nor does it take the place of a refusal: a file over its limit is refused by name under that close,
+                # and the descriptor handed over is closed, so fstat refuses it as EBADF.
+                with self.subTest(read="over the limit"):
+                    descriptor = os.open(path, os.O_RDONLY)
+                    with self.assertRaisesRegex(gate.Refusal, "exceeds 63 bytes"):
+                        gate.read_open(descriptor, path, "file", 63)
+                    with self.assertRaises(OSError, msg="the descriptor was left open") as probe:
+                        os.fstat(descriptor)
+                    self.assertEqual(probe.exception.errno, errno.EBADF)
             for refused in (Path(temp), path):
                 with self.assertRaises(gate.Refusal):
                     gate.read_file(refused, "file", 63)

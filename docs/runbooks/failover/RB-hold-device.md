@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 2 |
+| Revision | 3 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -216,27 +216,46 @@ whose rows step F1 classes as recorded or ended as the false sign of a volume fa
   is not listed, or it holds and the check reads `unobserved`.
 - **Target proof:** the volume record of the shard's active volume ([reading a store record](README.md#reading-a-store-record)).
 - **Action:** read the device's registrants: `TBD - BLOCKS EXECUTION` (no production command reads a
-  reservation). For each registrant, class its pair as `VolumeRecord::registrant` does (ENDED-NEVER-RETIRES in
-  `failover/records.rs`). A pair the record lists whose attach ended is a registration under an ended key. A pair
-  the record does not list is one only when all of these hold: no listed pair of a live or detach-marked attach
-  carries its key; its key is that of an entry numbered below `next`; that entry, when the record still holds it,
-  is an attach entry and not a detach or force-detach entry; and no live attach holds that number. Every other
-  unlisted pair reads `Registration::Unknown`. A key qualifies only when every registrant under it is a
-  registration under an ended key (`EndedPreempt::target` in `storage/device/reservation.rs`).
-- **Expected invariant:** the own pair is not among them; the registration found holds no reservation.
+  reservation). Group the registrants by key and put each key through the four tests of `EndedPreempt::target`
+  (`storage/device/reservation.rs`). The tests read the key, whatever pairs the record lists under it:
+  1. No registrant under the key holds the reservation.
+  2. No pair the record lists under the key pins an entry of another kind than `Ended`
+     (`VolumeRecord::carries_unended` in `failover/records.rs`). The pair of a live attach, and the pair of an
+     attach that a later detach or force detach of its host marks, pin an `Attach` entry: such a pair fails the
+     key whether or not the device lists it.
+  3. Where the key is the key of an entry number (KEY-PER-ATTACH), that number is below `next` and no live attach
+     holds it (`VolumeRecord::derives_unended`). The test is on the key and not on the entry a listed pair pins:
+     a listed pair can carry a key that its own entry does not derive, so a key whose listed pair pins an `Ended`
+     entry can still be the key of a live attach's number or of a number at or past `next`.
+  4. Every registrant under the key is a pair the record lists, or one `VolumeRecord::registrant` classes
+     `Registration::Ended` (ENDED-NEVER-RETIRES): an unlisted pair whose key is that of an entry numbered below
+     `next` that no live attach holds and that, where the record still holds it, reads `Attach`, `Ended` or
+     `Gone` and not `Detach` or `Force`. Every other unlisted pair reads `Registration::Unknown`.
+
+  A key qualifies only when it passes all four, and a registration under an ended key is a registrant under a key
+  that qualifies. One removal names a key and ends every registration under it (`ReservationCommand::PreemptEnded`
+  in `storage/device/reservation.rs`), so the result of this step is one qualifying key with the list of every
+  registrant under it, by controller and host identifier, and not one registration picked from that list.
+- **Expected invariant:** the own pair is not among them; no registrant under the key holds the reservation.
 - **Timeout:** none.
-- **Deviation:** a registrant under the key reads `Registration::Unknown`: the key does not qualify and step F2
-  removes nothing under it; escalate to `{escalation_owner}`. No registration under an ended key: the table holds
-  live registrations only; escalate to
-  `{escalation_owner}` (the bound leaves no room: [RB-activation](RB-activation.md#step-6-registrant-room)).
+- **Deviation:** a key that fails a test does not qualify, and step F2 removes nothing under it. A registrant
+  under the key holds the reservation (test 1): `EndedRefusal::NotSoleHolder`, whatever the record shows for the
+  key. A listed pair under the key pins a live or detach-marked attach (test 2), or the key is that of a live
+  attach's number or of a number at or past `next` (test 3): the key belongs to an attach that is not ended
+  (`EndedRefusal::Live`), and its host may still register under it. A registrant under the key reads
+  `Registration::Unknown` (test 4, `EndedRefusal::Unknown`): escalate to `{escalation_owner}`. No key qualifies:
+  the table holds no registration under an ended key; escalate to `{escalation_owner}` with the registrant list,
+  the record and the test each key failed
+  (the bound leaves no room: [RB-activation](RB-activation.md#step-6-registrant-room)).
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the registrant list and the record.
+- **Evidence:** the registrant list, the key and every registrant under it, and the record.
 
 ### Step F2: Remove the registration and let the restart run again
 
-- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** step F1 named one registration under an ended key; `{approver}` checked the same evidence;
+- **Effect:** IRREVERSIBLE for every registration under the key, TWO-PERSON-REQUIRED
+- **Precondition:** step F1 named one key that qualifies and listed every registrant under it; `{approver}`
+  checked the same evidence, that list included;
   and an owner ruling names who issues the removal while another host's pair holds the reservation:
   `TBD - BLOCKS EXECUTION`. Without it this step ends at its first deviation.
 - **Target proof:** first the issuer, which `EndedPreempt` leaves to its caller: a shard record read right before
@@ -246,12 +265,18 @@ whose rows step F1 classes as recorded or ended as the false sign of a volume fa
   the record-named owner's pair is the
   sole holder of the type-2 reservation, with one record of its own; the key step F1 named is another key than the
   owner's; a registrant stands under that key and none of them holds; and the record ties the key to ended
-  entries only (`EndedPreempt::target`).
-- **Action:** remove the registration: `TBD - BLOCKS EXECUTION`. The protocol's issuer of such a removal is the
-  record-named owner past its fencing boundary, as the sole holder; no production command reaches a device's
-  registrants. Then let the supervisor rerun the restart.
-- **Expected invariant:** the restart's next Report #1 lists room for its own pair; no live attach loses its
-  registration.
+  entries only (`EndedPreempt::target`: step F1's four tests on these reads, so no listed pair that pins another
+  kind of entry than `Ended` carries the key, and the key is that of no live attach's number and of no number at
+  or past `next`). The same Report lists the registrants under the key. Where they are not the ones step F1
+  listed, this step ends and step F1 runs again: the approval covers that list.
+- **Action:** remove the registrations under the key: `TBD - BLOCKS EXECUTION`. One Preempt that names the key
+  ends every registration under it, and no command removes one of them alone. The protocol's issuer of such a
+  removal is the record-named owner past its fencing boundary, as the sole holder; no production command reaches
+  a device's registrants. Then let the supervisor rerun the restart.
+- **Expected invariant:** the restart's next Report #1 lists no registrant under the key, and its count is lower
+  by the number step F1 listed; no live attach loses its registration. One removal gives room for the restarting
+  host's pair only at the counts step F0 names: `N_reg - 1` where its pair is not listed, and `N_reg` where its
+  pair holds. Above them the restart holds again, and step F1 runs for another key.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** the record-named owner's pair does not hold alone, which is the case on both paths of this
   section: the protocol names no issuer for the removal; stop and escalate to `{escalation_owner}`. The hold then
@@ -259,8 +284,9 @@ whose rows step F1 classes as recorded or ended as the false sign of a volume fa
   step F1.
 - **Retry or reconcile:** before any second removal, read the shard record, the issuer's entry and the registrants
   again; a record that names another owner or a later tenure ends this step.
-- **Rollback or roll-forward:** none; a removed registration is gone.
-- **Evidence:** both persons, the key, the record version.
+- **Rollback or roll-forward:** none; every registration under the key is gone.
+- **Evidence:** both persons, the key, every registrant under it in the Report before the removal, the Report
+  after it, the record version.
 
 ## An impaired volume
 
