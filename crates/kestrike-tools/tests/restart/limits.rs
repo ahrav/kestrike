@@ -605,7 +605,13 @@ fn a_stream_is_read_without_waiting_and_kept_where_a_read_would_block() {
     assert!(stream.is_some());
     assert_eq!(bytes, b"ab");
     drop(writer);
-    read_once(&mut stream, &mut bytes).expect("the end reads");
-    assert!(stream.is_none());
+    // A child that another test thread forks holds a copy of the write end until its `execve`,
+    // so the end of the stream can come some reads after this process closes its own end.
+    let begun = Instant::now();
+    while stream.is_some() && begun.elapsed() < SEEN {
+        read_once(&mut stream, &mut bytes).expect("the end reads");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(stream.is_none(), "the stream ends within {SEEN:?}");
     assert_eq!(bytes, b"ab");
 }

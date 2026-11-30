@@ -975,7 +975,8 @@ fn the_isolated_role_runs_only_with_the_token_of_its_start() {
         &[ROLE],
         &|directory| {
             fs::write(directory.join("mode"), "default").expect("the mode is written");
-            script(&directory.join("program"), "#!/bin/sh\nexit 0\n");
+            std::os::unix::fs::symlink("/bin/true", directory.join("program"))
+                .expect("the program is linked");
         },
         "the mode is read",
     );
