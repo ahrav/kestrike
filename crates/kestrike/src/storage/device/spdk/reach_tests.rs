@@ -515,6 +515,8 @@ fn a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump() {
     let held = attach(&owner, &owner.lock, &mut registration).unwrap();
     let record = single(crate::failover::restart::tests::shard_record(3), instance());
     let store = restart_store(record);
+    let shard_key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
+    let version = store.0.borrow().commit_count(&shard_key);
     let other = Setup::new();
     std::fs::copy(owner.state.join("mappings"), other.state.join("mappings")).unwrap();
     let (second_env, second_arena) = (Environment::detached(), registration_tests::new_arena());
@@ -549,7 +551,12 @@ fn a_second_open_through_the_restart_ends_at_the_device_lock_before_any_bump() {
     assert_eq!(
         crate::failover::restart::tests::shard_now(&store),
         record,
-        "the record's version stays: no bump"
+        "the record stays: no bump"
+    );
+    assert_eq!(
+        store.0.borrow().commit_count(&shard_key),
+        version,
+        "the record's version stays: no shard write"
     );
     finish(held, registration);
 }

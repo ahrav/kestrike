@@ -213,7 +213,7 @@ fn single_reach_check(
         C::Reach(_) => (R::Records, None),
         C::Fresh => (R::Fresh, None),
         C::Restart => (R::Restart, None),
-        C::Volume(_) => (R::Volume, None),
+        C::Volume(_) | C::AttachPending => (R::Volume, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::SuffixOnly => (R::SuffixOnly, None),
         C::Origin => (R::Origin, None),

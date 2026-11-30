@@ -600,10 +600,8 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
         let State::Stated { disk, pair } = &self.state else {
             return None;
         };
-        if statement(disk, *pair, own) != Statement::SingleReach {
-            return None;
-        }
         let reach = disk.single_reach()?;
-        Some(Fenced::single_reach(&reach, own))
+        let single = *pair == own && reach.own() == own;
+        (single && disk.reservation_limits().is_none()).then(|| Fenced::single_reach(&reach, own))
     }
 }

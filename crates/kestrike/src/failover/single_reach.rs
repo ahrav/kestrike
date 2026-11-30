@@ -81,6 +81,7 @@ pub enum SingleReachCheck {
     Fresh,
     Restart,
     Volume(Trigger),
+    AttachPending,
     Exhausted(SessionRefusal),
     SuffixOnly,
     Origin,
@@ -187,6 +188,15 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
     }
 }
 
+/// An entry that binds no instance passes, as in the restart's enrollment check.
+fn other_instance(holder: &Holder, volume: &VolumeRecord) -> bool {
+    volume
+        .live(holder.host)
+        .and_then(|live| volume.event(live))
+        .and_then(|entry| entry.instance)
+        .is_some_and(|bound| bound != holder.instance)
+}
+
 fn records<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     shard: Shard,
@@ -222,10 +232,18 @@ fn judge(
 ) -> Result<(), SingleReachCheck> {
     match contradiction(Role::Active, Some(peers), None, holder, shard, volume) {
         None => {}
+        Some(Contradiction::Retire(Trigger::Events)) if pending(shard, volume) => {
+            return Err(SingleReachCheck::AttachPending);
+        }
         Some(Contradiction::Retire(trigger)) => return Err(SingleReachCheck::Volume(trigger)),
         Some(Contradiction::Ended) => return Err(SingleReachCheck::Local(Local::Ended)),
     }
     exhausted(shard).map_err(SingleReachCheck::Exhausted)
+}
+
+/// A shard with zero attempts awaits the volume's first attach when `volume.next == 0` and `volume.events` is empty.
+fn pending(shard: &ShardRecord, volume: &VolumeRecord) -> bool {
+    shard.attempts == 0 && volume.next == 0 && volume.events.is_empty()
 }
 
 fn connect(device: &mut impl Device, own: Pair) -> Result<(), SingleReachCheck> {
@@ -299,7 +317,13 @@ impl Fresh {
         if held.source != CreationSource::Provisioned || held.lineage != Lineage::None {
             return Err(refuse(SingleReachCheck::Origin));
         }
+        if record.checkpoint.is_some() {
+            return Err(refuse(SingleReachCheck::Named));
+        }
         let host = self.holder.host;
+        if other_instance(&self.holder, held) {
+            return Err(refuse(SingleReachCheck::Local(Local::Binding)));
+        }
         let Some(key) = held.enrollment_key(host) else {
             let refusal = match held.live(host) {
                 Some(_) => Enrollment::Key,

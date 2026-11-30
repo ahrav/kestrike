@@ -59,7 +59,6 @@ pub(crate) struct Script {
     pub(crate) statement: Cell<Statement>,
     pub(crate) own: Pair,
     pub(crate) stop: Option<&'static str>,
-    pub(crate) attach: Option<SpdkAttachError>,
     pub(crate) gone_after_ready: bool,
     pub(crate) hook: RefCell<Option<Hook>>,
 }
@@ -72,7 +71,6 @@ impl Script {
             statement: Cell::new(Statement::SingleReach),
             own,
             stop: None,
-            attach: None,
             gone_after_ready: false,
             hook: RefCell::new(None),
         }
@@ -108,10 +106,6 @@ impl Device for Script {
     }
 
     fn start(&mut self) -> Result<(), Start> {
-        if let Some(error) = self.attach.clone() {
-            self.log.borrow_mut().push("start");
-            return Err(Start::Attach(error));
-        }
         match self.call("start") {
             true => Ok(()),
             false => Err(Start::Driver(Driver::LiveQueues)),
@@ -584,10 +578,13 @@ fn fresh_next_start<L: LocalRecords + LocalSource>(
     if matches!(row, FreshCrash::Bump(Arm::Hold)) {
         let released = store.release();
         assert!(
-            released
-                .iter()
-                .all(|outcome| matches!(outcome, crate::storage::store::Outcome::NotCommitted(_))),
-            "{row:?}: the held bump commits nothing behind the rerun's: {released:?}"
+            matches!(
+                released.as_slice(),
+                [crate::storage::store::Outcome::NotCommitted(
+                    Refusal::Condition
+                )]
+            ),
+            "{row:?}: the one held bump loses its version condition to the rerun's: {released:?}"
         );
     }
     assert_eq!(target.attempts, after + 1, "{row:?}");
@@ -834,6 +831,35 @@ fn single_reach_check_volume_on_a_retired_volume() {
 }
 
 #[test]
+fn single_reach_check_attach_pending_reruns_until_the_first_attach_lands() {
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let attached = fresh_fixture::volume_record();
+    let pending = VolumeRecord {
+        events: Vec::new(),
+        next: 0,
+        pairs: Vec::new(),
+        ..attached.clone()
+    };
+    let store = fresh_fixture::store(record, pending);
+    let (mut local, mut script) = (Locals::default(), fresh_script());
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(refused.check, SingleReachCheck::AttachPending);
+    assert!(reruns(&refused, crate::host::Role::Fresh), "{refused:?}");
+    assert_eq!((local.persists, local.markers), (0, 0));
+    assert!(script.calls().is_empty());
+    assert_eq!(shard_now(&store), record, "no bump");
+    let mut writer = client(&store);
+    let read = writer
+        .read::<VolumeRecord>(Key::Volume(attached.volume))
+        .unwrap();
+    writer.replace(&read, attached).unwrap();
+    let mut local = Locals::default();
+    activated(&store, &mut local, &mut fresh_script()).expect("the next start activates");
+    assert_eq!(shard_now(&store).attempts, 1);
+    assert_eq!(shard_now(&store).owner, record.owner);
+}
+
+#[test]
 fn single_reach_check_exhausted_at_attempts_max() {
     let record = single(restart_fixture::shard_record(ATTEMPTS_MAX), instance());
     let check = refused_before_device(record, restart_fixture::volume_record());
@@ -907,7 +933,7 @@ fn single_reach_check_persist_on_a_failed_local_write() {
 }
 
 #[test]
-fn single_reach_check_enroll_refused_for_an_unattached_host() {
+fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let record = single(fresh_fixture::shard_record(0), instance());
     let volume = VolumeRecord {
         pairs: vec![crate::failover::records::RecordedPair {
@@ -920,9 +946,9 @@ fn single_reach_check_enroll_refused_for_an_unattached_host() {
     let store = fresh_fixture::store(record, volume);
     let mut script = fresh_script();
     let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
-    assert!(
-        matches!(refused.check, SingleReachCheck::EnrollRefused(_)),
-        "{refused:?}"
+    assert_eq!(
+        refused.check,
+        SingleReachCheck::EnrollRefused(Enrollment::Altered)
     );
     assert!(script.calls().is_empty());
     assert_eq!(shard_now(&store), record);
@@ -1011,21 +1037,86 @@ fn single_reach_check_superseded_when_another_tenure_moves_the_record() {
 
 #[test]
 fn single_reach_check_named_when_a_checkpoint_appears() {
-    let named = crate::failover::records::NamedCheckpoint {
+    let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+    let writer = store.clone();
+    let mut script = fresh_script().on("mint", move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let named = ShardRecord {
+            checkpoint: Some(named_checkpoint()),
+            cut: 5,
+            ..*read.value()
+        };
+        other.replace(&read, named).unwrap();
+    });
+    let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
+    assert_eq!(refused.check, SingleReachCheck::Named);
+    assert_eq!(shard_now(&store).attempts, 1);
+}
+
+fn named_checkpoint() -> crate::failover::records::NamedCheckpoint {
+    crate::failover::records::NamedCheckpoint {
         slot: 1,
         session: crate::storage::session_at(3, 0).get(),
         capture: 3,
         units: 2,
-    };
+    }
+}
+
+#[test]
+fn a_checkpoint_read_at_e_zero_refuses_named_on_every_start_before_any_write() {
     let record = ShardRecord {
-        checkpoint: Some(named),
+        checkpoint: Some(named_checkpoint()),
         cut: 5,
         ..single(fresh_fixture::shard_record(0), instance())
     };
     let store = fresh_store(record);
-    let refused = fresh_refuses(&store, &mut Locals::default(), &mut fresh_script());
-    assert_eq!(refused.check, SingleReachCheck::Named);
-    assert_eq!(shard_now(&store).attempts, 1);
+    let volume = client(&store)
+        .read::<VolumeRecord>(Key::Volume(fresh_fixture::holder().volume))
+        .unwrap()
+        .value()
+        .clone();
+    for start in 0..2 {
+        let (mut local, mut script) = (Locals::default(), fresh_script());
+        let refused = fresh_refuses(&store, &mut local, &mut script);
+        assert_eq!(refused.check, SingleReachCheck::Named, "start {start}");
+        assert_eq!((local.persists, local.markers), (0, 0), "start {start}");
+        assert!(script.calls().is_empty(), "start {start}");
+        assert_eq!(shard_now(&store), record, "E stays 0 on start {start}");
+        let now = client(&store)
+            .read::<VolumeRecord>(Key::Volume(fresh_fixture::holder().volume))
+            .unwrap();
+        assert_eq!(*now.value(), volume, "no enrollment on start {start}");
+    }
+}
+
+#[test]
+fn a_live_attach_bound_to_another_instance_refuses_before_the_local_record() {
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let bind = |instance| {
+        let mut volume = fresh_fixture::volume_record();
+        let host = fresh_fixture::holder().host;
+        let live = volume.live(host).unwrap();
+        let entry = volume.events.iter_mut().find(|event| event.seq == live);
+        entry.unwrap().instance = instance;
+        volume
+    };
+    let other = crate::failover::attachments::InstanceId::new("i-0fffffffffffffff0").unwrap();
+    let store = fresh_fixture::store(record, bind(Some(other)));
+    let before = shard_version(&store);
+    let (mut local, mut script) = (Locals::default(), fresh_script());
+    let refused = fresh_refuses(&store, &mut local, &mut script);
+    assert_eq!(refused.check, SingleReachCheck::Local(Local::Binding));
+    assert_eq!(local.persists, 0);
+    assert!(script.calls().is_empty());
+    assert_eq!(shard_version(&store), before);
+    assert_eq!(shard_now(&store), record);
+    for instance in [Some(fresh_fixture::holder().instance), None] {
+        let store = fresh_fixture::store(record, bind(instance));
+        let mut local = Locals::default();
+        activated(&store, &mut local, &mut fresh_script()).expect("activates");
+        assert_eq!(shard_now(&store).attempts, 1, "{instance:?}");
+    }
 }
 
 #[test]
@@ -1078,6 +1169,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Fresh, "records"),
         (SingleReachCheck::Restart, "records"),
         (SingleReachCheck::Volume(Trigger::VolumeState), "parks"),
+        (SingleReachCheck::AttachPending, "reruns"),
         (
             SingleReachCheck::Exhausted(SessionRefusal::AttemptsExhausted),
             "parks",

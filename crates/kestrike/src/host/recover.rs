@@ -930,20 +930,20 @@ pub(crate) fn single_exit(
     role: Role,
 ) -> (Exit, Option<RecoveryRefusal>) {
     use single_reach::SingleReachCheck as C;
-    let parked = Exit::Refused(Refusal::SingleReach(refused.check.clone()));
+    let parked = || Exit::Refused(Refusal::SingleReach(refused.check.clone()));
     let rerun = match (role, refused.recovery) {
         (Role::Restart, Some(recovery)) => Exit::Held { recovery },
         _ => Exit::Rerun(Rerun::Unactivated),
     };
     let exit = match &refused.check {
-        C::Persist(AdmissionError::Retained) => parked,
+        C::Persist(AdmissionError::Retained) => parked(),
         C::Deposed | C::Superseded => Exit::Deposed,
         C::Records(_) | C::Reach(_) | C::Fresh | C::Restart | C::Local(Local::Unreadable) => {
             Exit::Rerun(Rerun::Records)
         }
         C::Coverage(fence) => match coverage(fence) {
             Coverage::Deposed => Exit::Deposed,
-            Coverage::Parks => parked,
+            Coverage::Parks => parked(),
             Coverage::Sequence => rerun,
         },
         C::Volume(_)
@@ -951,8 +951,9 @@ pub(crate) fn single_exit(
         | C::SuffixOnly
         | C::Origin
         | C::Local(_)
-        | C::EnrollRefused(_) => parked,
-        C::Persist(_)
+        | C::EnrollRefused(_) => parked(),
+        C::AttachPending
+        | C::Persist(_)
         | C::EnrollWrite(_)
         | C::Driver(_)
         | C::Attach(_)
