@@ -30,34 +30,58 @@ fn rounded(bytes: u64) -> u128 {
     u128::from(bytes).div_ceil(BLOCK) * BLOCK
 }
 
+struct Group {
+    size: u128,
+    weight: u128,
+    classes: Vec<usize>,
+}
+
+fn groups(workload: &Workload) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    let classes = workload.object_bytes().iter().zip(workload.weights());
+    for (class, (&bytes, &weight)) in classes.enumerate() {
+        let size = rounded(bytes);
+        match groups.iter_mut().find(|group| group.size == size) {
+            Some(group) => {
+                group.weight += u128::from(weight);
+                group.classes.push(class);
+            }
+            None => groups.push(Group {
+                size,
+                weight: u128::from(weight),
+                classes: vec![class],
+            }),
+        }
+    }
+    groups
+}
+
 fn split(workload: &Workload) -> Vec<(u128, u128)> {
-    let sizes = workload.object_bytes();
-    percents(workload)
+    let groups = groups(workload);
+    percents(&groups)
         .into_iter()
-        .enumerate()
-        .filter(|(_, percent)| *percent > 0)
-        .map(|(class, percent)| (rounded(sizes[class]), percent))
+        .zip(&groups)
+        .filter(|(percent, _)| *percent > 0)
+        .map(|(percent, group)| (group.size, percent))
         .collect()
 }
 
-fn percents(workload: &Workload) -> Vec<u128> {
-    let weights = workload.weights();
-    let total: u128 = weights.iter().map(|&weight| u128::from(weight)).sum();
-    let mut shares: Vec<(usize, u128, u128)> = weights
+fn percents(groups: &[Group]) -> Vec<u128> {
+    let total: u128 = groups.iter().map(|group| group.weight).sum();
+    let mut shares: Vec<(u128, u128)> = groups
         .iter()
-        .enumerate()
-        .map(|(class, &weight)| {
-            let scaled = u128::from(weight) * PERCENT;
-            (class, scaled / total, scaled % total)
+        .map(|group| {
+            let scaled = group.weight * PERCENT;
+            (scaled / total, scaled % total)
         })
         .collect();
-    let given: u128 = shares.iter().map(|share| share.1).sum();
+    let given: u128 = shares.iter().map(|share| share.0).sum();
     let mut order: Vec<usize> = (0..shares.len()).collect();
-    order.sort_by_key(|&class| (std::cmp::Reverse(shares[class].2), class));
-    for &class in order.iter().take((PERCENT - given) as usize) {
-        shares[class].1 += 1;
+    order.sort_by_key(|&at| (std::cmp::Reverse(shares[at].1), at));
+    for &at in order.iter().take((PERCENT - given) as usize) {
+        shares[at].0 += 1;
     }
-    shares.into_iter().map(|share| share.1).collect()
+    shares.into_iter().map(|share| share.0).collect()
 }
 
 /// `fit` returns `Refusal::Unfit` where a class of positive weight takes 0 percent, a rounded
@@ -65,15 +89,18 @@ fn percents(workload: &Workload) -> Vec<u128> {
 /// remainder.
 pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     let span = u128::from(workload.volume_gib()) << 30;
-    let classes = workload.weights().iter().zip(percents(workload));
-    let sizes = workload.object_bytes();
-    let lost: Vec<String> = classes
-        .enumerate()
-        .filter(|(_, (weight, percent))| **weight > 0 && *percent == 0)
-        .map(|(class, (weight, _))| {
+    let groups = groups(workload);
+    let lost: Vec<String> = groups
+        .iter()
+        .zip(percents(&groups))
+        .filter(|(group, percent)| group.weight > 0 && *percent == 0)
+        .map(|(group, _)| {
+            let classes: Vec<String> = group.classes.iter().map(usize::to_string).collect();
             format!(
-                "class {class} of weight {weight} and {} bytes",
-                sizes[class]
+                "class {} of weight {} and {} bytes",
+                classes.join("+"),
+                group.weight,
+                group.size
             )
         })
         .collect();
@@ -85,10 +112,15 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     }
     let kept = split(workload);
     let large = rounded(workload.large_object_bytes());
-    let sizes = kept.iter().map(|share| share.0).chain([large]);
+    let sizes = kept.iter().map(|share| share.0);
     if let Some(size) = sizes.into_iter().find(|&size| size * SPAN_PARTS > span) {
         return Err(Refusal::Unfit(format!(
             "sizes: a block of {size} bytes is larger than 1/{SPAN_PARTS} of the span of {span} bytes"
+        )));
+    }
+    if large > span {
+        return Err(Refusal::Unfit(format!(
+            "sizes: the large object's block of {large} bytes is larger than the span of {span} bytes"
         )));
     }
     let first = kept[0].0;
@@ -103,7 +135,26 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
             "sizes: writes of {first} bytes leave a remainder of the span of {span} bytes"
         )));
     }
+    if workload.miss_share().numerator() == 0 {
+        return Err(Refusal::Unfit(
+            "rates: miss_share is 0, so the raw mode has no write to measure".to_owned(),
+        ));
+    }
+    if large_weight(workload) == 0 {
+        return Err(Refusal::Unfit(
+            "sizes: the class of large_object_bytes has weight 0, so the raw mode has no large read to measure"
+                .to_owned(),
+        ));
+    }
     Ok(())
+}
+
+fn large_weight(workload: &Workload) -> u128 {
+    let classes = workload.weights().iter().zip(workload.object_bytes());
+    classes
+        .filter(|(_, size)| **size == workload.large_object_bytes())
+        .map(|(weight, _)| u128::from(*weight))
+        .sum()
 }
 
 fn at_least_one(numerator: u128, denominator: u128) -> u128 {
@@ -115,7 +166,7 @@ fn byte_rate(split: &[(u128, u128)], requests: u128) -> u128 {
     (requests * bytes).div_ceil(PERCENT)
 }
 
-pub fn jobs(workload: &Workload) -> Vec<Job> {
+fn jobs(workload: &Workload) -> Vec<Job> {
     let split = split(workload);
     let smallest = split.iter().map(|share| share.0).min().unwrap_or(BLOCK);
     let aligned = split.iter().all(|share| share.0 % smallest == 0);
@@ -131,13 +182,8 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
         share.denominator().into(),
     );
     let large = workload.large_object_bytes();
-    let classes = workload.weights().iter().zip(workload.object_bytes());
-    let large_weight: u128 = classes
-        .filter(|(_, size)| **size == large)
-        .map(|(weight, _)| u128::from(*weight))
-        .sum();
     let total: u128 = workload.weights().iter().map(|&w| u128::from(w)).sum();
-    let large_rate = at_least_one(rate * large_weight, total);
+    let large_rate = at_least_one(rate * large_weight(workload), total);
     let depth = workload.concurrency().to_string();
     let job = |name: &'static str,
                seconds: Option<u64>,
@@ -146,6 +192,7 @@ pub fn jobs(workload: &Workload) -> Vec<Job> {
         let mut options: Vec<(&'static str, String)> = [
             ("stonewall", "1"),
             ("direct", "1"),
+            ("allow_file_create", "0"),
             ("ioengine", "libaio"),
             ("lat_percentiles", "1"),
             ("clat_percentiles", "0"),
@@ -231,6 +278,10 @@ pub enum Refusal {
     Prefill(u128),
     Runtime(&'static str),
     Bandwidth(&'static str),
+    Samples(&'static str),
+    Order(&'static str),
+    Short(&'static str),
+    NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
     Name(usize),
@@ -256,6 +307,17 @@ impl fmt::Display for Refusal {
             }
             Refusal::Runtime(job) => write!(f, "job {job}: runtime is 0 ms"),
             Refusal::Bandwidth(job) => write!(f, "job {job}: bw_min is above bw_max"),
+            Refusal::Samples(job) => write!(f, "job {job}: lat_ns holds no sample"),
+            Refusal::Order(job) => {
+                write!(f, "job {job}: the percentiles do not rise from 50 to 99")
+            }
+            Refusal::Short(job) => {
+                write!(
+                    f,
+                    "job {job}: runtime is below 99 percent of its configured seconds"
+                )
+            }
+            Refusal::NoBytes(job) => write!(f, "job {job}: io_bytes is 0"),
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
                 "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent"
@@ -303,6 +365,10 @@ fn integer(members: &Members, key: &str, path: &str) -> Result<u128, Refusal> {
 
 fn one_device(name: &str) -> bool {
     let bytes = name.as_bytes();
+    let rewritten = |byte: &u8| matches!(byte, b';' | b'#') || byte.is_ascii_control();
+    if name.trim() != name || bytes.iter().any(rewritten) {
+        return false;
+    }
     let separated = bytes
         .iter()
         .enumerate()
@@ -311,6 +377,7 @@ fn one_device(name: &str) -> bool {
 }
 
 pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
+    fit(workload)?;
     let unaligned = jobs(workload)
         .iter()
         .filter(|job| job.options.iter().any(|(key, _)| *key == "bs_unaligned"))
@@ -344,7 +411,6 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let Value::Array(reported) = get(root, "jobs", "output")? else {
         return Err(Refusal::Shape("output.jobs".to_owned()));
     };
-    fit(workload)?;
     let expected = jobs(workload);
     if reported.len() != expected.len() {
         return Err(Refusal::Jobs(reported.len(), expected.len()));
@@ -377,7 +443,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         }
         checked.push((job.name, members, path));
     }
-    let (prefill, path) = (checked[0].1, &checked[0].2);
+    let (_, prefill, path) = checked
+        .iter()
+        .find(|(name, _, _)| *name == "prefill")
+        .expect("the derivation holds the prefill");
     let (written, path) = child(prefill, "write", path)?;
     let bytes = integer(written, "io_bytes", &path)?;
     if bytes != u128::from(workload.volume_gib()) << 30 {
@@ -400,6 +469,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     ] {
         let (members, path) = side(job, word)?;
         let (latency, path) = child(members, "lat_ns", &path)?;
+        if integer(latency, "N", &path)? == 0 {
+            return Err(Refusal::Samples(job));
+        }
         let absent = Refusal::Percentile(job, key);
         let percentiles = match latency.iter().find(|(name, _)| name == "percentile") {
             Some((_, Value::Object(percentiles))) => percentiles,
@@ -411,6 +483,13 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             Some(_) => return Err(Refusal::Shape(format!("{path}.percentile.{key}"))),
             None => return Err(absent),
         };
+        if job == "read"
+            && lines
+                .last()
+                .is_some_and(|line: &Line| line.value() > nanos / 1000)
+        {
+            return Err(Refusal::Order(job));
+        }
         let micros = nanos / 1000;
         lines.push(Line::clamped(
             measure,
@@ -419,6 +498,24 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             micros,
             micros,
         ));
+    }
+    for job in &expected {
+        let seconds = job.options.iter().find(|(key, _)| *key == "runtime");
+        let Some(seconds) = seconds.and_then(|(_, value)| value.parse::<u128>().ok()) else {
+            continue;
+        };
+        let write = job
+            .options
+            .iter()
+            .any(|(key, value)| *key == "rw" && value == "write");
+        let (members, path) = side(job.name, if write { "write" } else { "read" })?;
+        let runtime = integer(members, "runtime", &path)?;
+        if runtime == 0 {
+            return Err(Refusal::Runtime(job.name));
+        }
+        if runtime * 100 < seconds * 1000 * 99 {
+            return Err(Refusal::Short(job.name));
+        }
     }
     for job in &expected {
         let option = |key: &str| {
@@ -459,6 +556,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         let (low, high) = (field("bw_min")? * 1024, field("bw_max")? * 1024);
         if runtime == 0 {
             return Err(Refusal::Runtime(job));
+        }
+        if bytes == 0 {
+            return Err(Refusal::NoBytes(job));
         }
         if low > high {
             return Err(Refusal::Bandwidth(job));

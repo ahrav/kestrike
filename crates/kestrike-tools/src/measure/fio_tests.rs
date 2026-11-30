@@ -183,7 +183,6 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
     assert!(both.contains(named), "{both}");
     for (sizes, given, block) in [
         ("4096, 1052672", "1, 1", "1052672"),
-        ("4096, 2097152", "1, 0", "2097152"),
         ("2097152, 4096", "1, 1", "2097152"),
         ("4096, 1073741824", "1, 1", "1073741824"),
     ] {
@@ -195,7 +194,12 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
     assert!(large.contains("a block of 2147483648 bytes"), "{large}");
     let unaligned = unfit(&weights("8192, 12288", "0, 1"));
     assert!(unaligned.contains("writes of 12288 bytes"), "{unaligned}");
-    assert_eq!(fit(&weights("8192, 12288", "1, 0")), Ok(()));
+    let no_large = "sizes: the class of large_object_bytes has weight 0, so the raw mode has no large read to measure";
+    assert_eq!(unfit(&weights("8192, 12288", "1, 0")), no_large);
+    assert_eq!(unfit(&weights("4096, 2097152", "1, 0")), no_large);
+    let no_write = "rates: miss_share is 0, so the raw mode has no write to measure";
+    let unwritten = workload_with(&[("\"miss_share\": 0.25", "\"miss_share\": 0")]);
+    assert_eq!(unfit(&unwritten), no_write);
     assert_eq!(fit(&weights("8192, 12288", "1, 1")), Ok(()));
     assert_eq!(fit(&weights("4096, 1048576", "0, 1")), Ok(()));
     assert_eq!(fit(&made()), Ok(()));
@@ -235,7 +239,7 @@ fn a_split_whose_sizes_are_no_multiples_of_the_smallest_holds_no_entry_of_no_sha
     };
     let mixed = weights("8192, 15743, 241011, 8076", "1, 1, 1, 1");
     for (split, unaligned) in options(&mixed) {
-        assert_eq!(split, "8192/25:16384/25:241664/25:8192/25");
+        assert_eq!(split, "8192/50:16384/25:241664/25");
         assert!(
             split.split(':').all(|entry| !entry.ends_with("/0")),
             "{split}"
@@ -415,12 +419,6 @@ fn an_absent_percentile_is_refused() {
         &OUTPUT[object + 14..]
     );
     assert_eq!(refused(&text), Refusal::Percentile("write", "99.000000"));
-}
-
-#[test]
-fn a_rate_job_of_no_runtime_is_refused() {
-    let text = nth(OUTPUT, "\"runtime\" : 1001", 0, "\"runtime\" : 0");
-    assert_eq!(refused(&text), Refusal::Runtime("write-rate"));
 }
 
 #[test]
@@ -679,7 +677,11 @@ fn a_rate_job_of_no_runtime_or_of_reversed_bandwidth_bounds_is_refused_in_both_d
         let emptied = text
             .replacen("\"io_bytes\" : 1049624576", "\"io_bytes\" : 0", 1)
             .replacen("\"io_bytes\" : 658505728", "\"io_bytes\" : 0", 1);
-        assert_eq!(refused(&emptied), refusal, "{to} with no bytes");
+        let empty = match refusal {
+            Refusal::Bandwidth(_) => Refusal::NoBytes("read-rate"),
+            other => other,
+        };
+        assert_eq!(refused(&emptied), empty, "{to} with no bytes");
     }
 }
 
@@ -766,5 +768,136 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_is_refused() {
     assert_eq!(
         refusal.to_string(),
         "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent"
+    );
+}
+
+#[test]
+fn a_filename_fio_would_rewrite_is_refused() {
+    let device = "\"filename\" : \"/dev/made\"";
+    for name in [
+        "/dev/made;x",
+        "/dev/made#x",
+        " /dev/made",
+        "/dev/made ",
+        "/dev/ma\\u0000de",
+        "/dev/ma\\tde",
+    ] {
+        let text = OUTPUT.replacen(device, &format!("\"filename\" : \"{name}\""), 1);
+        assert_eq!(refused(&text), Refusal::Device, "{name}");
+    }
+}
+
+#[test]
+fn a_latency_of_no_sample_or_of_falling_percentiles_is_refused() {
+    let first = OUTPUT.find("\"jobname\" : \"read\"").expect("the read job");
+    let latency = OUTPUT[first..].find("\"lat_ns\" : {").expect("lat_ns") + first;
+    let at = OUTPUT[latency..].find("\"N\" : ").expect("a sample count") + latency;
+    let end = at + OUTPUT[at..].find(',').expect("a comma");
+    let none = format!("{}\"N\" : 0{}", &OUTPUT[..at], &OUTPUT[end..]);
+    assert_eq!(refused(&none), Refusal::Samples("read"));
+    let p90 = OUTPUT[first..].find("\"90.000000\" : ").expect("p90") + first + 14;
+    let p90_end = p90 + OUTPUT[p90..].find(',').expect("a comma");
+    let falling = format!("{}1000{}", &OUTPUT[..p90], &OUTPUT[p90_end..]);
+    assert_eq!(refused(&falling), Refusal::Order("read"));
+}
+
+#[test]
+fn a_timed_job_that_ran_short_of_its_seconds_is_refused() {
+    let first = OUTPUT.find("\"jobname\" : \"read\"").expect("the read job");
+    let side = OUTPUT[first..].find("\"read\" : {").expect("the read side") + first;
+    let at = OUTPUT[side..].find("\"runtime\" : ").expect("a runtime") + side + 12;
+    let end = at + OUTPUT[at..].find(',').expect("a comma");
+    let short = format!("{}1979{}", &OUTPUT[..at], &OUTPUT[end..]);
+    assert_eq!(refused(&short), Refusal::Short("read"));
+    let enough = format!("{}1990{}", &OUTPUT[..at], &OUTPUT[end..]);
+    assert!(judge(&made(), enough.as_bytes()).is_ok());
+}
+
+#[test]
+fn a_write_share_under_one_request_a_second_runs_at_one() {
+    let workload = workload_with(&[("\"miss_share\": 0.25", "\"miss_share\": 0.001")]);
+    assert_eq!(fit(&workload), Ok(()));
+    let jobs = jobs(&workload);
+    let write = jobs
+        .iter()
+        .find(|job| job.name() == "write")
+        .expect("write");
+    let rate = write.options().iter().find(|(key, _)| *key == "rate");
+    assert_eq!(rate.map(|(_, value)| value.as_str()), Some("1048576"));
+}
+
+#[test]
+fn every_section_forbids_fio_to_create_a_file_at_the_device_path() {
+    let text = job_file(&made()).expect("the made workload fits");
+    let sections = text.matches("\n[").count() + 1;
+    assert_eq!(sections, 6);
+    assert_eq!(text.matches("\nallow_file_create=0\n").count(), sections);
+}
+
+fn option_of(workload: &Workload, name: &str, key: &str) -> Option<String> {
+    let jobs = jobs(workload);
+    let job = jobs
+        .iter()
+        .find(|job| job.name() == name)
+        .expect("the job stands");
+    let found = job.options().iter().find(|(option, _)| *option == key);
+    found.map(|(_, value)| value.clone())
+}
+
+#[test]
+fn the_large_read_follows_large_object_bytes_where_it_is_not_the_last_class() {
+    let workload = workload_with(&[("[4096, 1048576]", "[1048576, 4096]"), ("[0, 1]", "[1, 1]")]);
+    assert_eq!(fit(&workload), Ok(()));
+    assert_eq!(
+        option_of(&workload, "read-large", "bs").as_deref(),
+        Some("1048576")
+    );
+    assert_eq!(
+        option_of(&workload, "read-large", "rate_iops").as_deref(),
+        Some("2")
+    );
+}
+
+#[test]
+fn a_rate_of_a_fraction_above_one_half_past_a_whole_rounds_up() {
+    let workload = workload_with(&[
+        ("[0, 1]", "[3, 2]"),
+        ("\"miss_share\": 0.25", "\"miss_share\": 0.4"),
+    ]);
+    assert_eq!(
+        option_of(&workload, "read-large", "rate_iops").as_deref(),
+        Some("2")
+    );
+    let write = option_of(&workload, "write", "rate").expect("a rate");
+    let split = split(&workload);
+    assert_eq!(write, byte_rate(&split, 2).to_string());
+}
+
+#[test]
+fn the_write_rate_line_reads_io_bytes_over_runtime_and_clamps_its_upper_bound() {
+    let below = nth(OUTPUT, "\"bw_max\" : 655360", 0, "\"bw_max\" : 640000");
+    let verdict = judge(&made(), below.as_bytes()).expect("judged");
+    let text = verdict.text();
+    let rate = text
+        .lines()
+        .find(|line| line.contains("raw-write-rate"))
+        .expect("the write rate");
+    assert_eq!(
+        rate,
+        r#"MEASURE {"target": "made.raw-write-rate", "value": 657847880, "low": 648758272, "high": 657847880}"#
+    );
+}
+
+#[test]
+fn classes_that_round_to_one_block_share_one_split_entry() {
+    assert_eq!(split(&weights("8192, 8076", "1, 1")), [(8192, 100)]);
+    assert_eq!(
+        split(&weights("8076, 16384, 8192", "1, 2, 1")),
+        [(8192, 50), (16384, 50)]
+    );
+    let lost = unfit(&weights("4096, 4000, 1048576", "1, 1, 1000"));
+    assert!(
+        lost.contains("class 0+1 of weight 2 and 4096 bytes"),
+        "{lost}"
     );
 }

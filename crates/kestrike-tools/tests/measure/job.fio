@@ -1,6 +1,7 @@
 [prefill]
 stonewall=1
 direct=1
+allow_file_create=0
 ioengine=libaio
 lat_percentiles=1
 clat_percentiles=0
@@ -11,6 +12,7 @@ bs=1048576
 [read]
 stonewall=1
 direct=1
+allow_file_create=0
 ioengine=libaio
 lat_percentiles=1
 clat_percentiles=0
@@ -27,6 +29,7 @@ time_based=1
 [read-large]
 stonewall=1
 direct=1
+allow_file_create=0
 ioengine=libaio
 lat_percentiles=1
 clat_percentiles=0
@@ -43,6 +46,7 @@ time_based=1
 [write]
 stonewall=1
 direct=1
+allow_file_create=0
 ioengine=libaio
 lat_percentiles=1
 clat_percentiles=0
@@ -58,6 +62,7 @@ time_based=1
 [read-rate]
 stonewall=1
 direct=1
+allow_file_create=0
 ioengine=libaio
 lat_percentiles=1
 clat_percentiles=0
@@ -73,6 +78,7 @@ time_based=1
 [write-rate]
 stonewall=1
 direct=1
+allow_file_create=0
 ioengine=libaio
 lat_percentiles=1
 clat_percentiles=0

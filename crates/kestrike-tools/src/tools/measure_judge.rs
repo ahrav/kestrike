@@ -22,11 +22,14 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. Under raw_flush, raw-write-p99 holds the write
-alone and raw-write-rate holds the write and its sync. In a job with a size split fio draws the
+alone and raw-write-rate holds the write and its sync; both write jobs then run at depth 1. In a job with a size split fio draws the
 offset before the size, so a block of L bytes starts only at an offset up to span - L; offsets past
-that take a smaller block. Both words refuse a block above 1/1024 of the span, so a class keeps all
-but under 1/1024 of its weight's share. A rated job with a size split is paced in bytes: the gap
-after a request grows with its size, and requests_per_second holds on average alone.
+that take a smaller block. fio-job and measure-judge fio refuse a split block above 1/1024 of the
+span, so a class loses under 1/1024 of its whole-percent share to that, and a sequential write meets
+the span's end once a pass of at least 1,024 requests. A rated job with a size split is paced in
+bytes: rate caps the bytes a second, the gap after a request grows with its size, and the requests
+a second match requests_per_second on average alone.
+The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
 windows in which a byte completed.
 The fio output is the JSON file of
@@ -113,14 +116,18 @@ fn judged(paths: &Paths) -> Result<Verdict, String> {
             judge::judge(&workload, &samples).map_err(|refusal| named_input(refusal.to_string()))?
         }
         Word::Fio => {
+            fio::fit(&workload).map_err(|refusal| named(&paths.workload, refusal.to_string()))?;
             let bytes = read(&paths.input, OUTPUT_MAX_BYTES)?;
             fio::judge(&workload, &bytes).map_err(|refusal| named_input(refusal.to_string()))?
         }
     };
     let verdict = match &targets {
-        Some(targets) => verdict
-            .select(targets)
-            .map_err(|refusal| named(&paths.input, refusal.to_string()))?,
+        Some(targets) => {
+            let path = paths.targets.as_deref().unwrap_or(&paths.input);
+            verdict
+                .select(targets)
+                .map_err(|refusal| named(path, refusal.to_string()))?
+        }
         None => verdict,
     };
     Ok(verdict)

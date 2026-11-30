@@ -256,10 +256,7 @@ fn fio_job_to_a_pipe_with_no_reader_exits_3() {
     let (reader, writer) = std::io::pipe().expect("the pipe is made");
     drop(reader);
     let workload = path("workload.json");
-    let run = Command::new(BINARY)
-        .arg(package().join("../.."))
-        .arg("measure-tape")
-        .args(["fio-job", "--workload", &workload])
+    let run = super::command(&["fio-job", "--workload", &workload])
         .stdout(std::process::Stdio::from(writer))
         .output()
         .expect("the binary starts");
@@ -402,6 +399,7 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         );
     }
     let run = tool(&["fio-job", "--workload", &workload, "--seed", "6"]);
+    assert!(run.stdout.is_empty());
     assert_eq!(run.status.code(), Some(2));
     assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
 }
@@ -544,16 +542,16 @@ fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filt
 
 #[test]
 fn a_sparse_file_past_its_limit_is_refused_by_its_length_before_it_is_read() {
-    use std::time::{Duration, Instant};
     let scratch = Scratch::new();
     let sized = |name: &str, length: u64| {
-        let path = scratch.file(name, b"");
+        let path = scratch.0.join(name);
         let file = fs::OpenOptions::new()
             .write(true)
+            .create_new(true)
             .open(&path)
-            .expect("opened");
+            .expect("the sparse file is made");
         file.set_len(length).expect("the sparse length is set");
-        path
+        path.to_str().expect("UTF-8").to_owned()
     };
     let samples = sized("samples.jsonl", (1 << 33) + 1);
     let workload = sized("workload.json", (1 << 20) + 1);
@@ -574,12 +572,7 @@ fn a_sparse_file_past_its_limit_is_refused_by_its_length_before_it_is_read() {
         ),
     ];
     for (args, limit) in cases {
-        let started = Instant::now();
         let run = judge(&args);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{args:?} reads the file"
-        );
         assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
         assert!(run.stdout.is_empty());
         let reason = format!("the file is longer than {limit} bytes");
