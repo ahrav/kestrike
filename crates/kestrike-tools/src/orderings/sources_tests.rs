@@ -5392,6 +5392,12 @@ fn the_lookup_reads_the_item_invocations_of_the_module_it_stands_in() {
             found(TREE),
         ),
         (
+            "an undeclared name under an inline module without an invocation",
+            inline("mod g { fn f() {} }\n"),
+            "g::model::t",
+            found(TREE),
+        ),
+        (
             "two invocations that each hold the brace body",
             inline("mod g { m! { mod model {} } m! { mod model {} } }\n"),
             "g::model::t",
