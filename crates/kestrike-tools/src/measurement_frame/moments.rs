@@ -105,8 +105,8 @@ pub fn stdev(values: &[f64]) -> Result<f64, Refusal> {
         total.add(x)?;
     }
     let (magnitude, negative) = total.signed()?;
-    let c = magnitude.nearest(n, -1074)?;
-    let c = if negative { -c } else { c };
+    let mean = magnitude.nearest(n, -1074)?;
+    let c = if negative { -mean } else { mean };
     let mut squares = Natural::zero();
     let mut deviations = Sum::new();
     for &x in values {
@@ -132,11 +132,11 @@ fn divisor(n: u64) -> Result<u64, Refusal> {
 /// `n T 2¹⁰⁷⁴ - U²` is in units of 2⁻²¹⁴⁸ and `divisor` is `n (n - 1)`.
 fn variance(t: &Natural, u: &Natural, n: u64, divisor: u64) -> Result<f64, Refusal> {
     let scaled = t.product(n)?.shifted(1074)?;
-    let square = u.times(u)?;
-    if square > scaled {
+    let u_squared = u.times(u)?;
+    if u_squared > scaled {
         return Err(refusal("the sum of squared deviations is negative"));
     }
-    scaled.difference(&square)?.nearest(divisor, -2148)
+    scaled.difference(&u_squared)?.nearest(divisor, -2148)
 }
 
 #[cfg(test)]
