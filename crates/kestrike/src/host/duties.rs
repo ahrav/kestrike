@@ -895,9 +895,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }
         match &shard {
-            Some(_) if names => {
-                owner.authority_event(Event::Refresh { at: sent_at }, now);
-            }
+            Some(read) if names => match read.naming(owner.tenure(), sent_at) {
+                Some(naming) => {
+                    owner.authority_renewal(naming, now);
+                }
+                None => {
+                    owner.authority_event(Event::Refresh { at: sent_at }, now);
+                }
+            },
             Some(_) => {}
             None if !ended => {
                 owner.authority_event(Event::ReadFailed { sent_at }, now);

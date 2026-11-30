@@ -240,10 +240,12 @@ pub enum Event {
     },
     /// A shard-record read or own CAS sent at `at` that confirms the machine's `(g, owner, E)` refreshes the freshness
     /// clock; a [`Basis::Report`] machine keeps both window bounds. On a [`Basis::Record`] machine in `Recovering`
-    /// or `Serving`, [`Event::Refresh`] also renews the window from `at` when `at` follows the last close, so on that
-    /// basis a caller submits [`Event::Refresh`] only for an acknowledged shard-record read sent at `at` whose record
-    /// names the tenure's generation, owner, attempt and active volume: `host::renewal::Renewal::read` at the
-    /// bring-up and the host duties' view read from `Live`.
+    /// or `Serving`, [`Event::Refresh`] also renews the window from `at` when `at` follows the last close. On
+    /// [`Basis::Record`] the owner and its volume step [`Event::Refresh`] only from `authority_renewal`, which takes
+    /// the `Naming` of an acknowledged shard-record read sent at `at` whose record names the tenure's generation,
+    /// owner, attempt and active volume: `host::renewal::Renewal::read` at the bring-up and the host duties' view read
+    /// from `Live`. On [`Basis::Record`] both `authority_event` methods return [`Rejection::Unsupported`] for
+    /// [`Event::Refresh`].
     Refresh {
         at: u64,
     },
@@ -655,7 +657,7 @@ impl Machine {
 
     /// Shard record reads move the window in `Recovering` or `Serving` only if the machine crossed the fencing
     /// boundary on [`Basis::Record`].
-    fn renews_on_reads(&self) -> bool {
+    pub(crate) fn renews_on_reads(&self) -> bool {
         self.basis == Some(Basis::Record)
             && matches!(self.state, State::Recovering | State::Serving)
     }

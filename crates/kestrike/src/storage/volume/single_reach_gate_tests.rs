@@ -27,7 +27,16 @@ fn a_single_reach_driver_passes_the_gate_with_the_ungated_pass_cleared() {
         read_starts(&control).is_empty(),
         "no probe precedes the first naming read"
     );
-    volume.authority_event(crate::failover::serving::Event::Refresh { at: 0 });
+    assert!(matches!(
+        volume.authority_event(crate::failover::serving::Event::Refresh { at: 0 }),
+        crate::failover::serving::Outcome::Rejected(_)
+    ));
+    ticks(&mut volume, &control, 32);
+    assert!(
+        read_starts(&control).is_empty(),
+        "a bare refresh starts no probe"
+    );
+    crate::host::renewal::read_naming(&mut volume);
     assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
     assert_eq!(volume.readiness(), State::Loading);
     assert_eq!(

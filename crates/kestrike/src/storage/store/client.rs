@@ -202,13 +202,33 @@ pub enum Alarm {
 /// A record value at a version: one the client read, or one its own acknowledged create or exact-version write
 /// committed.
 /// Only the client makes one, so every exact-version write the client issues conditions on a value it knows was
-/// current at that version.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// current at that version. Reads with matching keys, versions and values compare equal across read and write
+/// origins; only [`Read::naming`] consults the origin.
+#[derive(Clone)]
 pub struct Read<R> {
     key: Key,
     version: Version,
     value: R,
+    fetched: bool,
 }
+
+impl<R: std::fmt::Debug> std::fmt::Debug for Read<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Read")
+            .field("key", &self.key)
+            .field("version", &self.version)
+            .field("value", &self.value)
+            .finish()
+    }
+}
+
+impl<R: PartialEq> PartialEq for Read<R> {
+    fn eq(&self, other: &Self) -> bool {
+        (self.key, self.version) == (other.key, other.version) && self.value == other.value
+    }
+}
+
+impl<R: Eq> Eq for Read<R> {}
 
 impl<R> Read<R> {
     pub fn version(&self) -> Version {
@@ -221,6 +241,48 @@ impl<R> Read<R> {
 
     pub fn into_value(self) -> R {
         self.value
+    }
+}
+
+/// A `Naming` identifies an acknowledged shard-record read, sent at `sent_at`, whose record names the tenure's shard,
+/// generation, owner, attempt and active volume. Only [`Read::naming`] constructs one, from a value the client read;
+/// renewing a record-basis window requires one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Naming {
+    sent_at: u64,
+}
+
+impl Naming {
+    pub(crate) fn sent_at(self) -> u64 {
+        self.sent_at
+    }
+}
+
+impl Read<ShardRecord> {
+    /// Returns the [`Naming`] of this read sent at `sent_at`, when the client read the value and the record names
+    /// the shard, `(g, owner, E)` and active volume of `session`.
+    pub(crate) fn naming(&self, session: &crate::storage::Session, sent_at: u64) -> Option<Naming> {
+        (self.fetched && names(&self.value, session)).then_some(Naming { sent_at })
+    }
+}
+
+fn names(record: &ShardRecord, session: &crate::storage::Session) -> bool {
+    #[cfg(test)]
+    if plant::NAMES_ANY.get() {
+        return true;
+    }
+    record.shard == session.shard()
+        && Target::of(record) == session.target()
+        && record.active == session.active()
+}
+
+/// The record window's planted break: while `NAMES_ANY` is set, every read record names the tenure.
+#[cfg(test)]
+pub(crate) mod plant {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(crate) static NAMES_ANY: Cell<bool> = const { Cell::new(false) };
     }
 }
 
@@ -631,6 +693,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 key,
                 version,
                 value,
+                fetched: true,
             },
             raised,
         ))
@@ -1034,6 +1097,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 key,
                 version,
                 value,
+                fetched: false,
             },
             raised,
         ))

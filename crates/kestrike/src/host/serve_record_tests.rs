@@ -532,7 +532,7 @@ struct Planted;
 
 impl Drop for Planted {
     fn drop(&mut self) {
-        plant::NAMES_ANY.set(false);
+        crate::storage::store::plant::NAMES_ANY.set(false);
         plant::AT_ANSWER.set(false);
     }
 }
@@ -541,8 +541,69 @@ impl Drop for Planted {
 #[should_panic(expected = "an owner the record no longer names admits nothing")]
 fn control_a_comparison_that_names_every_record_keeps_a_deposed_owner_admitting() {
     let _planted = Planted;
-    plant::NAMES_ANY.set(true);
+    crate::storage::store::plant::NAMES_ANY.set(true);
     deposed_owner(crate::failover::records::Host::new(99).unwrap());
+}
+
+/// In `State::Recovering` the owner rejects a bare `Event::Refresh` at the current serving sample both before and
+/// after a naming read opens the record-basis window from its own `sent_at`.
+#[test]
+fn a_bare_refresh_on_a_record_basis_tenure_is_refused_and_a_naming_read_opens_the_window() {
+    use crate::failover::serving::{Event, Outcome, Rejection};
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        cross(&mut owner, &control, &gate, &world);
+        let refused = Outcome::Rejected(Rejection::Unsupported {
+            state: State::Recovering,
+        });
+        let at = world.serving();
+        assert_eq!(
+            owner.authority_event(Event::Refresh { at }, world.now()),
+            refused
+        );
+        assert_eq!(
+            owner.serving_window().0,
+            None,
+            "a bare refresh opens no window"
+        );
+        assert_eq!(renewal.read(&mut owner, world.now()), Ok(()));
+        let sent_at = renewal.sent_at().expect("the naming read");
+        assert_eq!(
+            owner.serving_window().0,
+            Some(sent_at),
+            "the naming read opens the window"
+        );
+        advance(&mut owner, &world, STEP);
+        let later = world.serving();
+        assert_eq!(
+            owner.authority_event(Event::Refresh { at: later }, world.now()),
+            refused,
+            "a bare refresh extends no open window"
+        );
+        assert_eq!(owner.serving_window().1, Some(sent_at + DELTA));
+    });
+}
+
+/// For the shard record the tenure's own bump committed, `Naming` requires an acknowledged read of that record.
+#[test]
+fn the_bump_s_own_committed_record_is_no_naming_read_and_a_read_of_it_is() {
+    let world = World::new();
+    let mut client = crate::storage::store_tests::client(&world.store);
+    let read = client.read::<ShardRecord>(key()).expect("the shard record");
+    let bumped = client.bump(&read).expect("the bump");
+    let committed = bumped.committed().clone();
+    let session = Session::activate(bumped).expect("a session");
+    let fetched = (world.client().read::<ShardRecord>(key())).expect("the bumped record");
+    assert_eq!(fetched, committed, "one record at one version");
+    assert_eq!(committed.naming(&session, 7), None, "an own commit");
+    assert_eq!(
+        fetched.naming(&session, 7).map(|naming| naming.sent_at()),
+        Some(7),
+        "an acknowledged read"
+    );
 }
 
 fn slow_naming_answer() {

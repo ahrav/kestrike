@@ -2276,6 +2276,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         outcome
     }
 
+    pub(crate) fn authority_renewal(
+        &mut self,
+        naming: crate::storage::store::Naming,
+        now_us: u64,
+    ) -> crate::failover::serving::Outcome {
+        let outcome = self.volume.authority_renewal(naming);
+        self.observe_authority(now_us);
+        outcome
+    }
+
     /// Unwinding skips the turn's normal completion, so [`observe_unwind`](Self::observe_unwind) calls this
     /// before the next gap reads `last_turn`.
     fn end_turn_sources(&mut self) {

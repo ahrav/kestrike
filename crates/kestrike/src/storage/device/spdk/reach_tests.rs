@@ -278,7 +278,7 @@ fn gate_over(
     }
     let unread = calls()[before..].to_vec();
     // The first naming read must precede probe submission.
-    volume.authority_event(crate::failover::serving::Event::Refresh { at: 0 });
+    crate::host::renewal::read_naming(&mut volume);
     for _ in 0..32 {
         let _ = volume.poll_storage(0, &mut out);
         out.clear();

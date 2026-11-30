@@ -11,12 +11,11 @@
 //! at the `sent_at` of the read it answers, so a refresh answered at or after `sent_at + delta` sets an expiry at
 //! or before the answer time.
 
-use crate::failover::records::{ShardRecord, VolumeId};
-use crate::failover::retire::Target;
+use crate::failover::records::ShardRecord;
 use crate::failover::serving::{Cause, Event, State};
 use crate::net::ownership::Shard;
 use crate::net::{Datagrams, Owner};
-use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Key, Naming, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{Basis, Disk, Platform, Session, Volume};
 
 trait ShardRead {
@@ -39,6 +38,7 @@ pub(crate) trait Tenancy {
     /// `serving_now()`.
     fn sample(&mut self, now_us: u64) -> u64;
     fn step(&mut self, event: Event, now_us: u64);
+    fn renew(&mut self, naming: Naming, now_us: u64);
 }
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Tenancy for Owner<'_, 'a, '_, P, D, T> {
@@ -60,6 +60,9 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Tenancy for Owner<'_, 'a, '_, P
     fn step(&mut self, event: Event, now_us: u64) {
         self.authority_event(event, now_us);
     }
+    fn renew(&mut self, naming: Naming, now_us: u64) {
+        self.authority_renewal(naming, now_us);
+    }
 }
 
 impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
@@ -80,6 +83,9 @@ impl<P: Platform, D: Disk> Tenancy for Volume<'_, '_, P, D> {
     }
     fn step(&mut self, event: Event, _now_us: u64) {
         self.authority_event(event);
+    }
+    fn renew(&mut self, naming: Naming, _now_us: u64) {
+        self.authority_renewal(naming);
     }
 }
 
@@ -123,15 +129,21 @@ impl<'c> Renewal<'c> {
         }
         let sent_at = tenancy.sample(now_us);
         self.sent_at = Some(sent_at);
-        let session = tenancy.session();
-        let (shard, target, volume) = (session.shard(), session.target(), session.active());
-        let read = self.client.read_shard(shard);
+        let read = self.client.read_shard(tenancy.session().shard());
+        #[cfg(test)]
+        let at = plant::answered(tenancy, sent_at, now_us);
+        #[cfg(not(test))]
+        let at = sent_at;
+        let naming = read
+            .as_ref()
+            .ok()
+            .and_then(|read| read.naming(tenancy.session(), at));
+        if let Some(naming) = naming {
+            tenancy.renew(naming, now_us);
+            return Ok(());
+        }
+        let target = tenancy.session().target();
         let event = match &read {
-            Ok(read) if names(read.value(), shard, target, volume) => {
-                #[cfg(test)]
-                let sent_at = plant::answered(tenancy, sent_at, now_us);
-                Event::Refresh { at: sent_at }
-            }
             Ok(read) => {
                 let record = read.value();
                 if (record.generation, record.attempts) < (target.generation, target.attempts) {
@@ -162,16 +174,29 @@ impl<'c> Renewal<'c> {
     }
 }
 
-fn names(record: &ShardRecord, shard: Shard, target: Target, volume: VolumeId) -> bool {
-    #[cfg(test)]
-    if plant::NAMES_ANY.get() {
-        return true;
-    }
-    record.shard == shard && Target::of(record) == target && record.active == volume
+/// `read_naming` runs [`Renewal::read`] on `volume` against a store whose shard record names the volume's tenure.
+#[cfg(test)]
+pub(crate) fn read_naming<P: Platform, D: Disk>(volume: &mut Volume<'_, '_, P, D>) {
+    let session = volume.tenure();
+    let (shard, target, active) = (session.shard(), session.target(), session.active());
+    let record = ShardRecord {
+        shard,
+        generation: target.generation,
+        owner: target.owner,
+        attempts: target.attempts,
+        active,
+        ..crate::storage::store_tests::record()
+    };
+    let store = crate::storage::store::sim::Shared::new();
+    let mut client = crate::storage::store_tests::client(&store);
+    client.create_shard(record).expect("the naming record");
+    Renewal::new(&mut client)
+        .read(volume, 0)
+        .expect("a naming read");
 }
 
-/// The record window's planted breaks: while `NAMES_ANY` is set every returned record counts as naming the tenure,
-/// and while `AT_ANSWER` is set a naming read renews from a serving sample taken after its answer.
+/// The record window's planted break: while `AT_ANSWER` is set a naming read renews from a serving sample taken after
+/// its answer. `crate::storage::store::plant::NAMES_ANY` plants the comparison's break.
 #[cfg(test)]
 pub(crate) mod plant {
     use std::cell::Cell;
@@ -179,7 +204,6 @@ pub(crate) mod plant {
     use super::Tenancy;
 
     thread_local! {
-        pub(crate) static NAMES_ANY: Cell<bool> = const { Cell::new(false) };
         pub(crate) static AT_ANSWER: Cell<bool> = const { Cell::new(false) };
     }
 
