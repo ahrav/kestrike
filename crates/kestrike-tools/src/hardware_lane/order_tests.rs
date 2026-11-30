@@ -511,6 +511,8 @@ fn the_formatter_writes_each_field_and_names_the_first_that_ends_the_chain() {
         "chain: a field whose name holds a space",
         "chain: a plain field of digits and a letter",
         "format: a bracket closed inside a name",
+        "format: a digit prefix at the index bound",
+        "format: a digit prefix at the index bound behind zeros",
     ] {
         assert!(reasons(id, O).is_empty(), "{id}");
     }
@@ -541,6 +543,47 @@ fn the_formatter_writes_each_field_and_names_the_first_that_ends_the_chain() {
         ("format: an unclosed field {X:", "a:go {X:", "a lone brace"),
         ("format: an unclosed field {X[", "a:go {X[", "a lone brace"),
         ("format: an unclosed field {X.", "a:go {X.", "a lone brace"),
+        (
+            "format: an unclosed field {X[}",
+            "a:go {X[}",
+            "a lone brace",
+        ),
+        ("format: a field {[}", "a:go {[}", "a lone brace"),
+        (
+            "format: an unclosed specification with a nested field",
+            "a:go {X:{W}",
+            "a lone brace",
+        ),
+        (
+            "format: an unclosed field behind a brace in an index",
+            "a:go {X[{]",
+            "a lone brace",
+        ),
+        (
+            "format: a brace in an attribute",
+            "a:go {X.{}",
+            "a lone brace",
+        ),
+        (
+            "format: two code points behind a conversion",
+            "a:go {X!rr}",
+            "a lone brace",
+        ),
+        (
+            "format: a digit prefix past the index bound",
+            "a:go {9223372036854775808x}",
+            "a numbered field",
+        ),
+        (
+            "format: a digit prefix past the index bound, unrecorded",
+            "a:go {9223372036854775808x}",
+            "a numbered field",
+        ),
+        (
+            "format: a digit prefix of another script past the index bound",
+            "a:go {922337203685477580\u{668}x}",
+            "a numbered field",
+        ),
         (
             "format: an unclosed field {X!r",
             "a:go {X!r",
@@ -617,13 +660,22 @@ fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault
         ("{X:>3}", "a format specification"),
         ("{:}", "a format specification"),
         ("{X[0]}", "an index"),
-        ("{[}", "an index"),
         ("{X.upper}", "an attribute"),
         ("{.x}", "an attribute"),
         ("{0.x}", "an attribute"),
     ];
     let named = [
-        ("format: an unclosed field {X[}", "{X[}", "an index"),
+        (
+            "format: a nested field in a specification",
+            "{X:{W}}",
+            "a format specification",
+        ),
+        ("format: a brace in an index", "{X[{]}", "an index"),
+        (
+            "format: a conversion ahead of a nested specification",
+            "{X!s:{W}}",
+            "a conversion",
+        ),
         (
             "format: an attribute ahead of a conversion",
             "{X.y!r}",

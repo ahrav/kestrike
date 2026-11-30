@@ -10,7 +10,8 @@
 //!
 //! The formatter of a chain entry's detail reads the role's recorded inputs: a doubled brace writes one
 //! brace, and a field `{NAME}` writes [`str_of`] of the input `NAME`. A name the inputs lack, an empty
-//! field, a field whose name is all decimal digits and a lone brace each end the chain with a reason. A
+//! field, a field whose name is all decimal digits or opens with decimal digits whose value passes
+//! `i64::MAX`, and a lone brace each end the chain with a reason. A
 //! closed field that holds `!`, `:`, `[` or `.`, reached before a field or brace that ends the chain, is a
 //! fault.
 
@@ -347,24 +348,77 @@ fn field_fault(entry: &Text, part: u32) -> Text {
     text!("the conjunction entry ", entry, " formats ", words)
 }
 
-/// `field` reads a field to its closing brace and returns its name, or `None` where the detail ends or
-/// another field opens first. For a closed field containing `!`, `:`, `[` or `.`, `field` returns the
-/// fault of the first of them.
+/// `field` reads a field to its closing brace and returns its name, or `None` where the detail ends first,
+/// where `{` stands in the name, or where the code point after a conversion's letter is neither `:` nor
+/// `}`. A `[` reads through its `]`, and a format specification closes at the `}` that balances its
+/// braces. For a closed field containing `!`, `:`, `[` or `.`, `field` returns the fault of the first of
+/// them.
 fn field(entry: &Text, codes: &mut impl Iterator<Item = u32>) -> Result<Option<Text>, Text> {
     let mut name = Text::new();
-    loop {
-        match codes.next() {
-            None | Some(OPEN) => return Ok(None),
-            Some(CLOSE) => break,
-            Some(code) => name.push_code_point(code).expect("a code point of a text"),
+    let mut refused = None;
+    let mut end = loop {
+        let Some(code) = codes.next() else {
+            return Ok(None);
+        };
+        match char::from_u32(code) {
+            Some('{') => return Ok(None),
+            Some('}' | ':' | '!') => break code,
+            Some('[') => {
+                refused.get_or_insert(code);
+                if !codes.any(|code| code == u32::from(']')) {
+                    return Ok(None);
+                }
+            }
+            Some('.') => {
+                refused.get_or_insert(code);
+            }
+            _ => name.push_code_point(code).expect("a code point of a text"),
+        }
+    };
+    if end == u32::from('!') {
+        refused.get_or_insert(end);
+        let _letter = codes.next();
+        end = match codes.next() {
+            Some(code) if code == CLOSE || code == u32::from(':') => code,
+            _ => return Ok(None),
+        };
+    }
+    if end == u32::from(':') {
+        refused.get_or_insert(end);
+        let mut depth = 1_usize;
+        while depth > 0 {
+            match codes.next() {
+                None => return Ok(None),
+                Some(OPEN) => depth += 1,
+                Some(CLOSE) => depth -= 1,
+                Some(_) => {}
+            }
         }
     }
-    let part = |code: &u32| matches!(char::from_u32(*code), Some('!' | ':' | '[' | '.'));
-    let found = name.code_points().find(part);
-    match found {
+    match refused {
         Some(part) => Err(field_fault(entry, part)),
         None => Ok(Some(name)),
     }
+}
+
+/// `overflows` reports whether the decimal digits that open `name` pass `i64::MAX` in value ahead of the
+/// first code point of `name` that is no decimal digit.
+fn overflows(name: &Text) -> bool {
+    let mut value = 0_i64;
+    for code in name.code_points() {
+        let digit = char::from_u32(code).filter(|_| decimal(code));
+        let Some(digit) = digit.and_then(python::digit_value) else {
+            return false;
+        };
+        let next = value
+            .checked_mul(10)
+            .and_then(|tens| tens.checked_add(i64::from(digit)));
+        match next {
+            Some(next) => value = next,
+            None => return true,
+        }
+    }
+    false
 }
 
 /// `formatted` scans `detail` from left to right and returns `Unrecorded` at the first field or brace that
@@ -387,7 +441,7 @@ fn formatted(entry: &Text, detail: &Text, inputs: Option<&Object>) -> Result<For
                 if name.is_empty() {
                     return unrecorded("an empty field");
                 }
-                if name.code_points().all(decimal) {
+                if name.code_points().all(decimal) || overflows(&name) {
                     return unrecorded("a numbered field");
                 }
                 match inputs.and_then(|inputs| inputs.get_text(&name)) {
