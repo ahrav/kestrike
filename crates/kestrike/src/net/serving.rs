@@ -37,6 +37,7 @@ impl Serving {
         eprintln!("owner serving until {limit:?} or SIGTERM");
         #[cfg(test)]
         {
+            serving.start = Instant::now();
             serving.limit = limit;
         }
         serving

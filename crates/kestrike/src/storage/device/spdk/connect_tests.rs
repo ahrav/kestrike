@@ -68,17 +68,24 @@ impl Drop for Scratch {
 /// The child's `HOME` and `TMPDIR` name the parent's [`Scratch`], so the child creates its fixture trees and
 /// authority directories there.
 fn in_child(name: &str, body: fn()) {
-    let id = format!("storage::device::spdk::connect_tests::{name}");
-    if exact_child::is_child(&id) {
-        return exact_child::run(&id, DEADLINE, body);
+    isolated(
+        &format!("storage::device::spdk::connect_tests::{name}"),
+        body,
+    );
+}
+
+/// `id` must match the test's full libtest name.
+pub(crate) fn isolated(id: &str, body: fn()) {
+    if exact_child::is_child(id) {
+        return exact_child::run(id, DEADLINE, body);
     }
     let scratch = Scratch::new();
     let root = scratch.0.to_str().expect("the scratch path is UTF-8");
-    let outcome = ExactChild::spawn(&id, &[("HOME", root), ("TMPDIR", root)])
+    let outcome = ExactChild::spawn(id, &[("HOME", root), ("TMPDIR", root)])
         .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
         .finish(Instant::now() + DEADLINE);
     assert!(
-        exact_child::credited(&id, &outcome),
+        exact_child::credited(id, &outcome),
         "{id} in a fresh child: {outcome:?}"
     );
 }

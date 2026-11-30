@@ -8,7 +8,7 @@
 //!     kestrike-soak
 //! ```
 //!
-//! The command exits 0 when the soak drained with no failure, 1 when it
+//! The soak run exits 0 when the soak drained with no failure, 1 when it
 //! recorded a failure, a failed receipt write included, or ended
 //! inconclusive, and 2 for a usage error, a receipt it cannot create, a
 //! composition error, a stop, unregistration or detach error, or a drain,
@@ -18,7 +18,7 @@
 //!
 //! The state directory must be a 0700 directory of the running user under
 //! ancestors only root or that user can write, outside `/run` and
-//! `/var/run`. Each run past the mappings check creates or bumps the shard
+//! `/var/run`. Each soak run past the mappings check creates or bumps the shard
 //! record in the state directory's `soak-store`, so it consumes one attempt
 //! even when it fails later. That store stays with the bound volume for the
 //! volume's whole life; a store refusal exits 2 before any device access.
@@ -34,7 +34,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use kestrike::soak::{
-    BoundConfig, Judged, SMOKE, SMOKE_BOUND, SoakConfig, device_acceptance, open_receipt,
+    BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, device_acceptance, names_mappings, open_receipt,
     soak_bound,
 };
 
@@ -54,14 +54,13 @@ fn allow_no_iommu() -> bool {
 
 fn acceptance() -> ExitCode {
     let Some(mappings) = std::env::var_os("KESTRIKE_MAPPINGS")
-        .filter(|mappings| Path::new(mappings).file_name() == Some(OsStr::new("mappings")))
+        .filter(|mappings| names_mappings(Path::new(mappings)))
     else {
         eprintln!("{ACCEPTANCE_USAGE}");
         return ExitCode::from(2);
     };
     match device_acceptance(mappings.as_ref(), allow_no_iommu()) {
-        Ok(Judged::Accepted) => ExitCode::SUCCESS,
-        Ok(Judged::Refused) => ExitCode::from(1),
+        Ok(judged) => ExitCode::from(judged.status()),
         Err(error) => {
             eprintln!("kestrike-soak: {error}");
             ExitCode::from(2)

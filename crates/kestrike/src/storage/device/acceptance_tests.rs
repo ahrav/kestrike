@@ -181,6 +181,19 @@ fn derive_refuses_s1_and_s2_on_an_ineligible_device_and_s2_alone_on_refused_atom
         panic!("the pages decode");
     };
     assert_eq!(reading.unit, None, "a refused derivation gives no unit");
+    assert!(!disagreeing.accepted());
+    let text = disagreeing.to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines[2..],
+        [
+            "S1 completion-without-volatile-cache volatile_write_cache=false",
+            "S2 derive refusal=atomics-units-disagree standard=16 vendor=32 sector_size=512 awupf=0 nawupf=15 namespace_atomics=true unit=none",
+            "S3 nvme-reservations extended_host_id=false reservations=false share_fits=true",
+            "S4 control-plane-listing reading=nothing-at-attach",
+            "verdict=refused",
+        ]
+    );
 }
 
 #[test]
@@ -412,10 +425,10 @@ fn every_derive_refusal_writes_one_code_and_its_values_as_field_value_pairs() {
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::BoundaryOffset {
-                offset: 32,
+                offset: 16,
                 period: 32,
             }),
-            "atomics-boundary-offset offset=32 period=32",
+            "atomics-boundary-offset offset=16 period=32",
         ),
         (
             DeriveRefusal::Atomics(AtomicsRefusal::SectorSize { sector_size: 8192 }),
@@ -448,6 +461,28 @@ fn every_derive_refusal_writes_one_code_and_its_values_as_field_value_pairs() {
         let verdict = SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
         assert_eq!(verdict.to_string(), format!("derive refusal={text}"));
     }
+}
+
+#[test]
+fn each_ownership_flag_writes_under_its_own_name() {
+    let reading = OwnershipReading {
+        extended_host_id: true,
+        reservations: false,
+        share_fits: false,
+    };
+    assert_eq!(
+        reading.to_string(),
+        "extended_host_id=true reservations=false share_fits=false"
+    );
+    let reading = OwnershipReading {
+        extended_host_id: false,
+        reservations: true,
+        share_fits: true,
+    };
+    assert_eq!(
+        reading.to_string(),
+        "extended_host_id=false reservations=true share_fits=true"
+    );
 }
 
 #[test]

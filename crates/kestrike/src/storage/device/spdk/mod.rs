@@ -103,6 +103,8 @@ mod stop_tests;
 pub(crate) use attach_tests::{Live, recorded_attach};
 pub use checks::IdentityPart;
 #[cfg(test)]
+pub(crate) use connect_tests::isolated;
+#[cfg(test)]
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
