@@ -2709,6 +2709,11 @@
      "path": "crates/kestrike/src/host/agent.rs",
      "symbol": "pub fn healthy",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike-reconciler/src/status.rs",
+     "symbol": "pub fn document",
+     "sha256": null
     }
    ],
    "alarms": [],

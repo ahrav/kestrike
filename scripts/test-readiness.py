@@ -28,6 +28,7 @@ import importlib.util
 import io
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -2303,7 +2304,7 @@ class Runbooks(unittest.TestCase):
                 continue
             text = committed(guide["file"])
             line = next(line for alarm, line in table_lines(text) if alarm == row["id"])
-            linked = {f"{rd.RUNBOOKS}{name}" for name, _ in GUIDE_LINK.findall(line.split("|")[5]) if name} & files
+            linked = linked_files(cells_of(line)[4], guide["file"]) & files
             # The check reaches exactly the procedures the row's procedure cell links, with no line unread.
             self.assertEqual(rd.routed(text, row["id"], files), linked, row["id"])
             pairs |= {(row["id"], file) for file in linked}
@@ -3391,25 +3392,103 @@ class Runbooks(unittest.TestCase):
         stop = (ROOT / rd.RUNBOOKS / "RB-emergency-stop.md").read_text(encoding="utf-8")
         verification = re.search(r"^\| Verification \|.*$", stop, re.M)
         assert verification is not None
-        self.assertIn("`halted`, `held` or `done`", verification.group())
+        self.assertIn("`gate.state` reads `Halted`, `Held` or `Done`", verification.group())
         for mark in ("covers the release's restarts only",
                      "an unreleased handoff can still stand, and step 2 abandons it"):
             self.assertIn(mark, verification.group())
 
+    def test_a_committed_runbook_writes_a_gate_state_in_the_form_of_the_field_it_reads(self):
+        # The sealed field's values are the labels the status contract holds, and no other: a label the contract
+        # gains is a value the rule has to know.
+        contract = json.loads(committed("crates/kestrike/src/failover/report/status_contract.json"))
+        self.assertEqual(sorted(contract["labels"]["gate.state"]),
+                         sorted([*(name.lower() for name in GATE_STATES), *SEALED_ONLY]))
+        texts = indexed_runbooks()
+        self.assertEqual({name: wrong for name, text in texts.items() if (wrong := miswritten_gate_states(text))}, {})
+        self.assertIn("`gate.state` reads `Halted` or `Held` on each later tick", texts[f"{rd.RUNBOOKS}RB-wave.md"])
+        # RB-handoff names the gate's state without the field, so the rule above reads none of these three; its one
+        # status surface is `status.json`, and step 3 writes the state as that file prints it and the reason as a label.
+        handoff = " ".join(texts[f"{rd.RUNBOOKS}RB-handoff.md"].split())
+        for said in ("once the gate reads `Halted` with `progress-unverified` it refuses every handoff under a new id "
+                     "`halted`",
+                     "until then it reads `Held` with `resumed`, or `moved` when the record changed",
+                     "while the gate reads `Held` with `resumed`, the target proof reads"):
+            self.assertIn(said, handoff)
+        for text, wrong in (
+                ("`gate.state` reads `halted`.", [("gate.state", "halted")]),
+                ("`gate.state` reads `Halted`, `held` or\n  `done` with no admission.",
+                 [("gate.state", "held"), ("gate.state", "done")]),
+                ("`gate.state` moves to `admitting`, then `verifying`; the first admission is the canary.",
+                 [("gate.state", "admitting"), ("gate.state", "verifying")]),
+                ("`gate.state` `Idle` and `idle`, or `Done`.", [("gate.state", "idle")]),
+                ("`gate.state` reads `Halted`, or `held`, and `done`.",
+                 [("gate.state", "held"), ("gate.state", "done")]),
+                ("`zones.gate.state` reads `Halted`.", [("zones.gate.state", "Halted")]),
+                ("`zones.gate.state` reads `halted` and `gate.state` reads `Halted`.", []),
+                ("`zones.gate.state` reads `halted` and `gate.state` reads `halted`.", [("gate.state", "halted")]),
+                ("`gate.state` reads `Held`, `Halted` or `zones.gate.state` reads `Done`.",
+                 [("zones.gate.state", "Done")]),
+                ("`gate.state` and `zones.gate.state` read `Halted`.", [("zones.gate.state", "Halted")]),
+                ("`gate.state` `Idle` or `Done`, read from `status.json`; the entry reads `entries.hold` `held`.", []),
+                ("`gate.state` reads one of five states. `admitting`: the tick admitted a restart.", []),
+                ("`gate.state` in `status.json` reads `halted`.", [("gate.state", "halted")]),
+                ("`gate.state`, which `status.json` prints, reads `Halted`, `held` or `done`.",
+                 [("gate.state", "held"), ("gate.state", "done")]),
+                ("`gate.state` of `{state_dir}/status.json` moves to `admitting`.", [("gate.state", "admitting")]),
+                ("`gate.state` in `status.json` reads `Halted`.", []),
+                ("`gate.state` and `gate.reason` of `status.json` read `halted` and `wave-halted`.", []),
+                ("`gate.state` stands in `status.json`. The sealed status reads `halted`.", []),
+                ("`gate.state` reads `HALTED`.", [("gate.state", "HALTED")]),
+                ("`zones.gate.state` reads `HALTED`, `halted` or `hEld`.",
+                 [("zones.gate.state", "HALTED"), ("zones.gate.state", "hEld")]),
+                ("`gate.state` reads `Halted`, `HELD` or `done`.", [("gate.state", "HELD"), ("gate.state", "done")]),
+                ("`gate.state` reads `HALTING` with `Wave-Halted`.", []),
+                ("`gate.state` ([reading the status](README.md#reading-the-reconciler-status)) reads `halted`.",
+                 [("gate.state", "halted")]),
+                ("`zones.gate.state`, read as [the README](../failover/README.md#status) says, is `Held` or `done`.",
+                 [("zones.gate.state", "Held")]),
+                ("`gate.state` is read as [the README](README.md) says. The sealed status reads `halted`.", []),
+                ("``gate.state`` reads ``halted``.", [("gate.state", "halted")]),
+                ("`` zones.gate.state `` reads ``` Held ``` or `done`.", [("zones.gate.state", "Held")]),
+                ("``gate.state`` reads ``Halted``, then `` `halted` `` in a sample.", []),
+                ("`zones.gate.state` reads `Absent`.", [("zones.gate.state", "Absent")]),
+                ("`zones.gate.state` reads `absent`, then `Idle`.", [("zones.gate.state", "Idle")]),
+                ("`gate.state` reads `absent`.", [("gate.state", "absent")]),
+                ("`gate.state` reads `Absent` or `halted`.", [("gate.state", "Absent"), ("gate.state", "halted")]),
+                ("`gate.state` reads `Held`/`halted`.", [("gate.state", "halted")]),
+                ("`gate.state` reads `Held` (`halted` after a halt) & `done`.",
+                 [("gate.state", "halted"), ("gate.state", "done")]),
+                ("`zones.gate.state` reads `held`; later `Done`.", [("zones.gate.state", "Done")]),
+                # A state of another record reads as the field's where no span stands between; behind its own
+                # field, as the runbooks write it, it ends the reading.
+                ("`gate.state` reads `Idle`, while the hold reads `held`.", [("gate.state", "held")]),
+                ("`gate.state` reads `Idle`, while `entries.hold` reads `held`.", []),
+                ("The gate reads `halted` with `progress-unverified`.", [])):
+            with self.subTest(text):
+                self.assertEqual(miswritten_gate_states(text), wrong)
+
     def test_a_committed_runbook_declares_the_read_role_of_each_read_its_steps_make(self):
-        texts = {path.name: path.read_text(encoding="utf-8") for path in sorted((ROOT / rd.RUNBOOKS).glob("RB-*.md"))}
+        texts = indexed_runbooks()
         missing = {}
         for name, text in texts.items():
-            parent = re.search(r"As \[(RB-[a-z-]+)\]", access_row(text))
-            lacks = step_reads_undeclared(text, access_row(texts[f"{parent.group(1)}.md"]) if parent else "")
+            lacks = step_reads_undeclared(text, inherited_access(text, texts, indexed_files()))
             if lacks:
                 missing[name] = lacks
         self.assertEqual(missing, {})
+        # A runbook's parent is the index entry its row names, read from that entry's file: below a directory, and
+        # under a name that is not its id.
+        files = {"RB-stop": f"{rd.RUNBOOKS}routes/RB-stop.md", "RB-wave": f"{rd.RUNBOOKS}wave/main.md"}
+        planted = {files["RB-stop"]: "| Required access | As [RB-wave](../wave/main.md); the stop. |\n",
+                   files["RB-wave"]: "| Required access | `{state_dir}` of the wave. |\n"}
+        self.assertEqual(inherited_access(planted[files["RB-stop"]], planted, files),
+                         "| Required access | `{state_dir}` of the wave. |")
+        self.assertEqual(inherited_access(planted[files["RB-wave"]], planted, files), "")
 
         def runbook(action, access="`{escalation_owner}`"):
             return f"| Required access | {access}. |\n\n## Procedure\n\n### Step 1: Read\n\n- **Action:** {action}\n"
         for action, roles in (
                 ("`aws ec2 describe-volumes`", ["{ec2_read_role}"]),
+                ("the read under\n  `--profile {ec2_read_profile}`", ["{ec2_read_role}"]),
                 ("`aws dynamodb scan`", ["{store_read_role}"]),
                 ("[a record](README.md#reading-a-store-record)", ["{store_read_role}"]),
                 ("the shard-record\n  read", ["{store_read_role}"]),
@@ -3674,18 +3753,19 @@ class Runbooks(unittest.TestCase):
         self.assertIn("A restart of this release may stand", before)
 
     def test_a_committed_rollback_reads_every_state_an_accepted_command_leaves_and_routes_a_hold_and_a_halt(self):
-        # An accepted rollback reads any installed-wave state in its own tick; `held` and `halted` are read on.
+        # An accepted rollback reads any installed-wave state in its own tick; `Held` and `Halted` are read on.
         submit = self.step("RB-rollback.md", 2)
         seen = submit.partition("**Expected invariant:**")[2].partition("- **Timeout:**")[0]
         self.assertIn("it reads `Accepted`", seen)
-        for state in ("`admitting`:", "`verifying`:", "`held` with its reason:", "`halted` with its reason:",
-                      "`done`:"):
+        self.assertIn("`gate.state` reads one of five states", seen)
+        for state in ("`Admitting`:", "`Verifying`:", "`Held` with its reason:", "`Halted` with its reason:",
+                      "`Done`:"):
             self.assertIn(state, seen)
         for mark in ("the tick latches again after it takes the command",
                      "at once where no host of the color owns a shard"):
             self.assertIn(mark, seen)
         deviation = submit.partition("**Deviation:**")[2].partition("- **Retry or reconcile:**")[0]
-        for mark in ("`Accepted` with `held` or `halted`", "[RB-wave](RB-wave.md) step 4 or step 5",
+        for mark in ("`Accepted` with `Held` or `Halted`", "[RB-wave](RB-wave.md) step 4 or step 5",
                      "Do not send it again to move the state"):
             self.assertIn(mark, deviation)
         ready = self.step("RB-rollback.md", 3).partition("**Precondition:**")[2].partition("- **Target proof:**")[0]
@@ -3774,7 +3854,7 @@ class Runbooks(unittest.TestCase):
         self.assertIn("holds the wave `stale`", promise)
         exception = exception.partition("A family fails in")[0]
         for mark in ("Where no host of the color owns a shard the gate gives no `stale` hold",
-                     "the wave reads `done` ahead of it (`Gate::advance`)",
+                     "the wave reads `Done` ahead of it (`Gate::advance`)",
                      "that color is also the last of the release's color order the gate gives no halt either",
                      "it latches none for a finished wave with no unreleased action (`Gate::latch`)",
                      "halts nothing", "has compared nothing for the host with no fresh report",
@@ -5545,7 +5625,7 @@ class Runbooks(unittest.TestCase):
         verification = re.search(r"^\| Verification \|.*$", stop, re.M)
         assert verification is not None
         with self.subTest("Verification"):
-            self.assertIn("whose ticks can read `verifying` or `admitting`",
+            self.assertIn("whose ticks can read `Verifying` or `Admitting`",
                           verification.group().partition("the gate's own retry of a resumed handoff")[2])
 
     def test_a_committed_store_runbook_reads_a_failed_watermark_log_through_the_rerun_that_follows_it(self):
@@ -5669,33 +5749,60 @@ NO_STAGING = "has neither a staging citation nor a written staging exclusion"
 
 
 GUIDE_LINE = re.compile(r"\| `([a-z0-9][a-z0-9-]*)` \|")
-GUIDE_LINK = re.compile(r"\]\(([A-Za-z0-9_.-]+\.md)?(?:#([^)\s]*))?\)")
-FENCE_LINE = re.compile(r" {0,3}(```|~~~)")
+GUIDE_LINK = re.compile(r"\]\(([A-Za-z0-9_./-]+\.md)?(?:#([^)\s]*))?\)")
 HEADER_ROW = re.compile(r"^\| (Status|Highest effect and overlays|Entry conditions|Entry points) \| (.*) \|$", re.M)
-STEP_EFFECT = re.compile(r"^- \*\*Effect:\*\* (.+)$", re.M)
+STEP_EFFECT = re.compile(r"- \*\*Effect(?::\*\*|\*\*:) (.+)")
 STEP_G1 = re.compile(r"^### Step G1: .*?(?=^#|\Z)", re.M | re.S)
 STEP_DEVIATION = re.compile(r"^- \*\*Deviation:\*\* (.*?)(?=^- \*\*|\Z)", re.M | re.S)
 NAMED_ID = re.compile(r"`([a-z0-9][a-z0-9-]*)`")
-SPAN_OR_TARGET = re.compile(r"`[^`]*`|\]\([^)]*\)")
+LINK_TARGET = re.compile(r"\]\([^)]*\)")
+CLOSING = r"""[\])*_"']"""
+CELL_END = re.compile(r"(?<!\\)\|")
+LEADING_MARKS = re.compile(r"^[^A-Za-z]+")
 
 
 def table_lines(text):
-    """Each line of `text` outside fenced blocks that leads with a table cell holding one alarm id, as (id, line)."""
-    lines, fenced = [], False
-    for line in text.splitlines():
-        lead = GUIDE_LINE.match(line)
-        if FENCE_LINE.match(line):
-            fenced = not fenced
-        elif not fenced and lead:
-            lines.append((lead.group(1), line))
-    return lines
+    """Each line of `text` that `rd.visible` shows, outside fenced blocks and HTML comment blocks, and that leads with
+    a table cell holding one alarm id, as (id, line). The fence rule is the one `rd.anchors` reads anchors by, so a
+    row and the anchors its links name are read from the same lines."""
+    return [(lead.group(1), line) for _, line in rd.visible(text) if (lead := GUIDE_LINE.match(line))]
+
+
+def cells_of(line):
+    """The cells of table line `line`, each stripped: the line without its outer pipes, cut at each pipe that no
+    backslash stands before. The page reads `\\|` as a pipe inside a cell, and ends a cell at any other pipe, one
+    inside a code span included. The count of backslashes before the pipe changes nothing: the page's table scanner
+    (cmark-gfm) takes a pipe behind a backslash into the cell whatever stands before that backslash, so `\\\\|`
+    ends no cell either."""
+    return [cell.strip() for cell in CELL_END.split(line.strip().strip("|"))]
+
+
+def linked_path(name, holder):
+    """The repository path a link to the file `name` names from the file at repository path `holder`, with each `.`
+    and `..` of `name` resolved as the page resolves them: from the directory `holder` lies in, which for a guide
+    below a directory of the runbook directory is not the runbook directory."""
+    return posixpath.normpath(posixpath.join(posixpath.dirname(holder), name))
+
+
+def linked_files(text, holder):
+    """The repository paths (`linked_path`) of the files `text`, a table cell or a sentence of one in the file at
+    `holder`, links outside its code spans (`rd.SPAN`): the page shows a link inside a code span as code, and a
+    link with no file names the guide itself."""
+    return {linked_path(name, holder) for name, _ in GUIDE_LINK.findall(rd.SPAN.sub("", text)) if name}
 
 
 def sentences(cell):
-    """The sentences of a table cell: `cell` cut after each period that a space follows, outside code spans and link
-    targets, each part stripped and the empty ones dropped."""
-    masked = SPAN_OR_TARGET.sub(lambda found: "x" * len(found.group()), cell)
-    cuts = [0, *(found.end() for found in re.finditer(r"\. ", masked)), len(cell)]
+    """The sentences of a table cell: `cell` cut behind each period, question mark or exclamation mark that ends a
+    sentence, outside code spans and link destinations, each part stripped and the empty ones dropped. A mark ends a
+    sentence where a space follows it behind nothing but closing marks (`CLOSING`): a bracket with its destination,
+    a parenthesis, emphasis, a quote. So `[Did it hold?](RB-x.md) Otherwise` is two sentences, as the page shows
+    them; `v1.2` is none, and neither is `e.g., ` or `min.): `, where a comma or a colon follows the period. A code
+    span is the one `linked_files` reads (`rd.SPAN`, which matches a span by the length of its backtick run), so a
+    mark inside a span of two backticks cuts nothing; a span is masked as letters and a destination as closing
+    marks."""
+    masked = LINK_TARGET.sub(lambda found: ")" * len(found.group()),
+                             rd.SPAN.sub(lambda found: "x" * len(found.group()), cell))
+    cuts = [0, *(found.end() for found in re.finditer(rf"[.?!]{CLOSING}* ", masked)), len(cell)]
     parts = (cell[cuts[i]:cuts[i + 1]].strip() for i in range(len(cuts) - 1))
     return [part for part in parts if part]
 
@@ -5704,10 +5811,12 @@ ACCESS_ROW = re.compile(r"^\| Required access \|.*$", re.M)
 STATUS_READ = ("`status.json`", "(README.md#reading-the-reconciler-status)", "{state_dir}")
 REPORT_READ = ("(README.md#reading-a-host-report)",)
 DIRECTORY_EDIT = ("(README.md#editing-the-directory-file)", "the operator hold with [RB-zone-hold]")
+EC2_READ = ("aws ec2 ", "{ec2_read_profile}")
 GUIDE_READS = (("{store_read_role}", ("(README.md#reading-a-store-record)", "shard record's standby")),
                ("{report_viewer}", REPORT_READ),
-               ("{state_dir}", STATUS_READ))
-STEP_READS = (("{ec2_read_role}", ("aws ec2 ",)),
+               ("{state_dir}", STATUS_READ),
+               ("{ec2_read_role}", EC2_READ))
+STEP_READS = (("{ec2_read_role}", EC2_READ),
               ("{store_read_role}", ("aws dynamodb ", "(README.md#reading-a-store-record)", "shard-record read",
                                      "read every shard record")),
               ("{directory_file}", ("{directory_file}", *DIRECTORY_EDIT)),
@@ -5716,6 +5825,51 @@ STEP_READS = (("{ec2_read_role}", ("aws ec2 ",)),
               ("{origin_rate_source}", ("{origin_rate_source}",)),
               ("{report_viewer}", REPORT_READ))
 NO_STATUS_READ = "The shard rows of `status.json` are no such list"
+GATE_STATES = ("Idle", "Admitting", "Verifying", "Held", "Halted", "Done")
+SEALED_ONLY = ("absent",)
+STATE_FIELD = re.compile(r"`(zones\.)?gate\.state`((?:[^`.]|`(?!(?:zones\.)?gate\.state`)[^`]*`)*)")
+
+
+def short_spans(text):
+    """`text` with each code span (`rd.SPAN`, which matches a span by the length of its backtick run) written as one
+    backtick, its content without the blanks at its ends, one backtick: the form the patterns of
+    `miswritten_gate_states` read. A backtick inside a span's content is written as an apostrophe, so a span that
+    shows a span as a sample holds no span."""
+    return rd.SPAN.sub(lambda found: "`" + found.group()[len(found.group(1)):-len(found.group(1))].strip()
+                       .replace("`", "'") + "`", text)
+
+
+def miswritten_gate_states(text):
+    """Each value of the deploy gate's state that runbook `text` writes behind a status field in a form the field does
+    not print, as (field, value). `status.json` prints `gate.state` as the variant name of `rollout::State`, one of
+    `GATE_STATES`: `fn document` in crates/kestrike-reconciler/src/status.rs formats the state with `{:?}`. The
+    sealed status reads `zones.gate.state` as that name in lower case, the `gate.state` labels of
+    crates/kestrike/src/failover/report/status_contract.json, and as `absent` (`SEALED_ONLY`) while the deploy phase
+    is closed, where `status.json` prints `gate` as `null` and no state: behind the sealed field `absent` is the form,
+    and behind `gate.state` every spelling of it is a finding, since that field never prints it. A span is a state where
+    it is one of its field's names in any letter case, and a state in any other spelling than its field's is a finding:
+    the other field's form, and a third one such as upper case, which neither field prints. The values of a field are
+    the state spans that follow it in its sentence, whatever text joins them, up to the first span that is no state: the
+    rule holds no list of joining words, so a comma, `or`, a slash and a parenthesis read alike. A span that names the
+    file the field stands in, `status.json` behind any path, ends no reading: `gate.state` in `status.json` reads its
+    values behind the file's name. A span that names either field ends the reading of the field before it and is read as
+    a field of its own. A state of another record that the sentence names behind no span of its own therefore reads as
+    the field's; behind its own field (`entries.hold` `held`) it ends the reading. Each run of whitespace reads as one
+    blank, a link is read without its destination, so a period inside a destination ends no sentence, and a code span is
+    read the short way (`short_spans`), so a field or a value inside a longer run of backticks is read."""
+    printed = {"gate.state": {**{name.lower(): name for name in GATE_STATES}, **dict.fromkeys(SEALED_ONLY)},
+               "zones.gate.state": {name.lower(): name.lower() for name in (*GATE_STATES, *SEALED_ONLY)}}
+    found = []
+    for sealed, sentence in STATE_FIELD.findall(re.sub(r"\]\([^)]*\)", "]", short_spans(" ".join(text.split())))):
+        forms = printed[f"{sealed}gate.state"]
+        for value in re.findall(r"`([^`]*)`", sentence):
+            if value.endswith("status.json"):
+                continue
+            if value.lower() not in forms:
+                break
+            if forms[value.lower()] != value:
+                found.append((f"{sealed}gate.state", value))
+    return found
 
 
 def access_row(text):
@@ -5723,6 +5877,14 @@ def access_row(text):
     row = ACCESS_ROW.search(text)
     assert row is not None, text.partition("\n")[0]
     return row.group()
+
+
+def inherited_access(text, texts, files):
+    """The Required access row of the runbook from which the row of runbook `text` takes its access (`As [<id>]`), or
+    "" where it names none. The parent is the index entry of that id, and its row is read from the file the entry
+    names (`files`: id to repository path; `texts`: path to text), whatever that file's directory and name."""
+    parent = re.search(r"As \[(RB-[a-z-]+)\]", access_row(text))
+    return access_row(texts[files[parent.group(1)]]) if parent else ""
 
 
 LINK_MARK = re.compile(r"\(README\.md#([^)]+)\)")
@@ -5740,13 +5902,46 @@ def makes(mark, text, cited):
 def undeclared(text):
     """The read roles a guide's text uses and its Required access row omits, in the order of `GUIDE_READS`. The whole
     text is read, the decision table included, since a guide's rows name reads that no step repeats. A read is known
-    by its mark (`makes`): the README section a link names, the parameter that holds what is read, or the words of a
-    record field no document prints. Each run of whitespace reads as one blank, so a mark that a line break splits
-    counts."""
+    by its mark (`makes`): the README section a link names, the parameter that holds what is read or the profile a
+    read runs under, the command that makes the read, or the words of a record field no document prints. Each run of
+    whitespace reads as one blank, so a mark that a line break splits counts."""
     read = " ".join(text.split())
     cited = rd.cited_anchors(read)
     return [role for role, marks in GUIDE_READS
             if any(makes(mark, read, cited) for mark in marks) and role not in access_row(text)]
+
+
+def steps_of(text):
+    """`text` as (lines, shown, titles, steps): its lines as `rd.LINE_END` splits them; the lines `rd.visible` shows,
+    outside fenced blocks and HTML comment blocks, by line number; the numbers of the heading lines among them
+    (`rd.HEADING`); and each step as (heading line, end line), the section from a level-three heading whose words
+    start with `Step` to the next heading of level one to three, as `rd.section_spans` ends a section."""
+    lines, shown = rd.LINE_END.split(text), dict(rd.visible(text))
+    headings = [(at, found.group().count("#"), line[found.end():])
+                for at, line in shown.items() if (found := rd.HEADING.match(line))]
+    steps = [(at, next((later for later, level, _ in headings[place + 1:] if level <= 3), len(lines)))
+             for place, (at, level, words) in enumerate(headings) if level == 3 and re.match(r"[ \t]+Step\b", words)]
+    return lines, shown, {at for at, _, _ in headings}, steps
+
+
+def not_read_only(text):
+    """What keeps guide `text` from stating the effect READ-ONLY in every step and no other effect anywhere, as
+    (where, values). An Effect field is a line that `STEP_EFFECT` matches whole, in either spelling of the field's
+    name: `- **Effect:**`, as the runbooks write it, and `- **Effect**:`, as the README shows the field; its value
+    is what follows the name. Each step (`steps_of`) whose fields, on the lines of its section that `rd.visible`
+    shows, do not hold the one value READ-ONLY is listed under its heading: each step is read by itself, so a step
+    with no field does not pass on the fields of its neighbours. The values other than READ-ONLY of the fields on
+    every other line, outside the steps or inside a block of one, are listed under `elsewhere`. A text with no step
+    gives `("### Step", [])`."""
+    lines, shown, _, steps = steps_of(text)
+    fields = {at: found.group(1) for at, line in enumerate(lines) if (found := STEP_EFFECT.fullmatch(line))}
+    stepped = [(start, [at for at in range(start + 1, end) if at in shown and at in fields]) for start, end in steps]
+    own = {at for _, held in stepped for at in held}
+    other = [value for at, value in fields.items() if at not in own and value != "READ-ONLY"]
+    return [*([] if steps else [("### Step", [])]),
+            *((lines[start].strip(), values) for start, held in stepped
+              if (values := [fields[at] for at in held]) != ["READ-ONLY"]),
+            *([("elsewhere", other)] if other else [])]
 
 
 def step_reads_undeclared(text, inherited=""):
@@ -5770,12 +5965,7 @@ def step_reads_undeclared(text, inherited=""):
     that scan leaves unmodelled: a quote, a list item, a raw HTML block and indented code. So a step heading behind a
     quote or list marker opens no step here, and `Runbooks.step`, which ends a step at a heading of any level and
     asks for the first column, can differ from this rule on a heading of level four or an indented one."""
-    lines, shown = rd.LINE_END.split(text), dict(rd.visible(text))
-    headings = [(at, found.group().count("#"), line[found.end():])
-                for at, line in shown.items() if (found := rd.HEADING.match(line))]
-    steps = [(at, next((later for later, level, _ in headings[place + 1:] if level <= 3), len(lines)))
-             for place, (at, level, words) in enumerate(headings) if level == 3 and re.match(r"[ \t]+Step\b", words)]
-    titles = {at for at, _, _ in headings}
+    lines, shown, titles, steps = steps_of(text)
     if not any(rd.TAG.sub("", shown[at]).strip()
                for start, end in steps for at in range(start + 1, end) if at in shown and at not in titles):
         return ["### Step"]
@@ -5788,16 +5978,20 @@ def step_reads_undeclared(text, inherited=""):
 def unrouted(rows, entries, read):
     """Each alarm row, as (id, why), that its runbook index entry does not route: a row whose slug has no entry; a row
     whose entry is an investigation guide and whose id leads no line, or more than one, of that guide's decision table
-    (a table line outside a fenced block starts `| `<id>` |`, its cells id, severity, meaning, first read and
-    procedure); a line whose severity cell differs from the row's; a link on the line to a file `read` cannot give or
-    to an anchor its target lacks (`rd.anchors`; a link with no file names the guide itself); a paging row whose
-    procedure cell starts as an observation, or holds a sentence (`sentences`) that links no file of a procedure
-    entry; and a paging row whose procedure cell holds `rd.TBD`, since a blocked act is a step of a procedure and a
-    guide's line ends no branch at one. The link rule holds for each sentence, so a branch of a page that waits and
-    watches is a read-only step of a procedure, with its timeout and escalation, and not the end of the line. It
-    does not reach inside a sentence: two conditions joined in one linked sentence pass together. A row whose own
-    entry is a procedure is routed. `read` maps a repository path under the runbook directory to its text, or raises
-    OSError or KeyError."""
+    (a table line that `table_lines` gives starts `| `<id>` |`, its cells, as `cells_of` cuts them, id, severity,
+    meaning, first read and procedure); a line whose severity cell differs from the row's; a link on the line, outside
+    its code spans (`rd.SPAN`), to a file `read` cannot give or to an anchor its target lacks (`rd.anchors`; a link with
+    no file names the guide itself, a link behind a directory names the path `linked_path` gives, and a path that is
+    absolute or leaves the repository is no file and is never handed to `read`); a paging row whose procedure cell
+    starts with the word observation in any letter case, or holds a sentence (`sentences`) that links no file of a
+    procedure entry (`linked_files`); and a paging row whose procedure cell holds `rd.TBD`, since a blocked act is a
+    step of a procedure and a guide's line ends no branch at one. The page shows link-shaped text inside a code span as
+    code, so both link rules pass it by: it names no file to open and links no procedure. The cell's first word is read
+    behind every leading character that is no letter, since the page shows `**Observation:**` as that word. The link
+    rule holds for each sentence, so a branch of a page that waits and watches is a read-only step of a procedure, with
+    its timeout and escalation, and not the end of the line. It does not reach inside a sentence: two conditions joined
+    in one linked sentence pass together. A row whose own entry is a procedure is routed. `read` maps a repository path
+    to its text, or raises OSError or KeyError."""
     by_id = {e["id"]: e for e in entries}
     procedure_files = {e["file"] for e in entries if e["kind"] == "procedure"}
     texts = {}
@@ -5819,13 +6013,15 @@ def unrouted(rows, entries, read):
         if len(lines) != 1:
             found.append((row["id"], f"{entry['file']} holds {len(lines)} decision table lines for it"))
             continue
-        cells = [cell.strip() for cell in lines[0].strip().strip("|").split("|")]
+        cells = cells_of(lines[0])
         if len(cells) != 5 or cells[1] != row["severity"]:
             found.append((row["id"], f"{entry['file']} reads no severity {row['severity']} in a five-cell line"))
             continue
-        for name, anchor in GUIDE_LINK.findall(lines[0]):
-            path = f"{rd.RUNBOOKS}{name}" if name else entry["file"]
+        for name, anchor in GUIDE_LINK.findall(rd.SPAN.sub("", lines[0])):
+            path = linked_path(name, entry["file"]) if name else entry["file"]
             try:
+                if posixpath.isabs(path) or path.split("/")[0] == "..":
+                    raise KeyError(path)
                 target = text(path)
             except (OSError, KeyError):
                 found.append((row["id"], f"{entry['file']} links {name}, which is no file"))
@@ -5833,8 +6029,9 @@ def unrouted(rows, entries, read):
             if anchor and anchor not in rd.anchors(target):
                 found.append((row["id"], f"{entry['file']} links {name}#{anchor}, which is no anchor of it"))
         unlinked = [part for part in sentences(cells[4]) or [""]
-                    if not {f"{rd.RUNBOOKS}{name}" for name, _ in GUIDE_LINK.findall(part) if name} & procedure_files]
-        if row["severity"] == "page" and (cells[4].startswith("Observation") or unlinked):
+                    if not linked_files(part, entry["file"]) & procedure_files]
+        watched = LEADING_MARKS.sub("", cells[4]).casefold().startswith("observation")
+        if row["severity"] == "page" and (watched or unlinked):
             found.append((row["id"], f"{entry['file']} links no procedure entry for it"))
         if row["severity"] == "page" and rd.TBD in cells[4]:
             found.append((row["id"], f"{entry['file']} ends a branch of it at a blocked act"))
@@ -5938,6 +6135,18 @@ def committed(path):
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+def indexed_files():
+    """The repository path of the file each entry of the committed runbook index names, by the entry's id."""
+    return {entry["id"]: entry["file"] for entry in json.loads(committed(f"{rd.RUNBOOKS}index.json"))["entries"]}
+
+
+def indexed_runbooks():
+    """The committed text of each file an entry of the runbook index names, by its repository path. The index admits
+    a runbook at any path below the runbook directory and under any name (`rd.runbook_file`), so a pattern over the
+    directory's own files could leave an indexed runbook unread by a rule that holds for every runbook."""
+    return {file: committed(file) for file in sorted(set(indexed_files().values()))}
+
+
 class RouteGuides(unittest.TestCase):
     def test_every_committed_alarm_row_is_routed_and_every_paging_row_reaches_a_procedure(self):
         catalog = json.loads(committed(ALARMS))
@@ -5976,6 +6185,11 @@ class RouteGuides(unittest.TestCase):
             status = table.replace("; `{state_dir}`", "").replace("the shard record's standby", mark)
             self.assertEqual(undeclared(status), ["{state_dir}"], mark)
             self.assertEqual(undeclared(status.replace("`{report_viewer}`.", "`{report_viewer}`; `{state_dir}`.")), [],
+                             mark)
+        for mark in ("`aws ec2 describe-volumes --volume-ids <volume>`", "`--profile {ec2_read_profile}`"):
+            listed = table.replace("the shard record's standby", mark)
+            self.assertEqual(undeclared(listed), ["{ec2_read_role}"], mark)
+            self.assertEqual(undeclared(listed.replace("`{state_dir}`.", "`{state_dir}`; `{ec2_read_role}`.")), [],
                              mark)
 
     def test_the_committed_fire_drill_walks_no_runbook_and_lists_none(self):
@@ -6203,7 +6417,34 @@ class RouteGuides(unittest.TestCase):
                 self.assertLessEqual({a for a in named if severities.get(a) == "page"}, admitted, path)
             if all(e["kind"] == "investigation" for e in group):
                 self.assertEqual(header["Highest effect and overlays"], "READ-ONLY", path)
-                self.assertEqual(set(STEP_EFFECT.findall(text)), {"READ-ONLY"}, path)
+                self.assertEqual(not_read_only(text), [], path)
+
+    def test_a_guide_step_that_states_no_effect_or_another_than_read_only_is_reported(self):
+        guide = ("### Step G1: Read\n\n- **Effect:** READ-ONLY\n\n### Step G2: Open\n\n{}- **Action:** open it.\n\n"
+                 "## After the steps\n\n{}\n")
+        stated, other, step = "- **Effect:** READ-ONLY\n", "- **Effect**: READ-ONLY\n", "### Step G2: Open"
+        for field in (stated, other):
+            self.assertEqual(not_read_only(guide.format(field, "")), [], field)
+            self.assertEqual(not_read_only(guide.format(field, field)), [], field)
+        for field, values in (
+                ("", []),
+                ("- **Effect**: IRREVERSIBLE\n", ["IRREVERSIBLE"]),
+                ("- **Effect:** REVERSIBLE\n", ["REVERSIBLE"]),
+                ("- **Effect**: READ-ONLY, HIGH-BLAST-RADIUS\n", ["READ-ONLY, HIGH-BLAST-RADIUS"]),
+                (stated + other, ["READ-ONLY", "READ-ONLY"]),
+                (f"```\n{stated}```\n", []),
+                (f"<!--\n{stated}-->\n", [])):
+            with self.subTest(field):
+                self.assertEqual(not_read_only(guide.format(field, "")), [(step, values)])
+        # A field behind the steps is no field of the last step, and one inside a block of a step is none of the step.
+        self.assertEqual(not_read_only(guide.format("", stated)), [(step, [])])
+        self.assertEqual(not_read_only(guide.format(stated, "- **Effect**: REVERSIBLE")),
+                         [("elsewhere", ["REVERSIBLE"])])
+        self.assertEqual(not_read_only(guide.format(f"{stated}```\n- **Effect:** IRREVERSIBLE\n```\n", "")),
+                         [("elsewhere", ["IRREVERSIBLE"])])
+        self.assertEqual(not_read_only(guide.replace("### Step", "#### Step").format(stated, "")), [("### Step", [])])
+        self.assertEqual(not_read_only(guide.replace("### Step", "#### Step").format(stated, "- **Effect:** x")),
+                         [("### Step", []), ("elsewhere", ["x"])])
 
     def test_a_guide_that_drops_a_row_or_links_no_procedure_is_reported(self):
         guide = f"{rd.RUNBOOKS}RB-route-store.md"
@@ -6216,7 +6457,7 @@ class RouteGuides(unittest.TestCase):
         routed = ("| `store-regression` | page | x | y | [RB-store-degraded](RB-store-degraded.md#store-restore) |\n"
                   "| `store-unread` | ticket | x | y | Observation |\n")
         files = {f"{rd.RUNBOOKS}RB-store-degraded.md": "# Store\n\n## Store restore\n",
-                 f"{rd.RUNBOOKS}RB-blocker.md": "# Blocker\n"}
+                 f"{rd.RUNBOOKS}RB-blocker.md": "# Blocker\n", "docs/agents/guide.md": "# Guide\n\n## Status\n"}
 
         def reader(table, extra=None):
             pages = {**files, **(extra or {}), guide: table}
@@ -6232,11 +6473,26 @@ class RouteGuides(unittest.TestCase):
                 (routed + "| `store-regression` | page | again | y | z |\n", "holds 2 decision table lines"),
                 ("```\n" + routed.splitlines()[0] + "\n```\n" + routed.splitlines()[1] + "\n",
                  "holds 0 decision table lines"),
+                ("````\n```\n" + routed.splitlines()[0] + "\n```\n````\n" + routed.splitlines()[1] + "\n",
+                 "holds 0 decision table lines"),
+                ("```\n~~~\n" + routed.splitlines()[0] + "\n```\n" + routed.splitlines()[1] + "\n",
+                 "holds 0 decision table lines"),
+                ("<!--\n" + routed.splitlines()[0] + "\n-->\n" + routed.splitlines()[1] + "\n",
+                 "holds 0 decision table lines"),
                 (routed.replace("| page |", "| ticket |"), "reads no severity page"),
+                (routed.replace("| page | x |", "| page | `a | b` |"), "reads no severity page"),
                 (routed.replace("RB-store-degraded](RB-store-degraded", "RB-route-store](RB-route-store"),
                  "links no procedure entry"),
                 (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
                                 "Observation; [RB-store-degraded](RB-store-degraded.md) |"), "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "observation; [RB-store-degraded](RB-store-degraded.md) |"), "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "**Observation:** watch [RB-store-degraded](RB-store-degraded.md). |"),
+                 "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "_`OBSERVATION`_ of [RB-store-degraded](RB-store-degraded.md) |"),
+                 "links no procedure entry"),
                 (routed.replace("| y | [RB-store-degraded](RB-store-degraded.md#store-restore) |",
                                 "| [RB-store-degraded](RB-store-degraded.md) | Escalate |"), "links no procedure entry"),
                 (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
@@ -6248,20 +6504,78 @@ class RouteGuides(unittest.TestCase):
                  "links no procedure entry"),
                 (routed.replace("#store-restore) |", "#store-restore). `b`: [RB-route-store](RB-route-store.md). |"),
                  "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "Open [RB-store-degraded](RB-store-degraded.md) and ask whether it recovered? "
+                                "Otherwise escalate. |"), "links no procedure entry"),
+                (routed.replace("#store-restore) |", "#store-restore) now! Then escalate. |"),
+                 "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "[Did it recover?](RB-store-degraded.md) Otherwise escalate. |"),
+                 "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "Open [RB-store-degraded](RB-store-degraded.md) (*if it holds.*) Otherwise escalate. |"),
+                 "links no procedure entry"),
                 (routed.replace("RB-store-degraded.md#store-restore", "RB-gone.md"), "links RB-gone.md, which is no file"),
                 (routed.replace("RB-store-degraded.md#store-restore", "RB-store-degraded.md) [x](#missing"),
-                 "links #missing, which is no anchor of it")):
+                 "links #missing, which is no anchor of it"),
+                (routed.replace("| y | [RB-store-degraded]", "| y [x](../gone/RB-gone.md) | [RB-store-degraded]"),
+                 "links ../gone/RB-gone.md, which is no file"),
+                (routed.replace("| y | [RB-store-degraded]",
+                                "| y [x](../../agents/guide.md#gone) | [RB-store-degraded]"),
+                 "links ../../agents/guide.md#gone, which is no anchor of it"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "`[RB-store-degraded](RB-store-degraded.md#store-restore)` |"),
+                 "links no procedure entry"),
+                (routed.replace("[RB-store-degraded](RB-store-degraded.md#store-restore) |",
+                                "``[RB-store-degraded](RB-store-degraded.md#store-restore) ` `` |"),
+                 "links no procedure entry")):
             found = "; ".join(w for a, w in unrouted(rows[:2], entries, reader(table)) if a == "store-regression")
             self.assertIn(why, found, table)
         served = routed.replace("RB-store-degraded.md#store-restore", "RB-blocker.md")
         self.assertEqual(unrouted(rows[:2], entries, reader(served)), [])
+        nested = f"{rd.RUNBOOKS}routes/RB-route-store.md"
+        below = [{**entries[0], "file": nested}, *entries[1:]]
+        up = routed.replace("](RB-store-degraded.md#", "](../RB-store-degraded.md#")
+        self.assertEqual(unrouted(rows[:2], below, lambda path: {**files, nested: up}[path]), [])
+        self.assertEqual(unrouted(rows[:2], below, lambda path: {**files, nested: routed}[path]), [
+            ("store-regression", f"{nested} links RB-store-degraded.md, which is no file"),
+            ("store-regression", f"{nested} links no procedure entry for it")])
+        # A link that leaves the repository is read from nowhere, also where the reader could give its path.
+        outside = {"/tmp/notes.md": "# Notes\n", "../notes.md": "# Notes\n", "notes.md": "# Notes\n"}
+        for link in ("/tmp/notes.md", "../../../../notes.md"):
+            table = routed.replace("| y | [RB-store-degraded]", f"| y [x]({link}) | [RB-store-degraded]")
+            self.assertEqual(unrouted(rows[:2], entries, reader(table, outside)),
+                             [("store-regression", f"{guide} links {link}, which is no file")])
+        inside = routed.replace("| y | [RB-store-degraded]", "| y [x](../../../notes.md) | [RB-store-degraded]")
+        self.assertEqual(unrouted(rows[:2], entries, reader(inside, outside)), [])
         for elsewhere in (routed.replace("| y | [RB-store-degraded]", f"| `{rd.TBD}` | [RB-store-degraded]"),
                           routed.replace("| Observation |", f"| `{rd.TBD}`; escalate |"),
                           routed.replace("#store-restore) |", "#store-restore). `b`: [RB-hold-store](RB-blocker.md). |"),
-                          routed.replace("[RB-store-degraded](", "`a. b`: [RB-store-degraded](")):
+                          routed.replace("[RB-store-degraded](", "`a. b`: [RB-store-degraded]("),
+                          routed.replace("[RB-store-degraded](", "After the observation, [RB-store-degraded]("),
+                          routed.replace("[RB-store-degraded](", "When needed, e.g., after a retry open [RB-store-degraded]("),
+                          routed.replace("[RB-store-degraded](", "On a hold (5 min.): or a halt.; open [RB-store-degraded]("),
+                          routed.replace("[RB-store-degraded](", "`a? b! c`: [RB-store-degraded]("),
+                          routed.replace("[RB-store-degraded](", "Open ``recovered? no. yes`` then [RB-store-degraded]("),
+                          routed.replace("[RB-store-degraded](", "Open `` `recovered`? no `` then [RB-store-degraded]("),
+                          routed.replace("[RB-store-degraded](", "Recovered?No!Then [RB-store-degraded]("),
+                          routed.replace("| page | x |", "| page | a \\| b |"),
+                          routed.replace("| page | x |", "| page | a \\\\| b |"),
+                          routed.replace("| page | x |", "| page | a \\\\\\| b |"),
+                          routed.replace("](RB-store-degraded.md#", "](./RB-store-degraded.md#"),
+                          routed.replace("](RB-store-degraded.md#", "](../failover/RB-store-degraded.md#"),
+                          routed.replace("| y | [RB-store-degraded]",
+                                         "| y [x](../../agents/guide.md#status) | [RB-store-degraded]"),
+                          routed.replace("[RB-store-degraded](", "`[x](RB-route-store.md)` [RB-store-degraded]("),
+                          routed.replace("[RB-store-degraded](", "`[old](gone.md)` [RB-store-degraded]("),
+                          routed.replace("| y | [RB-store-degraded]", "| y ``[x](#missing) ` `` | [RB-store-degraded]")):
             self.assertEqual(unrouted(rows[:2], entries, reader(elsewhere)), [], elsewhere)
         self.assertEqual(sentences("`a. b`: [x](RB-x.md#a. b). Two. Three"),
                          ["`a. b`: [x](RB-x.md#a. b).", "Two.", "Three"])
+        self.assertEqual(sentences("`a? b`: [x](RB-x.md#a! b)? Two! Three?! Four"),
+                         ["`a? b`: [x](RB-x.md#a! b)?", "Two!", "Three?!", "Four"])
+        self.assertEqual(sentences('[One?](RB-x.md) Two.) **Three!** "Four?" v1.2 holds. `a.` b'),
+                         ["[One?](RB-x.md)", "Two.)", "**Three!**", '"Four?"', "v1.2 holds.", "`a.` b"])
         dropped = "| `store-regression` | page | x | y | [RB-store-degraded](RB-store-degraded.md) |\n"
         self.assertEqual(unrouted(rows[:2], entries, reader(dropped)), [
             ("store-unread", f"{guide} holds 0 decision table lines for it")])

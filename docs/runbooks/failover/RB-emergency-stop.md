@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | The wave admits nothing once its authorization ends, its unreleased actions are abandoned, the zone's deploy dispatch stays stopped until each abandoned action is accounted for, and the decision on closing the zone and color's writable traffic is recorded; where step 3's recorded decision is to close, that traffic is closed, or the step that would close it stops at `TBD - BLOCKS EXECUTION`. |
 | Applies to / excludes | A wave that must stop before its gate halts by itself: a safety alarm during the wave, or a release found faulty. Excludes a halt the gate latched ([RB-wave](RB-wave.md) step 5). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` alone under EMERGENCY-BYPASS, as defined below; otherwise `{oncall}` and `{approver}`. |
 | Highest effect and overlays | IRREVERSIBLE (step 2, the abandons), HIGH-BLAST-RADIUS; steps 1 and 2 EMERGENCY-BYPASS while its gate holds and TWO-PERSON-REQUIRED otherwise; step 3 TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` reviews within `{bypass_review_wait}`. |
-| Verification | `gate.state` reads `halted`, `held` or `done` with no admission on later ticks while the controller's stop stands, apart from the gate's own retry of a resumed handoff before step 2 abandons it, whose ticks can read `verifying` or `admitting` (a wave that finishes during the stop reads `done`, which covers the release's restarts only: an unreleased handoff can still stand, and step 2 abandons it), step 4 holds a proof for each abandoned action before any deploy command is sent in the zone, and the decision on closing writable traffic is recorded, to close or not. |
+| Verification | `gate.state` reads `Halted`, `Held` or `Done`, the variant names `status.json` prints (`fn document` in `crates/kestrike-reconciler/src/status.rs`), with no admission on later ticks while the controller's stop stands, apart from the gate's own retry of a resumed handoff before step 2 abandons it, whose ticks can read `Verifying` or `Admitting` (a wave that finishes during the stop reads `Done`, which covers the release's restarts only: an unreleased handoff can still stand, and step 2 abandons it), step 4 holds a proof for each abandoned action before any deploy command is sent in the zone, and the decision on closing writable traffic is recorded, to close or not. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A page of the ownership, recovery, store or device routes during a wave; an operator's decision. |
 | Evidence | The time of each act and the reason, in `{evidence_store}`. |
