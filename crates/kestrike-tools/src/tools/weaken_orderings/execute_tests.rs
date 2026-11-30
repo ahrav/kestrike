@@ -576,6 +576,11 @@ fn a_child_takes_sigxfsz_at_its_default_action() {
         // read and write a local record that outlives the calls.
         let set = unsafe {
             libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let core = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &core), 0);
             let mut limits: libc::rlimit = std::mem::zeroed();
             libc::getrlimit(libc::RLIMIT_FSIZE, &mut limits);
             limits.rlim_cur = limits.rlim_max.min(100);
