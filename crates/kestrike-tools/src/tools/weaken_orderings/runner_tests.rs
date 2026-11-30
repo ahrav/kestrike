@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::time::Duration;
 
 use super::super::execute::{Launch, POLL};
@@ -13,6 +14,7 @@ use crate::orderings::sources::kernel_texts;
 use crate::orderings::verdicts::tests::Lane;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
+use crate::process::tests::{Held, waitable};
 
 thread_local! {
     static DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
@@ -1128,7 +1130,9 @@ fn the_copy_is_compared_with_the_tree_at_the_checkouts_top() {
 
 /// A signal recorded while the copy's two children run makes their wait kill and reap both and return
 /// that signal's interruption. `waited` returns `Halt::Interrupted(SIGTERM)`, but each child's cached
-/// status identifies SIGKILL as the terminating signal.
+/// status identifies SIGKILL as the terminating signal. That the wait reaped a child is asked with a
+/// wait that leaves a child's status in place, which names no child of this process once it is reaped;
+/// in the control a child killed with no wait behind it has ended and is held unreaped.
 #[test]
 fn a_signal_during_the_copy_kills_and_reaps_both_children() {
     use std::os::unix::process::ExitStatusExt;
@@ -1138,6 +1142,11 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
             .spawn()
             .expect("the child starts")
     };
+    let pid_of = |child: &Child| libc::pid_t::try_from(child.id()).expect("a pid");
+    let mut control = Held(spawn());
+    control.kill().expect("killed");
+    assert_eq!(waitable(pid_of(&control), true), Some(true));
+    drop(control);
     let mut children = [spawn(), spawn()];
     let interrupt = Interrupt::new();
     interrupt.record(libc::SIGTERM);
@@ -1147,14 +1156,10 @@ fn a_signal_during_the_copy_kills_and_reaps_both_children() {
         "{waited:?}"
     );
     for child in &mut children {
-        let pid = libc::pid_t::try_from(child.id()).expect("a pid");
-        let mut status = 0;
-        // SAFETY: `waitpid` writes one integer to `status`, which outlives the call.
-        let reaped = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
-        let error = std::io::Error::last_os_error();
+        let pid = pid_of(child);
         assert_eq!(
-            (reaped, error.raw_os_error()),
-            (-1, Some(libc::ECHILD)),
+            waitable(pid, false),
+            None,
             "the wait reaped the child {pid}"
         );
         let ended = child.try_wait().expect("the kept status reads");
