@@ -46,7 +46,11 @@ struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
 
 impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     fn now(&mut self) -> Result<u64, Cut> {
-        (self.clock)().ok_or_else(|| Cut::new("clock"))
+        let at = (self.clock)().ok_or_else(|| Cut::new("clock"))?;
+        if at >= self.plan.limit_us {
+            return Err(Cut::new("limit"));
+        }
+        Ok(at)
     }
 
     fn open<'s>(
@@ -67,10 +71,10 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     ) -> Result<(Tenure<'s, 'a, R::Disk>, T), Cut> {
         match read {
             Ok(read) => Ok((tenure, read)),
-            Err(cut) => {
-                let _ = stop(self.rig, tenure);
-                Err(cut)
-            }
+            Err(cut) => Err(match stop(self.rig, tenure) {
+                Ok(()) => cut,
+                Err(stop) => Cut::new(format!("{}; stop {}", cut.what, stop.what)),
+            }),
         }
     }
 
@@ -105,7 +109,12 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             bounds,
             &mut taken,
         );
-        let ran = ran.and_then(|()| self.now());
+        let ran = ran.and_then(|()| self.now()).and_then(|end_us| {
+            if end_us >= bounds.cut_us {
+                return Err(Cut::new(bounds.cut));
+            }
+            Ok(end_us)
+        });
         samples.rows(&taken);
         self.live(tenure, ran)
     }
@@ -211,7 +220,8 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             samples,
         )?;
         samples.end(end_us);
-        stop(self.rig, tenure)
+        stop(self.rig, tenure)?;
+        self.now().map(|_| ())
     }
 }
 

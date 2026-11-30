@@ -107,11 +107,19 @@ pub(crate) fn run(
                 break;
             }
             let row = row_at(mode, rows, next);
+            if let (Mode::Open { begin_us }, Some(row)) = (mode, row)
+                && (row
+                    .offset_us
+                    .and_then(|offset| begin_us.checked_add(offset)))
+                .is_none()
+            {
+                return Err(Cut::new("a row past the clock"));
+            }
             let due = |row: &Row| match mode {
                 Mode::Closed { .. } => Some(None),
                 Mode::Open { begin_us } => begin_us
                     .checked_add(row.offset_us?)
-                    .filter(|&due| due <= at && bounds.until_us.is_none_or(|until| due < until))
+                    .filter(|&due| due <= at)
                     .map(Some),
             };
             let (intended, request) = if let Some((intended, fill)) = answers.pop_front() {
@@ -132,7 +140,13 @@ pub(crate) fn run(
             ids += 1;
             started += 1;
             match ops.start(id, request) {
-                Some(outcome) => finish(flight, outcome, now()?, &mut answers),
+                Some(outcome) => {
+                    let end_us = now()?;
+                    finish(flight, outcome, end_us, &mut answers);
+                    if end_us >= bounds.cut_us {
+                        return Err(Cut::new(bounds.cut));
+                    }
+                }
                 None => flights.push(flight),
             }
         }
@@ -147,6 +161,9 @@ pub(crate) fn run(
                 return Err(Cut::new("an unknown operation ended"));
             };
             finish(flights.swap_remove(at), outcome, end_us, &mut answers);
+        }
+        if end_us >= bounds.cut_us {
+            return Err(Cut::new(bounds.cut));
         }
     }
 }

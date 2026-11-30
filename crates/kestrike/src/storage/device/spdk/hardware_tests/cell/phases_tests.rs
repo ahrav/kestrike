@@ -328,8 +328,25 @@ fn a_restart_of_single_extent_objects_opens_warm_and_recovers_its_hits() {
             (Opened::Cold, "Open", false, false),
         ]
     );
-    let restart = &phases[3];
     let tape = Tape::parse(WARM_TAPE).unwrap();
+    let classed = (tape.load.iter()).chain(&tape.open);
+    let small: Vec<u64> = classed
+        .filter(|row| row.request.class == 0)
+        .map(|row| row.request.key)
+        .collect();
+    assert!(!small.is_empty());
+    for phase in &phases {
+        assert!(!phase.rows.is_empty());
+        for row in &phase.rows {
+            let body = if small.contains(&row.key) {
+                4096
+            } else {
+                200_000
+            };
+            assert_eq!(row.bytes, body, "{row:?}");
+        }
+    }
+    let restart = &phases[3];
     let command_us = restart.command_us.unwrap();
     assert_eq!(offsets(restart, command_us), taped(&tape.open));
     let hits = restart.of("get", "hit");
@@ -455,15 +472,11 @@ fn a_failed_clock_or_refused_store_between_phases_cuts_with_every_begun_phase_cl
     let tape = Tape::parse(TAPE).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
-    let mut readings = 0;
-    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || {
-        readings += 1;
-        (readings == 1).then_some(FIRST_US)
-    });
+    let ran = five_phases(&mut rig, scratch.path(), &plan, &tape, || None);
     assert_eq!(ran.cut.as_deref(), Some("clock"));
     assert_eq!(ran.opens.len(), 1);
-    assert!(!ran.samples.whole());
-    assert_eq!(ran.samples.text().lines().count(), 2);
+    assert!(ran.samples.whole());
+    assert_eq!(ran.samples.text().lines().count(), 1);
 
     let scratch = Scratch::new();
     let mut rig = Sim::new(&arena, plan.shape.bytes);

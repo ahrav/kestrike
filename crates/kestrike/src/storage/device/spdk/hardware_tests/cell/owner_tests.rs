@@ -276,8 +276,24 @@ fn an_owner_file_of_another_device_opens_cold_as_the_fallback() {
         ),
         (file.line().replace("\"form\":1", "\"form\":2"), "OwnerFile"),
         (format!("{} ", file.line()), "OwnerFile"),
-    ] {
-        state::publish(scratch.path(), state::OWNER, text.as_bytes()).unwrap();
+    ]
+    .map(|(text, label)| (text.into_bytes(), label))
+    .into_iter()
+    .chain([
+        (
+            file.line().replace("vol", "v\u{0}l").into_bytes(),
+            "OwnerFile",
+        ),
+        (vec![b' '; state::OWNER_LIMIT + 1], "OwnerFile"),
+    ]) {
+        let text = if text.contains(&0) {
+            text.iter()
+                .map(|&byte| if byte == 0 { 0xff } else { byte })
+                .collect()
+        } else {
+            text
+        };
+        state::publish(scratch.path(), state::OWNER, &text).unwrap();
         let storages = Storages::default();
         let (record, tenure) = opened(&mut rig, scratch.path(), &storages);
         assert_eq!(
@@ -354,6 +370,15 @@ fn an_invalidation_is_acknowledged_and_zeroing_leaves_no_saved_state() {
     assert!(rig.media.borrow()[..prefix].iter().any(|&byte| byte != 0));
     let payload = rig.media.borrow()[prefix..].to_vec();
     assert!(payload.iter().any(|&byte| byte != 0));
+
+    let whole = rig.media.borrow().to_vec();
+    for bytes in [prefix as u64, prefix as u64 + 1, 0] {
+        let short = Shape { bytes, ..shape() };
+        assert!(zero(&mut rig, scratch.path(), &short).is_err(), "{bytes}");
+        assert!(rig.media.borrow()[..] == whole[..], "{bytes}");
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        assert!(owner.is_some() && store.is_dir(), "{bytes}");
+    }
 
     zero(&mut rig, scratch.path(), &shape()).unwrap();
     assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));
