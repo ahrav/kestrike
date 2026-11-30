@@ -31,6 +31,7 @@ pub mod host_stop_controller;
 pub mod json;
 #[cfg(target_os = "linux")]
 pub mod links;
+pub mod measure;
 #[cfg(target_os = "linux")]
 pub mod measurement_frame;
 #[cfg(target_os = "linux")]
@@ -45,6 +46,8 @@ pub mod plants;
 pub mod process;
 pub mod production_text;
 pub mod python;
+#[cfg(target_os = "linux")]
+pub mod recovery_packages;
 pub mod red_green;
 #[cfg(test)]
 mod restart;

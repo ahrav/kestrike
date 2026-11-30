@@ -350,7 +350,9 @@ pub(crate) enum Plant {
     UnrefusedHold,
     /// The zone loop's QUORUM-PREMISE counts hosts that read `Lost` among a standby's possible probers
     /// (`zone_loop::plan::LOST_PROBERS_COUNTED`) for the whole run, so its status names no `quorum-unreachable`
-    /// blocker for a lost owner whose standby cannot gather a quorum. The plant counts as planted for the whole run.
+    /// blocker for a lost owner whose standby cannot gather a quorum. The plant counts as planted for the whole run of
+    /// a fleet that runs a reconciler; a fleet that runs none runs no zone loop, so nothing reads the control and the
+    /// plant changes nothing.
     LostProbersCounted,
     /// The held process of the shard at the index publishes its `Held` entry with no recovery attempt, so no row that
     /// reads the entry's recovery fires for it.
@@ -1442,7 +1444,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v75-captured-fill-sweep";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v78-boundary-records-hold-healed";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2674,7 +2676,9 @@ struct Cell {
     blocker: Option<crate::failover::zone_loop::status::Blocker>,
     /// The state of the volume the cell runs, as the injector set it.
     device: volumes::Device,
-    /// The members whose restart or takeover held at a device step of the cell's volume.
+    /// The members whose restart or takeover held at a device step of the cell's volume: with a refusal other than
+    /// `RecordedHolder` over a stalled or lost volume, or with no refusal while its fencer kept a command
+    /// ([`Fleet::held`]).
     device_holds: BTreeSet<usize>,
     /// The windows of device errors in force on the cell's volume ([`Fleet::device_errors`]).
     erroring: u32,
@@ -3429,8 +3433,9 @@ struct Fleet<'c> {
     returning: std::collections::BTreeSet<(usize, usize)>,
     /// The processes that hold (`Exit::Held`) from a returned host's restart ([`Fleet::restart_returned`]), by cell
     /// and member. When the hold's rerun is queued ([`Fleet::rerun_held`]) the entry moves to `returning`, so
-    /// `returning` holds an entry only while a next incarnation is queued. A new hold of the same process replaces
-    /// the entry ([`Fleet::held`]).
+    /// `returning` holds an entry only while a next incarnation is queued. The restart a stall's end queues for the
+    /// record's owner ([`Fleet::restart_named`]) takes the entry and runs as the return's restart. A new hold of the
+    /// same process replaces the entry ([`Fleet::held`]).
     held_returns: std::collections::BTreeSet<(usize, usize)>,
     /// The entries of `refused` that a serving tenure's rerun (`Fleet::rerun`), a standby wait or a park's end
     /// queued, by cell and member, with the round that tenure, wait or park ended. The next incarnation's recovery
@@ -3447,12 +3452,16 @@ struct Fleet<'c> {
     /// commands again, with the round before that one ([`Fleet::rerun_held`]), and stays while its rerun finds no
     /// free tenure slot ([`Fleet::rerun_refused`]). The host loop runs the next incarnation from the round after
     /// that, as the process's supervisor starts it.
+    ///
+    /// A crash of the host, a new incarnation of the process and a replacement's first activation of the cell each
+    /// drop the entry (`Fleet::drop_queued`).
     refused: std::collections::BTreeMap<(usize, usize), (u64, bool)>,
     /// The cells whose named standby waits again as a standby, by that standby's member: `Fleet::retake` records the
     /// wait after the next incarnation of a takeover that ended `Rerun::Takeover`, and after each rerun of a refused
     /// restart. While the record still names the member standby of an owner other than its host and the cell holds
     /// no tenure, or only the tenure an open loss took from it, the host loop runs on, so the agent's next witness
-    /// reaches the wait; the agent sends one a window while the records name its target.
+    /// reaches the wait; the agent sends one a window while the records name its target. An entry whose host is
+    /// paused stays and holds no run open until the host resumes (`Fleet::retaking`).
     retakes: std::collections::BTreeMap<usize, usize>,
     /// The round `Fleet::retake` last recorded each cell's wait. `Fleet::unsent` reads it for the cells of
     /// [`Fleet::retakes`] alone.
@@ -5006,13 +5015,14 @@ impl<'c> Fleet<'c> {
 
     /// Publishes what the serving duties' control plane lists from now on: each zone double's volumes with their
     /// attachment records, or in a fleet with no zone double each cell's volume with its seeded attachments, and the
-    /// members inside an outage window of the fault script's current round.
+    /// members inside an outage window of the fault script's current round. The members are the topology's, so the
+    /// set agrees with [`HostOut`] for a tenure's holder whether or not the hosts have started.
     fn publish_listings(&self) {
         use crate::failover::attachments::Unlisted;
         let out: BTreeSet<u32> = match self.config.scenario.hosted() {
             true => {
                 let faults = self.faults.store.borrow();
-                (0..self.hosts.len() as u32)
+                (0..self.topology.members.len() as u32)
                     .filter(|&member| faults.out(member))
                     .collect()
             }
@@ -5483,12 +5493,13 @@ impl<'c> Fleet<'c> {
             crashes: self.crashes,
             rounds: self.round,
             reconciled: self.reconciled,
-            // `AckOnUnknown` counts as planted from the first unknown reply to a duty coverage write, an agent
-            // mutant from the first agent decision its hook changed, and `IgnoredShare` from the first charge the
-            // armed bypass admitted above its room.
+            // `LostProbersCounted` counts as planted where a reconciler runs the zone loop that reads its control,
+            // `AckOnUnknown` from the first unknown reply to a duty coverage write, an agent mutant from the first
+            // agent decision its hook changed, and `IgnoredShare` from the first charge the armed bypass admitted
+            // above its room.
             planted: self.planted
                 || self.uncommitted.get()
-                || self.config.planted(Plant::LostProbersCounted)
+                || (self.repairs() && self.config.planted(Plant::LostProbersCounted))
                 || (self.config.planted(Plant::AckOnUnknown)
                     && (self.duty_unknowns.borrow().iter())
                         .any(|(key, _)| matches!(key, Key::Page(..))))
@@ -6294,7 +6305,8 @@ pub(crate) type Runner = fn(&Config) -> Result<Report, Stopped>;
 ///
 /// # Errors
 ///
-/// The run's report lines when it earns no credit, and the replay's result when it differs from the run.
+/// The name, the root and the `Stopped` value when the run returns no report, the run's report lines when it earns
+/// no credit, and the name, the root and the replay's result when the replay stops or differs from the run.
 fn credited_replay(name: &str, config: &Config, first: Runner) -> Result<Report, String> {
     let root = config.root;
     let report = first(config).map_err(|stopped| format!("{name} root {root}: {stopped:?}"))?;
@@ -6320,7 +6332,8 @@ pub(crate) fn pins(only: Option<u64>) -> impl Iterator<Item = Pinned> {
 /// # Errors
 ///
 /// The pin's name and root with the `Stopped` value when a run returns no report, the run's report lines when
-/// it earns no credit, and the replay's result when it differs from the run.
+/// it earns no credit, and the pin's name and root with the replay's result when the replay stops or differs from
+/// the run.
 pub(crate) fn pinned_runs(only: Option<u64>, first: Runner) -> Result<Vec<String>, String> {
     let mut lines = Vec::new();
     for (name, config, root) in pins(only) {
@@ -6350,7 +6363,8 @@ pub(crate) const CRASH_TABLE_ROOT: u64 = 1;
 ///
 /// # Errors
 ///
-/// As [`pinned_runs`], for the first cell that earns no credit or replays to another report.
+/// As [`pinned_runs`], for the first cell that returns no report, earns no credit, or has a replay that stops or
+/// differs from its run.
 pub(crate) fn crash_table(
     root: u64,
     cells: &[reconcile::CrashCell],
