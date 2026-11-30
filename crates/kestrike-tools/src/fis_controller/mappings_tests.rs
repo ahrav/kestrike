@@ -1,6 +1,9 @@
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{
     LISTED_BYTES, LISTED_VALUES, MAPPINGS_BYTES, VOLUME_ID_BINDINGS, fill, read_closing, record,
@@ -81,8 +84,9 @@ fn an_interrupted_metadata_read_of_the_mappings_file_is_tried_again() {
 }
 
 /// `read_closing` checks the open descriptor's metadata before and after reading the bytes.
-/// `read_closing` returns `EBUSY` if the file size or modification time differs between the two
-/// checks.
+/// `read_closing` returns an error if the file size, modification time or change time differs
+/// between the two checks. The last rewrite keeps the size and the modification time, so its
+/// refusal rests on the change time alone.
 #[test]
 fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let scratch = scratch();
@@ -133,6 +137,51 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
         got, changed,
         "the same size under another modification time"
     );
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let local = String::from_utf8_lossy(EBS)
+        .replace("1d0f:8061", "1d0f:cd01")
+        .into_bytes();
+    assert_eq!(local.len(), EBS.len());
+    let mut asked = 0;
+    let restored = |file: &fs::File| {
+        asked += 1;
+        if asked == 2 {
+            let first = file.metadata()?;
+            fs::write(&path, &local)?;
+            let writer = fs::OpenOptions::new().write(true).open(&path)?;
+            let limit = Instant::now() + Duration::from_secs(10);
+            loop {
+                writer.set_modified(first.modified()?)?;
+                let now = file.metadata()?;
+                assert_eq!(
+                    (now.len(), now.mtime(), now.mtime_nsec()),
+                    (first.len(), first.mtime(), first.mtime_nsec()),
+                    "the rewrite keeps the size and the modification time"
+                );
+                if (now.ctime(), now.ctime_nsec()) != (first.ctime(), first.ctime_nsec()) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < limit,
+                    "the change time moves within ten seconds of the first write"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        file.metadata()
+    };
+    let got = read_closing(&path, restored, close).map_err(|error| error.to_string());
+    assert_eq!(
+        got, changed,
+        "the same size and modification time under another change time"
+    );
+    assert_eq!(asked, 2);
+    assert_eq!(
+        fs::read(&path).expect("the mappings file reads"),
+        local,
+        "the refused read left the rewritten bytes"
+    );
+    fs::write(&path, EBS).expect("the mappings file is written");
     let read = read_closing(&path, fs::File::metadata, close).expect("an unchanged file reads");
     assert_eq!(read, EBS);
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
