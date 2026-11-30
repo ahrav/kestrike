@@ -416,7 +416,7 @@ fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
 fn a_usage_fault_exits_2_with_no_output() {
     let workload = golden("workload.json");
     let workload = workload.to_str().expect("UTF-8");
-    let cases: [&[&str]; 14] = [
+    let cases: [&[&str]; 17] = [
         &[],
         &["fio-job", "--workload", workload, "--seed", SEED],
         &["tape", "--workload", workload],
@@ -455,6 +455,9 @@ fn a_usage_fault_exits_2_with_no_output() {
         &["tape", "--workload", workload, "--seed", ""],
         &["tape", &format!("--workload={workload}"), "--seed", SEED],
         &["tape", "--seed", SEED, "--workload", "--seed"],
+        &["tape", "extra", "--workload", workload, "--seed", SEED],
+        &["tape", "--workload", workload, "--seed", SEED, "extra"],
+        &["--workload", workload, "--seed", SEED],
     ];
     for args in cases {
         let run = tool(args);
@@ -542,6 +545,14 @@ fn dependencies(manifest: &str) -> Result<Vec<String>, String> {
 const KEYWORDS: [&str; 22] = [
     "as", "break", "const", "continue", "dyn", "else", "for", "if", "impl", "in", "let", "loop",
     "match", "move", "mut", "pub", "ref", "return", "static", "use", "where", "while",
+];
+
+/// `MACROS` lists the `std` macros and the module's `accessors` macro that `scan` permits by name.
+#[rustfmt::skip]
+const MACROS: [&str; 21] = [
+    "accessors", "assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq",
+    "debug_assert_ne", "eprint", "eprintln", "format", "format_args", "matches", "panic", "print",
+    "println", "todo", "unimplemented", "unreachable", "vec", "write", "writeln",
 ];
 
 /// The seal's cases read the tokens of the sealed files through `scan` and the impl headers of the
@@ -635,6 +646,14 @@ fn scan(text: &str, file: &str, modules: &[String], outside: &[String]) -> Resul
                     word(predicate) != "(test)"
                 }
                 "tt" | "path" if word(before) == ":" && word(step(before, -2)) == "$" => true,
+                "extern" => true,
+                name if word(after) == "!"
+                    && !KEYWORDS.contains(&name)
+                    && step(after, 1)
+                        .is_some_and(|next| matches!(entries[next].kind(), Kind::Group { .. })) =>
+                {
+                    !MACROS.contains(&name)
+                }
                 "mod" if word(step(after, 1)) == ";" => {
                     let name = word(after);
                     let listed = file == "mod.rs" && modules.iter().any(|module| module == name);
@@ -692,6 +711,11 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         .map(|path| file(path).trim_end_matches(".rs").to_owned())
         .collect();
     let scanned = |text: &str, name: &str| scan(text, name, &modules, &outside);
+    let own = String::from_utf8(read(&package().join("src/measure/mod.rs"))).expect("UTF-8");
+    assert!(
+        own.contains("macro_rules! accessors {"),
+        "mod.rs defines accessors"
+    );
     for path in &paths {
         let text = String::from_utf8(read(&top.join(path))).expect("UTF-8");
         assert_eq!(scanned(&text, &file(path)), Ok(()), "{path}");
@@ -764,6 +788,11 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
         "use ::std::io::Write;",
         "let x = ::std::io::stdout();",
         "fn f<T>() where ::std::io::Stdout: Sized {}",
+        "unsafe extern \"C\" {\n    safe fn getpid() -> i32;\n}",
+        "extern \"C\" fn callback() {}",
+        "let digest = outside_digest!(bytes);",
+        "tools!(tape);",
+        "let home = env!(\"HOME\");",
     ] {
         assert!(rust_tokens::read(planted).is_ok(), "{planted} lexes");
         assert!(scanned(planted, "tape.rs").is_err(), "{planted}");
@@ -786,6 +815,10 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
     for visible in [
         "let tested = cfg!(test);",
+        "accessors!(copied {} borrowed {});",
+        "let rows = vec![format!(\"{}\", 1)];",
+        "if !(a && b) { return !(c); }",
+        "let differs = a != (b);",
         "macro_rules! typed { ($value:expr, $kind:ty) => { $value as $kind } }",
         "pub(crate) fn f() {}",
         "pub(crate) const N: u64 = 1;",

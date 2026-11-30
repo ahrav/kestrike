@@ -94,6 +94,17 @@ fn weights_whose_sum_passes_2_to_the_64_read() {
     assert_eq!(workload.weights(), [u64::MAX, 1]);
 }
 
+#[test]
+fn large_object_bytes_names_any_one_of_object_bytes() {
+    let text = changed(
+        "\"large_object_bytes\":65536",
+        "\"large_object_bytes\":4096",
+    );
+    let workload = Workload::read(text.as_bytes()).expect("the first class reads as the large one");
+    assert_eq!(workload.object_bytes(), [4096, 65536]);
+    assert_eq!(workload.large_object_bytes(), 4096);
+}
+
 /// `miss_share` uses 10^d as its denominator, where d counts fractional digits, including trailing
 /// zeros.
 #[test]
