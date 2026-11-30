@@ -354,6 +354,35 @@ fn a_state_directory_under_a_shared_parent_refuses_before_the_store() {
     fs::remove_dir(&parent).unwrap();
 }
 
+#[test]
+fn a_volume_id_that_does_not_parse_refuses_before_the_store_directory_is_created() {
+    let state = state("volume-id");
+    let mut lock = lock(&state);
+    let store = |state: &Path| {
+        fs::symlink_metadata(state.join(STORE_DIR))
+            .map(|meta| meta.is_dir())
+            .map_err(|error| error.kind())
+    };
+    let mut wrong = Vec::new();
+    for volume in ["", "vol-", "vol-0G", "vol0a", "vol-0123456789abcdef01"] {
+        let refused = volume_session(&mut lock, volume).map(|session| session.get());
+        let left = store(&state);
+        if refused != Err("soak store: the mappings' volume ID".to_owned())
+            || left != Err(io::ErrorKind::NotFound)
+        {
+            wrong.push(format!(
+                "{volume:?}: {refused:?}, the store path reads {left:?}"
+            ));
+        }
+    }
+    let first = volume_session(&mut lock, "vol-0a").map(|session| session.epoch().get());
+    let made = store(&state);
+    drop(lock);
+    remove(&state);
+    assert_eq!(wrong, Vec::<String>::new());
+    assert_eq!((first, made), (Ok(2), Ok(true)));
+}
+
 /// A FIFO, a symbolic link or a file past the load limit in the watermark's place refuses the run, the FIFO
 /// without blocking, and the shard record keeps its bytes.
 #[test]
