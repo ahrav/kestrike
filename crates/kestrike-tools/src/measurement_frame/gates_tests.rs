@@ -857,7 +857,11 @@ fn chained(beside: bool, count: usize) -> (Vec<(String, &'static str)>, String) 
     }
     let (levels, name) = (
         (count - 2) / 2,
-        if count.is_multiple_of(2) { "y.rs" } else { "helper.rs" },
+        if count.is_multiple_of(2) {
+            "y.rs"
+        } else {
+            "helper.rs"
+        },
     );
     files.push(("src/lib.rs".to_owned(), "mod y;\n"));
     for level in 0..=levels {
