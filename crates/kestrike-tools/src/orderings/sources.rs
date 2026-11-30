@@ -1542,6 +1542,9 @@ pub struct References {
     bindings: BTreeMap<Text, Value>,
     kernels: BTreeMap<String, String>,
     messages: BTreeMap<String, Vec<String>>,
+    /// The kernel package's texts as [`kernel_sources`] returns them.
+    pub(super) sources: BTreeMap<String, String>,
+    pub(super) unproven: Vec<(Text, Option<Value>)>,
 }
 
 impl References {
@@ -1698,15 +1701,25 @@ pub fn references(
         })
         .collect();
     let kernels = sources
-        .into_iter()
-        .map(|(path, text)| (path, newlines(text)))
+        .iter()
+        .map(|(path, text)| (path.clone(), newlines(text.clone())))
         .collect();
+    let unproven = cases
+        .iter()
+        .filter(|(name, _)| !positive[1].contains(*name))
+        .map(|&(name, case)| {
+            let file = lookup(&Member::Value(case), "file", "a GenMC case")?.cloned();
+            Ok((name.clone(), file))
+        })
+        .collect::<Result<_, ReferenceError>>()?;
     Ok(References {
         positive,
         twins: [controls, violations, sometimes],
         bindings,
         kernels,
         messages,
+        sources,
+        unproven,
     })
 }
 

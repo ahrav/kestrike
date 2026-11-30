@@ -50,8 +50,8 @@ pub(crate) const RECONCILER: Site = Site {
 /// each running reconciler, or one idle candidate when the round has none. The decision is forced to its first
 /// candidate, so it changes no step; a replay whose round holds another set of runnable actors refuses it before any
 /// actor of that round steps. The owner processes a host runs beside its serving tenures are not candidates: a
-/// standby's or an unnamed host's wait, and every owner process the host loop runs between rounds (a queued takeover,
-/// restart or rerun, a fresh activation).
+/// standby's, an unnamed host's or a park's wait, and every owner process the host loop runs between rounds (a queued
+/// takeover, restart or rerun, a fresh activation).
 pub(crate) const ACTORS: Site = Site {
     domain: Domain::Workload,
     actor: SCHEDULE,

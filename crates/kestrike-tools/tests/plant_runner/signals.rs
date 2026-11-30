@@ -49,6 +49,7 @@ const SENT: &str = "sent";
 
 /// `role` is this test executable started again for the test `name` alone, with [`WINDOW`] holding the
 /// name, in `cwd` with `env` as its whole environment.
+/// The caller adds the start token with `Start::of` before it starts the command.
 fn role(name: &str, cwd: &Path, env: &[(OsString, OsString)]) -> Command {
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
     defaults(&mut command);
@@ -77,6 +78,7 @@ fn start_window(name: &str, cwd: &Path, env: &[(OsString, OsString)]) -> String 
 
 /// `start_role` is [`start_window`]; with `group` the run leads a process group of its own, so a signal
 /// sent to its group reaches no process outside the run. Both of the run's streams are captured.
+/// The case fails unless the run claimed the token that `Start::of` made for it.
 fn start_role(name: &str, cwd: &Path, env: &[(OsString, OsString)], group: bool) -> String {
     let mut command = role(name, cwd, env);
     if group {
@@ -517,8 +519,8 @@ fn orphaned_stand_ins() {
     orphaned(&row(&place, "late"), true);
 }
 
-/// Whether this process is the one a case started for `name` alone: [`WINDOW`] holds the name, and the
-/// arguments run that test and no other.
+/// Whether this process claimed the start token that [`STARTED`] names.
+/// A claiming process panics unless [`WINDOW`] holds `name` and its arguments hold `--exact` and `name`.
 fn plays(name: &str) -> bool {
     if started_again(STARTED).is_none() {
         return false;

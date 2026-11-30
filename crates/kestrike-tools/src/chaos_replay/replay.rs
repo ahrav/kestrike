@@ -127,7 +127,7 @@ pub(super) fn unopened(scratch: &Path, unheld: &Unheld, interrupt: &Interrupt) -
     let sentence = match unheld {
         Unheld::Unopened(error) => {
             if fs::symlink_metadata(scratch).is_ok_and(|status| own(&status)) {
-                let _ = removed(scratch);
+                let _ = fs::remove_dir(scratch);
             }
             format!(
                 "the scratch tree {} cannot be read: {error}",
