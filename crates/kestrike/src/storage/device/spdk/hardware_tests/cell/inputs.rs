@@ -150,6 +150,8 @@ const KIND_MAX_BYTES: usize = 32;
 const WEIGHT_SUM_MAX: u64 = 1 << 32;
 const VOLUME_GIB_LIMIT: u64 = 1 << 20;
 const MEASURE_ROWS_MAX: u64 = 1 << 25;
+const TAPE_ROW_BYTES: u64 = 64;
+const TAPE_HEAD_BYTES: u64 = 4096;
 
 #[derive(Debug)]
 pub(crate) struct Workload {
@@ -317,6 +319,17 @@ impl Workload {
             restart_span_s,
             refill_cap_s,
         })
+    }
+
+    pub(crate) fn tape_bytes(&self) -> u64 {
+        let open =
+            (self.requests_per_second).saturating_mul(self.steady_s.max(self.restart_span_s));
+        let rows = self
+            .population_objects
+            .saturating_mul(2)
+            .saturating_add(open);
+        rows.saturating_mul(TAPE_ROW_BYTES)
+            .saturating_add(TAPE_HEAD_BYTES)
     }
 
     pub(crate) fn volume_bytes(&self) -> u64 {

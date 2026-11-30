@@ -1,6 +1,66 @@
 //! `relayed` preserves the judge's printed `MEASURE` lines byte for byte.
 
-use super::tools::relayed;
+use std::ffi::OsStr;
+
+use super::inputs::Workload;
+use super::measure_tests::{WORKLOAD, clock, inputs, stand_in};
+use super::owner_tests::Scratch;
+use super::phases_tests::TAPE;
+use super::tape::Tape;
+use super::tools::{relayed, taped, tool};
+
+fn staged(scratch: &Scratch) -> Vec<String> {
+    let entries = std::fs::read_dir(scratch.path()).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.starts_with('.')).collect()
+}
+
+#[test]
+fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let run = |body: &str, budget: u64, limit: u64| {
+        stand_in(&inputs, body);
+        tool(&inputs, &words, ("cell-out", budget), (&mut clock(), limit))
+    };
+    assert_eq!(
+        run("printf 0123456789", 10, u64::MAX),
+        Ok((0, "0123456789".to_owned()))
+    );
+    let over = Err("cell-out: printed more than 9 bytes".to_owned());
+    assert_eq!(run("printf 0123456789", 9, u64::MAX), over);
+    let pid = scratch.path().join("pid");
+    let endless = format!(
+        "echo $$ > {}; while :; do echo 0123456789; done",
+        pid.display()
+    );
+    let over = Err("cell-out: printed more than 4096 bytes".to_owned());
+    assert_eq!(run(&endless, 4096, 100_000), over);
+    let child = std::fs::read_to_string(&pid).unwrap();
+    let gone = !std::path::Path::new(&format!("/proc/{}", child.trim())).exists();
+    assert!(gone, "{child}");
+    assert_eq!(staged(&scratch), Vec::<String>::new());
+    let kept = std::fs::read_to_string(scratch.path().join("cell-out")).unwrap();
+    assert_eq!(kept, "0123456789");
+}
+
+#[test]
+fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    assert_eq!(workload.tape_bytes(), 4096 + 64 * (8 + 9 + 8));
+    assert!(TAPE.len() as u64 <= workload.tape_bytes());
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
+    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    let digest = Tape::parse(TAPE).unwrap().header.workload_sha256;
+    let run = |budget: u64| taped(&inputs, ("made", &digest), budget, (&mut clock(), u64::MAX));
+    assert_eq!(run(TAPE.len() as u64), Ok(Tape::parse(TAPE).unwrap()));
+    let short = TAPE.len() as u64 - 1;
+    let over = format!("cell-tape: printed more than {short} bytes");
+    assert_eq!(run(short), Err(over));
+}
 
 fn line(target: &str, value: &str, low: &str, high: &str) -> String {
     format!(

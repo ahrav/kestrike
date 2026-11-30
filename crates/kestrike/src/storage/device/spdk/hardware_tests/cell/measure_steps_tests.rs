@@ -181,7 +181,7 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
         }
         Some(if calls > 2 { 20 } else { 1 })
     };
-    let ended = tool(&inputs, &[], STAGED, (&mut clock, 20)).unwrap_err();
+    let ended = tool(&inputs, &[], (STAGED, 1 << 20), (&mut clock, 20)).unwrap_err();
     assert!(ended.contains("at or past the limit"), "{ended}");
     assert!(!scratch.path().join(STAGED).exists());
     std::fs::remove_file(scratch.path().join("words")).unwrap();
@@ -342,7 +342,12 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
     let workload = Tape::parse(TAPE).unwrap().header.workload_sha256;
-    let tape = taped(&inputs, ("made", &workload), (&mut clock(), u64::MAX));
+    let tape = taped(
+        &inputs,
+        ("made", &workload),
+        1 << 20,
+        (&mut clock(), u64::MAX),
+    );
     assert_eq!(tape, Ok(Tape::parse(TAPE).unwrap()));
     drop(held);
 

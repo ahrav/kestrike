@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -18,6 +18,7 @@ use super::tape::Tape;
 pub(crate) const TAPE: &str = "cell-tape";
 pub(crate) const MEASURES: &str = "cell-measures";
 const POLL: Duration = Duration::from_millis(5);
+pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
 
 pub(crate) type Clock<'c> = (&'c mut dyn FnMut() -> Option<u64>, u64);
 
@@ -39,29 +40,32 @@ pub(crate) fn sha256_of(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-/// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output, which is published as the state directory's file `name`. A child still running when the clock reaches the limit is killed and reaped.
+/// Runs `inputs.tools` with `inputs.top` and `words`, and returns its exit code with its standard output, which is published as the state directory's file `name`. A child still running when the clock reaches the limit, or whose output passes `budget` bytes, is killed and reaped.
 pub(crate) fn tool(
     inputs: &Inputs,
     words: &[&OsStr],
-    name: &str,
+    (name, budget): (&str, u64),
     (clock, limit_us): Clock<'_>,
 ) -> Result<(i32, String), String> {
     let first = clock();
     if !first.is_some_and(|now| now < limit_us) {
         return Err(format!("{name}: the limit passed ahead of its start"));
     }
+    let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let over = || format!("{name}: printed more than {budget} bytes");
     let staged = inputs.state.join(format!(
         ".{name}.{}.{}.out",
         std::process::id(),
         first.unwrap_or(0)
     ));
-    let out = OpenOptions::new()
+    let mut stage = OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&staged)
-        .map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    let ended = (|| {
+        .map_err(failed)?;
+    let ended = stage.try_clone().map_err(failed).and_then(|out| {
         let mut child = Command::new(&inputs.tools)
             .arg(&inputs.top)
             .args(words)
@@ -70,27 +74,40 @@ pub(crate) fn tool(
             .spawn()
             .map_err(|error| format!("{}: {:?}", inputs.tools.display(), error.kind()))?;
         loop {
+            let within = (stage.metadata()).is_ok_and(|meta| meta.len() <= budget);
             match child.try_wait() {
-                Ok(Some(status)) if clock().is_some_and(|now| now < limit_us) => {
+                Ok(Some(status)) if within && clock().is_some_and(|now| now < limit_us) => {
                     return status
                         .code()
                         .ok_or_else(|| format!("{name}: ended by a signal"));
                 }
-                Ok(Some(_)) => return Err(format!("{name}: ended at or past the limit")),
-                Ok(None) if clock().is_some_and(|now| now < limit_us) => std::thread::sleep(POLL),
+                Ok(Some(_)) if within => return Err(format!("{name}: ended at or past the limit")),
+                Ok(None) if within && clock().is_some_and(|now| now < limit_us) => {
+                    std::thread::sleep(POLL)
+                }
                 waited => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(format!("{name}: unfinished at the limit ({waited:?})"));
+                    return Err(match within {
+                        true => format!("{name}: unfinished at the limit ({waited:?})"),
+                        false => over(),
+                    });
                 }
             }
         }
-    })();
+    });
     let read = ended.and_then(|code| {
-        let bytes = fs::read(&staged).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+        let mut bytes = Vec::new();
+        stage.seek(SeekFrom::Start(0)).map_err(failed)?;
+        (&stage)
+            .take(budget.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+        if bytes.len() as u64 > budget {
+            return Err(over());
+        }
         let text = String::from_utf8(bytes).map_err(|_| format!("{name}: not UTF-8"))?;
-        state::publish(&inputs.state, name, text.as_bytes())
-            .map_err(|error| format!("{name}: {:?}", error.kind()))?;
+        state::publish(&inputs.state, name, text.as_bytes()).map_err(failed)?;
         Ok((code, text))
     });
     let _ = fs::remove_file(&staged);
@@ -100,6 +117,7 @@ pub(crate) fn tool(
 pub(crate) fn taped(
     inputs: &Inputs,
     (kind, workload_sha256): (&str, &str),
+    budget: u64,
     clock: Clock<'_>,
 ) -> Result<Tape, String> {
     let seed = inputs.seed.to_string();
@@ -111,7 +129,7 @@ pub(crate) fn taped(
         "--seed".as_ref(),
         seed.as_ref(),
     ];
-    let (code, text) = tool(inputs, &words, TAPE, clock)?;
+    let (code, text) = tool(inputs, &words, (TAPE, budget), clock)?;
     if code != 0 {
         return Err(format!("measure-tape exited {code}"));
     }
@@ -190,7 +208,7 @@ pub(crate) fn judged(
     if let Some(targets) = &inputs.targets {
         words.extend(["--targets".as_ref(), targets.as_os_str()]);
     }
-    let (code, text) = tool(inputs, &words, MEASURES, clock)?;
+    let (code, text) = tool(inputs, &words, (MEASURES, MEASURES_BYTES), clock)?;
     if code != 0 {
         return Err(format!("measure-judge exited {code}"));
     }

@@ -65,6 +65,8 @@ pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
     }
 }
 
+const ROOM: u64 = 1 << 20;
+
 fn digest() -> String {
     Tape::parse(TAPE).unwrap().header.workload_sha256
 }
@@ -266,7 +268,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
     let digest = digest();
-    let tape = taped(&inputs, ("made", &digest), (&mut clock(), u64::MAX)).unwrap();
+    let tape = taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX)).unwrap();
     assert_eq!(tape, Tape::parse(TAPE).unwrap());
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let expected = format!(
@@ -280,16 +282,16 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     );
 
     let other = "0".repeat(64);
-    assert!(taped(&inputs, ("made", &other), (&mut clock(), u64::MAX)).is_err());
-    assert!(taped(&inputs, ("ebs", &digest), (&mut clock(), u64::MAX)).is_err());
+    assert!(taped(&inputs, ("made", &other), ROOM, (&mut clock(), u64::MAX)).is_err());
+    assert!(taped(&inputs, ("ebs", &digest), ROOM, (&mut clock(), u64::MAX)).is_err());
     inputs.seed = 5;
-    assert!(taped(&inputs, ("made", &digest), (&mut clock(), u64::MAX)).is_err());
+    assert!(taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX)).is_err());
     inputs.seed = 6;
     stand_in(
         &inputs,
         &format!("cat {}/golden; exit 1", scratch.path().display()),
     );
-    let refused = taped(&inputs, ("made", &digest), (&mut clock(), u64::MAX));
+    let refused = taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX));
     assert_eq!(refused, Err("measure-tape exited 1".to_owned()));
     let pid = scratch.path().join("pid");
     stand_in(
@@ -302,7 +304,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         let written = std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'));
         Some(if written || polls > 20_000 { 20 } else { 0 })
     };
-    let unfinished = taped(&inputs, ("made", &digest), (&mut started, 20)).unwrap_err();
+    let unfinished = taped(&inputs, ("made", &digest), ROOM, (&mut started, 20)).unwrap_err();
     assert!(
         unfinished.contains("unfinished at the limit"),
         "{unfinished}"

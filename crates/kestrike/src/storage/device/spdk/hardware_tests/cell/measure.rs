@@ -709,6 +709,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tape = taped(
                 &inputs,
                 (&workload.kind, &workload_sha256),
+                workload.tape_bytes(),
                 (&mut now, limit_us),
             );
             let tape = tape.and_then(|tape| unchanged(&tools, &tools_sha256).map(|()| tape));
