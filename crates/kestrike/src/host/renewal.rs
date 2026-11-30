@@ -23,20 +23,6 @@ trait ShardRead {
     fn read_shard(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError>;
 }
 
-mod sealed {
-    pub trait Sealed {}
-
-    impl<'a, P: crate::storage::Platform, D: crate::storage::Disk, T: crate::net::Datagrams<'a>>
-        Sealed for crate::net::Owner<'_, 'a, '_, P, D, T>
-    {
-    }
-
-    impl<P: crate::storage::Platform, D: crate::storage::Disk> Sealed
-        for crate::storage::Volume<'_, '_, P, D>
-    {
-    }
-}
-
 impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
     fn read_shard(&mut self, shard: Shard) -> Result<Read<ShardRecord>, StoreError> {
         self.read(Key::Shard(shard))
@@ -44,7 +30,7 @@ impl<S: Store, L: WatermarkLog> ShardRead for Client<S, L> {
 }
 
 /// [`Renewal`] uses [`Tenancy`] to step a tenure's serving authority.
-pub trait Tenancy: sealed::Sealed {
+pub(crate) trait Tenancy {
     fn session(&self) -> &Session;
     fn basis(&self) -> Option<Basis>;
     fn state(&self) -> State;
@@ -137,7 +123,11 @@ impl<'c> Renewal<'c> {
     /// `read` returns the client error after applying the corresponding serving event: `StoreError::Unavailable`
     /// after `Event::ReadFailed`, `StoreError::Regression` after the withdrawal, and every other error after the
     /// window's close.
-    pub fn read(&mut self, tenancy: &mut impl Tenancy, now_us: u64) -> Result<(), StoreError> {
+    pub(crate) fn read(
+        &mut self,
+        tenancy: &mut impl Tenancy,
+        now_us: u64,
+    ) -> Result<(), StoreError> {
         if tenancy.basis() != Some(Basis::Record) {
             return Ok(());
         }
