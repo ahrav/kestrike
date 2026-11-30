@@ -31,8 +31,10 @@ Pull requests and pushes to `main` run, in dependency order:
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
 
-Receipt self-tests run in a pool of at most four processes, capped by the
-available CPUs; a failed worker or interrupted pool fails the check. Hardware
+Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
+runner's affinity mask. A CPU-time quota leaves that mask and the count as
+they are; `--workers` lowers the count. Each case may start child processes.
+A failed worker or interrupted pool fails the check. Hardware
 harness tests stay serial because their cancellation scenarios create
 independent process sessions. Pull requests and pushes run the hardware
 harness's mappings, host-fact, readiness, and stop-proof smoke checks; the
@@ -992,8 +994,8 @@ controller's seal of the collections and the marks, written by its `seal`
 once the run window has ended; the judge refuses a collected file,
 `coverage.json` or a mark whose bytes differ from the digest it names, a file
 it names that is missing, and a mark it does not name, except a
-`restoration.json` that ends no observation (dated at or after the run
-window's end plus `clock_error_seconds`), which `restore` may write after the
+`restoration.json` dated at or after the run window's end plus
+`clock_error_seconds`, which `restore` may write after the
 seal. An evidence directory without it is refused (exit 2). `origin.jsonl`, `provider.jsonl` and `blockers.jsonl` hold
 the observations `origin`, `provider` and `re-enrollment`; a `simulation`
 package names those its world lacks under `outside`, their files stand
@@ -1128,9 +1130,9 @@ stands in DIR, which the judge names by its last component and opens following n
                              window's end and each `coverage.json` span's `to`, `files` {file: sha256} for
                              `coverage.json`, each file `coverage.json` names and each other mark under `injection/`
                              that stood when the seal was written, the SHA-256 of its bytes. A named file that is
-                             missing, a mark it does not name (a `restoration.json` that ends no observation
-                             excepted) and a file whose bytes differ from its digest are refused, collected files
-                             before the marks and `coverage.json`. Required.
+                             missing, a mark it does not name (a `restoration.json` dated at or after the run window's
+                             end plus `clock_error_seconds` excepted) and a file whose bytes differ from its digest are
+                             refused, collected files before the marks and `coverage.json`. Required.
   records/<shard>.jsonl     one per package shard: each committed version of the shard record over both windows, in
                              commit order (times never decrease): {time, owner, standby, generation, volume, attempts}.
   records/receipts.jsonl    each replacement receipt: {time, shard, principal}.
@@ -1186,8 +1188,8 @@ span `coverage.json` names when the controller sealed it, that the run ran `revi
 `reviewed_sha256` names the operator's record. The seal binds each collected file, `coverage.json` and each mark that stood to the bytes the
 controller read after the run window's end: a row removed from a collection after the seal, with its count lowered to
 match, a span widened after it, or an abort or restoration mark removed, added or changed after it, changes what the
-seal names, and the judge refuses it. A restoration that ends no observation, dated at or after the run window's end
-plus `clock_error_seconds`, may stand unsealed. The seal itself is a file
+seal names, and the judge refuses it. A restoration dated at or after the run window's end plus
+`clock_error_seconds` may stand unsealed. The seal itself is a file
 of DIR, checked for shape: a seal removed and written again over changed files, by the controller or another writer,
 reads to the judge as the first one does. The record carries the seal's SHA-256 and time, and `seal` prints that digest.
 The inputs file of `readiness.py judge` pins the printed digest as GD-2's `seal_sha256`, outside DIR, and `judge`
@@ -1367,7 +1369,8 @@ window starts; a run window that is not a whole number of origin intervals, from
 MAX_INTERVALS; an owned shard with no witness key, or, with the reach met, a witness key of a shard the target did not
 own; a coverage entry missing, extra, backwards, with another line count or spanning past the seal's time; a seal
 missing, dated before the run window's end, leaving out `coverage.json`, a collected file or a mark that stands (a
-restoration that ends no observation excepted), naming a file that is missing or one outside them, or naming
+restoration dated at or after the run window's end plus `clock_error_seconds` excepted), naming a file that is missing
+or one outside them, or naming
 a digest other than its file's; a `hosts`, `shards` or `witness` list longer than its FLEET_BOUNDS bound, or
 a FLEET_BOUNDS file that cannot be read, is not UTF-8 or declares its constant other than once as `pub const NAME:
 usize = N;` (a CRLF read as LF) or as a value past a 64-bit `usize`; a `simulation`
@@ -1903,12 +1906,32 @@ require:
   `mkdir` of mode 0700, stopping where the name holds another entry. It
   refuses a scratch parent that belongs to another account than the effective
   user and root, and one that group or others can write without the sticky
-  bit, since such a user can rename the parent's entries. It holds the scratch
+  bit, since such a user can rename the parent's entries. It checks the
+  scratch parent itself and no directory above it. Another user can replace
+  the parent where that user owns a directory above it, where a directory
+  above it gives that user write access without the sticky bit, or where that
+  user owns a link on the parent's path, so name a scratch parent whose path
+  only the starter and root can replace. It holds the scratch
   tree it made open and requires a directory of the effective user with no
   group or other bit there, so the scratch parent must create directories that
   report that user and the mode 0700 the replay asks for: an NFS export that
   squashes root, a FAT or CIFS mount with a fixed owner and a mount with a
-  fixed mode are refused. The hook starts the image
+  fixed mode are refused. Where the fresh tree cannot be opened, the replay
+  tries to remove it by its name with `rmdir`, which takes an empty directory
+  alone, and only where the name holds a directory of the effective user with
+  group and other bits clear; it has no open directory to compare that name
+  with. Before the first judge starts it copies `chaos/` into the tree by the
+  tree's name. From then on it makes a receipt's directories and starts the
+  judge in the open directory, and it opens the judge's receipt by a lookup
+  that starts at the open directory and follows a link the judge left in the
+  tree. Two later steps act by the scratch tree's name after a comparison of
+  that name with the open directory: making a removed scratch tree again,
+  and removing the scratch tree when the replay ends. The comparison and the
+  step are two calls: between them a process that a judge left running can
+  remove the tree, and in a sticky shared parent another user can then take
+  its name. The replay holds a tree made again only when the effective user
+  owns it with group and other bits clear, and the removal then acts on the
+  other user's entry as far as the starter's permissions reach. The hook starts the image
   it runs itself, through `/proc/self/exe`, with the worktree as the binary's
   top, so the pushing checkout's build judges the tip's tree, whose receipts,
   runs, ledger and judge files stay the tip's. The row passes `TMPDIR` as the
