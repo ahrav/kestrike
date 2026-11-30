@@ -1217,9 +1217,10 @@ impl Fleet<'_> {
             };
             let cell = &self.cells[at];
             // A process whose inbox holds a nomination for the shard's active volume runs its period with the
-            // witness, in `Fleet::take_over`.
+            // witness, in `Fleet::take_over`, and one whose period holds the witness it read runs no other period.
             let inbox = (member, record.active);
-            if (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
+            let held = (self.held_witness).is_some_and(|((of, on, ..), _)| (of, on) == inbox);
+            if held || (self.nominated.iter()).any(|(of, on, ..)| (*of, *on) == inbox) {
                 continue;
             }
             let Some((pair, local)) = cell.local_of(member) else {

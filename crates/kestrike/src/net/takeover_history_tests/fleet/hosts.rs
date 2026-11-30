@@ -2246,13 +2246,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             format!("{} periods", log.lapsed_acted),
         ));
     }
-    // The run-wide checks above hold whatever the probers saw; the outcomes below assume the prober quorum.
-    if scenario.repairs() && recon.premise_failed {
-        return Err(Verdict::Unrun(PROBER_PREMISE));
-    }
     // The host health rule: in a stall scenario only a shard of a stalled volume, or of a host the script lost, may
     // change hands; a held process makes its host unhealthy only for a shard that names a standby elsewhere.
-    // A log with no stalled volume reads the scenario's stall witness missing instead.
+    // A log with no stalled volume reads the scenario's stall witness missing instead. A missing prober quorum blocks
+    // a takeover and moves no shard, so the rule holds whatever the probers saw.
     let stall_only = matches!(
         report.config.scenario,
         Scenario::Stall | Scenario::Impaired | Scenario::ImpairedBrief
@@ -2267,6 +2264,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     if stall_only && let Some(shard) = shards.filter(healthy).find(|&shard| moved(shard) > 0) {
         let at = format!("shard {shard} moved {} times", moved(shard));
         return Err(Verdict::Fail(HEALTHY_MOVED, at));
+    }
+    // The checks above hold whatever the probers saw; the outcomes below assume the prober quorum.
+    if scenario.repairs() && recon.premise_failed {
+        return Err(Verdict::Unrun(PROBER_PREMISE));
     }
     if volumes.made > volumes.lost.len() {
         let at = format!("{} volumes for {} lost", volumes.made, volumes.lost.len());
@@ -2646,14 +2647,18 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             });
             let mut witnesses = vec![(taken.len() >= 3, TAKEOVERS), (fault, DUTY_FAULT)];
             // The withdrawn tenure's owner shut down at its teardown, and the same host's next incarnation recovered
-            // the shard at the next attempt and swept it whole.
+            // the shard at the next attempt and swept it whole. The host is the one of the withdrawn tenure's own
+            // recovery, so a report with no recovery of that tenure reads the witness missing.
             let reran = faulted.is_some_and(|f| {
                 let next = super::Tenure {
                     a: f.tenure.a + 2,
                     ..f.tenure
                 };
                 let recoveries = &report.shards[DUTY_CELL].recoveries;
-                let host = recoveries.first().map(|first| first.host);
+                let withdrawn = recoveries
+                    .iter()
+                    .find(|recovery| recovery.tenure == f.tenure);
+                let host = withdrawn.map(|recovery| recovery.host);
                 report.duties.torn.contains(&(shard, f.tenure, true))
                     && recoveries.iter().any(|recovery| {
                         recovery.tenure == next
@@ -2787,11 +2792,14 @@ fn handed_off(report: &super::Report) -> Vec<(bool, &'static str)> {
     };
     let shard = handed.shard;
     let last = report.shards[shard as usize - 1].recoveries.last();
-    // The recovery is a later tenure than the outgoing one.
+    // The recovery is a later tenure than the one the transfer's record names, the outgoing generation at the
+    // attempt the transfer committed: the target serves from a bump of its own, and a designated host from its
+    // takeover's. A row that names no committed attempt names no such tenure.
+    let written = (handed.attempts).map(|attempts| (handed.tenure.g, u64::from(attempts) * 2));
     let full = |host: u64| {
         last.is_some_and(|last| {
             last.host.get() == host
-                && (last.tenure.g, last.tenure.a) > (handed.tenure.g, handed.tenure.a)
+                && written.is_some_and(|written| (last.tenure.g, last.tenure.a) > written)
                 && last
                     .sweep
                     .is_some_and(|(of, served)| of > 0 && of == served)
@@ -2967,7 +2975,10 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    fn boot_host(&mut self, member: usize) {
+    /// Boots `member`'s host with a new agent. That agent kept no nomination, so the witnesses the host's earlier
+    /// agent addressed its standby processes ([`Fleet::witnessed`]) are dropped: [`Fleet::unsent`] reads the running
+    /// agent's alone.
+    pub(super) fn boot_host(&mut self, member: usize) {
         let keys = self.agent_keys(member);
         let build = self.agent_build();
         let host = &mut self.hosts[member];
@@ -2994,6 +3005,7 @@ impl<'c> Fleet<'c> {
         }
         let host = &mut self.hosts[member];
         host.agent = Some(agent);
+        self.witnessed.retain(|&(of, _), _| of != member);
         self.restart_boot(member);
         self.list_instance(member, InstanceState::Running);
         self.read_records(member);
@@ -3999,6 +4011,11 @@ impl<'c> Fleet<'c> {
             host.inbox.clear();
             host.probes.clear();
             self.nominated.retain(|(of, ..)| *of != member);
+            // The crash ends the period that holds a witness with its process: the witness is dropped unread, and
+            // the hold with it, which stalls the run's first witness alone.
+            if (self.held_witness).is_some_and(|((of, ..), _)| of == member) {
+                (self.held_witness, self.witness_hold) = (None, None);
+            }
             self.list_instance(member, InstanceState::Stopped);
         }
         self.log.host_losses += 1;
@@ -4151,6 +4168,9 @@ impl<'c> Fleet<'c> {
             self.step_rises(live)?;
             self.boundary(live)?;
             self.episodes(live, slots)?;
+            // A park that ended in a turn of the steps above, or at a crash of its host, frees its slot before the
+            // rest of this pass reads or takes one.
+            self.free_unparked(slots);
             if let Some(refusal) = self.draw_refusal.take() {
                 return Err(Stopped::Choice(refusal));
             }
@@ -4160,9 +4180,11 @@ impl<'c> Fleet<'c> {
                 self.rerun_refused(live, slots, due)?;
                 continue;
             }
+            // A paused host's processes run nothing, so the period that holds a witness ends once its host runs.
             if let Some((held, since)) = self.held_witness
                 && let Some((rounds, _)) = self.witness_hold
                 && self.round >= since + rounds
+                && self.hosts[held.0].up != Up::Paused
             {
                 // The held witness's period runs with the hold still set, which tells it from every other period.
                 self.held_witness = None;
@@ -4173,11 +4195,14 @@ impl<'c> Fleet<'c> {
                 continue;
             }
             // The held witness has left the inbox: its period read it and has yet to read its clock. The witnesses
-            // the agent delivers meanwhile queue as new entries, and the stalled process reads none of them until
-            // the held one's period ends.
-            let holding = self.held_witness.is_some();
-            if !holding && let Some(entry) = self.nominated.pop_front() {
-                if self.witness_hold.is_some() {
+            // the agent delivers to that process meanwhile queue as new entries, and the stalled process reads none
+            // of them until the held one's period ends. An inbox is one process's own, so every other process reads
+            // its witnesses as they arrive.
+            let stalled = (self.held_witness).map(|((member, volume, ..), _)| (member, volume));
+            let next = (self.nominated.iter())
+                .position(|&(member, volume, ..)| Some((member, volume)) != stalled);
+            if let Some(entry) = next.and_then(|next| self.nominated.remove(next)) {
+                if self.witness_hold.is_some() && self.held_witness.is_none() {
                     self.held_witness = Some((entry, self.round));
                     continue;
                 }
@@ -4231,6 +4256,10 @@ impl<'c> Fleet<'c> {
             let settled = !self.repairs() || self.recon.settled;
             let rerun = self.rerun_due().is_some();
             let waits = self.retaking(live);
+            // A held witness keeps the loop open until its period ran. One that a paused host's period holds waits
+            // for the host's resume, as a paused host's queued rerun does, and keeps no loop open.
+            let holding = (self.held_witness)
+                .is_some_and(|((member, ..), _)| self.hosts[member].up != Up::Paused);
             if self.faults.settled()
                 && since >= quiet
                 && !due
@@ -4238,6 +4267,7 @@ impl<'c> Fleet<'c> {
                 && !rerun
                 && self.waves_settled()
                 && self.rises.is_empty()
+                && !holding
                 && !waits
                 && !self.refused_first()
                 && !self.fresh_first()
@@ -4269,9 +4299,13 @@ impl<'c> Fleet<'c> {
                 return Err(Stopped::Choice(refusal));
             }
         }
-        if let Some(refusal) = self.draw_refusal.take() {
-            return Err(Stopped::Choice(refusal));
-        }
+        // Every turn on the way to the loop's end takes its refusal: the loop's own turn above, and each turn of a
+        // drain inside `turns_while`. A refusal still pending here would end a refused run as one that ran.
+        assert!(
+            self.draw_refusal.is_none(),
+            "a refused decision is pending at the host loop's end: {:?}",
+            self.draw_refusal
+        );
         self.close_losses(live, true);
         self.last_boundary(live);
         Ok(())
@@ -4531,7 +4565,8 @@ impl<'c> Fleet<'c> {
     /// record still names its target, the standby still waits, and no witness followed in that many windows.
     /// `Fleet::turn` alone advances the round, after the agents' turns, so each round that passes is one window in
     /// which the agents turned. A standby that was never addressed a witness for the record's present target names
-    /// no cell, whatever witnesses for other targets it was addressed.
+    /// no cell, whatever witnesses for other targets it was addressed, and neither does one whose host booted since
+    /// the last such witness: the witnesses are its running agent's (`Fleet::boot_host`).
     pub(super) fn unsent(&self) -> Option<usize> {
         self.retakes.iter().find_map(|(&at, &member)| {
             let since = *self.retaken.get(&at)?;
@@ -4677,6 +4712,8 @@ impl<'c> Fleet<'c> {
         self.planted |= early;
         self.successive_arm(at, member);
         self.stale_report_answered(live, at);
+        // A park that ended in a turn of the wait above frees its slot before this period takes one.
+        self.free_unparked(slots);
         let ground = slots.take(member);
         let start = self.restart_start((at, member), true);
         // The period's client reaches the store as the host's owner process for the cell does. It keeps the records
@@ -5043,8 +5080,6 @@ impl<'c> Fleet<'c> {
             Some((eligible, self.swept))
         };
         self.planted |= share.owners != self.divisor(member);
-        // Under the limiter-bypass plant every charge of this recovery fitted its share window.
-        self.planted |= self.config.planted(Plant::IgnoredShare);
         let host = self.topology.members[member].host;
         let load = peak_bytes.max(read_bytes);
         (self.cells[at].charges).push(super::Charge { host, share, load });

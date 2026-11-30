@@ -152,6 +152,8 @@ mod host_tests;
 #[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
+mod park_tests;
+#[cfg(test)]
 mod planned_handoff_tests;
 #[cfg(test)]
 mod repair_tests;
@@ -237,7 +239,7 @@ pub(crate) enum Plant {
     UnchargedRead,
     /// Every recovery charge of the run fits its share window: storage's limiter bypass (`recovery::io_share`'s
     /// `IGNORE`, every charge fits) is armed on the run's thread. The plant applies to the whole run and ignores the
-    /// profile's index.
+    /// profile's index. It changes a run from the first charge the bypass admits above its room.
     IgnoredShare,
     /// A second loop under the census cap plus one runs beside the first. The plant applies to the whole run and
     /// ignores the profile's index.
@@ -299,7 +301,7 @@ pub(crate) enum Plant {
     /// In a host scenario every tenure of the host at the index publishes flat device and completion counters with
     /// one command pending, while the host stays healthy: the flat-progress gray owner.
     FlatProgress,
-    /// The host agents' detectors send each nomination once, at its publication, and re-send no kept nomination
+    /// The host agents send each nomination once, at its publication, and re-send no kept nomination
     /// (`host::agent`'s `published-only` mutant of NAMED-STANDBY). The plant ignores the profile's index.
     EmitOnce,
     /// The host agents' health rule reads a held or silent process unhealthy whether or not its shard names a
@@ -1427,7 +1429,7 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v69-rises-one-pass";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v70-bypassed-share";
 
 /// One tenure that restarted, loaded warm and opened its client session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2369,12 +2371,14 @@ impl Drop for LostProbersCounted {
 }
 
 /// Arms storage's limiter bypass (every recovery charge fits) on the calling thread for the life of the value when
-/// `on`, and disarms it when dropped, an unwound run included.
+/// `on`, and disarms it when dropped, an unwound run included. Arming clears the thread's record of a bypassed
+/// charge (`recovery::io_share`'s `BYPASSED`), so the run's report reads the charges of its own run.
 struct IgnoredShare(bool);
 
 impl IgnoredShare {
     fn set(on: bool) -> Self {
         if on {
+            crate::storage::BYPASSED_SHARE.with(|bypassed| bypassed.set(false));
             crate::storage::IGNORE_SHARE.with(|ignore| ignore.set(true));
         }
         Self(on)
@@ -3341,9 +3345,9 @@ struct Fleet<'c> {
     /// The round `Fleet::retake` last recorded each cell's wait. `Fleet::unsent` reads it for the cells of
     /// [`Fleet::retakes`] alone.
     retaken: std::collections::BTreeMap<usize, u64>,
-    /// The round an agent last addressed each standby process a witness for each target, by the process's member
-    /// and its shard. `Fleet::unsent` reads the record's present target against [`Fleet::retaken`] at the host
-    /// loop's horizon.
+    /// The round the member's running agent last addressed each standby process a witness for each target, by the
+    /// process's member and its shard; a boot of the member's host drops its entries. `Fleet::unsent` reads the
+    /// record's present target against [`Fleet::retaken`] at the host loop's horizon.
     witnessed:
         std::collections::BTreeMap<(usize, u32), Vec<(crate::failover::retire::Target, u64)>>,
     /// Whether the host loop runs a due rerun of [`Fleet::refused`] ahead of a queued takeover in the same pass: the
@@ -3374,7 +3378,9 @@ struct Fleet<'c> {
     park_unpublished: bool,
     /// The held witness: the entry the standby's period read out of its inbox, and the round of that read. The
     /// inbox holds no entry for its member and volume from then on, so `Fleet::deliver` queues a later witness
-    /// behind it and replaces nothing.
+    /// behind it and replaces nothing. The host loop stays open while a witness is held, the stalled process runs
+    /// no other period, and a crash of its host drops the witness unread and ends the hold. While its host is
+    /// paused the held period does not end and the host loop does not wait for it; it ends once the host runs.
     held_witness: Option<(
         (
             usize,
@@ -3395,7 +3401,8 @@ struct Fleet<'c> {
     /// tenure's last status as `Parked`; the slot of its torn-down tenure stays taken, and the park frees no slot when
     /// it ends.
     parks: Vec<handoff::Parked>,
-    /// The tenure slots of parks that ended since the host loop last ran, which it frees before its next step.
+    /// The tenure slots of parks that ended since the host loop last freed them ([`Fleet::free_unparked`]), which it
+    /// does before it next reads or takes a slot.
     unparked: Vec<usize>,
     /// The restart grace the ended-target handoff set on every agent, which an agent built later takes too.
     grace_us: Option<u64>,
@@ -3735,10 +3742,12 @@ impl<'c> Fleet<'c> {
         fleet.plant_records();
         fleet.plant_admission();
         // A tenure whose exit still awaits its teardown, on a host that stayed paused, closes uncounted: its exit
-        // judges it.
-        for (cell, serving) in fleet.cells.iter_mut().zip(&live) {
+        // judges it. A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
+        let rising: Vec<usize> = fleet.rises.iter().map(|rise| rise.at).collect();
+        for (at, (cell, serving)) in fleet.cells.iter_mut().zip(&live).enumerate() {
             if let Some(serving) = serving {
-                cell.close(serving, !awaits_teardown(serving));
+                let counted = !rising.contains(&at) && !awaits_teardown(serving);
+                cell.close(serving, counted);
             }
         }
         let slots = live.iter().skip(fleet.cells.len());
@@ -5347,14 +5356,17 @@ impl<'c> Fleet<'c> {
             crashes: self.crashes,
             rounds: self.round,
             reconciled: self.reconciled,
-            // `AckOnUnknown` counts as planted from the first unknown reply to a duty coverage write, and an agent
-            // mutant from the first agent decision its hook changed.
+            // `AckOnUnknown` counts as planted from the first unknown reply to a duty coverage write, an agent
+            // mutant from the first agent decision its hook changed, and `IgnoredShare` from the first charge the
+            // armed bypass admitted above its room.
             planted: self.planted
                 || self.uncommitted.get()
                 || self.config.planted(Plant::LostProbersCounted)
                 || (self.config.planted(Plant::AckOnUnknown)
                     && (self.duty_unknowns.borrow().iter())
                         .any(|(key, _)| matches!(key, Key::Page(..))))
+                || (self.config.planted(Plant::IgnoredShare)
+                    && crate::storage::BYPASSED_SHARE.with(std::cell::Cell::get))
                 || AgentPlant::fired(self.config),
             decisions,
             actor_turns: self.actor_turns,

@@ -2198,6 +2198,46 @@ fn a_standby_with_a_queued_nomination_runs_no_period_without_the_witness() {
     assert_eq!(waits(&fleet), expected);
 }
 
+/// A standby process whose period holds the witness it read out of its inbox (`Fleet::held_witness`) runs no
+/// other period until that one ends: while s4's standby holds a witness for s4's active volume,
+/// `Fleet::standby_waits` runs no period for it. The held period is one process's own: a witness the same host
+/// holds for s3's active volume, and one another host holds for s4's, hold back no period of s4's standby.
+#[test]
+fn a_standby_whose_period_holds_a_witness_runs_no_other_period_meanwhile() {
+    use crate::failover::detect::host::Revalidated;
+    use crate::failover::retire::Target;
+    let config = Config::host_loss(1);
+    let (mut fleet, _) = hosted(&config);
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let period = DUTY_VIEW_US / ROUND_US;
+    let at = hosts::DUTY_CELL;
+    let record = fleet.record_now(at);
+    let member = fleet.cells[at].placement.standby;
+    let other = (0..fleet.hosts.len()).find(|&of| of != member && of != fleet.cells[at].holder);
+    let other = other.expect("a host outside s4's pair");
+    let elsewhere = fleet.record_now(3).active;
+    assert_ne!(elsewhere, record.active);
+    let witness = Revalidated {
+        shard: record.shard,
+        target: Target::of(&record),
+        until_us: u64::MAX,
+    };
+    let inboxes = [
+        (member, elsewhere),
+        (other, record.active),
+        (member, record.active),
+    ];
+    let mut waited = Vec::new();
+    for (of, volume) in inboxes {
+        fleet.held_witness = Some(((of, volume, witness, 0), fleet.round));
+        for _ in 0..period {
+            fleet.turn(&mut live);
+        }
+        waited.push(fleet.cells[at].waits.len());
+    }
+    assert_eq!(waited, [1, 2, 2]);
+}
+
 /// A cell that moves to another volume, as a fresh activation moves it, excuses its standby's waits on the records
 /// it then holds: the two role reads of the volume record it left leave the count with that record's requests.
 #[test]
@@ -2966,6 +3006,21 @@ fn each_store_result_outcome_fails_by_its_rule_and_a_missing_witness_reads_unrun
         recoveries.retain(|recovery| recovery.tenure.a != faulted.a + 2);
     });
     assert_eq!(unrerun, Verdict::Unrun(hosts::REGRESSION_RERAN));
+    // The rerun's host is read against the withdrawn tenure's own recovery: the witness reads missing with the
+    // rerun's recovery alone and with the rerun on another host.
+    let alone = rule(&page, &|r| {
+        let recoveries = &mut r.shards[hosts::DUTY_CELL].recoveries;
+        recoveries.retain(|recovery| recovery.tenure.a == faulted.a + 2);
+    });
+    assert_eq!(alone, Verdict::Unrun(hosts::REGRESSION_RERAN));
+    let elsewhere = rule(&page, &|r| {
+        let recoveries = &mut r.shards[hosts::DUTY_CELL].recoveries;
+        let rerun = recoveries
+            .iter_mut()
+            .find(|recovery| recovery.tenure.a == faulted.a + 2);
+        rerun.expect("the rerun's recovery").host = crate::failover::sim::host(H0);
+    });
+    assert_eq!(elsewhere, Verdict::Unrun(hosts::REGRESSION_RERAN));
     let untorn = rule(&record, &|r| r.duties.torn.clear());
     assert_eq!(untorn, Verdict::Unrun(hosts::REGRESSION_RERAN));
     let kept = rule(&page, &|r| {
@@ -3187,30 +3242,142 @@ fn a_holder_hosts_store_outage_stops_its_tenures_duties_and_no_other_hosts() {
 /// its own host's clock past `until_us`. The witness has left the inbox, so the agent's resends queue behind it and
 /// replace nothing. The period issues no device command and no write of the shard record (`lapsed` one,
 /// `lapsed-acted` zero), and the agent's next witness for the same target takes the shard over, so the takeovers
-/// match the unheld run's. Control: the same stall with the period reading the witness at its send time takes the
-/// shard over on the stale witness and fails `LAPSED_ACTED` by name.
+/// match the unheld run's. The stall is one process's: the other two standbys' periods read their witnesses in the
+/// round the hold began, and the stalled one's takeover follows when the hold ends. A hold as long as that whole
+/// run keeps the host loop open until the held period ran, with the same lapse and the same takeovers. Control:
+/// the same stall with the period reading the witness at its send time takes the shard over on the stale witness and
+/// fails `LAPSED_ACTED` by name.
 #[test]
 fn a_witness_consumed_after_it_lapsed_starts_no_takeover_and_a_send_time_clock_fails_by_name() {
-    let played = |sent: bool| {
+    let played = |rounds: u64, sent: bool| {
         let config = Config::host_loss(1);
         let mut draws = Draws::record(config.root);
         let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
         let mut fleet = seeded.expect("a recorded topology");
-        fleet.witness_hold = Some((2, sent));
+        fleet.witness_hold = Some((rounds, sent));
         fleet.alarms.scripted = true;
         let _agent = super::AgentPlant::set(&config);
         let _inline = Inline::set();
         fleet.play_script(draws).expect("a run that ends")
     };
-    let held = played(false);
+    // The round each committed takeover's period ended in, in the order the periods ran.
+    let periods = |report: &Report| -> Vec<(u32, u64)> {
+        let committed = (report.hosts.takeovers.iter()).filter(|attempt| attempt.refused.is_none());
+        committed
+            .map(|attempt| (attempt.shard, attempt.round))
+            .collect()
+    };
+    let held = played(2, false);
     assert_eq!(held.credit(), Verdict::Pass, "{}", held.lines().join("\n"));
     assert_eq!((held.hosts.lapsed, held.hosts.lapsed_acted), (1, 0));
     assert_eq!(taken(&held), [(1, H3), (2, H3), (3, H5)]);
+    let [(2, began), (3, beside), (1, ended)] = periods(&held)[..] else {
+        panic!("the stalled period's takeover last: {:?}", periods(&held));
+    };
+    assert_eq!((beside, ended), (began, began + 2));
+    // A hold as long as that whole run outlasts every round in which the host loop could end with no witness held.
+    let long = held.degraded.end;
+    let outlasting = played(long, false);
+    let lapses = (outlasting.hosts.lapsed, outlasting.hosts.lapsed_acted);
+    assert_eq!(lapses, (1, 0), "{}", outlasting.summary());
+    assert_eq!(taken(&outlasting), [(1, H3), (2, H3), (3, H5)]);
+    let [(2, began), (3, beside), (1, ended)] = periods(&outlasting)[..] else {
+        panic!(
+            "the stalled period's takeover last: {:?}",
+            periods(&outlasting)
+        );
+    };
+    assert!(beside == began && ended >= began + long, "{ended}");
     let rule = "a standby's period acted on a witness that had lapsed when the period took it";
     assert_eq!(rule, hosts::LAPSED_ACTED);
-    let stale = played(true);
+    let stale = played(2, true);
     assert_eq!(stale.hosts.lapsed_acted, 1, "{}", stale.summary());
     assert_eq!(hosts::expected(&stale).rule(), Some(rule));
+}
+
+/// A crash ends the period that holds a witness with its process: the crash of the stalled standby's host drops the
+/// held witness unread and ends the hold, so the host loop holds no later witness and no longer waits for the
+/// period. A crash of another host and a pause of the standby's host leave both.
+#[test]
+fn a_crash_of_the_stalled_standby_s_host_drops_the_held_witness_and_ends_the_hold() {
+    let config = Config::host_loss(1);
+    let (mut fleet, _) = hosted(&config);
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let at = hosts::DUTY_CELL;
+    let record = fleet.record_now(at);
+    let member = fleet.cells[at].placement.standby;
+    let other = (0..fleet.hosts.len()).find(|&of| of != member);
+    let other = other.expect("another host");
+    let witness = crate::failover::detect::host::Revalidated {
+        shard: record.shard,
+        target: crate::failover::retire::Target::of(&record),
+        until_us: u64::MAX,
+    };
+    let held = Some(((member, record.active, witness, 0), fleet.round));
+    let hold = Some((2, false));
+    (fleet.held_witness, fleet.witness_hold) = (held, hold);
+    for (lost, up) in [(other, hosts::Up::Down), (member, hosts::Up::Paused)] {
+        let lost = fleet.lose_host(&mut live, lost, up);
+        lost.expect("a loss with no GET in flight");
+        assert_eq!((fleet.held_witness, fleet.witness_hold), (held, hold));
+    }
+    let lost = fleet.lose_host(&mut live, member, hosts::Up::Down);
+    lost.expect("a crash with no GET in flight");
+    assert_eq!((fleet.held_witness, fleet.witness_hold), (None, None));
+}
+
+/// A witness that a paused host's period holds waits for the host's resume: a paused host's processes run nothing, so
+/// the held period neither ends at the hold's deadline nor keeps the host loop open. s4's standby holds a lapsed
+/// witness under a two-round hold and its host pauses: two rounds later the host loop ends with the witness and the
+/// hold as they stood and no period run. Once the host runs again the loop ends the held period, which reads the
+/// witness lapsed and starts nothing.
+#[test]
+fn a_witness_held_by_a_paused_host_s_period_waits_for_the_host_s_resume() {
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _inline = Inline::set();
+    let at = hosts::DUTY_CELL;
+    let ran = fleet.play_script_with(draws, |fleet, live, slots| {
+        for _ in 0..hosts::TAIL_ROUNDS {
+            fleet.turn(live);
+        }
+        let record = fleet.record_now(at);
+        let member = fleet.cells[at].placement.standby;
+        let witness = crate::failover::detect::host::Revalidated {
+            shard: record.shard,
+            target: crate::failover::retire::Target::of(&record),
+            until_us: 0,
+        };
+        let held = Some(((member, record.active, witness, 0), fleet.round));
+        let hold = Some((2, false));
+        (fleet.held_witness, fleet.witness_hold) = (held, hold);
+        fleet.hosts[member].up = hosts::Up::Paused;
+        fleet.turn(live);
+        fleet.turn(live);
+        fleet.run_hosts(live, slots)?;
+        assert_eq!(
+            (fleet.held_witness, fleet.witness_hold),
+            (held, hold),
+            "the paused host's held period"
+        );
+        assert_eq!(fleet.log.lapsed, 0, "no period ran");
+        fleet.hosts[member].up = hosts::Up::Running;
+        fleet.run_hosts(live, slots)?;
+        assert_eq!((fleet.held_witness, fleet.witness_hold), (None, None));
+        Ok(())
+    });
+    let report = ran.expect("a run inside the limits");
+    let log = &report.hosts;
+    assert_eq!(
+        (log.lapsed, log.lapsed_acted),
+        (1, 0),
+        "{}",
+        report.summary()
+    );
 }
 
 /// A lost host that returns as owner after unknown takeover replies that did not commit restarts over slots of its
@@ -3886,7 +4053,10 @@ fn a_limiter_that_admits_every_charge_meets_no_refused_window_on_the_limited_sha
     let unrefused = "a recovery load met no share window whose limiter refused a charge";
     let report =
         run(&Config::limited(1).hostile(Plant::IgnoredShare, 3)).expect("a run inside the limits");
-    assert!(report.planted);
+    assert!(
+        report.planted,
+        "the bypass admitted a charge above its room"
+    );
     assert!(report.hosts.overlapped >= 1, "{}", report.summary());
     let loads = h3_takeovers(&report);
     for (at, recovery) in loads.iter().enumerate() {
@@ -3903,6 +4073,27 @@ fn a_limiter_that_admits_every_charge_meets_no_refused_window_on_the_limited_sha
     );
     assert_eq!(report.verdicts.within_share, Verdict::Pass);
     assert_eq!(report.credit(), Verdict::Unrun(super::HOSTILE));
+}
+
+/// Plant `IgnoredShare` changes a run from the first charge its bypass admits above its room. Under the 4 MiB share
+/// the host loss's loads fit every window, so the armed bypass admits no such charge and the run reads unplanted,
+/// where the limited shape's run reads planted. The report reads the bypass record of its own plant alone: a record
+/// another armed bypass left set on the thread plants nothing in a later run under the plant, whose arming clears
+/// it, and nothing in a run without the plant.
+#[test]
+fn a_limiter_bypass_that_admits_no_charge_above_its_room_leaves_the_run_unplanted() {
+    let bypassed = || crate::storage::BYPASSED_SHARE.with(std::cell::Cell::get);
+    crate::storage::BYPASSED_SHARE.with(|bypassed| bypassed.set(true));
+    let fitted = run(&Config::host_loss(1).hostile(Plant::IgnoredShare, 3));
+    let fitted = fitted.expect("a run inside the limits");
+    assert!(!bypassed(), "every charge fitted its room");
+    assert!(!fitted.planted, "{}", fitted.summary());
+    assert_eq!(fitted.credit(), Verdict::Unrun(super::HOSTILE));
+    crate::storage::BYPASSED_SHARE.with(|bypassed| bypassed.set(true));
+    let unplanted = run(&Config::host_loss(1));
+    crate::storage::BYPASSED_SHARE.with(|bypassed| bypassed.set(false));
+    let unplanted = unplanted.expect("a run inside the limits");
+    assert!(!unplanted.planted, "{}", unplanted.summary());
 }
 
 /// A drawn loss, pause or isolation is a fault its standbys take over, so its target owns a shard when the round
@@ -4553,7 +4744,9 @@ fn a_hand_built_run_refuses_a_thread_that_arms_a_control_a_fleet_run_refuses() {
 /// of the last such witness and the start of its wait. A standby that never got a witness, a witness for another
 /// shard of the same host, a wait or a witness inside the window, and a record whose present target no witness
 /// named each leave the cell unnamed, so a horizon stall keeps the settle's name. A later witness for a target
-/// that left the record keeps the round of the present target's last witness.
+/// that left the record keeps the round of the present target's last witness. A crash and return of the standby's
+/// host drops the witnesses its earlier agent addressed: the wait after the return is unnamed under the same target
+/// until the new agent addresses a witness of its own, which the rule then reads as any other.
 #[test]
 fn the_resend_rule_names_a_waiting_standby_whose_last_witness_and_wait_are_older_than_the_window() {
     use crate::failover::records::{Record, ShardRecord};
@@ -4616,6 +4809,25 @@ fn the_resend_rule_names_a_waiting_standby_whose_last_witness_and_wait_are_older
     assert_eq!(read(&mut fleet, 300 + window), None);
     assert_eq!(read(&mut fleet, 301 + window), Some(at));
 
+    // The standby's host crashes and returns, and its process waits again under the same record.
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    fleet.round = 400;
+    let lost = fleet.lose_host(&mut live, member, hosts::Up::Down);
+    lost.expect("a crash with no GET in flight");
+    fleet.boot_host(member);
+    fleet.retake(at, member);
+    assert_eq!(fleet.retakes.get(&at), Some(&member));
+    let present = crate::failover::retire::Target::of(&fleet.record_now(at));
+    assert_eq!(present, target, "the crash and the return moved no record");
+    assert_eq!(
+        read(&mut fleet, 900),
+        None,
+        "witnesses of the agent the crash ended"
+    );
+    witness(&mut fleet, shard, target, 410);
+    assert_eq!(read(&mut fleet, 410 + window), None);
+    assert_eq!(read(&mut fleet, 411 + window), Some(at));
+
     // The owner bumps its attempt: the record names the same owner and standby under a new target, which no
     // witness names.
     let key = Key::Shard(fleet.cells[at].placement.shard);
@@ -4640,7 +4852,9 @@ fn the_resend_rule_names_a_waiting_standby_whose_last_witness_and_wait_are_older
 /// standby elsewhere. On the stall scenario H0's takeover of s3 holds at its device step while s3's record names no
 /// standby, so H0 stays healthy and its own shards s0, s1 and s2 keep their tenures. Under plant `UnhealthyOnAnyHold`
 /// (code 58) the hold of a shard with no standby makes H0 unhealthy too, its agent's peers nominate H0's shards, and
-/// they change hands although their volumes are healthy.
+/// they change hands although their volumes are healthy. The rule fails ahead of the prober premise: the same report
+/// with a fresh host designated without its prober quorum still fails by the rule, since a missing quorum blocks a
+/// takeover and accounts for no healthy shard's move.
 #[test]
 fn a_health_rule_that_reads_any_hold_unhealthy_moves_shards_whose_volumes_are_healthy() {
     let moved = |report: &Report, at: usize| {
@@ -4667,6 +4881,9 @@ fn a_health_rule_that_reads_any_hold_unhealthy_moves_shards_whose_volumes_are_he
         "{}",
         mutant.summary()
     );
+    let mut quorumless = mutant.clone();
+    quorumless.recon.premise_failed = true;
+    assert_eq!(hosts::expected(&quorumless).rule(), Some(rule));
 }
 
 /// NoEpochReuse at the driver: a restart activates its session only from its own acknowledged bump.
@@ -6819,7 +7036,9 @@ fn a_lapsed_period_after_a_bump_that_keeps_the_standby_sends_the_bumped_target()
 
 /// A standby whose takeover acquires a tenure waits no more: its `Standby` status ends as the takeover returns,
 /// before the next view period of the waits. s5's standby H1 waits and publishes, and a witness for s5's record
-/// reaches its queue; H1's compare-and-swap commits and H1 serves s5.
+/// reaches its queue; H1's compare-and-swap commits and H1 serves s5. The run ends with the takeover's bring-up in
+/// progress: that tenure has not served, so the run's close counts no withdrawal of it and the settle verdict names
+/// no stopped tenure.
 #[test]
 fn a_standby_whose_takeover_acquires_a_tenure_ends_its_standby_status() {
     let (at, member) = (5, 1);
@@ -6847,9 +7066,17 @@ fn a_standby_whose_takeover_acquires_a_tenure_ends_its_standby_status() {
         assert_eq!(taken.owner, fleet.topology.members[member].host);
         assert_eq!(fleet.cells[at].holder, member);
         assert_eq!(fleet.cells[at].waiting, None);
+        assert!(
+            fleet.rising_at(at),
+            "the takeover's bring-up is in progress"
+        );
         Ok(())
     });
-    ran.expect("a run inside the limits");
+    let report = ran.expect("a run inside the limits");
+    assert_eq!(
+        report.verdicts.settles,
+        Verdict::Unrun(oracles::NO_RECONCILER)
+    );
 }
 
 /// A fresh activation refused for the first time in a round the run is settled in still gets its retry's turn, and

@@ -508,7 +508,12 @@ pub(super) fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_tak
     );
     assert!(park.commands.is_empty(), "{:?}", park.commands);
     // Two next incarnations ran for a rerun exit: the target's restart that parks, and its rerun when the park ends.
-    assert_eq!(report.hosts.refused_reruns, 2);
+    // Each found a free slot of its running host.
+    let log = &report.hosts;
+    assert_eq!(
+        (log.refused_reruns, log.rerun_dropped, log.unslotted),
+        (2, 0, 0)
+    );
     let (left, exit) = park.left.clone().expect("the park ends at the takeover");
     assert_eq!(exit, Some(Exit::Rerun(Rerun::RoleChanged)));
     assert!(park.periods > 1 && left > park.round, "{park:?}");
@@ -544,6 +549,10 @@ pub(super) fn a_transfer_to_an_ended_target_parks_it_and_the_designated_host_tak
     assert_eq!(last.host.get(), H4);
     let (requested, served) = last.sweep.expect("H4's sweep");
     assert!(requested > 0 && requested == served, "{:?}", last.sweep);
+    // The parked target activates no tenure: s6's activations are the boot's and the takeover's, both H4's.
+    let activated = &report.shards[HANDOFF_CELL].activated;
+    let hosts: Vec<u64> = activated.iter().map(|(_, host)| host.get()).collect();
+    assert_eq!(hosts, [H4, H4]);
     assert_eq!(report.verdicts.settles, Verdict::Pass);
 }
 
@@ -680,6 +689,47 @@ pub(super) fn parked_withdraws_on(root: u64) {
         "{:?}",
         report.hosts.held
     );
+}
+
+/// The serving recovery of a handoff is a later tenure than the one the transfer's record names. The plain and the
+/// ended-target reports pass with the target's own bump and the designated host's takeover, each above the attempt
+/// the transfer committed. With the last recovery of s6 at the transfer's own tenure, the outgoing generation at
+/// that attempt, the plain report reads the lineage witness missing and the ended one the recovery witness: the
+/// record at that attempt is the transfer's write, which no recovering host made. A handoff row with no committed
+/// attempt reads the same witness missing.
+#[test]
+fn a_handoff_recovery_at_the_tenure_the_transfer_wrote_reads_its_witness_unrun() {
+    let plain = run_shared(&Config::handoff(1)).expect("a run inside the limits");
+    let ended = run_shared(&Config::handoff_ended(1)).expect("a run inside the limits");
+    let cases = [
+        (&plain, hosts::TARGET_SERVED),
+        (&ended, hosts::DESIGNATED_RECOVERED),
+    ];
+    for (report, witness) in cases {
+        assert_eq!(hosts::expected(report), Verdict::Pass);
+        let handed = handed(report);
+        let written = crate::oracle::Tenure {
+            g: handed.tenure.g,
+            a: u64::from(handed.attempts.expect("a committed counter")) * 2,
+        };
+        let last = report.shards[HANDOFF_CELL].recoveries.last();
+        let last = last.expect("the serving recovery").tenure;
+        assert!(
+            (last.g, last.a) > (written.g, written.a) && written.a > handed.tenure.a,
+            "{last:?} above {written:?} above {:?}",
+            handed.tenure
+        );
+        let mut altered = report.clone();
+        let recoveries = &mut altered.shards[HANDOFF_CELL].recoveries;
+        recoveries.last_mut().expect("the serving recovery").tenure = written;
+        assert_eq!(hosts::expected(&altered), Verdict::Unrun(witness));
+        // A row that names no committed attempt names no tenure for the recovery to be above. The target's ended
+        // wait goes with the counter, which is what scripts that wait's exit.
+        let mut unnamed = report.clone();
+        unnamed.hosts.handoffs[0].attempts = None;
+        unnamed.shards[HANDOFF_CELL].wait_exits.clear();
+        assert_eq!(hosts::expected(&unnamed), Verdict::Unrun(witness));
+    }
 }
 
 /// Each handoff witness reads `Unrun` under its own name when the evidence it reads is taken out of a passing
