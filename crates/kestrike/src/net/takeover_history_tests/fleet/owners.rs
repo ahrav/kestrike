@@ -169,16 +169,16 @@ where
     incarnate_read(cell, round, grounds, client, sources).0
 }
 
-/// [`incarnate`], with the tenure its role read named for the host as owner: the tenure of the shard record the
-/// read returned when the role is `Role::Restart` or `Role::Fresh`, and none for a waiting or retired role and for
-/// a role read that failed.
+/// [`incarnate`], with the role its role read returned, none for a role read that failed, and the tenure that read
+/// named for the host as owner: the tenure of the shard record the read returned when the role is `Role::Restart`
+/// or `Role::Fresh`, and none for a waiting or retired role and for a role read that failed.
 pub(super) fn incarnate_read<'w, S, L, R, K>(
     (cell, of, pair): (&Cell, Member, Pair),
     round: u64,
     grounds: &'w Grounds,
     client: &mut Client<S, L>,
     (local, plane, refusals): (&mut R, &mut K, &mut Refusals),
-) -> (Incarnation<'w>, Option<Tenure>)
+) -> (Incarnation<'w>, Option<Role>, Option<Tenure>)
 where
     S: Store,
     L: WatermarkLog,
@@ -190,7 +190,7 @@ where
     let shard = cell.placement.shard;
     let (role, volume, record) = match host::survey(client, shard, &holder) {
         Ok(surveyed) => surveyed,
-        Err(error) => return (Incarnation::Unread(error), None),
+        Err(error) => return (Incarnation::Unread(error), None, None),
     };
     let named = matches!(role, Role::Restart | Role::Fresh).then(|| tenure_at(Target::of(&record)));
     let peers = host::inputs::peers(&holder, &volume, fleet_instance)
@@ -254,7 +254,7 @@ where
         }
         Recovery::Waits => Incarnation::Waits(role),
     };
-    (incarnation, named)
+    (incarnation, Some(role), named)
 }
 
 /// Runs `recovery` with the fencer's `KEEPS_COMMAND` set from `cell`'s kept command, through a guard that clears the
@@ -1158,7 +1158,9 @@ impl Fleet<'_> {
     /// record once more in each period: its own, or the one the index also names. A waiting process whose host the record names owner while another
     /// member holds the cell, the target of a planned handoff, keeps its period too: that period reads the restart
     /// role and ends `Rerun(RoleChanged)`, the host log lists the role change, and the process's next incarnation is
-    /// queued ([`Fleet::queue_rerun`]), as it is after a period that ended `Rerun(Records)` under such a record.
+    /// queued ([`Fleet::queue_rerun`]), as it is after a period that ended `Rerun(Records)` under such a record. When
+    /// the record also names a running standby, the tick steps that standby alone and the waiting process's wait
+    /// ends with no role read; the host log lists the tick (`HostLog::dropped_targets`).
     pub(super) fn standby_waits(&mut self) {
         for at in 0..self.cells.len() {
             let record = self.record_now(at);
@@ -1177,6 +1179,15 @@ impl Fleet<'_> {
                 .map(|(of, ..)| of)
                 .filter(|&of| self.topology.members[of].host == record.owner && runs(of))
                 .filter(|_| !unwaited);
+            // The cell holds one waiting entry and a tick runs one period on it, the standby's first: with both
+            // processes waiting, the one whose host the record names owner loses its entry below and reads no role.
+            if let (Some(standby), Some(target)) = (standby, target) {
+                let host = |member: usize| self.topology.members[member].host.get();
+                let round = self.round - self.host_start;
+                let shard = self.cells[at].placement.shard.get();
+                let dropped = (round, shard, host(target), host(standby));
+                self.log.dropped_targets.push(dropped);
+            }
             let waiter = standby.or(target);
             // A process that the record stopped naming standby, that holds the shard, or whose host stopped publishes
             // no `Standby` for the shard: its wait reads another role, or no wait runs.

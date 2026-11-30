@@ -37,11 +37,18 @@
 //! decision: the configuration, the recorded placements and the recorded boot order fix which tenures step in them. The
 //! owner processes a host runs beside its serving tenures are outside that decision: the waits a round steps and every
 //! owner process the host loop (`Fleet::run_hosts`) runs between rounds. Each follows its own source: a named standby's
-//! wait the shard record, an unnamed host's wait the volume record's unenrolled attach, a queued takeover an agent's
-//! nomination, a restart its host's return or its volume's cleared stall, a rerun the exit that named it, and a fresh
-//! activation the flip that made its replacement volume active. A replay that differs only in those processes meets no
-//! refused choice; its report differs where the report holds them: each shard's record history, its wait periods' read
-//! and write counts, its wait exits, and the host log.
+//! wait the shard record, an unnamed host's wait the volume record's unenrolled attach, a park's wait the parking exit
+//! that ended its restart or its tenure, a queued takeover an agent's nomination, a restart its host's return, its
+//! volume's cleared stall or its volume's failure (`Fleet::fail_volume`), a rerun the exit that named it or, for a
+//! process that holds, the script's rerun of the hold (`Fleet::rerun_held`), and a fresh activation the flip that made
+//! its replacement volume active and, while it stays due, each retry (`Fleet::fresh_dues`). None of them is a
+//! candidate, so the decision by itself refuses no difference in them. A replay that differs in one is refused where
+//! the difference reaches a recorded decision: a returning host's restart is a choice among the queued ones at
+//! `draws::NEXT` (`Fleet::next_return`), the loss a failed volume opens draws its GETs (`Fleet::open_loss`), and a
+//! tenure a takeover, a restart, a rerun or a fresh activation raises is one of the decision's tenures from the next
+//! round on. A difference that reaches no recorded decision shows in the report alone, in the parts that hold these
+//! processes: each shard's record history, activations and blockers, each volume's record history, the wait periods'
+//! read and write counts and the wait exits, the host log, and the volume, zone, degraded and reconciler logs.
 //!
 //! Once `Live`, every tenure runs the production serving duties, `host::Duties::turn` after each owner poll of a
 //! fleet round over an inline store lane (`host::Lane::inline`) whose client reaches the store through the cell's own
@@ -325,8 +332,12 @@ pub(crate) enum Plant {
     ParkedWithdraws,
     /// The first read through `Fleet::volume_now` of the volume record of the shard at the index that holds a pair
     /// returns to its caller, and logs, the record without its last pair, as a read of a write that never committed
-    /// would; a host or reconciler scenario fails it by `UNCOMMITTED_PAIRS`, and a restart run, which judges no
-    /// logged read, reads `Unrun` as every hostile run does.
+    /// would. The caller is the step of the driver or the read of the report that reads the cell first. A host or
+    /// reconciler scenario whose run takes such a read fails it by `UNCOMMITTED_PAIRS`. A run that takes none leaves
+    /// `Report::planted` false and reads `Unrun` as every hostile run does: the host loss runs no reconciler and reads
+    /// a cell's record only in its report, where the shard record names a standby, so planted at a shard its standby
+    /// took over it alters no read. A restart run's report takes the read and the plant alters it, and the run's
+    /// credit, which judges no logged read, reads `Unrun` too.
     UncommittedPairs,
     /// `Fleet::held` keeps no hold of the shard at the index for an incarnation whose `Exit::Held` carries no
     /// refusal, so that process publishes no `Held` entry and no recovery slot, and `Fleet::rerun_held` never runs its
@@ -474,10 +485,14 @@ pub(crate) enum Plant {
     /// damaged, in place of an earlier build's whole root: the root pair shows no other format, so no retirement is
     /// requested.
     DamagedRoot,
+    /// The host at the index, by member index, samples its recovery I/O above its limit, a reading the report codec
+    /// does not carry, on each turn until its report writer has refused one due report over it
+    /// (`SealError::Field`). The host's next turn seals the report.
+    SampleOverLimit,
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 85] = [
+    pub(crate) const ALL: [Self; 86] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -563,6 +578,7 @@ impl Plant {
         Self::ErrorsWithheld,
         Self::UnreadBump,
         Self::DamagedRoot,
+        Self::SampleOverLimit,
     ];
 
     /// `Config::identity` encodes the hostile profile with the plant code.
@@ -653,6 +669,7 @@ impl Plant {
             Self::ErrorsWithheld => 87,
             Self::UnreadBump => 88,
             Self::DamagedRoot => 89,
+            Self::SampleOverLimit => 106,
         }
     }
 }
@@ -664,12 +681,12 @@ pub(crate) enum Profile {
     /// The plant and the zero-based index of the cell it applies to; shard numbers start at one. For
     /// `NeighborRefusal` the index names the crashed shard whose episode sends the refused GET, and in a host
     /// scenario the lost host by member index. For `WholeShare` in a host scenario, and for `UnchargedRead`,
-    /// `FlatProgress` and `ForgeUndelivered` in every scenario, the index names a host by member index. An index
-    /// that names a host may lie past the last cell, on a layout with that many hosts: the `tiny`, `az` and `trio`
-    /// layouts place more hosts than shards. For `StandbyExtraRead` the index packs the reading and the read cell
-    /// ([`standby_extra_index`]). A plant whose variant doc says it ignores the index plants whatever the index is,
-    /// and any other plant with an index past the last cell plants nothing. `Config::identity` encodes the index of
-    /// every plant.
+    /// `FlatProgress`, `ForgeUndelivered` and `SampleOverLimit` in every scenario, the index names a host by member
+    /// index. An index that names a host may lie past the last cell, on a layout with that many hosts: the `tiny`,
+    /// `az` and `trio` layouts place more hosts than shards. For `StandbyExtraRead` the index packs the reading and
+    /// the read cell ([`standby_extra_index`]). A plant whose variant doc says it ignores the index plants whatever
+    /// the index is, and any other plant with an index past the last cell plants nothing. `Config::identity` encodes
+    /// the index of every plant.
     Hostile(Plant, u32),
     /// A hostile profile whose episodes may break a premise of the fleet's rules; it plants nothing.
     Arm(Hostile),
@@ -1630,8 +1647,8 @@ pub(crate) struct Evidence {
     /// version: the store double keeps each version a volume-record write commits, and the report reads them without
     /// a store request.
     pub(crate) volume_histories: oracles::VolumeHistories,
-    /// Each distinct read of a cell's volume record through `Fleet::volume_now`, the reader of the judgments'
-    /// inputs, with the store version it returned and the record its caller received; `hosts::expected` binds each
+    /// Each distinct read of a cell's volume record through `Fleet::volume_now`, taken by a step of the driver or by
+    /// the report, with the store version it returned and the record its caller received; `hosts::expected` binds each
     /// to `volume_histories`. Reads through a store client, a role read or the stranded scan are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<(crate::net::ownership::Shard, Tenure, Host)>,
@@ -3352,7 +3369,7 @@ struct Fleet<'c> {
         ),
         u64,
     )>,
-    /// The runnable-actor decisions [`Fleet::runnable`] recorded.
+    /// The runnable-actor decisions [`Fleet::runnable`] recorded. A decision the replay refused is not among them.
     actor_turns: u64,
     /// Whether [`Fleet::runnable`] records the round's runnable actors: true in every run but the replay control's
     /// sibling, which shows the decision is what refuses another set of actors.
@@ -3938,13 +3955,30 @@ impl<'c> Fleet<'c> {
     }
 
     /// Records the round's runnable actors as a forced decision at `draws::ACTORS` ([`Fleet::draws`]): each running
-    /// host by member, each live tenure that steps by `1_000` plus its slot, and each running reconciler by `2_000`
-    /// plus its index; a round with none of them records the one value `3_000`. Returns whether the round runs: a
-    /// replay whose tape names another set refuses the decision, which [`Fleet::draw_refusal`] keeps, and no actor
-    /// of the round steps. [`Fleet::turn`] calls it once the hosts started; a boot round records no decision.
+    /// host by member, each live tenure that steps by `TENURES` (1,000) plus its slot, and each running reconciler by
+    /// `RECONCILERS` (2,000) plus its index; a round with none of them records the one value `IDLE` (3,000). Returns
+    /// whether the round runs: a replay whose tape names another set refuses the decision, which
+    /// [`Fleet::draw_refusal`] keeps, and no actor of the round steps. [`Fleet::turn`] calls it once the hosts
+    /// started; a boot round records no decision.
     fn runnable(&mut self, live: &Live<'_>) -> bool {
+        /// The value of tenure slot 0, above every host's member.
+        const TENURES: u64 = 1_000;
+        /// The value of reconciler 0, above every tenure slot's value.
+        const RECONCILERS: u64 = 2_000;
         /// The candidate of a round with no runnable actor, above every host, tenure and reconciler value.
         const IDLE: u64 = 3_000;
+        // One value names one actor in every fleet inside `bounds::LIMITS`, so two rounds with different actors
+        // never record the same values. A fleet has one host per member of its zones. The live table has one slot
+        // per shard and one more per deposed tenure, and each tenure of a host run took one of the run's tenure
+        // slots for itself, whose count `bounds::tenures` keeps within `LIMITS.tenures`. Each zone has its shape's
+        // reconcilers, and `Plant::WideCap` adds one, so the reconcilers' bound is strict.
+        const _: () = assert!(bounds::LIMITS.zones as u64 * bounds::LIMITS.hosts as u64 <= TENURES);
+        const _: () = assert!(
+            (bounds::LIMITS.shards + bounds::LIMITS.tenures) as u64 <= RECONCILERS - TENURES
+        );
+        const _: () = assert!(
+            (bounds::LIMITS.zones as u64 * bounds::LIMITS.reconcilers as u64) < IDLE - RECONCILERS
+        );
         if self.draw_refusal.is_some() {
             return false;
         }
@@ -3958,8 +3992,10 @@ impl<'c> Fleet<'c> {
             (0..self.hosts.len()).filter(|&member| self.hosts[member].up == hosts::Up::Running);
         let tenures = (0..live.len())
             .filter(|&slot| live[slot].is_some() && self.stepping(slot))
-            .map(|slot| 1_000 + slot);
-        // A reconciler steps when it runs, and one whose restart falls due this tick restarts before it steps.
+            .map(|slot| TENURES + slot as u64);
+        // A reconciler whose status is `Running` is a candidate of every round, and it steps on tick rounds alone. One
+        // that is down is a candidate of the first tick round at or after the round its restart is due in, where
+        // `Fleet::reconcile_round` restarts it before it steps, and of no round before that one.
         let round = self.round;
         let tick = round.is_multiple_of(reconcile::TICK_ROUNDS);
         let running = |r: &usize| match self.reconcilers[*r].status {
@@ -3968,19 +4004,20 @@ impl<'c> Fleet<'c> {
         };
         let reconcilers = (0..self.reconcilers.len())
             .filter(running)
-            .map(|r| 2_000 + r);
-        let mut values: Vec<u64> = (hosts.chain(tenures).chain(reconcilers))
-            .map(|actor| actor as u64)
-            .collect();
+            .map(|r| RECONCILERS + r as u64);
+        let hosts = hosts.map(|member| member as u64);
+        let mut values: Vec<u64> = hosts.chain(tenures).chain(reconcilers).collect();
         // A round with no runnable actor records `IDLE`, so a replay compares that round's set too.
         if values.is_empty() {
             values.push(IDLE);
         }
         let forced = draws.forced(draws::ACTORS, draws::Tag::Actor, &values, 0);
-        self.actor_turns += 1;
         self.draws = Some(draws);
         match forced {
-            Ok(_) => true,
+            Ok(_) => {
+                self.actor_turns += 1;
+                true
+            }
             Err(refusal) => {
                 self.draw_refusal = Some(refusal);
                 false
@@ -4314,6 +4351,9 @@ impl<'c> Fleet<'c> {
     /// # Errors
     ///
     /// `Stopped::Stalled`, naming `shard` and `waited`, when `pending` still holds after the last turn.
+    ///
+    /// `Stopped::Choice`, with the refusal, when a turn's runnable-actor decision or its reconciler-order decision
+    /// was refused; the wait takes no turn after that one.
     fn turns_while(
         &mut self,
         live: &mut Live<'_>,
