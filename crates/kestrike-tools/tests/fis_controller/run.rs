@@ -626,6 +626,10 @@ fn a_mapping_that_goes_missing_after_the_spawn_is_invalid_and_still_leaves_a_rec
     for (post, reason) in [
         (Post::Replace(Vec::new()), "the mappings record no volume"),
         (Post::Remove, "the mappings file cannot be read"),
+        (
+            Post::Replace(recorded("nvme", "1d0f:cd01").into_bytes()),
+            "the mappings record kind ['nvme'] on ['1d0f:cd01'], which is no EBS volume",
+        ),
     ] {
         let mut scene = Scene::new("mapping-gone", "fis-read-latency");
         let eligible = volume(&[]);

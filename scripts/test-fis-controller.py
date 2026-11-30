@@ -4145,8 +4145,10 @@ class Controller(unittest.TestCase):
         """The mappings lose their volume, or record a local device, between the pre-run check and the readiness
         check; the repeated target check refuses the target as INVALID, cleanup ends the case, and the episode writes
         its receipt."""
-        local = next(row["mappings"] for row in record_rows() if keyed(row["mappings"], "nvme.pci") == ["nvme.pci=1d0f:cd01"]
-                     and keyed(row["mappings"], "nvme.kind") == ["nvme.kind=nvme"])
+        found = [row["mappings"] for row in record_rows() if keyed(row["mappings"], "nvme.pci") == ["nvme.pci=1d0f:cd01"]
+                 and keyed(row["mappings"], "nvme.kind") == ["nvme.kind=nvme"]]
+        self.assertEqual(len(found), 1, found)
+        local = found[0]
         for knob, reason in (("unmap_at_describe", "record no volume"),
                              ("unlink_mappings_at_describe", "cannot be read"),
                              ("relocal_at_describe",

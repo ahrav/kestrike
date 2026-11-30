@@ -328,6 +328,7 @@ fn the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target()
     let second = fs::read_to_string(tree().join(SECOND_READER)).expect("the second reader reads");
     for name in [
         "def record_rows():",
+        r#"== ("validate", "record")"#,
         "def test_the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target(",
     ] {
         assert!(second.contains(name), "{SECOND_READER} holds {name}");
