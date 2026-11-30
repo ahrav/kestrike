@@ -1,3 +1,6 @@
+//! `level` gives the per-tail level of a family of tests, and `wilson` the Wilson score interval of
+//! an exceedance count.
+
 use crate::hit_gate::Refusal;
 use crate::json::{Object, Value};
 use crate::normal::inv_cdf;
@@ -12,41 +15,31 @@ use crate::text::text;
 /// between 0.0 and 1.0, and returns a fault when either requirement fails. The fault message reports
 /// numbers, booleans and null by value and all other values by kind.
 pub fn level(statistics: &Value, policy: &Value) -> Result<(usize, f64, f64), Refusal> {
-    let family = match record(policy, "policy")?.get("family") {
-        None => return Err(Refusal::fault(text!("the policy lacks family"))),
-        Some(Value::Array(family)) if family.is_empty() => {
+    let family = match member(record(policy, "policy")?, "policy", "family")? {
+        Value::Array(family) if family.is_empty() => {
             return Err(Refusal::fault(text!("the policy family is an empty list")));
         }
-        Some(Value::Array(family)) => family,
-        Some(other) => {
+        Value::Array(family) => family,
+        other => {
             return Err(Refusal::fault(text!(
                 "the policy family is no list: ",
                 found(other)
             )));
         }
     };
-    let alpha = match record(statistics, "statistics")?.get("familywise_alpha") {
-        None => {
-            return Err(Refusal::fault(text!(
-                "the statistics lacks familywise_alpha"
-            )));
-        }
-        Some(Value::Object(alpha)) => alpha,
-        Some(other) => {
+    let statistics = record(statistics, "statistics")?;
+    let alpha = match member(statistics, "statistics", "familywise_alpha")? {
+        Value::Object(alpha) => alpha,
+        other => {
             return Err(Refusal::fault(text!(
                 "the statistics familywise_alpha is no object: ",
                 found(other)
             )));
         }
     };
-    let value = match alpha.get("value") {
-        None => {
-            return Err(Refusal::fault(text!(
-                "the statistics familywise_alpha lacks value"
-            )));
-        }
-        Some(Value::Float(value)) => *value,
-        Some(other) => {
+    let value = match member(alpha, "statistics familywise_alpha", "value")? {
+        Value::Float(value) => *value,
+        other => {
             return Err(Refusal::fault(text!(
                 "the statistics familywise_alpha value is no float: ",
                 found(other)
@@ -74,6 +67,10 @@ pub fn level(statistics: &Value, policy: &Value) -> Result<(usize, f64, f64), Re
 ///
 /// `wilson` returns a fault if `n == 0`, `k > n`, or `k * (n - k) >= 2^53`; below 2^53 the product
 /// is exact as a double.
+///
+/// `low` is 0.0 where `center - half` is NaN or at most 0.0, and `high` is 1.0 where `center + half`
+/// is NaN or at least 1.0. Each clamp acts on one side, so a negative `z` can give a `low` above 1.0
+/// or a `high` below 0.0.
 pub fn wilson(k: u64, n: u64, z: f64) -> Result<(f64, f64), Refusal> {
     let interval = || {
         text!(
@@ -120,6 +117,12 @@ fn record<'a>(value: &'a Value, name: &str) -> Result<&'a Object, Refusal> {
             found(other)
         ))),
     }
+}
+
+fn member<'a>(record: &'a Object, of: &str, key: &str) -> Result<&'a Value, Refusal> {
+    record
+        .get(key)
+        .ok_or_else(|| Refusal::fault(text!("the ", of, " lacks ", key)))
 }
 
 fn found(value: &Value) -> String {
