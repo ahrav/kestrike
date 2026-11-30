@@ -204,7 +204,9 @@ fn frame_address(entry: u64, va: usize, base_page: usize) -> Option<u64> {
         .checked_add((va % base_page) as u64)
 }
 
-const STATUS_BYTES: u64 = 64 * 1024;
+/// When the status read exceeds `STATUS_BYTES`, `thread_status` returns an empty string and `lock_limit` retains the
+/// soft limit.
+const STATUS_BYTES: u64 = 1 << 20;
 
 fn thread_status(source: impl std::io::Read) -> String {
     Host::bounded(source, STATUS_BYTES).unwrap_or_default()
@@ -674,9 +676,24 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_status_with_65536_ten_digit_groups_ahead_of_capeff_reads_the_capability() {
+        let groups = vec!["4294967295"; 65536].join(" ");
+        let status = format!(
+            "Name:\tcache\nGroups:\t{groups} \nCapInh:\t0000000000000000\nCapEff:\t{:016x}\n",
+            1u64 << 14
+        );
+        assert!(status.len() > 720_896 && status.len() < 1 << 20);
+        assert_eq!(thread_status(status.as_bytes()), status);
+        assert_eq!(
+            lock_limit(8 << 20, &thread_status(status.as_bytes()), true),
+            u64::MAX
+        );
+    }
+
+    #[test]
     fn a_thread_status_one_byte_past_its_bound_keeps_the_soft_limit() {
         let status = status(1 << 14);
-        let fits = format!("{status}{}", " ".repeat(65536 - status.len()));
+        let fits = format!("{status}{}", " ".repeat((1 << 20) - status.len()));
         assert_eq!(thread_status(fits.as_bytes()), fits);
         assert_eq!(
             lock_limit(8 << 20, &thread_status(fits.as_bytes()), true),
