@@ -2757,9 +2757,14 @@ def expected(attempt="1"):
 
 select_fixture = load("test_select_tests", ROOT / "scripts/test-select-tests.py")
 REJUDGED_LANE = "search-nightly"
+REJUDGED_ROW = "fleet-scheduled-roots"
 MEMBER_LINE = "fleet: scheduled zone loss root 2: pass"
-WITNESS_LINE = next(line for line in select_fixture.ROW_LINES["fleet-scheduled-roots"]
+WITNESS_LINE = next(line for line in select_fixture.ROW_LINES[REJUDGED_ROW]
                     if line.startswith("fleet: scheduled zone: "))
+# The witness pattern `REJUDGED_ROW` declares for `WITNESS_LINE`. The judge matches a row's patterns among the lines of
+# the row's own tests, so it names this pattern when the line is gone, whatever another row's pattern matches.
+WITNESS = next(witness for row in INVENTORY["qualified"][REJUDGED_LANE]["rows"] if row["id"] == REJUDGED_ROW
+               for witness in row.get("witnesses", []) if re.search(witness, WITNESS_LINE))
 
 
 def miri_control_log(control, diagnostic=True, failed=True):
@@ -3447,7 +3452,7 @@ class QualifiedRejudge(unittest.TestCase):
         return sorted({refusal["code"] for refusal in report["refusals"]})
 
     STALE = (("a missing member", MEMBER_LINE, "skipped members ['zone loss root 2']"),
-             ("a missing witness", WITNESS_LINE, f"missing witness '^{WITNESS_LINE}$'"))
+             ("a missing witness", WITNESS_LINE, f"missing witness {WITNESS!r}"))
 
     def test_the_honest_run_credits_on_each_path(self):
         evidence = self.evidence()
