@@ -638,3 +638,90 @@ fn the_same_issued_receipt_beside_a_shared_shard_leaves_the_neighbors_loss_uncon
     assert!(seen.contains(&ShardState::LossUnconfirmed), "{seen:?}");
     assert!(!replaces(&surveys, 2), "{seen:?}");
 }
+
+/// Shard 2 `Shared` with its owner lost and its volume in error, shard 1's volume healthy, and beside shard 1 a
+/// receipt of a later generation that records a created volume the store holds no record of.
+fn created_without_a_record_beside_a_lost_shared_shard(reach: Reach) -> Cell {
+    let mut cell = beside_a_lost_shared_shard(reach, false);
+    cell.fixture.world.volume(volume(1), in_use());
+    seed_receipt(&cell, Phase::Created(volume(9)));
+    cell
+}
+
+#[test]
+fn a_created_receipt_with_no_volume_record_beside_a_single_reach_shard_leaves_every_shard_read() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = created_without_a_record_beside_a_lost_shared_shard(reach);
+        let (surveys, _) = run(&mut cell);
+        for (tick, survey) in surveys.iter().enumerate() {
+            assert_no_plan(survey, &format!("{reach:?} tick {tick}"));
+        }
+        assert!(replaces(&surveys, 2), "{reach:?}");
+        assert!(surveys.last().unwrap().observation.complete.store);
+    }
+}
+
+#[test]
+fn the_same_created_receipt_beside_a_shared_shard_leaves_its_shard_unread_and_the_neighbor_waiting()
+{
+    let mut cell = created_without_a_record_beside_a_lost_shared_shard(Reach::Shared);
+    let (surveys, _) = run(&mut cell);
+    let unread = |state: &ShardState| matches!(state, ShardState::Unobserved(_));
+    assert!(states(&surveys, 1).iter().all(unread));
+    assert!(!replaces(&surveys, 2));
+}
+
+/// A zone of two shards at one in-flight enrollment, with a census entry for shard 1 under host 5 at the record's
+/// own target.
+fn slot_at_target(reach: Reach) -> Cell {
+    let mut config = config_of(8);
+    config.enroll_inflight_max = 1;
+    let cell = Cell::with(HOSTS, 2, true, config.validate().unwrap());
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(1)), |record| ShardRecord {
+        reach,
+        ..record
+    });
+    let census = Population { cap: 8 }
+        .admit(
+            &Census::empty(ZONE),
+            &cell.shard(1),
+            &crate::failover::standbys::tests::roomy(crate::failover::sim::host(5)),
+            Attach::Open,
+            |_| None,
+            |_| false,
+        )
+        .unwrap()
+        .unwrap();
+    let mut client = crate::storage::store_tests::client(cell.store());
+    client.create(Key::Standbys(ZONE), census).unwrap();
+    cell
+}
+
+fn reserves(survey: &Survey, number: u32) -> bool {
+    (survey.plan.steps.iter())
+        .any(|step| matches!(step, Step::Reserve { shard, .. } if *shard == id(number)))
+}
+
+#[test]
+fn a_census_entry_at_the_target_of_a_single_reach_shard_holds_no_in_flight_unit() {
+    for reach in [Reach::Instance, Reach::Attached] {
+        let mut cell = slot_at_target(reach);
+        let (surveys, _) = run(&mut cell);
+        assert_eq!(surveys[0].plan.inflight, 0, "{reach:?}");
+        assert!(
+            surveys.iter().any(|survey| reserves(survey, 2)),
+            "{reach:?}"
+        );
+        assert!(cell.shard(2).standby.is_some(), "{reach:?}");
+        assert!(census_of(cell.store()).unwrap().slot(id(1)).is_some());
+    }
+}
+
+#[test]
+fn the_same_census_entry_beside_a_shared_shard_holds_the_in_flight_unit() {
+    let mut cell = slot_at_target(Reach::Shared);
+    let (surveys, _) = run(&mut cell);
+    assert_eq!(surveys[0].plan.inflight, 1);
+    let first = surveys.iter().position(|survey| reserves(survey, 2));
+    assert!(first.is_some_and(|tick| tick > 3), "{first:?}");
+}
