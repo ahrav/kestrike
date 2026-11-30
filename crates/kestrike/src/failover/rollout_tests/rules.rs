@@ -675,17 +675,39 @@ fn a_later_color_start_waits_for_whole_store_reads() {
     assert_eq!(whole.decisions, [Decision::Accepted]);
 }
 
+/// Shard 1 rolls again after its restart read full evidence and before color A reads done, and no checkpoint names
+/// the new tenure, so a grade of the rolled record reads basic evidence alone. The full evidence read before the roll
+/// still counts: the color reads done and the next color starts.
 #[test]
 fn full_evidence_once_read_still_lets_the_next_color_start_after_a_later_roll() {
     let mut world = World::new();
     let mut gate = gate();
-    run_to_done(&mut gate, &mut world, start(A, release(1, NEW)));
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
     world.later(20);
+    world.complete(&first.admitted[0]);
+    let second = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        admitted_pairs(&second),
+        [(1, 5)],
+        "the canary's full evidence is read: the release's next action waits for it"
+    );
     let record = world.records.get_mut(&shard(1)).unwrap();
     record.attempts += 1;
     let record = *record;
     world.entries.insert(shard(1), serving_entry(&record));
-    tick(&mut gate, &mut world, Vec::new());
+    let (mut state, mut pending) = (second.state, second.admitted);
+    for _ in 0..20 {
+        if state == State::Done {
+            break;
+        }
+        world.later(20);
+        for action in pending.drain(..) {
+            world.complete(&action);
+        }
+        let outcome = tick(&mut gate, &mut world, Vec::new());
+        (state, pending) = (outcome.state, outcome.admitted);
+    }
+    assert_eq!(state, State::Done, "color A reads done after the roll");
     world.later(20);
     let next = tick(&mut gate, &mut world, vec![start(B, release(1, NEW))]);
     assert_eq!(next.decisions, [Decision::Accepted]);
@@ -1315,6 +1337,192 @@ fn a_takeover_by_a_pending_transfer_s_target_halts_and_keeps_the_slot() {
     }
 }
 
+/// A zone in which host 1 owns shard 1 alone, with the handoff of that shard to host 3 admitted and one tick read on
+/// a report of host 1 that shows the handoff's exit withdrawn: the owner took the request, so the gate holds its
+/// exit, and its transfer write is outstanding.
+fn withdrawn_for_its_handoff() -> (World, Gate, Action) {
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    world.entries.remove(&shard(5));
+    world.states.remove(&shard(5));
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    assert_eq!(action.kind, ActionKind::Transfer { target: host(3) });
+    world.later(1);
+    let entry = world.entry(1);
+    entry.exit = exit(action.id, ExitStatus::Withdrawn);
+    entry.serving = Some(Serving::Withdrawn);
+    entry.withdrawal = Some(Withdrawal::Planned);
+    let withdrawn = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (withdrawn.state, withdrawn.reason, gate.halt()),
+        (State::Verifying, None, None)
+    );
+    (world, gate, action)
+}
+
+/// The loop names host 2 standby of shard 1 and its pair enrolls.
+fn enrolled_again(world: &mut World) {
+    world.records.get_mut(&shard(1)).unwrap().standby = Some(host(2));
+    world.states.insert(shard(1), (ShardState::Protected, None));
+}
+
+/// The owner withdraws for the handoff, its transfer write does not commit and it restarts in place one attempt
+/// up; its host is then lost and the transfer's target, still the named standby, takes the shard over one attempt
+/// above that. No tick reads the record between the withdrawal's report and the takeover, so the record the gate
+/// reads next names the target at the admitted generation and two attempts up, the values a completed transfer
+/// leaves. The target's entry reports a takeover recovery at that tenure: the gate halts `Takeover` on the tick that
+/// reads it and keeps the slot once a standby is enrolled again and the window has passed.
+#[test]
+fn a_takeover_by_a_transfer_s_target_after_the_owner_s_unread_restart_halts_and_keeps_the_slot() {
+    let (mut world, mut gate, _) = withdrawn_for_its_handoff();
+    world.later(20);
+    world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+    world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+    taken_over_by_target(&mut world);
+    world.states.insert(shard(1), (enrolling(2), None));
+    let taken = tick(&mut gate, &mut world, Vec::new());
+    let mut read = vec![(taken.state, taken.reason, gate.unreleased().count())];
+    world.later(20);
+    enrolled_again(&mut world);
+    let enrolled = tick(&mut gate, &mut world, Vec::new());
+    read.push((enrolled.state, enrolled.reason, gate.unreleased().count()));
+    let halted = (State::Halted, Some(Reason::Takeover), 1);
+    assert_eq!(
+        read,
+        [halted, halted],
+        "the tick that first reads the takeover, then the tick with a standby enrolled again"
+    );
+}
+
+/// Above the tenure a transfer wrote, the kind of its target's last recovery is the gate's one reading of a
+/// takeover. Each case reads one tick on a record that names the target at the admitted generation, with a standby
+/// enrolled again, the window passed and the owner's exit held; the cases differ in the attempt count and the kind
+/// alone. A takeover recovery halts at any count. The lineage arm's restart and a plain restart are the kinds of a
+/// planned target's own bump and are released. So are the two entries the kind cannot tell from the transfer: one
+/// that reports no kind, and one whose target restarted after its takeover and reports that restart.
+#[test]
+fn above_the_tenure_a_transfer_wrote_only_a_takeover_recovery_of_its_target_halts() {
+    use crate::failover::report::RecoveryKind::{Lineage, Restart, Takeover};
+    let halted = (State::Halted, Some(Reason::Takeover), 1);
+    let released = (State::Idle, Some(Reason::NoWave), 0);
+    let cases = [
+        ("a takeover three attempts up", 3, Some(Takeover), halted),
+        (
+            "the lineage arm's restart two up",
+            2,
+            Some(Lineage),
+            released,
+        ),
+        ("a restart two up", 2, Some(Restart), released),
+        ("a restart three up", 3, Some(Restart), released),
+        ("no kind two up", 2, None, released),
+    ];
+    let read = cases.map(|(name, above, kind, _)| {
+        let (mut world, mut gate, action) = withdrawn_for_its_handoff();
+        let (_, _, admitted) = action.shard;
+        world.later(20);
+        world.hosts.get_mut(&host(1)).unwrap().fresh = false;
+        world.records.get_mut(&shard(1)).unwrap().attempts = admitted + above - 1;
+        taken_over_by_target(&mut world);
+        world.entry(1).recovery.kind = kind;
+        enrolled_again(&mut world);
+        let read = tick(&mut gate, &mut world, Vec::new());
+        (name, (read.state, read.reason, gate.unreleased().count()))
+    });
+    assert_eq!(read, cases.map(|(name, .., expected)| (name, expected)));
+}
+
+/// The takeover reading is of the record's owner, from its entry at the record's tenure. A takeover recovery on an
+/// entry the target sealed one attempt below the record, and one on an entry by which the target claims the tenure
+/// of a record that names the restarted owner, halt nothing. At the tenure the transfer wrote, a target that neither
+/// serves nor reports a takeover halts nothing either. Each case keeps the slot.
+#[test]
+fn a_target_s_takeover_is_read_from_the_record_s_owner_at_the_record_s_tenure_alone() {
+    use crate::failover::report::{RecoveryKind, Restart};
+    let mut read = Vec::new();
+    let mut ticked = |name: &'static str, mut world: World, mut gate: Gate| {
+        let outcome = tick(&mut gate, &mut world, Vec::new());
+        let unreleased = gate.unreleased().count();
+        read.push((name, (outcome.state, outcome.reason, unreleased)));
+    };
+
+    let (mut world, gate, _) = withdrawn_for_its_handoff();
+    world.later(20);
+    taken_over_by_target(&mut world);
+    world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+    enrolled_again(&mut world);
+    ticked("an entry one attempt below the record", world, gate);
+
+    let (mut world, gate, action) = withdrawn_for_its_handoff();
+    world.later(20);
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.attempts += 1;
+    let record = *record;
+    world.entries.insert(shard(1), serving_entry(&record));
+    world.entry(1).exit = exit(action.id, ExitStatus::Restarting(Restart::TransferRefused));
+    let mut claim = serving_entry(&record);
+    claim.recovery.kind = Some(RecoveryKind::Takeover);
+    world.departed.push((host(3), claim));
+    ticked("a claim on a record that names the owner", world, gate);
+
+    let (mut world, gate, _) = withdrawn_for_its_handoff();
+    world.later(20);
+    taken_over_by_target(&mut world);
+    world.entry(1).serving = Some(Serving::Recovering);
+    world.entry(1).recovery.kind = None;
+    ticked("neither serving nor a takeover", world, gate);
+
+    let waiting = (State::Verifying, None, 1);
+    let expected = [
+        ("an entry one attempt below the record", waiting),
+        ("a claim on a record that names the owner", waiting),
+        ("neither serving nor a takeover", waiting),
+    ];
+    assert_eq!(read, expected);
+}
+
+/// The takeover reading holds at the admitted generation alone. The shard flips to its spare on host 4 and host 3
+/// takes it over there: the owner change halts `Takeover`, since no transfer of the gate explains it. A `Resume`
+/// finds that input cleared, and host 3's takeover recovery at the next generation latches nothing again, so the
+/// transfer waits unreleased.
+#[test]
+fn a_takeover_by_a_transfer_s_target_at_another_generation_latches_nothing_after_a_resume() {
+    use crate::failover::flip::flipped;
+    use crate::failover::records::VolumeId;
+    use crate::failover::report::RecoveryKind;
+    let (mut world, mut gate, _) = withdrawn_for_its_handoff();
+    world.later(20);
+    let spare = VolumeId::new("vol-0b").unwrap();
+    let read = ShardRecord {
+        spare: Some((spare, host(4))),
+        ..world.records[&shard(1)]
+    };
+    let flip = flipped(&read).unwrap();
+    let taken = ShardRecord {
+        owner: host(3),
+        attempts: flip.attempts + 1,
+        ..flip
+    };
+    world.records.insert(shard(1), taken);
+    let mut entry = serving_entry(&taken);
+    entry.recovery.kind = Some(RecoveryKind::Takeover);
+    world.entries.insert(shard(1), entry);
+    world.renew(host(3));
+    let moved = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (moved.state, moved.reason),
+        (State::Halted, Some(Reason::Takeover))
+    );
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![Command::Resume]);
+    assert_eq!(
+        (resumed.state, resumed.reason, gate.unreleased().count()),
+        (State::Verifying, None, 1)
+    );
+}
+
 /// A flip names the replacement volume's host owner at the next generation with `E = 0`. A planned transfer keeps
 /// its generation, so an unreleased transfer explains no flip onto its own target: the owner change halts as a
 /// takeover and the transfer keeps its slot.
@@ -1485,9 +1693,20 @@ fn rebuilt_rows_that_share_a_host_or_pair_an_owner_with_its_standby_are_not_deli
         delivered(&mut world, shared),
         [Err(Reason::Busy), Err(Reason::Canary)]
     );
+    // Host 3 is shard 1's standby. A log's first row is the release's canary, so it reaches the pair exclusion with
+    // the other row's host in flight, and the second row waits for the canary. The exclusion names the side of
+    // shard 1's pair that is in flight beside the row's host: the standby for the row on host 1, the owner for the
+    // row on host 3.
     let paired = vec![one, logged(&world, 8, 3)];
-    let refused = delivered(&mut world, paired);
-    assert!(refused.iter().all(Result::is_err), "{refused:?}");
+    assert_eq!(
+        delivered(&mut world, paired),
+        [Err(Reason::StandbyInFlight), Err(Reason::Canary)]
+    );
+    let reversed = vec![logged(&world, 8, 3), one];
+    assert_eq!(
+        delivered(&mut world, reversed),
+        [Err(Reason::OwnerInFlight), Err(Reason::Canary)]
+    );
 }
 
 #[test]

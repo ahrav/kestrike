@@ -2375,14 +2375,25 @@ fn enroll_verdict(window: &super::faults::Window, report: &super::Report) -> Opt
 /// The witnesses of the stuck-enrollment scenario: every fault healed and its first recovery window closed; a
 /// read of the waiting shard's volume record by the host that its outage stopped; a tick whose plan holds the detach
 /// of the shard's ended attach, with the detach request the loop counted for the stuck host; and a tick in a later
-/// round whose plan holds the release of that attach entry. Both ticks are a reconciler's of the shard's zone.
+/// round whose plan holds the release of that attach entry. Both ticks are a reconciler's of the shard's zone. A
+/// report that holds no row of the waiting shard reaches none of the three that read it.
 pub(crate) fn enroll_outage_witnesses(report: &super::Report) -> Vec<(bool, &'static str)> {
     use super::degraded::{Kind, STUCK_CELL, STUCK_HOST, STUCK_HOST_ID};
     use super::reconcile::Reclaim;
     let log = &report.degraded;
     let actor = STUCK_HOST as u32;
+    // The waiting shard's row gives its volume, its number and its zone, which the last three witnesses read.
+    let Some(stuck) = report.shards.get(STUCK_CELL) else {
+        return vec![
+            (healed(log), FAULT_HEALED),
+            (false, ENROLL_HELD),
+            (false, DETACH_REQUESTED),
+            (false, RELEASE_PLANNED),
+        ];
+    };
+    let stuck = &stuck.placement;
     // The held enrollment is the wait's role read the outage stopped: a read of the waiting shard's volume record.
-    let waiting = crate::storage::store::Key::Volume(report.shards[STUCK_CELL].placement.volume);
+    let waiting = crate::storage::store::Key::Volume(stuck.volume);
     let held = log.windows.iter().any(|window| {
         let during = window.during();
         during.is_some_and(|(_, sent)| {
@@ -2391,9 +2402,9 @@ pub(crate) fn enroll_outage_witnesses(report: &super::Report) -> Vec<(bool, &'st
             })
         })
     });
-    let shard = report.shards[STUCK_CELL].placement.shard.get();
+    let shard = stuck.shard.get();
     // The loop that plans for the shard is its zone's.
-    let zone = report.shards[STUCK_CELL].placement.zone.0;
+    let zone = stuck.zone.0;
     // The ticks in the order they ran, so the release's tick is later than the detach's by round.
     let ordered = ticks_in_order(log);
     let plans = |kind: Kind| {
@@ -3211,19 +3222,37 @@ fn placed(report: &super::Report, incarnation: &super::restarting::Incarnation) 
     read_records(report, incarnation).any(|record| (record.active, record.pages.get()) == read)
 }
 
+/// The reads and the writes `of` sent under the keys `on` selects, summed over its rows of them. `None` when a sum
+/// passes `u64`: the scenario's witnesses read these rows ahead of the judgment's count ceiling.
+fn sent_on(
+    of: &super::restarting::Incarnation,
+    on: impl Fn(&crate::storage::store::Key) -> bool,
+) -> Option<(u64, u64)> {
+    let rows = of.sent.iter().filter(|(key, _)| on(key));
+    rows.map(|(_, sent)| sent)
+        .try_fold((0u64, 0u64), |(reads, writes), sent| {
+            Some((
+                reads.checked_add(sent.reads)?,
+                writes.checked_add(sent.writes)?,
+            ))
+        })
+}
+
 /// Whether `incarnation` sent the write of its shard record that its ending names, a bump or a compare-and-swap,
-/// after a read of the volume record and of the shard record.
+/// after a read of the volume record and of the shard record. An incarnation whose rows of either record sum past
+/// `u64` sent no such write.
 fn wrote_record(incarnation: &super::restarting::Incarnation) -> bool {
     use crate::storage::store::Key;
-    let sent = |of: &dyn Fn(&Key) -> bool| {
-        let rows = incarnation.sent.iter().filter(|(key, _)| of(key));
-        rows.fold((0, 0), |(reads, writes), (_, sent)| {
-            (reads + sent.reads, writes + sent.writes)
-        })
-    };
-    let record = sent(&|key| matches!(key, Key::Shard(of) if of.get() == incarnation.shard));
-    let volume = sent(&|key| matches!(key, Key::Volume(of) if *of == incarnation.volume));
-    record.0 >= 1 && record.1 == 1 && volume.0 >= 1
+    let record = sent_on(
+        incarnation,
+        |key| matches!(key, Key::Shard(of) if of.get() == incarnation.shard),
+    );
+    let volume = sent_on(
+        incarnation,
+        |key| matches!(key, Key::Volume(of) if *of == incarnation.volume),
+    );
+    (record.zip(volume))
+        .is_some_and(|(record, volume)| record.0 >= 1 && record.1 == 1 && volume.0 >= 1)
 }
 
 /// Whether the run ended inside `window`, which then took its counts at the end of the run.
@@ -3409,10 +3438,11 @@ fn served(of: &super::restarting::Incarnation) -> bool {
 }
 
 /// Whether `of` ran its arm whole: it logged the arm's command sequence and sent exactly the arm's requests of its
-/// volume record and of its shard record ([`restart_intended`]). A restart of a shard its own host last served
-/// reports, preempts its own key and reports again. A takeover, and a restart that inherits its shard from another
-/// host's session ([`inherits`]), takes the lineage arm: Report #1, the Register of its own pair, which no Report #1
-/// of the fleet's cells lists, the lineage preempt and Report #2.
+/// volume record and of its shard record ([`restart_intended`]), so one whose rows of a record sum past `u64` did
+/// not ([`sent_on`]). A restart of a shard its own host last served reports, preempts its own key and reports
+/// again. A takeover, and a restart that inherits its shard from another host's session ([`inherits`]), takes the
+/// lineage arm: Report #1, the Register of its own pair, which no Report #1 of the fleet's cells lists, the lineage
+/// preempt and Report #2.
 fn commanded(report: &super::Report, of: &super::restarting::Incarnation) -> bool {
     use crate::storage::store::Key;
     let commands = match of.takeover || inherits(report, of) {
@@ -3423,11 +3453,8 @@ fn commanded(report: &super::Report, of: &super::restarting::Incarnation) -> boo
     let records = [Some(Key::Volume(of.volume)), shard];
     commands
         && records.into_iter().all(|key| {
-            let rows = of.sent.iter().filter(|(at, _)| Some(*at) == key);
-            let sent = rows.fold((0, 0), |(reads, writes), (_, sent)| {
-                (reads + sent.reads, writes + sent.writes)
-            });
-            key.is_some_and(|key| restart_intended(report, &key, of) == Some(sent))
+            key.and_then(|key| Some((sent_on(of, |at| *at == key)?, key)))
+                .is_some_and(|(sent, key)| restart_intended(report, &key, of) == Some(sent))
         })
 }
 
