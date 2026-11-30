@@ -1306,6 +1306,7 @@ fn the_effect_boundary_refuses_every_call_while_the_plane_is_down_and_keeps_the_
         sent: [0; 3],
     };
     assert!(up.create("token", layout).is_ok());
+    assert_eq!(up.sent, [1, 0, 0], "a create counts as a create");
     assert_eq!(up.detach(Witness::Ended(&ended)), DetachReply::Accepted);
     assert_eq!((up.refused, up.sent), (0, [1, 0, 1]));
     let ids = vec![instance(2).as_str().to_owned()];

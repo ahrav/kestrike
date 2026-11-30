@@ -1,5 +1,7 @@
 //! The measurements and verdicts of one repeat of a recovery package, computed from the lines the repeat
-//! prints, and the package receipt [`judge`] returns for a campaign of repeats.
+//! prints; [`check`] holds a manifest's `packages` object to its rules, [`gaps`] lists one package's
+//! open items, and [`credit`] decides a package's credit; [`judge`] returns the package receipt for a
+//! campaign of repeats.
 //!
 //! A rule returns a value or a [`Refusal`] in the hit gate's form, whose [`Kind`] says who words its
 //! sentence. Every input arrives as an argument, or as a file an argument names where [`admit`] reads a
