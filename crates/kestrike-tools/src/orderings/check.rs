@@ -56,6 +56,7 @@
 //!
 //! Offsets are byte offsets of a scoped file's text, which its production and scanned texts share.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -410,12 +411,18 @@ fn loaders(code: &str) -> Vec<(usize, usize)> {
 /// What makes an accepted row's checks stop short: the reason a value they read has another shape.
 struct Malformed(&'static str);
 
+/// The model source the check found for each loom test of a `kill` or an `unrun` entry, under the
+/// test's full name: the file's name as [`module_file`] gives it, and the text the check read for it.
+/// The check uses the first source it finds for a test to validate every entry that names the test.
+pub type Models = BTreeMap<Text, (String, String)>;
+
 /// Where a row's checks read a loom test's model source: the checkout root each module file stands
-/// under, and the caller's reader.
+/// under, the caller's reader, and the model sources found so far.
 #[derive(Clone, Copy)]
 struct Reading<'r> {
     root: &'r Path,
     read: Reader<'r>,
+    models: &'r RefCell<Models>,
 }
 
 /// The production entry of the binding `id` among `references`, `None` when the declaration binds no
@@ -665,7 +672,9 @@ fn check_disposition(
 /// Refuses each of `tests`, the positive tests of a `kill` or `unrun` entry of `row` in `lane`, whose
 /// model source or kernel file cannot be found, and an entry `failure` that those sources do not hold:
 /// for `loom` as a message literal of each, or held by more than one of a source's literals, for `genmc`
-/// as one `check!` message of each.
+/// as one `check!` message of each. `check_failure` stores the first model source it finds for a loom
+/// test in `reading.models` under the test's full name and uses that source to validate each later
+/// entry that names the test.
 fn check_failure(
     row: &Row<'_>,
     entry: &Object,
@@ -681,9 +690,14 @@ fn check_failure(
     let mut unread = false;
     for test in tests {
         if lane == "loom" {
-            let source = match lookup_name(test)
-                .map(|test| module_file(&test, reading.root, reading.read))
-            {
+            let held = reading.models.borrow().get(*test).cloned();
+            let found = match held {
+                Some(held) => Some(Ok(Some(held))),
+                None => {
+                    lookup_name(test).map(|test| module_file(&test, reading.root, reading.read))
+                }
+            };
+            let source = match found {
                 Some(Ok(source)) => source,
                 Some(Err(Unread::Outside(outside))) => {
                     refusals.leave(&outside);
@@ -696,6 +710,10 @@ fn check_failure(
                 }
                 None => None,
             };
+            if let Some(found) = &source {
+                let mut models = reading.models.borrow_mut();
+                models.insert((*test).clone(), found.clone());
+            }
             match source {
                 None => refusals.refuse(
                     "reference",
@@ -1307,9 +1325,12 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 }
 
 /// The report and the exit code of the catalog check: the catalog, the declarations, the scoped
-/// files, the crate's module files and path holders, and each loom test's model source come from
-/// `read`, the kernel package is walked under the checkout `root`, and the crate sources that can
-/// declare an included file are found under `tree`. The kernel texts and the include
+/// files, the crate's sources and module files, and each loom test's model source come from `read`,
+/// the kernel package is walked under the checkout `root`, and the crate sources, of which those that
+/// hold a path attribute can declare an included file, are listed under `tree` and read by their
+/// paths relative to it, each held to `root` first. When a crate source's path contains invalid
+/// UTF-8, the check reads the file directly under `tree`, because `read` requires a text path. The
+/// kernel texts and the include
 /// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
 ///
@@ -1324,6 +1345,35 @@ pub fn check(
     tree: &Path,
     pins: &[Pin],
     package_walk: PackageWalk<'_>,
+) -> (Value, u8) {
+    let (report, code, _) = check_models(read, root, tree, pins, package_walk);
+    (report, code)
+}
+
+/// The report and the exit code of [`check`], and the model sources it found for the loom tests of the
+/// `kill` and `unrun` entries. A check that exits 0 validated every such test of the catalog against
+/// the one source kept for the test. Callers can reuse the returned sources to judge those tests. A
+/// check that refuses returns the sources it found up to its refusal.
+pub fn check_models(
+    read: Reader<'_>,
+    root: &Path,
+    tree: &Path,
+    pins: &[Pin],
+    package_walk: PackageWalk<'_>,
+) -> (Value, u8, Models) {
+    let models = RefCell::new(Models::new());
+    let (report, code) = judged(read, root, tree, pins, package_walk, &models);
+    (report, code, models.into_inner())
+}
+
+/// [`check`], with each model source it holds a loom test to kept in `models`.
+fn judged(
+    read: Reader<'_>,
+    root: &Path,
+    tree: &Path,
+    pins: &[Pin],
+    package_walk: PackageWalk<'_>,
+    models: &RefCell<Models>,
 ) -> (Value, u8) {
     let Inputs {
         files,
@@ -1480,7 +1530,7 @@ pub fn check(
         });
     }
 
-    let reading = Reading { root, read };
+    let reading = Reading { root, read, models };
     let mut ids = BTreeSet::new();
     let mut dispositions = Object::new();
     for row in &rows {
