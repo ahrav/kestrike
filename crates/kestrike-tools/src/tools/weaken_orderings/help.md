@@ -32,7 +32,11 @@ body holds no token but doc comments; a hook's body is the first brace
 group behind `fn`, the name, a closed generic list where one follows and
 the parameter group among one group's tokens, outside angle signs and
 other than a macro's input `name!{..}`, before a `;`, so `fn NAME();`,
-`stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. A
+`stringify!(fn NAME)` and `stringify!(fn NAME, {})` define none. An
+`fn NAME` among the tokens of a macro invocation, or one whose parameter
+group or whose header's end the reader cannot find, as in
+`fn NAME $params {..}`, ends the exemption for that hook in the file, so
+each `S::NAME` call of the file is a site. A
 fence name before a parenthesis group is a call. Its path runs back over
 `::`, names, raw ones included, a turbofish, generic arguments behind a
 name, a `$` directly before the fence name, a leading `::` and a leading
@@ -56,7 +60,10 @@ behind `$crate`, at a statement's start. Inside a macro's input,
 and brackets, a block is an operand. A call whose path starts at `<` or
 at a rooted `::`, in a flow statement whose header holds brace groups
 and none of them reads as its body, is a callee the matcher cannot
-delimit. In each of these places a leading `<` opens a qualified group
+delimit. So is a call, in any group, whose path starts at a `<` directly
+behind a brace group, or at a rooted `::` behind an angle list whose `<`
+stands directly behind a brace group.
+In each of these places a leading `<` opens a qualified group
 only where its `>` has `::` behind it. Any other
 leading angle group is a comparison or a shift, and
 the path starts at the rooted `::` behind it. The site spans from the
@@ -253,6 +260,9 @@ keyword loads nothing. A module name may be a raw identifier.
   `#!` line, which the token reader drops, the test-only reading blanks or
   cuts, at line 1 ahead of any other difference, or a span of the
   test-only reading crosses, at line 1 where no other difference stands;
+  a quoted literal differs where no span of the test-only reading equals
+  its range from its quote or raw opener through its closing quote and
+  hashes;
   a production file the kernel package includes by `#[path]`
   from any of its Rust sources, one named `.rs` included, that `files` lacks, a listed file the package does not include as
   production, a listed file that cannot be read, a file the package

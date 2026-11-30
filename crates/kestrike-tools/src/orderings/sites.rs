@@ -937,10 +937,9 @@ impl<'t> Members<'t> {
         at
     }
 
+    /// The position that ends the header of the `fn` item named at `at`: its body's brace group or its
+    /// `;`, behind the parameter group that follows the name and its generic list.
     fn fn_body(&self, at: usize) -> Option<usize> {
-        if !self.word(at.checked_sub(1)?, "fn") {
-            return None;
-        }
         let mut parameters = at + 1;
         if self.sign(parameters) == Some("<") {
             let Reach::Closed(close) = self.reach(parameters) else {
@@ -951,8 +950,7 @@ impl<'t> Members<'t> {
         if self.bracket(parameters) != Some(Bracket::Parenthesis) {
             return None;
         }
-        let end = self.item_body(parameters + 1)?;
-        (self.bracket(end) == Some(Bracket::Brace)).then_some(end)
+        self.item_body(parameters + 1)
     }
 }
 
@@ -1042,15 +1040,20 @@ impl<'t> Table<'t> {
                 ..
             })
         );
+        braced && !self.input(holder)
+    }
+
+    /// Whether the group at `holder` is a macro invocation's input: it follows `!` and an identifier
+    /// other than `_`, where a keyword of [`KEYWORDS`] counts as one behind `$`.
+    fn input(&self, holder: usize) -> bool {
         let bang = self
             .before(holder)
             .filter(|&bang| self.sign(bang) == Some("!"));
-        let named = bang.and_then(|bang| self.before(bang)).is_some_and(|head| {
+        bang.and_then(|bang| self.before(bang)).is_some_and(|head| {
             let plain = KEYWORDS.iter().any(|word| self.keyword(head, word))
                 && self.before(head).and_then(|at| self.sign(at)) != Some("$");
             self.ident(head).is_some_and(|name| name != "_") && !plain
-        });
-        braced && !named
+        })
     }
 
     fn opened(&self, group: Option<usize>) -> Option<usize> {
@@ -1265,7 +1268,15 @@ fn fence_calls(table: Table<'_>) -> Fences {
             continue;
         }
         let boundary = matches!(members.sign(start), Some("::" | "<"));
-        if undelimited(members, start) || (boundary && members.undecided(at)) {
+        let angle = match members.sign(start) {
+            Some("<") => Some(start),
+            Some("::") => start.checked_sub(1).and_then(|close| members.paired(close)),
+            _ => None,
+        };
+        let braced = angle
+            .and_then(|open| open.checked_sub(1))
+            .is_some_and(|before| members.bracket(before) == Some(Bracket::Brace));
+        if undelimited(members, start) || (boundary && members.undecided(at)) || braced {
             fences
                 .stray
                 .push((offset, "a fence callee the matcher cannot delimit"));
@@ -1375,11 +1386,20 @@ fn empty_hooks(table: Table<'_>) -> Vec<&'static str> {
         let members = groups
             .entry(entry.group())
             .or_insert_with(|| table.members(entry.group()));
-        let Some(body) = members
+        let Some(at) = members
             .position(index)
-            .and_then(|at| members.fn_body(at))
-            .and_then(|at| members.index(at))
+            .filter(|&at| at > 0 && members.word(at - 1, "fn"))
         else {
+            continue;
+        };
+        let invoked = std::iter::successors(entry.group(), |&holder| table.entry(holder)?.group())
+            .any(|holder| table.input(holder));
+        let end = members.fn_body(at).filter(|_| !invoked);
+        if end.is_some_and(|end| members.sign(end) == Some(";")) {
+            continue;
+        }
+        let Some(body) = end.and_then(|end| members.index(end)) else {
+            bodies.insert(name, false);
             continue;
         };
         let empty = *emptiness.entry(body).or_insert_with(|| {
@@ -1692,9 +1712,10 @@ fn spellings(table: Table<'_>) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// `Err` holds the line of the earliest start offset among mismatching [`lexemes`] spans and `tokens`
-/// entries: a string or char span that no literal entry holds, a quoted literal's content that no such
-/// span holds, or an entry other than a doc comment that starts inside a comment span.
+/// `Err` holds the line of the earliest [`lexemes`] span or `tokens` entry that breaks one of three
+/// agreements: each string or char span lies inside a literal entry; each quoted literal's range, from
+/// its quote or raw opener through its closing quote and hashes, equals one such span; and each entry
+/// that starts inside a comment span is a doc comment.
 ///
 /// A first `#!` line that `tokens` drops gives `Err(1)` ahead of those mismatches where the production
 /// text blanks or cuts a byte of it, and behind them where a span of [`lexemes`] crosses its end.
@@ -1734,14 +1755,21 @@ pub(super) fn lexed_alike(source: &str, tokens: &Tokens) -> Result<(), usize> {
         .filter(|span| !holds(&literals, span))
         .map(|span| span.start);
     let entries_apart = tokens.entries().iter().filter_map(|entry| {
+        let start = entry.range().start;
         let content = match entry.kind() {
             Token::Literal {
                 content: Some(content),
                 ..
-            } => !holds(&quoted, content),
+            } => {
+                let bytes = source.as_bytes();
+                let open = start + usize::from(matches!(bytes[start], b'b' | b'c'));
+                let close = content.end + content.start - open - usize::from(bytes[open] == b'r');
+                quoted
+                    .binary_search_by_key(&open, |span| span.start)
+                    .map_or(true, |at| quoted[at].end != close)
+            }
             _ => false,
         };
-        let start = entry.range().start;
         let commented =
             !matches!(entry.kind(), Token::DocComment) && holds(&comments, &(start..start + 1));
         (content || commented).then(|| entry.range().start)
