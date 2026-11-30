@@ -130,7 +130,6 @@ fn every_recorded_manifest_outside_the_stated_differences_gives_the_recorded_roo
     assert_eq!(agreeing, rows.len() - DIFFERENCES.len());
 }
 
-#[derive(Clone, Copy)]
 enum Member {
     Library,
     Autobins,
@@ -245,6 +244,12 @@ fn a_key_written_with_an_escape_dotted_or_inline_is_the_table_it_spells() {
     contrast("key_escaped", "package", Member::Library);
     contrast("key_dotted", "package", Member::Autobins);
     contrast("key_inline", "package", Member::Autobins);
+    for name in ["key_dotted", "key_inline"] {
+        let roots = agreed(name);
+        assert!(!roots.library() && !roots.autobins(), "{name}");
+        assert_eq!(*roots.named(), set(&["src/y.rs"]), "{name}");
+        assert!(!roots.inferred().is_empty(), "{name}");
+    }
     contrast("key_quoted_dotted", "package", Member::Autobins);
     contrast("bin_inline", "package", Member::Named);
 }
@@ -268,8 +273,11 @@ fn a_text_that_starts_with_u_feff_gives_no_root_though_the_reader_takes_it() {
     let (text, _) = row("bom");
     assert!(DeTable::parse(&text).is_ok());
     assert_eq!(agreed("bom"), Roots::none());
-    let bare =
-        manifest_roots(text.trim_start_matches('\u{feff}')).expect("the reader thread starts");
+    let bare = text
+        .strip_prefix('\u{feff}')
+        .expect("the text starts with U+FEFF");
+    assert_eq!(bare, row("lib_path_integer").0);
+    let bare = manifest_roots(bare).expect("the reader thread starts");
     assert_eq!(bare, agreed("lib_path_integer"));
     assert_eq!(agreed("bom_inside"), agreed("lib_path_integer"));
 }
@@ -463,4 +471,63 @@ fn an_escape_of_toml_1_1_decodes_to_its_character() {
 fn a_dotted_or_inline_key_decodes_to_the_table_its_header_gives() {
     assert_eq!(agreed("key_dotted_kept"), agreed("key_inline_kept"));
     assert_ne!(agreed("key_dotted_kept"), Roots::none());
+}
+
+#[test]
+fn a_table_extended_by_a_header_after_its_dotted_definition_is_refused_by_both_readers() {
+    assert!(DeTable::parse(&row("dotted_then_header").0).is_err());
+    assert_eq!(agreed("dotted_then_header"), Roots::none());
+}
+
+#[test]
+fn a_letter_in_a_decimal_integer_gives_no_root() {
+    assert!(DeTable::parse(&row("integer_decimal_letter").0).is_ok());
+    assert_eq!(agreed("integer_decimal_letter"), Roots::none());
+}
+
+#[test]
+fn the_deepest_headers_keys_and_inline_tables_the_reader_admits_give_their_roots() {
+    let (text, _) = row("deepest_headers");
+    assert_eq!(agreed("deepest_headers"), agreed("package"));
+    let header = vec!["h"; 80].join(".");
+    let key = vec!["k"; 80].join(".");
+    let deeper = [
+        text.replacen(
+            &format!("[[{header}]]\n"),
+            &format!("[[{header}]]\n[[{header}.h]]\n"),
+            1,
+        ),
+        text.replacen(&format!("{key} = "), &format!("{key}.k = "), 1),
+        text.replacen("{}", "{ a = {} }", 1),
+    ];
+    std::thread::Builder::new()
+        .stack_size(super::STACK)
+        .spawn(move || {
+            assert!(DeTable::parse(&text).is_ok());
+            for deeper in &deeper {
+                assert!(DeTable::parse(deeper).is_err());
+            }
+        })
+        .expect("the case's thread starts")
+        .join()
+        .expect("the case's thread ends");
+}
+
+#[test]
+fn a_thread_that_does_not_start_is_a_fault_that_names_it() {
+    let found = super::on_stack(1 << 62, "the case's thread", || ());
+    let Err(refusal) = found else {
+        panic!("a stack of 2^62 bytes starts no thread");
+    };
+    assert_eq!(refusal.kind(), crate::hit_gate::Kind::Fault);
+    assert!(
+        refusal.sentence().starts_with(&crate::text::Text::from(
+            "the case's thread does not start: "
+        )),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        super::on_stack(1 << 20, "the case's thread", || 7).ok(),
+        Some(7)
+    );
 }
