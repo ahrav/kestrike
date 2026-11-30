@@ -49,22 +49,24 @@ fn clock<'a>(late: impl Fn(usize) -> bool + 'a) -> impl Fn() -> Instant + 'a {
 }
 
 /// The pre-start reading is early. The first later reading calls `seen`, stores its value in
-/// `kept` and is early where the value is `Some`. Each later reading is late, and so is the
-/// reading whose `seen` returned `None`.
+/// `kept` and is early where the value is `Some`. The next `early` readings are early too, and
+/// each reading after them is late. Where `seen` returned `None`, its reading and each later one
+/// are late.
 fn late_after<'a, T: Copy>(
     kept: &'a Cell<Option<T>>,
+    early: usize,
     seen: impl Fn() -> Option<T> + 'a,
 ) -> impl Fn() -> Instant + 'a {
-    let asked = Cell::new(false);
+    let asked = Cell::new(0);
     clock(move |index| {
         if index == 0 {
             return false;
         }
-        if asked.replace(true) {
-            return true;
+        let before = asked.replace(asked.get() + 1);
+        if before == 0 {
+            kept.set(seen());
         }
-        kept.set(seen());
-        kept.get().is_none()
+        kept.get().is_none() || before > early
     })
 }
 
@@ -311,7 +313,7 @@ fn a_child_first_seen_ended_past_the_limit_is_refused() {
     let member = RefCell::new(None);
     let ended = Cell::new(None);
     let begun = Instant::now();
-    let now = late_after(&ended, || {
+    let now = late_after(&ended, 0, || {
         let written = waited_for(&ids)?;
         let (leader, id) = written.trim().split_once(' ').expect("two ids");
         let watched = Watched::of(id_in(id));
@@ -456,7 +458,7 @@ fn a_traced_stop_is_no_end_of_the_child() {
     let start = Start::of(&mut command, TRACED_AT);
     let id = start.place().join("id");
     let seen = Cell::new(None);
-    let now = late_after(&seen, || peeked(id_in(&waited_for(&id)?)));
+    let now = late_after(&seen, 1, || peeked(id_in(&waited_for(&id)?)));
     let message = refused(command, &now);
     assert_eq!(
         seen.get(),
@@ -533,7 +535,7 @@ fn a_child_that_another_wait_reaped_gets_no_signal() {
     let mut command = Command::new("/bin/sh");
     command.args(["-c", "echo $$ > \"$1\"", "sh"]).arg(&id);
     let reaped = Cell::new(None);
-    let now = late_after(&reaped, || {
+    let now = late_after(&reaped, 0, || {
         let child = id_in(&waited_for(&id)?);
         let mut report = 0;
         // SAFETY: `waitpid` writes the report into a local of this frame. The child is this
