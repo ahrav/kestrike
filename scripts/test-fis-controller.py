@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/fis-controller.py"
+ROWS = ROOT / "crates/kestrike-tools/tests/fis_controller/rows.json"
 VOLUME = "vol-0123456789abcdef0"
 # The PCI function the mappings fixture binds and each platform row's envelope declares.
 BDF = "0000:00:1f.0"
@@ -527,6 +528,12 @@ def volume(**changes):
     return described
 
 
+def record_rows():
+    """The rows of the group `record` of the shared fixtures, which the Rust target check also replays."""
+    rows = json.loads(ROWS.read_text())
+    return [row for row in rows if (row["fn"], row["case"]) == ("validate", "record")]
+
+
 class Controller(unittest.TestCase):
     def setUp(self):
         self.host_custody_existed = Path("/var/tmp/kestrike-hardware-custody").exists()
@@ -536,7 +543,7 @@ class Controller(unittest.TestCase):
         for name, text in (("aws", AWS), ("lane", LANE)):
             (self.state / name).write_text(text)
             (self.state / name).chmod(0o755)
-        (self.state / "mappings").write_text(f"format=4\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\n")
+        (self.state / "mappings").write_text(f"format=4\nnvme.volume={VOLUME}\nnvme.bdf={BDF}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n")
         # The cases run under the hardware manifest with each platform row supported under a complete envelope. The
         # fake lane records a host inside that envelope, so a judge-valid receipt credits here.
         lane = lane_module()
@@ -3519,7 +3526,7 @@ class Controller(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.assertEqual(module.MAPPINGS_BYTES, 3276766)
-        path, line = self.state / "mappings", f"nvme.volume={VOLUME}\n".encode()
+        path, line = self.state / "mappings", f"nvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n".encode()
         with unittest.mock.patch.dict(os.environ, KESTRIKE_MAPPINGS=str(path)):
             path.write_bytes(b"#" * (3276766 - len(line) - 1) + b"\n" + line)
             self.assertEqual(path.stat().st_size, 3276766)
@@ -3535,6 +3542,65 @@ class Controller(unittest.TestCase):
         self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
         self.assertIn("not a regular file", section["first_failure"])
         self.assertEqual(self.calls(), [], "nothing was described or injected")
+
+    def test_the_kind_and_pair_the_mappings_record_decide_whether_the_volume_is_a_target(self):
+        """Each row of the group `record` holds one mappings record that names the contract's volume. The reader
+        returns the volume for `ebs` and for `hdd` on `1d0f:8061`, and the target check describes it once; every
+        other record raises the row's sentence, and the check is INVALID with that sentence and nothing described."""
+        spec = importlib.util.spec_from_file_location("fis_controller", SCRIPT)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.manifest(duration_seconds=1)
+        args = argparse.Namespace(hardware_manifest=str(self.hardware_manifest), aws="true", aws_seconds=10.0,
+                                  poll=0.05, episode="unit", observer=str(self.state / "observer"),
+                                  artifacts=str(self.state / "artifacts"), lane="true", manifest="")
+        path = self.state / "record-mappings"
+        rows = record_rows()
+        self.assertEqual(len(rows), 14)
+        for row in rows:
+            want = row["want"]
+            with self.subTest(mappings=row["mappings"]):
+                path.write_text(row["mappings"])
+                run = module.Episode(args, self.loaded, "fis-read-latency", self.operator)
+                run.least_latency_ms = row["least"]
+                calls = []
+                run.aws = lambda *argv, deadline=None, described=row["described"]: calls.append(list(argv)) or described
+                with unittest.mock.patch.dict(os.environ, KESTRIKE_MAPPINGS=str(path)):
+                    answer = run.validate()
+                    if want["answer"] == "eligible":
+                        self.assertEqual(module.mapped_volume(), VOLUME)
+                    else:
+                        with self.assertRaises(module.Rejected) as raised:
+                            module.mapped_volume()
+                        self.assertEqual(str(raised.exception), want["sentence"])
+                got = {"answer": "eligible" if answer is True else "refused", "verdict": run.section["verdict"],
+                       "sentence": run.section["first_failure"], "least": run.least_latency_ms, "calls": calls}
+                self.assertEqual(got, want)
+
+    def test_a_recorded_local_device_ends_the_episode_invalid_with_nothing_described_or_launched(self):
+        """A complete record of `nvme` on `1d0f:cd01` or of `hdd` on `1d0f:cd02`, each naming the contract's volume,
+        ends the episode INVALID at its first target check with the record's sentence: nothing is described and the
+        lane never starts."""
+        for kind, pair in (("nvme", "1d0f:cd01"), ("hdd", "1d0f:cd02")):
+            with self.subTest(kind=kind, pair=pair):
+                found = [row["mappings"] for row in record_rows()
+                         if [line for line in row["mappings"].splitlines() if line.partition("=")[0] == "nvme.kind"]
+                         == [f"nvme.kind={kind}"] and
+                         [line for line in row["mappings"].splitlines() if line.partition("=")[0] == "nvme.pci"]
+                         == [f"nvme.pci={pair}"]]
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(f"\nnvme.volume={VOLUME}\n", found[0])
+                (self.state / "mappings").write_text(found[0])
+                (self.state / "calls.log").unlink(missing_ok=True)
+                code, out, section = self.run_episode()
+                self.assertEqual((code, section["verdict"]), (2, "INVALID"), out)
+                self.assertEqual(section["first_failure"],
+                                 f"the mappings record kind ['{kind}'] on ['{pair}'], which is no EBS volume")
+                self.assertEqual(self.calls(), [], "nothing was described or injected")
+                self.assertFalse((self.state / "lane-ran").exists(), "the lane never started")
+                launches = self.state / "launches.log"
+                self.assertEqual(launches.read_text() if launches.exists() else "", "", "no case was launched")
 
     def test_restoration_needs_one_ok_row_named_by_each_target(self):
         """The restoration poll confirms the fault's end only on a status reply that holds exactly one row for the
@@ -3854,7 +3920,7 @@ class Controller(unittest.TestCase):
         bases = {"single": ("fis-read-latency", volume(), "single-attachment"),
                  "multi-attach-one": ("fis-read-latency-multi-attach", self.multi_attach(), "Multi-Attach")}
         elsewhere = self.state / "mappings-elsewhere"
-        elsewhere.write_text("format=4\nnvme.volume=vol-other\n")
+        elsewhere.write_text("format=4\nnvme.volume=vol-other\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n")
         # The check runs at every poll of a readiness wait, so each call closes the mappings file it opened.
         descriptors = len(os.listdir("/proc/self/fd"))
         for mode, (profile, base, kind) in bases.items():
@@ -4083,7 +4149,7 @@ class Controller(unittest.TestCase):
                 self.assertIn(reason, section["first_failure"])
                 self.assertIn("case_exit", section, "cleanup ended the case and recorded it")
                 self.assertNotIn("fis create-experiment-template", self.calls(), "nothing was injected")
-                (self.state / "mappings").write_text(f"format=4\nnvme.volume={VOLUME}\n")
+                (self.state / "mappings").write_text(f"format=4\nnvme.volume={VOLUME}\nnvme.kind=ebs\nnvme.pci=1d0f:8061\n")
 
     def test_a_failed_or_partial_fault_still_confirms_the_volume_s_restoration(self):
         """An experiment that ends failed, or whose action failed, may still be lifting a partial fault; the

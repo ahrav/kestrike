@@ -1,4 +1,5 @@
-//! [`mapped_volume`] reads the target volume from the mappings file `KESTRIKE_MAPPINGS` names.
+//! [`mapped_volume`] reads the target volume from the mappings file `KESTRIKE_MAPPINGS` names, and
+//! returns it only where the same read records a kind and PCI pair of `VOLUME_ID_BINDINGS`.
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata, OpenOptions};
@@ -9,13 +10,20 @@ use std::path::Path;
 use super::error::Rejected;
 use super::failure::SystemError;
 use crate::fixtures::close;
+use crate::host_stop_controller::list_repr;
 use crate::text::{Text, text};
 
 /// The binder's byte bound on a mappings file: 65,535 peers' next hops of at most 34 bytes each, plus 1 MiB.
 pub const MAPPINGS_BYTES: usize = 65535 * 34 + (1 << 20);
 
-/// `mapped_volume` returns the value from the first line keyed by `nvme.volume`.
-/// The first `=` separates key and value; a bare `nvme.volume` yields an empty value.
+/// `VOLUME_ID_BINDINGS` accepts `ebs` and `hdd` on the EBS controller `1d0f:8061`.
+const VOLUME_ID_BINDINGS: [(&str, &str); 2] = [("ebs", "1d0f:8061"), ("hdd", "1d0f:8061")];
+
+/// `mapped_volume` checks the binding against the same bounded read that supplies the volume.
+/// The first `=` separates key and value; a line with no `=` yields an empty value.
+/// It returns the value of the first `nvme.volume` line when the read also holds exactly one
+/// `nvme.kind` line and exactly one `nvme.pci` line whose values, compared as text, are a pair of
+/// `VOLUME_ID_BINDINGS`.
 /// `mappings` is the value of `KESTRIKE_MAPPINGS`.
 /// The file opens with `O_NONBLOCK`, so a FIFO opens at once and the regular-file check refuses it.
 /// The extra byte lets `mapped_volume` detect overflow when the read fills the buffer. A short read limits parsing to the returned bytes.
@@ -24,6 +32,10 @@ pub const MAPPINGS_BYTES: usize = 65535 * 34 + (1 << 20);
 ///
 /// `mapped_volume` first rejects a missing or empty path, then reports open, metadata, file-type, or read failures.
 /// `mapped_volume` rejects a read that returns more than [`MAPPINGS_BYTES`] bytes. Otherwise, it rejects the input if the returned bytes contain no line keyed by `nvme.volume`.
+/// For a read that holds `nvme.volume`, it reports `the mappings record kind <kinds> on <pairs>,
+/// which is no EBS volume` if either of `nvme.kind` and `nvme.pci` occurs other than once or the two
+/// values match no `VOLUME_ID_BINDINGS` entry.
+/// `<kinds>` contains the `nvme.kind` values; `<pairs>` contains the `nvme.pci` values.
 pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
     let Some(path) = mappings.filter(|path| !path.is_empty()) else {
         return Err(Rejected::new(Text::from(
@@ -45,13 +57,37 @@ pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
         )));
     }
     let decoded = String::from_utf8_lossy(&data);
+    let (mut volume, mut kinds, mut pairs) = (None, Vec::new(), Vec::new());
     for line in Text::from(decoded.into_owned()).splitlines() {
         let (key, value) = partition(&line);
-        if key == "nvme.volume" {
-            return Ok(value);
+        match key.as_str() {
+            "nvme.volume" => {
+                volume.get_or_insert(value);
+            }
+            "nvme.kind" => kinds.push(value),
+            "nvme.pci" => pairs.push(value),
+            _ => {}
         }
     }
-    Err(Rejected::new(Text::from("the mappings record no volume")))
+    let Some(volume) = volume else {
+        return Err(Rejected::new(Text::from("the mappings record no volume")));
+    };
+    let bound = match (kinds.as_slice(), pairs.as_slice()) {
+        ([kind], [pair]) => VOLUME_ID_BINDINGS
+            .iter()
+            .any(|(admitted, on)| *kind == *admitted && *pair == *on),
+        _ => false,
+    };
+    if !bound {
+        return Err(Rejected::new(text!(
+            "the mappings record kind ",
+            list_repr(&kinds),
+            " on ",
+            list_repr(&pairs),
+            ", which is no EBS volume"
+        )));
+    }
+    Ok(volume)
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, SystemError> {

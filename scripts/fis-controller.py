@@ -14,7 +14,9 @@ the volumes and the stop alarms, and a map from volume ID to a list of
 instance IDs for the attachments; any other shape is rejected input before
 any call. Before any injection
 the controller requires the targets to be
-exactly the volume the case's mappings file records, of a type the action
+exactly the volume the case's mappings file records, under a recorded kind
+and PCI pair whose serial is the volume id, `ebs` or `hdd` on the EBS
+controller `1d0f:8061`, of a type the action
 supports, tagged `disposable=true`, with every volume's attachments equal to
 the declared set, each in state `attached`. A profile's `attachment` mode,
 which the receipt records, names the volumes it admits: a `single` profile
@@ -242,6 +244,8 @@ OPERATOR_KEYS = {"account", "region", "role_arn", "volumes", "attachments", "eff
 ATTACHMENT_MODES = ("single", "multi-attach-one")
 # The mappings file's byte bound, the binder's own: 65535 peers' next hops of at most 34 bytes each, plus 1 MiB.
 MAPPINGS_BYTES = 65535 * 34 + (1 << 20)
+# For these bindings, the binder uses the volume ID as the serial.
+VOLUME_ID_BINDINGS = (("ebs", "1d0f:8061"), ("hdd", "1d0f:8061"))
 # The errors a malformed reply, receipt or log raises in the controller's reads; an episode records each as a failure
 # and still runs its cleanup and writes its receipt.
 FAULTS = (*lane.FAULTS, RecursionError, lane.Stop)
@@ -297,6 +301,9 @@ def sync_directory(directory):
 
 
 def mapped_volume():
+    """The value of the first `nvme.volume` line of the mappings file `KESTRIKE_MAPPINGS` names, where the same
+    read holds exactly one `nvme.kind` line and exactly one `nvme.pci` line whose values are a pair of
+    `VOLUME_ID_BINDINGS`; any other record raises `Rejected` with the kinds and pairs it holds."""
     path = os.environ.get("KESTRIKE_MAPPINGS")
     if not path:
         raise Rejected("KESTRIKE_MAPPINGS names no mappings file")
@@ -315,11 +322,20 @@ def mapped_volume():
         raise Rejected(f"the mappings file cannot be read: {error}") from None
     if len(data) > MAPPINGS_BYTES:
         raise Rejected(f"the mappings file is larger than {MAPPINGS_BYTES} bytes")
+    volumes, kinds, pairs = [], [], []
     for line in data.decode(errors="replace").splitlines():
         key, _, value = line.partition("=")
         if key == "nvme.volume":
-            return value
-    raise Rejected("the mappings record no volume")
+            volumes.append(value)
+        elif key == "nvme.kind":
+            kinds.append(value)
+        elif key == "nvme.pci":
+            pairs.append(value)
+    if not volumes:
+        raise Rejected("the mappings record no volume")
+    if len(kinds) != 1 or len(pairs) != 1 or (kinds[0], pairs[0]) not in VOLUME_ID_BINDINGS:
+        raise Rejected(f"the mappings record kind {kinds} on {pairs}, which is no EBS volume")
+    return volumes[0]
 
 
 def paged(response):
