@@ -1267,8 +1267,7 @@ pub(super) fn package_files(package: &Path, root: &Path) -> io::Result<Vec<PathB
 /// The report and the exit code of the catalog check: the catalog, the declarations, the scoped
 /// files, the crate's module files and path holders, and each loom test's model source come from
 /// `read`, the kernel package is walked under the checkout `root`, and the crate sources that can
-/// declare an included file are found under `tree`. The scope rule classifies the sources
-/// `package_walk` lists and each `#[path]` include of a kernel text; the kernel texts and the include
+/// declare an included file are found under `tree`. The kernel texts and the include
 /// defects are read on disk under `root`. A strength
 /// constant with no `S::NAME` mention in its file takes its op from its pin in `pins`.
 ///
