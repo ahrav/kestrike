@@ -1,7 +1,7 @@
 use super::*;
-use crate::json::tests::on_small_stack;
+use crate::json::tests::{Shape, nested, on_small_stack};
 use crate::measurement_frame::cell::tests::{
-    assert_fault, assert_outcome, edits_in as edits, faults, name, recorded, row, rows,
+    assert_fault, assert_outcome, edits_in as edits, faults, input, name, recorded, row, rows,
 };
 use crate::measurement_frame::edits_support::apply;
 use crate::measurement_frame::test_support::{items, members};
@@ -9,8 +9,8 @@ use crate::measurement_frame::test_support::{items, members};
 const SURROGATE: &str = "a key with a lone surrogate";
 
 fn key_of_row(recorded: &Object) -> &Text {
-    match recorded.get("key") {
-        Some(Value::String(key)) => key,
+    match input(recorded, "key") {
+        Value::String(key) => key,
         other => panic!("a row holds its key, not {other:?}"),
     }
 }
@@ -31,27 +31,32 @@ fn every_recorded_identity_value_is_the_scripts_but_a_lone_surrogates() {
 }
 
 /// `deep` builds a key of `levels` nesting levels from the recorded prefix of ten values, then
-/// appends arrays nested `levels - 1` deep as the eleventh.
-fn deep(prefix: &str, levels: usize) -> Text {
-    let inner = levels - 1;
-    Text::from(format!(
-        "{prefix}, {}{}]",
-        "[".repeat(inner),
-        "]".repeat(inner)
-    ))
+/// appends arrays or objects of `shape` nested `levels - 1` deep as the eleventh.
+fn deep(prefix: &str, shape: Shape, levels: usize) -> Text {
+    let inner = if matches!(shape, Shape::Objects) {
+        "{}"
+    } else {
+        "[]"
+    };
+    Text::from(format!("{prefix}, {}]", nested(shape, levels - 2, inner)))
+}
+
+fn depth_prefix() -> String {
+    let depth = members(recorded().get("identity_depth").expect("the depth rows"));
+    match depth.get("prefix") {
+        Some(Value::String(prefix)) => prefix.to_string(),
+        other => panic!("a prefix, not {other:?}"),
+    }
 }
 
 /// The script reads values up to the level before `first`, where its interpreter's recursion limit
 /// stops the read; the library reads the ten values and the nested eleventh up to
-/// [`READER_BOUND`] levels and gives an empty map past it. Dropping a value recurses once per level,
-/// so the reads and drops run on a thread with a 256 MiB stack.
+/// [`READER_BOUND`] levels and gives an empty map past it. Each level's values drop on the test's own
+/// thread.
 #[test]
 fn a_key_nested_between_the_recursion_limit_and_the_readers_bound_reads_its_values() {
     let depth = members(recorded().get("identity_depth").expect("the depth rows"));
-    let prefix = match depth.get("prefix") {
-        Some(Value::String(prefix)) => prefix.to_string(),
-        other => panic!("a prefix, not {other:?}"),
-    };
+    let prefix = depth_prefix();
     let recorded: Vec<(usize, usize)> = items(depth.get("rows").expect("rows"))
         .iter()
         .map(|pair| match items(pair) {
@@ -72,84 +77,43 @@ fn a_key_nested_between_the_recursion_limit_and_the_readers_bound_reads_its_valu
             .iter()
             .any(|(levels, count)| *levels == first - 1 && *count == IDENTITY.len())
     );
-    let named = members(
-        row("identity_values", "a cell key")
-            .get("values")
-            .expect("values"),
-    )
-    .clone();
-    let read = std::thread::Builder::new()
-        .stack_size(256 << 20)
-        .spawn(move || read_each(&prefix, &named, &recorded))
-        .expect("the reading thread starts")
-        .join()
-        .expect("the reading thread returns");
+    let named = members(input(row("identity_values", "a cell key"), "values"));
     assert_eq!(json::MAX_DEPTH, READER_BOUND);
-    for (levels, script, library, whole) in read {
+    for (levels, script) in recorded {
+        let values = identity_values(&deep(&prefix, Shape::Arrays, levels));
         let expected = if levels <= READER_BOUND {
             IDENTITY.len()
         } else {
             0
         };
-        assert_eq!(library, expected, "{levels}");
-        assert_eq!(whole, levels <= READER_BOUND, "{levels}");
+        assert_eq!(values.len(), expected, "{levels}");
+        let prefixed = values
+            .iter()
+            .zip(named.iter())
+            .take(IDENTITY.len() - 1)
+            .all(|((name, value), (expected, recorded))| name == expected && value == recorded);
+        let nested = values.get("n_max").and_then(nesting) == Some(levels - 1);
+        assert_eq!(
+            values.len() == IDENTITY.len() && prefixed && nested,
+            levels <= READER_BOUND,
+            "{levels}"
+        );
         if levels < first || levels > READER_BOUND {
-            assert_eq!(library, script, "{levels}");
+            assert_eq!(values.len(), script, "{levels}");
         }
     }
-}
-
-/// `read_each` returns tuples containing the recorded level, the script's count, the library's
-/// count, and whether the library's values hold the recorded ten in order and an eleventh of exactly
-/// `levels - 1` nested arrays.
-fn read_each(
-    prefix: &str,
-    named: &Object,
-    recorded: &[(usize, usize)],
-) -> Vec<(usize, usize, usize, bool)> {
-    recorded
-        .iter()
-        .map(|(levels, count)| {
-            let values = identity_values(&deep(prefix, *levels));
-            let prefixed = values.len() == IDENTITY.len()
-                && values
-                    .iter()
-                    .zip(named.iter())
-                    .take(IDENTITY.len() - 1)
-                    .all(|((name, value), (expected, recorded))| {
-                        name == expected && value == recorded
-                    });
-            let nested = values.get("n_max").and_then(nesting) == Some(levels - 1);
-            (*levels, *count, values.len(), prefixed && nested)
-        })
-        .collect()
-}
-
-/// `deep_objects` builds a key of `levels` nesting levels from the recorded prefix of ten values, then
-/// appends objects nested `levels - 1` deep as the eleventh.
-fn deep_objects(prefix: &str, levels: usize) -> Text {
-    let inner = levels - 2;
-    Text::from(format!(
-        "{prefix}, {}{{}}{}]",
-        "{\"a\": ".repeat(inner),
-        "}".repeat(inner)
-    ))
 }
 
 /// The reads run on the small stack and the values return through the join handle, so the test's
 /// own thread drops them.
 #[test]
 fn a_key_at_the_readers_bound_reads_its_values_on_a_small_stack() {
-    let depth = members(recorded().get("identity_depth").expect("the depth rows"));
-    let prefix = match depth.get("prefix") {
-        Some(Value::String(prefix)) => prefix.to_string(),
-        other => panic!("a prefix, not {other:?}"),
-    };
-    for build in [deep, deep_objects] {
+    let prefix = depth_prefix();
+    for shape in [Shape::Arrays, Shape::Objects] {
         let (at, past) = on_small_stack(|| {
             (
-                identity_values(&build(&prefix, READER_BOUND)),
-                identity_values(&build(&prefix, READER_BOUND + 1)),
+                identity_values(&deep(&prefix, shape, READER_BOUND)),
+                identity_values(&deep(&prefix, shape, READER_BOUND + 1)),
             )
         });
         assert_eq!(at.len(), IDENTITY.len());
@@ -201,9 +165,37 @@ fn filled(edits: &Value) -> Result<Object, Refusal> {
 fn every_recorded_column_is_the_scripts() {
     for recorded in rows("columns") {
         let recorded = members(recorded);
+        if name(recorded) == UNASSIGNED_STRATUM {
+            continue;
+        }
         let got = filled(recorded.get("edits").expect("a row holds its edits"));
         assert_outcome(recorded, got.map(Value::Object));
     }
+}
+
+const UNASSIGNED_STRATUM: &str = "a list stratum that holds an unassigned code point";
+
+/// A list stratum holding U+0378, which Unicode 13.0 leaves unassigned, fills the row whose name
+/// holds that code point, where the script fills the row whose name holds its escape.
+#[test]
+fn a_list_stratum_with_an_unassigned_code_point_fills_the_row_of_its_literal_name() {
+    let literal = "device_read/['\u{378}']";
+    let escaped = "device_read/['\\u0378']";
+    let recorded = rows_of_column(
+        recorded_columns(UNASSIGNED_STRATUM),
+        "hardware",
+        "warm-takeover",
+    );
+    assert_eq!(
+        (recorded.get(literal), recorded.get(escaped)),
+        (Some(&string("unrun")), Some(&string("pass")))
+    );
+    let got = filled(edits("columns", UNASSIGNED_STRATUM)).expect("columns");
+    let got = rows_of_column(&got, "hardware", "warm-takeover");
+    assert_eq!(
+        (got.get(literal), got.get(escaped)),
+        (Some(&string("pass")), Some(&string("unrun")))
+    );
 }
 
 fn gaps(gaps: Result<Vec<Text>, Refusal>) -> Result<Value, Refusal> {
@@ -214,19 +206,16 @@ fn gaps(gaps: Result<Vec<Text>, Refusal>) -> Result<Value, Refusal> {
 fn every_recorded_gap_list_is_the_scripts() {
     for recorded in rows("frame_gaps") {
         let recorded = members(recorded);
-        assert_outcome(
-            recorded,
-            gaps(frame_gaps(recorded.get("frame").expect("a frame"))),
-        );
+        assert_outcome(recorded, gaps(frame_gaps(input(recorded, "frame"))));
     }
     for recorded in rows("hardware_gaps") {
         let recorded = members(recorded);
-        let input = |key: &str| recorded.get(key).expect("a row holds its inputs");
-        assert_outcome(
-            recorded,
-            gaps(hardware_gaps(input("header"), input("platforms"))),
-        );
+        assert_outcome(recorded, gaps(hardware_gaps_of(recorded)));
     }
+}
+
+fn hardware_gaps_of(recorded: &Object) -> Result<Vec<Text>, Refusal> {
+    hardware_gaps(input(recorded, "header"), input(recorded, "platforms"))
 }
 
 #[test]
@@ -235,8 +224,7 @@ fn the_comparison_fixtures_header_reads_its_platform_rows_gap_alone() {
         "hardware_gaps",
         "the comparison fixture's header with the platform row riscv-ebs",
     );
-    let input = |key: &str| recorded.get(key).expect("a row holds its inputs");
-    let got = hardware_gaps(input("header"), input("platforms")).expect("the fixture's gaps");
+    let got = hardware_gaps_of(recorded).expect("the fixture's gaps");
     assert_eq!(
         got,
         [Text::from(
@@ -245,10 +233,10 @@ fn the_comparison_fixtures_header_reads_its_platform_rows_gap_alone() {
     );
 }
 
-fn rows_of_column(columns: &Object, kind: &str, class: &str) -> Object {
+fn rows_of_column<'a>(columns: &'a Object, kind: &str, class: &str) -> &'a Object {
     let column = members(columns.get(kind).expect("a column of the kind"));
     let rows = members(column.get("rows").expect("a column holds its rows"));
-    members(rows.get(class).expect("rows of the class")).clone()
+    members(rows.get(class).expect("rows of the class"))
 }
 
 fn label_of(columns: &Object, kind: &str) -> Value {
@@ -266,11 +254,20 @@ fn verdict(row: &str) -> Option<Value> {
 }
 
 fn word(word: &str) -> Option<Value> {
-    Some(Value::String(Text::from(word)))
+    Some(string(word))
 }
 
+fn recorded_columns(name: &str) -> &'static Object {
+    members(input(
+        members(input(row("columns", name), "outcome")),
+        "value",
+    ))
+}
+
+/// Filling the reversed row's keys in sorted order would take `unrun` before `pass` and read `pass`
+/// in place of the recorded `inconclusive`.
 #[test]
-fn a_row_filled_twice_takes_the_worst_of_its_verdicts() {
+fn a_row_holding_unrun_takes_the_verdict_and_any_other_value_folds_by_worst() {
     assert_eq!(verdict("no cells"), word("unrun"));
     assert_eq!(verdict("a hardware cell fills its row"), word("pass"));
     assert_eq!(verdict("a row filled by pass then fail"), word("fail"));
@@ -283,29 +280,46 @@ fn a_row_filled_twice_takes_the_worst_of_its_verdicts() {
         verdict("a row filled by inconclusive then pass"),
         word("inconclusive")
     );
+    assert_eq!(verdict("a row filled by unrun then pass"), word("pass"));
+    assert_eq!(verdict("a row filled first by null"), word("inconclusive"));
+    let reversed = "a row filled by pass then unrun under keys in reverse order";
+    let keys: Vec<&Text> = items(edits("columns", reversed))
+        .iter()
+        .map(|edit| match items(&items(edit)[1]) {
+            [_, Value::String(key)] => key,
+            other => panic!("an edit of a cell key, not {other:?}"),
+        })
+        .collect();
+    assert!(keys.windows(2).all(|pair| pair[0] > pair[1]));
+    assert_eq!(verdict(reversed), word("inconclusive"));
 }
 
 #[test]
 fn an_entry_whose_row_is_not_required_fills_none() {
     let filled_row = filled(edits("columns", "a hardware cell fills its row")).expect("columns");
     let unrequired = filled(edits("columns", "a cell whose row is not required")).expect("columns");
-    let empty = filled(edits("columns", "no cells")).expect("columns");
+    let empty = recorded_columns("no cells");
     assert_ne!(
         json::line(&Value::Object(filled_row)),
         json::line(&Value::Object(empty.clone()))
     );
     assert_eq!(
         json::line(&Value::Object(unrequired)),
-        json::line(&Value::Object(empty))
+        json::line(&Value::Object(empty.clone()))
     );
 }
 
 #[test]
 fn a_hardware_entry_with_a_null_platform_row_keeps_the_hardware_label() {
-    let label = Value::String(Text::from("Inconclusive: platform row unsupported"));
+    let label = string("Inconclusive: platform row unsupported");
     let with = |row: &str| label_of(&filled(edits("columns", row)).expect("columns"), "hardware");
     assert_eq!(with("a hardware cell fills its row"), Value::Null);
     assert_eq!(with("a row filled by pass then pass"), Value::Null);
+    assert_eq!(with("three supported hardware entries"), Value::Null);
+    for position in ["first", "second", "third"] {
+        let name = format!("three hardware entries whose {position} has a null platform row");
+        assert_eq!(with(&name), label, "{name}");
+    }
     assert_eq!(with("a hardware cell with a null platform row"), label);
     assert_eq!(with("a hardware entry without a header"), Value::Null);
     assert_eq!(
@@ -368,9 +382,8 @@ fn the_rows_follow_the_comparisons_order_and_the_gaps_the_headers_keys() {
         "hardware_gaps",
         "a header in reversed order with two null hardware keys",
     );
-    let input = |key: &str| recorded.get(key).expect("a row holds its inputs");
     assert_eq!(
-        hardware_gaps(input("header"), input("platforms")).expect("the gaps"),
+        hardware_gaps_of(recorded).expect("the gaps"),
         [
             "header rate is undeclared for hardware evidence, so no block bound decides",
             "header iops is undeclared for hardware evidence, so no block bound decides",
@@ -379,7 +392,7 @@ fn the_rows_follow_the_comparisons_order_and_the_gaps_the_headers_keys() {
     );
 }
 
-const COLUMN_FAULTS: [(&str, &str); 26] = [
+const COLUMN_FAULTS: [(&str, &str); 28] = [
     (
         "a key whose evidence is a list",
         "a cell key's evidence is of type list, which names no key",
@@ -484,6 +497,14 @@ const COLUMN_FAULTS: [(&str, &str); 26] = [
         "a comparison without cells",
         "the comparison lacks the member cells",
     ),
+    (
+        "frame stages that are a list",
+        "a section of the frame's terms is of type list, not an object",
+    ),
+    (
+        "a null campaign platform row beside a hardware entry whose header is a list",
+        "a judged cell's header is of type list, not an object",
+    ),
 ];
 
 const FRAME_FAULTS: [(&str, &str); 7] = [
@@ -546,18 +567,16 @@ fn each_fault_of_the_columns_and_the_gaps_names_the_value_read() {
     }
     assert_eq!(faults("frame_gaps"), named(&FRAME_FAULTS));
     for (name, sentence) in FRAME_FAULTS {
-        let frame = row("frame_gaps", name).get("frame").expect("a frame");
-        assert_fault(name, frame_gaps(frame), sentence);
+        assert_fault(
+            name,
+            frame_gaps(input(row("frame_gaps", name), "frame")),
+            sentence,
+        );
     }
     assert_eq!(faults("hardware_gaps"), named(&HARDWARE_FAULTS));
     for (name, sentence) in HARDWARE_FAULTS {
         let recorded = row("hardware_gaps", name);
-        let input = |key: &str| recorded.get(key).expect("a row holds its inputs");
-        assert_fault(
-            name,
-            hardware_gaps(input("header"), input("platforms")),
-            sentence,
-        );
+        assert_fault(name, hardware_gaps_of(recorded), sentence);
     }
 }
 
@@ -576,4 +595,103 @@ fn each_section_names_each_of_its_rows_once() {
         names.dedup();
         assert_eq!(names.len(), count, "{section}");
     }
+}
+
+#[test]
+fn a_stage_replaces_the_evidence_of_the_field_of_its_name() {
+    let columns = filled(edits(
+        "columns",
+        "a simulation cell on a field narrowed to hardware that a stage replaces",
+    ))
+    .expect("columns");
+    let simulation = rows_of_column(&columns, "simulation", "warm-takeover");
+    assert_eq!(simulation.get("hit_latency/idle"), Some(&string("pass")));
+    assert_eq!(
+        simulation.get("hit_latency/publish"),
+        Some(&string("unrun"))
+    );
+    let prefix = Text::from("hit_latency/");
+    assert!(
+        rows_of_column(&columns, "hardware", "warm-takeover")
+            .iter()
+            .all(|(name, _)| !name.starts_with(&prefix))
+    );
+}
+
+/// 2 MiB, the stack the case's thread runs `columns` and drops its results on.
+const STACK: usize = 2 << 20;
+
+/// A key of [`READER_BOUND`] levels whose `n_max` nests fills its row, one whose `stratum` nests
+/// writes that stratum into a row's name and fills none, and each key one level deeper faults.
+#[test]
+fn columns_reads_a_key_at_the_readers_bound_on_a_named_stack() {
+    let edit = &items(edits("columns", "a hardware cell fills its row"))[0];
+    let (key, entry) = match items(edit) {
+        [_, path, entry] => match items(path) {
+            [_, Value::String(key)] => (key, entry),
+            other => panic!("the path of a cell key, not {other:?}"),
+        },
+        other => panic!("an edit of a cell, not {other:?}"),
+    };
+    let Some(Ok(Value::Array(values))) = key.to_str().map(json::parse) else {
+        panic!("the recorded key is an array");
+    };
+    let base = members(recorded().get("columns_base").expect("the columns' base"));
+    let at = |name: &str| IDENTITY.iter().position(|named| *named == name);
+    let judged = |member: usize, shape: Shape, levels: usize| {
+        let inner = if matches!(shape, Shape::Objects) {
+            "{}"
+        } else {
+            "[]"
+        };
+        let members: Vec<String> = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                if index == member {
+                    nested(shape, levels - 2, inner)
+                } else {
+                    json::line(value)
+                }
+            })
+            .collect();
+        let mut cells = Object::new();
+        cells.insert(
+            Text::from(format!("[{}]", members.join(", "))),
+            entry.clone(),
+        );
+        columns(
+            input(base, "frame"),
+            input(base, "header"),
+            &cells,
+            input(base, "platforms"),
+        )
+        .map(|columns| {
+            rows_of_column(&columns, "hardware", "warm-takeover")
+                .get("device_read/idle")
+                .cloned()
+        })
+        .map_err(|refusal| (refusal.kind(), refusal.to_string()))
+    };
+    let n_max = at("n_max").expect("n_max is an identity value");
+    let stratum = at("stratum").expect("stratum is an identity value");
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(scope, || {
+                for shape in [Shape::Arrays, Shape::Objects] {
+                    assert_eq!(judged(n_max, shape, READER_BOUND), Ok(word("pass")));
+                    assert_eq!(judged(stratum, shape, READER_BOUND), Ok(word("unrun")));
+                    for member in [n_max, stratum] {
+                        let (kind, sentence) = judged(member, shape, READER_BOUND + 1)
+                            .expect_err("a key past the bound faults");
+                        assert_eq!(kind, crate::hit_gate::Kind::Fault);
+                        assert!(sentence.ends_with(" names no evidence"), "{sentence}");
+                    }
+                }
+            })
+            .expect("the thread starts")
+            .join()
+            .expect("the thread returns");
+    });
 }

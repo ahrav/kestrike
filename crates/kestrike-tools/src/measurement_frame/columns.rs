@@ -5,7 +5,7 @@ use super::cell::{contains, key_of, keys_of, label, member, object, platform_pro
 use super::vocabulary::{CLASSES, EVIDENCE, IDENTITY, string};
 use crate::hit_gate::{Refusal, worst};
 use crate::json::{self, Object, Value};
-use crate::python::{equal, iterated, str_of, type_name};
+use crate::python::{equal, str_of, type_name};
 use crate::text::{Text, text};
 
 /// `identity_values` maps each name of [`IDENTITY`] to its value in the cell key `key`, in the order
@@ -31,20 +31,24 @@ pub fn identity_values(key: &Text) -> Object {
 
 /// `columns` returns, for each kind of [`EVIDENCE`] in order, an object of `header`, `label` and
 /// `rows`. `header` holds the campaign `header`'s values of the [`HEADER`](super::HEADER) keys of
-/// that kind. `label` is the column's label of [`COLUMNS`](super::COLUMNS) for `store`, and for
-/// `hardware` unless the campaign's `platform_row` and that of each hardware entry of `cells` with a
-/// `header` are each non-null and without a [`platform_problem`] against `platforms`; it is null
-/// otherwise. `rows` holds each class of [`CLASSES`] in order, with one row `<name>/<stratum>` at
-/// `unrun` for each name and stratum of the frame's `comparison.cells` whose term takes the kind and
-/// whose `comparison.row_classes` entry, where it has one, holds the class. A term is the frame's
-/// stage of that name, else its field.
+/// that kind, and the campaign `header` holds every key of [`HEADER`](super::HEADER). `label` is
+/// null for `simulation` and `model`. It is the column's label of [`COLUMNS`](super::COLUMNS) for
+/// `store`, and for `hardware` where a gathered platform row is null or has a [`platform_problem`]
+/// against `platforms`. The rows gathered are the campaign `header`'s `platform_row`, then that of
+/// the `header` of each entry of `cells` whose own `evidence` member is `hardware` and that holds a
+/// `header`, null where that `header` lacks one. The test reads the rows in that order and stops at
+/// the first null row or problem. `rows` holds each class of [`CLASSES`] in order, with one row
+/// `<name>/<stratum>` at `unrun` for each name and stratum of the frame's `comparison.cells` whose
+/// term takes the kind and whose `comparison.row_classes` entry, where it has one, holds the class. A
+/// term is the frame's stage of that name, else its field.
 ///
 /// `cells` maps a cell key, the text of its [`IDENTITY`] values, to its judged entry. Each entry in
 /// order fills the row of its key's `evidence` and `class` whose name its key's `field` and
 /// `stratum` join to with a slash, if that row exists. A row that reads `unrun` takes the entry's
 /// verdict and a row with any other value
-/// takes [`worst`] of the two. Dropping parsed key values in `columns` can overflow a small thread
-/// stack when a key nests near [`json::MAX_DEPTH`] levels.
+/// takes [`worst`] of the two. Writing a nested field or stratum into a row's name and dropping the
+/// parsed key values make one call per level, so a small thread stack can overflow on a key nested
+/// near [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
@@ -147,16 +151,21 @@ fn unrun(
             {
                 continue;
             }
-            let strata = iterated(strata).ok_or_else(|| {
-                Refusal::fault(text!(
-                    "the strata of ",
-                    name,
-                    " are of type ",
-                    type_name(strata)
-                ))
-            })?;
-            for stratum in strata.iter() {
-                keys.insert(text!(name, "/", str_of(stratum)), string("unrun"));
+            let mut add = |stratum: &Text| keys.insert(text!(name, "/", stratum), string("unrun"));
+            match strata {
+                Value::Array(strata) => strata.iter().for_each(|stratum| add(&str_of(stratum))),
+                Value::Object(strata) => strata.iter().for_each(|(stratum, _)| add(stratum)),
+                Value::String(strata) => strata.code_points().for_each(|code| {
+                    add(&Text::from_code_points([code]).expect("a code point of a text"));
+                }),
+                other => {
+                    return Err(Refusal::fault(text!(
+                        "the strata of ",
+                        name,
+                        " are of type ",
+                        type_name(other)
+                    )));
+                }
             }
         }
         rows.insert(class, Value::Object(keys));

@@ -19,6 +19,7 @@ pub type Summarized = (Option<Object>, Vec<Text>);
 /// returns `None` for a null `row` and for a named row whose `supported` is `true`, the hardware label
 /// of [`COLUMNS`] for a named row with any other `supported` or none, and `platform row <repr(row)> is
 /// not in the manifest` for a non-null, non-string `row` or a string that `platforms` does not hold.
+/// Writing `row` into that sentence makes one call per level of its nesting.
 ///
 /// # Errors
 ///
@@ -158,14 +159,23 @@ const UNBOUND: [&str; 2] = [
 ///
 /// The entry holds `verdict` and `reasons` alone where `term` is null, the cell's class or evidence
 /// kind is unknown, or the term admits no evidence of that kind. Otherwise it holds `evidence`,
-/// `header`, `degraded` and `verdict`, then `run` where a run binds the cell's samples, then
-/// `summary` where `summarize_samples` gave summaries, then `reasons`.
+/// `header`, `degraded` and `verdict`, then `run` where the cell's field has a reader and a run binds
+/// the cell's samples, then `summary` where `summarize_samples` gave summaries, then `reasons`.
+/// Copying a header value into the entry and writing a value into a reason make one call per level
+/// of the value's nesting.
 ///
 /// `summarize_samples` runs at most once, with the cell's `samples` and the bound run's `workload`,
 /// where the cell's field has a reader, a run binds its samples, the run's `phase` is the cell's
 /// `stratum` and the run's `client` is the host's `instance`. The reasons of the pair under the cell's
-/// field precede the sample reasons from `summarize_samples`. `judge_cell` propagates a refusal from
-/// `summarize_samples`.
+/// field precede the sample reasons from `summarize_samples`, which join the entry whether or not it
+/// gave summaries.
+///
+/// # Errors
+///
+/// A [`Refusal::fault`] where a member the judgment reads is absent or of a type that cannot give it:
+/// of the cell, the term, the host, the campaign's or the cell's header, the envelope, the manifest's
+/// platforms, the cell's samples, the bound run, or the summaries and the pair under the cell's field.
+/// `judge_cell` returns a refusal from `summarize_samples` unchanged.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_cell(
     cell: &Value,
@@ -226,18 +236,23 @@ pub fn judge_cell(
         ));
     }
     let applicable = effective(fields, header, kind)?;
-    for (key, (_, value)) in keys_of(kind).zip(applicable.iter()) {
+    for (key, value) in &applicable {
         if let Some(reason) = header_reason(key, value, kind, fields, host, envelope, offered)? {
             reasons.push(reason);
         }
     }
-    let platform = platform_problem(
-        applicable.get("platform_row").unwrap_or(&Value::Null),
-        platforms,
-    )?;
+    let row = applicable
+        .iter()
+        .find(|(key, _)| *key == "platform_row")
+        .map_or(&Value::Null, |(_, row)| row);
+    let platform = platform_problem(row, platforms)?;
+    let mut effective = Object::new();
+    for (key, value) in applicable {
+        effective.insert(key, value);
+    }
     let mut entry = Object::new();
     entry.insert("evidence", string(kind));
-    entry.insert("header", Value::Object(applicable));
+    entry.insert("header", Value::Object(effective));
     entry.insert("degraded", Value::Bool(degraded));
     entry.insert("verdict", string("inconclusive"));
     reasons.extend(platform);
@@ -267,18 +282,25 @@ fn with_reasons(mut entry: Object, reasons: Vec<Value>) -> Object {
 
 const RUN: &str = "the bound run";
 
-fn effective(fields: &Object, header: &Value, kind: &str) -> Result<Object, Refusal> {
+/// `effective` returns every pair of the effective header, in the order of [`keys_of`], before its
+/// caller judges one, so a campaign header that lacks a key faults where the cell's own header holds
+/// that key too.
+fn effective(
+    fields: &Object,
+    header: &Value,
+    kind: &str,
+) -> Result<Vec<(&'static str, Value)>, Refusal> {
     let own = fields
         .get("header")
         .map(|own| object(own, "the cell's header"))
         .transpose()?;
-    let mut applicable = Object::new();
-    for key in keys_of(kind) {
-        let campaign = member(header, key, "the campaign's header")?;
-        let value = own.and_then(|own| own.get(key)).unwrap_or(campaign);
-        applicable.insert(key, value.clone());
-    }
-    Ok(applicable)
+    keys_of(kind)
+        .map(|key| {
+            let campaign = member(header, key, "the campaign's header")?;
+            let value = own.and_then(|own| own.get(key)).unwrap_or(campaign);
+            Ok((key, value.clone()))
+        })
+        .collect()
 }
 
 fn header_reason(
@@ -301,7 +323,7 @@ fn header_reason(
     }
     let test = VALUES
         .get(key)
-        .ok_or_else(|| Refusal::fault(text!("header ", key, " has no value test")))?;
+        .unwrap_or_else(|| unreachable!("VALUES tests each key of HEADER, and {key} is one"));
     if !test(value) {
         return Ok(Some(text!(
             "header ",
@@ -356,10 +378,9 @@ fn bound_entry(
     summarize_samples: impl FnOnce(&Value, &Value) -> Result<Summarized, Refusal>,
 ) -> Result<Object, Refusal> {
     let field = member_of(fields, "field", CELL)?;
-    let reader = match field {
-        Value::String(name) if READERS.iter().any(|reader| *name == *reader) => Some(name),
-        _ => None,
-    };
+    let reader = READERS
+        .into_iter()
+        .find(|reader| matches!(field, Value::String(name) if *name == *reader));
     let Some(reader) = reader else {
         reasons.push(Value::String(text!(
             "no judge on this revision reads ",
@@ -424,7 +445,7 @@ fn bound_entry(
     let (summaries, faults) = summarize_samples(samples, workload)?;
     reasons.extend(UNBOUND.map(string));
     if let Some(summaries) = summaries {
-        let (summary, more) = pair(&summaries, reader)?;
+        let (summary, more) = pair(summaries, reader)?;
         entry.insert("summary", summary);
         reasons.extend(more);
     }
@@ -432,37 +453,57 @@ fn bound_entry(
     Ok(with_reasons(entry, reasons))
 }
 
-fn pair(summaries: &Object, field: &Text) -> Result<(Value, Vec<Value>), Refusal> {
+/// `pair` takes the pair under `field` out of `summaries` and returns its first member and the
+/// members of its second. `pair` checks the length of two before it lists the members of a text or an
+/// object.
+fn pair(mut summaries: Object, field: &str) -> Result<(Value, Vec<Value>), Refusal> {
     let what = text!("the summary of field ", field);
     let pair = summaries
-        .get_text(field)
+        .remove(field)
         .ok_or_else(|| Refusal::fault(text!("the summaries hold no field ", field)))?;
-    let unpaired = || {
+    let count = len(&pair).ok_or_else(|| {
         Refusal::fault(text!(
             &what,
             " is of type ",
-            type_name(pair),
+            type_name(&pair),
             ", not a pair"
         ))
-    };
-    let count = len(pair).ok_or_else(unpaired)?;
-    let miscounted = || Refusal::fault(text!(&what, " holds ", count, " members, not 2"));
-    if count != 2 {
-        return Err(miscounted());
-    }
-    let members = iterated(pair).ok_or_else(unpaired)?;
-    let [summary, more] = &members[..] else {
-        return Err(miscounted());
-    };
-    let more = iterated(more).ok_or_else(|| {
-        Refusal::fault(text!(
-            &what,
-            " holds reasons of type ",
-            type_name(more),
-            ", not a list"
-        ))
     })?;
-    Ok((summary.clone(), more.into_owned()))
+    if count != 2 {
+        return Err(Refusal::fault(text!(
+            &what,
+            " holds ",
+            count,
+            " members, not 2"
+        )));
+    }
+    let [summary, more] = <[Value; 2]>::try_from(owned_members(pair))
+        .unwrap_or_else(|_| unreachable!("a value of length 2 iterates to two members"));
+    let more = match more {
+        Value::Array(reasons) => reasons,
+        other => iterated(&other)
+            .ok_or_else(|| {
+                Refusal::fault(text!(
+                    &what,
+                    " holds reasons of type ",
+                    type_name(&other),
+                    ", not a list"
+                ))
+            })?
+            .into_owned(),
+    };
+    Ok((summary, more))
+}
+
+/// `owned_members` returns the members Python iterates over in `value`, which has a length; an
+/// array's members move out of it.
+fn owned_members(value: Value) -> Vec<Value> {
+    match value {
+        Value::Array(members) => members,
+        other => iterated(&other)
+            .unwrap_or_else(|| unreachable!("a value with a length iterates"))
+            .into_owned(),
+    }
 }
 
 #[cfg(test)]
