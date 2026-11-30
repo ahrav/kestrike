@@ -866,3 +866,54 @@ fn a_deadline_that_passes_during_the_arena_s_release_contains_no_finished_teardo
     assert_eq!(expired, Err("environment finish: \"Expired\"".to_owned()));
     assert_eq!(supervisor.0.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn the_owner_lock_refuses_a_supplied_path_through_a_directory_others_can_write() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let scratches = std::env::var_os("HOME")
+        .map_or_else(
+            || std::env::current_dir().unwrap(),
+            std::path::PathBuf::from,
+        )
+        .join(".tmp/kestrike-soak-owner-lock-tests");
+    crate::bind::prepare_state_dir(&scratches, owner).unwrap();
+    let base = crate::scratch::own_dir(&scratches, "linked", 0o700);
+    let (state, private, shared) = (
+        base.join("state"),
+        base.join("private"),
+        base.join("shared"),
+    );
+    for dir in [&state, &private, &shared] {
+        std::fs::DirBuilder::new().create(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(state.join("mappings"), "").unwrap();
+    for dir in [&private, &shared] {
+        std::os::unix::fs::symlink(&state, dir.join("link")).unwrap();
+    }
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = super::bound::owner_lock(&shared.join("link/mappings")).map(|_| ());
+    assert_eq!(
+        refused,
+        Err(format!(
+            "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {shared:?}"
+        ))
+    );
+    assert!(!state.join("bind.lock").exists(), "no owner lock was taken");
+    let lock = super::bound::owner_lock(&private.join("link/mappings")).unwrap();
+    assert_eq!(lock.state_dir(), state.canonicalize().unwrap());
+    assert!(state.join("bind.lock").exists());
+    drop(lock);
+    for file in [
+        "state/mappings",
+        "state/bind.lock",
+        "private/link",
+        "shared/link",
+    ] {
+        std::fs::remove_file(base.join(file)).unwrap();
+    }
+    for dir in [&state, &private, &shared, &base] {
+        std::fs::remove_dir(dir).unwrap();
+    }
+}

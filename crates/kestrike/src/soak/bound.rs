@@ -1,9 +1,10 @@
 use std::io::{Read as _, Write};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::{Closed, Soak, SoakConfig, SoakFailure};
-use crate::bind::{Host, NvmeBinding, OwnerLock};
+use crate::bind::{Host, NvmeBinding, OwnerLock, private_canonical};
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
@@ -565,13 +566,22 @@ pub(super) fn owner_lock(mappings: &Path) -> Result<OwnerLock, String> {
             mappings.display()
         ));
     }
-    let state = mappings.parent().ok_or("a state directory")?;
-    let lock = OwnerLock::acquire(state).map_err(|error| format!("owner lock: {error}"))?;
-    lock.check_authority_directory().map_err(|error| {
+    let state = match mappings.parent().ok_or("a state directory")? {
+        current if current.as_os_str().is_empty() => Path::new("."),
+        state => state,
+    };
+    let refused = |error: &dyn std::fmt::Debug| {
         format!(
             "state directory: a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run: {error:?}"
         )
-    })?;
+    };
+    let owner = std::fs::metadata("/proc/self")
+        .map_err(|error| refused(&error.kind()))?
+        .uid();
+    let state = private_canonical(state, owner).map_err(|component| refused(&component))?;
+    let lock = OwnerLock::acquire(&state).map_err(|error| format!("owner lock: {error}"))?;
+    lock.check_authority_directory()
+        .map_err(|error| refused(&error))?;
     Ok(lock)
 }
 
