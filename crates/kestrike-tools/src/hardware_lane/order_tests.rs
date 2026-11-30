@@ -1,8 +1,7 @@
 //! These tests check observed event order and readiness acknowledgements against the rows of
 //! `order_recorded.json`, whose first member names the commit and the interpreter's release. Each row
 //! names a base, its edits, and either the reasons the script returned or the class of the exception it
-//! raised. One test checks the library against every row; each other test checks the rows of one
-//! sentence, of the kept events, or of a frontier, a chain, the formatter or an acknowledgement.
+//! raised. One test checks the library against every row.
 
 use std::sync::LazyLock;
 
@@ -607,8 +606,8 @@ fn the_formatter_writes_each_field_and_names_the_first_that_ends_the_chain() {
     }
 }
 
-/// A field that holds a conversion, a format specification, an index or an attribute is a fault, where
-/// the script formats the field or reads its first part.
+/// The formatter reports a fault when it reaches a closed field containing `!`, `:`, `[` or `.`, whether
+/// the script formats the field, returns a reason or raises.
 #[test]
 fn a_field_with_a_conversion_a_specification_an_index_or_an_attribute_is_a_fault() {
     let table = [

@@ -3,15 +3,16 @@
 //! the reasons a dependent role's acknowledgements match no readiness its `after` role recorded. Each
 //! returns its reasons in order, an empty list where the receipts hold, and reads its arguments alone.
 //!
-//! The functions read a decoded value by Python's rules: an absent member reads as null, `==` compares
-//! integers, floats and booleans by value, and a member of a container compares by [`same`]. Where Python
-//! raises on a value, the function returns a [`Text`] fault that names the member read and the kind of
-//! value found there.
+//! The functions read a decoded value by Python's rules: an absent member reads as null, or as an empty
+//! list where its items are read, `==` compares integers, floats and booleans by value, and a member of a
+//! container compares by [`same`]. Where Python raises on a value, the function returns a [`Text`] fault
+//! that names the member read and, for a value of the wrong kind, the kind found there.
 //!
 //! The formatter of a chain entry's detail reads the role's recorded inputs: a doubled brace writes one
 //! brace, and a field `{NAME}` writes [`str_of`] of the input `NAME`. A name the inputs lack, an empty
 //! field, a field whose name is all decimal digits and a lone brace each end the chain with a reason. A
-//! field that holds `!`, `:`, `[` or `.` is a fault.
+//! closed field that holds `!`, `:`, `[` or `.`, reached before a field or brace that ends the chain, is a
+//! fault.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -504,7 +505,7 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
 
 /// `judge_order` returns the reasons the observed events of `sections` fail observer order, the frontier
 /// each observation names or a conjunction chain of `profile`, in that order. It reads `sections` in the
-/// order given; its caller passes the sections of the roles with one receipt.
+/// order given.
 ///
 /// A case's events are its `observed` items, then its `killed` and its `ready` where each is truthy. The
 /// first reasons name each event that is no object or holds no integer `ordinal`, each event whose
@@ -519,7 +520,8 @@ fn chains(profile: &Object, events: &Events<'_>, inputs: &Inputs<'_>) -> Result<
 /// items, a case that is no object, an array or object `role` in a section with at least one case, truthy
 /// `inputs` that are no object, a kept event without `kind` or `role` where the judgment reads it, a
 /// `detail` of a kind with no items, a `conjunction` or a chain of a kind with no items, an entry that is
-/// no string, and a field of an entry's detail that holds `!`, `:`, `[` or `.`.
+/// no string, and a closed field containing `!`, `:`, `[` or `.` that the formatter reaches before a field
+/// or brace ends the chain.
 pub fn judge_order(profile: &Object, sections: &[&Object]) -> Result<Vec<Text>, Text> {
     let mut reasons = Vec::new();
     let mut events = Events::default();
@@ -631,8 +633,9 @@ fn acknowledged(
 /// `unmatched_acknowledgements` returns `Err(Text)` for any of the following: `roles` that is absent or
 /// has a non-object value, a non-object role declaration, an array or object `after` on a role with
 /// exactly one section in `by_role`, `cases` of a kind with no items in either section of a matched pair,
-/// a non-object case in either section, or an array or object `acknowledges` in a checked case whose `ack`
-/// and `start` match their expected kinds, profile, role, case id and episode.
+/// a non-object case in the predecessor's section or in the role's section up to its first unmatched case,
+/// or an array or object `acknowledges` in a checked case whose `ack` and `start` match their expected
+/// kinds, profile, role, case id and episode.
 pub fn unmatched_acknowledgements(
     profile_name: &Text,
     profile: &Object,
