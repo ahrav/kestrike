@@ -700,3 +700,22 @@ fn a_span_leaves_out_the_preparation_ahead_of_its_start_and_the_settling_behind_
     );
     assert_eq!(samples[3].intended_us, samples[2].intended_us);
 }
+
+#[test]
+fn a_cycle_shorter_than_the_barren_second_ends_at_its_instant_with_its_refused_rows() {
+    let short = Mode::Cycle { until_us: 501_000 };
+    let long = Bounds {
+        cut_us: 10_000_000,
+        ..bounds(2)
+    };
+    let (ended, samples, _) = inline_ended(&[7, 7], short, long);
+    assert!(
+        matches!(ended, Ok(end_us) if (501_000..502_000).contains(&end_us)),
+        "{ended:?}"
+    );
+    assert!(!samples.is_empty());
+    for sample in &samples {
+        assert_eq!(sample.outcome, Outcome::Refused);
+        assert!(sample.start_us < 501_000);
+    }
+}
