@@ -141,7 +141,7 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
   holding pair, and every takeover refuses at its Report #1 while it does; go to
   [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `driver` or `ready` recurs on every rerun
   beside a shard record of single reach: first compare the record's reach with the device the holding host's
-  mappings name (its recorded kind and PCI identity, which `reach_of` in `storage/device/reach.rs` classifies).
+  mappings name (its recorded kind and PCI identity, which `reach_of` classifies).
   Where they differ, a statement or mapped-reach refusal recurs until the mapping or the record changes, and a
   provider case repairs neither: escalate to `{escalation_owner}` with the entry and the record's reach. Where
   they agree, or the mappings cannot be read, the label does not tell the cause: a controller that cannot state
