@@ -1,0 +1,602 @@
+use super::{Account, Fallback, Held, PLANT, Plant, Verdict, decide, fall_back, identity};
+use crate::failover::records::{Ancestry, Label, LabelState, Reach, ShardRecord};
+use crate::failover::restart::tests::shard_now;
+use crate::failover::serving::State;
+use crate::host::recover_tests::own_holds;
+use crate::host::serve::tests::{
+    Wire, attachment, endpoint, inline, release, restarted, turns, warm_volume, warm_volume_with,
+};
+use crate::host::serve::{BringUp, Custody, bring_up};
+use crate::host::{Exit, HostGate};
+use crate::net::owner_tests::Mux;
+use crate::storage::device::sim::{Fault, Media, Stage};
+use crate::storage::gate_fixture::{Control, Reserving, Ticking, arena_with};
+use crate::storage::store::sim::Shared;
+use crate::storage::store::{Key, Read, Refusal, StoreError};
+use crate::storage::store_tests::client;
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::warm_sim::storage;
+use crate::storage::{
+    CacheVersion, DeviceStatus, EngineBudget, FormatId, IO_UNIT, LoadCause, LoadRefusal,
+    MetadataOutcome, Readiness, Storage,
+};
+
+const UNLOADABLE: MetadataOutcome = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+
+fn dropping() -> Account {
+    Account {
+        outcome: UNLOADABLE,
+        cause: Some(LoadCause::Saved),
+        unread_units: 0,
+        unread_blocks: 0,
+        authority: State::Recovering,
+        identity: true,
+        covered: true,
+        cold_root: true,
+    }
+}
+
+fn table() -> Result<usize, String> {
+    let outcomes = [
+        UNLOADABLE,
+        MetadataOutcome::Unloadable(LoadRefusal::Limits),
+        MetadataOutcome::Open,
+        MetadataOutcome::MetadataFailed,
+    ];
+    let causes = [
+        Some(LoadCause::Saved),
+        Some(LoadCause::Limit),
+        Some(LoadCause::Clock),
+        None,
+    ];
+    let states = [
+        State::PreBoundary,
+        State::Recovering,
+        State::Serving,
+        State::Withdrawn,
+        State::Closed,
+    ];
+    let mut drops = 0;
+    for outcome in outcomes {
+        for cause in causes {
+            for (unread_units, unread_blocks) in [(0, 0), (1, 0), (0, 1)] {
+                for authority in states {
+                    for bits in 0..8_u8 {
+                        let account = Account {
+                            outcome,
+                            cause,
+                            unread_units,
+                            unread_blocks,
+                            authority,
+                            identity: bits & 1 != 0,
+                            covered: bits & 2 != 0,
+                            cold_root: bits & 4 != 0,
+                        };
+                        let expected = if !matches!(outcome, MetadataOutcome::Unloadable(_)) {
+                            Verdict::Hold(Held::Outcome)
+                        } else if !matches!(cause, Some(LoadCause::Saved | LoadCause::Limit)) {
+                            Verdict::Hold(Held::Cause)
+                        } else if (unread_units, unread_blocks) != (0, 0) {
+                            Verdict::Hold(Held::Unread)
+                        } else if matches!(authority, State::Withdrawn | State::Closed) {
+                            Verdict::Hold(Held::Authority)
+                        } else if !account.identity {
+                            Verdict::Hold(Held::Identity)
+                        } else if !account.covered {
+                            Verdict::Hold(Held::Coverage)
+                        } else if !account.cold_root {
+                            Verdict::Hold(Held::Root)
+                        } else {
+                            Verdict::Drop
+                        };
+                        let decided = decide(&account);
+                        if decided != expected {
+                            return Err(format!("{account:?}: {decided:?}, expected {expected:?}"));
+                        }
+                        drops += usize::from(decided == Verdict::Drop);
+                    }
+                }
+            }
+        }
+    }
+    Ok(drops)
+}
+
+#[test]
+fn the_decision_drops_exactly_when_every_condition_holds() {
+    assert_eq!(decide(&dropping()), Verdict::Drop);
+    assert_eq!(
+        table(),
+        Ok(2 * 2 * 3),
+        "two refusal codes, two causes and three standing authority states drop"
+    );
+}
+
+struct Planted;
+
+impl Planted {
+    fn new(plant: Plant) -> Self {
+        PLANT.with(|cell| cell.set(Some(plant)));
+        Self
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        PLANT.with(|cell| cell.set(None));
+    }
+}
+
+#[test]
+fn negative_control_each_planted_decision_fails_the_table_on_its_row() {
+    let rows = [
+        (
+            Plant::ReadsVariant,
+            Account {
+                cause: Some(LoadCause::Clock),
+                ..dropping()
+            },
+        ),
+        (
+            Plant::IgnoresUnread,
+            Account {
+                unread_blocks: 1,
+                ..dropping()
+            },
+        ),
+        (
+            Plant::RootIsWarmGate,
+            Account {
+                cold_root: false,
+                ..dropping()
+            },
+        ),
+    ];
+    for (plant, account) in rows {
+        assert!(matches!(decide(&account), Verdict::Hold(_)), "{plant:?}");
+        let _planted = Planted::new(plant);
+        assert_eq!(decide(&account), Verdict::Drop, "{plant:?}");
+        assert!(table().is_err(), "{plant:?}: the table fails");
+    }
+}
+
+#[test]
+fn the_identity_stands_on_a_shared_record_and_under_a_committed_label_the_roots_carry() {
+    let id = FormatId([7; 16]);
+    let shared = crate::storage::store_tests::record();
+    let labeled = |state| ShardRecord {
+        reach: Reach::Instance,
+        label: Some(Label { state, id }),
+        ..shared
+    };
+    let unlabeled = ShardRecord {
+        reach: Reach::Attached,
+        label: None,
+        ..shared
+    };
+    assert!(identity(&shared, None));
+    assert!(identity(&labeled(LabelState::Committed), Some(id)));
+    assert!(!identity(&labeled(LabelState::Committed), None));
+    let other = Some(FormatId([8; 16]));
+    assert!(!identity(&labeled(LabelState::Committed), other));
+    assert!(!identity(&labeled(LabelState::Pending), Some(id)));
+    assert!(!identity(&unlabeled, Some(id)));
+}
+
+type Brought<'s, 'a, 'm> = BringUp<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>;
+
+fn incarnation<R>(
+    world: (&Shared, &Control, &Media),
+    then: impl FnOnce(&mut Brought<'_, '_, '_>, Option<&Read<ShardRecord>>, &Storage<TestPlatform>) -> R,
+) -> R {
+    incarnation_failing(world, None, then)
+}
+
+fn incarnation_failing<R>(
+    (store, registry, media): (&Shared, &Control, &Media),
+    failing: Option<u32>,
+    then: impl FnOnce(&mut Brought<'_, '_, '_>, Option<&Read<ShardRecord>>, &Storage<TestPlatform>) -> R,
+) -> R {
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (tenure, control) = restarted((store, registry, media), &arena, &clock);
+    let named = tenure.named().cloned();
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let mut ticks = turns(&control);
+    let now_us = || {
+        let ready = control.ready(Stage::Execute);
+        let candidates = control.candidates(Stage::Execute);
+        for (token, candidate) in ready.into_iter().zip(candidates) {
+            let [.., high, mid, low] = candidate.0;
+            let start = u32::from_be_bytes([0, high, mid, low]);
+            if candidate.0[10] == 0 && Some(start) == failing {
+                let status = DeviceStatus::Nvme(0x02 << 1);
+                let _ = control.try_fault(token, Fault::Status(status));
+            }
+        }
+        ticks()
+    };
+    let mut brought = inline(|| {
+        bring_up(
+            &HostGate::qualified(),
+            tenure,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+            now_us,
+        )
+    });
+    let result = then(&mut brought, named.as_ref(), &volume_storage);
+    let custody = match brought {
+        Ok(owner) => Custody::Owner(Box::new(owner)),
+        Err(unbrought) => unbrought.custody,
+    };
+    drop(release(custody, &control));
+    result
+}
+
+fn held<'u, 's, 'a, 'm>(
+    unbrought: &'u crate::host::Unbrought<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
+) -> (
+    &'u Exit,
+    &'u crate::net::Owner<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
+) {
+    let Custody::Owner(owner) = &unbrought.custody else {
+        panic!("the bring-up returns its owner");
+    };
+    (&unbrought.exit, owner)
+}
+
+fn commits(store: &Shared) -> usize {
+    let key = Key::Shard(crate::storage::store_tests::shard());
+    store.0.borrow().commit_count(&key)
+}
+
+#[test]
+fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold() {
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let before = shard_now(&store);
+    let named = before.checkpoint.expect("the record names a checkpoint");
+    let gate = HostGate::qualified();
+    let dropped = incarnation((&store, &registry, &media), |brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let read = read.expect("a restart returns its committed read");
+        assert_eq!(read.value().checkpoint, Some(named));
+        assert_eq!(read.value().attempts, before.attempts + 1);
+        let target = crate::failover::retire::Target::of(read.value());
+        assert_eq!(unbrought.exit, Exit::Held { recovery: target });
+        let Custody::Owner(owner) = &unbrought.custody else {
+            panic!("the bring-up returns its owner");
+        };
+        assert_eq!(
+            owner.open_reason().to_string(),
+            "LoadRefusal::StaleWrite cause=Saved"
+        );
+        let at = commits(&store);
+        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), Some(read));
+        assert_eq!(commits(&store), at + 1, "the drop is one write");
+        let Fallback::Dropped(dropped) = fallen else {
+            panic!("the fallback ended {fallen:?}");
+        };
+        assert_eq!(
+            *dropped.value(),
+            ShardRecord {
+                checkpoint: None,
+                cut: 0,
+                ancestry: Ancestry::default(),
+                ..*read.value()
+            }
+        );
+        assert_eq!(unbrought.exit, Exit::Held { recovery: target });
+        *dropped.value()
+    });
+    assert_eq!(shard_now(&store), dropped);
+    let reason = incarnation((&store, &registry, &media), |brought, read, cold| {
+        let read = read.expect("a restart returns its committed read");
+        assert_eq!(read.value().checkpoint, None);
+        assert_eq!(
+            (read.value().generation, read.value().attempts),
+            (before.generation, before.attempts + 2)
+        );
+        let Ok(owner) = brought else {
+            panic!("the cold incarnation ended short of Live");
+        };
+        assert_eq!(
+            (owner.readiness(), owner.volume_metadata_outcome()),
+            (Readiness::Live, MetadataOutcome::Open)
+        );
+        assert_eq!(owner.recovery_report().warm.installed, 0);
+        assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
+        assert!(
+            owner.covered(),
+            "the cold tenure fenced before its first fill"
+        );
+        owner.open_reason().to_string()
+    });
+    assert_eq!(reason, "MetadataOutcome::Open");
+    let after = shard_now(&store);
+    assert_eq!(
+        (after.checkpoint, after.cut, after.ancestry),
+        (None, 0, Ancestry::default())
+    );
+}
+
+#[test]
+fn a_load_that_opens_and_a_record_moved_since_the_read_leave_the_checkpoint_named() {
+    let (store, media) = warm_volume();
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    incarnation((&store, &registry, &media), |brought, read, _| {
+        assert!(brought.is_ok(), "the intact volume loads");
+        assert!(read.is_some_and(|read| read.value().checkpoint.is_some()));
+    });
+    let (store, media, _) = warm_volume_with(true);
+    incarnation((&store, &registry, &media), |brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let read = read.expect("a restart returns its committed read");
+        let mut reconciler = client(&store);
+        let current = reconciler
+            .read::<ShardRecord>(Key::Shard(read.value().shard))
+            .expect("the record");
+        let moved = ShardRecord {
+            standby: None,
+            ..*current.value()
+        };
+        crate::failover::takeover::tests::rewrite(&store, |_| moved);
+        let at = commits(&store);
+        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), Some(read));
+        assert_eq!(
+            fallen,
+            Fallback::Refused(StoreError::Refused(Refusal::Condition))
+        );
+        assert_eq!(commits(&store), at, "a moved record refuses the drop");
+        assert_eq!(shard_now(&store), moved);
+        assert_eq!(
+            fall_back(&gate, held(unbrought), &mut client(&store), None),
+            Fallback::Kept
+        );
+        assert_eq!(shard_now(&store).checkpoint, read.value().checkpoint);
+        let Custody::Owner(owner) = &unbrought.custody else {
+            panic!("the bring-up returns its owner");
+        };
+        assert_eq!(owner.recovery_report().warm.unread_units, 0);
+        assert_eq!(
+            owner.volume_metadata_outcome(),
+            MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)
+        );
+    });
+}
+
+#[test]
+fn negative_control_a_drop_that_conditions_on_a_fresh_read_clears_a_record_moved_in_between() {
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    incarnation((&store, &registry, &media), |brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        crate::failover::takeover::tests::rewrite(&store, |record| record);
+        let _planted = Planted::new(Plant::FreshRead);
+        let fallen = fall_back(&gate, held(unbrought), &mut client(&store), read);
+        assert!(
+            matches!(fallen, Fallback::Dropped(_)),
+            "a record moved since the read is cleared: {fallen:?}"
+        );
+    });
+}
+
+#[test]
+fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_checkpoint() {
+    use crate::storage::store::sim::{Arm, MemLog};
+    use crate::storage::store::{Alarm, Client};
+    let arms = [
+        ("stop before the write", None),
+        (
+            "unanswered, not committed",
+            Some(Arm::Timeout { commit: false }),
+        ),
+        ("unanswered, committed", Some(Arm::Timeout { commit: true })),
+    ];
+    for (row, arm) in arms {
+        let (store, media, _) = warm_volume_with(true);
+        let registry = own_holds();
+        let named = shard_now(&store).checkpoint;
+        let gate = HostGate::qualified();
+        let log = MemLog::default();
+        incarnation((&store, &registry, &media), |brought, read, _| {
+            let Err(unbrought) = brought else {
+                panic!("{row}: the damaged load reached Live");
+            };
+            let Some(arm) = arm else { return };
+            let mut dropping = Client::open(store.clone(), log.clone()).unwrap();
+            store.schedule(arm);
+            let fallen = fall_back(&gate, held(unbrought), &mut dropping, read);
+            assert_eq!(fallen, Fallback::Refused(StoreError::Unknown), "{row}");
+        });
+        let committed = arm == Some(Arm::Timeout { commit: true });
+        assert_eq!(shard_now(&store).checkpoint.is_none(), committed, "{row}");
+        if !committed {
+            incarnation((&store, &registry, &media), |brought, read, _| {
+                let Err(unbrought) = brought else {
+                    panic!("{row}: an incarnation opened under the named checkpoint");
+                };
+                assert_eq!(read.and_then(|read| read.value().checkpoint), named);
+                let mut dropping = Client::open(store.clone(), log.clone()).unwrap();
+                let fallen = fall_back(&gate, held(unbrought), &mut dropping, read);
+                assert!(matches!(fallen, Fallback::Dropped(_)), "{row}: {fallen:?}");
+            });
+        }
+        incarnation((&store, &registry, &media), |brought, read, _| {
+            assert_eq!(read.and_then(|read| read.value().checkpoint), None, "{row}");
+            let Ok(owner) = brought else {
+                panic!("{row}: the cold incarnation ended short of Live");
+            };
+            assert_eq!(owner.readiness(), Readiness::Live, "{row}");
+            assert_eq!(owner.recovery_report().warm.installed, 0, "{row}");
+        });
+        let mut reopened = Client::open(store.clone(), log).unwrap();
+        let key = Key::Shard(crate::storage::store_tests::shard());
+        assert!(reopened.read::<ShardRecord>(key).is_ok(), "{row}");
+        assert_eq!(reopened.alarm(), Alarm::Clear, "{row}");
+        let store = store.0.borrow();
+        let names: Vec<bool> = (store.versions(&key).iter())
+            .map(|item| {
+                use crate::failover::records::Record;
+                ShardRecord::decode(&item.value).unwrap().checkpoint == named
+            })
+            .collect();
+        let first_clear = names.iter().position(|named| !named).expect("a clear");
+        assert!(
+            names[first_clear..].iter().all(|named| !named),
+            "{row}: {names:?}"
+        );
+    }
+}
+
+fn overlong_volume() -> (Shared, Media, u32) {
+    use crate::failover::records::Suffix;
+    use crate::host::serve::tests::content;
+    use crate::storage::warm_sim::{
+        block_unit, region, shard_store_with, suffix_block, tenure_replacing,
+    };
+    let capturing = crate::storage::session_at(3, 0);
+    let before = capturing.get();
+    let (a, replace) =
+        tenure_replacing(capturing, 4, |n| content(n, n), Some((2, content(2, 0xee))));
+    let replace = replace.expect("the replacement's record");
+    let lap = region();
+    let recorded = [Suffix {
+        session: before,
+        start: lap,
+        certified: lap + 1,
+        end: 2 * lap + 1,
+    }];
+    let records = shard_store_with(a.named, false, 4, (lap, &recorded));
+    let block = suffix_block(before, lap, &[replace]);
+    let at = block_unit(lap) as usize * IO_UNIT;
+    a.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&block);
+    (records, a.media, block_unit(lap + 1))
+}
+
+#[test]
+fn a_suffix_recorded_past_its_region_drops_when_every_read_passes_and_holds_behind_one_failed_read()
+{
+    let gate = HostGate::qualified();
+    for failing in [false, true] {
+        let (store, media, inside) = overlong_volume();
+        let registry = own_holds();
+        let before = shard_now(&store);
+        let failing = failing.then_some(inside);
+        let fallen =
+            incarnation_failing((&store, &registry, &media), failing, |brought, read, _| {
+                let Err(unbrought) = brought else {
+                    panic!("the overlong suffix loaded");
+                };
+                let (exit, owner) = held(unbrought);
+                let warm = owner.recovery_report().warm;
+                assert_eq!(warm.suffix_overlong, 1);
+                assert_eq!(warm.suffix_missed, u64::from(failing.is_some()));
+                assert_eq!(
+                    owner.open_reason().to_string(),
+                    "LoadRefusal::Unreadable cause=Saved"
+                );
+                fall_back(&gate, (exit, owner), &mut client(&store), read)
+            });
+        let after = shard_now(&store);
+        if failing.is_some() {
+            assert_eq!(fallen, Fallback::Held(Held::Unread));
+            let bumped = ShardRecord {
+                attempts: before.attempts + 1,
+                ..before
+            };
+            assert_eq!(after, bumped, "a failed read inside the region holds");
+            continue;
+        }
+        assert!(matches!(fallen, Fallback::Dropped(_)), "{fallen:?}");
+        assert_eq!(after.checkpoint, None);
+        incarnation((&store, &registry, &media), |brought, _, _| {
+            let Ok(owner) = brought else {
+                panic!("the cold incarnation ended short of Live");
+            };
+            assert_eq!(owner.readiness(), Readiness::Live);
+            assert_eq!(owner.recovery_report().warm.installed, 0);
+        });
+    }
+}
+
+fn a_prior_invalidation_blocks_a_later_fill(empty_coverage: bool) -> Result<(), String> {
+    use crate::storage::page_coverage::Coverage;
+    use crate::storage::warm_sim::{acknowledged_invalidation, object_key};
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    acknowledged_invalidation(&store, object_key(1));
+    let pages: Vec<_> = {
+        let record = shard_now(&store);
+        let store = store.0.borrow();
+        (0..record.pages.get())
+            .map(|page| store.commit_count(&Key::Page(record.shard, page)))
+            .collect()
+    };
+    let fallen = incarnation((&store, &registry, &media), |brought, read, _| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        fall_back(&gate, held(unbrought), &mut client(&store), read)
+    });
+    if !matches!(fallen, Fallback::Dropped(_)) {
+        return Err(format!("the fallback ended {fallen:?}"));
+    }
+    let record = shard_now(&store);
+    for (page, before) in (0..record.pages.get()).zip(&pages) {
+        let commits = store
+            .0
+            .borrow()
+            .commit_count(&Key::Page(record.shard, page));
+        if commits != before + 1 {
+            return Err(format!(
+                "page {page}: {before} commits before the tenure, {commits} after its drop"
+            ));
+        }
+    }
+    incarnation((&store, &registry, &media), |brought, _, _| {
+        let Ok(owner) = brought else {
+            panic!("the cold incarnation ended short of Live");
+        };
+        let fencing = owner.coverage_mut().expect("the installed fencing");
+        if empty_coverage {
+            fencing.replace_coverage(Coverage::of_pages(record.pages, &[]));
+        }
+        let version = CacheVersion(0);
+        if fencing.admits(&object_key(1), version) {
+            return Err("the cold incarnation admits a fill the invalidation covers".to_owned());
+        }
+        match fencing.admits(&object_key(3), version) {
+            true => Ok(()),
+            false => Err("the cold incarnation refuses an uncovered key".to_owned()),
+        }
+    })
+}
+
+#[test]
+fn an_invalidation_acknowledged_before_the_fallback_blocks_a_later_fill_and_the_drop_writes_no_page()
+ {
+    assert_eq!(a_prior_invalidation_blocks_a_later_fill(false), Ok(()));
+}
+
+#[test]
+fn negative_control_a_cold_incarnation_over_an_empty_coverage_admits_a_covered_fill() {
+    assert_eq!(
+        a_prior_invalidation_blocks_a_later_fill(true),
+        Err("the cold incarnation admits a fill the invalidation covers".to_owned())
+    );
+}

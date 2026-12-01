@@ -34,14 +34,14 @@ use std::panic::{self, AssertUnwindSafe};
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{Item, Key, Outcome, Refusal, Store, Version, Write};
 use crate::failover::flip::{
-    FlipRefusal, TenureRefusal, bound, bumped, designated, flipped, label_committed, label_pending,
-    taken_over, transferred,
+    FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
+    label_pending, taken_over, transferred,
 };
 use crate::failover::loss::Receipt;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, Namespace, Record, SHARD_READS, SHARD_WRITES, ShardRecord,
-    SuccessorRule, TenureBinding, VolumeRecord,
+    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, SHARD_READS, SHARD_WRITES,
+    ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -1156,6 +1156,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Result<Read<ShardRecord>, StoreError> {
         self.admit()?;
         let next = label_committed(&read.value, target, id)?;
+        self.shard_write(read, &next)
+    }
+
+    /// On success, `drop_checkpoint` clears the checkpoint, cut and ancestry and preserves every other field.
+    ///
+    /// # Errors
+    ///
+    /// `drop_checkpoint` returns [`StoreError::Stale`] with [`Stale::Target`] when `read.value.checkpoint !=
+    /// Some(refused)` or the replacement fails `cleared`.
+    pub fn drop_checkpoint(
+        &mut self,
+        read: &Read<ShardRecord>,
+        target: Target,
+        refused: NamedCheckpoint,
+    ) -> Result<Read<ShardRecord>, StoreError> {
+        self.admit()?;
+        let next = dropped(&read.value, target, refused)?;
         self.shard_write(read, &next)
     }
 

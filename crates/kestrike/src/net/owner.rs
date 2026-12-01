@@ -1662,6 +1662,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.recovery_report()
     }
 
+    pub fn open_reason(&self) -> crate::storage::OpenReason {
+        self.volume.open_reason()
+    }
+
     /// The volume's metadata outcome; see [`Volume::metadata_outcome`](crate::storage::Volume::metadata_outcome).
     pub fn volume_metadata_outcome(&self) -> crate::storage::MetadataOutcome {
         self.volume.metadata_outcome()
@@ -4065,6 +4069,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn tenure(&self) -> &crate::storage::Session {
         self.volume.tenure()
+    }
+
+    pub(crate) fn covered(&self) -> bool {
+        (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
     }
 
     pub(crate) fn storage(&self) -> &'s crate::storage::Storage<P> {

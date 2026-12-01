@@ -1,0 +1,423 @@
+use super::plant::{BREAK, Break};
+use super::*;
+use crate::failover::records::{Record, Suffix};
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::{
+    Alarm, Client, Key, Outcome, Read, Refusal, Regression, Store, StoreError, Write,
+};
+use crate::storage::store_tests::{client, record, seeded, shard};
+
+const NAMED: NamedCheckpoint = NamedCheckpoint {
+    slot: 1,
+    session: (3 << 32) | 2,
+    capture: 1,
+    units: 4,
+};
+
+fn key() -> Key {
+    Key::Shard(shard())
+}
+
+fn named_record() -> ShardRecord {
+    let suffix = Suffix {
+        session: NAMED.session,
+        start: 5,
+        certified: 6,
+        end: 7,
+    };
+    ShardRecord {
+        attempts: 1,
+        checkpoint: Some(NAMED),
+        cut: 5,
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        standby: Some(Host::new(77).unwrap()),
+        ..record()
+    }
+}
+
+fn put(store: &Shared, value: ShardRecord) {
+    let item = store.0.borrow().current(&key()).cloned().unwrap();
+    let write = Write::Exact {
+        expect: item.version,
+        value: value.encode(),
+    };
+    let outcome = store.clone().write(&key(), &write);
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+}
+
+fn stored(store: &Shared) -> ShardRecord {
+    let item = store.0.borrow().current(&key()).cloned().unwrap();
+    ShardRecord::decode(&item.value).unwrap()
+}
+
+fn named_store() -> Shared {
+    let store = seeded();
+    put(&store, named_record());
+    store
+}
+
+fn restarted(store: &Shared) -> (Client<Shared, MemLog>, Read<ShardRecord>) {
+    let mut owner = client(store);
+    let read = owner.read::<ShardRecord>(key()).unwrap();
+    let bumped = owner.bump(&read).unwrap();
+    let committed = bumped.committed().clone();
+    (owner, committed)
+}
+
+fn cleared_of(read: &ShardRecord) -> ShardRecord {
+    ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..*read
+    }
+}
+
+struct Planted;
+
+impl Planted {
+    fn new(planted: Break) -> Self {
+        BREAK.with(|cell| cell.set(Some(planted)));
+        Self
+    }
+}
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        BREAK.with(|cell| cell.set(None));
+    }
+}
+
+fn the_drop_clears_the_refused_manifest_and_keeps_every_other_field() -> Result<(), String> {
+    let read = ShardRecord {
+        attempts: 2,
+        ..named_record()
+    };
+    let target = Target::of(&read);
+    let written = dropped(&read, target, NAMED);
+    if written != Ok(cleared_of(&read)) {
+        return Err(format!("{written:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_drop_writes_the_cleared_record_and_refuses_on_its_rule() {
+    assert_eq!(
+        the_drop_clears_the_refused_manifest_and_keeps_every_other_field(),
+        Ok(())
+    );
+    let read = ShardRecord {
+        attempts: 2,
+        ..named_record()
+    };
+    let target = Target::of(&read);
+    let other = Target {
+        attempts: 3,
+        ..target
+    };
+    let renamed = [
+        NamedCheckpoint { slot: 2, ..NAMED },
+        NamedCheckpoint {
+            session: NAMED.session + 2,
+            ..NAMED
+        },
+        NamedCheckpoint {
+            capture: 2,
+            ..NAMED
+        },
+        NamedCheckpoint { units: 5, ..NAMED },
+    ];
+    let at_capture = named_record();
+    let unnamed = cleared_of(&read);
+    let fresh = ShardRecord {
+        attempts: 0,
+        ancestry: Ancestry::default(),
+        ..read
+    };
+    let foreign = NamedCheckpoint {
+        session: (2 << 32) | 2,
+        ..NAMED
+    };
+    let of_another_generation = ShardRecord {
+        checkpoint: Some(foreign),
+        ancestry: Ancestry::default(),
+        ..read
+    };
+    let mut refused = vec![
+        (read, other, NAMED),
+        (at_capture, Target::of(&at_capture), NAMED),
+        (unnamed, target, NAMED),
+        (fresh, Target::of(&fresh), NAMED),
+        (of_another_generation, target, foreign),
+    ];
+    refused.extend(renamed.map(|named| (read, target, named)));
+    for (read, target, named) in refused {
+        assert_eq!(
+            dropped(&read, target, named),
+            Err(TenureRefusal::Target),
+            "{read:?} {target:?} {named:?}"
+        );
+    }
+    assert_eq!(
+        transferred(&unnamed, (unnamed.shard, target), Host::new(77).unwrap()),
+        Err(TenureRefusal::Target),
+        "a planned transfer refuses a record that names no checkpoint"
+    );
+}
+
+#[test]
+fn negative_control_a_drop_that_keeps_the_checkpoint_fails_the_cleared_record() {
+    let _planted = Planted::new(Break::KeepsCheckpoint);
+    assert!(the_drop_clears_the_refused_manifest_and_keeps_every_other_field().is_err());
+}
+
+#[test]
+fn a_drop_commits_once_on_its_read_version_and_a_plain_replace_of_the_clear_refuses() {
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let requests = store.0.borrow().requests(&key());
+    assert_eq!(
+        owner
+            .replace(&committed, cleared_of(committed.value()))
+            .map(drop),
+        Err(StoreError::Successor(
+            crate::failover::records::SuccessorRule::Checkpoint
+        ))
+    );
+    assert_eq!(
+        owner
+            .drop_checkpoint(&committed, target, NamedCheckpoint { slot: 9, ..NAMED })
+            .map(drop),
+        Err(StoreError::Stale(crate::failover::retire::Stale::Target))
+    );
+    assert_eq!(
+        store.0.borrow().requests(&key()),
+        requests,
+        "each refusal comes before any request"
+    );
+    let commits = store.0.borrow().commit_count(&key());
+    let dropped = owner.drop_checkpoint(&committed, target, NAMED).unwrap();
+    assert_eq!(*dropped.value(), cleared_of(committed.value()));
+    assert_eq!(dropped.version(), committed.version().next().unwrap());
+    assert_eq!(stored(&store), cleared_of(committed.value()));
+    assert_eq!(store.0.borrow().commit_count(&key()), commits + 1);
+    assert_eq!(
+        owner.drop_checkpoint(&committed, target, NAMED).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "the same read drops once"
+    );
+    assert_eq!(
+        owner.drop_checkpoint(&dropped, target, NAMED).map(drop),
+        Err(StoreError::Stale(crate::failover::retire::Stale::Target)),
+        "a cleared record names nothing to drop"
+    );
+    assert_eq!(store.0.borrow().commit_count(&key()), commits + 1);
+    assert_eq!(owner.alarm(), Alarm::Clear);
+}
+
+#[test]
+fn a_record_moved_since_the_read_refuses_the_drop_and_a_takeover_and_a_drop_on_one_version_commit_one()
+ {
+    let store = named_store();
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let standby = Host::new(77).unwrap();
+    let mut reconciler = client(&store);
+    let read = reconciler.read::<ShardRecord>(key()).unwrap();
+    let designated = reconciler
+        .designate(&read, target, Host::new(78).unwrap())
+        .unwrap();
+    assert_eq!(
+        owner.drop_checkpoint(&committed, target, NAMED).map(drop),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a designation moved the record"
+    );
+    assert_eq!(stored(&store), *designated.value());
+
+    for drop_first in [true, false] {
+        let store = named_store();
+        let (mut owner, committed) = restarted(&store);
+        let target = Target::of(committed.value());
+        let mut successor = client(&store);
+        let read = successor.read::<ShardRecord>(key()).unwrap();
+        assert_eq!(read.version(), committed.version());
+        let commits = store.0.borrow().commit_count(&key());
+        let (dropped, taken) = if drop_first {
+            let dropped = owner.drop_checkpoint(&committed, target, NAMED).map(drop);
+            (
+                dropped,
+                successor.take_over(&read, target, standby).map(drop),
+            )
+        } else {
+            let taken = successor.take_over(&read, target, standby).map(drop);
+            (
+                owner.drop_checkpoint(&committed, target, NAMED).map(drop),
+                taken,
+            )
+        };
+        let lost = Err(StoreError::Refused(Refusal::Condition));
+        let expected = if drop_first {
+            (Ok(()), lost)
+        } else {
+            (lost, Ok(()))
+        };
+        assert_eq!((dropped, taken), expected, "drop first: {drop_first}");
+        assert_eq!(store.0.borrow().commit_count(&key()), commits + 1);
+        let after = stored(&store);
+        assert_eq!(
+            after.checkpoint.is_none(),
+            drop_first,
+            "the writer that committed decides the manifest"
+        );
+        if drop_first {
+            let mut later = client(&store);
+            let read = later.read::<ShardRecord>(key()).unwrap();
+            let taken = later.take_over(&read, target, standby).unwrap();
+            assert_eq!(
+                taken.committed().value().checkpoint,
+                None,
+                "a takeover over a dropped record names no checkpoint"
+            );
+        }
+    }
+}
+
+fn floor_holds() -> Result<(), String> {
+    let store = named_store();
+    let log = MemLog::default();
+    let mut former = Client::open(store.clone(), log.clone()).unwrap();
+    let read = former.read::<ShardRecord>(key()).unwrap();
+    let first = former.bump(&read).map_err(|error| format!("{error:?}"))?;
+    let mut reconciler = client(&store);
+    let read = reconciler.read::<ShardRecord>(key()).unwrap();
+    let target = Target::of(first.committed().value());
+    reconciler
+        .designate(&read, target, Host::new(78).unwrap())
+        .map_err(|error| format!("{error:?}"))?;
+    let (mut owner, committed) = restarted(&store);
+    let target = Target::of(committed.value());
+    let other = Key::Shard(crate::net::ownership::Shard::new(shard().get() + 1).unwrap());
+    reconciler
+        .create_shard(ShardRecord {
+            shard: crate::net::ownership::Shard::new(shard().get() + 1).unwrap(),
+            ..record()
+        })
+        .map_err(|error| format!("{error:?}"))?;
+    owner
+        .drop_checkpoint(&committed, target, NAMED)
+        .map_err(|error| format!("the drop: {error:?}"))?;
+    let reopened = Client::open(store.clone(), log).unwrap();
+    let mut clients = [
+        ("owner", owner),
+        ("reconciler", reconciler),
+        ("former owner", former),
+        ("reopened from the log", reopened),
+    ];
+    for (name, client) in &mut clients {
+        let read = client.read::<ShardRecord>(key());
+        let admitted = read.as_ref().map(|read| read.value().checkpoint);
+        if admitted != Ok(None) || client.alarm() != Alarm::Clear {
+            return Err(format!("{name}: the clear read {admitted:?}"));
+        }
+    }
+    let (_, reconciler) = &mut clients[1];
+    let next = reconciler.read::<ShardRecord>(other);
+    if next.is_err() {
+        return Err(format!("the reconciler's next shard read {next:?}"));
+    }
+    let cleared = stored(&store);
+    let older = NamedCheckpoint {
+        capture: 0,
+        ..NAMED
+    };
+    let reslotted = NamedCheckpoint { slot: 2, ..NAMED };
+    for (at, (name, client)) in clients.iter_mut().enumerate() {
+        let named = [older, reslotted][at % 2];
+        put(
+            &store,
+            ShardRecord {
+                checkpoint: Some(named),
+                ..cleared
+            },
+        );
+        let read = client.read::<ShardRecord>(key()).map(drop);
+        if read != Err(StoreError::Regression(Regression::Checkpoint(shard()))) {
+            return Err(format!("{name}: {named:?} behind the clear read {read:?}"));
+        }
+        put(&store, cleared);
+    }
+    Ok(())
+}
+
+#[test]
+fn each_client_that_adopted_the_checkpoint_admits_the_clear_and_keeps_it_as_its_floor() {
+    assert_eq!(floor_holds(), Ok(()));
+}
+
+#[test]
+fn negative_control_an_adopted_entry_erased_on_admission_lets_an_older_checkpoint_pass() {
+    let _planted = Planted::new(Break::ErasesAdopted);
+    let failed = floor_holds().unwrap_err();
+    assert!(failed.contains("behind the clear"), "{failed}");
+}
+
+fn an_unnamed_record_at_the_capturing_tenure_regresses() -> Result<(), String> {
+    let store = seeded();
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(key()).unwrap();
+    let bumped = owner.bump(&read).unwrap();
+    let published = owner
+        .replace(
+            bumped.committed(),
+            ShardRecord {
+                checkpoint: Some(NAMED),
+                ..*bumped.committed().value()
+            },
+        )
+        .unwrap();
+    assert_eq!(published.value().attempts, 1);
+    put(&store, *bumped.committed().value());
+    let read = owner.read::<ShardRecord>(key()).map(drop);
+    match read {
+        Err(StoreError::Regression(Regression::Checkpoint(_))) => Ok(()),
+        other => Err(format!("{other:?}")),
+    }
+}
+
+#[test]
+fn a_record_with_no_checkpoint_at_or_below_the_capturing_e_is_no_clear() {
+    assert_eq!(
+        an_unnamed_record_at_the_capturing_tenure_regresses(),
+        Ok(())
+    );
+    let at_capture = ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..named_record()
+    };
+    assert!(!cleared(&NAMED, &at_capture));
+    let above = ShardRecord {
+        attempts: 2,
+        ..at_capture
+    };
+    assert!(cleared(&NAMED, &above));
+    let suffixed = ShardRecord {
+        attempts: 2,
+        checkpoint: None,
+        cut: 0,
+        ..named_record()
+    };
+    assert!(
+        !cleared(&NAMED, &suffixed),
+        "a suffix-only record is no clear"
+    );
+}
+
+#[test]
+fn negative_control_a_rule_that_admits_every_unnamed_record_passes_a_rolled_back_one() {
+    let _planted = Planted::new(Break::AdmitsUnnamed);
+    assert!(an_unnamed_record_at_the_capturing_tenure_regresses().is_err());
+}

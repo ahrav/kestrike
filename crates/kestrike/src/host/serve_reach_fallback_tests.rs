@@ -1,0 +1,173 @@
+use std::rc::Rc;
+
+use super::{Serving, World, key, shard_now, start_up, tenure_over, turn};
+use crate::failover::records::{Ancestry, Label, LabelState, Reach, ShardRecord};
+use crate::failover::retire::Target;
+use crate::host::fallback::{Fallback, Held, fall_back};
+use crate::host::renewal::Renewal;
+use crate::host::serve::Rising;
+use crate::host::serve::tests::{Wire, attachment, endpoint, inline, warm_volume_with};
+use crate::host::{Exit, HostGate};
+use crate::storage::device::sim::{Media, sim_attached};
+use crate::storage::gate_fixture::arena_with;
+use crate::storage::store::Read;
+use crate::storage::store_tests::client;
+use crate::storage::volume_fixture::{BUFFER, config_for, facts};
+use crate::storage::warm_sim::storage;
+use crate::storage::{EngineBudget, Labeled, LoadRefusal, MetadataOutcome, Operation, Readiness};
+
+fn incarnation<R>(
+    (world, media): (&World, &Media),
+    label: Labeled,
+    then: impl FnOnce(&Exit, &Serving<'_, '_, '_>, &Read<ShardRecord>, usize) -> R,
+) -> Result<(Readiness, usize, usize), R> {
+    let arena = arena_with(16, 9);
+    let (disk, control) = sim_attached(config_for(7), Rc::clone(media), facts(BUFFER));
+    let own =
+        crate::host::recover_tests::role_pair(crate::host::recover::Role::Restart, &world.store);
+    let warm = shard_now(&world.store).1.checkpoint.is_some();
+    let mut tenure = tenure_over(world, &arena, disk, &control, own, warm);
+    tenure.authority = tenure.authority.labeled(label);
+    let committed = client(&world.store)
+        .read::<ShardRecord>(key())
+        .expect("the bumped record");
+    let mut records = world.client();
+    let mut renewal = Renewal::new(&mut records);
+    let storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let gate = HostGate::qualified();
+    let started = start_up(
+        &gate,
+        tenure,
+        attachment(&storage),
+        endpoint(&wire, &receive),
+        &mut budget,
+    );
+    let mut owner =
+        started.unwrap_or_else(|unbrought| panic!("the start ended {:?}", unbrought.exit));
+    let rising = inline(|| {
+        for _ in 0..4_000 {
+            let rising = turn(&mut owner, &control, &gate, Some(&mut renewal), world);
+            if rising != Rising::Initializing {
+                return rising;
+            }
+        }
+        panic!("the bring-up never ended");
+    });
+    let writes = control.accepted(Operation::Write);
+    match rising {
+        Rising::Short(exit) => Err(then(&exit, &owner, &committed, writes)),
+        _ => Ok((
+            owner.readiness(),
+            crate::storage::owner_fixture::residents(&storage),
+            writes,
+        )),
+    }
+}
+
+fn labeled(world: &World, label: Option<Label>) {
+    crate::failover::takeover::tests::rewrite(&world.store, |record| ShardRecord {
+        label,
+        ..record
+    });
+}
+
+#[test]
+fn a_single_reach_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold() {
+    let (store, media, _) = warm_volume_with(true);
+    let world = World::over(store);
+    assert_eq!(shard_now(&world.store).1.reach, Reach::Instance);
+    let gate = HostGate::qualified();
+    let id = incarnation((&world, &media), Labeled::Shared, |_, owner, _, _| {
+        owner.volume_format_id().expect("the roots' format ID")
+    })
+    .expect_err("the damaged load ends short of Live");
+    let committed = Some(Label {
+        state: LabelState::Committed,
+        id,
+    });
+
+    labeled(&world, None);
+    let before = shard_now(&world.store).1;
+    let held = incarnation(
+        (&world, &media),
+        Labeled::Committed(id),
+        |exit, owner, read, _| {
+            assert_eq!(
+                owner.volume_metadata_outcome(),
+                MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)
+            );
+            fall_back(&gate, (exit, owner), &mut client(&world.store), Some(read))
+        },
+    );
+    assert_eq!(held, Err(Fallback::Held(Held::Identity)));
+    let unlabeled = shard_now(&world.store).1;
+    assert_eq!(
+        unlabeled,
+        ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        },
+        "a record with no committed label keeps its checkpoint"
+    );
+
+    labeled(&world, committed);
+    let before = shard_now(&world.store).1;
+    let named = before.checkpoint.expect("the record names a checkpoint");
+    let dropped = incarnation(
+        (&world, &media),
+        Labeled::Committed(id),
+        |exit, owner, read, writes| {
+            assert_eq!(read.value().checkpoint, Some(named));
+            let target = Target::of(read.value());
+            assert_eq!(*exit, Exit::Held { recovery: target });
+            assert_eq!(
+                owner.open_reason().to_string(),
+                "LoadRefusal::StaleWrite cause=Saved"
+            );
+            assert_eq!(writes, 0, "the refused load wrote nothing");
+            let fallen = fall_back(&gate, (exit, owner), &mut client(&world.store), Some(read));
+            let Fallback::Dropped(dropped) = fallen else {
+                panic!("the fallback ended {fallen:?}");
+            };
+            *dropped.value()
+        },
+    )
+    .expect_err("the damaged load ends short of Live");
+    assert_eq!(
+        dropped,
+        ShardRecord {
+            attempts: before.attempts + 1,
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..before
+        }
+    );
+    assert_eq!(shard_now(&world.store).1, dropped);
+
+    let cold = incarnation(
+        (&world, &media),
+        Labeled::Committed(id),
+        |exit, owner, _, _| {
+            panic!(
+                "the cold incarnation ended {exit:?} at {:?}",
+                owner.volume_metadata_outcome()
+            )
+        },
+    );
+    let Ok((readiness, residents, writes)) = cold;
+    assert_eq!((readiness, residents), (Readiness::Live, 0));
+    assert!(writes > 0, "a cold open writes its roots");
+    let after = shard_now(&world.store).1;
+    assert_eq!(
+        after,
+        ShardRecord {
+            attempts: before.attempts + 2,
+            ..dropped
+        },
+        "the same generation and label, E two higher, no checkpoint"
+    );
+}

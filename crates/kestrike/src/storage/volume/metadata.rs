@@ -742,6 +742,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     self.metadata.format = [&a, &probed]
                         .into_iter()
                         .find_map(|probed| Some(probed.as_ref()?.as_ref().ok()?.0));
+                    let cold = decide_under(&a, &probed, self.authority.session(), label);
+                    (self.recovery).warm_rooted(!matches!(cold, Decision::Refused(_)));
                     self.metadata.phase = Phase::Rooted;
                 }
             }

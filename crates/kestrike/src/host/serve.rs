@@ -425,6 +425,7 @@ where
         arena,
         lineage: _,
         enrolled: _,
+        named: _,
     } = tenure;
     let Attachment {
         storage,

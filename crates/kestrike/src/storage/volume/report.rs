@@ -105,6 +105,7 @@ pub struct WarmReport {
     pub installed: u64,
     /// The class of the refusal that ended the load.
     pub cause: Option<LoadCause>,
+    pub cold_root: bool,
 }
 
 impl RecoveryReport {
@@ -219,6 +220,10 @@ impl Recorder {
         warm.suffix_overlong = load.suffix.overlong.len() as u64;
         warm.slot_superseded = load.slot_superseded;
         warm.slot_withheld = load.slot_withheld;
+    }
+
+    pub(super) fn warm_rooted(&mut self, cold: bool) {
+        self.report.warm.cold_root = cold;
     }
 
     pub(super) fn warm_converted(&mut self, omitted: u64) {

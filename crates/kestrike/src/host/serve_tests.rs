@@ -41,7 +41,7 @@ pub(crate) fn content(n: u8, fill: u8) -> Vec<u8> {
 
 /// A volume the record names this host's at `E = 4`, with a named checkpoint of objects `1..=4` and one certified
 /// suffix whose one block, on the media, replaces object 2. Returns the shard's store and the media.
-pub(super) fn warm_volume() -> (Shared, Media) {
+pub(crate) fn warm_volume() -> (Shared, Media) {
     let (store, media, _) = warm_volume_with(false);
     (store, media)
 }
@@ -54,7 +54,7 @@ pub(crate) fn warm_volume_certified(certified: u64) -> (Shared, Media) {
 
 /// [`warm_volume`], with the suffix block's bytes flipped when `damaged`, and the device unit of the replacement's
 /// payload.
-fn warm_volume_with(damaged: bool) -> (Shared, Media, u32) {
+pub(crate) fn warm_volume_with(damaged: bool) -> (Shared, Media, u32) {
     warm_volume_of(damaged, 1)
 }
 
@@ -92,25 +92,25 @@ pub(crate) fn host_over(registry: &Control, media: &Media, own: Pair) -> (Reserv
 }
 
 /// The owner's packet arena and key entries, which an [`Endpoint`] borrows.
-pub(super) struct Wire {
+pub(crate) struct Wire {
     pub(super) packets: BufferArena<TestPlatform>,
     pub(super) entries: [crate::net::KeyEntry<'static>; 2],
 }
 
 impl Wire {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             packets: packet_arena(32, 16384),
             entries: entries(),
         }
     }
 
-    pub(super) fn pool(&self) -> PacketPool<'_> {
+    pub(crate) fn pool(&self) -> PacketPool<'_> {
         PacketPool::new(&self.packets, PoolKind::PacketReceive, 8).expect("a packet pool")
     }
 }
 
-pub(super) fn endpoint<'w, 'm>(
+pub(crate) fn endpoint<'w, 'm>(
     wire: &'w Wire,
     receive: &'m PacketPool<'w>,
 ) -> Endpoint<'w, 'm, 'w, Mux<'w>> {
@@ -137,7 +137,7 @@ pub(super) fn endpoint_on<'w, 'm>(
     }
 }
 
-pub(super) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, TestPlatform> {
+pub(crate) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, TestPlatform> {
     Attachment {
         storage,
         clock: ScriptedClock::trusted(),
@@ -147,7 +147,7 @@ pub(super) fn attachment(storage: &Storage<TestPlatform>) -> Attachment<'_, Test
 }
 
 /// A turn clock that ticks `control`'s device once per owner poll and fails the test past 4,000 polls.
-pub(super) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
+pub(crate) fn turns(control: &SimControl) -> impl FnMut() -> u64 {
     let turn = Cell::new(0_u64);
     move || {
         turn.set(turn.get() + 1);
@@ -371,7 +371,7 @@ fn the_start_draws_the_boot_nonce_from_the_os_and_the_nonce_entry_takes_its_call
 }
 
 /// The warm restart's tenure over `media` on `registry`, recovered over `arena` on `clock`, and its driver's control.
-fn restarted<'a>(
+pub(crate) fn restarted<'a>(
     (store, registry, media): (&Shared, &Control, &Media),
     arena: &'a BufferArena<TestPlatform>,
     clock: &'a Ticking,
@@ -386,7 +386,7 @@ fn restarted<'a>(
 
 /// Ends `custody` the way its caller must: a driver directly, a volume through its quiesced release, and an owner
 /// through its close, polls on `control`'s ticks until nothing blocks it, and its shutdown.
-fn release<'a>(
+pub(crate) fn release<'a>(
     custody: Custody<'_, 'a, '_, TestPlatform, Reserving, Mux<'a>>,
     control: &SimControl,
 ) -> Reserving {

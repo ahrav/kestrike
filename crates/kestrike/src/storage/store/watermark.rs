@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::{Key, Version};
+use crate::failover::flip::cleared;
 use crate::failover::records::{
     CHECKPOINT, CodecError, NamedCheckpoint, Reader, ShardRecord, head, put_checkpoint,
 };
@@ -194,7 +195,7 @@ impl Watermark {
 
     /// Refuses `record` at the generation of the checkpoint adopted for its shard when it names an earlier
     /// `(session, capture)` than the adopted checkpoint, or the same `(session, capture)` with another slot or unit
-    /// count.
+    /// count. A record that [`cleared`] admits as the adopted checkpoint's clear passes.
     pub(super) fn check_checkpoint(&self, record: &ShardRecord) -> Result<(), Regression> {
         let adopted = self
             .marks
@@ -208,7 +209,8 @@ impl Watermark {
             Some((ck.session, ck.capture)),
         );
         let renamed = named == identity && record.checkpoint != Some(ck);
-        match generation == record.generation && (named < identity || renamed) {
+        let regressed = (named < identity || renamed) && !cleared(&ck, record);
+        match generation == record.generation && regressed {
             true => Err(Regression::Checkpoint(record.shard)),
             false => Ok(()),
         }
@@ -216,8 +218,16 @@ impl Watermark {
 
     /// Records the checkpoint `record` names as adopted at its generation.
     pub(super) fn adopt_checkpoint(&mut self, record: &ShardRecord) {
-        let mark = self.marks.get_mut(&Entry::Shard(record.shard));
-        if let (Some(mark), Some(named)) = (mark, record.checkpoint) {
+        let Some(mark) = self.marks.get_mut(&Entry::Shard(record.shard)) else {
+            return;
+        };
+        #[cfg(test)]
+        if crate::failover::flip::plant::set(crate::failover::flip::plant::Break::ErasesAdopted)
+            && record.checkpoint.is_none()
+        {
+            mark.adopted = None;
+        }
+        if let Some(named) = record.checkpoint {
             mark.adopted = Some((record.generation, named));
         }
     }

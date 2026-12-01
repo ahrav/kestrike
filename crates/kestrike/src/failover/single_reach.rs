@@ -199,7 +199,7 @@ impl Restart<'_> {
         let attach = volume.pinned_attach(self.holder.host, own);
         let restarted = Restarted::complete(
             client,
-            (committed.value(), &volume),
+            (&committed, &volume),
             (session, fenced, volume.recorded_pairs(), attach),
             self.intervals,
         )

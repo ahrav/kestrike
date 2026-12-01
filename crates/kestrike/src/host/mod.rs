@@ -45,6 +45,7 @@
 pub mod agent;
 pub mod duties;
 pub mod exit;
+pub mod fallback;
 pub mod fencer;
 pub mod gate;
 pub mod inputs;

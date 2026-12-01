@@ -263,6 +263,7 @@ pub struct Tenure<'a, P: Platform, D> {
     pub(super) arena: &'a BufferArena<P>,
     pub(super) lineage: bool,
     pub(super) enrolled: Option<Read<ShardRecord>>,
+    pub(super) named: Option<Read<ShardRecord>>,
 }
 
 impl<P: Platform, D> Tenure<'_, P, D> {
@@ -272,6 +273,10 @@ impl<P: Platform, D> Tenure<'_, P, D> {
     /// [`Restarted::lineage`]: crate::failover::restart::Restarted::lineage
     pub fn lineage(&self) -> bool {
         self.lineage
+    }
+
+    pub fn named(&self) -> Option<&Read<ShardRecord>> {
+        self.named.as_ref()
     }
 
     /// The `(g, owner, E)` of the tenure's session, the value `serve::start_up` reads as it brings the tenure up.
@@ -372,8 +377,14 @@ where
             inputs::single_restart(inputs, peers, single)
                 .run(client, &*local, &mut fencer)
                 .map(|(acquired, read)| {
-                    let (authority, fencing, lineage) = serving(inputs, clock, acquired.0);
-                    (enrolled(authority, &read), fencing, lineage, Some(read))
+                    let (authority, fencing, lineage, named) = serving(inputs, clock, acquired.0);
+                    (
+                        enrolled(authority, &read),
+                        fencing,
+                        lineage,
+                        Some(read),
+                        named,
+                    )
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
@@ -383,7 +394,7 @@ where
                 .map(|(acquired, read)| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, acquired.0);
-                    (enrolled(authority, &read), fencing, false, Some(read))
+                    (enrolled(authority, &read), fencing, false, Some(read), None)
                 })
                 .map_err(|refused| single_exit(&refused, role))
         }),
@@ -391,8 +402,8 @@ where
             inputs::restart(inputs, peers)
                 .run(client, &*local, &mut fencer)
                 .map(|restarted| {
-                    let (authority, fencing, lineage) = serving(inputs, clock, restarted);
-                    (authority, fencing, lineage, None)
+                    let (authority, fencing, lineage, named) = serving(inputs, clock, restarted);
+                    (authority, fencing, lineage, None, named)
                 })
                 .map_err(|refused| {
                     (
@@ -407,7 +418,7 @@ where
                 .map(|activated| {
                     let (authority, fencing) =
                         ServingAuthority::activated(inputs.bounds(), clock, activated);
-                    (authority, fencing, false, None)
+                    (authority, fencing, false, None, None)
                 })
                 .map_err(|refused| {
                     let refusal = Some(RecoveryRefusal::from(&refused));
@@ -446,7 +457,7 @@ where
 {
     let arena = fencer.arena();
     let (exit, device, refusal) = match acquired {
-        Ok((authority, fencing, lineage, enrolled)) => match fencer.release() {
+        Ok((authority, fencing, lineage, enrolled, named)) => match fencer.release() {
             Release::Driver(disk) => {
                 return Ok(Box::new(Tenure {
                     authority,
@@ -455,6 +466,7 @@ where
                     arena,
                     lineage,
                     enrolled,
+                    named,
                 }));
             }
             // DEVICE-FAILURE-HOLD: the tenure's driver stays in custody, so its session drops with a hold.
@@ -720,8 +732,8 @@ where
         act,
     ) {
         Ok(Ok(restarted)) => {
-            let (authority, fencing, lineage) = serving(inputs, clock, restarted);
-            Ok((authority, fencing, lineage, None))
+            let (authority, fencing, lineage, named) = serving(inputs, clock, restarted);
+            Ok((authority, fencing, lineage, None, named))
         }
         Ok(Err(refused)) => Err(refused),
         Err(exit) => Err((exit, None)),
@@ -868,7 +880,13 @@ impl Publisher<'_> {
 
 /// The serving authority and coverage fencing a restart or a takeover reached, and whether it reached them through
 /// the restart's lineage arm ([`Restarted::lineage`]).
-type Taken = (ServingAuthority, Fencing, bool, Option<Read<ShardRecord>>);
+type Taken = (
+    ServingAuthority,
+    Fencing,
+    bool,
+    Option<Read<ShardRecord>>,
+    Option<Read<ShardRecord>>,
+);
 
 fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
     let record = read.value();
@@ -885,10 +903,11 @@ fn serving(
     inputs: &Inputs,
     clock: Box<dyn ServingClock>,
     restarted: restart::Restarted,
-) -> (ServingAuthority, Fencing, bool) {
+) -> (ServingAuthority, Fencing, bool, Option<Read<ShardRecord>>) {
     let lineage = restarted.lineage();
+    let named = Some(restarted.read().clone());
     let (authority, fencing) = ServingAuthority::restarted(inputs.bounds(), clock, restarted);
-    (authority, fencing, lineage)
+    (authority, fencing, lineage, named)
 }
 
 /// How a coverage refusal ends either sequence's incarnation.
