@@ -3269,3 +3269,28 @@ fn a_landing_too_large_for_the_journal_takes_an_execution_number_and_its_flush_s
     assert_eq!(run.delivered, tokens(&[3]));
     run.assert_gate();
 }
+
+#[test]
+fn a_cut_lands_a_write_posted_behind_a_closed_admission_gate_by_its_draw() {
+    let arena = arena();
+    for kind in [Kind::Reporting, Kind::Hiding] {
+        let mut journaled = [0; 3];
+        for seed in 0..SEEDS {
+            let mut run = Run::new(&arena, kind, 1000, REPORTED.journal_bytes);
+            run.write(1, block(0));
+            run.control.select(Stage::Post, 0).unwrap();
+            assert_eq!(
+                run.control.ready(Stage::Admit),
+                tokens(&[1]),
+                "{kind:?}: the posted completion waits for its admission"
+            );
+            run.pick();
+            assert!(run.delivered.is_empty(), "{kind:?}");
+            sum(&mut journaled, run.cut(seed).journaled);
+        }
+        assert!(
+            journaled.iter().all(|&count| count > 0),
+            "{kind:?}: the posted write ends old, new and garbage: {journaled:?}"
+        );
+    }
+}
