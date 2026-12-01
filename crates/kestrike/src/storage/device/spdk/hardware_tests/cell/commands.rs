@@ -66,6 +66,10 @@ const ROOTED: &str = "the command runs as root in the host's PID namespace";
 
 pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
     let stated = |why: String| format!("{}: {why}", Reader::name("STATE"));
+    let spelled: std::path::PathBuf = base.state.components().collect();
+    if spelled.as_os_str() != base.state.as_os_str() {
+        return Err(stated("a path spelled as its components".to_owned()));
+    }
     state_rule(&base.state, owner).map_err(stated)?;
     crate::bind::private_state_dir(&base.state, owner)
         .map_err(|shared| stated(format!("{} is writable by another user", shared.display())))

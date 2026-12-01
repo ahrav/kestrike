@@ -694,3 +694,52 @@ fn the_owner_of_the_last_start_clears_its_own_mark_on_a_refusal_ahead_of_its_att
     assert!(refused_cleared(dir, 1, Some(BOOT.to_owned())));
     assert!(!custody_held(dir, BOOT));
 }
+
+fn listed(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = (std::fs::read_dir(dir).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn ruled_admits_a_private_state_directory_and_refuses_each_broken_rule_with_nothing_written() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let premise = crate::bind::private_state_dir(scratch.path(), euid());
+    if premise.is_ok() {
+        assert_eq!(ruled_by(&base(&dir), euid()), Ok(()), "a private control");
+    }
+    let before = (listed(scratch.path()), listed(&dir));
+    let refused = |state: std::path::PathBuf| {
+        let why = ruled_by(&base(&state), euid()).unwrap_err();
+        assert!(why.starts_with("KESTRIKE_CELL_STATE: "), "{state:?}: {why}");
+        why
+    };
+    refused(link.clone());
+    for spelled in ["state/", "link/", "state/.", "./state"] {
+        let why = refused(scratch.path().join(spelled));
+        assert!(
+            why.contains("spelled as its components"),
+            "{spelled}: {why}"
+        );
+    }
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o750)).unwrap();
+    refused(dir.clone());
+    std::fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        (listed(scratch.path()), listed(&dir)),
+        before,
+        "nothing written"
+    );
+    let run = std::path::PathBuf::from(format!("/run/user/{}", euid()));
+    if crate::bind::private_state_dir(&run, euid()).is_ok() {
+        let why = refused(run.clone());
+        assert!(why.contains("outside /run"), "{why}");
+    }
+}
