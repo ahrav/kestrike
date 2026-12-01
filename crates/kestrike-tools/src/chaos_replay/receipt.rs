@@ -312,7 +312,12 @@ fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
     opened_at(parent, name.as_c_str(), flags)
 }
 
-fn opened_at(parent: BorrowedFd<'_>, path: &CStr, flags: libc::c_int) -> io::Result<OwnedFd> {
+/// `flags` must open an existing entry, since `opened_at` calls `openat` with `dirfd`, `path` and `flags` alone.
+pub(crate) fn opened_at(
+    parent: BorrowedFd<'_>,
+    path: &CStr,
+    flags: libc::c_int,
+) -> io::Result<OwnedFd> {
     let flags = flags | libc::O_CLOEXEC;
     // SAFETY: `path` is NUL-terminated and outlives the call, and `parent` is open for its borrow.
     // The flags open an existing entry, so `openat` takes only `dirfd`, `path` and `flags`.
