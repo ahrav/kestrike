@@ -2,8 +2,9 @@
 //! the case's name and the call's number: a receipt by its digest and members, a refusal by its
 //! sentence, a fault by its kind. For a difference between the library's receipt and the recorded
 //! one, the case asserts the library's form, then converts the receipt to the recorded form for the
-//! comparison. A `missing` text that agrees with the recorded one through the marker `is unreadable: `
-//! matches whatever system reason follows the marker.
+//! comparison; where one side admits a repeat that the other writes `missing`, the case compares
+//! the members apart. A `missing` text that agrees with the recorded one through the marker
+//! `is unreadable: ` or `is not JSON: ` matches whatever reason follows the marker.
 
 use super::{campaign_id, worst};
 use crate::hit_gate::Kind;
@@ -11,8 +12,8 @@ use crate::hit_gate::test_support::DIGEST;
 use crate::json::{self, Value};
 use crate::recovery_packages::KINDS;
 use crate::recovery_packages::campaign_support::{
-    Campaigns, STANDING, campaign_of, manifest, member, member_mut, object_of, recorded_text,
-    relaxed, safety, strings, whole,
+    Campaigns, STANDING, calls_held, campaign_of, manifest, member, member_mut, object_of,
+    recorded_text, relaxed, safety, strings, whole,
 };
 use crate::recovery_packages::filled::{filled, open_filled};
 use crate::recovery_packages::repeat_support::{
@@ -1405,28 +1406,37 @@ fn observed_lines(repeat: u64) -> Vec<String> {
 
 #[test]
 fn a_receipt_that_is_an_earlier_repeats_raw_stderr_shares_its_evidence() {
-    let mut c = Campaigns::new("new/a_receipt_that_is_an_earlier_repeats_raw_stderr");
+    relayed_evidence("new/a_receipt_that_is_an_earlier_repeats_raw_stderr", 2, 1);
+}
+
+/// `relayed_evidence` writes repeat `carrier`, whose receipt holds the four observed lines of repeat
+/// `copier` between U+2028 separators, then repeat `copier`, whose raw stderr is that receipt.
+fn relayed_evidence(name: &str, carrier: u64, copier: u64) {
+    let mut c = Campaigns::new(name);
     let document = filled();
-    let (second, written) = c.write(2, &run("CR-1", &document));
+    let (carried, written) = c.write(carrier, &run("CR-1", &document));
     let data = std::fs::read_to_string(&written.receipt).expect("the receipt reads");
     let mut receipt = json::parse(&data).expect("the receipt is JSON");
     let separator = "\u{2028}";
     let relay = format!(
         "{separator}{}{separator}",
-        observed_lines(1).join(separator)
+        observed_lines(copier).join(separator)
     );
     object_of(&mut receipt).insert("relay", string(&relay));
     let data = json::line(&receipt).replace("\\u2028", separator) + "\n";
     rewrite(&written.receipt, data.as_bytes());
     let mut relayed = run("CR-1", &document);
     relayed.raw = Some(data);
-    let (first, earlier) = c.write(1, &relayed);
-    let runs = vec![first, second];
+    let (copied, copy) = c.write(copier, &relayed);
+    let mut listed_runs = [(carrier, carried), (copier, copied)];
+    listed_runs.sort_by_key(|(repeat, _)| *repeat);
+    let runs: Vec<Value> = listed_runs.into_iter().map(|(_, run)| run).collect();
     let shared = c.judge("CR-1", runs.clone(), &document);
-    assert_eq!(reasons(&shared), [format!("repeat 2 {SHARED}")]);
-    append(&earlier.stderr, b"\n");
+    assert_eq!(reasons(&shared), [format!("repeat 2 {SHARED}")], "{name}");
+    assert!(missing(&shared, 0).is_empty() && missing(&shared, 1).is_empty());
+    append(&copy.stderr, b"\n");
     let apart = c.judge("CR-1", runs, &document);
-    assert!(reasons(&apart).is_empty());
+    assert!(reasons(&apart).is_empty(), "{name}");
     c.finished();
 }
 
@@ -1815,16 +1825,13 @@ fn a_receipt_in_utf_16_is_a_missing_repeat() {
     wide.extend(data.encode_utf16().flat_map(u16::to_le_bytes));
     wide.pop();
     rewrite(&written.receipt, &wide);
-    let (refused, recorded) =
-        c.judged_apart(&manifest(), &shaped(&[("runs", Value::Array(vec![odd]))]));
-    let head = "Refusal: receipt {dir}/CR-1-1-2/receipt.json is not JSON: ";
-    assert!(listed(at(recorded, "repeats"))[0].starts_with(head));
-    assert!(
-        missing(&refused, 0).starts_with(head),
-        "{}",
-        missing(&refused, 0)
+    let refused = c.judged(&manifest(), &shaped(&[("runs", Value::Array(vec![odd]))]));
+    let head = format!(
+        "Refusal: receipt {}/CR-1-1-2/receipt.json is not JSON: ",
+        c.directory()
     );
-    assert_eq!(reasons(&refused), listed(at(recorded, "reasons")));
+    let cut = missing(&refused, 0);
+    assert!(cut.starts_with(&head) && cut.len() > head.len(), "{cut}");
     c.finished();
 }
 
@@ -1978,7 +1985,7 @@ fn every_recorded_campaign_row_is_read_by_a_case_of_this_file() {
         .filter(|name| !["worst", "campaign_id"].contains(name))
         .collect();
     names.dedup();
-    assert_eq!(names.len(), 84);
+    assert_eq!(names.len(), 88);
     for name in names {
         let name = name.strip_prefix("new/").unwrap_or(name);
         assert!(
@@ -2174,6 +2181,7 @@ fn judge_hands_each_run_the_manifest_digest_and_writes_the_given_digests() {
     let first = c.run(1, &Run::new("CR-1"));
     let runs = Value::Array(vec![first.clone(), first]);
     let calls = std::cell::RefCell::new(Vec::new());
+    let second = "the lane's second call refuses";
     let lane = |platforms: &Value,
                 name: &Text,
                 profile: &Value,
@@ -2181,6 +2189,9 @@ fn judge_hands_each_run_the_manifest_digest_and_writes_the_given_digests() {
                 digest: &Text,
                 revision: &Text| {
         calls.borrow_mut().push((digest.clone(), revision.clone()));
+        if calls.borrow().len() == 2 {
+            return Ok(vec![Text::from(second)]);
+        }
         stand_in(platforms, name, profile, receipts, digest, revision)
     };
     let campaign_sha256 = Text::from("c".repeat(64));
@@ -2196,7 +2207,13 @@ fn judge_hands_each_run_the_manifest_digest_and_writes_the_given_digests() {
     .expect("the campaign is judged");
     let handed = (Text::from(DIGEST), Text::from(REVISION));
     assert_eq!(*calls.borrow(), [handed.clone(), handed]);
-    assert!(missing(&receipt, 0).is_empty() && missing(&receipt, 1).is_empty());
+    assert!(missing(&receipt, 0).is_empty());
+    assert!(member(at(&receipt, "repeats.0"), "verdicts").is_some());
+    let refused = missing(&receipt, 1);
+    assert!(
+        refused.starts_with("Refusal: ") && refused.ends_with(second),
+        "{refused}"
+    );
     assert_eq!(*at(&receipt, "manifest_sha256"), string(DIGEST));
     assert_eq!(
         *at(&receipt, "campaign_sha256"),
@@ -2328,13 +2345,14 @@ fn two_failures_of_one_kind_take_the_first_by_code_point_order_in_either_run_ord
 #[test]
 fn the_campaign_reasons_fire_together_in_their_order() {
     let mut c = Campaigns::new("new/every_campaign_reason_at_once");
+    let directory = c.directory();
     let listed_runs = Value::Array(
         [2_u64, 1, 3]
             .iter()
             .map(|repeat| {
                 object([
                     ("repeat", whole(*repeat)),
-                    ("receipt", string(&format!("absent-{repeat}"))),
+                    ("receipt", string(&format!("{directory}/absent-{repeat}"))),
                 ])
             })
             .collect(),
@@ -2393,29 +2411,98 @@ fn the_reasons_of_one_admitted_repeat_fire_together_in_their_order() {
 
 #[test]
 fn a_raw_stderr_that_is_an_earlier_repeats_receipt_shares_its_evidence() {
-    let mut c = Campaigns::new("new/a_raw_stderr_that_is_an_earlier_repeats_receipt");
-    let document = filled();
-    let (first, written) = c.write(1, &run("CR-1", &document));
-    let data = std::fs::read_to_string(&written.receipt).expect("the receipt reads");
-    let mut receipt = json::parse(&data).expect("the receipt is JSON");
-    let separator = "\u{2028}";
-    let relay = format!(
-        "{separator}{}{separator}",
-        observed_lines(2).join(separator)
+    relayed_evidence("new/a_raw_stderr_that_is_an_earlier_repeats_receipt", 1, 2);
+}
+
+#[test]
+fn a_shape_refusal_comes_before_the_campaign_id_fault() {
+    let mut c = Campaigns::new("new/a_shape_refusal_ahead_of_the_campaign_id_fault");
+    let name = surrogate("CR");
+    let document = renamed(&name);
+    let package = ("package", Value::String(name));
+    let bad_stop = object([("repeat", whole(1))]);
+    let unstopped = fielded("CR-9", &[package.clone(), ("stopped", bad_stop)]);
+    let refusal = c.refused(&document, &unstopped);
+    assert_eq!(refusal.to_string(), "the stop is not {repeat, reason}");
+    let fault = c.faulted(&document, &fielded("CR-9", &[package]));
+    assert!(
+        fault.to_string().starts_with("the campaign id of package "),
+        "{fault}"
     );
-    object_of(&mut receipt).insert("relay", string(&relay));
-    let data = json::line(&receipt).replace("\\u2028", separator) + "\n";
-    rewrite(&written.receipt, data.as_bytes());
-    let mut relayed = run("CR-1", &document);
-    relayed.raw = Some(data);
-    let (second, later) = c.write(2, &relayed);
-    let runs = vec![first, second];
-    let shared = c.judge("CR-1", runs.clone(), &document);
-    assert_eq!(reasons(&shared), [format!("repeat 2 {SHARED}")]);
-    assert!(missing(&shared, 0).is_empty() && missing(&shared, 1).is_empty());
-    append(&later.stderr, b"\n");
-    let apart = c.judge("CR-1", runs, &document);
-    assert!(reasons(&apart).is_empty());
+    c.finished();
+}
+
+#[test]
+fn a_campaign_without_one_of_its_keys_is_refused() {
+    let mut c = Campaigns::new("new/a_campaign_without_one_of_its_keys");
+    for key in ["campaign", "package", "runs"] {
+        let Value::Object(mut bare) = shaped(&[]) else {
+            panic!("a shaped campaign is an object");
+        };
+        bare.remove(key);
+        c.refused(&manifest(), &Value::Object(bare));
+    }
+    c.judged(&manifest(), &shaped(&[]));
+    c.finished();
+}
+
+fn off_legs(repeat: u64) -> String {
+    format!(
+        "repeat {repeat} recovered under authority fixture and coverage fenced, not the declared legs \
+         restart and fenced"
+    )
+}
+
+fn off_legs_run(document: &Value) -> Run {
+    let lines = [(
+        "retained",
+        retained().replace("authority restart", "authority fixture"),
+    )];
+    lined("CR-1", document, &lines)
+}
+
+#[test]
+fn null_declared_legs_leave_repeats_off_them_unnamed() {
+    let mut c = Campaigns::new("new/null_declared_legs_beside_repeats_off_them");
+    let document = filled();
+    let mut nulled = filled();
+    object_of(member_mut(member_mut(&mut nulled, "packages"), "interface"))
+        .insert("legs", Value::Null);
+    let changed: Vec<Value> = (1..=2)
+        .map(|repeat| c.run(repeat, &off_legs_run(&document)))
+        .collect();
+    let free = c.judge("CR-1", changed.clone(), &nulled);
+    assert!(reasons(&free).is_empty());
+    let declared = c.judge("CR-1", changed, &document);
+    assert_eq!(reasons(&declared), [off_legs(1), off_legs(2)]);
+    c.finished();
+}
+
+#[test]
+fn a_missing_repeat_and_an_admitted_repeats_reason_keep_their_order_before_the_safety_gap() {
+    let mut c =
+        Campaigns::new("new/a_missing_repeat_beside_an_admitted_repeats_reason_and_a_safety_gap");
+    let document = filled();
+    let mut refused = run("CR-1", &document);
+    refused.credited = false;
+    let short = [("safety", safety("CR-1", &["i-1"]))];
+    let missed = |repeat: u64| {
+        format!("repeat {repeat} is missing evidence and the campaign records no stop at it")
+    };
+    let gap =
+        "the admitted runs bind ['vol-1'], which the safety manifest lists neither as creates nor \
+               as standing"
+            .to_owned();
+    let missing_first = c.run(1, &refused);
+    let odd_second = c.run(2, &off_legs_run(&document));
+    let first = with_fields("CR-1", vec![missing_first, odd_second], &short);
+    let before = c.judged(&document, &first);
+    assert_eq!(reasons(&before), [missed(1), off_legs(2), gap.clone()]);
+    let odd_first = c.run(1, &off_legs_run(&document));
+    let missing_second = c.run(2, &refused);
+    let second = with_fields("CR-1", vec![odd_first, missing_second], &short);
+    let after = c.judged(&document, &second);
+    assert_eq!(reasons(&after), [off_legs(1), missed(2), gap]);
     c.finished();
 }
 
@@ -2498,19 +2585,68 @@ fn a_receipt_nested_past_the_interpreters_recursion_is_admitted() {
         &shaped(&[("runs", Value::Array(vec![shallow]))]),
     );
     assert_eq!(*at(&receipt, "identity"), *at(&control, "identity"));
-    let (refused, recorded) = c.judged_apart(
+    let refused = c.judged(
         &manifest(),
         &shaped(&[("runs", Value::Array(vec![deeper]))]),
     );
-    let script = listed(at(recorded, "repeats"));
-    let head = "Refusal: receipt {dir}/CR-1-1-2/receipt.json is not JSON: ";
-    assert!(script[0].starts_with(head), "{script:?}");
-    assert!(
-        missing(&refused, 0).starts_with(head),
-        "{}",
-        missing(&refused, 0)
+    let head = format!(
+        "Refusal: receipt {}/CR-1-1-2/receipt.json is not JSON: ",
+        c.directory()
     );
-    assert_eq!(reasons(&refused), listed(at(recorded, "reasons")));
+    let cut = missing(&refused, 0);
+    assert!(cut.starts_with(&head) && cut.len() > head.len(), "{cut}");
     assert_eq!(verdicts_of(&refused), every("inconclusive"));
     c.finished();
+}
+
+#[test]
+fn the_stop_roster_is_read_as_a_list_and_faults_on_another_kind() {
+    let document = manifest();
+    let reason = roster(&document)[0].clone();
+    let value = shaped(&[("stopped", stop(1, &reason))]);
+    let Value::Object(packages) = at(&document, "packages.packages") else {
+        panic!("the packages are an object");
+    };
+    let (shape, _) = super::shaped(&value, packages).expect("the campaign is shaped");
+    let Value::Object(mut interface) = at(&document, "packages.interface").clone() else {
+        panic!("the interface is an object");
+    };
+    let expected = Text::from(campaign("CR-1"));
+    let listed_roster = super::campaign_reasons(&shape, &expected, &interface, "interface")
+        .expect("a roster list reads");
+    assert_eq!(
+        listed_roster,
+        [
+            Text::from(format!("the campaign stopped at repeat 1: {reason}")),
+            Text::from("the campaign stopped at repeat 1 and ran 0"),
+        ]
+    );
+    interface.insert("stop", string(&reason));
+    let refusal = super::campaign_reasons(&shape, &expected, &interface, "interface")
+        .expect_err("a roster text faults");
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.to_string(),
+        format!("interface.stop is no list: '{reason}'")
+    );
+}
+
+#[test]
+fn the_rows_held_under_a_case_are_its_calls_in_order_and_nothing_else() {
+    let rows = |keys: &[&str]| {
+        let mut rows = crate::json::Object::new();
+        for key in keys {
+            rows.insert(*key, Value::Null);
+        }
+        rows
+    };
+    let calls = ["0", "1"];
+    let exact = rows(&["g/0", "g/1", "gx/0", "new/g/0", "h/2"]);
+    assert_eq!(calls_held(&exact, "g"), calls);
+    for stray in ["g/3", "g/x", "g/1/0"] {
+        let held = rows(&["g/0", "g/1", stray]);
+        assert_ne!(calls_held(&held, "g"), calls, "{stray}");
+    }
+    let skipped = rows(&["g/0", "g/2"]);
+    assert_ne!(calls_held(&skipped, "g"), calls);
 }

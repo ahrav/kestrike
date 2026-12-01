@@ -120,9 +120,9 @@ pub(crate) fn relaxed() -> Value {
     document
 }
 
-/// In a recorded `missing` text, the marker introduces the interpreter's reason for a failed read,
-/// and a case compares the text up to and with the marker.
-const MARKER: &str = "is unreadable: ";
+/// In a recorded `missing` text, each marker introduces the interpreter's reason for a failed read
+/// or a failed parse, and a case compares the text up to and with the marker.
+const MARKERS: [&str; 2] = ["is unreadable: ", "is not JSON: "];
 
 fn scrubbed(receipt: &Value, directory: &str) -> Value {
     let spelled = json::line(&string(directory));
@@ -165,8 +165,8 @@ pub(crate) fn summary(receipt: &Value) -> Value {
     ])
 }
 
-/// `adopted` copies the recorded `missing` text where both texts match through [`MARKER`] and the
-/// library's text holds a reason behind it.
+/// `adopted` copies the recorded `missing` text where both texts match through one of [`MARKERS`]
+/// and the library's text holds a reason behind it.
 fn adopted(receipt: &mut Value, recorded: &Value) {
     let Some(Value::Array(named)) = member(recorded, "repeats") else {
         panic!("the recorded row names its repeats");
@@ -180,9 +180,11 @@ fn adopted(receipt: &mut Value, recorded: &Value) {
         let (Some(found), Some(wanted)) = (found.to_str(), wanted.to_str()) else {
             continue;
         };
-        let agrees = found.find(MARKER).is_some_and(|at| {
-            let head = at + MARKER.len();
-            head < found.len() && wanted.get(..head) == Some(&found[..head])
+        let agrees = MARKERS.iter().any(|marker| {
+            found.find(marker).is_some_and(|at| {
+                let head = at + marker.len();
+                head < found.len() && wanted.get(..head) == Some(&found[..head])
+            })
         });
         if agrees {
             let wanted = string(wanted);
@@ -214,8 +216,15 @@ pub(crate) struct Campaigns {
 
 impl Campaigns {
     pub(crate) fn new(name: &str) -> Self {
+        let scratch = Scratch::new("recovery-judge");
+        let directory = scratch.0.display().to_string();
+        assert_eq!(
+            Text::from(directory.as_str()).repr(),
+            format!("'{directory}'"),
+            "the recorded rows spell the scratch directory as {{dir}} only where repr writes it as it is"
+        );
         Self {
-            scratch: Scratch::new("recovery-judge"),
+            scratch,
             serial: 0,
             name: name.to_owned(),
             call: 0,
@@ -354,24 +363,21 @@ impl Campaigns {
         let Value::Object(rows) = rows else {
             panic!("the rows are an object");
         };
-        let prefix = format!("{}/", self.name);
-        let held = rows
-            .iter()
-            .filter(|(key, _)| {
-                key.to_str()
-                    .and_then(|key| key.strip_prefix(&prefix))
-                    .is_some_and(|call| call.bytes().all(|byte| byte.is_ascii_digit()))
-            })
-            .count();
-        assert_eq!(
-            held, self.call,
-            "{}: rows held against calls judged",
-            self.name
-        );
+        let held = calls_held(rows, &self.name);
+        let calls: Vec<String> = (0..self.call).map(|call| call.to_string()).collect();
+        assert_eq!(held, calls, "{}: rows held against calls judged", self.name);
         assert!(self.call > 0, "{} judged no campaign", self.name);
     }
 }
 
 pub(crate) fn manifest() -> Value {
     MANIFEST.clone()
+}
+
+/// `calls_held` is the key suffix of each row under `<name>/`, in the document's order.
+pub(crate) fn calls_held<'a>(rows: &'a Object, name: &str) -> Vec<&'a str> {
+    let prefix = format!("{name}/");
+    rows.iter()
+        .filter_map(|(key, _)| key.to_str()?.strip_prefix(prefix.as_str()))
+        .collect()
 }

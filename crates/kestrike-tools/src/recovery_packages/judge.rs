@@ -174,8 +174,7 @@ fn shaped<'a, 'p>(
     let ran = Integer::from(runs.len());
     if ran > *HIGHEST {
         return Err(refused(format!(
-            "the campaign lists {} runs, more than the {MAX_REPEATS} repeats a package may declare",
-            runs.len()
+            "the campaign lists {ran} runs, more than the {MAX_REPEATS} repeats a package may declare"
         )));
     }
     let runs = runs
@@ -204,7 +203,7 @@ fn shaped<'a, 'p>(
 struct Tally {
     reasons: Vec<Text>,
     bound: BTreeSet<Text>,
-    identity: Option<(Value, String)>,
+    identity: Option<(Value, Option<String>)>,
     digests: BTreeSet<Text>,
     kinds: [Vec<Text>; KINDS.len()],
 }
@@ -231,18 +230,21 @@ impl Tally {
     ) -> Result<(), Refusal> {
         self.bound.extend(repeat.bound().iter().cloned());
         let identity = Value::Object(repeat.identity().clone());
-        // Sorted keys make the key order irrelevant, and the JSON text tells an integer from a
-        // float of equal value.
-        let line = json::line_sorted(&identity);
-        match &self.identity {
-            None => self.identity = Some((identity, line)),
-            Some((_, first)) if *first != line => self.reasons.push(text!(
-                "repeat ",
-                number,
-                " ran on another platform row, toolchain, dependency set or build environment than \
-                 the campaign's first admitted repeat"
-            )),
-            Some(_) => {}
+        match &mut self.identity {
+            None => self.identity = Some((identity, None)),
+            Some((first, cached)) => {
+                // Sorted keys make the key order irrelevant, and the JSON text tells an integer from a
+                // float of equal value.
+                let first = cached.get_or_insert_with(|| json::line_sorted(first));
+                if *first != json::line_sorted(&identity) {
+                    self.reasons.push(text!(
+                        "repeat ",
+                        number,
+                        " ran on another platform row, toolchain, dependency set or build environment \
+                         than the campaign's first admitted repeat"
+                    ));
+                }
+            }
         }
         if let Some((authority, coverage)) = legs
             && (repeat.authority() != authority || repeat.coverage() != coverage)
@@ -295,10 +297,10 @@ fn legs_of<'a>(legs: &'a Value, path: &str) -> Result<Option<(&'a Text, &'a Text
         Value::Null => return Ok(None),
         legs => object(legs, path)?,
     };
-    let leg = |key: &str| match member(legs, key, "the package interface's legs")? {
+    let leg = |key: &str| match member(legs, key, path)? {
         Value::String(word) => Ok(word),
         other => Err(fault(format!(
-            "the package interface's {key} leg is no text: {}",
+            "{path}.{key} is no text: {}",
             python::repr(other)
         ))),
     };
@@ -346,9 +348,16 @@ fn campaign_reasons(
             ": ",
             python::str_of(stop.reason)
         ));
-        let roster = member(interface, "stop", interface_path)?;
-        let on_roster = python::iterated(roster)
-            .is_some_and(|names| names.iter().any(|name| python::equal(name, stop.reason)));
+        let roster = match member(interface, "stop", interface_path)? {
+            Value::Array(names) => names,
+            other => {
+                return Err(fault(format!(
+                    "{interface_path}.stop is no list: {}",
+                    python::repr(other)
+                )));
+            }
+        };
+        let on_roster = roster.iter().any(|name| python::equal(name, stop.reason));
         if !on_roster {
             reasons.push(text!(
                 "the stop reason ",
