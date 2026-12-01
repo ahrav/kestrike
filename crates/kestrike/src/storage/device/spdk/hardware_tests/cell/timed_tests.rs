@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use super::ops::{Class, Op, Ops, Outcome, Request};
 use super::owner::Cut;
-use super::timed::{Bounds, Mode, Row, Sample, run};
+use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
 
 /// Operations that each end `steps` steps behind their start: a get hits a key in `filled` and misses any other, and a fill adds its key.
 struct Scripted {
@@ -154,6 +154,7 @@ fn bounds(concurrency: usize) -> Bounds {
         cut: "limit",
         phase: "load",
         filling: false,
+        ends: Ends::AtPoll,
     }
 }
 
@@ -1590,4 +1591,66 @@ fn a_last_fill_whose_reading_behind_the_settling_reaches_the_cap_is_recorded_and
         .map(|sample| (sample.outcome, sample.start_us, sample.end_us))
         .collect();
     assert_eq!(read, [(Outcome::Acked, 1_000, 1_400)]);
+}
+
+#[test]
+fn a_get_first_observed_inside_the_settling_is_stamped_and_cut_behind_it_under_that_choice() {
+    let ran = |ends: Ends| {
+        let mut ops = Scripted::new(1, &[5]);
+        (ops.step_us, ops.settle_us) = (900_000, 200_000);
+        let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+        let mut clock = || Some(now.get());
+        let ended = run(
+            &mut ops,
+            &mut clock,
+            (&[row(None, Op::Get, 5)], &CLASSES),
+            Mode::Closed,
+            Bounds { ends, ..bounds(1) },
+            &mut kept(&mut samples),
+        );
+        let read: Vec<_> = (samples.iter())
+            .map(|sample| (sample.outcome, sample.start_us, sample.end_us))
+            .collect();
+        (ended.map_err(|cut| cut.what), read)
+    };
+    let hit = |end_us| vec![(Outcome::Hit, 0, end_us)];
+    assert_eq!(
+        ran(Ends::BehindSettle),
+        (Err("limit".to_owned()), hit(1_100_000))
+    );
+    assert_eq!(ran(Ends::AtPoll), (Ok(900_000), hit(900_000)));
+}
+
+#[test]
+fn a_batch_that_ends_behind_the_settling_carries_one_reading_for_its_gets_and_its_fills() {
+    let rows = [row(None, Op::Fill, 1), row(None, Op::Get, 2)];
+    let mut ops = Scripted::new(3, &[2]);
+    (ops.step_us, ops.prepare_us, ops.settle_us) = (100, 500, 300);
+    ops.now.set(1_000);
+    let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+    let mut clock = || Some(now.get());
+    let behind = Bounds {
+        ends: Ends::BehindSettle,
+        ..bounds(2)
+    };
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&rows, &CLASSES),
+        Mode::Closed,
+        behind,
+        &mut kept(&mut samples),
+    );
+    assert_eq!(ended.map_err(|cut| cut.what), Ok(2_400));
+    let mut read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.op, sample.outcome, sample.start_us, sample.end_us))
+        .collect();
+    read.sort_by_key(|&(op, ..)| op == Op::Fill);
+    assert_eq!(
+        read,
+        [
+            (Op::Get, Outcome::Hit, 1_500, 2_400),
+            (Op::Fill, Outcome::Acked, 1_500, 2_400),
+        ]
+    );
 }
