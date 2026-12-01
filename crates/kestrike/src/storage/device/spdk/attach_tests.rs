@@ -213,7 +213,7 @@ pub(super) fn configure_binding<'l>(
             &expected,
             config,
             limits,
-            own(),
+            Some(own()),
             registration,
         )
     }
@@ -1576,6 +1576,96 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
 }
 
 #[test]
+fn an_inspection_connects_with_both_host_identifier_fields_zero_and_confirms_none() {
+    use crate::storage::Provenance;
+    for (function, readback) in [*b"persisted-exhid!", [0; 16]].into_iter().enumerate() {
+        SCRIPT.take();
+        let bdf = format!("0000:ab:15.{function}");
+        let setup = recorded_attach(0, Live::Recorded, &bdf);
+        SCRIPT.with_borrow_mut(|script| script.feature_host_id = readback);
+        let mappings = setup.lock.mappings().unwrap();
+        let provenance = Provenance {
+            instance: &mappings.instance,
+            boot: &mappings.boot,
+        };
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let inspected = SpdkDisk::<Scripted>::inspect(
+            setup.host(),
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            provenance,
+            mappings.nvme.as_ref().unwrap(),
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        )
+        .unwrap_or_else(|error| panic!("{readback:?}: {error}"));
+        let connected = SCRIPT.with_borrow(|script| {
+            let extended = script.connected.as_ref().map(|(extended, _)| *extended);
+            (script.connected_host_id, extended)
+        });
+        assert_eq!(connected, (Some([0; 8]), Some([0; 16])), "{readback:?}");
+        assert!(
+            calls().contains(&Call::AllocQpair) && !calls().contains(&Call::GetFeature),
+            "{readback:?}: {:?}",
+            calls()
+        );
+        assert!(inspected.acceptance().accepted(), "{readback:?}");
+        stop(inspected.into_disk(), registration);
+    }
+}
+
+#[test]
+fn an_inspection_s_driver_refuses_a_reservation_command_before_the_native_layer() {
+    use super::super::disk::{CommandToken, DmaRange, RefusalReason};
+    use crate::storage::{PoolKind, Provenance, ReservationCommand};
+    SCRIPT.take();
+    let bdf = "0000:ab:15.2";
+    let setup = recorded_attach(0, Live::Recorded, bdf);
+    let mappings = setup.lock.mappings().unwrap();
+    let provenance = Provenance {
+        instance: &mappings.instance,
+        boot: &mappings.boot,
+    };
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = SpdkDisk::<Scripted>::inspect(
+        setup.host(),
+        &setup.lock,
+        &mut registration,
+        CONFIG,
+        provenance,
+        mappings.nvme.as_ref().unwrap(),
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .unwrap()
+    .into_disk();
+    let attached = calls();
+    assert_eq!(
+        disk.enable_reservations(&registration)
+            .map_err(|refusal| refusal.reason),
+        Err(RefusalReason::NotVerified)
+    );
+    let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(buffer.range(4096).unwrap());
+    let register = ReservationCommand::Register { new: own().key };
+    register.encode(&mut buffer.bytes_mut()[..16]);
+    let memory = DmaRange::new(buffer.range(4096).unwrap().addr(), buffer.offset(), 16);
+    // SAFETY: `buffer` backs `memory` throughout the call, and the inspection driver refuses `register` before native submission.
+    let refused = unsafe { disk.submit_reservation(CommandToken::from_raw(1), register, memory) };
+    assert_eq!(
+        refused.map_err(|refusal| refusal.reason),
+        Err(RefusalReason::NotVerified)
+    );
+    assert_eq!(calls(), attached, "no command reached the native layer");
+    assert_eq!(
+        disk.check_reservation_report(&[0; 64]),
+        Err(crate::storage::ReportError::Unchecked)
+    );
+    stop(disk, registration);
+}
+
+#[test]
 fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_driver_check() {
     use crate::failover::admission::AdmissionError;
     use crate::storage::Provenance;
@@ -1591,11 +1681,7 @@ fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_dr
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
     let mut inspected = |instance: &str, boot: &str, nvme: &NvmeBinding| {
         SCRIPT.take();
-        let provenance = Provenance {
-            instance,
-            boot,
-            own: own(),
-        };
+        let provenance = Provenance { instance, boot };
         let refused = SpdkDisk::<Scripted>::inspect(
             &host,
             &setup.lock,
@@ -2024,18 +2110,49 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
 {
     let (ebs, nvme) = (RECORDED[0], RECORDED[1]);
     let mut wrong = Vec::new();
-    for (registrants, commands, fits) in [
-        (2046, 7, true),
-        (2047, 7, false),
-        (2046, 8, false),
-        (1, 2, true),
-    ] {
+    let scripted = facts();
+    let odd_transfer = NamespaceFacts {
+        max_transfer: scripted.max_transfer + 512,
+        ..scripted
+    };
+    let short_queue = NamespaceFacts {
+        max_queue_size: 8,
+        ..scripted
+    };
+    assert_eq!(
+        (
+            odd_transfer.limits(CONFIG.queue_depth).unwrap().transfer,
+            short_queue.limits(CONFIG.queue_depth).unwrap().depth
+        ),
+        (128 << 10, 6),
+        "premise: each effective limit is below its raw input"
+    );
+    for (case, (registrants, commands, fits, live)) in [
+        (2046, 7, true, scripted),
+        (2047, 7, false, scripted),
+        (2046, 8, false, scripted),
+        (1, 2, true, scripted),
+        (2046, 7, true, odd_transfer),
+        (2047, 7, false, odd_transfer),
+        (2046, 5, true, short_queue),
+        (2046, 6, false, short_queue),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reads = |script: &mut super::disk_tests::Script| {
+            script.facts = Some(NamespaceFacts {
+                sectors: 1 << 21,
+                ..live
+            });
+        };
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let limits = crate::storage::ReservationLimits::new(registrants, commands, 10, 10).unwrap();
-        let bdf = format!("scripted:share-bound-nvme-{registrants}-{commands}");
+        let bdf = format!("scripted:share-bound-nvme-{case}-{registrants}-{commands}");
         SCRIPT.take();
         script_recorded(&bdf, &nvme, 1 << 21);
+        SCRIPT.with_borrow_mut(reads);
         let refused = configure_binding(
             &nvme.binding(&bdf, 1 << 30),
             &mut registration,
@@ -2051,11 +2168,12 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
             _ => None,
         };
         if read != Some(fits) {
-            wrong.push(format!("nvme {registrants} {commands}: {refused:?}"));
+            wrong.push(format!("nvme {case} {registrants} {commands}: {refused:?}"));
         }
-        let bdf = format!("scripted:share-bound-ebs-{registrants}-{commands}");
+        let bdf = format!("scripted:share-bound-ebs-{case}-{registrants}-{commands}");
         SCRIPT.take();
         script_recorded(&bdf, &ebs, 1 << 21);
+        SCRIPT.with_borrow_mut(reads);
         let attached = configure_binding(
             &ebs.binding(&bdf, 1 << 30),
             &mut registration,
@@ -2074,7 +2192,7 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
             false => Err(SpdkAttachError::ReservationLimits),
         };
         if read != expected {
-            wrong.push(format!("ebs {registrants} {commands}: {read:?}"));
+            wrong.push(format!("ebs {case} {registrants} {commands}: {read:?}"));
         }
         if let Ok(disk) = attached {
             stop(disk, registration);

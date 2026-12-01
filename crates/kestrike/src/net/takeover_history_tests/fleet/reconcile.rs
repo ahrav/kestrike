@@ -1837,6 +1837,12 @@ impl Fleet<'_> {
                 super::Profile::Hostile(Plant::CanaryOnBasic, _) => {
                     Some(crate::failover::rollout::tests::Plant::CanaryOnBasic)
                 }
+                super::Profile::Hostile(Plant::LaterColorDone, _) => {
+                    Some(crate::failover::rollout::tests::Plant::LaterColorDone)
+                }
+                super::Profile::Hostile(Plant::HealthyAtBump, _) => {
+                    Some(crate::failover::rollout::tests::Plant::HealthyAtBump)
+                }
                 _ => None,
             };
             // A gate plant counts as planted from the first actuation in which its branch returned another verdict

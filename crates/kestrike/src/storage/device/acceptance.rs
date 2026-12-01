@@ -44,7 +44,6 @@ use std::fmt;
 use super::identify::{AttachFacts, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use crate::bind::{DeviceKind, format_pci};
-use crate::failover::evidence::Pair;
 use crate::storage::recovery::UNIT_BYTES;
 
 /// The four supplies, in the order S1 to S4.
@@ -466,13 +465,11 @@ impl DeviceAcceptance {
     }
 }
 
-/// `instance` and `boot` identify the mappings file the attach read; `own`
-/// is the pair the controller used to connect.
+/// `instance` and `boot` identify the mappings file the attach read.
 #[derive(Debug, Clone, Copy)]
 pub struct Provenance<'r> {
     pub instance: &'r str,
     pub boot: &'r str,
-    pub own: Pair,
 }
 
 pub struct AcceptanceReport<'r> {
@@ -514,12 +511,8 @@ impl fmt::Display for AcceptanceReport<'_> {
             identity.sector_size,
             identity.capacity
         )?;
-        if let Some(Provenance { own, .. }) = self.provenance {
-            f.write_str("host_id=")?;
-            for byte in own.exhid.bytes() {
-                write!(f, "{byte:02x}")?;
-            }
-            writeln!(f, " key={:016x}", own.key.encode())?;
+        if self.provenance.is_some() {
+            writeln!(f, "host_id=unset")?;
         }
         let slot = |f: &mut fmt::Formatter<'_>, name, verdict, reading: &dyn fmt::Display| {
             writeln!(f, "{name} {verdict} {reading}")

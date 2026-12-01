@@ -422,7 +422,7 @@ fn blocked(error: &io::Error) -> bool {
 /// # Errors
 ///
 /// The `poll` error other than `EINTR`, which returns no descriptor ready.
-fn poll<const N: usize>(
+pub(crate) fn poll<const N: usize>(
     fds: [(Option<RawFd>, libc::c_short); N],
     left: Duration,
 ) -> io::Result<[bool; N]> {
@@ -434,9 +434,8 @@ fn poll<const N: usize>(
     let millis = libc::c_int::try_from(left.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
     // SAFETY: `polled` is an initialized array of `N` `pollfd` records that
     // outlives the call, and `poll` writes only their `revents`. Each
-    // nonnegative descriptor is owned by the `Input`, a `Pipe` or an
-    // `OwnedFd` the caller holds across the call; `poll` skips a negative
-    // one.
+    // nonnegative descriptor stays open across the call, held by its caller;
+    // `poll` skips a negative one.
     let count = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, millis) };
     if count < 0 {
         let error = io::Error::last_os_error();

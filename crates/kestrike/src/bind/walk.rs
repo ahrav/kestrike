@@ -475,14 +475,6 @@ impl Os for Procfs<'_> {
     }
 }
 
-impl Procfs<'_> {
-    /// The tasks the host has entered in its process table since boot, as
-    /// `stat` counts them, whatever PID namespace `proc` numbers tasks in.
-    fn entered(&self) -> Option<u64> {
-        Host::read(&self.proc.join("stat")).and_then(|stat| entered(&stat))
-    }
-}
-
 /// A directory [`Procfs`] opened: the process table, a descriptor table or
 /// a `task` directory.
 struct ProcfsTable {
@@ -528,15 +520,15 @@ const PER_READER: usize = 16;
 /// Listings of the process table one walk makes before it fails: each but
 /// the last found a process no earlier one listed.
 const ROUNDS: usize = 16;
-/// Closing passes one walk makes before it fails: each but the last was
-/// followed by a count of entered tasks that had moved since the count
-/// before it.
+/// Closing passes one walk, or one ring pass, makes before it fails: each
+/// but the last was followed by a count of entered tasks that had moved
+/// since the count before it.
 const CLOSINGS: usize = 16;
 /// The wait between a closing pass's last read and the count of entered
-/// tasks that follows it. Every walk relies on the host entering a task in
-/// the process table, and among its process's threads, and counting it,
-/// within this span of copying a descriptor table for it.
-const ENTRY: Duration = Duration::from_millis(100);
+/// tasks that follows it. Every walk and every ring pass relies on the host
+/// entering a task in the process table, and among its process's threads,
+/// and counting it, within this span of copying a descriptor table for it.
+pub(super) const ENTRY: Duration = Duration::from_millis(100);
 /// Offsets of the record length and name in a `linux_dirent64` record.
 const RECORD_LENGTH: usize = std::mem::offset_of!(libc::dirent64, d_reclen);
 const RECORD_NAME: usize = std::mem::offset_of!(libc::dirent64, d_name);
@@ -869,8 +861,7 @@ impl Host {
             }
             listed
         };
-        let count = || os.entered();
-        let wait = || thread::sleep(ENTRY);
+        let (count, wait) = entry_guard(&self.proc);
         let walked = ended(&os, &matches, facts, &found, round, count, wait);
         answer(found, walked)
     }
@@ -908,8 +899,8 @@ pub(super) type Listed = (u32, Option<u64>);
 /// ID can have taken the ID before any reading, and the rounds then end
 /// with its child unread. A task the host has not entered in the process
 /// table is in no round's set, and the rounds read no table it holds. A
-/// walk follows its rounds with the closing passes [`closed`] states,
-/// which read the tables of both; a ring pass makes none.
+/// walk and a ring pass each follow their rounds with the closing passes
+/// [`closed`] states, which read the tables of both.
 pub(super) fn settled<P: Ord>(
     round: impl FnMut(&mut BTreeSet<P>) -> bool,
     last: impl Fn() -> Option<u32>,
@@ -952,7 +943,9 @@ fn rounds<P: Ord>(
 /// first pass whose two counts are equal; the later count of a pass that
 /// does not end the walk is the earlier count of the next. Reports whether
 /// every pass and count succeeded and one of [`CLOSINGS`] passes ended the
-/// walk.
+/// walk. A ring pass ends its rounds through `closed` too, with a `pass`
+/// that reads the table of every listed task again; the paragraph below
+/// then holds of the ring pass, with a ring as the descriptor.
 ///
 /// Between equal counts the host entered no task. Every task the process
 /// table holds at the later count was therefore in it before the pass
@@ -965,7 +958,7 @@ fn rounds<P: Ord>(
 /// descriptor that reaches a table only as the host copies that table from
 /// another is therefore, while some table holds it from before the walk
 /// until the later count, in a table the walk read while it was there.
-fn closed(
+pub(super) fn closed(
     mut pass: impl FnMut() -> bool,
     count: impl Fn() -> Option<u64>,
     mut wait: impl FnMut(),
@@ -987,6 +980,16 @@ fn closed(
         entered = now;
     }
     false
+}
+
+/// The count and the wait [`closed`] takes over the process table at
+/// `proc`, for a walk and for a ring pass alike: the tasks the host has
+/// entered in its process table since boot, as `proc`'s `stat` counts
+/// them, whatever PID namespace `proc` numbers tasks in, and a sleep of
+/// [`ENTRY`].
+pub(super) fn entry_guard(proc: &Path) -> (impl Fn() -> Option<u64>, impl FnMut()) {
+    let count = || Host::read(&proc.join("stat")).and_then(|stat| entered(&stat));
+    (count, || thread::sleep(ENTRY))
 }
 
 /// Runs one walk over `os` to its end: the rounds [`settled`] states, each
@@ -2174,10 +2177,8 @@ impl AsRawFd for Directory {
 /// ID identifies this process's namespace.
 pub(super) fn numbers_tasks_as_kcmp(proc: &Path) -> bool {
     let own = std::process::id().to_string();
-    Host::read_within(&proc.join("self/status"), STATUS_BYTES).is_some_and(|status| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("NStgid:"))
+    Host::bytes_of(&proc.join("self/status"), STATUS_BYTES).is_some_and(|status| {
+        Host::status_field(&status, "NStgid:")
             .is_some_and(|ids| ids.split_whitespace().eq([own.as_str()]))
     })
 }
@@ -2196,10 +2197,8 @@ fn traces_every_process(proc: &Path) -> bool {
     let initial =
         fs::metadata(proc.join("self/ns/user")).is_ok_and(|meta| meta.ino() == PROC_USER_INIT_INO);
     initial
-        && Host::read_within(&proc.join("thread-self/status"), STATUS_BYTES).is_some_and(|status| {
-            status
-                .lines()
-                .find_map(|line| line.strip_prefix("CapEff:"))
+        && Host::bytes_of(&proc.join("thread-self/status"), STATUS_BYTES).is_some_and(|status| {
+            Host::status_field(&status, "CapEff:")
                 .and_then(|set| u64::from_str_radix(set.trim(), 16).ok())
                 .is_some_and(|set| set & (1 << CAP_SYS_PTRACE) != 0)
         })

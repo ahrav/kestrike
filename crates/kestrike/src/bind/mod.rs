@@ -127,6 +127,8 @@ mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
+mod entering_ring_tests;
+#[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
 mod expected_identity_tests;
@@ -190,6 +192,8 @@ mod restore_second_read_tests;
 mod restore_target_tests;
 mod rings;
 #[cfg(test)]
+mod rings_closing_tests;
+#[cfg(test)]
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
@@ -243,4 +247,5 @@ pub use lock::{DeviceLock, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub(crate) use tool::poll;
 pub use wc::{WcError, WcManifest, WcModule};

@@ -632,7 +632,8 @@ impl Fleet<'_> {
     }
 
     /// Joins `tenure`'s bring-up on cell `at`, which [`Fleet::rise`] started, to the bring-ups in progress; `None`
-    /// runs `then` at once with no tenure, as a bring-up that ended before its first poll.
+    /// runs `then` at once with no tenure, as a bring-up that ended before its first poll. An incarnation the
+    /// caller logged for this bring-up ([`Fleet::restart_rising`]) takes the bring-up's tenure for its key.
     pub(super) fn queue_rise(
         &mut self,
         live: &mut Live<'_>,
@@ -640,6 +641,7 @@ impl Fleet<'_> {
         (tenure, source): (Option<Tenure>, Source),
         then: Then,
     ) -> Result<(), Stopped> {
+        self.restart_queued(at, tenure);
         let Some(tenure) = tenure else {
             return self.risen(live, at, None, then, self.round);
         };
@@ -740,6 +742,7 @@ impl Fleet<'_> {
             let held = live[at].as_ref().filter(|serving| serving.tenure == tenure);
             let Some(serving) = held else {
                 self.rises.remove(index);
+                self.restart_risen(at, tenure, false);
                 self.risen(live, at, None, then, self.round)?;
                 continue;
             };
@@ -758,6 +761,7 @@ impl Fleet<'_> {
                 }
                 if !self.opened(live, at, source) {
                     self.rises.remove(index);
+                    self.restart_risen(at, tenure, false);
                     self.risen(live, at, None, then, self.round)?;
                     continue;
                 }
@@ -778,6 +782,7 @@ impl Fleet<'_> {
                 return Err(self.stalled(Some(at), "the client session"));
             }
             self.rises.remove(index);
+            self.restart_risen(at, tenure, true);
             self.risen(live, at, Some(tenure), then, active)?;
             // The sweep ran fleet turns, so a rise ahead of this one may have ended its phase.
             index = 0;
@@ -796,12 +801,12 @@ impl Fleet<'_> {
         then: Then,
         active: u64,
     ) -> Result<(), Stopped> {
-        self.restart_risen(at, tenure);
         self.reread_hosts(at);
         let Some(tenure) = tenure else {
             return Ok(());
         };
-        match then {
+        // The member of a returning host's restart and the attempts its restart read, for the return's accounting.
+        let returned = match then {
             Then::TakeOver {
                 member,
                 lost_at,
@@ -827,7 +832,8 @@ impl Fleet<'_> {
                     self.volumes.arm.push((shard, host, round));
                 }
                 let rounds = active - lost_at;
-                self.recovered(live, at, tenure, rounds, (true, true))
+                self.recovered(live, at, tenure, rounds, (true, true))?;
+                None
             }
             Then::Restart {
                 member,
@@ -849,22 +855,25 @@ impl Fleet<'_> {
                 self.unhold(at);
                 let rounds = active - lost_at;
                 self.recovered(live, at, tenure, rounds, (after_loss, after_loss))?;
-                // A restart that serves over a volume that is up closes the cell's stall window, whichever path ran
-                // it.
-                if self.cells[at].device == super::volumes::Device::Up {
-                    self.close_stall(self.cells[at].placement.shard);
-                }
-                if returned {
-                    self.restart_served(live, at, member, (tenure, from));
-                }
-                Ok(())
+                returned.then_some((member, from))
             }
             Then::Fresh { lost_at } => {
                 self.volumes.cold.push(self.cells[at].placement.shard.get());
                 self.unhold(at);
-                self.recovered(live, at, tenure, active - lost_at, (true, true))
+                self.recovered(live, at, tenure, active - lost_at, (true, true))?;
+                None
             }
+        };
+        // A tenure that serves over a volume that is up closes the cell's stall window, whichever of a restart, a
+        // takeover or a first activation brought it up: the host loop runs a queued takeover ahead of the restart a
+        // cleared stall queued, and that restart then finds its owner serving and runs nothing.
+        if self.cells[at].device == super::volumes::Device::Up {
+            self.close_stall(self.cells[at].placement.shard);
         }
+        if let Some((member, from)) = returned {
+            self.restart_served(live, at, member, (tenure, from));
+        }
+        Ok(())
     }
 }
 

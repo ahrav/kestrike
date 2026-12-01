@@ -2,15 +2,14 @@
 
 use std::fmt::Display;
 use std::io::Write;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::bound::{Recorded, SPDK, arena, current_cpu, owner_lock, recorded, release, torn_down};
-use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci};
-use crate::entropy::{EntropyError, os_entropy};
+use crate::bind::{Host, NvmeBinding, OwnerLock, format_pci, poll};
 use crate::failover::admission::AdmissionError;
-use crate::failover::evidence::Pair;
-use crate::failover::identity::{Exhid, Key};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
 use crate::storage::device::Spdk;
@@ -53,11 +52,6 @@ pub(super) struct Stepped {
     pub(super) printed: Result<(), String>,
 }
 
-/// `KEY` encodes epoch 1 and incarnation 1.
-const KEY: u64 = 1 << 32 | 1;
-
-const DRAWS: usize = 4;
-
 pub(super) const CHANGED: &str =
     "mappings: the connect read another instance, boot or binding than the checked read";
 
@@ -66,20 +60,6 @@ pub(super) const UNREAD: &str = "mappings: the connect read no mappings record";
 /// The reservation share allows two registrants and two commands.
 pub(super) fn limits() -> Result<ReservationLimits, String> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|error| format!("reservation limits: {error:?}"))
-}
-
-pub(super) fn drawn(
-    mut fill: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
-) -> Result<Pair, String> {
-    let key = Key::decode(KEY).map_err(|error| format!("key: {error:?}"))?;
-    for _ in 0..DRAWS {
-        let mut bytes = [0; 16];
-        fill(&mut bytes).map_err(|error| format!("host identifier: {error:?}"))?;
-        if let Ok(exhid) = Exhid::new(bytes) {
-            return Ok(Pair { exhid, key });
-        }
-    }
-    Err(format!("host identifier: {DRAWS} draws read zero"))
 }
 
 fn released(error: String, arena: BufferArena<LinuxPlatform>) -> String {
@@ -102,7 +82,6 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
-        own: drawn(os_entropy)?,
     };
     let limits = limits()?;
     let arena = arena(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits)?;
@@ -160,7 +139,7 @@ pub(super) fn step<N: Native>(
     provenance: Provenance<'_>,
     nvme: &NvmeBinding,
     limits: ReservationLimits,
-    out: &mut dyn Write,
+    out: &mut dyn Sink,
 ) -> Result<Stepped, String> {
     let refused = |printed| Stepped {
         judged: Judged::Refused,
@@ -264,8 +243,39 @@ pub(super) fn moved(record: &DeviceAcceptance, nvme: &NvmeBinding) -> Result<(),
     ))
 }
 
-fn printed(out: &mut dyn Write, text: &dyn Display) -> Result<(), String> {
-    writeln!(out, "{text}")
+/// `ready` waits up to `patience` for room for a write and returns whether the sink has it.
+pub(super) trait Sink: Write {
+    fn ready(&mut self, patience: Duration) -> std::io::Result<bool>;
+}
+
+impl Sink for std::io::StdoutLock<'_> {
+    fn ready(&mut self, patience: Duration) -> std::io::Result<bool> {
+        writable(self.as_fd(), patience)
+    }
+}
+
+/// `writable` polls `sink` for `POLLOUT` until it reads ready or `patience` has passed. A closed or failed
+/// descriptor reads ready, so the write that follows reports it.
+pub(super) fn writable(sink: BorrowedFd<'_>, patience: Duration) -> std::io::Result<bool> {
+    let waiting = Instant::now();
+    loop {
+        let left = patience.saturating_sub(waiting.elapsed());
+        let [ready] = poll([(Some(sink.as_raw_fd()), libc::POLLOUT)], left)?;
+        if ready || waiting.elapsed() >= patience {
+            return Ok(ready);
+        }
+    }
+}
+
+fn printed(out: &mut dyn Sink, text: &dyn Display) -> Result<(), String> {
+    let output = |error: std::io::Error| format!("standard output: {error}");
+    if !out.ready(SMOKE.patience).map_err(output)? {
+        return Err(format!(
+            "standard output: no room for a write within {:?}",
+            SMOKE.patience
+        ));
+    }
+    out.write_all(format!("{text}\n").as_bytes())
         .and_then(|()| out.flush())
-        .map_err(|error| format!("standard output: {error}"))
+        .map_err(output)
 }
