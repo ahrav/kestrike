@@ -464,27 +464,40 @@ fn replied(
     until_us: u64,
     reply: impl FnMut(u64, Request) -> Option<Outcome>,
 ) -> (Result<u64, String>, Vec<Sample>) {
+    let long = Bounds {
+        cut_us: 10_000_000,
+        ..bounds(slots)
+    };
+    replied_under(long, until_us, None, reply)
+}
+
+fn replied_under(
+    bounds: Bounds,
+    until_us: u64,
+    jump: Option<(u32, u64)>,
+    reply: impl FnMut(u64, Request) -> Option<Outcome>,
+) -> (Result<u64, String>, Vec<Sample>) {
     let now = Cell::new(0);
     let mut ops = Replying {
         now: &now,
         reply,
         pending: Vec::new(),
     };
-    let mut samples = Vec::new();
+    let (mut samples, mut readings) = (Vec::new(), 0);
     let mut clock = || {
-        now.set(now.get() + 10);
+        readings += 1;
+        now.set(match jump {
+            Some((reading, to_us)) if reading == readings => to_us,
+            _ => now.get() + 10,
+        });
         Some(now.get())
-    };
-    let long = Bounds {
-        cut_us: 10_000_000,
-        ..bounds(slots)
     };
     let ended = run(
         &mut ops,
         &mut clock,
         (&[row(None, Op::Get, 7)], &CLASSES),
         Mode::Cycle { until_us },
-        long,
+        bounds,
         &mut kept(&mut samples),
     );
     (ended.map_err(|cut| cut.what), samples)
@@ -886,22 +899,88 @@ fn a_span_leaves_out_the_preparation_ahead_of_its_start_and_the_settling_behind_
 }
 
 #[test]
-fn a_cycle_shorter_than_the_barren_second_ends_at_its_instant_with_its_refused_rows() {
-    let short = Mode::Cycle { until_us: 501_000 };
+fn a_cycle_of_one_second_whose_starts_all_end_at_once_refused_or_failed_is_cut_with_its_rows() {
+    let until_us = 1_000_010;
+    for slots in [1, 2] {
+        let mut turn = 0;
+        let (ended, samples) = replied(slots, until_us, |_, _| {
+            turn += 1;
+            Some([Outcome::Refused, Outcome::Error][turn % 2])
+        });
+        assert_eq!(ended, Err("starts-refused".to_owned()), "{slots} slots");
+        let count = |outcome| {
+            let ended = (samples.iter()).filter(|sample| sample.outcome == outcome);
+            ended.count()
+        };
+        let (refused, failed) = (count(Outcome::Refused), count(Outcome::Error));
+        assert!(refused > 0 && failed > 0, "{slots} slots");
+        assert_eq!(refused + failed, samples.len(), "{slots} slots");
+        let last = samples.last().unwrap();
+        assert!(samples[0].start_us < 100 && last.start_us >= until_us - 100);
+        assert!(samples.iter().all(|sample| sample.start_us < until_us));
+    }
+}
+
+#[test]
+fn a_cycle_of_one_second_with_one_start_in_flight_or_served_closes_with_its_refused_rows() {
+    let until_us = 1_000_010;
+    for accepted in [None, Some(Outcome::Hit)] {
+        let mut taken = false;
+        let (ended, samples) = replied(1, until_us, |at, _| {
+            if at < 500_000 || taken {
+                return Some(Outcome::Refused);
+            }
+            taken = true;
+            accepted
+        });
+        assert!(
+            matches!(ended, Ok(end_us) if end_us >= until_us - 100),
+            "{accepted:?}: {ended:?}"
+        );
+        let hits = (samples.iter()).filter(|sample| sample.outcome == Outcome::Hit);
+        assert_eq!(hits.count(), 1, "{accepted:?}");
+        let refused = (samples.iter()).filter(|sample| sample.outcome == Outcome::Refused);
+        assert_eq!(refused.count(), samples.len() - 1, "{accepted:?}");
+        assert!(samples[0].start_us < 100, "{accepted:?}");
+        assert!(samples.last().unwrap().start_us >= until_us - 100);
+    }
+}
+
+#[test]
+fn a_cycle_that_starts_no_row_closes() {
+    let (ended, samples) = replied(2, 10, |_, _| Some(Outcome::Refused));
+    assert_eq!((ended, samples.len()), (Ok(10), 0));
+}
+
+#[test]
+fn an_empty_step_that_reaches_the_barren_second_at_the_cycle_s_end_is_cut() {
+    let until_us = 600_000;
+    let since_us = 90;
+    let polled = 6 + 5 * 3;
+    let hit_then_refused = |at: u64, _: Request| match at {
+        30 => Some(Outcome::Hit),
+        _ => Some(Outcome::Refused),
+    };
     let long = Bounds {
         cut_us: 10_000_000,
-        ..bounds(2)
+        ..bounds(1)
     };
-    let (ended, samples, _) = inline_ended(&[7, 7], short, long);
-    assert!(
-        matches!(ended, Ok(end_us) if (500_900..501_100).contains(&end_us)),
-        "{ended:?}"
+    let short = Some((polled, since_us + 999_990));
+    let (ended, samples) = replied_under(long, until_us, short, hit_then_refused);
+    assert_eq!(ended, Ok(190), "a streak short of its second closes");
+    assert_eq!(samples.len(), 4);
+
+    let whole = Some((polled, since_us + 1_000_000));
+    let (ended, samples) = replied_under(long, until_us, whole, hit_then_refused);
+    assert_eq!(ended, Err("starts-refused".to_owned()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.outcome, sample.end_us))
+        .collect();
+    let refused = |end_us| (Outcome::Refused, end_us);
+    assert_eq!(
+        read,
+        [(Outcome::Hit, 40), refused(90), refused(140), refused(190)]
     );
-    assert!(!samples.is_empty());
-    for sample in &samples {
-        assert_eq!(sample.outcome, Outcome::Refused);
-        assert!(sample.start_us < 501_000);
-    }
 }
 
 #[test]
@@ -981,13 +1060,12 @@ fn a_replay_whose_rows_left_are_due_at_or_past_its_end_ends_at_its_last_operatio
 
 #[test]
 fn a_cycle_whose_last_outcome_reaches_its_end_takes_no_reading_behind_it() {
-    let cycle = Mode::Cycle { until_us: 1_035 };
     let tight = Bounds {
-        cut_us: 1_045,
+        cut_us: 45,
         ..bounds(2)
     };
-    let (ended, samples, _) = inline_ended(&[7], cycle, tight);
-    assert_eq!(ended, Ok(1_040));
+    let (ended, samples) = replied_under(tight, 35, None, |_, _| Some(Outcome::Hit));
+    assert_eq!(ended, Ok(40));
     assert_eq!(samples.len(), 1);
-    assert_eq!((samples[0].start_us, samples[0].end_us), (1_030, 1_040));
+    assert_eq!((samples[0].start_us, samples[0].end_us), (30, 40));
 }

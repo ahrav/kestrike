@@ -106,6 +106,7 @@ pub(crate) fn run(
     };
     let (slots, until_us) = (bounds.concurrency.get(), mode.until_us());
     let (mut next, mut ids, mut barren) = (0usize, 0u64, None);
+    let mut accepted = false;
     let mut last: Option<u64> = None;
     let mut answers: VecDeque<(u64, Request)> = VecDeque::new();
     let mut flights: Vec<Flight> = Vec::with_capacity(slots);
@@ -143,6 +144,11 @@ pub(crate) fn run(
     };
     let drained = |at: u64, next: usize, answers: &VecDeque<(u64, Request)>, flights: &[Flight]| {
         flights.is_empty() && !left(at, next, answers)
+    };
+    let spent = |at: u64, barren: Option<u64>| barren.is_some_and(|since| at - since >= BARREN_US);
+    let closed = |end_us: u64, ids: u64, accepted: bool| match cycle && ids > 0 && !accepted {
+        true => Err(Cut::new("starts-refused")),
+        false => Ok(end_us),
     };
     let mut at = timely(now()?)?;
     loop {
@@ -194,18 +200,23 @@ pub(crate) fn run(
                     last = last.max(Some(at));
                     ranked(at, unfilled)?;
                 }
-                None => flights.push(flight),
+                None => {
+                    accepted = true;
+                    flights.push(flight);
+                }
             }
         }
-        if drained(at, next, &answers, &flights) {
-            return Ok(last.unwrap_or(at));
-        }
-        barren = match cycle && flights.is_empty() && started > 0 && !served {
-            true => barren.or(Some(at)),
-            false => None,
+        accepted |= served;
+        barren = match (cycle && flights.is_empty(), started > 0) {
+            (true, true) if !served => barren.or(Some(at)),
+            (true, false) => barren,
+            _ => None,
         };
-        if barren.is_some_and(|since| at - since >= BARREN_US) {
+        if spent(at, barren) {
             return Err(Cut::new("starts-refused"));
+        }
+        if drained(at, next, &answers, &flights) {
+            return closed(last.unwrap_or(at), ids, accepted);
         }
         timely(now()?)?;
         ops.poll();
@@ -236,7 +247,10 @@ pub(crate) fn run(
         }
         at = ranked(end_us, unfilled)?;
         if drained(at, next, &answers, &flights) {
-            return Ok(last.unwrap_or(at));
+            if spent(at, barren) {
+                return Err(Cut::new("starts-refused"));
+            }
+            return closed(last.unwrap_or(at), ids, accepted);
         }
     }
 }
