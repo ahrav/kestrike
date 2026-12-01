@@ -1002,6 +1002,10 @@ fn the_fencer_s_ready_wait_counts_a_statement_for_the_local_record_s_pair_alone_
     assert_eq!(Device::ready(&mut fencer, own), single);
     assert!(Device::mint(&fencer, &session, own, Reach::Instance).is_some());
     control.state_single_reach(foreign, Reach::Instance);
+    assert!(
+        Device::mint(&fencer, &session, foreign, Reach::Instance).is_none(),
+        "a statement for another pair than the connected one mints nothing for that pair"
+    );
     assert_eq!(Device::ready(&mut fencer, own), neither);
     control.state_single_reach(own, Reach::Instance);
     assert!(
