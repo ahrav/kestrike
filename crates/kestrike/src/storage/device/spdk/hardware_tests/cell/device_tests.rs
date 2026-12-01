@@ -1,9 +1,35 @@
+use std::path::{Path, PathBuf};
+
 use super::binding::{Check, OwnerLock, Record, admitted_volume, controller_of, moved};
-use super::device::{arena, authorities};
-use super::owner::{Refused, Shape};
+use super::device::{arena, authorities, drawn};
+use super::measure::advanced;
+use super::measure_steps_tests::freed;
+use super::owner::{
+    Refused, Shape, keep_store, recover_store, remove_store, settle_store, store_absent,
+};
 use super::owner_tests::{Scratch, shape};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
+
+struct BuildScratch(PathBuf);
+
+impl BuildScratch {
+    fn new() -> Self {
+        let executable = std::env::current_exe().unwrap();
+        let beside = executable.parent().unwrap();
+        Self(crate::scratch::own_dir(beside, "cell-store", 0o700))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for BuildScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn a_mappings_file_with_an_eni_no_volume_or_another_instance_is_refused() {
@@ -82,4 +108,62 @@ fn a_refused_session_draw_and_a_refused_arena_are_values() {
     assert!(unmapped.code.starts_with("arena "), "{}", unmapped.code);
     assert_eq!(log.calls(op).len(), 1);
     assert!(arena(&shape(), TestPlatform::heap(4096)).is_ok());
+}
+
+#[test]
+fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behind_a_zeroing() {
+    let scratch = BuildScratch::new();
+    let state = scratch.path();
+    Record::sample().write(state);
+    let locked = || freed(|| OwnerLock::acquire(state).map_err(|_| "the owner lock".to_owned()));
+    let mut lock = locked().unwrap();
+    assert_eq!(recover_store(state), Ok(()));
+    let sessions = |lock: &mut OwnerLock, count: usize| -> Vec<u64> {
+        let drawn = authorities(lock, count).into_iter();
+        drawn.map(|draw| draw.unwrap().session().get()).collect()
+    };
+    let ahead = sessions(&mut lock, 6);
+    assert!(ahead.windows(2).all(|pair| pair[0] < pair[1]), "{ahead:?}");
+    let last = ahead[5];
+
+    assert_eq!(keep_store(state), Ok(()));
+    assert_eq!(store_absent(state), Ok(true));
+    let fresh = drawn(&mut lock).unwrap();
+    assert!(fresh <= last, "{fresh} {last}");
+    assert_eq!(settle_store(state, true, false), Ok(()));
+    let resumed = drawn(&mut lock).unwrap();
+    assert!(resumed > last, "{resumed} {last}");
+
+    assert_eq!(keep_store(state), Ok(()));
+    assert_eq!(recover_store(state), Ok(()));
+    let recovered = drawn(&mut lock).unwrap();
+    assert!(recovered > resumed, "{recovered} {resumed}");
+
+    let step = ahead[1] - ahead[0];
+    let needed = usize::try_from((recovered - ahead[0]) / step).unwrap() + 2;
+    let tries = usize::try_from(recovered).unwrap().saturating_add(2);
+    assert!(needed <= tries, "{needed} {tries}");
+    assert_eq!(remove_store(state), Ok(()));
+    assert_eq!(store_absent(state), Ok(true));
+    assert_eq!(settle_store(state, false, true), Ok(()));
+    assert!(!advanced(|| drawn(&mut lock), recovered, needed - 1));
+    assert_eq!(remove_store(state), Ok(()));
+    let mut draws = 0;
+    let counted = |lock: &mut OwnerLock, draws: &mut usize| {
+        *draws += 1;
+        drawn(lock)
+    };
+    assert!(advanced(
+        || counted(&mut lock, &mut draws),
+        recovered,
+        tries
+    ));
+    assert_eq!(draws, needed);
+    let next = drawn(&mut lock).unwrap();
+    assert!(next > recovered, "{next} {recovered}");
+    drop(lock);
+
+    let mut lock = locked().unwrap();
+    let reopened = drawn(&mut lock).unwrap();
+    assert!(reopened > next, "{reopened} {next}");
 }

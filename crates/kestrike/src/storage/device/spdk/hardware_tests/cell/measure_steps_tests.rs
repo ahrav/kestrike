@@ -1832,3 +1832,48 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     assert_eq!(standing, Standing::None);
     assert!(!mappings_path(&state).exists());
 }
+
+#[test]
+fn a_run_that_starts_with_a_kept_store_beside_a_live_one_zeroes_ahead_of_its_first_open() {
+    use super::owner::{KEPT, recover_store};
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (store, kept) = (dir.join("soak-store"), dir.join(KEPT));
+    for (root, text) in [(&store, "the killed run\n"), (&kept, "the erased volume\n")] {
+        std::fs::create_dir(root).unwrap();
+        std::fs::write(root.join("watermark"), text).unwrap();
+    }
+    assert_eq!(recover_store(dir), Ok(()));
+    let restored = std::fs::read_to_string(store.join("watermark")).unwrap();
+    assert_eq!(restored, "the erased volume\n");
+    assert!(!kept.exists());
+
+    let plan = super::phases_tests::plan();
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan
+        .shape
+        .arena(crate::storage::owner_fixture::TestPlatform::heap(4096));
+    let mut rig = super::sim::Sim::new(&arena, plan.shape.bytes);
+    let standing = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (seen, root) = (std::rc::Rc::clone(&standing), store.clone());
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_some() {
+            seen.borrow_mut().push(root.is_dir());
+        }
+    }));
+    let mut now = 5_000_000;
+    let ran = super::phases::five_phases(&mut rig, dir, &plan, &tape, || {
+        now += 250;
+        Some(now)
+    });
+    assert_eq!(ran.cut, None);
+    assert_eq!(ran.opens.len(), 3);
+    let standing = standing.take();
+    assert!(standing.len() > ran.opens.len(), "{standing:?}");
+    assert!(standing[0], "{standing:?}");
+    assert!(
+        standing[1..].iter().all(|standing| !standing),
+        "{standing:?}"
+    );
+    assert!(!store.exists());
+}
