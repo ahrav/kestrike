@@ -1491,10 +1491,16 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         let same = *read.value();
         other.replace(&read, same).unwrap();
     });
+    let before = shard_version(&store);
+    let requests = |store: &Shared| store.0.borrow().requests(&Key::Shard(shard()));
+    let at_publish = std::rc::Rc::new(Cell::new((0, 0)));
+    let seen = std::rc::Rc::clone(&at_publish);
     let publisher = store.clone();
     let publish: Box<dyn FnOnce()> = Box::new(move || {
+        seen.set((shard_version(&publisher), requests(&publisher)));
         let mut other = client(&publisher);
         let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        assert!(read.value().checkpoint.is_none());
         let named = ShardRecord {
             checkpoint: Some(named_checkpoint()),
             cut: 5,
@@ -1518,6 +1524,22 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
     );
     assert_eq!(shard_now(&store).attempts, 1);
     assert!(shard_now(&store).checkpoint.is_some());
+    let (version, requested) = at_publish.get();
+    assert_eq!(
+        version,
+        before + 2,
+        "the publication follows the bump and the same-value write"
+    );
+    assert_eq!(
+        shard_version(&store),
+        before + 3,
+        "the publication is the shard's last commit: the final confirming write committed nothing"
+    );
+    assert_eq!(
+        requests(&store) - requested,
+        4,
+        "behind the publication's read and write stand the final confirming write and one reread"
+    );
 }
 
 /// The write another client commits on the shard record after the fresh bump.
