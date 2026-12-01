@@ -873,6 +873,7 @@ fn a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_conn
                 path: setup.state.join("mappings"),
                 other,
             };
+            let _held = held_device_lock(&setup, bdf);
             let (env, arena) = (
                 Environment::detached(),
                 crate::storage::gate_fixture::arena(),
@@ -898,7 +899,7 @@ fn a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_conn
                         AdmissionError::Binding
                     )))
                 ),
-                "{connected:?}"
+                "the refusal precedes the device lock, which the test holds: {connected:?}"
             );
             assert!(
                 SCRIPT.with_borrow(|script| script.connected.is_none()),
@@ -907,6 +908,13 @@ fn a_mappings_file_rewritten_after_the_admission_refuses_binding_before_the_conn
             assert!(!super::disk::attached().contains(bdf));
         },
     );
+}
+
+fn held_device_lock(setup: &Setup, bdf: &str) -> crate::bind::DeviceLock {
+    let locks = setup
+        .host()
+        .under_root(std::path::Path::new(crate::bind::DEVICE_LOCKS));
+    crate::bind::DeviceLock::acquire(&locks, bdf).expect("the test holds the device lock")
 }
 
 /// Rewrites the mappings file of an Instance device during the admission by `remap` and requires the connect to
@@ -925,6 +933,8 @@ fn remapped_during_admission_refuses_binding(
     remap(other.nvme.as_mut().unwrap());
     let expected = other.nvme.clone().unwrap();
     let racing = Remapping { path, other };
+    let _held = held_device_lock(&setup, bdf);
+    let _remapped = (expected.bdf != bdf).then(|| held_device_lock(&setup, &expected.bdf));
     let (env, arena) = (
         Environment::detached(),
         crate::storage::gate_fixture::arena(),
@@ -950,7 +960,7 @@ fn remapped_during_admission_refuses_binding(
                 AdmissionError::Binding
             )))
         ),
-        "{connected:?}"
+        "the refusal precedes the device lock, which the test holds: {connected:?}"
     );
     assert!(
         SCRIPT.with_borrow(|script| script.connected.is_none()),

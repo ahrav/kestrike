@@ -6,7 +6,7 @@
 mod cancelled;
 mod chaos_checks;
 mod exits;
-mod file_size;
+pub(crate) mod file_size;
 mod functions;
 mod guard;
 mod guarded;

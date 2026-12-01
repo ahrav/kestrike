@@ -379,13 +379,39 @@ fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observa
         let prepared = setup
             .lock
             .prepare_verified(setup.host(), &Placement, assignment.clone())
-            .map(drop);
+            .map(|authority| authority.mapped);
         let expected = match admitted {
-            true => Ok(()),
+            true => Ok(written.nvme.clone().unwrap()),
             false => Err(AdmissionError::DeleteOnTermination),
         };
         assert_eq!(prepared, expected, "{kind:?} {pci:x?} {deletion:?}");
+        let key = crate::failover::identity::Key::attachment(assignment.fields().incarnation);
         if admitted {
+            let mut swaps = 0;
+            let mut fresh = None;
+            let steps = reached(|| {
+                fresh = Some(setup.lock.prepare_fresh_verified(
+                    &setup.host.host,
+                    &Placement,
+                    &assignment,
+                    0,
+                    key,
+                    || -> Result<(), ()> {
+                        swaps += 1;
+                        Ok(())
+                    },
+                ));
+            });
+            assert_eq!(
+                fresh.unwrap(),
+                Ok(()),
+                "{kind:?} {pci:x?} {deletion:?}: the fresh preparation admits the row"
+            );
+            assert_eq!(steps, WRITE, "{kind:?} {pci:x?} {deletion:?}");
+            assert_eq!(swaps, 1, "{kind:?} {pci:x?} {deletion:?}");
+            let durable = local(&setup).unwrap();
+            assert_eq!(durable.binding(), record().binding());
+            assert_eq!(durable.pair().key, key);
             continue;
         }
         let before = fs::read(setup.state.join("authority")).unwrap();
@@ -396,7 +422,7 @@ fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observa
                 &Placement,
                 &assignment,
                 0,
-                crate::failover::identity::Key::attachment(assignment.fields().incarnation),
+                key,
                 || -> Result<(), ()> { panic!("compare-and-swap after a deletion refusal") },
             ));
         });

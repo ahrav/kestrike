@@ -95,8 +95,8 @@ fn fire(plant: &'static std::thread::LocalKey<Cell<bool>>, changes: bool) -> boo
     fires
 }
 
-/// Whether the `any-hold` or the `published-only` plant changed an agent's decision on this thread since the last
-/// [`arm`].
+/// Whether the `any-hold`, the `published-only` or the `unordered` plant changed an agent's decision on this thread
+/// since the last [`arm`].
 pub(crate) fn fired() -> bool {
     FIRED.with(Cell::get)
 }
@@ -574,8 +574,8 @@ fn an_armed_agent_mutant_fires_only_on_a_decision_it_changes() {
     );
 }
 
-/// [`planted`] disarms its plant when its body unwinds: a caller that catches the body's panic reads no plant armed
-/// on the thread.
+/// [`planted`] arms its plant for its body, where [`armed`] reads it, and disarms it when the body unwinds: a caller
+/// that catches the body's panic reads no plant armed on the thread.
 #[test]
 fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
     for plant in [
@@ -587,12 +587,14 @@ fn a_planted_body_that_unwinds_leaves_no_plant_armed_on_the_thread() {
         "unordered",
         "kept-order",
     ] {
-        let unwound = std::panic::catch_unwind(|| {
+        let seen = Cell::new(false);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             planted(plant, || {
-                assert!(armed(), "{plant} is armed for the body");
+                seen.set(armed());
                 panic!("a body that unwinds")
             })
-        });
+        }));
+        assert!(seen.get(), "{plant} is armed for the body");
         assert!(
             unwound.is_err(),
             "{plant}: the body's panic reaches the caller"
@@ -1255,7 +1257,8 @@ fn peers(out: &Outputs) -> Vec<(VolumeId, Inbound)> {
 }
 
 /// A process that restarts on the same volume, and a process that opens another tenure, are sent the unchanged peer
-/// read time again on the turn their serving status arrives; an unchanged status is sent nothing.
+/// read time again on the turn their serving status arrives; an unchanged status is sent nothing. The restarted
+/// process has its predecessor's process id and tenure, so its incarnation alone names it another process.
 #[test]
 fn a_process_restarted_on_the_same_volume_is_sent_the_peer_read_time_again() {
     let records = [record(1, OWN, Some(11))];
@@ -1289,7 +1292,6 @@ fn a_process_restarted_on_the_same_volume_is_sent_the_peer_read_time_again() {
     let read = Inbound::Peer { read_at: Some(0) };
     assert_eq!(peers(&out), [(serving.volume, read)]);
     let restarted = Status {
-        pid: serving.pid + 1,
         incarnation: incarnation(serving.pid + 1),
         ..serving
     };
@@ -1318,7 +1320,7 @@ fn a_process_restarted_on_the_same_volume_is_sent_the_peer_read_time_again() {
         assert_eq!(peers(&out), expected, "{t}: {sent:?}");
     }
     // Past the staleness bound the process leaves the list of processes sent the read time, so the renewal of
-    // its status, with the same process id and tenure, is sent the unchanged read time once.
+    // its status, with the same incarnation and tenure, is sent the unchanged read time once.
     let stale = 9 + STALE_US + 1;
     let out = at(&mut agent, stale, &[]);
     assert_eq!(peers(&out), []);
@@ -3342,6 +3344,8 @@ fn a_status_kept_from_before_a_roles_run_reports_the_role() {
 /// unlisted at `2 * H` and the sync one grace later drops the row received at 0. After it, with the role still
 /// unlisted and with the role listed again, the unchanged status adds nothing, a falling sample and a status of an
 /// earlier tenure change nothing, a grown status adds its increase, and a restarted process adds its whole counts.
+/// The restarted process has its predecessor's process id and tenure and a later incarnation, so its counts, below
+/// the predecessor's, add whole as a new incarnation's first sample.
 #[test]
 fn a_status_after_its_rows_eviction_adds_only_its_increase() {
     let grace = RESTART_GRACE_US;
@@ -3364,7 +3368,6 @@ fn a_status_after_its_rows_eviction_adds_only_its_increase() {
         ..serving
     };
     let restarted = Status {
-        pid: 9,
         incarnation: incarnation(9),
         io: 7,
         completions: 1,
@@ -3400,8 +3403,9 @@ fn a_status_after_its_rows_eviction_adds_only_its_increase() {
             assert_eq!(
                 (header.io, header.completions),
                 totals,
-                "relisted {relisted}: pid {} tenure {:?} io {}",
+                "relisted {relisted}: pid {} incarnation {} tenure {:?} io {}",
                 sent.pid,
+                sent.incarnation.get(),
                 sent.tenure,
                 sent.io
             );
@@ -4407,6 +4411,50 @@ fn every_status_of_an_incarnation_below_the_volume_s_newest_is_dropped() {
     assert!(latched(&mut agent, 6 * REPORT_US, &[held(9)]));
 }
 
+/// INCARNATION-ORDER for the progress totals: a late status of an incarnation below the volume's newest that carries
+/// a tenure and counts of its own leaves the heartbeat's totals and the newest incarnation's baseline as they were,
+/// so that incarnation's next status adds only its increase.
+#[test]
+fn a_late_tenured_status_of_an_older_incarnation_adds_no_progress_and_leaves_the_baseline() {
+    let records = [record(1, OWN, Some(11))];
+    let successor = Status {
+        pid: 9,
+        incarnation: incarnation(9),
+        ..status(1, Phase::Serving)
+    };
+    let late = Status {
+        pid: 8,
+        incarnation: incarnation(8),
+        io: 500,
+        completions: 50,
+        ..successor
+    };
+    let grown = Status {
+        io: 130,
+        completions: 13,
+        ..successor
+    };
+    let mut agent = synced(&records, &[successor]);
+    for (t, sent, totals) in [(H, late, (100, 10)), (2 * H, grown, (130, 13))] {
+        let out = agent.turn(
+            t,
+            Inputs {
+                statuses: &[sent],
+                clock: clock(t),
+                ..Inputs::NONE
+            },
+        );
+        let header = beat_to(&out, 11).0;
+        assert_eq!(
+            (header.io, header.completions),
+            totals,
+            "after the status of pid {} with io {}",
+            sent.pid,
+            sent.io
+        );
+    }
+}
+
 /// A status the replay checks reject, a sample of an earlier tenure of the latched status's incarnation, leaves the
 /// latch standing.
 #[test]
@@ -4715,6 +4763,51 @@ fn a_final_status_the_held_cell_refuses_returns_to_its_caller_and_a_free_cell_ta
     assert!(cell.waiting());
     assert_eq!(cell.take(), Some(held));
     assert!(!cell.waiting());
+}
+
+/// A final held status that the cell holds untaken when the volume's next incarnation publishes its `Starting`
+/// status is replaced there, so the agent's caller takes the successor's status alone and the cell drops the final
+/// one. The turn over the taken status leaves the agent as a turn over both statuses in their order
+/// leaves it: the successor's `Starting` status clears the predecessor's latch in the turn that receives it
+/// (HELD-RESTART-LATCH), so both agents keep the successor's row and incarnation with the latch clear, seal a
+/// report without the diagnostic entry and read healthy.
+#[test]
+fn a_final_status_replaced_untaken_by_a_successor_leaves_the_agent_as_both_in_order_do() {
+    use super::super::link::StatusCell;
+    use super::super::recover::hand_over;
+    let records = [record(1, OWN, Some(11))];
+    let (shard, volume) = (records[0].shard, records[0].active);
+    let starting = |pid| Status::idle(shard, volume, run(pid), Phase::Starting);
+    let held = held_final(&records[0], run(7));
+    let cell = StatusCell::default();
+    assert!(cell.publish(starting(7)));
+    let first: Vec<Status> = cell.take().into_iter().collect();
+    assert_eq!(first, [starting(7)]);
+    let mut agent = synced(&records, &first);
+    assert_eq!(hand_over(&cell, held, 4), Ok(()));
+    assert!(cell.waiting(), "the final status waits for its take");
+    assert!(cell.publish(starting(8)), "the successor's publication");
+    let taken: Vec<Status> = cell.take().into_iter().collect();
+    assert_eq!(taken, [starting(8)], "the cell kept the later status");
+    assert_eq!(cell.take(), None, "the final status is never taken");
+    let entries = sealed_entries(&mut agent, REPORT_US, &taken, None);
+    let mut both = synced(&records, &first);
+    let in_order = sealed_entries(&mut both, REPORT_US, &[held, starting(8)], None);
+    assert_eq!(entries, in_order, "the report of the turn");
+    assert!(
+        !entries.iter().any(VolumeEntry::held_restart),
+        "{entries:?}"
+    );
+    for (agent, received) in [(&agent, "the taken status"), (&both, "both statuses")] {
+        assert_eq!(
+            row_of(agent, volume),
+            Some((run(8), Phase::Starting)),
+            "{received}"
+        );
+        assert_eq!(agent.newest, [(volume, incarnation(8))], "{received}");
+        assert!(agent.latched.is_empty(), "{received}");
+        assert!(agent.healthy(REPORT_US), "{received}");
+    }
 }
 
 /// `held_status` builds a final status only for a restart held after a bump whose reply is unknown: another exit,
