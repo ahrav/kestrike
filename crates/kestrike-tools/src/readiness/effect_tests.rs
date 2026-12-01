@@ -1,18 +1,18 @@
 //! The tests check stated effects, routes and live rungs against the values that
 //! `effect_recorded.json` records.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use super::{
     BLANK, Effect, HEADER, HEADER_ROW, HEADER_ROWS, INLINE, MARKUP, MILD_ROW, ODD, OTHER, RISKY,
-    folded, holds_name, live_rungs, plain, plainly, read_lines, readings, routed, shown,
-    stated_effect, unlived,
+    UNCLOSED, folded, holds_name, live_rungs, plain, plainly, read_lines, readings, routed, shown,
+    stated_effect, unlived, unmarked,
 };
 use crate::hit_gate::{Kind, Refusal};
-use crate::json::{Object, Value};
+use crate::json::{Integer, Object, Value};
 use crate::readiness::documents_support::{self, admitted, document, text, text_of};
-use crate::readiness::{README, RUNBOOKS, lines};
+use crate::readiness::{README, RUNBOOKS, lines, unescape};
 use crate::text::Text;
 
 const VALUES: &str = include_str!("effect_recorded.json");
@@ -51,12 +51,17 @@ fn content(value: &Value) -> &str {
     }
 }
 
+const RAISED: [&str; 3] = ["ValueError", "KeyError", "TypeError"];
+
 fn raised(recorded: &Value) -> bool {
-    matches!(recorded, Value::Object(named) if named.get("raises").is_some())
+    let Value::Object(named) = recorded else {
+        return false;
+    };
+    named.len() == 1 && text_of(named.get("raises")).is_some_and(|class| RAISED.contains(&class))
 }
 
 /// `holds` accepts `Ok` when its value equals `recorded`, and `Err` only of [`Kind::Fault`] when
-/// `recorded` holds a `raises` key.
+/// [`raised`] accepts `recorded`.
 fn holds(found: Result<Value, Refusal>, recorded: &Value, what: &str) {
     match found {
         Ok(found) => assert_eq!(&found, recorded, "{what}"),
@@ -104,7 +109,7 @@ fn used(used: &str, input: &str) -> Result<Value, Refusal> {
         "mild_row" => matched(MILD_ROW.is_match(input)),
         "risky" => matched(RISKY.is_match(input)),
         "inline" => Ok(text(&INLINE.replace_all(input, ""))),
-        "markup" => Ok(text(&MARKUP.replace_all(input, ""))),
+        "markup" => Ok(text(&unmarked(input))),
         "other" => matched(OTHER.is_match(input)),
         "odd" => matched(ODD.is_match(input)),
         "plain" => plain(input).map(|found| text(&found)),
@@ -200,8 +205,23 @@ fn listed_in(name: &str) -> &'static [Value] {
     array(member(&RECORDED, name))
 }
 
+fn arrangement(name: &str) -> &'static Object {
+    listed_in("arrangements")
+        .iter()
+        .map(object)
+        .find(|arrangement| texted(member(arrangement, "name")) == name)
+        .unwrap_or_else(|| panic!("the arrangement {name} is recorded"))
+}
+
+fn counted(count: &Value) -> Option<usize> {
+    match count {
+        Value::Integer(count) => count.to_string().parse().ok().filter(|&count| count > 0),
+        _ => None,
+    }
+}
+
 /// `carried` checks each recorded arrangement whose case is `case` and returns the count of those
-/// arrangements with the sum of their `calls` members.
+/// arrangements with the sum of their `calls` members, each a positive integer.
 fn carried(case: &str) -> (usize, usize) {
     let calls: Vec<&Object> = listed_in("carried")
         .iter()
@@ -217,33 +237,78 @@ fn carried(case: &str) -> (usize, usize) {
             &format!("{case}: {call:?}"),
         );
     }
-    let made = calls
-        .iter()
-        .map(|call| match member(call, "calls") {
-            Value::Integer(count) => count.to_string().parse::<usize>().unwrap_or_default(),
-            other => panic!("{other:?} is a count"),
-        })
-        .sum();
+    let made = calls.iter().fold(0_usize, |made, call| {
+        counted(member(call, "calls"))
+            .and_then(|count| made.checked_add(count))
+            .unwrap_or_else(|| panic!("{case} holds positive counts that sum within usize"))
+    });
     (calls.len(), made)
 }
 
 #[test]
-fn the_values_are_recorded_at_the_documents_commit() {
+fn a_count_of_calls_is_a_positive_integer() {
+    let count = |negative, digits| Integer::from_digits(negative, digits).map(Value::Integer);
+    assert_eq!(count(false, "6").as_ref().and_then(counted), Some(6));
+    assert_eq!(count(false, "0").as_ref().and_then(counted), None);
+    assert_eq!(count(true, "1").as_ref().and_then(counted), None);
+    let large = count(false, "340282366920938463463374607431768211456");
+    assert!(large.is_some());
+    assert_eq!(large.as_ref().and_then(counted), None);
+    assert_eq!(counted(&text("6")), None);
+}
+
+#[test]
+fn a_recorded_fault_is_one_member_that_names_an_exception() {
+    let named = |members: &[(&str, &str)]| {
+        keyed(
+            members
+                .iter()
+                .map(|(key, value)| (Text::from(*key), text(value))),
+        )
+    };
+    for class in RAISED {
+        assert!(raised(&named(&[("raises", class)])), "{class}");
+    }
+    assert!(!raised(&named(&[("raises", "paging alarm a asks of it")])));
+    assert!(!raised(&named(&[("raises", "KeyError"), ("P", "x")])));
+    assert_eq!(
+        sorted(&named(&[("raises", "x"), ("P", "y")])),
+        named(&[("P", "y"), ("raises", "x")])
+    );
+    let fault = Err(Refusal::fault(Text::from("a fault")));
+    let refused = std::panic::catch_unwind(|| {
+        holds(fault, &named(&[("raises", "a reason")]), "a need");
+    });
+    assert!(refused.is_err());
+}
+
+#[test]
+fn the_values_are_recorded_under_python_3_9_25() {
     let head = object(member(&RECORDED, "recorded"));
-    assert_eq!(
-        texted(member(head, "commit")),
-        documents_support::head("commit")
-    );
-    assert_eq!(
-        texted(member(head, "script")),
-        documents_support::head("script")
-    );
     assert_eq!(texted(member(head, "python")), "3.9.25");
 }
 
 #[test]
+fn each_form_compiles() {
+    for form in [
+        &HEADER_ROW,
+        &MILD_ROW,
+        &RISKY,
+        &INLINE,
+        &MARKUP,
+        &UNCLOSED,
+        &OTHER,
+        &ODD,
+    ] {
+        assert!(!form.as_str().is_empty());
+    }
+}
+
+#[test]
 fn each_row_gives_the_script_s_recorded_result() {
-    for row in documents_support::rows(&RECORDED) {
+    let rows = documents_support::rows(&RECORDED);
+    assert_eq!(rows.len(), 226);
+    for row in rows {
         holds(
             used(row.used, row.input),
             row.result,
@@ -255,7 +320,7 @@ fn each_row_gives_the_script_s_recorded_result() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 81);
+    assert_eq!(documents_support::pairs_hold(&rows), 93);
 }
 
 #[test]
@@ -289,6 +354,7 @@ const NUMBERED: &str = "an entry whose id is a number";
 
 #[test]
 fn each_arrangement_gives_the_script_s_recorded_result() {
+    assert_eq!(listed_in("arrangements").len(), 45);
     for arrangement in listed_in("arrangements").iter().map(object) {
         let name = texted(member(arrangement, "name"));
         if name == NUMBERED {
@@ -306,11 +372,7 @@ fn each_arrangement_gives_the_script_s_recorded_result() {
 /// the recorded result keys the entry's need by that number.
 #[test]
 fn an_entry_whose_id_is_no_text_is_a_fault() {
-    let arrangement = listed_in("arrangements")
-        .iter()
-        .map(object)
-        .find(|arrangement| texted(member(arrangement, "name")) == NUMBERED)
-        .unwrap_or_else(|| panic!("the arrangement {NUMBERED} is recorded"));
+    let arrangement = arrangement(NUMBERED);
     let recorded = member(arrangement, "result");
     assert!(!raised(recorded), "{recorded:?}");
     let found = arranged("live_rungs", object(member(arrangement, "arrangement")));
@@ -367,6 +429,7 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
     assert_eq!(carried(case), (28, 33));
     let committed = object(member(&RECORDED, "committed"));
     let effects = object(member(committed, "effects"));
+    assert_eq!(listed_in("index").len(), 33);
     let mut stated: BTreeMap<&str, Value> = BTreeMap::new();
     for entry in listed_in("index").iter().map(object) {
         let file = texted(member(entry, "file"));
@@ -375,6 +438,7 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
         assert_ne!(found, Ok(Value::Null), "{file} states its effect");
         stated.insert(file, found.unwrap_or(Value::Null));
     }
+    assert_eq!(stated.len(), effects.len());
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for found in stated.values() {
         *counts.entry(texted(found)).or_default() += 1;
@@ -428,7 +492,7 @@ fn the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_r
         })
         .collect();
     assert_eq!(pairs, recorded);
-    let alarms: std::collections::BTreeSet<&Text> = pairs.iter().map(|(alarm, _)| alarm).collect();
+    let alarms: BTreeSet<&Text> = pairs.iter().map(|(alarm, _)| alarm).collect();
     let counted = Value::Array(vec![
         Value::Integer(alarms.len().into()),
         Value::Integer(pairs.len().into()),
@@ -444,11 +508,80 @@ fn a_name_of_one_dot_is_held_behind_a_long_run_of_dots_and_a_blank_alone() {
 }
 
 #[test]
+fn an_empty_name_is_held_ahead_of_leading_dots_and_a_blank_alone() {
+    assert!(!holds_name(".x", ""));
+    assert!(holds_name(". x", ""));
+    assert!(holds_name(",x", ""));
+}
+
+#[test]
+fn the_removal_by_line_gives_the_whole_form_s_result() {
+    const PARTS: [&str; 9] = ["<!--", "-->", "<", ">", "-", "x", "*", "\r", "\n"];
+    let mut texts = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..5 {
+        let upto = texts.len();
+        for at in from..upto {
+            for part in PARTS {
+                texts.push(format!("{}{part}", texts[at]));
+            }
+        }
+        from = upto;
+    }
+    for text in &texts {
+        assert_eq!(unmarked(text), MARKUP.replace_all(text, ""), "{text:?}");
+    }
+}
+
+#[test]
+fn a_megabyte_line_of_comment_openers_left_open_loses_each_as_a_tag() {
+    let line = "<!--x>".repeat((1 << 20) / 6);
+    assert_eq!(unmarked(&line), "");
+    assert_eq!(unmarked(&format!("a<!-- -->b{line}c")), "abc");
+}
+
+#[test]
+fn each_decoding_function_returns_the_fault_of_unescape() {
+    let long = format!("e&#{};", "0".repeat(4301));
+    let fault = unescape(&long).err();
+    assert!(fault.is_some());
+    assert_eq!(stated_effect(&long).err(), fault);
+    assert_eq!(plainly(&long, &lines(&long)).err(), fault);
+    assert_eq!(plain(&long).err(), fault);
+    assert_eq!(shown(&long).err(), fault);
+    assert_eq!(readings(&long).err(), fault);
+    assert_eq!(read_lines(&long).err(), fault);
+    let alarm = Text::from("volume-impaired");
+    assert_eq!(routed(&long, &alarm, &files()).err(), fault);
+    let risky = arrangement("a risky guide whose text holds a long reference");
+    let found = arranged("live_rungs", object(member(risky, "arrangement")));
+    assert_eq!(found.err(), fault);
+}
+
+#[test]
+fn a_lone_surrogate_in_a_name_reaches_nothing_and_in_an_alarm_every_file() {
+    let marred = |text: &str| {
+        Text::from_code_points(text.chars().map(u32::from).chain([0xd800]))
+            .unwrap_or_else(|| panic!("{text} takes a surrogate"))
+    };
+    let guide = "| volume-impaired | hold-device.md , |\n";
+    let clean = Text::from(format!("{RUNBOOKS}hold-device.md"));
+    let files = [clean.clone(), marred(RUNBOOKS)];
+    let reached = routed(guide, &Text::from("volume-impaired"), &files);
+    assert_eq!(reached, Ok(BTreeSet::from([clean])));
+    let every = routed(guide, &marred("volume-impaired"), &files);
+    assert_eq!(every, Ok(files.iter().cloned().collect()));
+}
+
+#[test]
 fn each_letter_s_class_matches_the_code_points_the_interpreter_folds_to_it() {
     let every: String = ('\0'..=char::MAX).collect();
-    for (letter, recorded) in object(member(&RECORDED, "folds")).iter() {
-        let letter = letter.to_str().unwrap_or_default();
-        let class = crate::classes::compiled(&folded(letter));
+    let folds = object(member(&RECORDED, "folds"));
+    assert_eq!(folds.len(), 26);
+    for letter in 'a'..='z' {
+        let letter = letter.to_string();
+        let recorded = member(folds, &letter);
+        let class = crate::classes::compiled(&folded(&letter));
         let found: Vec<Value> = class
             .find_iter(&every)
             .flat_map(|matched| matched.as_str().chars())

@@ -58,6 +58,7 @@ static INLINE: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"\[[^\[\]\\`<>&]*\]\([A-Za-z0-9._/#\-]*\)"));
 static MARKUP: LazyLock<Regex> =
     LazyLock::new(|| classes::compiled(r"<!--.*?-->|<[^<>\n]*>|[*_~`]"));
+static UNCLOSED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"<[^<>\n]*>|[*_~`]"));
 static OTHER: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&other()));
 static ODD: LazyLock<Regex> = LazyLock::new(|| classes::compiled(&format!("<|{}", other())));
 
@@ -131,10 +132,11 @@ pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
     {
         return Ok(None);
     }
-    let rows = lines[4..]
-        .split(|line| line.is_empty())
-        .next()
-        .unwrap_or_default();
+    let rows = &lines[4..];
+    let rows = &rows[..rows
+        .iter()
+        .position(|line| line.is_empty())
+        .unwrap_or(rows.len())];
     let held = rows.len() == HEADER_ROWS.len()
         && rows.iter().zip(HEADER_ROWS).all(|(row, name)| {
             HEADER_ROW
@@ -199,7 +201,13 @@ pub fn plain(text: &str) -> Result<String, Refusal> {
 }
 
 fn unmarked(decoded: &str) -> String {
-    MARKUP.replace_all(decoded, "").into_owned()
+    let mut found = String::with_capacity(decoded.len());
+    for line in decoded.split_inclusive('\n') {
+        let cut = line.rfind("-->").map_or(0, |at| at + 3);
+        found.push_str(&MARKUP.replace_all(&line[..cut], ""));
+        found.push_str(&UNCLOSED.replace_all(&line[cut..], ""));
+    }
+    found
 }
 
 /// # Errors
@@ -317,7 +325,7 @@ fn holds_name(form: &str, name: &str) -> bool {
     while let Some(found) = form[from..].find(name) {
         let at = from + found;
         let end = at + name.len();
-        if end > past {
+        if end >= past {
             past = end + form[end..].bytes().take_while(|&byte| byte == b'.').count();
         }
         let ahead = form[..at].chars().next_back();
@@ -385,8 +393,7 @@ fn member<'v>(entry: &'v Object, at: usize, name: &str) -> Result<&'v Value, Ref
 fn indexed<'v>(
     at: usize,
     entry: &'v Value,
-    texts: &'v BTreeMap<Text, String>,
-    effects: &BTreeMap<&Text, Option<Effect>>,
+    read: &BTreeMap<&'v Text, (&'v str, Option<Effect>)>,
 ) -> Result<Entry<'v>, Refusal> {
     let Value::Object(entry) = entry else {
         return Err(Refusal::fault(text!("runbook entry ", at, " is no object")));
@@ -398,11 +405,11 @@ fn indexed<'v>(
             " holds an id that is no text"
         )));
     };
-    let read = match member(entry, at, "file")? {
-        Value::String(file) => texts.get_key_value(file),
+    let stated = match member(entry, at, "file")? {
+        Value::String(file) => read.get_key_value(file),
         _ => None,
     };
-    let Some((file, content)) = read else {
+    let Some((&file, &(content, effect))) = stated else {
         return Err(Refusal::fault(text!(
             "runbook entry ",
             id,
@@ -414,7 +421,7 @@ fn indexed<'v>(
         file,
         kind: member(entry, at, "kind")?,
         content,
-        effect: effects.get(file).copied().flatten(),
+        effect,
     })
 }
 
@@ -457,14 +464,14 @@ pub fn live_rungs(
     texts: &BTreeMap<Text, String>,
     alarms: Option<&Object>,
 ) -> Result<BTreeMap<Text, Text>, Refusal> {
-    let effects = texts
+    let stated = texts
         .iter()
-        .map(|(path, content)| Ok((path, stated_effect(content)?)))
+        .map(|(path, content)| Ok((path, (content.as_str(), stated_effect(content)?))))
         .collect::<Result<BTreeMap<_, _>, Refusal>>()?;
     let read = entries
         .iter()
         .enumerate()
-        .map(|(at, entry)| indexed(at, entry, texts, &effects))
+        .map(|(at, entry)| indexed(at, entry, &stated))
         .collect::<Result<Vec<_>, _>>()?;
     let mut needs = BTreeMap::new();
     for entry in read
@@ -499,8 +506,12 @@ pub fn live_rungs(
         if !is(guide.kind, "investigation") {
             continue;
         }
-        for file in routed(guide.content, alarm, procedures.keys().copied())? {
-            for slug in procedures.get(&file).into_iter().flatten() {
+        let reached = routed(guide.content, alarm, procedures.keys().copied())?;
+        for (_, slugs) in procedures
+            .iter()
+            .filter(|(file, _)| reached.contains(**file))
+        {
+            for slug in slugs {
                 needs.entry((*slug).clone()).or_insert_with(|| {
                     text!("paging alarm ", alarm, " asks of it through ", guide.id)
                 });
