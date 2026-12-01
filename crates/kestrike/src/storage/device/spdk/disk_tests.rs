@@ -208,6 +208,9 @@ pub(super) struct Script {
     looked_up_on: Option<usize>,
     /// The controller address the last successful connect answered.
     pub(super) connected_ctrlr: Option<usize>,
+    /// The notices the admin poll in progress has served; each adds 1 to that poll's unscripted result.
+    noticed: u32,
+    lookup_counts: BTreeMap<u32, usize>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +226,7 @@ pub(super) struct Notices {
 fn serve_notice(change: impl FnOnce(&mut Script)) {
     SCRIPT.with_borrow_mut(|script| {
         script.notices.served += 1;
+        script.noticed += 1;
         let option = script
             .connected_list_option
             .expect("a notice is served on a recorded connect");
@@ -605,7 +609,9 @@ unsafe impl Native for Scripted {
             script.lookups.push(nsid);
             let held = !script.no_namespace && (1..=script.namespace_count).contains(&nsid);
             // Repeated successful lookups of the same `nsid` return distinct handles.
-            let earlier = script.lookups.iter().filter(|&&id| id == nsid).count() - 1;
+            let count = script.lookup_counts.entry(nsid).or_insert(0);
+            let earlier = *count;
+            *count += 1;
             assert!(
                 u32::try_from(earlier).is_ok(),
                 "a lookup's position fits 32 bits"
@@ -807,6 +813,7 @@ unsafe impl Native for Scripted {
         record(Call::Admin, ctrlr.addr());
         let (io, rc): (Vec<usize>, _) = SCRIPT.with_borrow_mut(|script| {
             let count = script.admin_runs_io.min(script.queued.len());
+            script.noticed = 0;
             (
                 script.queued.drain(..count).collect(),
                 script.admin_rc.pop_front(),
@@ -845,12 +852,13 @@ unsafe impl Native for Scripted {
             }
             run_admin(callback, arg, raw);
         }
-        let served = SCRIPT.with_borrow(|script| script.notices.served);
         if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
             polling();
         }
-        let noticed = SCRIPT.with_borrow(|script| script.notices.served - served);
-        let rc = rc.unwrap_or((reaped + ready.len()) as i32 + noticed as i32);
+        let rc = rc.unwrap_or_else(|| {
+            let noticed = SCRIPT.with_borrow(|script| script.noticed);
+            (reaped + ready.len()) as i32 + noticed as i32
+        });
         answered(rc, Answer::Rc(rc))
     }
 

@@ -358,31 +358,37 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
     }
 }
 
+type Refusal = (&'static str, usize, fn(&mut Script));
+
 #[test]
 fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qpair() {
-    let changes: [Change; 17] = [
-        ("the ID leaves the active list", |script| {
+    let changes: [Refusal; 17] = [
+        ("the ID leaves the active list", 1, |script| {
             script.list_namespaces(&[2], 2);
         }),
-        ("the namespace departs as SPDK leaves it", |script| {
+        ("the namespace departs as SPDK leaves it", 1, |script| {
             script.list_namespaces(&[], 2);
             **script.namespace_data.as_mut().unwrap() = sys::spdk_nvme_ns_data::default();
             script.facts.as_mut().unwrap().active = false;
         }),
-        ("the lookup answers null", |script| {
+        ("the lookup answers null", 1, |script| {
             script.no_namespace = true
         }),
-        ("the sector count changes", |script| {
+        ("the sector count changes", 1, |script| {
             let facts = script.facts.as_mut().unwrap();
             facts.sectors *= 2;
             let data = script.namespace_data.as_mut().unwrap();
             data.nsze *= 2;
             data.ncap *= 2;
         }),
-        ("one Identify byte changes at the same geometry", |script| {
-            script.namespace_data.as_mut().unwrap().nguid[0] ^= 1;
-        }),
-        ("the facts read zero", |script| {
+        (
+            "one Identify byte changes at the same geometry",
+            1,
+            |script| {
+                script.namespace_data.as_mut().unwrap().nguid[0] ^= 1;
+            },
+        ),
+        ("the facts read zero", 2, |script| {
             script.facts = Some(NamespaceFacts {
                 active: false,
                 sector_size: 0,
@@ -394,43 +400,42 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
                 max_queue_size: 0,
             });
         }),
-        ("the Native contract's null controller data", |script| {
+        ("the Native contract's null controller data", 1, |script| {
             script.controller = None
         }),
-        ("the Native contract's null namespace data", |script| {
+        ("the Native contract's null namespace data", 1, |script| {
             script.namespace_data = None;
         }),
-        ("the maximum transfer alone halves", |script| {
+        ("the maximum transfer alone halves", 2, |script| {
             script.facts.as_mut().unwrap().max_transfer /= 2;
         }),
-        ("the boundary alone changes", |script| {
+        ("the boundary alone changes", 2, |script| {
             script.facts.as_mut().unwrap().boundary = 256;
         }),
-        ("the active flag alone clears", |script| {
+        ("the active flag alone clears", 2, |script| {
             script.facts.as_mut().unwrap().active = false;
         }),
-        ("the sector size alone changes", |script| {
+        ("the sector size alone changes", 2, |script| {
             script.facts.as_mut().unwrap().sector_size = 4096;
         }),
-        ("the facts' sector count alone changes", |script| {
+        ("the facts' sector count alone changes", 2, |script| {
             script.facts.as_mut().unwrap().sectors += 1;
         }),
-        ("the metadata size alone changes", |script| {
+        ("the metadata size alone changes", 2, |script| {
             script.facts.as_mut().unwrap().metadata_size = 8;
         }),
-        ("the protection type alone changes", |script| {
+        ("the protection type alone changes", 2, |script| {
             script.facts.as_mut().unwrap().protection_type = 1;
         }),
-        ("the queue size alone changes", |script| {
+        ("the queue size alone changes", 2, |script| {
             script.facts.as_mut().unwrap().max_queue_size = 128;
         }),
-        ("one controller Identify byte alone changes", |script| {
+        ("one controller Identify byte alone changes", 1, |script| {
             script.controller.as_mut().unwrap().fr[0] ^= 1;
         }),
     ];
-    let facts_reads: [usize; 17] = [1, 1, 1, 1, 1, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1];
     let mut wrong = Vec::new();
-    for (index, ((name, change), facts_reads)) in changes.into_iter().zip(facts_reads).enumerate() {
+    for (index, (name, facts_reads, change)) in changes.into_iter().enumerate() {
         let bdf = format!("0000:ce:{:02x}.{}", index / 8, index % 8);
         let setup = recorded(DeviceKind::Ebs, &bdf);
         SCRIPT.with_borrow_mut(|script| {
@@ -496,22 +501,40 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         timeout_admin_us: 3_600_000_000,
         ..CONFIG
     };
-    let arms: [Arm; 6] = [
+    let arms: [Arm; 7] = [
         (
             "the first poll reaps the notice alone and the second completes",
             |change| {
-                SCRIPT.with_borrow_mut(|script| script.feature_held = true);
+                SCRIPT.with_borrow_mut(|script| {
+                    script.feature_held = true;
+                    script.admin_rc.extend([1, 1, -libc::EIO]);
+                });
                 notice_at_next_admin_poll(move |script| {
                     change(script);
                     script.feature_held = false;
-                    script.polling = Some(Box::new(|| {
-                        SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::EIO));
-                    }));
                 });
             },
             (
                 SpdkAttachError::Identity(IdentityPart::Namespace),
                 &[1, 1],
+                true,
+            ),
+        ),
+        (
+            "the second poll completes the reply and answers zero",
+            |change| {
+                SCRIPT.with_borrow_mut(|script| {
+                    script.feature_held = true;
+                    script.admin_rc.extend([0, 0, -libc::EIO]);
+                });
+                notice_at_next_admin_poll(move |script| {
+                    change(script);
+                    script.feature_held = false;
+                });
+            },
+            (
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+                &[0, 0],
                 true,
             ),
         ),
@@ -631,7 +654,10 @@ fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_i
 {
     let bdf = "0000:cd:06.0";
     let setup = recorded(DeviceKind::Ebs, bdf);
-    SCRIPT.with_borrow_mut(|script| script.list_held = true);
+    SCRIPT.with_borrow_mut(|script| {
+        script.list_held = true;
+        script.default_requests = START_REQUESTS;
+    });
     let mappings = setup.lock.mappings().unwrap();
     let provenance = Provenance {
         instance: &mappings.instance,
@@ -674,6 +700,10 @@ fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_i
         )
     });
     assert_eq!(connected, (Some(1), Some([0; 8]), Some([0; 16]), vec![1]));
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.allocated),
+        Some((256, START_REQUESTS, true))
+    );
     notice_at_next_admin_poll(|_| {});
     stop(inspected.into_disk(), registration);
     assert_eq!(
@@ -689,15 +719,20 @@ fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_i
 
 #[test]
 fn the_spdk_connect_options_with_no_host_identifier_zero_both_identifier_fields() {
-    let mut opts = sys::spdk_nvme_ctrlr_opts {
-        host_id: [0xa5; 8],
-        extended_host_id: [0xa5; 16],
-        ..Default::default()
-    };
-    // SAFETY: the options structure is writable and fully sized.
-    unsafe { Spdk::connect_options(&mut opts, None) };
-    assert_eq!((opts.host_id, opts.extended_host_id), ([0; 8], [0; 16]));
-    assert_eq!(opts.opts_size, size_of_val(&opts));
+    super::connect_tests::isolated(
+        "storage::device::spdk::notice_tests::the_spdk_connect_options_with_no_host_identifier_zero_both_identifier_fields",
+        || {
+            let mut opts = sys::spdk_nvme_ctrlr_opts {
+                host_id: [0xa5; 8],
+                extended_host_id: [0xa5; 16],
+                ..Default::default()
+            };
+            // SAFETY: the options structure is writable and fully sized.
+            unsafe { Spdk::connect_options(&mut opts, None) };
+            assert_eq!((opts.host_id, opts.extended_host_id), ([0; 8], [0; 16]));
+            assert_eq!(opts.opts_size, size_of_val(&opts));
+        },
+    );
 }
 
 #[test]
