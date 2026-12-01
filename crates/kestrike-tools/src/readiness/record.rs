@@ -612,7 +612,7 @@ static FOLDS: LazyLock<Vec<(u32, Text)>> = LazyLock::new(|| {
     folds
 });
 
-fn code_point(value: &Value) -> u32 {
+pub(super) fn code_point(value: &Value) -> u32 {
     match value {
         Value::Integer(code) => code.to_string().parse().expect("a code point of 32 bits"),
         _ => panic!("a code point is an integer"),
