@@ -638,6 +638,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             fence: 0,
             pairs: Vec::new(),
             events: Vec::new(),
+            shard: None,
         };
         match self.client.create(Key::Volume(volume), record.clone()) {
             Err(StoreError::Refused(Refusal::Condition)) => {

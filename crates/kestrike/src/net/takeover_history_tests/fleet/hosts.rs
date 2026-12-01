@@ -1356,8 +1356,9 @@ pub(crate) struct HostLog {
     pub(crate) withdrawals: Vec<(u32, u64)>,
     /// Deposed tenures still serving when the run ended.
     pub(crate) unwithdrawn: u32,
-    /// Standby periods whose role read named the host standby and that published no status at that read's target
-    /// (STANDBY-PUBLISHES in `host::stand_by`).
+    /// View periods of [`Fleet::standby_waits`] and witness-bearing periods of [`Fleet::take_over`] that ended
+    /// `Exit::Stopped`, whose role read named the host standby and that published no status at that read's target
+    /// (STANDBY-PUBLISHES in `host::stand_by`). [`Fleet::publish_read`] counts them, and no other period.
     pub(crate) unpublished_waits: u32,
     /// Reports that reached their zone loop with an altered tag ([`Action::ForgeReport`]), counted as each is put
     /// before the loop, ahead of the tick that reads it.
@@ -1578,7 +1579,8 @@ pub(crate) const TORN_KEPT: &str =
     "a torn-down owner kept its custody past the teardown's patience";
 pub(crate) const UNSLOTTED: &str = "a rerun found no free tenure slot on its host";
 pub(crate) const RERUN_DISPLACED: &str = "a queued rerun was replaced before its turn";
-/// The standby-publication rule: each view period whose role read names the host standby publishes that read's
+/// The standby-publication rule: each view period of [`Fleet::standby_waits`] or witness-bearing period of
+/// [`Fleet::take_over`] that ends `Exit::Stopped` and whose role read names the host standby publishes that read's
 /// status.
 pub(crate) const WAIT_UNPUBLISHED: &str = "a standby period whose role read named its host standby published no status at that read's target";
 pub(crate) const TAKEOVER_HOSTS: &str = "witness takeover-hosts missing";
@@ -1698,7 +1700,7 @@ pub(crate) const PARKED_STATUS: &str = "a parked process published a status";
 /// detached before the outage (counted apart as `down_releases`), and its provider calls and its create, attach and
 /// detach requests stay at their counts; every other zone keeps its records, censuses and tenures; each
 /// returning owner's tenure is one attempt above the shard record its restart read and served its whole retained
-/// set; and each restart of a host whose record named another owner is refused.
+/// set ([`owes_a_retained_set`]); and each restart of a host whose record named another owner is refused.
 fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
     use super::Verdict;
     let zones = &report.zones;
@@ -1724,7 +1726,8 @@ fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
             return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));
         }
         let swept = at.and_then(|at| recoveries[at].sweep);
-        if swept.is_none_or(|(eligible, served)| eligible == 0 || served != eligible) {
+        let owed = owes_a_retained_set(report, shard, tenure);
+        if swept.is_none_or(|(eligible, served)| served != eligible || (eligible == 0 && owed)) {
             return Some(Verdict::Fail(
                 COLD_RETURN,
                 format!("shard {shard} swept {swept:?}"),
@@ -1742,6 +1745,19 @@ fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         ));
     }
     None
+}
+
+/// Whether `tenure`, a returning owner's of `shard`, owes a nonempty retained set: the version of the shard record
+/// its restart's bump committed names a checkpoint, so the restart built a warm source from it (`WarmSource::new`)
+/// and the tenure loaded warm. A record that names no checkpoint, as on a replacement volume no tenure has
+/// published a checkpoint on, gives the restart no warm source: its tenure attaches cold and retains nothing, and
+/// an empty sweep is its whole retained set. A tenure whose bump the history does not hold owes one.
+fn owes_a_retained_set(report: &super::Report, shard: u32, tenure: Tenure) -> bool {
+    let (_, versions) = &report.evidence.histories[shard as usize - 1];
+    let bumped = |version: &&ShardRecord| {
+        version.generation.get() == tenure.g && u64::from(version.attempts) * 2 == tenure.a
+    };
+    (versions.iter().find(bumped)).is_none_or(|version| version.checkpoint.is_some())
 }
 
 /// The returning tenures the fence-before-admission check judged: those with a logged first admission.
@@ -3603,9 +3619,10 @@ impl<'c> Fleet<'c> {
     ///   this host's production wait last published to its period's status cell (`Cell::published`, one entry per
     ///   host), its report entry included, with this process's id, when that status carries the waiting target; and
     ///   otherwise an entryless `Standby` at the waiting target. The entryless form stands between an incarnation's
-    ///   role read ([`Fleet::publish_role`]) and its first view period: a view period or a witness-bearing period that
-    ///   ended `Exit::Stopped` and whose role read named the host standby published that read's status, which
-    ///   [`Fleet::publish_read`] checks (`HostLog::unpublished_waits`);
+    ///   role read ([`Fleet::publish_role`]) and its first view period: a view period of [`Fleet::standby_waits`] or a
+    ///   witness-bearing period of [`Fleet::take_over`] that ended `Exit::Stopped` and whose role read named the host
+    ///   standby published that read's status, which [`Fleet::publish_read`] checks for those two callers
+    ///   (`HostLog::unpublished_waits`). A view period of [`Fleet::unnamed_waits`] does not pass through that check;
     /// - under the enroll-back plant, an entryless `Withdrawn` status for the hidden hold;
     /// - and an entryless `Withdrawn` status, once, for a process that published last turn and runs no more.
     pub(super) fn statuses(&mut self, live: &Live<'_>, member: usize, t: u64) -> Vec<LinkStatus> {
@@ -4783,6 +4800,16 @@ impl<'c> Fleet<'c> {
         })
     }
 
+    /// `member`'s takeover of the shard `witness` names, on `volume`: one period of the production standby wait
+    /// (`owners::stand_by`) that reads the witness its host received at `received`, and, when that period ends
+    /// `Rerun::Takeover`, the process's next incarnation, which reads its role and recovers. A host that does not
+    /// run or that holds the cell starts no period, and neither does one whose records no longer name it standby of
+    /// the shard on `volume` ([`Fleet::addressed`]).
+    ///
+    /// A tenure the period or that incarnation acquires fences the tenure it deposes, makes `member` the cell's
+    /// holder and rises from the source it carries: warm where the shard record the takeover read names a
+    /// checkpoint, and cold over a replacement volume, whose record names none, where the bring-up rewrites the
+    /// roots and the tenure retains nothing. Every other ending leaves the shard as the arms below state.
     pub(super) fn take_over<'w>(
         &mut self,
         live: &mut Live<'w>,
@@ -5056,8 +5083,8 @@ impl<'c> Fleet<'c> {
                 return Ok(());
             }
         };
-        // The takeover's preempt, or the lineage restart's after a refused takeover, fenced the deposed tenure: its
-        // `Fenced` step precedes every turn the fleet runs from here.
+        // The takeover's preempt, or the preempt of the restart after a refused takeover, fenced the deposed tenure:
+        // its `Fenced` step precedes every turn the fleet runs from here.
         self.fence_committed(at, member);
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
@@ -5079,7 +5106,7 @@ impl<'c> Fleet<'c> {
             lost_at,
             lineage,
         };
-        self.queue_rise(live, at, (risen, super::Source::Named), then)
+        self.queue_rise(live, at, risen, then)
     }
 
     /// Whether `member` holds a live tenure, its bring-up ended, of a shard its placement names it owner of: the

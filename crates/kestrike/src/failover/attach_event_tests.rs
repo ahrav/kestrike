@@ -56,6 +56,7 @@ fn attached_record() -> VolumeRecord {
         fence: 0,
         pairs: Vec::new(),
         events: vec![attach_event(OWNER, ERA)],
+        shard: None,
     }
 }
 

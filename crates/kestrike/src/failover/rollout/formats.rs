@@ -197,8 +197,13 @@ impl FormatSet {
     }
 
     /// This build's set, read from its codecs' version constants and, for the attachment era, from the era this build
-    /// writes and the floor its decoder accepts. The shard family reads formats 2 to 4 and declares writes 2 to 3, so
-    /// the gate admits a build that reads and writes 2 to 3 beside this one in both directions.
+    /// writes and the floor its decoder accepts. A write range holds the versions this build's writers give a record
+    /// they originate. A writer that rewrites a record keeps the format the record needs, so a volume record that
+    /// names a shard stays in format 4 under this build. [`compatible`] reads these ranges and no stored record, so
+    /// it admits this build beside a build that reads volume formats 2 and 3 whatever the store holds: that build
+    /// refuses a stored volume record that names a shard at its length check, and the comparison does not show it.
+    /// The shard family reads formats 2 to 4 and declares writes 2 to 3, so the gate admits a build that reads and
+    /// writes 2 to 3 beside this one in both directions.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -212,10 +217,17 @@ impl FormatSet {
                     version(records::SHARD_CREATE_MAX),
                 ),
             },
-            Family::VolumeRecord => Versions::both(
-                version(records::VOLUME_VERSION),
-                version(records::ENTRY_VERSION),
-            ),
+            // The read range runs to the format that names a shard; this build's writers originate formats 2 and 3.
+            Family::VolumeRecord => Versions {
+                reads: (
+                    version(records::VOLUME_VERSION),
+                    version(records::STAMP_VERSION),
+                ),
+                writes: (
+                    version(records::VOLUME_VERSION),
+                    version(records::ENTRY_VERSION),
+                ),
+            },
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions::one(version(loss::RECEIPT_VERSION)),

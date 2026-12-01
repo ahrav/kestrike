@@ -921,6 +921,7 @@ fn volume_record_active_mismatch_refuses() {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
+        shard: None,
     };
     let (old, spare) = (
         volume("vol-0a", VolumeState::Active),
@@ -2478,6 +2479,7 @@ fn volume_with(pairs: Vec<crate::failover::records::RecordedPair>) -> VolumeReco
                 instance: None,
             })
             .collect(),
+        shard: None,
         pairs,
     }
 }
@@ -2977,12 +2979,22 @@ fn records_at_their_caps_commit_under_the_item_limit() {
     for event in &mut volume.events {
         event.instance = InstanceId::new(&format!("i-{:017x}", event.host.get()));
     }
-    assert_eq!(volume.encode().len(), VOLUME_MAX);
+    assert_eq!(volume.encode().len(), 947);
     let key = Key::Volume(volume.volume);
-    owner.create(key, volume.clone()).unwrap();
+    let unnamed = owner.create(key, volume.clone()).unwrap();
     assert_eq!(
         *client(&store).read::<VolumeRecord>(key).unwrap().value(),
         volume
+    );
+    let named_volume = VolumeRecord {
+        shard: Some(shard()),
+        ..volume
+    };
+    assert_eq!(named_volume.encode().len(), VOLUME_MAX);
+    owner.replace(&unnamed, named_volume.clone()).unwrap();
+    assert_eq!(
+        *client(&store).read::<VolumeRecord>(key).unwrap().value(),
+        named_volume
     );
     let narrow = Shared::new();
     narrow.0.borrow_mut().limit = SHARD_MAX - 1;

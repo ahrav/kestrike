@@ -970,6 +970,47 @@ fn close_refuses_new_writes_and_every_reservation_cut_but_frees_nothing() {
     open.abort();
 }
 
+/// A one-extent hold reads no readiness at the shard gate. Its claim read
+/// `Live` under the pool gate; a withdrawal that lands after the claim and
+/// before the revalidation leaves the reservation granted, its extent charged
+/// and its record occupied, while a reservation of another key afterwards
+/// refuses `Closed`.
+#[test]
+fn a_one_extent_hold_whose_claim_read_live_is_granted_across_a_withdrawal() {
+    use super::readiness::State;
+    thread_local! {
+        static WITHDRAWS: Cell<Option<&'static Storage<TestPlatform>>> = const { Cell::new(None) };
+    }
+    let storage = ready(2);
+    let buffers = arena();
+    let dev = Device::new(&storage, &buffers);
+    assert_eq!(dev.volume.readiness(), State::Live);
+    // SAFETY: the storage outlives the hook's one run, inside the first
+    // reservation below.
+    let lent: &'static Storage<TestPlatform> = unsafe { &*std::ptr::from_ref(&storage) };
+    WITHDRAWS.with(|cell| cell.set(Some(lent)));
+    INTERPOSE_BEFORE_REVALIDATION.with(|hook| {
+        hook.set(Some(|_| {
+            let storage = WITHDRAWS.with(Cell::take).unwrap();
+            assert_eq!(storage.withdraw(), State::Withheld);
+        }));
+    });
+    let fill = reserve(&storage, &key(1), 4, 20)
+        .expect("the revalidation of a one-extent claim reads no readiness");
+    assert!(
+        WITHDRAWS.with(Cell::take).is_none(),
+        "the withdrawal ran between the claim and the revalidation"
+    );
+    assert_eq!(dev.volume.readiness(), State::Withheld);
+    assert_eq!(partition(&storage).0.reserved, SMALL);
+    assert_eq!(records(&storage)[0], live(1));
+    assert_eq!(
+        reserve(&storage, &key(2), 4, 20).err(),
+        Some(FillReserveError::Closed)
+    );
+    fill.abort();
+}
+
 #[test]
 fn abort_and_drop_dispose_of_the_block_before_the_record_departs() {
     let storage = ready(2);
