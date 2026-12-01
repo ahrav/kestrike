@@ -12,6 +12,7 @@ mod record;
 #[cfg(test)]
 pub(crate) mod record_support;
 mod scan;
+mod sections;
 
 pub use citations::{
     Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
@@ -39,3 +40,6 @@ pub use record::{
     pin_digests, runbook_slug, same_person,
 };
 pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
+pub use sections::{
+    Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
+};
