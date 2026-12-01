@@ -36,6 +36,11 @@ pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
 }
 
+/// An unreadable clock reads as past the limit; a reading equal to the limit is also past it.
+pub(crate) fn inside(reading: Option<u64>, limit_us: u64) -> bool {
+    reading.is_some_and(|now| now < limit_us)
+}
+
 pub(crate) fn load_figures(text: &str) -> Option<String> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     let pair = |text: &str, by: char| {
@@ -636,7 +641,7 @@ pub(crate) fn staged<T>(
     tenures: impl FnOnce(&Tape) -> Result<T, String>,
 ) -> Result<T, String> {
     let tape = tape?;
-    if !clock().is_some_and(|now| now < limit_us) {
+    if !inside(clock(), limit_us) {
         return Err("the limit passed ahead of the first tenure".to_owned());
     }
     tenures(&tape)
@@ -682,7 +687,7 @@ pub(crate) fn awaited<T>(
     pause: impl Fn(),
 ) -> Option<T> {
     loop {
-        if !clock().is_some_and(|now| now < limit_us) {
+        if !inside(clock(), limit_us) {
             return None;
         }
         if let Some(found) = probe() {
@@ -846,9 +851,9 @@ pub(crate) fn guarded(
         return Err("the samples file was not published".to_owned());
     }
     let lines = judge()?;
-    match clock() {
-        Some(now) if now < limit_us => Ok(lines),
-        _ => Err("the judge ended past the limit".to_owned()),
+    match inside(clock(), limit_us) {
+        true => Ok(lines),
+        false => Err("the judge ended past the limit".to_owned()),
     }
 }
 
@@ -1146,7 +1151,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     provenance.samples_sha256 = digest;
     let ran = ran.map(shed);
     provenance.load_end = load();
-    provenance.limit_reached = clock_us().is_none_or(|now| now >= limit_us);
+    provenance.limit_reached = !inside(clock_us(), limit_us);
     let kept = provenance.samples_sha256.is_some();
     let mut after = clock_us;
     let judge = || {
