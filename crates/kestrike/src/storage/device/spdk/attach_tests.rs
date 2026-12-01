@@ -1277,7 +1277,7 @@ fn a_record_without_a_table_row_or_against_the_volume_id_serial_rule_is_refused_
     );
 }
 
-fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistration<'_>) {
+pub(super) fn stop(mut disk: SpdkDisk<'_, Scripted>, registration: ArenaRegistration<'_>) {
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     let mut registration = registration;

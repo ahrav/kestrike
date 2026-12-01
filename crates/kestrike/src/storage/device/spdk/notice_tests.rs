@@ -6,11 +6,11 @@ use std::ptr::NonNull;
 use spdk_sys as sys;
 
 use super::super::acceptance::DeviceAcceptance;
-use super::super::disk::{CommandToken, Disk, DmaRange, QuiesceStatus};
+use super::super::disk::{CommandToken, Disk, DmaRange};
 use super::super::geometry::DeviceRange;
 use super::super::identify::AttachFacts;
-use super::super::identify_tests::SERIAL;
-use super::attach_tests::{CONFIG, bind_driver, own, script_controller};
+use super::super::identify_tests::{SERIAL, padded};
+use super::attach_tests::{CONFIG, bind_driver, own, script_controller, stop};
 use super::checks::IdentityPart;
 use super::disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{
@@ -27,14 +27,6 @@ use crate::storage::{Provenance, ReservationLimits};
 const STATED: &str = "AWS1F2E3D4C5B6A7980";
 
 type Change = (&'static str, fn(&mut Script));
-
-fn padded<const N: usize>(text: &str) -> [i8; N] {
-    let mut field = [b' ' as i8; N];
-    for (slot, byte) in field.iter_mut().zip(text.bytes()) {
-        *slot = byte as i8;
-    }
-    field
-}
 
 /// The recorded geometry is the 1 GiB namespace of 512-byte sectors that [`script_controller`] scripts.
 fn recorded(kind: DeviceKind, bdf: &str) -> Setup {
@@ -81,16 +73,6 @@ fn attach_with<'l>(
         own(),
         ReservationLimits::new(2, 2, 10, 10).unwrap(),
     )
-}
-
-/// Detach releases the address and its device lock.
-fn stop(mut disk: SpdkDisk<'_, Scripted>, mut registration: ArenaRegistration<'_>) {
-    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
-    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
-    registration
-        .device_stopped(disk.stop_proof().unwrap())
-        .unwrap();
-    assert!(disk.detach(&registration_tests::undone(registration)));
 }
 
 fn free(setup: &Setup, bdf: &str) -> bool {
