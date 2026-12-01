@@ -139,6 +139,9 @@ impl Shape {
 
     pub(crate) fn prefix(&self) -> Result<u64, String> {
         let (layout, ..) = self.plan(false)?;
+        if self.guard()?.is_some() {
+            self.plan(true)?;
+        }
         let prefix = layout.units.checked_mul(IO_UNIT as u64);
         prefix.ok_or_else(|| "bytes: the metadata prefix".to_owned())
     }
@@ -286,6 +289,12 @@ impl Shape {
         }
         .validate(&validated)
         .map_err(|error| format!("index config: {error:?}"))?;
+        let charges = crate::storage::StorageCharges::of(&validated, Some(&index))
+            .map_err(|error| format!("storage: {error:?}"))?;
+        let total = charges.total().ok_or("storage: the engine charge")?;
+        (validated.engine_budget().charge(total)).map_err(|error| {
+            format!("storage: {:?}", crate::storage::InitError::Envelope(error))
+        })?;
         Ok((layout, validated, index))
     }
 
@@ -402,16 +411,33 @@ impl Storages {
 }
 
 /// What a tenure carries across its `Local`s: whether the owner file was removed, and the invalidation feed's position.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Marks {
-    pub(crate) retired: bool,
+    dir: PathBuf,
+    retired: bool,
     pub(crate) feed: u64,
 }
 
 impl Marks {
-    pub(super) fn retire(&mut self, dir: &Path) -> bool {
+    fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_owned(),
+            retired: false,
+            feed: 0,
+        }
+    }
+
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(crate) fn retired(&self) -> bool {
+        self.retired
+    }
+
+    pub(super) fn retire(&mut self) -> bool {
         if !self.retired {
-            self.retired = state::retire(dir, state::OWNER).is_ok();
+            self.retired = state::retire(&self.dir, state::OWNER).is_ok();
         }
         self.retired
     }
@@ -420,7 +446,6 @@ impl Marks {
 pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
     pub(crate) volume: RigVolume<'s, 'a, D>,
     pub(crate) marks: Marks,
-    pub(super) dir: PathBuf,
     layout: Layout,
 }
 
@@ -433,11 +458,10 @@ pub(crate) struct OwnerFile {
 }
 
 impl<'s, 'a, D: crate::storage::Disk> Tenure<'s, 'a, D> {
-    fn new(dir: &Path, layout: Layout, volume: RigVolume<'s, 'a, D>) -> Self {
+    fn new(marks: Marks, layout: Layout, volume: RigVolume<'s, 'a, D>) -> Self {
         Self {
             volume,
-            marks: Marks::default(),
-            dir: dir.to_owned(),
+            marks,
             layout,
         }
     }
@@ -715,7 +739,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 Ok(volume) => {
                     record.open = Opened::Warm;
                     record.reason_code = label(&MetadataOutcome::Open);
-                    return Ok(Tenure::new(dir, layout, volume));
+                    return Ok(Tenure::new(Marks::new(dir), layout, volume));
                 }
                 Err(code) => record.reason_code = code,
             }
@@ -724,15 +748,16 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             note(&mut record, &authority);
             storage = storages.slot(&storages.fallback, (shape, false))?;
         }
-        state::retire(dir, state::OWNER).map_err(|_| Refused::new("owner-file"))?;
+        let mut marks = Marks::new(dir);
+        if !marks.retire() {
+            return Err(Refused::new("owner-file"));
+        }
         let volume = cold(rig, storage, authority, &mut attach)?;
         record.open = Opened::Cold;
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
         }
-        let mut tenure = Tenure::new(dir, layout, volume);
-        tenure.marks.retired = true;
-        Ok(tenure)
+        Ok(Tenure::new(marks, layout, volume))
     })();
     match attempt {
         Ok(tenure) => (record, Some(tenure)),
@@ -754,11 +779,10 @@ pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
 ) -> Result<OwnerFile, Cut> {
     let Tenure {
         mut volume,
-        dir,
+        marks,
         layout,
-        ..
     } = tenure;
-    let written = checkpoint(rig, (&dir, layout), &mut volume, admit);
+    let written = checkpoint(rig, (marks.dir(), layout), &mut volume, admit);
     let shut = shut(rig, volume);
     match written {
         Ok(file) => shut.map(|()| file),
@@ -773,6 +797,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<OwnerFile, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("owner-file {:?}", error.kind()));
+    // A refusal keeps the owner file.
     admit()?;
     let storage = volume.storage();
     let session = volume.session();
@@ -802,6 +827,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     let mut out = Vec::with_capacity(EVENTS);
     for unit in 0..stage.units().len() as u32 {
         if unit > 0 {
+            // A refusal ends the unit writes.
             admit()?;
         }
         volume
@@ -856,6 +882,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     if cap != shape.bytes {
         return Err(Cut::new(format!("capacity {cap}")));
     }
+    // A refusal returns with the owner file, the soak store and the medium unchanged.
     admit()?;
     state::retire(dir, state::OWNER)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
@@ -877,16 +904,27 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     let (mut at, mut out) = (0, Vec::with_capacity(4));
     let mut fault = (span == 0).then(|| Cut::new("zero span"));
     while at < end && fault.is_none() {
+        let len = span.min(end - at);
+        let staged = (arena.acquire(PoolKind::ReceiveWrite))
+            .map_err(|error| format!("buffer {error:?}"))
+            .and_then(|mut buffer| {
+                let range = DeviceRange::new(at, len as u32).map_err(|error| variant(&error))?;
+                buffer.bytes_mut()[..len as usize].fill(0);
+                Ok((buffer, range))
+            });
+        let (buffer, range) = match staged {
+            Ok(staged) => staged,
+            Err(cause) => {
+                fault = Some(Cut::new(format!("zero {at} {cause}")));
+                break;
+            }
+        };
+        // A refusal ends the writes, stops the driver, and preserves the soak store.
         if let Err(cut) = admit() {
             fault = Some(cut);
             break;
         }
-        let len = span.min(end - at);
-        let mut write = || -> Result<(), String> {
-            let mut buffer = (arena.acquire(PoolKind::ReceiveWrite))
-                .map_err(|error| format!("buffer {error:?}"))?;
-            let range = DeviceRange::new(at, len as u32).map_err(|error| variant(&error))?;
-            buffer.bytes_mut()[..len as usize].fill(0);
+        let write = || -> Result<(), String> {
             (table.submit_write(buffer, range))
                 .map_err(|rejected| format!("refused {:?}", rejected.refusal))?;
             let done = waited::<R, _>(|| {
@@ -1036,10 +1074,13 @@ fn aside(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-fn identity(root: &File) -> std::io::Result<(u64, String)> {
+pub(super) fn identity(root: &File) -> std::io::Result<(u64, String)> {
     use std::os::unix::fs::MetadataExt;
     let meta = root.metadata()?;
-    Ok((meta.dev(), format!("{} {}\n", meta.dev(), meta.ino())))
+    let born = meta.created()?.duration_since(std::time::UNIX_EPOCH);
+    let born = born.map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+    let line = format!("{} {} {}\n", meta.dev(), meta.ino(), born.as_nanos());
+    Ok((meta.dev(), line))
 }
 
 type Mounted<'m> = &'m dyn Fn(&File) -> std::io::Result<bool>;
