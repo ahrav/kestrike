@@ -66,6 +66,21 @@ mod on_64_bit_pointers {
     use super::super::{open_on, reserved, supported};
     use super::PAIRS;
 
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn the_read_of_a_regular_file_asks_the_allocator_for_its_length_plus_one_byte_alone() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let length = std::fs::metadata(&path).expect("the manifest stands").len();
+        let length = usize::try_from(length).expect("the length fits a usize");
+        let (read, bytes_asked) = crate::heap::asked(|| super::super::file(&path, 1 << 20));
+        let read = read.expect("the manifest reads");
+        assert_eq!((read.len(), read.capacity()), (length, length + 1));
+        assert_eq!(bytes_asked, length + 1);
+    }
+
     #[test]
     fn a_64_bit_pointer_supports_linux_on_x86_64_and_aarch64_alone() {
         for (os, arch, admitted) in PAIRS {

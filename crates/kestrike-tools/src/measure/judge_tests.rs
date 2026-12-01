@@ -651,18 +651,26 @@ fn a_left_out_note_escapes_control_characters_of_the_kind() {
     }
 }
 
-#[test]
-fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
-    let text = String::from_utf8(WORKLOAD.to_vec()).expect("UTF-8");
-    let kind = r#""kind": "made""#;
-    assert_eq!(text.matches(kind).count(), 1);
-    let text = text.replacen(kind, r#""kind": "other""#, 1);
-    let other = Workload::read(text.as_bytes()).expect("the workload of another kind reads");
+/// Each `from` must match exactly once after all preceding edits.
+fn rewritten(edits: &[(&str, &str)]) -> (Workload, Made) {
+    let mut text = String::from_utf8(WORKLOAD.to_vec()).expect("UTF-8");
+    for (from, to) in edits {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replacen(from, to, 1);
+    }
+    let workload = Workload::read(text.as_bytes()).expect("the rewritten workload reads");
     let mut made = made();
     made.header = format!(
-        r#"{{"form":1,"kind":"other","seed":6,"workload_sha256":"{}","run":"r"}}"#,
-        other.sha256()
+        r#"{{"form":1,"kind":"{}","seed":6,"workload_sha256":"{}","run":"r"}}"#,
+        workload.kind(),
+        workload.sha256()
     );
+    (workload, made)
+}
+
+#[test]
+fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
+    let (other, made) = rewritten(&[(r#""kind": "made""#, r#""kind": "other""#)]);
     let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
     let verdict = judge(&other, &samples).expect("judged");
     assert_eq!(verdict.kind(), "other");
@@ -709,11 +717,10 @@ fn a_refused_or_error_fill_changes_neither_fill_throughput_nor_refill_time() {
 #[test]
 fn a_measure_past_its_cap_is_refused_ahead_of_the_buffer_its_rows_fill() {
     const ROWS: u64 = 4096;
-    let text = String::from_utf8(WORKLOAD.to_vec()).expect("UTF-8");
-    let population = r#""population_objects": 8,"#;
-    assert_eq!(text.matches(population).count(), 1);
-    let text = text.replacen(population, r#""population_objects": 8192,"#, 1);
-    let wide = Workload::read(text.as_bytes()).expect("the wider workload reads");
+    let population = (
+        r#""population_objects": 8,"#,
+        r#""population_objects": 8192,"#,
+    );
     let cases: [(usize, &str, &str, u64, &str); 4] = [
         (1, "hit-latency-p50", "get", 3_000_000, "hit"),
         (1, "fill-latency-p99", "fill", 3_000_000, "acked"),
@@ -722,11 +729,7 @@ fn a_measure_past_its_cap_is_refused_ahead_of_the_buffer_its_rows_fill() {
     ];
     for (phase, measure, op, intended, outcome) in cases {
         let made_row = |i: u64| row(intended + i, intended + 200_000 + i, op, i, LARGE, outcome);
-        let mut made = made();
-        made.header = format!(
-            r#"{{"form":1,"kind":"made","seed":6,"workload_sha256":"{}","run":"r"}}"#,
-            wide.sha256()
-        );
+        let (wide, mut made) = rewritten(&[population]);
         for other in 0..5 {
             made.rows(other).clear();
         }
@@ -905,17 +908,43 @@ fn first_recovered_hit_takes_the_earliest_fill_of_a_key_and_reads_completion_at_
         &verdict,
         "first-recovered-hit: phase restart holds no recovered hit within 3 s of command_us"
     ));
+    let span = (3_000_000, 3_000_000, 3_000_000);
+    assert_eq!(line_of(&verdict, "first-recovered-hit"), span);
     let fallback = "first-recovered-hit: phase restart holds no recovered hit";
+    *made.rows(3) = vec![row(7_000_100, 10_000_049, "get", 6, LARGE, "hit")];
+    let inside = made.verdict().expect("judged");
+    assert!(!noted(&inside, fallback));
+    assert_eq!(
+        line_of(&inside, "first-recovered-hit"),
+        (2_999_999, 2_999_999, 2_999_999)
+    );
     *made.rows(3) = vec![row(7_000_100, 10_000_050, "get", 6, LARGE, "hit")];
     let at_the_cutoff = made.verdict().expect("judged");
     assert!(!noted(&at_the_cutoff, fallback));
-    assert_eq!(
-        line_of(&at_the_cutoff, "first-recovered-hit"),
-        (3_000_000, 3_000_000, 3_000_000)
-    );
+    assert_eq!(line_of(&at_the_cutoff, "first-recovered-hit"), span);
     *made.rows(3) = vec![row(7_000_100, 10_000_051, "get", 6, LARGE, "hit")];
     let past_the_cutoff = made.verdict().expect("judged");
     assert!(noted(&past_the_cutoff, fallback));
+    assert_eq!(line_of(&past_the_cutoff, "first-recovered-hit"), span);
+}
+
+#[test]
+fn the_restart_cutoff_follows_the_restart_span_s_of_the_workload() {
+    let span = (r#""restart_span_s": 3,"#, r#""restart_span_s": 2,"#);
+    let (two, mut made) = rewritten(&[span]);
+    let mut first_recovered = |end: u64| {
+        *made.rows(3) = vec![row(7_000_100, end, "get", 6, LARGE, "hit")];
+        let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+        let verdict = judge(&two, &samples).expect("judged");
+        let fallback = "first-recovered-hit: phase restart holds no recovered hit within 2 s";
+        let (value, low, high) = line_of(&verdict, "first-recovered-hit");
+        assert_eq!((low, high), (value, value), "a hit ending at {end}");
+        (value, noted(&verdict, fallback))
+    };
+    assert_eq!(first_recovered(9_000_049), (1_999_999, false));
+    assert_eq!(first_recovered(9_000_050), (2_000_000, false));
+    assert_eq!(first_recovered(9_000_051), (2_000_000, true));
+    assert_eq!(first_recovered(10_000_050), (2_000_000, true));
 }
 
 #[test]
@@ -954,18 +983,8 @@ fn hit_latency_large_p99_takes_the_large_class_between_a_smaller_and_a_larger_cl
         ),
         (r#""weights": [0, 1],"#, r#""weights": [0, 1, 1],"#),
     ];
-    let mut text = String::from_utf8(WORKLOAD.to_vec()).expect("UTF-8");
-    for (from, to) in edits {
-        assert_eq!(text.matches(from).count(), 1, "{from}");
-        text = text.replacen(from, to, 1);
-    }
-    let three = Workload::read(text.as_bytes()).expect("the workload of three classes reads");
+    let (three, mut made) = rewritten(&edits);
     assert_eq!(three.large_object_bytes(), LARGE);
-    let mut made = made();
-    made.header = format!(
-        r#"{{"form":1,"kind":"made","seed":6,"workload_sha256":"{}","run":"r"}}"#,
-        three.sha256()
-    );
     for i in 0..20 {
         let (intended, latency) = (3_700_000 + 1000 * i, 5000 + i);
         let (start, end) = (intended + latency - 1, intended + latency);
