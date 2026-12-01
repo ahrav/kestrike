@@ -2417,6 +2417,12 @@ fn a_cut_changes_no_sector_of_a_write_that_moved_no_bytes() {
                 run.control.post(token(1));
                 let dropped = fault == Fault::DropCommand;
                 assert_eq!(run.control.outstanding(), usize::from(!dropped));
+                let numbered = fault == Fault::Status(DeviceStatus::Nvme(0x0001));
+                assert_eq!(
+                    steps_begun(&run.control),
+                    usize::from(kind == Kind::Reporting && numbered),
+                    "{kind:?}, {fault:?}: a step begins for the write that takes an execution number"
+                );
                 let cut = run.control.cut(seed);
                 assert!(
                     cut.sectors.is_empty(),
