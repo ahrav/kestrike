@@ -1156,3 +1156,98 @@ fn a_whole_unterminated_last_row_is_dropped_and_cut() {
     let kept = std::fs::read_to_string(scratch.path().join(LEDGER)).unwrap();
     assert_eq!(kept, format!("{}\n{}\n", serde_json::json!(header), row(0)));
 }
+
+fn six(scene: &Scene<'_>, answers: &[Answer]) -> Result<(), Six> {
+    Case {
+        pattern: scene.pattern,
+        ledger: scene.ledger,
+        open: scene.open,
+        clean: scene.clean,
+        answers,
+        event: scene.event,
+        peer: scene.peer,
+        boundary: scene.boundary,
+    }
+    .successor()
+    .unwrap()
+}
+
+#[test]
+fn rule_6_decides_each_clause_and_a_cover_split_across_the_two_ledgers() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let former = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    let based = pattern.clone().starting_at(2).unwrap();
+    let later = based.acts();
+    let at = (later.iter())
+        .position(|act| act.op == Op::Invalidate)
+        .unwrap();
+    let key = later[at].key;
+    let own = ledger_of(lines(&later[..=at], &vec![session(3, 6); at + 1]));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let peer = opening(Opened::Cold, session(3, 2));
+    let successor = Scene {
+        pattern: &based,
+        ledger: &own,
+        open: &warm,
+        clean: false,
+        event: Event::Successor,
+        peer: Some((&peer, &former)),
+        boundary: Some(observed(&former)),
+    };
+    assert_eq!(six(&successor, &misses()), Ok(()));
+    let mut stale = misses();
+    stale[key as usize] = hit(&based, key, 1);
+    assert_eq!(
+        six(&successor, &stale),
+        Err(Six::Covered),
+        "the fill stands in the former's ledger and the invalidation in the successor's"
+    );
+
+    let missing = Scene {
+        peer: None,
+        ..successor
+    };
+    assert_eq!(six(&missing, &misses()), Err(Six::Peer));
+    let twin = opening(Opened::Cold, session(3, 6));
+    let equal = Scene {
+        peer: Some((&twin, &former)),
+        ..successor
+    };
+    assert_eq!(six(&equal, &misses()), Err(Six::Peer));
+    let shared = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 6); KEYS as usize],
+    ));
+    let sharing = Scene {
+        peer: Some((&peer, &shared)),
+        boundary: Some(observed(&shared)),
+        ..successor
+    };
+    assert_eq!(six(&sharing, &misses()), Err(Six::Sessions));
+
+    let newer = opening(Opened::Cold, session(3, 8));
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let empty = ledger_of(Vec::new());
+    let old = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        peer: Some((&newer, &empty)),
+        boundary: Some(observed(&first)),
+        ..successor
+    };
+    assert_eq!(six(&old, &misses()), Ok(()));
+    let mut answered = misses();
+    answered[0] = hit(&pattern, 0, 1);
+    assert_eq!(
+        six(&old, &answered),
+        Err(Six::Sessions),
+        "the former's cell hits"
+    );
+}
