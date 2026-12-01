@@ -276,6 +276,13 @@ fn a_reused_binding_needs_its_identity_record_and_a_fresh_bind_writes_one() {
     std::fs::write(dir.join("cell-identity"), format!("{line}{line}")).unwrap();
     let longer = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
     assert!(longer.err().unwrap().contains("of another run"));
+    for torn in ["", &line[..line.len() - 1], &line[..1]] {
+        std::fs::write(dir.join("cell-identity"), torn).unwrap();
+        let shorter = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
+        let shorter = shorter.err().unwrap();
+        assert!(shorter.contains("of another run"), "{torn:?}: {shorter}");
+        assert_eq!(held().as_deref(), Some(torn));
+    }
     std::fs::remove_file(dir.join("cell-identity")).unwrap();
     std::fs::create_dir(dir.join("cell-identity")).unwrap();
     let special = freed(|| admit(&inputs, user, |_| Ok(device(&inputs, Binding::Bind))));
@@ -1117,6 +1124,12 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     assert_eq!(through.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
     let kept = std::fs::read_to_string(&record).unwrap();
     assert_eq!(kept, super::measure_tests::WORKLOAD);
+    let top = scratch.path().join("top");
+    symlink(state.join("soak-store"), &top).unwrap();
+    assert_eq!(refusal("TOP", &top).as_deref(), Some("KESTRIKE_CELL_TOP"));
+    std::fs::remove_file(&top).unwrap();
+    symlink(scratch.path(), &top).unwrap();
+    assert_eq!(refusal("TOP", &top), None);
 }
 
 #[test]
@@ -1839,6 +1852,77 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     assert!(why.starts_with("mappings: "), "{why}");
     assert_eq!(standing, Standing::None);
     assert!(!mappings_path(&state).exists());
+}
+
+#[test]
+fn a_stale_record_whose_controller_is_off_its_kernel_driver_is_refused_at_the_bind_and_stands() {
+    use super::binding::{BOOT, Binder, Check, mappings_path};
+    use super::binding_tests::{EBS, planted};
+    use super::measure::{Standing, bind};
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let host = made_host(scratch.path(), mappings.pair().0, BOOT);
+    planted(&host, "nvme1", "0000:00:1e.0", recorded.serial(), EBS);
+    mappings.write(&state);
+    let path = mappings_path(&state);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let device = probed(&inputs, &host, &lock).unwrap();
+    assert_eq!(device.step, Binding::Refuse);
+    let before = std::fs::read(&path).unwrap();
+    let binder = Binder::new(host, state.clone());
+    let manifest = mappings.manifest();
+    let mut readings = 0;
+    let mut now = || {
+        readings += 1;
+        Some(readings)
+    };
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let (why, standing) = bind(&device, &manifest, &binder, lock, limit, &inputs).unwrap_err();
+    assert!(
+        why.starts_with("the mappings file is of another boot"),
+        "{why}"
+    );
+    assert_eq!(standing, Standing::Stale);
+    assert_eq!(readings, 0, "a refused step reads no clock for a bind");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn a_refused_bind_that_left_a_device_off_its_kernel_driver_is_handed_to_the_release() {
+    use super::binding::Unbound;
+    use super::measure::{Standing, refused_bind};
+    let unbound = |unrestored: bool, manifest: bool| Unbound {
+        why: "the binder's refusal".to_owned(),
+        unrestored,
+        manifest,
+    };
+    let reads = Cell::new(0);
+    let unread = || {
+        reads.set(reads.get() + 1);
+        Standing::None
+    };
+    let (why, standing) = refused_bind(unbound(true, false), unread);
+    assert_eq!(
+        (why.as_str(), standing, reads.get()),
+        ("bind: the binder's refusal", Standing::Unrestored, 0)
+    );
+    assert_eq!(handed_back(standing, released), released());
+    for stands in [Standing::None, Standing::Stale, Standing::Published] {
+        let (why, standing) = refused_bind(unbound(false, false), || stands);
+        assert_eq!(
+            (why.as_str(), standing),
+            ("bind: the binder's refusal", stands)
+        );
+    }
+    let (why, standing) = refused_bind(unbound(false, true), || Standing::None);
+    assert_eq!(
+        (why.as_str(), standing),
+        ("wc-manifest: the binder's refusal", Standing::None)
+    );
 }
 
 #[test]

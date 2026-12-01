@@ -91,6 +91,49 @@ fn monotonic_us() -> u64 {
     now.tv_sec as u64 * 1_000_000 + now.tv_nsec as u64 / 1_000
 }
 
+/// For paths other than `*_tests.rs`, `naming` matches `name` or `crate::host` only in code tokens; it treats comments and string literals as opaque.
+fn naming(tree: &[(String, String)], name: &str) -> Vec<String> {
+    use crate::oracle::guard_tests::tokens;
+    let host = ["crate", "::", "host"];
+    let names = |text: &str| {
+        let tokens = tokens(text);
+        tokens.contains(&name) || tokens.windows(3).any(|window| window == host)
+    };
+    let sources = tree.iter().filter(|(path, _)| !path.ends_with("_tests.rs"));
+    let mut found: Vec<String> = (sources.filter(|(_, text)| names(text)))
+        .map(|(path, _)| path.clone())
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn no_source_of_the_executor_names_the_host_gate() {
+    let cell =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for source in ["measure.rs", "device.rs", "owner.rs", "binding.rs"] {
+        assert!(tree.iter().any(|(path, _)| path == source), "{source}");
+    }
+    assert_eq!(naming(&tree, "HostGate"), Vec::<String>::new());
+
+    let source = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    let planted = [
+        source(
+            "device.rs",
+            "fn gate() { let _ = super::HostGate::qualified(); }",
+        ),
+        source("owner.rs", "use crate::host::serve;"),
+        source(
+            "record.rs",
+            "// HostGate\nconst NOTE: &str = \"crate::host::HostGate\";",
+        ),
+        source("gate_tests.rs", "use crate::host::HostGate;"),
+    ];
+    assert_eq!(naming(&planted, "HostGate"), ["device.rs", "owner.rs"]);
+}
+
 /// Each missing or malformed variable, a class outside the four, a targets file beside another class than `candidate` and a `candidate` with none are refused by the variable's name.
 #[test]
 fn a_missing_or_malformed_variable_is_refused_by_name() {
@@ -677,6 +720,20 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
     );
     assert_eq!((end.exit, end.measures.len()), (1, 0));
     assert_eq!(end.record["cut"], "a cut behind whole samples");
+
+    let mut open = cut;
+    open.cut = None;
+    open.samples.begin("load", 1, None).unwrap();
+    assert!(!open.samples.whole());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&open),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert!(end.record["cut"].is_null() && end.record["judge"].is_null());
 }
 
 /// A cut run, a reached limit, an unclean teardown, a refused release, a run that never began and a judge that exits other than 0 or prints another line each end with exit 1 and no `MEASURE` line; the judge starts only behind a whole run, a clean teardown, a release and an unreached limit.

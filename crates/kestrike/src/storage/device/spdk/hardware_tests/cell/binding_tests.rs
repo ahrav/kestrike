@@ -443,8 +443,12 @@ fn a_manifest_is_read_once_with_the_digest_of_its_bytes_and_a_missing_one_is_ref
     assert_eq!(read.sha256(), sha256_of(text.as_bytes()));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     assert!(Manifest::read(&path, owner.wrapping_add(1)).is_err());
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o622)).unwrap();
-    assert!(Manifest::read(&path, owner).is_err());
+    for writable in [0o620, 0o602, 0o622] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(writable)).unwrap();
+        assert!(Manifest::read(&path, owner).is_err(), "{writable:o}");
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(Manifest::read(&path, owner).as_ref(), Ok(&read));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(&path, "kernel=6.1.0-wc\n").unwrap();
     let malformed = Manifest::read(&path, owner).unwrap_err();
@@ -513,7 +517,20 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     assert!(boot_id(BOOT));
     let hyphens = "-".repeat(36);
     let digits = "0".repeat(36);
-    for boot in ["the boot", "", &hyphens, &digits, &BOOT.to_uppercase()] {
+    let regrouped = "6f2a9a1c0-000-4000-8000-000000000002";
+    let longer = format!("{BOOT}0");
+    let fewer = "6f2a9a1c-0000-4000-8000";
+    assert_eq!(regrouped.len(), BOOT.len());
+    for boot in [
+        "the boot",
+        "",
+        &hyphens,
+        &digits,
+        &BOOT.to_uppercase(),
+        regrouped,
+        &longer,
+        fewer,
+    ] {
         assert!(!boot_id(boot), "{boot}");
         let host = made_host(scratch.path(), INSTANCE, boot);
         assert_eq!(host.instance_and_boot(), None, "{boot}");
