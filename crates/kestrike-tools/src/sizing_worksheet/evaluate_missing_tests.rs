@@ -8,7 +8,7 @@ use crate::python::hexdigest;
 use crate::sizing_worksheet::COUNTS;
 use crate::sizing_worksheet::check_support::{self, word};
 use crate::sizing_worksheet::evaluate_support::{
-    Run, number, provenance, records, self_test_text, worksheet,
+    Run, index_of, number, provenance, recorded, records, self_test_text, worksheet,
 };
 use crate::text::Text;
 
@@ -38,10 +38,11 @@ static FIXTURE: LazyLock<Object> = LazyLock::new(|| {
 });
 
 fn applied(texts: &[Value], edited: &Object) -> String {
-    let of = match edited.get("of") {
-        Some(Value::Integer(of)) => of.to_string().parse::<usize>().expect("a text's index"),
-        other => panic!("an edited receipt names the index of its receipt, not {other:?}"),
-    };
+    let of = index_of(
+        edited
+            .get("of")
+            .expect("an edited receipt names the index of its receipt"),
+    );
     let name = word(
         edited
             .get("edit")
@@ -173,7 +174,7 @@ fn at<'v>(value: &'v Value, path: &[&str]) -> &'v Value {
     path.iter().fold(value, |value, step| match value {
         Value::Object(object) => object
             .get(step)
-            .unwrap_or_else(|| panic!("the output holds {step} along {path:?}")),
+            .unwrap_or_else(|| panic!("the value holds {step} along {path:?}")),
         other => panic!("{step} of {other:?}"),
     })
 }
@@ -194,10 +195,10 @@ fn holds(list: &Value, wanted: &str) -> bool {
     items(list).contains(&text(wanted))
 }
 
-/// `cell_key` writes the identity of a receipt's cell on host `h1` of campaign `measure-0` as the
-/// self-test keys it: the JSON list of the identity's values in identity order.
+/// `cell_key` writes the identity of a hardware or simulation cell on host `h1` of campaign
+/// `measure-0` as the self-test keys it: the JSON list of the identity's values in identity order.
 fn cell_key(field: &str, class: &str, stratum: &str, evidence: &str) -> String {
-    let n_max = fills("envelope")
+    let n_max = recorded_fills("envelope")
         .get("n_max")
         .expect("the envelope's N_max");
     let values = IDENTITY.map(|name| match name {
@@ -232,14 +233,14 @@ fn short_key() -> String {
     }
 }
 
-fn fills(group: &str) -> &'static Object {
+fn recorded_fills(group: &str) -> &'static Object {
     members(at(
         FIXTURE.get("fills").expect("the recorded fills"),
         &[group],
     ))
 }
 
-fn fill(group: &str, name: &str) -> f64 {
+fn recorded_fill(group: &str, name: &str) -> f64 {
     number(at(
         FIXTURE.get("fills").expect("the recorded fills"),
         &[group, name],
@@ -250,21 +251,21 @@ fn run(case: &'static str) -> Run {
     Run::of(&RECORDING, case)
 }
 
-/// `held` is the self-test's records with the statistics' drift band `band`; `None` keeps the
+/// `held_at` is the self-test's records with the statistics' drift band `band`; `None` keeps the
 /// committed band.
-fn held(band: Option<f64>) -> Records {
-    let member = band.map_or("committed".to_owned(), crate::python::repr_float);
+fn held_at(band: Option<f64>) -> Records {
+    let member = band.map_or_else(|| "committed".to_owned(), crate::python::repr_float);
     records(&RECORDING, band, &format!("statistics-{member}"))
 }
 
 fn filled() -> Records {
-    held(Some(0.05))
+    held_at(Some(0.05))
 }
 
 fn without_handoff(held: &Records) -> Value {
     let mut sheet = worksheet(held);
     let committed = check_support::worksheet();
-    for (name, _) in fills("handoff").iter() {
+    for (name, _) in recorded_fills("handoff").iter() {
         let entry = at(&committed, &["inputs", &name.to_string()]).clone();
         object_mut(&mut sheet, &["inputs"]).insert(name.clone(), entry);
     }
@@ -291,8 +292,34 @@ fn full(run: &mut Run) -> Value {
     passed(run, &worksheet(&held), &held)
 }
 
+fn edit_of(run: &Run, call: usize) -> Option<&'static str> {
+    let arrangement =
+        &items(FIXTURE.get("arrangements").expect("the arrangements"))[run.arrangement(call)];
+    let receipt = word(at(arrangement, &["document", "receipt", "path"]));
+    let name = receipt.rsplit_once('/').expect("a receipt's path").1;
+    let text = &items(FIXTURE.get("texts").expect("the recorded texts"))
+        [index_of(at(arrangement, &["files", name]))];
+    match text {
+        Value::Object(edited) => Some(word(edited.get("edit").expect("an edited receipt's edit"))),
+        _ => None,
+    }
+}
+
+fn edited(run: &mut Run, call: usize, edit: &str) -> Value {
+    assert_eq!(
+        edit_of(run, call),
+        Some(edit),
+        "evaluation {call}'s receipt"
+    );
+    full(run)
+}
+
 fn row<'v>(out: &'v Value, scenario: &str, row: &str) -> &'v Value {
     at(out, &["scenarios", scenario, "rows", row])
+}
+
+fn detection(out: &Value) -> &Value {
+    row(out, TAKEOVER, "detection")
 }
 
 fn unscored<'v>(out: &'v Value, scenario: &str, name: &str) -> &'v Value {
@@ -352,28 +379,25 @@ fn an_unrecorded_quantile_a_value_at_another_quantile_or_below_the_floor_is_miss
     let held = filled();
     let out = passed(&mut run, &with_quantile(&held, Value::Null), &held);
     assert_eq!(
-        at(row(&out, TAKEOVER, "detection"), &["missing"]),
+        at(detection(&out), &["missing"]),
         &texts(&["detection: the owner records no quantile for this scenario"])
     );
     let out = full(&mut run);
     assert_eq!(
-        at(row(&out, TAKEOVER, "detection"), &["missing"]),
+        at(detection(&out), &["missing"]),
         &texts(&["detection has no measured value at p99"])
     );
     for (samples, kind) in [(999, "edge"), (99, "beyond the sample")] {
         let out = full(&mut run);
         assert_eq!(
-            at(row(&out, TAKEOVER, "detection"), &["missing"]),
+            at(detection(&out), &["missing"]),
             &texts(&[&format!(
                 "detection: p99 over {samples} samples reads {kind}, so it reports no quantile"
             )])
         );
     }
     let out = full(&mut run);
-    assert_eq!(
-        at(row(&out, TAKEOVER, "detection"), &["status"]),
-        &text("conditional")
-    );
+    assert_eq!(at(detection(&out), &["status"]), &text("conditional"));
     run.done();
 }
 
@@ -391,7 +415,7 @@ fn a_cell_of_another_class_field_or_stratum_is_missing_so_host_loss_never_takes_
         let key = cell_key(spec[0], spec[1], spec[2], "hardware");
         let out = full(&mut run);
         assert_eq!(
-            at(row(&out, TAKEOVER, "detection"), &["missing"]),
+            at(detection(&out), &["missing"]),
             &texts(&[&format!(
                 "detection: cell {key} measures {}, not detection/warm-takeover/recovery",
                 spec.join("/")
@@ -411,12 +435,12 @@ fn a_cell_of_another_evidence_kind_an_untrusted_clock_or_an_unadmitted_host_is_m
         at(row(&out, TAKEOVER, "host_read"), &["status"]),
         &text("conditional")
     );
-    let detection = cell_key("detection", "warm-takeover", "recovery", "simulation");
+    let simulated = cell_key("detection", "warm-takeover", "recovery", "simulation");
     let out = full(&mut run);
     assert_eq!(
-        at(row(&out, TAKEOVER, "detection"), &["missing"]),
+        at(detection(&out), &["missing"]),
         &texts(&[&format!(
-            "detection: cell {detection} is no hardware evidence of an admitted host with a trusted clock"
+            "detection: cell {simulated} is no hardware evidence of an admitted host with a trusted clock"
         )])
     );
     let key = detection_key();
@@ -457,7 +481,7 @@ fn inputs_measured_at_another_object_count_or_volume_size_are_not_extrapolated()
     let mut run =
         run("inputs_measured_at_another_object_count_or_volume_size_are_not_extrapolated");
     let objects = json::line(
-        fills("envelope")
+        recorded_fills("envelope")
             .get("n_max")
             .expect("the envelope's N_max"),
     );
@@ -541,18 +565,22 @@ fn a_drifted_or_malformed_calibration_a_missing_band_or_a_foreign_receipt_admits
     );
     let term = "volume_bandwidth: calibration term host_iops lacks a positive start or end value \
                 with a non-negative uncertainty";
-    for why in [
-        term,
-        term,
-        "volume_bandwidth: the receipt's calibration holds no list of reasons and table of terms",
+    for (call, edit, why) in [
+        (2, "negative_uncertainty", term),
+        (3, "nan_value", term),
+        (
+            4,
+            "no_reasons",
+            "volume_bandwidth: the receipt's calibration holds no list of reasons and table of terms",
+        ),
     ] {
-        let out = full(&mut run);
+        let out = edited(&mut run, call, edit);
         assert_eq!(
             at(row(&out, TAKEOVER, "volume_read"), &["missing"]),
             &texts(&[why])
         );
     }
-    let committed = held(None);
+    let committed = held_at(None);
     let out = passed(&mut run, &worksheet(&committed), &committed);
     assert_eq!(
         at(row(&out, TAKEOVER, "volume_read"), &["missing"]),
@@ -562,22 +590,22 @@ fn a_drifted_or_malformed_calibration_a_missing_band_or_a_foreign_receipt_admits
     );
     let out = passed(&mut run, &worksheet(&committed), &committed);
     assert_eq!(
-        at(row(&out, TAKEOVER, "detection"), &["missing"]),
+        at(detection(&out), &["missing"]),
         &texts(&["detection: the receipt was judged under other records than the committed ones"])
     );
-    for why in [
-        "the receipt's format envelope is not",
-        "the receipt holds no comparison",
-        "the receipt's cells, columns, hosts",
+    for (call, edit, why) in [
+        (7, "envelope", "the receipt's format envelope is not"),
+        (8, "no_comparison", "the receipt holds no comparison"),
+        (9, "hosts_list", "the receipt's cells, columns, hosts"),
     ] {
-        let out = full(&mut run);
-        let missing = items(at(row(&out, TAKEOVER, "detection"), &["missing"]));
+        let out = edited(&mut run, call, edit);
+        let missing = items(at(detection(&out), &["missing"]));
         assert!(word(&missing[0]).contains(why), "{why}: {missing:?}");
     }
     let out = full(&mut run);
     let path = word(at(&out, &["receipt", "path"]));
     assert_eq!(
-        at(row(&out, TAKEOVER, "detection"), &["missing"]),
+        at(detection(&out), &["missing"]),
         &texts(&[&format!(
             "detection: comparison receipt '{path}' is not the file its SHA-256 names"
         )])
@@ -585,8 +613,6 @@ fn a_drifted_or_malformed_calibration_a_missing_band_or_a_foreign_receipt_admits
     run.done();
 }
 
-/// `almost` passes where `first == second` or `|first - second| * 1e7` rounds to zero, the test of
-/// the self-test's `assertAlmostEqual` at its default seven places.
 fn almost(first: f64, second: f64, what: &str) {
     let rounded = ((first - second).abs() * 1e7).round_ties_even();
     assert!(
@@ -596,38 +622,40 @@ fn almost(first: f64, second: f64, what: &str) {
 }
 
 fn floor(name: &str) -> f64 {
-    fill("calibrated", name) - fill("uncertainty", name)
+    recorded_fill("calibrated", name) - recorded_fill("uncertainty", name)
 }
 
 fn read_bytes(held: &Records) -> f64 {
     let frame = held.get(RecordKind::Frame).document();
     let e_max = number(at(frame, &["envelope", "e_max"]));
-    (1.0 + (e_max / 41.0).ceil() + fill("owner", "delta_blocks")) * 4096.0
+    (1.0 + (e_max / 41.0).ceil() + recorded_fill("owner", "delta_blocks")) * 4096.0
 }
 
 #[test]
 fn the_calibrated_floor_is_the_lower_phase_and_a_non_positive_floor_is_missing() {
     let mut run =
         run("the_calibrated_floor_is_the_lower_phase_and_a_non_positive_floor_is_missing");
-    let banded = held(Some(0.1));
+    let banded = held_at(Some(0.1));
     let out = passed(&mut run, &worksheet(&banded), &banded);
     let start = floor("volume_bandwidth");
-    let end = fill("calibrated", "volume_bandwidth") * 1.01
-        - 3.0 * fill("uncertainty", "volume_bandwidth");
+    let end = recorded_fill("calibrated", "volume_bandwidth") * 1.01
+        - 3.0 * recorded_fill("uncertainty", "volume_bandwidth");
     assert!(start < end, "{start} < {end}");
     let read = read_bytes(&banded);
     let value = |out: &Value| number(at(row(out, TAKEOVER, "volume_read"), &["value"]));
     almost(value(&out), read / start, "the start phase's floor");
     let out = passed(&mut run, &worksheet(&banded), &banded);
-    let end = fill("calibrated", "volume_bandwidth") * 0.99
-        - 3.0 * fill("uncertainty", "volume_bandwidth");
+    let end = recorded_fill("calibrated", "volume_bandwidth") * 0.99
+        - 3.0 * recorded_fill("uncertainty", "volume_bandwidth");
     almost(value(&out), read / end, "the end phase's floor");
-    let wide = held(Some(2.0));
+    let wide = held_at(Some(2.0));
+    assert_eq!(edit_of(&run, 2), Some("whole"));
     let out = passed(&mut run, &worksheet(&wide), &wide);
     assert_eq!(
         at(row(&out, TAKEOVER, "volume_read"), &["status"]),
         &text("conditional")
     );
+    assert_eq!(edit_of(&run, 3), Some("gone"));
     let out = passed(&mut run, &worksheet(&wide), &wide);
     assert_eq!(
         at(row(&out, TAKEOVER, "volume_read"), &["missing"]),
@@ -651,7 +679,7 @@ fn evidence_off_its_digest_is_missing() {
     let out = full(&mut run);
     let path = evidence.replace("{dir}", directory(&out));
     assert_eq!(
-        at(row(&out, TAKEOVER, "detection"), &["missing"]),
+        at(detection(&out), &["missing"]),
         &texts(&[&format!(
             "detection: evidence '{path}' is not the file its SHA-256 names"
         )])
@@ -662,9 +690,9 @@ fn evidence_off_its_digest_is_missing() {
 #[test]
 fn a_cell_key_without_every_identity_value_is_missing() {
     let mut run = run("a_cell_key_without_every_identity_value_is_missing");
-    let out = full(&mut run);
+    let out = edited(&mut run, 0, "short_key");
     assert_eq!(
-        at(row(&out, TAKEOVER, "detection"), &["missing"]),
+        at(detection(&out), &["missing"]),
         &texts(&[&format!(
             "detection: cell {} is no cell identity of {} values",
             short_key(),
@@ -674,16 +702,12 @@ fn a_cell_key_without_every_identity_value_is_missing() {
     run.done();
 }
 
-fn detection(out: &Value) -> &Value {
-    row(out, TAKEOVER, "detection")
-}
-
 #[test]
 fn a_receipt_of_another_judge_or_manifest_or_a_cell_of_another_campaign_admits_nothing() {
     let mut run =
         run("a_receipt_of_another_judge_or_manifest_or_a_cell_of_another_campaign_admits_nothing");
-    for edit in ["judge", "manifest"] {
-        let out = full(&mut run);
+    for (call, edit) in [(0, "judge"), (1, "manifest")] {
+        let out = edited(&mut run, call, edit);
         assert_eq!(
             at(detection(&out), &["missing"]),
             &texts(&[
@@ -693,7 +717,7 @@ fn a_receipt_of_another_judge_or_manifest_or_a_cell_of_another_campaign_admits_n
             "{edit}"
         );
     }
-    let out = full(&mut run);
+    let out = edited(&mut run, 2, "campaign");
     assert_eq!(
         at(detection(&out), &["missing"]),
         &texts(&[&format!(
@@ -713,7 +737,8 @@ fn the_output_states_whose_declarations_the_receipt_and_the_values_are() {
          with its referenced SHA-256, and the judge, manifest and record digests the receipt states \
          with the committed ones",
     );
-    for status in ["conditional", "unscored"] {
+    for (call, edit, status) in [(0, None, "conditional"), (1, Some("judge"), "unscored")] {
+        assert_eq!(edit_of(&run, call), edit);
         let out = full(&mut run);
         assert_eq!(
             (at(detection(&out), &["status"]), at(&out, &["provenance"])),
@@ -727,14 +752,17 @@ fn the_output_states_whose_declarations_the_receipt_and_the_values_are() {
 fn a_field_admit_reads_off_its_shape_refuses_the_receipt() {
     let mut run = run("a_field_admit_reads_off_its_shape_refuses_the_receipt");
     let why = "the receipt's cells, columns, hosts, sizing hand-off, reasons or campaign are off their shape";
-    for edit in [
+    for (call, edit) in [
         "no_verdict",
         "no_store_column",
         "header_list",
         "no_ranking",
         "no_hardware_label",
-    ] {
-        let out = full(&mut run);
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let out = edited(&mut run, call, edit);
         assert_eq!(
             at(detection(&out), &["missing"]),
             &texts(&[&format!("detection: {why}")]),
@@ -798,7 +826,7 @@ fn a_missing_ratio_alone_withholds_the_binding_and_an_early_step_can_bind() {
 #[test]
 fn a_calibration_without_a_worksheet_term_or_a_value_past_float_range() {
     let mut run = run("a_calibration_without_a_worksheet_term_or_a_value_past_float_range");
-    let out = full(&mut run);
+    let out = edited(&mut run, 0, "no_volume_bandwidth_term");
     assert_eq!(
         at(row(&out, TAKEOVER, "volume_read"), &["missing"]),
         &texts(&["volume_bandwidth: the receipt's calibration holds no term volume_bandwidth"])
@@ -839,4 +867,42 @@ fn the_inputs_file_supplies_measured_values_only() {
     }
     refused(run.evaluate(&worksheet(&held), &held, &COUNTS));
     run.done();
+}
+
+#[test]
+fn the_recording_holds_each_case_of_the_file_and_the_evaluations_fills() {
+    let cases = [
+        "a_handoff_input_stays_unscored_and_withholds_the_binding",
+        "an_unrecorded_quantile_a_value_at_another_quantile_or_below_the_floor_is_missing",
+        "a_cell_of_another_class_field_or_stratum_is_missing_so_host_loss_never_takes_a_cold_measurement",
+        "a_cell_of_another_evidence_kind_an_untrusted_clock_or_an_unadmitted_host_is_missing",
+        "a_sizing_field_outside_the_receipts_sizing_hand_off_is_missing",
+        "inputs_measured_at_another_object_count_or_volume_size_are_not_extrapolated",
+        "a_drifted_or_malformed_calibration_a_missing_band_or_a_foreign_receipt_admits_no_rate",
+        "the_calibrated_floor_is_the_lower_phase_and_a_non_positive_floor_is_missing",
+        "evidence_off_its_digest_is_missing",
+        "a_cell_key_without_every_identity_value_is_missing",
+        "a_receipt_of_another_judge_or_manifest_or_a_cell_of_another_campaign_admits_nothing",
+        "the_output_states_whose_declarations_the_receipt_and_the_values_are",
+        "a_field_admit_reads_off_its_shape_refuses_the_receipt",
+        "a_quantile_over_censored_runs_or_below_its_own_floor_is_missing",
+        "a_missing_ratio_alone_withholds_the_binding_and_an_early_step_can_bind",
+        "a_calibration_without_a_worksheet_term_or_a_value_past_float_range",
+        "the_inputs_file_supplies_measured_values_only",
+    ];
+    let recorded_cases = members(FIXTURE.get("cases").expect("the recorded cases"));
+    let names: Vec<String> = recorded_cases
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect();
+    assert_eq!(names, cases);
+    let calls: usize = recorded_cases
+        .iter()
+        .map(|(_, calls)| items(calls).len())
+        .sum();
+    assert_eq!(calls, 68);
+    assert_eq!(
+        FIXTURE.get("fills").expect("the recorded fills"),
+        recorded("fills")
+    );
 }
