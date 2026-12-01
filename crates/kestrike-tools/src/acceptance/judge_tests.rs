@@ -105,6 +105,7 @@ fn stand_in(at: &Value) -> Result<Value, Refusal> {
 struct Fake {
     results: Vec<(Text, Result<Value, Refusal>)>,
     calls: Vec<Text>,
+    log: Vec<String>,
 }
 
 impl Fake {
@@ -116,10 +117,12 @@ impl Fake {
         Self {
             results,
             calls: Vec::new(),
+            log: Vec::new(),
         }
     }
 
-    fn get(&mut self, path: &Text) -> Result<Value, Refusal> {
+    fn get(&mut self, call: String, path: &Text) -> Result<Value, Refusal> {
+        self.log.push(call);
         self.calls.push(path.clone());
         self.results
             .iter()
@@ -133,24 +136,25 @@ impl Fake {
 impl Judges for Fake {
     fn lane(
         &mut self,
-        _job: &Text,
-        _module: Option<&Text>,
+        job: &Text,
+        module: Option<&Text>,
         evidence: &Text,
-        _revision: &Text,
+        revision: &Text,
     ) -> Result<Value, Refusal> {
-        self.get(evidence)
+        let call = format!("lane {job:?} {module:?} {evidence:?} {revision:?}");
+        self.get(call, evidence)
     }
 
     fn package(&mut self, path: &Text) -> Result<Value, Refusal> {
-        self.get(path)
+        self.get(format!("package {path:?}"), path)
     }
 
     fn comparison(&mut self, path: &Text) -> Result<Value, Refusal> {
-        self.get(path)
+        self.get(format!("comparison {path:?}"), path)
     }
 
     fn sizing(&mut self, path: &Text) -> Result<Value, Refusal> {
-        self.get(path)
+        self.get(format!("sizing {path:?}"), path)
     }
 }
 
@@ -218,6 +222,22 @@ fn judged(row: &Object) -> (Result<Object, Refusal>, Vec<Text>) {
         }
     };
     (result, fake.calls)
+}
+
+fn logged(row: &Object) -> Vec<String> {
+    let (record, ctx) = world_of(row);
+    let mut fake = Fake::of(row);
+    let digest = recorded_digest();
+    let _ = judge(
+        &record,
+        held(row, "inputs"),
+        &ctx,
+        &mut fake,
+        &ones(),
+        &twos(),
+        &digest,
+    );
+    fake.log
 }
 
 fn lanes_of(value: &Value) -> Vec<LaneEntry> {
@@ -311,6 +331,9 @@ fn outcome(row: &Object) -> Outcome {
 }
 
 fn recorded_outcome(row: &Object) -> Outcome {
+    let kinds = ["digest", "result", "refused", "raised", "passed"];
+    let present = kinds.iter().filter(|kind| row.get(kind).is_some()).count();
+    assert_eq!(present, 1, "the row {} holds one outcome", name(row));
     if let Some(digest) = row.get("digest") {
         return Outcome::Receipt {
             digest: word(digest).to_owned(),
@@ -361,14 +384,9 @@ fn each_row_gives_the_recorded_receipt_identities_sentence_or_fault() {
 #[test]
 fn each_judge_row_calls_the_judges_with_the_recorded_paths_in_order() {
     for row in rows().filter(|row| function(row) == "judge") {
-        let (result, calls) = judged(row);
-        match row.get("calls") {
-            Some(recorded) => {
-                let recorded: Vec<&Text> = items(recorded).iter().map(text).collect();
-                assert_eq!(calls.iter().collect::<Vec<_>>(), recorded, "{}", name(row));
-            }
-            None => assert!(result.is_err(), "{}", name(row)),
-        }
+        let (_, calls) = judged(row);
+        let recorded: Vec<&Text> = items(held(row, "calls")).iter().map(text).collect();
+        assert_eq!(calls.iter().collect::<Vec<_>>(), recorded, "{}", name(row));
     }
 }
 
@@ -1106,11 +1124,20 @@ fn the_inputs_file_is_refused_off_its_shape() {
         );
         assert!(calls.is_empty(), "{}", name(row));
     }
+    assert_eq!(calls_of("judge/lane"), ["w"]);
 }
 
 #[test]
 fn lane_identities_are_keyed_by_job_and_module() {
-    let receipt = &receipts("lane_identities_are_keyed_by_job_and_module", 1)[0];
+    let case = "lane_identities_are_keyed_by_job_and_module";
+    assert_eq!(
+        logged(row(&format!("{case}/1"))),
+        [
+            format!("lane 'a b' None 'x' '{REV}'"),
+            format!("lane 'a' Some('b') 'y' '{REV}'")
+        ]
+    );
+    let receipt = &receipts(case, 1)[0];
     assert_eq!(
         sorted(keys(read(receipt, &["evidence", "lanes"]))),
         [r#"["a b", null]"#, r#"["a", "b"]"#]
@@ -1293,6 +1320,16 @@ fn a_record_the_inputs_check_cannot_read_faults_behind_the_first_four_rules() {
         assert_eq!(outcome(control), Outcome::Fault, "{}", name(control));
     }
     assert_eq!(count, 6);
+    for (named, sentence) in [
+        ("lanes", "a lane is not {job, module, evidence}"),
+        ("two-lanes", "two lanes name one job and module"),
+    ] {
+        let row = row(&format!("check_inputs/record/classes-list-behind-{named}"));
+        let sentence = format!("malformed inputs file: {sentence}");
+        assert_eq!(outcome(row), Outcome::Refused(Text::from(sentence)));
+        let control = self::row(word(held(row, "control")));
+        assert_eq!(outcome(control), Outcome::Fault, "{named}");
+    }
     let unordered = row("check_inputs/record/packages-do-not-order");
     assert!(object(held(unordered, "inputs")).get("packages").is_none());
     assert_eq!(outcome(unordered), Outcome::Fault);
@@ -1348,6 +1385,11 @@ fn a_judges_refusal_and_fault_read_refused_in_the_identity_the_citation_and_the_
     }
     let control = receipt_of("judge/reopen");
     assert_eq!(verdict(read(&control, &["reopen"])), "open");
+    let two = receipt_of("judge/reopen-two-reasons");
+    assert_eq!(
+        reasons(&two, &["reopen", "reasons"])[0],
+        "namespace record store-namespace-fixture is uncredited: c1: c1 reason; c2: c2 reason"
+    );
     for (named, path, reason) in [
         (
             "judge/package-fault",
@@ -1394,16 +1436,15 @@ fn a_judges_refusal_and_fault_read_refused_in_the_identity_the_citation_and_the_
 
 #[test]
 fn a_refusal_or_a_fault_outside_the_judges_leaves_judge_with_no_receipt() {
-    let refused = row("judge/record-refused");
-    let (result, calls) = judged(refused);
-    let refusal = result.expect_err("the record is refused");
-    assert_eq!(refusal.kind(), Kind::Refused);
-    assert!(
-        refusal
-            .sentence()
-            .starts_with(&Text::from("malformed acceptance record: keys are not "))
-    );
-    assert!(calls.is_empty());
+    let prefix = Text::from("malformed acceptance record: keys are not ");
+    for named in ["judge/record-refused", "judge/record-and-inputs-refused"] {
+        let (result, calls) = judged(row(named));
+        let refusal = result.expect_err("the record is refused");
+        assert_eq!(refusal.kind(), Kind::Refused, "{named}");
+        assert!(refusal.sentence().starts_with(&prefix), "{named}");
+        assert!(calls.is_empty(), "{named}");
+    }
+    assert_eq!(calls_of("judge/lane"), ["w"]);
     let behind_the_judges = [
         "judge/sizing-result-list",
         "judge/sizing-result-number",
@@ -1434,20 +1475,29 @@ fn a_refusal_or_a_fault_outside_the_judges_leaves_judge_with_no_receipt() {
         let control = self::row(word(held(row, "control")));
         assert!(judged(control).0.is_ok(), "{named}");
     }
-    let ahead_of_the_judges = [
-        "judge/record-fault",
-        "judge/context-fault",
-        "judge/preservation-lacks-qualified",
-        "judge/frame-lacks-population-manifest",
-        "judge/statistics-lack-power",
-    ];
-    for named in ahead_of_the_judges {
-        let result = judged(row(named)).0;
+    for named in ["judge/record-fault", "judge/context-fault"] {
+        let (result, calls) = judged(row(named));
         assert_eq!(
             result.map_err(|refusal| refusal.kind()),
             Err(Kind::Fault),
             "{named}"
         );
+        assert!(calls.is_empty(), "{named}");
+    }
+    let every = calls_of("judge/every-judge");
+    assert_eq!(every.len(), 7);
+    for named in [
+        "judge/preservation-lacks-qualified",
+        "judge/frame-lacks-population-manifest",
+        "judge/statistics-lack-power",
+    ] {
+        let (result, _) = judged(row(named));
+        assert_eq!(
+            result.map_err(|refusal| refusal.kind()),
+            Err(Kind::Fault),
+            "{named}"
+        );
+        assert_eq!(calls_of(named), every, "{named}");
     }
     assert!(judged(row("judge/plain")).0.is_ok());
 }
@@ -1534,6 +1584,31 @@ fn the_judges_are_called_for_lanes_packages_each_comparison_path_once_and_sizing
         calls_of("judge/every-judge"),
         ["workspace", "long-run", "quint", "cr", "pk", "cmp", "s"]
     );
+    let lanes =
+        ["workspace", "long-run", "quint"].map(|job| format!("lane '{job}' None '{job}' '{REV}'"));
+    let rest = [
+        "package 'cr'",
+        "package 'pk'",
+        "comparison 'cmp'",
+        "sizing 's'",
+    ];
+    let mut expected = lanes.to_vec();
+    expected.extend(rest.map(str::to_owned));
+    assert_eq!(logged(row("judge/every-judge")), expected);
+    assert_eq!(calls_of("judge/packages-turned"), ["pk", "cr"]);
+    let turned = receipt_of("judge/packages-turned");
+    assert_eq!(
+        keys(read(&turned, &["evidence", "packages"])),
+        ["PK-1", "CR-1"]
+    );
+    assert_eq!(calls_of("judge/shared-refusal"), ["z"]);
+    let refused = receipt_of("judge/shared-refusal");
+    for class in ["host-loss", "same-host-restart"] {
+        assert_eq!(
+            word(read(&refused, &["evidence", "comparisons", class])),
+            "refused: Refusal: no campaign"
+        );
+    }
     assert_eq!(calls_of("judge/one-path-two-classes"), ["z"]);
     assert_eq!(calls_of("judge/two-paths-turned"), ["z", "a"]);
     assert_eq!(calls_of("judge/three-classes-two-paths"), ["z", "a"]);

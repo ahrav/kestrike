@@ -9,13 +9,14 @@
 //! kind [`Kind::Fault`](crate::hit_gate::Kind::Fault) when a required member is missing or has the
 //! wrong kind.
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use super::record::{at, hashable, is, keys_are, mapping, word};
 use super::{Context, Evidence, LaneEntry, check, combine, judge_class, lane_verdict, need};
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Integer, Object, Value};
-use crate::measurement_frame::{COMMIT, RecordKind, canonical, text as named};
+use crate::measurement_frame::{COMMIT, RecordKind, canonical, text as nonempty};
 use crate::python::{iterated, less, repr, same, truthy};
 use crate::text::{Text, text};
 
@@ -31,9 +32,12 @@ pub const INPUT_KEYS: [&str; 5] = ["comparisons", "lanes", "packages", "revision
 
 const INPUTS: &str = "inputs file";
 
-/// The judges that derive each piece of evidence an inputs file names. Each returns the judged
-/// result as a decoded value, or a refusal that [`judge`] writes as that evidence's `missing`
-/// reason.
+/// The judges that derive each piece of evidence an inputs file names. [`judge`] writes a
+/// method's `Err` of either kind as that evidence's `missing` reason, with the refusal's sentence
+/// in the receipt, and goes on to the next call. It reads an `Ok` value as the judged entry: an
+/// entry with a truthy `missing` value reads as refused evidence, and a lane, package or comparison
+/// entry that is no object, like a truthy sizing entry that is no object, ends [`judge`] with a
+/// fault.
 pub trait Judges {
     /// The credit of the lane of `job` and `module` whose evidence `evidence` names, at `revision`.
     fn lane(
@@ -77,7 +81,7 @@ fn ok(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {
 
 fn a_text(value: &Value) -> Option<&Text> {
     match value {
-        Value::String(text) if named(value) => Some(text),
+        Value::String(text) if nonempty(value) => Some(text),
         _ => None,
     }
 }
@@ -89,7 +93,7 @@ fn set_form(names: &[&str]) -> String {
 
 fn fault(what: &str) -> Refusal {
     Refusal::fault(text!(
-        "the inputs check reads ",
+        "the acceptance judgment reads ",
         what,
         ", which is absent or of another kind"
     ))
@@ -240,25 +244,20 @@ fn checked<'v>(inputs: &'v Value, record: &Object) -> Result<Checked<'v>, Refusa
         Some(Value::Object(classes)) => classes,
         _ => return Err(fault("the record's classes")),
     };
-    let (named, framed) = (packages(classes)?, framed(classes)?);
-    let mut held = Vec::new();
-    for (key, allowed) in [("packages", named), ("comparisons", framed)] {
-        let names = repr(&Value::Array(ordered(
-            allowed.clone(),
-            "the allowed names",
-        )?));
+    let (allowed_packages, allowed_classes) = (packages(classes)?, framed(classes)?);
+    let named_paths = |key: &str, allowed: Vec<Value>| {
+        let allowed = ordered(allowed, "the allowed names")?;
         let found = paths(inputs, key, &allowed);
-        held.push(required(found, || {
-            text!(key, " name paths of ", names, " only")
-        })?);
-    }
+        let names = repr(&Value::Array(allowed));
+        required(found, || text!(key, " name paths of ", names, " only"))
+    };
+    let packages = named_paths("packages", allowed_packages)?;
+    let comparisons = named_paths("comparisons", allowed_classes)?;
     let sizing = match inputs.get("sizing") {
         None | Some(Value::Null) => Some(None),
         Some(sizing) => a_text(sizing).map(Some),
     };
     let sizing = required(sizing, || Text::from("sizing names an inputs file"))?;
-    let comparisons = held.pop().unwrap_or_default();
-    let packages = held.pop().unwrap_or_default();
     Ok(Checked {
         revision,
         lanes,
@@ -310,7 +309,8 @@ fn missing(entry: &Object) -> Option<&Value> {
 /// a package gives its `campaign_sha256` and the [`canonical`] digest of its entry; a comparison
 /// gives its receipt's `campaign_sha256` and the receipt's digest. `sizing` is `null` when the
 /// evidence holds none, the sizing value itself when falsy, and otherwise its truthy `missing`
-/// reason or its digest.
+/// reason or its digest. Of two lanes with one job and module, the key keeps the first lane's
+/// place and holds the last lane's identity.
 ///
 /// # Errors
 ///
@@ -322,9 +322,9 @@ pub fn identities(evidence: &Evidence) -> Result<Object, Refusal> {
     let mut lanes = Object::new();
     for lane in &evidence.lanes {
         let module = lane.module.clone().map_or(Value::Null, Value::String);
-        let key = json::line(&Value::Array(vec![Value::String(lane.job.clone()), module]));
-        let held = entry(&lane.entry, "a lane entry")?;
-        let identity = match missing(held) {
+        let lane_key = json::line(&Value::Array(vec![Value::String(lane.job.clone()), module]));
+        let fields = entry(&lane.entry, "a lane entry")?;
+        let identity = match missing(fields) {
             Some(missing) => missing.clone(),
             None => {
                 let mut identity = Object::new();
@@ -335,12 +335,12 @@ pub fn identities(evidence: &Evidence) -> Result<Object, Refusal> {
                     "receipt_sha256",
                     "judge_sha256",
                 ] {
-                    identity.insert(key, held.get(key).cloned().unwrap_or(Value::Null));
+                    identity.insert(key, fields.get(key).cloned().unwrap_or(Value::Null));
                 }
                 Value::Object(identity)
             }
         };
-        lanes.insert(key, identity);
+        lanes.insert(lane_key, identity);
     }
     let mut packages = Object::new();
     for (name, value) in evidence.packages.iter() {
@@ -429,16 +429,16 @@ fn evidence(checked: &Checked<'_>, judges: &mut dyn Judges) -> Evidence {
         packages.insert(name.clone(), judged(judges.package(path)));
     }
     let mut files: Vec<(&Text, Value)> = Vec::new();
-    for &(_, path) in &checked.comparisons {
-        if !files.iter().any(|(held, _)| *held == path) {
-            files.push((path, judged(judges.comparison(path))));
-        }
-    }
     let mut comparisons = Object::new();
     for &(name, path) in &checked.comparisons {
-        if let Some((_, file)) = files.iter().find(|(held, _)| *held == path) {
-            comparisons.insert(name.clone(), file.clone());
-        }
+        let place = match files.iter().position(|(judged, _)| *judged == path) {
+            Some(place) => place,
+            None => {
+                files.push((path, judged(judges.comparison(path))));
+                files.len() - 1
+            }
+        };
+        comparisons.insert(name.clone(), files[place].1.clone());
     }
     let sizing = checked.sizing.map(|path| judged(judges.sizing(path)));
     Evidence {
@@ -487,17 +487,15 @@ fn closed(record: &Value, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<V
             closed.push(Value::String(text!("no ", key, " record")));
         }
         let listed = if truthy(ids) {
-            iterated(ids)
-                .ok_or_else(|| {
-                    Refusal::fault(Text::from(
-                        "the reopen claim iterates a requirement that is no text, array or object",
-                    ))
-                })?
-                .into_owned()
+            iterated(ids).ok_or_else(|| {
+                Refusal::fault(Text::from(
+                    "the reopen claim iterates a requirement that is no text, array or object",
+                ))
+            })?
         } else {
-            Vec::new()
+            Cow::Borrowed(&[][..])
         };
-        for id in &listed {
+        for id in listed.iter() {
             let id = required_id(id)?;
             let (verdict, why, _) = lane_verdict(id, lanes, catalog)?;
             if !is(&verdict, "pass") {
@@ -529,7 +527,8 @@ fn closed(record: &Value, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<V
 /// `power`, the record's gates and unrun domains, its `assumptions`, `excluded` and `retention`,
 /// its `reopen` claim with `verdict` and `reasons`, the evidence's [`identities`], [`judge_class`]
 /// of each class in document order, `verdict`, which [`combine`] gives over the classes'
-/// verdicts, and `accepted`, which holds where that verdict is `pass` and no gate stands.
+/// verdicts, and `accepted`, which holds where that verdict is `pass` and no gate stands. The three
+/// digest members preserve the caller's values verbatim.
 ///
 /// # Errors
 ///
@@ -589,12 +588,12 @@ fn receipt(
     ) -> Result<Object, Refusal>,
 ) -> Result<Object, Refusal> {
     let (gates, unrun) = check(record, ctx)?;
-    let held = match record {
-        Value::Object(held) => held,
+    let record_object = match record {
+        Value::Object(record_object) => record_object,
         _ => return Err(fault("the record")),
     };
-    let checked = checked(inputs, held)?;
-    let evidence = evidence(&checked, judges);
+    let inputs = checked(inputs, record_object)?;
+    let evidence = evidence(&inputs, judges);
     let frame = ctx.records.get(RecordKind::Frame).document();
     let statistics = ctx.records.get(RecordKind::Statistics).document();
     let qualification = at(&ctx.document, "qualification", "the manifest")?;
@@ -617,7 +616,7 @@ fn receipt(
     out.insert("manifest_sha256", word(&ctx.manifest_sha256));
     out.insert("catalog_sha256", word(&ctx.catalog_sha256));
     out.insert("quint_sha256", word(&ctx.quint_sha256));
-    out.insert("revision", Value::String(checked.revision.clone()));
+    out.insert("revision", Value::String(inputs.revision.clone()));
     out.insert("parent", copied(record, "parent")?);
     out.insert("records", copied(record, "records")?);
     let population = at(frame, "population", "the frame")?;
@@ -646,7 +645,7 @@ fn receipt(
     reopen.insert("reasons", Value::Array(closed));
     out.insert("reopen", Value::Object(reopen));
     out.insert("evidence", Value::Object(ids.clone()));
-    let (mut judged, mut verdicts) = (Object::new(), Vec::new());
+    let mut judged = Object::new();
     let listed = mapping(at(record, "classes", "the record")?, "the record's classes")?;
     for (name, class) in listed.iter() {
         let class = match class {
@@ -656,20 +655,18 @@ fn receipt(
         let found = classes(
             name,
             class,
-            held,
+            record_object,
             ctx,
             &evidence,
             &ids,
-            checked.revision,
+            inputs.revision,
             preserved,
         )?;
-        verdicts.push(
-            found
-                .get("verdict")
-                .ok_or_else(|| fault("a class judgment's verdict"))?
-                .clone(),
-        );
         judged.insert(name.clone(), Value::Object(found));
+    }
+    let mut verdicts = Vec::new();
+    for (_, found) in judged.iter() {
+        verdicts.push(at(found, "verdict", "a class judgment")?.clone());
     }
     out.insert("classes", Value::Object(judged));
     let verdict = combine(&verdicts);
