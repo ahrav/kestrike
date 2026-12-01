@@ -23,7 +23,9 @@ type PinnedFiles = Vec<(&'static str, Option<Vec<u8>>)>;
 /// What the walk of [`open_beneath`] reached at a path.
 #[derive(Debug)]
 pub enum Reached {
-    /// The regular file at the path, open read-only, with the root joined with the path.
+    /// `Opened` holds the read-only regular file and its diagnostic path: `path` joined to the pure form of
+    /// `root`, or `path` alone when that form is `.`. The diagnostic path can name another entry once the
+    /// walk returns, so a caller reads the bytes through the `File`, as [`read_open`] does with a limit.
     Opened(File, PathBuf),
     /// An open of the root or of a component found nothing at its name.
     Absent,
@@ -40,6 +42,12 @@ pub enum Reached {
 /// descriptor except the file it returns. The returned path is the pure form of `root` joined with
 /// `path`, and `path` alone where that form is `.`.
 ///
+/// An empty, `.` or `..` component gives [`Reached::Other`] before any open, the root's included. A
+/// component with no encoding or with a NUL byte gives [`Reached::Other`] at its own turn, once the root and
+/// every component ahead of it have opened, so an absent entry ahead of it gives [`Reached::Absent`].
+/// [`Text::to_os`] encodes each of U+DC80 to U+DCFF as one byte, so surrogates that spell the UTF-8 bytes
+/// of a name open the same entry as that name.
+///
 /// # Errors
 ///
 /// A [`Refusal::fault`] when the opened file's status cannot be read.
@@ -47,8 +55,9 @@ pub fn open_beneath(root: &Path, path: &Text) -> Result<Reached, Refusal> {
     walked(root, path, &|_| {}, &File::metadata)
 }
 
-/// Like [`open_beneath`], `walked` calls `before` once per name before opening it: the pure form of
-/// `root`, then each component. It reads the opened file's status with `status`.
+/// `walked` is the walk of [`open_beneath`]. It calls `before` with each name just ahead of opening it:
+/// the pure form of `root`, then each component the walk reaches whose encoding holds no NUL byte. It
+/// reads the opened file's status with `status`.
 fn walked(
     root: &Path,
     path: &Text,
@@ -115,16 +124,15 @@ fn walked(
 /// `components` splits `path` at each `/` and keeps each empty part, so a leading, trailing or doubled
 /// slash gives one.
 fn components(path: &Text) -> Vec<Text> {
-    let slash = Text::from("/");
-    let mut parts = Vec::new();
-    let mut rest = path.clone();
-    while rest.contains(&slash) {
-        let (head, tail) = rest.rpartition(b'/');
-        parts.push(tail);
-        rest = head;
+    let mut parts = vec![Text::new()];
+    for code in path.code_points() {
+        if code == u32::from(b'/') {
+            parts.push(Text::new());
+        } else if let Some(part) = parts.last_mut() {
+            part.push_code_point(code)
+                .expect("a code point of a text is at most U+10FFFF");
+        }
     }
-    parts.push(rest);
-    parts.reverse();
     parts
 }
 
@@ -151,9 +159,12 @@ fn opened_retrying(open: &dyn Fn() -> io::Result<OwnedFd>) -> io::Result<OwnedFd
 /// # Errors
 ///
 /// A [`Refusal::refused`] `optional pinned file <path> is no regular file in its own spelling: a link or
-/// another entry stands at its path` for [`Reached::Other`]. For [`Reached::Opened`], `optional_file`
-/// returns any refusal of [`read_open`], which names the file `<path> PosixPath('<root>/<path>')`, with
-/// `<root>/` the pure form of `root` and empty where that form is `.`, and reads at most `limit` bytes.
+/// another entry stands at its path` for [`Reached::Other`], and the [`Refusal::fault`] of
+/// [`open_beneath`] where the opened file's status cannot be read. For [`Reached::Opened`],
+/// `optional_file` returns any refusal of [`read_open`], which names the file
+/// `<path> PosixPath('<root>/<path>')`, with `<root>/` the pure form of `root` and empty where that form
+/// is `.`. [`read_open`] refuses a file whose size exceeds `limit` before reading it, so the bytes
+/// returned number at most `limit`.
 pub fn optional_file(root: &Path, path: &str, limit: u64) -> Result<Option<Vec<u8>>, Refusal> {
     optional_walked(root, path, limit, &|_| {})
 }
@@ -181,8 +192,8 @@ fn optional_walked(
 /// `pinned_files` returns each key of `pins` in its order with its file's bytes, or `None` for an absent
 /// optional file. A pin is its key, its repository path and the gate its absence leaves open, or `None`
 /// for a file that is always pinned. For an always-pinned file, [`read_file`] opens `root.join(path)`,
-/// follows a link at any component and reads at most [`READ_LIMIT`](crate::hit_gate::READ_LIMIT)
-/// bytes. For an optional file, [`optional_file`] reads at most `limit` bytes.
+/// follows a link at any component and returns at most [`READ_LIMIT`](crate::hit_gate::READ_LIMIT)
+/// bytes. For an optional file, [`optional_file`] returns at most `limit` bytes.
 ///
 /// # Errors
 ///
@@ -219,7 +230,8 @@ pub fn pinned_files(
 /// A [`Refusal::refused`] `malformed runbook index: runbook <name> names <path>, which is no file under
 /// docs/runbooks/failover/` for a `path` that does not start with [`RUNBOOKS`], the same sentence
 /// followed by ` in its own spelling` where [`open_beneath`] reaches [`Reached::Absent`] or
-/// [`Reached::Other`], each refusal of [`read_open`] with the subject `runbook <name>` and `limit`, and
+/// [`Reached::Other`], the [`Refusal::fault`] of [`open_beneath`] where the opened file's status cannot be
+/// read, each refusal of [`read_open`] with the subject `runbook <name>` and `limit`, and
 /// `malformed runbook index: runbook <name> names <path>, which is no UTF-8 text: the bytes are not
 /// UTF-8 from byte <offset>` for bytes that do not decode.
 pub fn runbook_file(
@@ -254,8 +266,8 @@ fn runbook_walked(
         return Err(Refusal::refused(text!(outside, " in its own spelling")));
     };
     let data = read_open(file, &at, Form::Path, &text!("runbook ", name), Some(limit))?;
-    let decoded = utf8(&data)
-        .map_err(|reason| Refusal::refused(text!(named, "UTF-8 text: ", reason)))?
+    let decoded = std::str::from_utf8(&data)
+        .map_err(|error| Refusal::refused(text!(named, "UTF-8 text: ", reason(error))))?
         .to_owned();
     Ok((data, decoded))
 }
@@ -266,7 +278,8 @@ fn runbook_walked(
 /// # Errors
 ///
 /// A [`Refusal::refused`] `malformed runbook index: docs/runbooks/failover/README.md is no file in its
-/// own spelling` for [`Reached::Other`], each refusal of [`read_open`] with the subject `runbook README`
+/// own spelling` for [`Reached::Other`], the [`Refusal::fault`] of [`open_beneath`] where the opened file's
+/// status cannot be read, each refusal of [`read_open`] with the subject `runbook README`
 /// and `limit`, and `malformed runbook index: docs/runbooks/failover/README.md is no UTF-8 text: the
 /// bytes are not UTF-8 from byte <offset>` for bytes that do not decode.
 pub fn readme_text(root: &Path, limit: u64) -> Result<Option<String>, Refusal> {
@@ -295,10 +308,6 @@ fn readme_walked(
     String::from_utf8(data)
         .map(Some)
         .map_err(|error| refused(text!(" is no UTF-8 text: ", reason(error.utf8_error()))))
-}
-
-fn utf8(data: &[u8]) -> Result<&str, String> {
-    std::str::from_utf8(data).map_err(reason)
 }
 
 fn reason(error: std::str::Utf8Error) -> String {

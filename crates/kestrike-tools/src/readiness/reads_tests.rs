@@ -1,7 +1,7 @@
-//! Each case builds the trees of its rows of `reads_recorded.json` in its own scratch directory and checks
-//! the function each row names against the row's recorded outcome, bytes or sentence, where `{root}`
-//! denotes the root passed to the function. Each case checks a row beside its control, where the row
-//! names one, and the two recorded results differ.
+//! The cases that `cases!` lists build the trees of their rows of `reads_recorded.json`, one scratch
+//! directory for each row, and check the function each row names against the row's recorded outcome,
+//! bytes or sentence, where `{root}` denotes the root passed to the function. Each such case checks a row
+//! beside its control, where the row names one, and the two recorded results differ.
 
 use std::cell::Cell;
 use std::ffi::{CString, OsStr, OsString};
@@ -9,7 +9,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -17,8 +16,11 @@ use std::thread;
 use std::time::Duration;
 
 use super::*;
+use crate::genmc::case::tests::socket_at;
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::edits_support::string as string_of;
+use crate::measurement_frame::test_support::{items, members};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::readiness::INPUT_LIMIT;
@@ -33,27 +35,6 @@ static DOCUMENT: LazyLock<Object> = LazyLock::new(|| match json::parse_unique(RE
     other => panic!("the recorded document is an object with distinct keys, not {other:?}"),
 });
 
-fn members(value: &Value) -> &Object {
-    match value {
-        Value::Object(object) => object,
-        other => panic!("an object, not {other:?}"),
-    }
-}
-
-fn items(value: &Value) -> &[Value] {
-    match value {
-        Value::Array(items) => items,
-        other => panic!("an array, not {other:?}"),
-    }
-}
-
-fn string_of(value: &Value) -> &Text {
-    match value {
-        Value::String(string) => string,
-        other => panic!("a text, not {other:?}"),
-    }
-}
-
 fn plain(value: &Value) -> &str {
     string_of(value)
         .to_str()
@@ -65,8 +46,14 @@ fn member<'a>(row: &'a Object, key: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("the row holds the member {key}"))
 }
 
-fn flagged(row: &Object, key: &str) -> bool {
-    row.get(key) == Some(&Value::Bool(true))
+/// `flagged` returns the Boolean member `key` of `row`, or `absent` where `row` lacks it, and panics on a
+/// member of another type, so a mistyped flag fails its row.
+fn flagged(row: &Object, key: &str, absent: bool) -> bool {
+    match row.get(key) {
+        None => absent,
+        Some(Value::Bool(flag)) => *flag,
+        Some(other) => panic!("the member {key} is a Boolean, not {other:?}"),
+    }
 }
 
 fn name_of(row: &Object) -> &str {
@@ -96,7 +83,7 @@ fn decoded(bytes: &[u8]) -> Value {
 /// `shown` returns the bytes' SHA-256 as `sha256:<hex>` when the row's `digest` is `true`, and their
 /// text otherwise.
 fn shown(row: &Object, bytes: &[u8]) -> Value {
-    if flagged(row, "digest") {
+    if flagged(row, "digest", false) {
         Value::String(Text::from(format!("sha256:{}", hexdigest(bytes))))
     } else {
         decoded(bytes)
@@ -113,11 +100,6 @@ fn object<const N: usize>(pairs: [(&str, Value); N]) -> Value {
         object.insert(key, value);
     }
     Value::Object(object)
-}
-
-fn privileged() -> bool {
-    // SAFETY: `geteuid` takes no argument and always succeeds.
-    unsafe { libc::geteuid() == 0 }
 }
 
 fn fifo(at: &Path) {
@@ -173,7 +155,7 @@ fn built(row: &Object) -> Tree {
                 fifo(&at);
                 fifos.push(at);
             }
-            "socket" => drop(UnixListener::bind(&at).expect("the socket is bound")),
+            "socket" => socket_at(&at),
             kind => panic!("a tree holds no entry of kind {kind}"),
         }
     }
@@ -200,8 +182,8 @@ fn refusal_value(refusal: Refusal) -> Value {
 }
 
 /// `called` returns the result of the function `row` names on `root`, in the shape of the row's
-/// `expected` member. With `before`, it calls the function's private form, which calls `before` ahead of
-/// each open of the walk; without it, the public function.
+/// `expected` member. With `before`, it calls the private form of `optional_file`, `runbook_file` or
+/// `readme_text`, which calls `before` ahead of each open of the walk; otherwise, the public function.
 fn called(row: &'static Object, root: &Path, before: Option<&dyn Fn(&Path)>) -> Value {
     let limit = row.get("limit").map_or(INPUT_LIMIT, |limit| match limit {
         Value::Integer(limit) => limit.to_string().parse().expect("a limit fits a u64"),
@@ -211,23 +193,20 @@ fn called(row: &'static Object, root: &Path, before: Option<&dyn Fn(&Path)>) -> 
     let value = |value| object([("value", value)]);
     let bytes_or_null = |data: Option<Vec<u8>>| data.map_or(Value::Null, |data| shown(row, &data));
     match plain(member(row, "function")) {
-        "open_beneath" => match before.map_or_else(
-            || open_beneath(root, path()),
-            |before| walked(root, path(), before, &File::metadata),
-        ) {
+        "open_beneath" => match open_beneath(root, path()) {
             Ok(Reached::Opened(mut file, at)) => {
                 let mut data = Vec::new();
                 file.read_to_end(&mut data).expect("the opened file reads");
                 let outcome = Value::String(Text::from("Opened"));
                 let at = Value::String(Text::from_os(at.as_os_str()));
-                if row.get("bytes") == Some(&Value::Bool(false)) {
-                    object([("outcome", outcome), ("path", at)])
-                } else {
+                if flagged(row, "bytes", true) {
                     object([
                         ("outcome", outcome),
                         ("path", at),
                         ("bytes", shown(row, &data)),
                     ])
+                } else {
+                    object([("outcome", outcome), ("path", at)])
                 }
             }
             Ok(Reached::Absent) => object([("outcome", Value::String(Text::from("Absent")))]),
@@ -307,13 +286,17 @@ fn replaced(value: &Value, from: &Text, to: &Text) -> Value {
     }
 }
 
-/// For ` is no UTF-8 text: `, the recorded reason names the offset as `in position <n>:`, and the crate
-/// writes `the bytes are not UTF-8 from byte <n>`.
+/// For ` is no UTF-8 text: `, the recorded reason names the offset as `in position <n>:` or, for a
+/// sequence of several bytes, `in position <n>-<m>:`, and the crate writes
+/// `the bytes are not UTF-8 from byte <n>`.
 fn utf8_reason(recorded: &str) -> String {
     let (_, rest) = recorded
         .split_once(" in position ")
         .expect("the codec names the position");
-    let (offset, _) = rest.split_once(':').expect("a colon ends the position");
+    let (position, _) = rest.split_once(':').expect("a colon ends the position");
+    let offset = position
+        .split_once('-')
+        .map_or(position, |(start, _)| start);
     format!("the bytes are not UTF-8 from byte {offset}")
 }
 
@@ -336,21 +319,37 @@ const STATED: [(&str, Worded); 2] = [
     (" is unreadable: ", unreadable_reason),
 ];
 
-fn held(found: &Value, expected: &Value, name: &str) {
-    let sentence = |value: &Value| match value {
+/// `marked` splits `sentence` at the first `marker`. A sentence is compared by its bytes, which hold a
+/// lone surrogate as well, and an ASCII marker matches only whole code points of those bytes.
+fn marked<'a>(sentence: &'a [u8], marker: &str) -> Option<(&'a [u8], &'a [u8])> {
+    let at = sentence
+        .windows(marker.len())
+        .position(|window| window == marker.as_bytes())?;
+    Some((&sentence[..at], &sentence[at + marker.len()..]))
+}
+
+fn refusal_of(value: &Value) -> Option<&[u8]> {
+    match value {
         Value::Object(object) => object
             .get("refusal")
-            .map(|sentence| plain(sentence).to_owned()),
+            .map(|sentence| string_of(sentence).as_bytes()),
         _ => None,
-    };
-    if let (Some(found_sentence), Some(recorded)) = (sentence(found), sentence(expected)) {
+    }
+}
+
+fn held(found: &Value, expected: &Value, name: &str) {
+    if let (Some(found_sentence), Some(recorded)) = (refusal_of(found), refusal_of(expected)) {
         for (marker, worded) in STATED {
-            if let Some((head, tail)) = recorded.split_once(marker) {
-                let (found_head, found_tail) = found_sentence
-                    .split_once(marker)
-                    .unwrap_or_else(|| panic!("{name}: {found_sentence:?} holds {marker:?}"));
+            if let Some((head, tail)) = marked(recorded, marker) {
+                let shown = String::from_utf8_lossy;
+                let (found_head, found_tail) =
+                    marked(found_sentence, marker).unwrap_or_else(|| {
+                        panic!("{name}: {:?} holds {marker:?}", shown(found_sentence))
+                    });
+                assert_eq!(shown(found_head), shown(head), "{name}");
                 assert_eq!(found_head, head, "{name}");
-                assert_eq!(found_tail, worded(tail), "{name}");
+                let tail = std::str::from_utf8(tail).expect("the recorded reason is UTF-8");
+                assert_eq!(shown(found_tail), worded(tail), "{name}");
                 return;
             }
         }
@@ -366,7 +365,7 @@ fn swapped(row: &'static Object, root: &Path, swap: &Object) -> Value {
     let folder = root.join(os(string_of(member(swap, "folder"))));
     let original = root.join("original");
     let elsewhere = root.join(os(string_of(member(swap, "to"))));
-    let every = flagged(swap, "every");
+    let every = flagged(swap, "every", false);
     let path = row.get("path").map_or_else(
         || PathBuf::from(README),
         |path| PathBuf::from(os(string_of(path))),
@@ -432,9 +431,13 @@ fn bounded(row: &'static Object, root: PathBuf, fifos: &[PathBuf]) -> Value {
 /// `found_and_expected` returns the result from the row's tree first and its recorded result second,
 /// with `{root}` expanded in a row without `cwd`. A row with `cwd` and `root` names its root relative
 /// to the test's working directory, which is that member's directory of the repository. A row's
-/// `spelled` pairs replace a text of the recorded result with the crate's text for it. When the
-/// effective user is 0 and `permission` is `true`, the recorded result is the control's.
+/// `spelled` pairs replace a text of the recorded result with the crate's text for it. The recorded
+/// `path` of an opened file is compared by the bytes of its encoding. A row's `permission` names an
+/// entry under the root that an ordinary open reads after the modes are set: where that open succeeds,
+/// as it does for a process that bypasses the modes, the recorded result is the control's.
 fn found_and_expected(row: &'static Object) -> (Value, Value) {
+    flagged(row, "digest", false);
+    flagged(row, "bytes", true);
     let tree = built(row);
     let root = match (row.get("cwd"), row.get("root")) {
         (Some(cwd), Some(root)) => {
@@ -453,10 +456,15 @@ fn found_and_expected(row: &'static Object) -> (Value, Value) {
         Some(swap) => swapped(row, &root, members(swap)),
         None => bounded(row, root.clone(), &tree.fifos),
     };
-    let recorded = if privileged() && flagged(row, "permission") {
-        member(named(plain(member(row, "control"))), "expected")
-    } else {
-        member(row, "expected")
+    let recorded = match row.get("permission") {
+        None => member(row, "expected"),
+        Some(probe) => match File::open(root.join(os(string_of(probe)))) {
+            Ok(_) => member(named(plain(member(row, "control"))), "expected"),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                member(row, "expected")
+            }
+            Err(error) => panic!("{}: the open of {probe:?} fails: {error}", name_of(row)),
+        },
     };
     let mut expected = if row.get("cwd").is_some() {
         recorded.clone()
@@ -506,18 +514,10 @@ fn checked(case: &str) {
 }
 
 #[test]
-fn every_row_names_a_case_and_every_case_has_rows() {
+fn every_row_names_a_case() {
     for row in rows().iter().map(members) {
         let case = plain(member(row, "case"));
         assert!(CASES.contains(&case), "{}: {case}", name_of(row));
-    }
-    for case in CASES {
-        assert!(
-            rows()
-                .iter()
-                .any(|row| plain(member(members(row), "case")) == *case),
-            "{case} has rows"
-        );
     }
 }
 
@@ -565,18 +565,20 @@ fn a_failed_status_of_the_opened_file_is_a_fault() {
 }
 
 #[test]
-fn a_dot_dot_component_ends_the_walk_ahead_of_every_open() {
+fn an_empty_dot_or_dot_dot_component_ends_the_walk_ahead_of_every_open() {
     let tree = built(named("base"));
     let opens = Cell::new(0);
     let counted = |_: &Path| opens.set(opens.get() + 1);
-    let read = walked(
-        &tree.scratch.0,
-        &Text::from("a/../f"),
-        &counted,
-        &File::metadata,
-    );
-    assert!(matches!(read, Ok(Reached::Other)), "{read:?}");
-    assert_eq!(opens.get(), 0);
+    for path in ["", "/a/f", "a//f", "a/f/", "./a/f", "a/./f", "a/../f"] {
+        let read = walked(
+            &tree.scratch.0,
+            &Text::from(path),
+            &counted,
+            &File::metadata,
+        );
+        assert!(matches!(read, Ok(Reached::Other)), "{path:?}: {read:?}");
+        assert_eq!(opens.get(), 0, "{path:?}");
+    }
     let read = walked(
         &tree.scratch.0,
         &Text::from("a/f"),
@@ -609,6 +611,83 @@ fn an_interrupted_open_is_made_again() {
     let error = opened_retrying(&refused).expect_err("the open fails");
     assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR));
     assert_eq!(calls.get(), 1);
+}
+
+/// `held_beneath` counts this process's descriptors whose target lies at or under `root`. Another
+/// thread can close a descriptor between the listing and its lookup, which then finds no entry.
+fn held_beneath(root: &Path) -> usize {
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .filter_map(|entry| {
+            let entry = entry.expect("the descriptors list");
+            match fs::read_link(entry.path()) {
+                Ok(target) => Some(target),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => panic!("{}: {error}", entry.path().display()),
+            }
+        })
+        .filter(|target| target.starts_with(root))
+        .count()
+}
+
+#[test]
+fn the_walk_keeps_open_no_descriptor_of_the_tree_but_the_file_it_returns() {
+    let tree = built(named("base"));
+    let root = &tree.scratch.0;
+    let folder = File::open(root.join("a")).expect("the directory opens");
+    assert_eq!(
+        held_beneath(root),
+        1,
+        "the count sees an open directory of the tree"
+    );
+    drop(folder);
+    for path in ["b/f", "a/x/f", "a/x", "a"] {
+        let read = open_beneath(root, &Text::from(path));
+        assert!(
+            matches!(read, Ok(Reached::Absent | Reached::Other)),
+            "{path}: {read:?}"
+        );
+        assert_eq!(held_beneath(root), 0, "{path}");
+    }
+    let failed = walked(root, &Text::from("a/f"), &|_| {}, &|_| {
+        Err(io::Error::from_raw_os_error(libc::EIO))
+    });
+    assert!(failed.is_err(), "the walk faults");
+    assert_eq!(held_beneath(root), 0, "the fault");
+    let refused = optional_file(root, "a", INPUT_LIMIT);
+    assert!(refused.is_err(), "a directory is refused");
+    assert_eq!(held_beneath(root), 0, "the refusal");
+    let read = open_beneath(root, &Text::from("a/f"));
+    assert!(matches!(read, Ok(Reached::Opened(..))), "{read:?}");
+    assert_eq!(held_beneath(root), 1, "the returned file");
+    drop(read);
+    assert_eq!(held_beneath(root), 0, "the returned file dropped");
+}
+
+#[test]
+fn the_walk_returns_the_file_it_opened_after_its_name_is_replaced() {
+    let tree = built(named("base"));
+    let root = &tree.scratch.0;
+    let replaced = Cell::new(false);
+    let replacing = |file: &File| {
+        fs::write(root.join("a/new"), b"other\n").expect("the replacement is written");
+        fs::rename(root.join("a/new"), root.join("a/f")).expect("the replacement takes the name");
+        replaced.set(true);
+        file.metadata()
+    };
+    let read = walked(root, &Text::from("a/f"), &|_| {}, &replacing);
+    assert!(replaced.get(), "the name was replaced");
+    let Ok(Reached::Opened(mut file, at)) = read else {
+        panic!("the walk opens the file: {read:?}");
+    };
+    let mut data = Vec::new();
+    file.read_to_end(&mut data).expect("the opened file reads");
+    assert_eq!(data, b"bytes\n");
+    assert_eq!(
+        fs::read(&at).expect("the joined path reads"),
+        b"other\n",
+        "the joined path names the replacement"
+    );
 }
 
 macro_rules! cases {

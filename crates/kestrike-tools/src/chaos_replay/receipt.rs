@@ -312,7 +312,8 @@ fn entered(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
     opened_at(parent, name.as_c_str(), flags)
 }
 
-/// `flags` must open an existing entry, since `opened_at` calls `openat` with `dirfd`, `path` and `flags` alone.
+/// `flags` must open an existing entry and hold neither `O_CREAT` nor `O_TMPFILE`, since `opened_at` calls
+/// `openat` with `dirfd`, `path` and `flags` alone and those two flags make `openat` read a mode argument.
 pub(crate) fn opened_at(
     parent: BorrowedFd<'_>,
     path: &CStr,
