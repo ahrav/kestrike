@@ -152,7 +152,8 @@ fn bounds(concurrency: usize) -> Bounds {
         concurrency: NonZeroUsize::new(concurrency).expect("a slot"),
         cut_us: 1_000_000,
         cut: "limit",
-        filling: None,
+        phase: "load",
+        filling: false,
     }
 }
 
@@ -597,7 +598,7 @@ fn a_fill_queued_behind_a_miss_starts_ahead_of_a_row_with_no_usable_offset() {
 
 #[test]
 fn an_outcome_at_once_read_at_the_cut_is_recorded_and_names_the_deadline() {
-    for filling in [None, Some("load")] {
+    for filling in [false, true] {
         let cut = Bounds {
             cut_us: 1_040,
             filling,
@@ -659,7 +660,7 @@ fn a_start_that_carries_the_clock_past_the_cut_is_followed_by_no_step() {
 #[test]
 fn a_filling_loop_is_cut_at_the_first_fill_that_is_not_acked() {
     let filling = Bounds {
-        filling: Some("load"),
+        filling: true,
         ..bounds(2)
     };
     let closed = Mode::Closed;
@@ -848,7 +849,7 @@ fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_dead
     let rows = [row(None, Op::Fill, 7), row(None, Op::Fill, 1)];
     for (cut_us, named) in [(1_000_000, "load: fill of key 7 refused"), (1_070, "limit")] {
         let filling = Bounds {
-            filling: Some("load"),
+            filling: true,
             cut_us,
             ..bounds(2)
         };
@@ -1285,7 +1286,7 @@ fn a_poll_that_carries_the_clock_past_the_cut_while_a_get_ends_returns_the_cut_w
 fn a_fill_of_a_filling_loop_that_ends_in_error_names_itself_at_a_settling_and_at_a_start() {
     let rows = [row(None, Op::Fill, 8), row(None, Op::Fill, 1)];
     let filling = Bounds {
-        filling: Some("load"),
+        filling: true,
         ..bounds(2)
     };
     let (mut now, mut samples) = (1_000, Vec::new());
@@ -1401,4 +1402,54 @@ fn a_scripted_invalidation_removes_its_key_so_the_next_get_misses() {
             (Op::Fill, Outcome::Acked),
         ]
     );
+}
+
+#[test]
+fn a_replay_that_reaches_its_cutoff_with_a_row_due_a_second_before_it_unstarted_is_cut() {
+    let until_us = 3_000_000;
+    let ran = |offsets: &[u64], first_us: u64| {
+        let mut ops = Scripted::new(1, &[5]);
+        ops.step_us = 4_000_000;
+        ops.now.set(first_us);
+        let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
+        let mut clock = || Some(now.get());
+        let rows: Vec<Row> = (offsets.iter())
+            .map(|&offset| row(Some(offset), Op::Get, 5))
+            .collect();
+        let replay = Mode::Open {
+            begin_us: 0,
+            until_us: Some(until_us),
+        };
+        let long = Bounds {
+            cut_us: 10_000_000,
+            phase: "restart",
+            ..bounds(1)
+        };
+        let ended = run(
+            &mut ops,
+            &mut clock,
+            (&rows, &CLASSES),
+            replay,
+            long,
+            &mut kept(&mut samples),
+        );
+        (ended.map_err(|cut| cut.what), samples.len())
+    };
+    let behind = |rows: u32| {
+        Err(format!(
+            "replay-behind: restart reached its cutoff {until_us} with {rows} rows unstarted that were due a second or more before it"
+        ))
+    };
+    assert_eq!(ran(&[0, 1_000_000], 0), (behind(1), 1));
+    assert_eq!(ran(&[0, 2_000_000], 0), (behind(1), 1));
+    assert_eq!(
+        ran(&[0, 1_000_000, 2_000_000, 2_000_001], 0),
+        (behind(2), 1)
+    );
+    assert_eq!(ran(&[0, 2_000_001], 0), (Ok(4_000_000), 1));
+    assert_eq!(ran(&[0, 2_500_000], 0), (Ok(4_000_000), 1));
+    assert_eq!(ran(&[0, 3_000_000], 0), (Ok(4_000_000), 1));
+
+    assert_eq!(ran(&[0, 500_000, 2_500_000], until_us), (behind(2), 0));
+    assert_eq!(ran(&[2_500_000], until_us), (Ok(until_us), 0));
 }

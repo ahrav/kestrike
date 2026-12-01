@@ -34,10 +34,21 @@ pub(crate) struct Ran {
     pub(crate) cut: Option<Cut>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Span {
+    phase: &'static str,
     cap_us: Option<u64>,
-    filling: Option<&'static str>,
+    filling: bool,
+}
+
+impl Span {
+    fn of(phase: &'static str) -> Self {
+        Self {
+            phase,
+            cap_us: None,
+            filling: false,
+        }
+    }
 }
 
 struct Runner<'r, 'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> {
@@ -162,6 +173,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             concurrency: self.slots,
             cut_us,
             cut,
+            phase: span.phase,
             filling: span.filling,
         };
         let samples = &mut self.samples;
@@ -224,8 +236,8 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         (plan.shape.prefix()).map_err(|refused| Cut::new(format!("shape {refused}")))?;
         let steady = (plan.rate * plan.steady_s) as usize;
         let whole = Span {
-            filling: Some("load"),
-            ..Span::default()
+            filling: true,
+            ..Span::of("load")
         };
         self.now()?;
         zero(
@@ -246,12 +258,12 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             begin_us,
             until_us: None,
         };
-        let tenure = self.timed(tenure, rows, open, Span::default())?;
+        let tenure = self.timed(tenure, rows, open, Span::of("steady"))?;
 
         let (tenure, begin_us) = self.begin(tenure, "saturation")?;
         let (tenure, until_us) = self.live(tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Cycle { until_us };
-        let tenure = self.timed(tenure, tape.saturation(), cycle, Span::default())?;
+        let tenure = self.timed(tenure, tape.saturation(), cycle, Span::of("saturation"))?;
         clean_stop(
             self.rig,
             tenure,
@@ -269,7 +281,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             begin_us: command_us,
             until_us: Some(until),
         };
-        let tenure = self.timed(tenure, tape.open(), replay, Span::default())?;
+        let tenure = self.timed(tenure, tape.open(), replay, Span::of("restart"))?;
         stop(self.rig, tenure)?;
         drop(storages);
 
@@ -288,7 +300,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (tenure, cap) = self.live(tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
-            ..Span::default()
+            ..Span::of("refill")
         };
         let tenure = self.timed(tenure, tape.load(), Mode::Closed, span)?;
         stop(self.rig, tenure)?;

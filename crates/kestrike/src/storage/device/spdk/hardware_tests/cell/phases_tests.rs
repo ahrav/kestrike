@@ -590,6 +590,41 @@ fn a_restart_of_single_extent_objects_opens_warm_and_recovers_its_hits() {
 
 /// A restart span of two seconds replays the six open rows whose instants lie inside it and starts none at or past `command_us` plus the span.
 #[test]
+fn an_attach_that_takes_the_restart_s_whole_span_is_cut_as_a_replay_behind() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let command_us = phases[3].command_us.unwrap();
+    let span_us = plan().restart_span_s * SECOND_US;
+    let command = reading_of(&whole, command_us);
+    for (jump_us, cut) in [(span_us, true), (SECOND_US, false)] {
+        let late = Faults {
+            jump: Some((command + 1, jump_us)),
+            ..Faults::default()
+        };
+        let watch = watched(&plan(), TAPE, &Scratch::new(), late);
+        let (_, _, ran) = form(watch.ran.samples.text());
+        let restart = &ran[3];
+        assert_eq!(restart.command_us, Some(command_us));
+        assert_eq!(watch.starts, watch.stops);
+        if !cut {
+            assert_eq!(watch.ran.cut, None);
+            assert!(restart.end_us.is_some() && !restart.rows.is_empty());
+            continue;
+        }
+        let until_us = command_us + span_us;
+        let open = taped(TAPE, "open");
+        let due = open.iter().filter(|row| row.0 + SECOND_US <= span_us);
+        let named = format!(
+            "replay-behind: restart reached its cutoff {until_us} with {} rows unstarted that were due a second or more before it",
+            due.count()
+        );
+        assert_eq!(cut_of(&watch.ran), Some(named.as_str()));
+        assert!(restart.end_us.is_none() && restart.rows.is_empty());
+        assert_eq!(names(&ran), PHASES[..4]);
+    }
+}
+
+#[test]
 fn a_restart_issues_no_row_at_or_past_its_span() {
     let scratch = Scratch::new();
     let plan = Plan {
