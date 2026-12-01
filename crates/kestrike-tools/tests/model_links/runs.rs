@@ -9,6 +9,7 @@ use super::{BINARY, PASS, check, command, os, run, text};
 use crate::links::support::{ALL, REGISTRY, Tree, object, string};
 
 type Args = fn(&OsStr) -> Vec<OsString>;
+type Prepared = fn(&Tree);
 
 /// `passing` returns a tree whose stand-in answers every request in a passing check.
 fn passing(label: &str) -> Tree {
@@ -111,15 +112,13 @@ fn the_root_is_read_from_root_its_prefix_and_its_equals_form_and_is_the_top_with
 }
 
 /// When `check` receives an unresolved root, it classifies every model and anchor as outside the tree.
-/// A pass through a relative `--root` and through a link to the root shows that `check` receives the
-/// resolved root.
 #[test]
 fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
     let tree = passing("tool-relative");
     tree.write_answers();
     let output = command(
         &tree,
-        &tree.scratch.0,
+        &tree.root,
         &["check".as_ref(), "--root".as_ref(), "root".as_ref()],
     )
     .current_dir(&tree.scratch.0)
@@ -131,12 +130,19 @@ fn a_relative_root_and_a_root_behind_a_link_pass_once_resolved() {
     let tree = passing("tool-linked");
     let linked = tree.scratch.0.join("linked");
     symlink(&tree.root, &linked).expect("the link to the root is made");
-    let linked = linked.into_os_string();
+    let named = linked.clone().into_os_string();
     let output = run(
         &tree,
         &tree.scratch.0,
-        &["check".as_ref(), "--root".as_ref(), &linked],
+        &["check".as_ref(), "--root".as_ref(), &named],
     );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), PASS);
+    tree.asked();
+    let tree = passing("tool-linked-top");
+    let linked = tree.scratch.0.join("linked");
+    symlink(&tree.root, &linked).expect("the link to the root is made");
+    let output = run(&tree, &linked, &["check".as_ref()]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), PASS);
     tree.asked();
@@ -223,8 +229,6 @@ fn cyclic_root() {
     tree.unstarted();
 }
 
-/// A full device under either stream ends the tool with 120. With the null device in its place the
-/// pass exits 0 and the unreadable registry exits 2.
 #[derive(Clone, Copy, Debug)]
 enum Sink {
     Full,
@@ -260,32 +264,42 @@ impl Sink {
 #[test]
 fn a_line_that_cannot_be_written_exits_120() {
     let check = |root: &OsStr| vec![os("check"), os("--root"), root.to_owned()];
-    let runs: [(&str, bool, bool, Args, u8); 6] = [
-        ("tool-unwritten-pass", true, false, check, 0),
-        ("tool-unwritten-refusal", false, true, check, 2),
-        ("tool-unwritten-missing", false, false, |_| vec![], 2),
+    let kept: Prepared = |_| {};
+    let unregistered: Prepared = |tree| {
+        fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
+    };
+    let unenrolled: Prepared = |tree| {
+        tree.change_row("Done", |rows, at| {
+            let mut row = rows[at].clone();
+            object(&mut row).insert("model", string("tla/NotEnrolled.tla"));
+            rows.push(row);
+        });
+    };
+    let runs: [(&str, bool, Prepared, Args, u8); 7] = [
+        ("tool-unwritten-pass", true, kept, check, 0),
+        ("tool-unwritten-ended", false, unregistered, check, 2),
+        ("tool-unwritten-refused", false, unenrolled, check, 2),
+        ("tool-unwritten-missing", false, kept, |_| vec![], 2),
         (
             "tool-unwritten-unknown",
             false,
-            false,
+            kept,
             |_| vec![os("nope")],
             2,
         ),
-        ("tool-unwritten-help", true, false, |_| vec![os("-h")], 0),
+        ("tool-unwritten-help", true, kept, |_| vec![os("-h")], 0),
         (
             "tool-unwritten-check-help",
             true,
-            false,
+            kept,
             |_| vec![os("check"), os("-h")],
             0,
         ),
     ];
-    for (label, on_stdout, unregistered, args, code) in runs {
+    for (label, on_stdout, prepared, args, code) in runs {
         for (sink, expected) in [(Sink::Full, 120), (Sink::Closed, 120), (Sink::Null, code)] {
             let tree = passing(label);
-            if unregistered {
-                fs::remove_file(tree.path(REGISTRY)).expect("the registry is removed");
-            }
+            prepared(&tree);
             tree.write_answers();
             let args = args(tree.root.as_os_str());
             let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();

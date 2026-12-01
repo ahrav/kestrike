@@ -82,20 +82,35 @@ enum Held {
 
 /// The tool is single-threaded while it waits for an answer, so a signal the case sends before it
 /// writes that answer runs the tool's handler before the tool reads it. Held at the first answer, the
-/// tool sends no second request; held at the last, `check` returns its pass or its refusals, and the
-/// tool prints neither. Each signalled arm exits 128 plus the signal's number with both streams empty
-/// and the stand-in reaped; the control arm sends no signal and the check passes. `env` starts the tool
-/// with the three signals at their default actions, which a test run under a shell that ignores SIGINT
-/// or SIGHUP would otherwise hand it ignored, and execs it in place, so the pinned child is the tool.
+/// tool sends no second request, reaps the stand-in and exits 143 with both streams empty; the control
+/// arm sends no signal and the check passes.
 #[test]
 fn a_sigterm_while_the_stand_in_holds_its_first_answer_exits_143_and_reaps_the_child() {
+    arm(None, Held::First, false);
+    arm(Some(libc::SIGTERM), Held::First, false);
+}
+
+/// Held at the last answer, `check` returns its pass or its refusals, and the tool prints neither: it
+/// exits 128 plus the signal's number with both streams empty and the stand-in reaped. Each signalled
+/// arm has a control that builds a fresh tree with the same `refusing` value and prints the expected
+/// pass or refusal.
+#[test]
+fn a_signal_while_the_stand_in_holds_its_last_answer_prints_no_line_and_exits_128_plus_its_number()
+{
+    arm(None, Held::Last, false);
+    arm(Some(libc::SIGINT), Held::Last, false);
+    arm(None, Held::Last, true);
+    arm(Some(libc::SIGHUP), Held::Last, true);
+}
+
+/// `arm` runs the tool on a tree whose stand-in reads its answers from a FIFO the case feeds, and sends
+/// `signal` when present while the stand-in holds the answer selected by `at`. `refusing` adds a row of
+/// a model that is not enrolled, which the check refuses. `env` starts the tool with the three signals
+/// at their default actions, which a test run under a shell that ignores SIGINT or SIGHUP would
+/// otherwise hand it ignored, and execs it in place, so the pinned child is the tool.
+fn arm(signal: Option<i32>, at: Held, refusing: bool) {
     subreaper();
-    for (signal, at, refusing) in [
-        (None, Held::First, false),
-        (Some(libc::SIGTERM), Held::First, false),
-        (Some(libc::SIGINT), Held::Last, false),
-        (Some(libc::SIGHUP), Held::Last, true),
-    ] {
+    {
         let mut tree = Tree::new("tool-sigterm");
         if refusing {
             tree.change_row("Done", |rows, at| {
@@ -180,6 +195,14 @@ fn a_sigterm_while_the_stand_in_holds_its_first_answer_exits_143_and_reaps_the_c
                 "the stand-in read the end of its input"
             );
             assert!(stand_in.reaped(), "the tool reaped the stand-in");
+        } else if refusing {
+            assert_eq!(output.status.code(), Some(2));
+            assert_eq!(text(&output.stdout), "");
+            assert_eq!(
+                text(&output.stderr),
+                "model-links: tla/NotEnrolled.tla action Done: the row's model is not enrolled\n"
+            );
+            tree.asked();
         } else {
             assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
             assert_eq!(text(&output.stdout), PASS);

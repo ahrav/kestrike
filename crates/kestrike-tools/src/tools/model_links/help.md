@@ -4,7 +4,8 @@ Usage:
   model-links check [--root DIR]
 
 The registry is `verification/models/links.json` under the tree root. `DIR` names the root; without
-it the root is the checkout whose `scripts/tool.sh` starts the tool. The root is resolved with each
+it the root is the checkout top level the tool is given, which `scripts/tool.sh` sets to its own
+checkout and the pre-push hook to the tip's worktree. The root is resolved with each
 link followed and a missing part kept as written. The registry's `models` list enrolls each model by
 repository path with the row kinds it enrolls; `action` is the one kind. Its `rows` list maps one item
 of one enrolled model per row, keyed by `model`, `kind` and `name`. A row holds either `anchors`, a
