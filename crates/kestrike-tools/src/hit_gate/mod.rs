@@ -11,7 +11,7 @@ mod cell;
 mod constants;
 mod documents;
 mod generator;
-mod judgment;
+pub(crate) mod judgment;
 mod number;
 pub(crate) mod parse;
 mod qualification;

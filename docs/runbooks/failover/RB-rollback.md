@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 11 |
+| Revision | 12 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or step 1's comparison fails and the procedure ends there, with the current artifact in place and no command sent; or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -34,6 +34,16 @@ the tick can admit its next restart. The gate's commands carry no halt; a wave t
 [RB-emergency-stop](RB-emergency-stop.md). The check
 compares version numbers only, so it admits builds whose ranges match even where a layout changed under an unchanged
 version.
+
+The check reads the format sets the release holds and no record of the store (`formats` in
+`failover/rollout/gate.rs`), so an `Accepted` rollback does not show that the earlier artifact reads every record
+the store holds. A build's write range holds the versions its writers give a record they originate, and a writer
+that rewrites a record keeps the format the record needs (`FormatSet::current` in `failover/rollout/formats.rs`).
+The volume record is the family where the two differ: a build that reads volume formats 2 to 4 and declares writes
+of 2 to 3 keeps a volume record that names a shard in format 4 when it rewrites it, and the gate admits a rollback
+from that build to an artifact that reads volume formats 2 to 3, whose decoder refuses that record at its length
+check. A build of this revision originates volume formats 2 and 3 alone (the same table), so a store holds a
+format-4 volume record only after another build has written one.
 
 A rollback rewinds nothing: each restart bumps `E`, and the store client's watermark refuses a lower version,
 `(g, E)` or page fence (`storage/store/watermark.rs`). Attempt counters, record versions, coverage fences and

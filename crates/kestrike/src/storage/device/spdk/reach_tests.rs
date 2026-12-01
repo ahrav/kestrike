@@ -140,6 +140,26 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
     assert_eq!(read(&mut disk, memory), Err(RefusalReason::NotVerified));
     assert_eq!(device_commands(&calls()), 0);
     let own = disk.own();
+    let near = [
+        crate::failover::evidence::Pair {
+            key: foreign.key,
+            ..own
+        },
+        crate::failover::evidence::Pair {
+            exhid: foreign.exhid,
+            ..own
+        },
+    ];
+    for pair in near {
+        disk.admit_medium(&Fenced::assumed_for(pair));
+        assert!(disk.medium_withheld(), "{pair:?}");
+        assert_eq!(
+            read(&mut disk, memory),
+            Err(RefusalReason::NotVerified),
+            "{pair:?}"
+        );
+        assert_eq!(device_commands(&calls()), 0, "{pair:?}");
+    }
     let minted = disk
         .single_reach()
         .and_then(|reach| Fenced::single_reach(&reach, own));
@@ -269,6 +289,7 @@ struct Gated {
     unread: Vec<Call>,
     log: Vec<Call>,
     withheld: bool,
+    fenced: bool,
 }
 
 fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::TestPlatform> {
@@ -392,6 +413,7 @@ fn gate_over(falsified: Falsified, index: usize) -> Gated {
         unread,
         log: calls()[before..].to_vec(),
         withheld: volume.table_mut().driver().medium_withheld(),
+        fenced: volume.fenced(),
     }
 }
 
@@ -402,11 +424,13 @@ fn the_single_reach_gate_over_the_native_driver_opens_the_medium_for_the_driver_
         unread,
         log,
         withheld,
+        fenced,
     } = gate_over(Falsified::Nothing, 0);
     assert!(
         !matches!(outcome, crate::storage::MetadataOutcome::Unfenced(_)),
         "{outcome:?}"
     );
+    assert!(fenced, "the gate pass stored its fence value");
     assert!(!withheld, "the gate pass admitted the medium");
     assert!(
         !unread.contains(&Call::Submit),
@@ -443,6 +467,7 @@ fn each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_com
             gate.log
         );
         assert!(gate.withheld, "{falsified:?}: the medium stays withheld");
+        assert!(!gate.fenced, "{falsified:?}: no fence value is stored");
     }
     let bdf = "0000:5d:1c.6";
     let setup = recorded_attach(1, Live::Recorded, bdf);
@@ -474,10 +499,11 @@ fn a_fatal_status_or_a_set_failure_flag_beside_enable_and_ready_leaves_no_statem
         if gate.outcome != MetadataOutcome::Unfenced(GateRefusal::Unsupported)
             || device_commands(&gate.log) != 0
             || !gate.withheld
+            || gate.fenced
         {
             wrong.push(format!(
-                "{falsified:?} under the matching held token: {:?}, medium withheld {}, {:?}",
-                gate.outcome, gate.withheld, gate.log
+                "{falsified:?} under the matching held token: {:?}, medium withheld {}, fenced {}, {:?}",
+                gate.outcome, gate.withheld, gate.fenced, gate.log
             ));
         }
     }
@@ -623,6 +649,19 @@ fn relocked(setup: &Setup, bdf: &str) -> Result<(), std::io::ErrorKind> {
         .map_err(|error| error.kind())
 }
 
+type Probe = std::rc::Rc<std::cell::Cell<Option<Result<(), std::io::ErrorKind>>>>;
+
+fn probe_at_the_next_detach(setup: &Setup, bdf: &str) -> Probe {
+    let locks = setup.host().under_root(std::path::Path::new(DEVICE_LOCKS));
+    let (bdf, probe) = (bdf.to_owned(), Probe::default());
+    let seen = std::rc::Rc::clone(&probe);
+    super::attach_tests::on_detach(Box::new(move || {
+        let tried = DeviceLock::acquire(&locks, &bdf).map(drop);
+        seen.set(Some(tried.map_err(|error| error.kind())));
+    }));
+    probe
+}
+
 #[test]
 fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
     let bdf = "0000:5d:1f.3";
@@ -650,13 +689,25 @@ fn a_stopping_and_a_stopped_driver_keep_the_device_lock_until_the_detach() {
         .unwrap();
     SCRIPT.with_borrow_mut(|script| script.detach.push_back(-libc::ENOMEM));
     let undone = registration_tests::undone(registration);
+    let during = probe_at_the_next_detach(&setup, bdf);
     assert!(!disk.detach(&undone), "the scripted detach is refused");
+    assert_eq!(
+        during.take(),
+        Some(Err(std::io::ErrorKind::WouldBlock)),
+        "the lock is held while the refused native detach runs"
+    );
     assert_eq!(
         relocked(&setup, bdf),
         Err(std::io::ErrorKind::WouldBlock),
         "a refused detach keeps the device lock"
     );
+    let during = probe_at_the_next_detach(&setup, bdf);
     assert!(disk.detach(&undone));
+    assert_eq!(
+        during.take(),
+        Some(Err(std::io::ErrorKind::WouldBlock)),
+        "the lock is held while the native detach runs"
+    );
     assert_eq!(
         relocked(&setup, bdf),
         Ok(()),
