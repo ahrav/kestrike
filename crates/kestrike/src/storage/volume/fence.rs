@@ -372,8 +372,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.now
     }
 
-    pub(crate) fn record_window_open(&self) -> bool {
-        self.metadata_authorized(crate::failover::serving::MetadataKind::CheckpointRoot)
+    pub(crate) fn record_window_open(&mut self) -> bool {
+        let now = self.serving_now();
+        self.metadata_admitted(crate::failover::serving::MetadataKind::CheckpointRoot, now)
     }
 
     #[cfg(test)]

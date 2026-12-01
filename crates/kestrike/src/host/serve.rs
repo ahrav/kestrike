@@ -195,6 +195,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 ) -> Rising {
     let waits = owner.window_basis() == Some(Basis::Record)
         && matches!(owner.readiness(), Readiness::Loaded | Readiness::Replaying);
+    let mut turned = None;
     if owner.readiness().initializing() || waits {
         // `Volume::format` accepts only the `Unformatted` phase, so a refused format ends the bootstrap short of
         // `Live` and an accepted one formats once.
@@ -202,6 +203,7 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             && owner.format().is_err();
         if !refused {
             let now = now_us();
+            turned = Some(now);
             match records {
                 Some(records) => {
                     let read = records.due(owner, now).then(|| records.read(owner, now));
@@ -226,7 +228,9 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         }
     }
     let record = owner.window_basis() == Some(Basis::Record);
-    let closed = |owner: &Owner<'_, 'a, '_, P, D, T>| record && !owner.record_window_open();
+    let closed = |owner: &mut Owner<'_, 'a, '_, P, D, T>| {
+        record && !turned.is_some_and(|now| owner.record_window_open(now))
+    };
     if owner.readiness() == Readiness::Loaded {
         // A loaded record-basis owner can reach `Live` only while its record window is open.
         if closed(owner) {

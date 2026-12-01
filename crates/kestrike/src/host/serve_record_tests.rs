@@ -71,6 +71,24 @@ struct World {
     store: Shared,
     timed: Timed,
     clock: Rc<Cell<u64>>,
+    faults: Rc<Cell<u32>>,
+}
+
+struct Faulting {
+    inner: OwnerClock,
+    faults: Rc<Cell<u32>>,
+}
+
+impl crate::storage::ServingClock for Faulting {
+    fn now_us(&self) -> Option<u64> {
+        match self.faults.get() {
+            0 => self.inner.now_us(),
+            left => {
+                self.faults.set(left - 1);
+                None
+            }
+        }
+    }
 }
 
 impl World {
@@ -88,6 +106,7 @@ impl World {
             store,
             timed,
             clock,
+            faults: Rc::default(),
         }
     }
 
@@ -157,6 +176,10 @@ fn tenure<'a>(
         now: Rc::clone(&world.clock),
     };
     let machine = Machine::gated(bounds, &session, own());
+    let serving = Faulting {
+        inner: serving,
+        faults: Rc::clone(&world.faults),
+    };
     let authority = ServingAuthority::new(bounds, machine, Box::new(serving), session);
     let tenure = Tenure {
         authority,
@@ -648,6 +671,33 @@ fn a_bare_refresh_in_serving_keeps_the_window_bounds_open_or_closed() {
         );
         assert_eq!(owner.authority_report().refusal, expired());
         assert_eq!(owner.authority_state(), State::Serving);
+    });
+}
+
+/// A clock fault observed by `record_window_open` keeps the window closed through the next good sample.
+#[test]
+fn a_clock_fault_seen_by_the_live_gate_closes_the_record_window() {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        assert!(
+            owner.record_window_open(world.now()),
+            "premise: an open window"
+        );
+        world.faults.set(1);
+        assert!(!owner.record_window_open(world.now()), "the faulted sample");
+        assert_eq!(world.faults.get(), 0, "premise: one faulted reading");
+        assert!(
+            !owner.record_window_open(world.now()),
+            "a good sample after the fault finds the window closed"
+        );
+        assert_eq!(
+            owner.authority_report().refusal,
+            Some(AuthorityRefusal::Clock)
+        );
     });
 }
 
@@ -1192,7 +1242,10 @@ fn the_live_view_withdraws_on_a_record_naming_the_holders_volume_when_the_bump_c
         advance(&mut owner, &world, STEP);
         let (start, end, _) = owner.serving_window();
         assert!(start.is_some() && end.is_some(), "premise: window bounds");
-        assert!(owner.record_window_open(), "premise: an open window");
+        assert!(
+            owner.record_window_open(world.now()),
+            "premise: an open window"
+        );
         owner.observe_shard_view(other, Some(&read), None, None, world.now());
         assert_eq!(
             (owner.authority_state(), owner.authority_withdrawal()),
