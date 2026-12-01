@@ -1,5 +1,6 @@
 //! Namespace change notices that an attach's admin polls serve, over the scripted native double.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::ptr::NonNull;
 
@@ -166,7 +167,7 @@ fn a_connect_with_the_option_clear_reads_the_list_and_a_held_read_writes_into_th
             let ctrlr = Scripted::connect(&trid, &opts);
             Scripted::process_admin_completions(ctrlr)
         };
-        assert_eq!(polled, 0, "held {held}");
+        assert_eq!(polled, 1, "held {held}");
         assert_eq!(opts.disable_read_changed_ns_list_log_page, 0, "held {held}");
         assert_eq!(
             SCRIPT.with_borrow(|script| (script.connected_list_option, script.notices)),
@@ -330,7 +331,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
             "{name}"
         );
         assert_eq!(noticed.lookups, [2, 2], "{name}");
-        assert_eq!(noticed.polled, [Answer::Rc(1)], "{name}");
+        assert_eq!(noticed.polled, [Answer::Rc(2)], "{name}");
         assert!(noticed.kept_second, "{name}");
         let first = quiet.log.len() - second_read(1).len();
         assert_eq!(noticed.log[..first], quiet.log[..first], "{name}");
@@ -408,8 +409,9 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
             script.controller.as_mut().unwrap().fr[0] ^= 1;
         }),
     ];
+    let facts_reads: [usize; 17] = [1, 1, 1, 1, 1, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1];
     let mut wrong = Vec::new();
-    for (index, (name, change)) in changes.into_iter().enumerate() {
+    for (index, ((name, change), facts_reads)) in changes.into_iter().zip(facts_reads).enumerate() {
         let bdf = format!("0000:ce:{:02x}.{}", index / 8, index % 8);
         let setup = recorded(DeviceKind::Ebs, &bdf);
         SCRIPT.with_borrow_mut(|script| {
@@ -427,6 +429,10 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
             admin.map(|at| log[at + 1]) == Some(Call::ControllerData),
             log.last() == Some(&Call::Detach),
             log.iter().filter(|&&call| call == Call::Detach).count() == 1,
+            log.iter()
+                .filter(|&&call| call == Call::NamespaceFacts)
+                .count()
+                == facts_reads,
             !log.contains(&Call::AllocQpair),
             notices.served == 1 && notices.list_reads == 0,
             free(&setup, &bdf),
@@ -437,6 +443,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
                 "second read behind the poll",
                 "detach last",
                 "one detach",
+                "facts reads",
                 "no qpair",
                 "one notice, no list read",
                 "address free",
@@ -456,7 +463,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
 type Arm = (
     &'static str,
     fn(fn(&mut Script)),
-    (SpdkAttachError, usize, bool),
+    (SpdkAttachError, &'static [i32], bool),
 );
 
 #[test]
@@ -472,16 +479,20 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         (
             "the first poll reaps the notice alone and the second completes",
             |change| {
-                SCRIPT.with_borrow_mut(|script| {
-                    script.feature_held = true;
-                    script.admin_rc.extend([1, 1, -libc::EIO]);
-                });
+                SCRIPT.with_borrow_mut(|script| script.feature_held = true);
                 notice_at_next_admin_poll(move |script| {
                     change(script);
                     script.feature_held = false;
+                    script.polling = Some(Box::new(|| {
+                        SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::EIO));
+                    }));
                 });
             },
-            (SpdkAttachError::Identity(IdentityPart::Namespace), 2, true),
+            (
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+                &[1, 1],
+                true,
+            ),
         ),
         (
             "the first poll serves the change and the second completes",
@@ -495,7 +506,11 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
                     script.feature_held = false;
                 });
             },
-            (SpdkAttachError::Identity(IdentityPart::Namespace), 2, true),
+            (
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+                &[0, 1],
+                true,
+            ),
         ),
         (
             "the completing second poll serves the change",
@@ -509,7 +524,11 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
                     }));
                 });
             },
-            (SpdkAttachError::Identity(IdentityPart::Namespace), 2, true),
+            (
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+                &[0, 1],
+                true,
+            ),
         ),
         (
             "a failed poll serves the change",
@@ -519,7 +538,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             },
             (
                 SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Poll(-libc::ENXIO)),
-                1,
+                &[-libc::ENXIO],
                 false,
             ),
         ),
@@ -531,7 +550,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             },
             (
                 SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Status(4)),
-                1,
+                &[2],
                 false,
             ),
         ),
@@ -541,7 +560,7 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
                 SCRIPT.with_borrow_mut(|script| script.feature_host_id = *b"another-host-id!");
                 notice_at_next_admin_poll(change);
             },
-            (SpdkAttachError::HostIdMismatch, 1, false),
+            (SpdkAttachError::HostIdMismatch, &[2], false),
         ),
     ];
     for (index, (name, arm, (expected, polls, reread))) in arms.into_iter().enumerate() {
@@ -552,12 +571,18 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let refused = attach_with(&setup, &mut registration, config).err();
-        let (log, notices) = SCRIPT.with_borrow(|script| (calls(), script.notices));
+        let (log, notices, answers) =
+            SCRIPT.with_borrow(|script| (calls(), script.notices, script.answers.clone()));
+        let polled: Vec<Answer> = (answers.iter())
+            .filter(|&&(at, _)| log[at] == Call::Admin)
+            .map(|&(_, answer)| answer)
+            .collect();
+        let polls: Vec<Answer> = polls.iter().map(|&rc| Answer::Rc(rc)).collect();
         let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
         let last_admin = log.iter().rposition(|&call| call == Call::Admin);
         let behind_last = last_admin.map(|at| log[at + 1]) == Some(Call::ControllerData);
         assert_eq!(refused, Some(expected), "{name}: {log:?}");
-        assert_eq!(count(Call::Admin), polls, "{name}: {log:?}");
+        assert_eq!(polled, polls, "{name}: {log:?}");
         assert_eq!(
             count(Call::ControllerData),
             1 + usize::from(reread),
@@ -652,6 +677,21 @@ fn the_spdk_connect_options_with_no_host_identifier_zero_both_identifier_fields(
     unsafe { Spdk::connect_options(&mut opts, None) };
     assert_eq!((opts.host_id, opts.extended_host_id), ([0; 8], [0; 16]));
     assert_eq!(opts.opts_size, size_of_val(&opts));
+}
+
+#[test]
+fn the_double_answers_a_distinct_handle_for_every_namespace_id_and_lookup_position() {
+    SCRIPT.take();
+    script_controller(SERIAL, 9);
+    SCRIPT.with_borrow_mut(|script| script.list_namespaces(&[1, 2], 2));
+    let ctrlr = NonNull::<sys::spdk_nvme_ctrlr>::dangling().as_ptr();
+    // SAFETY: `Scripted::namespace` treats the dangling controller handle as opaque.
+    let lookup = |nsid| unsafe { Scripted::namespace(ctrlr, nsid) }.addr();
+    let mut handles: Vec<usize> = (0..4097).map(|_| lookup(1)).collect();
+    handles.push(lookup(2));
+    let distinct: HashSet<usize> = handles.iter().copied().collect();
+    assert_eq!(distinct.len(), handles.len());
+    assert!(!distinct.contains(&0));
 }
 
 #[test]

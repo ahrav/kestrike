@@ -266,7 +266,7 @@ impl Script {
 
 /// The scripted lookup returns a distinct handle address for each `nsid`.
 pub(super) fn namespace_handle(nsid: u32) -> usize {
-    (1 << 32) + (usize::try_from(nsid).unwrap() << 12)
+    usize::try_from(nsid).unwrap() << 32
 }
 
 /// Logs `call` with the address of the controller, namespace or qpair handle it named.
@@ -593,6 +593,10 @@ unsafe impl Native for Scripted {
             let held = !script.no_namespace && (1..=script.namespace_count).contains(&nsid);
             // Repeated successful lookups of the same `nsid` return distinct handles.
             let earlier = script.lookups.iter().filter(|&&id| id == nsid).count() - 1;
+            assert!(
+                u32::try_from(earlier).is_ok(),
+                "a lookup's position fits 32 bits"
+            );
             let handle = held.then(|| namespace_handle(nsid) + earlier);
             script.looked_up = handle.or(script.looked_up);
             handle
@@ -820,10 +824,12 @@ unsafe impl Native for Scripted {
             }
             run_admin(callback, arg, raw);
         }
+        let served = SCRIPT.with_borrow(|script| script.notices.served);
         if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
             polling();
         }
-        let rc = rc.unwrap_or((reaped + ready.len()) as i32);
+        let noticed = SCRIPT.with_borrow(|script| script.notices.served - served);
+        let rc = rc.unwrap_or((reaped + ready.len()) as i32 + noticed as i32);
         answered(rc, Answer::Rc(rc))
     }
 
