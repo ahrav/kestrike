@@ -405,6 +405,20 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
 }
 
 #[test]
+fn the_usage_text_states_each_byte_limit() {
+    let run = judge(&[]);
+    assert_eq!(run.status.code(), Some(2));
+    let text = stderr(&run);
+    let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+    for limit in [
+        "A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes",
+        "a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1",
+    ] {
+        assert!(flat.contains(limit), "{limit}: {text}");
+    }
+}
+
+#[test]
 fn the_sealed_listing_holds_both_roots() {
     let roots: Vec<String> = super::sealed()
         .into_iter()
