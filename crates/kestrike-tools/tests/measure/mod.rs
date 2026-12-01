@@ -660,29 +660,30 @@ fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
     assert!(text.contains("the path names no regular file"), "{text}");
 }
 
+fn refused_unopened(case: &str, fifo: &Path, command: Command) {
+    let Some(mut opens) = held(case, Opens::watch(fifo)) else {
+        return;
+    };
+    let run = crate::restart::bounded(command, std::time::Duration::from_secs(30));
+    let opened = opens.taken();
+    opens.control(fifo);
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{text}");
+    assert!(run.stdout.is_empty());
+    assert!(text.contains("the path names no regular file"), "{text}");
+    assert_eq!(opened, 0, "the run opened the fifo");
+}
+
 #[test]
 fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
     let scratch = scratch();
     let fifo = fifo(&scratch, "waited.fifo");
     let case = "a_fifo_at_the_workload_path_is_refused_with_no_open_of_it";
-    let Some(mut opens) = held(case, Opens::watch(&fifo)) else {
-        fs::remove_file(&fifo).expect("the fifo is removed");
-        fs::remove_dir(&scratch).expect("the scratch directory is removed");
-        return;
-    };
-    let limit = std::time::Duration::from_secs(30);
-    let started = || crate::restart::bounded(tape_command(&fifo, SEED), limit);
-    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(started));
-    let opened = opens.taken();
-    let control = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| opens.control(&fifo)));
+    let checked = || refused_unopened(case, &fifo, tape_command(&fifo, SEED));
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(checked));
     fs::remove_file(&fifo).expect("the fifo is removed");
     fs::remove_dir(&scratch).expect("the scratch directory is removed");
-    let run = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    control.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    assert_eq!(run.status.code(), Some(1));
-    let text = String::from_utf8_lossy(&run.stderr);
-    assert!(text.contains("the path names no regular file"), "{text}");
-    assert_eq!(opened, 0, "the run opened the fifo");
+    checked.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 }
 
 #[test]
@@ -1675,7 +1676,7 @@ fn a_type_nested_past_the_bound_is_refused_and_the_scan_returns() {
     };
     let within = impls::outside(&nested(64), &types);
     assert_eq!(within, Err("line 1: an impl of Workload".to_owned()));
-    for depth in [66, 10_000] {
+    for depth in [65, 66, 10_000] {
         let past = impls::outside(&nested(depth), &types);
         assert_eq!(
             past,
