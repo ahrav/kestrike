@@ -527,6 +527,20 @@ mod tests {
                 Ok(third.1),
                 "{reach:?}: the next record over a binding of the same instance holds the new execution"
             );
+            let mut latest = client(&store);
+            let older = latest.read::<ShardRecord>(key).unwrap();
+            let mut mover = client(&store);
+            let moving = mover.read::<ShardRecord>(key).unwrap();
+            mover.bump_bound(&moving, binding).unwrap();
+            let newer = latest.read::<ShardRecord>(key).unwrap();
+            assert_eq!(newer.version(), older.version().next().unwrap());
+            let standing = stored(&store);
+            assert_eq!(
+                latest.bump_bound(&older, successor).map(drop),
+                Err(StoreError::Refused(Refusal::Condition)),
+                "{reach:?}: a client that has read a newer version refuses a bump on its older read"
+            );
+            assert_eq!(stored(&store), standing, "{reach:?}");
             let exhausted = ShardRecord {
                 attempts: ATTEMPTS_MAX,
                 ..single
@@ -645,6 +659,46 @@ mod tests {
                     );
                 }
             }
+            let store = seeded();
+            let mut writer = client(&store);
+            let read = writer.read::<ShardRecord>(key).unwrap();
+            store.schedule(Arm::Timeout { commit: true });
+            assert_eq!(
+                writer.bump_bound(&read, binding).map(drop),
+                Err(StoreError::Unknown)
+            );
+            let held = (
+                read.version().next().unwrap(),
+                ShardRecord {
+                    attempts: 3,
+                    binding: Some(binding),
+                    ..single
+                },
+            );
+            let mut rerun = client(&store);
+            let bound_read = rerun.read::<ShardRecord>(key).unwrap();
+            assert_eq!((bound_read.version(), *bound_read.value()), held);
+            store.schedule(Arm::Unavailable);
+            assert_eq!(
+                rerun.bump_bound(&bound_read, binding).map(drop),
+                Err(StoreError::Unknown),
+                "{reach:?}: a rerun over a record that holds the caller's binding yields no witness without its own acknowledged write"
+            );
+            assert_eq!(stored(&store), held, "{reach:?}");
+            let again = rerun.bump_bound(&bound_read, binding).unwrap();
+            let rewritten = (
+                held.0.next().unwrap(),
+                ShardRecord {
+                    attempts: 4,
+                    ..held.1
+                },
+            );
+            assert_eq!(
+                (again.committed().version(), *again.committed().value()),
+                rewritten,
+                "{reach:?}: the rerun's witness holds its own write"
+            );
+            assert_eq!(stored(&store), rewritten, "{reach:?}");
             let store = seeded();
             let (mut first, mut second) = (client(&store), client(&store));
             let (read, stale) = (
