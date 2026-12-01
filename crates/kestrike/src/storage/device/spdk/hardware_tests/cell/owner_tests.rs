@@ -2072,6 +2072,7 @@ fn zeroing_refuses_a_shape_the_storage_admission_refuses_with_nothing_changed() 
     let cut = zero(&mut rig, scratch.path(), &long).unwrap_err();
     assert!(cut.what.starts_with("storage config: "), "{cut:?}");
     assert_eq!(rig.stops, stops);
+    assert!(rig.control().is_none(), "no driver started");
     assert!(rig.media.borrow()[..] == whole[..]);
     let owner = state::read(scratch.path(), state::OWNER).unwrap();
     assert_eq!(owner, Some(file.line()));
@@ -2101,7 +2102,7 @@ fn a_store_cleanup_unlinks_only_records_of_a_retirement_it_began() {
     assert!(!removed.exists());
     assert_eq!(state::read(dir, RETIRING).unwrap(), None);
 
-    let names = ["watermark", "shard-1", "page-1-0.tmp", "notes"];
+    let names = ["watermark", "shard-1", "page-1-0.tmp", "shard-notes"];
     std::fs::create_dir(&store).unwrap();
     for name in names {
         std::fs::write(store.join(name), b"kept").unwrap();
@@ -2109,15 +2110,27 @@ fn a_store_cleanup_unlinks_only_records_of_a_retirement_it_began() {
     let cut = remove_store_with(dir, &free).unwrap_err();
     assert_eq!(
         cut.what,
-        "soak-store holds notes, which is no record of the store"
+        "soak-store holds shard-notes, which is no record of the store"
     );
     assert!(store.is_dir() && !removed.exists());
     for name in names {
         assert_eq!(std::fs::read(store.join(name)).unwrap(), b"kept", "{name}");
     }
-    std::fs::remove_file(store.join("notes")).unwrap();
+    std::fs::remove_file(store.join("shard-notes")).unwrap();
+    std::fs::create_dir(&removed).unwrap();
+    retiring(dir, &store);
+    assert_eq!(remove_store_with(dir, &free).unwrap_err().what, foreign);
+    assert!(
+        removed.is_dir(),
+        "an empty directory at the staging name is kept"
+    );
+    std::fs::remove_dir(&removed).unwrap();
+    state::publish(dir, RETIRING, b"1 1\n").unwrap();
     remove_store_with(dir, &free).unwrap();
     assert!(!store.exists() && !removed.exists());
+    assert_eq!(state::read(dir, RETIRING).unwrap(), None);
+    state::publish(dir, RETIRING, b"1 1\n").unwrap();
+    remove_store_with(dir, &free).unwrap();
     assert_eq!(state::read(dir, RETIRING).unwrap(), None);
 }
 
@@ -2206,13 +2219,14 @@ fn a_close_that_quiesces_on_its_last_allowed_step_stops_the_driver() {
         ops.settle(&mut Vec::new());
         drop(ops);
         let stops = rig.stops;
-        let (ended, rig) = if stopped {
+        let (ended, rig, steps) = if stopped {
             let mut tight = Tight::<1> { sim: rig, steps: 0 };
-            (stop(&mut tight, tenure), tight.sim)
+            (stop(&mut tight, tenure), tight.sim, tight.steps)
         } else {
             let mut tight = Tight::<0> { sim: rig, steps: 0 };
-            (stop(&mut tight, tenure), tight.sim)
+            (stop(&mut tight, tenure), tight.sim, tight.steps)
         };
+        assert_eq!(steps, usize::from(stopped), "no step past the allowance");
         assert_eq!(ended.is_ok(), stopped, "{ended:?}");
         assert_eq!(rig.stops, stops + u32::from(stopped));
         if let Err(cut) = ended {
