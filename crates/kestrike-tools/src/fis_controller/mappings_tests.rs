@@ -92,12 +92,24 @@ fn placed(file: &fs::File, asked: usize, read: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// `members` provides raw metadata values for checking field isolation independently of `version`.
+fn members(metadata: &fs::Metadata) -> [i128; 5] {
+    [
+        i128::from(metadata.len()),
+        i128::from(metadata.mtime()),
+        i128::from(metadata.mtime_nsec()),
+        i128::from(metadata.ctime()),
+        i128::from(metadata.ctime_nsec()),
+    ]
+}
+
 /// `read_closing` checks the open descriptor's metadata before and after reading the bytes.
 /// `read_closing` returns an error if the file size, modification time or change time differs
 /// between the two checks. The descriptor's offset shows that the first check precedes the read
 /// and the second follows it. When size, change time, and whole modification-time seconds match,
 /// `read_closing` rejects a rewrite if the modification-time nanoseconds differ. When size and
 /// modification time match, `read_closing` rejects a rewrite if the change time differs.
+/// Isolation requires equal `ctime()` and `ctime_nsec()` values at both checks.
 #[test]
 fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let scratch = scratch();
@@ -153,36 +165,49 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     );
     assert_eq!(asked, 2);
     let whole = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    for _ in 0..64 {
-        fs::write(&path, EBS).expect("the mappings file is written");
-        let mut asked = 0;
-        let mut checks = Vec::new();
-        let nanos = |file: &fs::File| {
-            asked += 1;
-            placed(file, asked, EBS.len())?;
-            let writer = fs::OpenOptions::new().write(true).open(&path)?;
-            let part = if asked == 1 { 0 } else { 500 };
-            writer.set_modified(whole + Duration::from_millis(part))?;
-            let seen = file.metadata()?;
-            checks.push(seen.clone());
-            Ok(seen)
-        };
-        let got = read_closing(&path, nanos, close).map_err(|error| error.to_string());
-        assert_eq!(
-            got, changed,
-            "the same size and second under other nanoseconds"
-        );
-        let [first, second] = checks.as_slice() else {
-            panic!("the read makes two metadata checks");
-        };
-        assert_eq!(
-            (second.len(), second.mtime()),
-            (first.len(), first.mtime()),
-            "the rewrite keeps the size and the second"
-        );
-        assert_ne!(second.mtime_nsec(), first.mtime_nsec());
-        if (second.ctime(), second.ctime_nsec()) == (first.ctime(), first.ctime_nsec()) {
-            break;
+    let shorter = u64::try_from(EBS.len() - 1).expect("a length fits 64 bits");
+    for (arm, member) in [("size", 0), ("seconds", 1), ("nanoseconds", 2)] {
+        let mut isolated = false;
+        for _ in 0..64 {
+            fs::write(&path, EBS).expect("the mappings file is written");
+            let mut asked = 0;
+            let mut checks = Vec::new();
+            let one = |file: &fs::File| {
+                asked += 1;
+                placed(file, asked, EBS.len())?;
+                let writer = fs::OpenOptions::new().write(true).open(&path)?;
+                if asked == 1 {
+                    writer.set_modified(whole)?;
+                } else if member == 0 {
+                    writer.set_len(shorter)?;
+                    writer.set_modified(whole)?;
+                } else if member == 1 {
+                    writer.set_modified(whole + Duration::from_secs(1))?;
+                } else {
+                    writer.set_modified(whole + Duration::from_millis(500))?;
+                }
+                let seen = file.metadata()?;
+                checks.push(members(&seen));
+                Ok(seen)
+            };
+            let got = read_closing(&path, one, close).map_err(|error| error.to_string());
+            assert_eq!(got, changed, "the {arm} arm: one member changed");
+            let [first, second] = checks.as_slice() else {
+                panic!("the read makes two metadata checks");
+            };
+            let differ: Vec<bool> = first.iter().zip(second).map(|(a, b)| a != b).collect();
+            assert_eq!(
+                differ[..3],
+                [member == 0, member == 1, member == 2],
+                "the {arm} arm changes its member alone of the size and the modification time"
+            );
+            if differ[3..] == [false, false] {
+                isolated = true;
+                break;
+            }
+        }
+        if !isolated {
+            eprintln!("the {arm} arm isolated its member in none of 64 attempts");
         }
     }
     fs::write(&path, EBS).expect("the mappings file is written");
@@ -502,12 +527,12 @@ fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
     .concat();
     assert_eq!(
         refusal(&long),
-        "the mappings record 1 nvme.kind and 1 nvme.pci lines, which is no EBS volume"
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
     );
     let many = [EBS, "nvme.kind=\n".repeat(100_000).as_bytes()].concat();
     assert_eq!(
         refusal(&many),
-        "the mappings record 100001 nvme.kind and 1 nvme.pci lines, which is no EBS volume"
+        "the mappings record 100001 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
     );
     let filled = "x".repeat(256 - "1d0f:8061".len());
     let at = format!("nvme.volume=vol-0123456789abcdef0\nnvme.kind={filled}\nnvme.pci=1d0f:8061\n");
@@ -518,7 +543,7 @@ fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
     );
     assert_eq!(
         refusal(at.replacen("nvme.kind=", "nvme.kind=x", 1).as_bytes()),
-        "the mappings record 1 nvme.kind and 1 nvme.pci lines, which is no EBS volume",
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
         "one byte past 256"
     );
     let wide = format!("{}x", "\u{e9}".repeat(123));
@@ -531,7 +556,7 @@ fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
     );
     assert_eq!(
         refusal(at.replacen("nvme.kind=", "nvme.kind=x", 1).as_bytes()),
-        "the mappings record 1 nvme.kind and 1 nvme.pci lines, which is no EBS volume",
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
         "one byte past 256 in 134 characters"
     );
     let repeated = |kinds: usize| [EBS, "nvme.kind=\n".repeat(kinds - 1).as_bytes()].concat();
@@ -545,8 +570,37 @@ fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
     );
     assert_eq!(
         refusal(&repeated(8)),
-        "the mappings record 8 nvme.kind and 1 nvme.pci lines, which is no EBS volume",
+        "the mappings record 8 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
         "one value past 8"
+    );
+}
+
+/// The refusal reports line counts when `nvme.kind` and `nvme.pci` together exceed eight lines.
+#[test]
+fn a_refusal_past_the_cap_by_pair_lines_states_the_counts_of_the_lines() {
+    let pairs = [
+        b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\n".as_slice(),
+        "nvme.pci=1d0f:8061\n".repeat(8).as_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        refusal(&pairs),
+        "the mappings record 1 nvme.kind and 8 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
+    );
+}
+
+/// The refusal displays `0xff` as U+FFFD in either `nvme.kind` or `nvme.pci`.
+#[test]
+fn a_byte_outside_utf_8_on_a_kind_or_pair_line_is_refused() {
+    let kind = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=e\xffbs\nnvme.pci=1d0f:8061\n";
+    assert_eq!(
+        refusal(kind),
+        "the mappings record kind ['e\u{fffd}bs'] on ['1d0f:8061'], which is no EBS volume"
+    );
+    let pair = b"nvme.volume=vol-0123456789abcdef0\nnvme.kind=ebs\nnvme.pci=1d0f:8061\xff\n";
+    assert_eq!(
+        refusal(pair),
+        "the mappings record kind ['ebs'] on ['1d0f:8061\u{fffd}'], which is no EBS volume"
     );
 }
 
@@ -576,4 +630,34 @@ fn the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs() {
     recorded.sort();
     admitted.sort();
     assert_eq!(admitted, recorded);
+}
+
+const BINDER_MAPPINGS: &str = include_str!("../../../kestrike/src/bind/mappings.rs");
+
+const DATAGRAM: &str = include_str!("../../../kestrike/src/net/datagram.rs");
+
+#[test]
+fn the_reader_s_byte_bound_is_the_binder_s_declared_bound() {
+    let binder = "crates/kestrike/src/bind/mappings.rs";
+    for (source, file, declaration) in [
+        (BINDER_MAPPINGS, binder, "use crate::net::MAX_PEERS;"),
+        (BINDER_MAPPINGS, binder, "const NEXT_HOP_BYTES: u64 = 34;"),
+        (
+            BINDER_MAPPINGS,
+            binder,
+            "pub(crate) const MAPPINGS_BYTES: u64 = MAX_PEERS as u64 * NEXT_HOP_BYTES + (1 << 20);",
+        ),
+        (
+            DATAGRAM,
+            "crates/kestrike/src/net/datagram.rs",
+            "pub const MAX_PEERS: usize = u16::MAX as usize;",
+        ),
+    ] {
+        assert_eq!(
+            source.lines().filter(|line| *line == declaration).count(),
+            1,
+            "{file} holds the line `{declaration}` once"
+        );
+    }
+    assert_eq!(MAPPINGS_BYTES, usize::from(u16::MAX) * 34 + (1 << 20));
 }

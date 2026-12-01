@@ -34,6 +34,9 @@ const LISTED_BYTES: usize = 256;
 /// It returns the value of the first `nvme.volume` line when the read also holds exactly one
 /// `nvme.kind` line and exactly one `nvme.pci` line whose values, compared as text, are a pair of
 /// `VOLUME_ID_BINDINGS`.
+/// The first matching `str::lines` line supplies the volume. A line equal to `nvme.volume` yields
+/// an empty value. A line that holds `nvme.volume=` matches at its first `Text::splitlines` part
+/// whose text ahead of the first `=` is `nvme.volume`, and the value is the rest of that part.
 /// `mappings` is the value of `KESTRIKE_MAPPINGS`.
 /// The file opens with `O_NONBLOCK`, so a FIFO opens at once and the regular-file check refuses it.
 /// The read takes the open descriptor to its end or to one byte past [`MAPPINGS_BYTES`], and the
@@ -51,8 +54,7 @@ const LISTED_BYTES: usize = 256;
 /// values match no `VOLUME_ID_BINDINGS` entry.
 /// `<kinds>` contains the `nvme.kind` values; `<pairs>` contains the `nvme.pci` values.
 /// When the two lists hold more than [`LISTED_VALUES`] values or more than [`LISTED_BYTES`] bytes,
-/// `mapped_volume` reports `the mappings record <k> nvme.kind and <p> nvme.pci lines, which is no
-/// EBS volume`, where `<k>` and `<p>` count the lines.
+/// the diagnostic gives separate line counts for `nvme.kind` and `nvme.pci`.
 pub fn mapped_volume(mappings: Option<&OsStr>) -> Result<Text, Rejected> {
     let Some(path) = mappings.filter(|path| !path.is_empty()) else {
         return Err(Rejected::new(Text::from(
@@ -126,7 +128,7 @@ fn record(data: &[u8]) -> Result<Text, Rejected> {
                 kinds.len(),
                 " nvme.kind and ",
                 pairs.len(),
-                " nvme.pci lines, which is no EBS volume"
+                " nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
             )));
         }
         return Err(Rejected::new(text!(
@@ -165,6 +167,8 @@ fn read_closing(
 /// and after the second. It refuses the read as changed if the two reads differ in length or in
 /// a byte, if size, mtime, or ctime differs between the two metadata reads, or if the read holds
 /// fewer bytes than the lesser of the reported size and one byte past `MAPPINGS_BYTES`.
+/// A ctime change alone refuses the read even where the file's bytes stay the same; an unlink of
+/// the path, or a rename of another file over it, during the read can move the open file's ctime.
 /// The bytes are one version when the writer publishes a new file by rename.
 fn contents<S: Read + Seek>(
     file: &mut S,
