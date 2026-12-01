@@ -3893,6 +3893,26 @@ fn factless(_: u64) -> Option<crate::storage::AttachFacts> {
     None
 }
 
+fn bounded(capacity: u64) -> Option<crate::storage::AttachFacts> {
+    use crate::storage::device::identify_fixture::{EBS, Fields, facts_sized};
+    let limits = crate::storage::TransferLimits {
+        namespace_max: BUFFER_BYTES,
+        boundary: 0,
+        command: BUFFER_BYTES,
+    };
+    let fields = Fields {
+        awupf: 0,
+        nsfeat: 0x02,
+        nawupf: 7,
+        nabo: 132,
+        nabspf: u16::MAX,
+        vendor: None,
+        limits,
+        ..EBS
+    };
+    Some(facts_sized(fields, capacity / 512))
+}
+
 fn volatile(capacity: u64) -> Option<crate::storage::AttachFacts> {
     use crate::storage::device::identify_fixture::{EBS, Fields, facts_sized};
     let limits = crate::storage::TransferLimits {
@@ -3931,6 +3951,7 @@ fn a_zeroing_refuses_a_driver_that_reports_a_volatile_write_cache() {
             "profile Ineligible(VolatileWriteCache)",
         ),
         (factless, "profile NoAttachFacts"),
+        (bounded, "area Unqualified { block: 16 }"),
     ] {
         state::publish(dir, state::OWNER, b"another form\n").unwrap();
         rig.facts = Some(facts);
