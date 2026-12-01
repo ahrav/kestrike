@@ -336,13 +336,20 @@ pub enum Check {
     /// Step 5: Report #1 refuses the own pair as the holder of a type-2 reservation among recorded registrants. An
     /// observed refusal requests the flip; [`NotSole::Unreadable`] holds (DEVICE-FAILURE-HOLD).
     NotHolding(NotSole),
-    /// Step 5 or 8: the Report counts more registrants than `N_reg`, a bound below `MAX_REGISTRANTS`, and the pairs
-    /// of the volume record it was judged against, the step-1 record or the record `admit` reread after the Report,
-    /// with the own pair account for every listed pair and the count, so the Report is
-    /// no observation; holds (DEVICE-FAILURE-HOLD). A production restart, whose reservation limits equal `N_reg` as
-    /// attach requires, reaches it at Report #1 for a count of `N_reg + 1` with the own pair holding
-    /// (FULL-ABOVE-HOLDS). The parser refuses every other such count first, with the flip, as `NotHolding(Excess)`
-    /// after Report #1 and `NotSole(Excess)` after Report #2.
+    /// A Report that is no observation; holds (DEVICE-FAILURE-HOLD). Two judgments reach it.
+    ///
+    /// Step 5 or 8, under reservation limits wider than `N_reg` and a bound below `MAX_REGISTRANTS`: the Report
+    /// counts more registrants than `N_reg`, and the pairs admitted under the volume record it was judged against,
+    /// the step-1 record or the record `admit` reread after the Report, with the own pair account for every listed
+    /// pair and the count (the over-bound rule of `Report::verdict`).
+    ///
+    /// Step 5, under limits equal to `N_reg`, as attach requires, at any `N_reg` (FULL-ABOVE-HOLDS): Report #1
+    /// counts `N_reg + 1`, the own pair holds, and every other row is a recorded pair or a registration under an
+    /// ended attach's key. [`Restart::above`] judges that Report under [`Bounds::one_above`], where its count stands
+    /// within the bound and each row is judged by its pair alone: a recorded pair listed on two controllers beside
+    /// the own holder refuses here as well. Under those limits the parser refuses a count of `N_reg + 2` or more at
+    /// Report #1, and every count above `N_reg` at Report #2, before it reads a row, as `NotHolding(Excess)` and
+    /// `NotSole(Excess)`.
     Unobserved,
     /// Step 6: the bump returned no acknowledged success; holds (DEVICE-FAILURE-HOLD).
     Bump(StoreError),
@@ -914,13 +921,15 @@ impl Restart<'_> {
 
     /// FULL-ABOVE-HOLDS: the refusal of a Report #1 that counts `N_reg + 1` rows with no own Register beside them
     /// ([`Room::Above`]). [`Restart::admit`] judges it under the bounds with `N_reg` one higher
-    /// ([`Bounds::one_above`]), with its volume reread and every check it makes of a Report #1: an unrecorded holder
-    /// refuses `ForeignHolder` and an unknown registrant `ForeignRegistrant`, each with the flip, and nobody holding
-    /// among admitted registrants refuses `Unheld`. A Report the lineage arm would take, a recorded holder of another
-    /// host with every other row admitted, refuses [`Lineage::Full`], which holds with no flip: the own Register has
-    /// no room. A Report the judgment would admit for the self preempt, the own pair holding with every other row
-    /// admitted, refuses [`Check::Unobserved`], which holds with no flip: the rerun takes the self preempt once the
-    /// table counts `N_reg`.
+    /// ([`Bounds::one_above`]), with its volume reread and every check it makes of a Report #1. An unknown registrant
+    /// refuses by the first check of `Report::verdict` that applies: `ReservationType` under no type-2 reservation,
+    /// `ForeignHolder` beside a holder other than the own pair, and `ForeignRegistrant` beside the own pair holding or
+    /// beside nobody holding. An unrecorded holder refuses `ForeignHolder`. Each of those requests the flip. Nobody
+    /// holding among admitted registrants refuses `Unheld`. A Report the lineage arm would take, a recorded holder of
+    /// another host with every other row admitted, refuses [`Lineage::Full`], which holds with no flip: the own
+    /// Register has no room. A Report the judgment would admit for the self preempt, the own pair holding with every
+    /// other row admitted, refuses [`Check::Unobserved`], which holds with no flip: the rerun takes the self preempt
+    /// once the table counts `N_reg`.
     fn above<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
