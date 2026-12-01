@@ -2114,15 +2114,18 @@ impl Context {
         if self.crc.checksum(&bytes[start..]) != verified.chunk_crc(0) {
             return Err(UnitDamage::Chunk { unit });
         }
-        let mut gathered = [0; UNIT_LEN];
+        let gathered: [u8; UNIT_LEN];
         let payload = match self.write {
             BlockWrite::Atomic => &bytes[start..],
             BlockWrite::Sealed => {
                 if !sector::stamped(bytes, self.checkpoint.write(unit)) {
                     return Err(UnitDamage::Chunk { unit });
                 }
-                gathered.copy_from_slice(bytes);
-                sector::gather(&mut gathered, start);
+                let Ok(mut whole) = <[u8; UNIT_LEN]>::try_from(bytes) else {
+                    return Err(UnitDamage::Chunk { unit });
+                };
+                sector::gather(&mut whole, start);
+                gathered = whole;
                 &gathered[start..]
             }
         };
