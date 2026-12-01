@@ -119,8 +119,9 @@ extern "C" fn record_sigterm_handler(_: libc::c_int) {
     let _ = AT_SIGPIPE.compare_exchange(UNSET, handler, Ordering::Relaxed, Ordering::Relaxed);
 }
 
-fn recording_at_sigpipe() -> MaybeUninit<libc::sigaction> {
+fn recording_at_sigpipe() -> (MaybeUninit<libc::sigaction>, MaybeUninit<libc::sigset_t>) {
     let mut previous = MaybeUninit::<libc::sigaction>::zeroed();
+    let mut mask = MaybeUninit::<libc::sigset_t>::zeroed();
     // SAFETY: the handler calls `sigaction` and performs one atomic store, both async-signal-safe; `action`
     // is a zeroed `sigaction` filled before the call, and `previous` is writable storage for one `sigaction`.
     unsafe {
@@ -133,13 +134,29 @@ fn recording_at_sigpipe() -> MaybeUninit<libc::sigaction> {
             0
         );
     }
-    previous
+    // SAFETY: `pipe` is a zeroed `sigset_t` that `sigemptyset` and `sigaddset` fill before the call, and
+    // `mask` is writable storage for one `sigset_t`.
+    unsafe {
+        let mut pipe: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut pipe);
+        libc::sigaddset(&mut pipe, libc::SIGPIPE);
+        assert_eq!(
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &pipe, mask.as_mut_ptr()),
+            0
+        );
+    }
+    (previous, mask)
 }
 
-fn set_sigpipe(action: &MaybeUninit<libc::sigaction>) {
+fn set_sigpipe(action: &MaybeUninit<libc::sigaction>, mask: &MaybeUninit<libc::sigset_t>) {
     // SAFETY: `action` is the storage `sigaction` filled for SIGPIPE, and a null old action is valid.
     assert_eq!(
         unsafe { libc::sigaction(libc::SIGPIPE, action.as_ptr(), std::ptr::null_mut()) },
+        0
+    );
+    // SAFETY: `mask` is the storage `pthread_sigmask` filled on this thread, and a null old mask is valid.
+    assert_eq!(
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, mask.as_ptr(), std::ptr::null_mut()) },
         0
     );
 }
@@ -339,8 +356,9 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
         let (reader, gone) = std::io::pipe().unwrap();
         drop(reader);
         for (target, errno) in [(full.as_fd(), libc::ENOSPC), (gone.as_fd(), libc::EPIPE)] {
-            // A write to a pipe whose read end is closed raises SIGPIPE on the writing thread, so
-            // `record_sigterm_handler` runs inside the start's write of its line.
+            // A write to a pipe whose read end is closed raises SIGPIPE on the writing thread, which
+            // `recording_at_sigpipe` unblocks there, so `record_sigterm_handler` runs inside the
+            // start's write of its line.
             let piped = (errno == libc::EPIPE).then(recording_at_sigpipe);
             let started = on_standard_error(target, || {
                 let refusal = std::io::stderr()
@@ -351,8 +369,8 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
                 (refusal, Serving::start(LIMIT))
             });
             let at_write = AT_SIGPIPE.load(Ordering::Relaxed);
-            if let Some(previous) = &piped {
-                set_sigpipe(previous);
+            if let Some((action, mask)) = &piped {
+                set_sigpipe(action, mask);
             }
             let (refusal, serving) = started.unwrap_or_else(|panic| {
                 panic!(
