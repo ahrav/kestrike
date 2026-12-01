@@ -79,6 +79,8 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
     } = recorded(&host, &lock)?;
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
+    let mut out = Output::of(std::io::stdout().as_fd())
+        .map_err(|error| format!("standard output: {error}"))?;
     let provenance = Provenance {
         instance: &instance,
         boot: &boot,
@@ -102,7 +104,6 @@ pub fn device_acceptance(mappings: &Path, allow_no_iommu: bool) -> Result<Judged
         Ok(registration) => registration,
         Err(error) => return Err(released(format!("registration: {error:?}"), arena)),
     };
-    let mut out = std::io::stdout().lock();
     let mut stepped = step::<Spdk>(
         &host,
         &lock,
@@ -150,7 +151,7 @@ pub(super) fn step<N: Native>(
         Ok(disk) => disk,
         Err(SpdkAttachError::Unsupplied(record)) => {
             let printed =
-                moved(&record, nvme).and_then(|()| printed(out, &record.report(provenance)));
+                moved(&record, nvme).and_then(|()| print(out, &record.report(provenance)));
             return Ok(refused(printed));
         }
         Err(SpdkAttachError::Authority(AdmissionError::Binding)) => {
@@ -158,7 +159,7 @@ pub(super) fn step<N: Native>(
         }
         Err(SpdkAttachError::Mappings) => return Ok(refused(Err(UNREAD.to_owned()))),
         Err(error) => {
-            let printed = printed(out, &format_args!("kestrike-soak: attach: {error}"));
+            let printed = print(out, &format_args!("kestrike-soak: attach: {error}"));
             return Ok(refused(printed));
         }
     };
@@ -168,7 +169,7 @@ pub(super) fn step<N: Native>(
     } else {
         Judged::Refused
     };
-    let printed = moved(record, nvme).and_then(|()| printed(out, &record.report(provenance)));
+    let printed = moved(record, nvme).and_then(|()| print(out, &record.report(provenance)));
     let watchdog = disk
         .stop(registration, SMOKE.patience)
         .map_err(|error| match &printed {
@@ -248,9 +249,29 @@ pub(super) trait Sink: Write {
     fn ready(&mut self, patience: Duration) -> std::io::Result<bool>;
 }
 
-impl Sink for std::io::StdoutLock<'_> {
+/// `Output` writes to a duplicate of the descriptor given to [`Output::of`], so the step's writes bypass the
+/// standard stream's line buffer.
+pub(super) struct Output(std::fs::File);
+
+impl Output {
+    pub(super) fn of(sink: BorrowedFd<'_>) -> std::io::Result<Self> {
+        sink.try_clone_to_owned().map(|owned| Self(owned.into()))
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Sink for Output {
     fn ready(&mut self, patience: Duration) -> std::io::Result<bool> {
-        writable(self.as_fd(), patience)
+        writable(self.0.as_fd(), patience)
     }
 }
 
@@ -267,15 +288,33 @@ pub(super) fn writable(sink: BorrowedFd<'_>, patience: Duration) -> std::io::Res
     }
 }
 
-fn printed(out: &mut dyn Sink, text: &dyn Display) -> Result<(), String> {
+fn print(out: &mut dyn Sink, text: &dyn Display) -> Result<(), String> {
+    printed(out, text, SMOKE.patience)
+}
+
+pub(super) fn printed(
+    out: &mut dyn Sink,
+    text: &dyn Display,
+    patience: Duration,
+) -> Result<(), String> {
     let output = |error: std::io::Error| format!("standard output: {error}");
-    if !out.ready(SMOKE.patience).map_err(output)? {
-        return Err(format!(
-            "standard output: no room for a write within {:?}",
-            SMOKE.patience
-        ));
+    let record = format!("{text}\n");
+    let (waiting, mut left) = (Instant::now(), record.as_bytes());
+    while !left.is_empty() {
+        let room = out
+            .ready(patience.saturating_sub(waiting.elapsed()))
+            .map_err(output)?;
+        if !room {
+            return Err(format!(
+                "standard output: no room for a write within {patience:?}"
+            ));
+        }
+        match out.write(&left[..left.len().min(libc::PIPE_BUF)]) {
+            Ok(0) => return Err(output(std::io::ErrorKind::WriteZero.into())),
+            Ok(taken) => left = &left[taken..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(output(error)),
+        }
     }
-    out.write_all(format!("{text}\n").as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(output)
+    out.flush().map_err(output)
 }
