@@ -2524,6 +2524,28 @@ fn steps_begun(control: &SimControl) -> usize {
 }
 
 #[test]
+fn a_running_device_set_running_again_ends_no_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    assert_eq!(steps_begun(&run.control), 1);
+    run.control.set_halted(false);
+    assert!(
+        !run.control.events().contains(&Event::Flushed),
+        "a device that was running ends its step on a turn\n{}",
+        run.control.describe()
+    );
+    run.pick();
+    assert!(run.delivered.is_empty(), "{}", run.control.describe());
+    run.control.tick(0);
+    assert!(run.control.events().contains(&Event::Flushed));
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.assert_gate();
+}
+
+#[test]
 fn a_landing_too_large_for_the_journal_takes_an_execution_number_and_its_flush_step() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 10, 4096);

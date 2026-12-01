@@ -2479,12 +2479,14 @@ impl SimControl {
         self.0.borrow().rng.clone().next_u64()
     }
 
-    /// When the device is running and has a cache after the call, it checks whether to end a flush step before checking whether to begin one at the device clock.
     pub(crate) fn set_halted(&self, halted: bool) {
         let mut core = self.0.borrow_mut();
+        let resumed = core.halted && !halted;
         core.halted = halted;
-        let now = core.now;
-        core.settle(now);
+        if resumed {
+            let now = core.now;
+            core.settle(now);
+        }
     }
 
     /// Makes every later submit fail `DeviceGone`; commands already accepted stay outstanding.
