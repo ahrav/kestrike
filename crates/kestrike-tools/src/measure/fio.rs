@@ -550,7 +550,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             return Err(Refusal::Runtime(job.name));
         }
         let count = integer(members, field, &path)? * 1000;
-        if count * 100 > rate * 101 * runtime {
+        // A bound past `u128::MAX` is above every count.
+        let bound = rate.checked_mul(101).and_then(|by| by.checked_mul(runtime));
+        if bound.is_some_and(|bound| count * 100 > bound) {
             return Err(Refusal::OverRate(job.name, count / runtime, rate, unit));
         }
     }

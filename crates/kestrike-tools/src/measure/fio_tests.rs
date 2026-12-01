@@ -986,3 +986,60 @@ fn a_split_whose_tail_can_force_over_1_in_100_of_a_pass_is_refused_by_both_words
     assert_eq!(fit(&trial), Ok(()));
     assert_eq!(fit(&made()), Ok(()));
 }
+
+fn output_of(workload: &Workload) -> String {
+    let span = (u128::from(workload.volume_gib()) << 30).to_string();
+    let mut text = OUTPUT.to_owned();
+    for (from, to) in [
+        (
+            "\"size\" : \"1073741824\"",
+            format!("\"size\" : \"{span}\""),
+        ),
+        (
+            "\"io_bytes\" : 1073741824",
+            format!("\"io_bytes\" : {span}"),
+        ),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from} stands once");
+        text = text.replacen(from, &to, 1);
+    }
+    for job in jobs(workload) {
+        let name = format!("\"jobname\" : \"{}\"", job.name());
+        let at = text.find(&name).expect("the job stands");
+        let open = "\"job options\" : {\n";
+        let start = text[at..].find(open).expect("the job's options") + at + open.len();
+        let end = text[start..].find("\n      }").expect("the options end") + start;
+        let options: Vec<String> = job
+            .options()
+            .iter()
+            .map(|(key, value)| format!("        \"{key}\" : \"{value}\""))
+            .collect();
+        text.replace_range(start..end, &options.join(",\n"));
+    }
+    text
+}
+
+#[test]
+fn a_rated_job_whose_rate_times_its_runtime_passes_u128_is_within_its_rate() {
+    let workload = workload_with(&[
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 9007199254740992",
+        ),
+        ("[4096, 1048576]", "[4096, 9007199254740992]"),
+        ("\"volume_gib\": 1", "\"volume_gib\": 8589934592"),
+        (
+            "\"requests_per_second\": 3",
+            "\"requests_per_second\": 1000000",
+        ),
+    ]);
+    assert_eq!(output_of(&made()), OUTPUT);
+    let output = output_of(&workload);
+    let derived = judge(&workload, output.as_bytes());
+    assert!(derived.is_ok(), "{derived:?}");
+    let runtime = u128::from(u64::MAX);
+    let long = rated_job(&output, "read", "read", "io_bytes", 6_291_456, runtime);
+    assert_ne!(long, output);
+    let judged = judge(&workload, long.as_bytes());
+    assert!(judged.is_ok(), "{judged:?}");
+}
