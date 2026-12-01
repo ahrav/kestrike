@@ -189,9 +189,10 @@
   A kept entry stays until its shard's record changes or, where its host's live attach of the record's active
   volume is what keeps it, until that attach ends or the loop reads the host lost: the release counts a host it
   reads lost as holding no live attach (`Reconciler::release`, with the loss evidence of `Tick::lost` in
-  `failover/zone_loop/actuate.rs`). An entry kept beside a shard record of single reach stays whatever its host
-  reads, since the release refuses it on every turn. No operator act of this runbook moves any of these, so the part of this
+  `failover/zone_loop/actuate.rs`). No operator act of this runbook moves any of the three, so the part of this
   raise that passes a kept entry stands as long: this raise is irreversible as every raise of this step is.
+  An entry kept beside a shard record of single reach stays whatever its host reads, since the release refuses
+  it on every turn, and no operator act of this runbook moves it.
   This step takes no smaller value, because the operator cannot fix which shards a smaller one admits. Each tick
   the plan takes the shards that have no census entry in its own order: a fresh need first, then the longer
   `exposure_us`, then the owner with more shards that lack a live named standby, then the lower shard number.
