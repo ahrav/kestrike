@@ -2,7 +2,7 @@
 //!
 //! A write is covered once a flush step that began after the write executed has ended; until then it is uncovered, posted or not.
 //! The cache numbers writes in execution order. A step covers every write numbered below the write count at the step's start.
-//! Writes leave the journal oldest first. A completed step removes the writes it covers. If an incoming preimage exceeds the remaining space, the cache writes back the oldest entry, making that write durable.
+//! Writes leave the journal oldest first. A completed step removes the writes it covers. If an incoming preimage exceeds the remaining space, the cache writes back every record of the oldest write, making that write durable.
 //! Every write numbered below the durable mark is covered or written back; every later one stands in the journal.
 //! The journal's records and preimage bytes are reserved when the cache is built and stay within the setting's capacity.
 
@@ -95,14 +95,22 @@ impl Cache {
         number < self.covered
     }
 
+    /// Writes back every record of the oldest write when `len` more preimage bytes exceed the journal's space, and returns that write's token.
+    /// Matching both token and acceptance ordinal keeps each write's consecutive journal records together during writeback.
     pub(super) fn write_back_for(&mut self, len: usize) -> Option<CommandToken> {
         if self.preimages.len() + len <= self.setting.journal_bytes {
             return None;
         }
-        let (number, oldest) = self.journal.pop_front()?;
-        self.preimages.drain(..oldest.len);
-        self.kept.drain(..oldest.len);
-        self.durable = self.durable.max(number + 1);
+        let &(_, oldest) = self.journal.front()?;
+        while let Some(&(number, record)) = self.journal.front() {
+            if (record.token, record.ordinal) != (oldest.token, oldest.ordinal) {
+                break;
+            }
+            self.journal.pop_front();
+            self.preimages.drain(..record.len);
+            self.kept.drain(..record.len);
+            self.durable = self.durable.max(number + 1);
+        }
         Some(oldest.token)
     }
 

@@ -1,12 +1,12 @@
-//! The tests exercise the volatile write cache and power cuts directly on `SimDisk`. `Bare` and `Hiding` share `NVME` attach facts, which report no cache; `Reporting` and `Early` share `CD02` attach facts, which report one.
+//! The tests exercise the volatile write cache and power cuts directly on `SimDisk`. `Bare` and `Hiding` attach the `NVME_CD01` fixture, whose facts report no cache; `Reporting` and `Early` attach the `HDD_CD02` fixture, whose facts report one.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use super::super::test_platform::TestPlatform;
-use super::identify::{AttachFacts, IdentifyRaw, IdentifySnapshot, TransferLimits};
-use super::identify_fixture::{EBS, Fields, SERIAL, facts_sized};
+use super::identify::{AttachFacts, IdentifyRaw, IdentifySnapshot};
+use super::identify_fixture::{EBS, HDD_CD02, NVME_CD01, facts_sized};
 use super::sim::{
     CacheSetting, Cut, DAMAGE_XOR, Delivery, Effect, Event, Fault, Media, Mode, Omission,
     QuiesceMode, REPORTED, Report, SCRIPT, SimConfig, SimControl, SimDisk, Stage, StatusForm,
@@ -21,40 +21,6 @@ use crate::storage::seeded::SplitMix64;
 
 const CAPACITY: u64 = 1 << 20;
 const SEEDS: u64 = 32;
-
-const NVME: Fields = Fields {
-    vid: 0x1d0f,
-    serial: SERIAL,
-    model: "Amazon EC2 NVMe Instance Storage",
-    mdts: 6,
-    ctratt: 0,
-    oncs: 0,
-    vwc: 0,
-    awun: 0,
-    awupf: 0,
-    nsfeat: 0,
-    lbads: 9,
-    nawun: 0,
-    nawupf: 0,
-    nabo: 0,
-    nabspf: 0,
-    vendor: None,
-    limits: TransferLimits {
-        namespace_max: 131_072,
-        boundary: 0,
-        command: 131_072,
-    },
-};
-
-const CD02: Fields = Fields {
-    vwc: 1,
-    limits: TransferLimits {
-        namespace_max: 262_144,
-        boundary: 0,
-        command: 262_144,
-    },
-    ..NVME
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -99,8 +65,8 @@ fn shaped(
     };
     let fields = match kind {
         Kind::Qualified | Kind::HidingQualified => EBS,
-        Kind::Bare | Kind::Hiding => NVME,
-        Kind::Reporting | Kind::Early => CD02,
+        Kind::Bare | Kind::Hiding => NVME_CD01,
+        Kind::Reporting | Kind::Early => HDD_CD02,
     };
     let (disk, control) = sim_attached(config, store, facts_sized(fields, CAPACITY / 512));
     let delivery = match kind {
@@ -125,9 +91,8 @@ fn seeded() -> Vec<u8> {
 }
 
 /// A control byte in the model text makes the Identify decode refuse the page.
-/// The model patch preserves the `CD02` cache bit at controller byte 525.
 fn malformed_cd02() -> AttachFacts {
-    let mut facts = facts_sized(CD02, CAPACITY / 512);
+    let mut facts = facts_sized(HDD_CD02, CAPACITY / 512);
     let raw = facts.identify.raw();
     let (mut controller, namespace) = (Box::new(*raw.controller()), Box::new(*raw.namespace()));
     let mut model = b"Amazon EC2 NVMe\x07".to_vec();
@@ -135,7 +100,7 @@ fn malformed_cd02() -> AttachFacts {
     controller[24..64].copy_from_slice(&model);
     facts.identify = IdentifySnapshot::new(
         IdentifyRaw::from_parts(raw.record().nsid, controller, namespace),
-        CD02.limits,
+        HDD_CD02.limits,
     );
     facts
 }
@@ -1560,10 +1525,11 @@ fn a_write_that_moves_no_bytes_leaves_the_journal_empty() {
     let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
     run.write(1, block(0));
     run.control
-        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0004)));
+        .fault(token(1), Fault::Status(DeviceStatus::Nvme(0x0001)));
     run.control.post(token(1));
     run.pick();
     assert_eq!(run.delivered, tokens(&[1]));
+    assert_eq!(run.statuses, [Classification::Success]);
     run.control.set_cache(CacheSetting {
         delivery: Delivery::Hidden,
         ..REPORTED
@@ -1766,6 +1732,29 @@ fn a_failed_status_takes_no_execution_number_and_begins_no_step() {
 }
 
 #[test]
+fn a_torn_or_short_write_that_moves_no_bytes_takes_no_execution_number() {
+    let arena = arena();
+    for fault in [Fault::TornWrite { sectors: 0 }, Fault::Short { units: 0 }] {
+        let mut run = Run::new(
+            &arena,
+            Kind::Reporting,
+            REPORTED.cost,
+            REPORTED.journal_bytes,
+        );
+        run.write(1, block(0));
+        run.control.fault(token(1), fault);
+        run.control.post(token(1));
+        run.control.tick(0);
+        assert!(
+            !run.control.events().contains(&Event::FlushBegan),
+            "{fault:?} begins no step\n{}",
+            run.control.describe()
+        );
+        assert_eq!(run.control.next_due(), None, "{fault:?}");
+    }
+}
+
+#[test]
 fn a_device_with_a_malformed_page_and_its_cache_bit_set_gates_a_success() {
     let arena = arena();
     let config = SimConfig {
@@ -1812,6 +1801,48 @@ fn the_runs_of_one_landing_fit_the_journal_together() {
         journaled += run.control.cut(seed).sectors.len();
     }
     assert!(journaled > 0);
+}
+
+#[test]
+fn a_landing_that_a_later_write_writes_back_keeps_every_run() {
+    let arena = arena();
+    let seeded = seeded();
+    let old = &seeded[LEN as usize..2 * LEN as usize];
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, LEN as usize);
+        run.write(2, block(1));
+        run.control
+            .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+        run.control.execute(token(2));
+        assert!(
+            !(run.control.events()).contains(&Event::WrittenBack(token(2))),
+            "the landing's runs fit the journal together"
+        );
+        let landed = run.control.device(LEN as usize, LEN as usize);
+        let changed: Vec<bool> = (landed.chunks(SECTOR).zip(old.chunks(SECTOR)))
+            .map(|(new, old)| new != old)
+            .collect();
+        let runs = usize::from(changed[0])
+            + (changed.windows(2))
+                .filter(|pair| !pair[0] && pair[1])
+                .count();
+        assert!(runs > 1, "the landing changes {runs} runs of sectors");
+        run.write(3, DeviceRange::new(3 * u64::from(LEN), 8192).unwrap());
+        run.control.post(token(3));
+        let written_back = (run.control.events().iter())
+            .filter(|event| **event == Event::WrittenBack(token(2)))
+            .count();
+        let described = run.control.describe();
+        let cut = run.control.cut(seed);
+        assert!(
+            run.control.device(LEN as usize, LEN as usize) == landed,
+            "seed {seed}: the cut keeps every run of the written-back landing: {cut:?}"
+        );
+        assert_eq!(
+            written_back, 1,
+            "the write that fills the journal writes the landing back once\n{described}"
+        );
+    }
 }
 
 #[test]

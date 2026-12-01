@@ -1242,8 +1242,8 @@ impl Core {
         let command = &self.pending[at];
         let (op, token) = (command.op, command.token);
         let taken = match op {
-            Operation::Write => self.take_write(at, len),
-            Operation::Read => None,
+            Operation::Write if len > 0 => self.take_write(at, len),
+            Operation::Write | Operation::Read => None,
         };
         self.move_bytes(at, len, flip);
         let (number, spilled) = taken?;
