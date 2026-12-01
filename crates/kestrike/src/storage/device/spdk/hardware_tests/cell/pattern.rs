@@ -112,15 +112,18 @@ impl Pattern {
         }
     }
 
-    pub(crate) fn intact(&self, key: u64, version: u64, bytes: &[u8]) -> bool {
+    pub(crate) fn length(&self, key: u64) -> usize {
         let class = self.classes[self.class(key)];
-        bytes.len() == class.metadata + class.body
+        class.metadata + class.body
+    }
+
+    pub(crate) fn intact(&self, key: u64, version: u64, bytes: &[u8]) -> bool {
+        bytes.len() == self.length(key)
             && super::ops::Pattern::new(self.seed, key, version).matches(bytes)
     }
 
     pub(crate) fn content(&self, key: u64, version: u64) -> Vec<u8> {
-        let class = self.classes[self.class(key)];
-        content(self.seed, key, version, class.metadata + class.body)
+        content(self.seed, key, version, self.length(key))
     }
 
     /// `acts` orders all base-version fills before any invalidation or second fill. Both passes visit keys in ascending order.

@@ -1099,7 +1099,7 @@ fn a_hit_is_intact_only_at_its_class_length_and_a_class_past_one_gib_is_refused(
     for bytes in [short, &long[..]] {
         let answer = Answer::hit(&pattern, key, 1, bytes, Some(0));
         assert!(
-            matches!(answer, Answer::Hit { intact: false, .. }),
+            matches!(&answer, Answer::Hit(hit) if !hit.intact()),
             "{}",
             bytes.len()
         );
@@ -1473,4 +1473,62 @@ fn a_former_acknowledgment_behind_the_mark_fails_rule_6_and_one_ahead_of_it_pass
     };
     assert_eq!(marked(4).successor(), Ok(Err(Six::Late)));
     assert_eq!(marked(5).successor(), Ok(Ok(())));
+}
+
+#[test]
+fn a_hit_is_judged_only_in_its_own_slot_under_the_cases_seed_and_class_length() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 4); KEYS as usize],
+    ));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let plain = Scene {
+        pattern: &pattern,
+        ledger: &first,
+        open: &warm,
+        clean: false,
+        event: Event::Plain,
+        peer: None,
+        boundary: None,
+    };
+    let sweep: Vec<Answer> = (0..KEYS).map(|key| hit(&pattern, key, 1)).collect();
+    assert_eq!(plain.judged(&sweep), Ok(None));
+    assert!(matches!(&sweep[5], Answer::Hit(hit) if (hit.version(), hit.at_us()) == (1, Some(0))));
+    let mut swapped = sweep.clone();
+    swapped.swap(0, 1);
+    assert!(
+        plain.judged(&swapped).is_err(),
+        "two intact hits transposed"
+    );
+    let records = Case {
+        pattern: &pattern,
+        ledger: &first,
+        open: &warm,
+        clean: false,
+        answers: &swapped,
+        event: Event::Plain,
+        peer: None,
+        boundary: None,
+    };
+    assert_eq!(records.history(), Ok(()), "the history reads no answer");
+    let reseeded = Pattern::new(SEED + 1, KEYS, classes(), &[1, 3]).unwrap();
+    let longer: Vec<Class> = (classes().into_iter())
+        .map(|class| Class {
+            body: class.body + 1,
+            ..class
+        })
+        .collect();
+    let lengthened = Pattern::new(SEED, KEYS, longer, &[1, 3]).unwrap();
+    assert_eq!(lengthened.class(2), pattern.class(2));
+    for (other, what) in [(&reseeded, "another seed"), (&lengthened, "another length")] {
+        let mut answers = sweep.clone();
+        answers[2] = hit(other, 2, 1);
+        assert!(
+            matches!(&answers[2], Answer::Hit(hit) if hit.intact()),
+            "{what}"
+        );
+        assert!(plain.judged(&answers).is_err(), "{what}");
+    }
 }

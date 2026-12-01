@@ -110,14 +110,38 @@ impl Opening {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Answer {
-    Hit {
-        key: u64,
-        version: u64,
-        intact: bool,
-        at_us: Option<u64>,
-    },
+    Hit(Hit),
     Miss,
     Other,
+}
+
+/// `Hit` records a returned value's version, its clock reading, and whether its bytes equal the content for `key` under `seed` at `length` bytes. `Case::verdict` requires each hit's `key` to equal its slot index, its `seed` to equal `pattern.seed`, and its `length` to equal `pattern.length(slot)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Hit {
+    key: u64,
+    version: u64,
+    seed: u64,
+    length: usize,
+    intact: bool,
+    at_us: Option<u64>,
+}
+
+impl Hit {
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub(crate) fn intact(&self) -> bool {
+        self.intact
+    }
+
+    pub(crate) fn at_us(&self) -> Option<u64> {
+        self.at_us
+    }
+
+    fn checked(&self, pattern: &Pattern, slot: u64) -> bool {
+        (self.key, self.seed) == (slot, pattern.seed) && self.length == pattern.length(slot)
+    }
 }
 
 impl Answer {
@@ -128,12 +152,14 @@ impl Answer {
         bytes: &[u8],
         at_us: Option<u64>,
     ) -> Self {
-        Self::Hit {
+        Self::Hit(Hit {
             key,
             version,
+            seed: pattern.seed,
+            length: pattern.length(key),
             intact: pattern.intact(key, version, bytes),
             at_us,
-        }
+        })
     }
 }
 
@@ -251,9 +277,7 @@ struct Judged<'j> {
 impl Case<'_> {
     fn hits(&self) -> impl Iterator<Item = (u64, u64, bool)> {
         (self.answers.iter().enumerate()).filter_map(|(key, answer)| match answer {
-            Answer::Hit {
-                version, intact, ..
-            } => Some((key as u64, *version, *intact)),
+            Answer::Hit(hit) => Some((key as u64, hit.version, hit.intact)),
             _ => None,
         })
     }
@@ -276,11 +300,14 @@ impl Case<'_> {
             return Err("the answers are not one for each key of the pattern".to_owned());
         }
         let slotted = (self.answers.iter().enumerate()).all(|(slot, answer)| match answer {
-            Answer::Hit { key, .. } => *key == slot as u64,
+            Answer::Hit(hit) => hit.checked(self.pattern, slot as u64),
             _ => true,
         });
         if !slotted {
-            return Err("a hit stands in the slot of another key".to_owned());
+            return Err(
+                "a hit stands in the slot of another key or was checked under another pattern"
+                    .to_owned(),
+            );
         }
         Ok(())
     }
@@ -407,7 +434,7 @@ impl Judged<'_> {
                     let last = self.own[key as usize].last();
                     Some(key) == skipped
                         || last.is_none_or(|line| line.op != Op::Fill)
-                        || matches!(case.answers[key as usize], Answer::Hit { .. })
+                        || matches!(case.answers[key as usize], Answer::Hit(_))
                 }))
     }
 
