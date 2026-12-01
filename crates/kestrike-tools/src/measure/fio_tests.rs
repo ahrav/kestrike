@@ -1369,6 +1369,20 @@ fn a_rate_bound_past_u128_is_above_every_count() {
     assert!(!super::above(most, u128::MAX / 1000, 1, 1));
     assert!(super::above(most, 0, 1, 1000));
     assert!(super::above(u128::MAX / 1000, 0, 1, 1000));
+    let scaled = u128::MAX / 202;
+    assert!(scaled.checked_mul(101).is_some() && scaled.checked_mul(303).is_none());
+    assert!(
+        !super::above(most, 0, scaled, 3),
+        "the product with the runtime"
+    );
+    assert!(
+        !super::above(1, 0, 1 << 100, 1 << 28),
+        "a product of 101 * 2^128, which wraps to 0"
+    );
+    let whole = u128::MAX / 101;
+    assert!((whole * 101).checked_add(100_000).is_none());
+    assert!(!super::above(most, 1, whole, 1), "the sum with the slack");
+    assert!(super::above(u128::MAX / 1000, 0, whole - 1, 1));
 }
 
 fn stamped(workload: &Workload, output: &str) -> String {
