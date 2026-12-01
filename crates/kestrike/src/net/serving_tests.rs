@@ -6,6 +6,7 @@
 //! SIGTERM it took. The control runs the same steps with no second start.
 
 use std::panic::catch_unwind;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::serving::Serving;
@@ -98,6 +99,43 @@ fn on_standard_error<R>(
         "descriptor 2 is restored"
     );
     result
+}
+
+/// `AT_SIGPIPE` holds the SIGTERM handler observed at SIGPIPE delivery. `usize::MAX` marks initialization, reset, or a failed `sigaction` query.
+static AT_SIGPIPE: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+extern "C" fn record_sigterm_handler(_: libc::c_int) {
+    // SAFETY: a zeroed `sigaction` is a valid out-parameter, and a null new action reads the disposition without changing it.
+    let handler = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        match libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut action) {
+            0 => action.sa_sigaction,
+            _ => usize::MAX,
+        }
+    };
+    AT_SIGPIPE.store(handler, Ordering::Relaxed);
+}
+
+fn recording_at_sigpipe() -> libc::sigaction {
+    // SAFETY: the handler calls `sigaction` and performs one atomic store, both async-signal-safe; a zeroed
+    // `sigaction` is a valid value to fill, and `previous` receives the action replaced.
+    unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction =
+            record_sigterm_handler as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        libc::sigemptyset(&mut action.sa_mask);
+        let mut previous: libc::sigaction = std::mem::zeroed();
+        assert_eq!(libc::sigaction(libc::SIGPIPE, &action, &mut previous), 0);
+        previous
+    }
+}
+
+fn set_sigpipe(action: &libc::sigaction) {
+    // SAFETY: `action` is a `sigaction` value that `sigaction` filled for SIGPIPE, and a null old action is valid.
+    assert_eq!(
+        unsafe { libc::sigaction(libc::SIGPIPE, action, std::ptr::null_mut()) },
+        0
+    );
 }
 
 /// A start in a process with no live `Serving`, which then takes one SIGTERM: the guard and the action read while it holds SIGTERM.
@@ -246,19 +284,24 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
         reinstall_inherited(libc::SIGTERM);
         let inherited = sigterm_action();
         let (mut ready_reader, ready_writer) = std::io::pipe().unwrap();
+        let (mut refused_reader, refused_writer) = std::io::pipe().unwrap();
+        // The test drains each pipe after both starts return, so a panic report that exceeds the
+        // remaining pipe capacity can block a start. The hook installed here discards the report.
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
         let ready = on_standard_error(ready_writer.as_fd(), || Serving::start(LIMIT));
         drop(ready_writer);
+        let held = sigterm_action();
+        let refused = on_standard_error(refused_writer.as_fd(), refused_start);
+        drop(refused_writer);
+        std::panic::set_hook(hook);
         let ready = ready.unwrap_or_else(|panic| {
             panic!(
                 "a start onto a pipe panicked with `{}`",
                 panic_message(panic.as_ref())
             )
         });
-        let held = sigterm_action();
         assert_ne!(held.0, inherited.0, "the start onto a pipe holds SIGTERM");
-        let (mut refused_reader, refused_writer) = std::io::pipe().unwrap();
-        let refused = on_standard_error(refused_writer.as_fd(), refused_start);
-        drop(refused_writer);
         drop(ready);
         let message = refused.unwrap_or_else(|panic| {
             panic!(
@@ -290,13 +333,21 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
         let (reader, gone) = std::io::pipe().unwrap();
         drop(reader);
         for (target, errno) in [(full.as_fd(), libc::ENOSPC), (gone.as_fd(), libc::EPIPE)] {
+            // A write to a pipe whose read end is closed raises SIGPIPE on the writing thread, so
+            // `record_sigterm_handler` runs inside the start's write of its line.
+            let piped = (errno == libc::EPIPE).then(recording_at_sigpipe);
             let started = on_standard_error(target, || {
                 let refusal = std::io::stderr()
                     .write(b"x")
                     .err()
                     .and_then(|error| error.raw_os_error());
+                AT_SIGPIPE.store(usize::MAX, Ordering::Relaxed);
                 (refusal, Serving::start(LIMIT))
             });
+            let at_write = AT_SIGPIPE.load(Ordering::Relaxed);
+            if let Some(previous) = &piped {
+                set_sigpipe(previous);
+            }
             let (refusal, serving) = started.unwrap_or_else(|panic| {
                 panic!(
                     "the start panicked with `{}`",
@@ -304,6 +355,12 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
                 )
             });
             assert_eq!(refusal, Some(errno), "standard error refused the write");
+            if piped.is_some() {
+                assert_eq!(
+                    at_write, held.0,
+                    "the handler the guard holds stood for SIGTERM at the start's first write"
+                );
+            }
             assert_eq!(
                 sigterm_action(),
                 held,
