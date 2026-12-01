@@ -11,7 +11,7 @@ use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
 use super::tape::Tape;
 
-fn fifo(path: &Path) {
+pub(crate) fn fifo(path: &Path) {
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `name` is a NUL-terminated string that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);

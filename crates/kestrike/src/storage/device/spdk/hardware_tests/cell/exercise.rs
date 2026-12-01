@@ -88,7 +88,8 @@ impl Exercise {
     }
 
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        let bytes = std::fs::read(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
+        let bytes =
+            super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
         let workload = Workload::parse(&bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
@@ -126,18 +127,35 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
-    let mut last = 0;
+/// `ordinals` returns ordinals from canonical `cell-<kind>.<ordinal>` names in `dir` in directory iteration order,
+/// and returns `InvalidData` for a directory, symlink, or special file with a canonical name.
+fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+    let prefix = format!("cell-{kind}.");
+    let mut ordinals = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
+        let entry = entry?;
+        let name = entry.file_name();
         let ordinal = (name.to_str())
-            .and_then(|name| name.strip_prefix("cell-start."))
+            .and_then(|name| name.strip_prefix(&prefix))
             .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|ordinal| name.to_str() == Some(&format!("cell-start.{ordinal}")));
-        last = last.max(ordinal.unwrap_or(0));
+            .filter(|&ordinal| name.to_str() == Some(&record_name(kind, ordinal)));
+        let Some(ordinal) = ordinal else {
+            continue;
+        };
+        if !entry.file_type()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is no regular file", record_name(kind, ordinal)),
+            ));
+        }
+        ordinals.push(ordinal);
     }
-    Ok(last)
+    Ok(ordinals)
+}
+
+pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
+    Ok(ordinals(dir, "start")?.into_iter().max().unwrap_or(0))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,7 +261,11 @@ pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Re
     if open.owner_file {
         return Ok(true);
     }
-    for before in (1..ordinal).rev() {
+    let mut before =
+        ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
+    before.retain(|&before| before < ordinal);
+    before.sort_unstable_by(|a, b| b.cmp(a));
+    for before in before {
         let tenure =
             opening(dir, before, base)?.is_some_and(|(open, _)| open.open != Opened::Refused);
         if tenure {

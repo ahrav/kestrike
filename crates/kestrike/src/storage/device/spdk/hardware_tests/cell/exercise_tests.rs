@@ -908,3 +908,94 @@ fn a_foreign_answer_to_the_read_behind_a_refill_ends_check_with_no_result() {
         Err("the owner is of another run or cycle".to_owned())
     );
 }
+
+/// `loaded` enforces the 1 MiB workload limit even when `base.bytes` is 1 GiB. It also rejects a writerless FIFO.
+#[test]
+fn a_workload_past_one_mebibyte_or_of_no_regular_file_is_refused() {
+    let scratch = Scratch::new();
+    let text = include_str!("fixtures/workload.json");
+    let padded = |bytes: usize| format!("{text}{}", " ".repeat(bytes - text.len()));
+    let mut exercise = Exercise {
+        base: base(scratch.path()),
+        workload: scratch.path().join("full.json"),
+        seed: SEED,
+        keys: KEYS,
+        event: Event::Plain,
+        peer: None,
+    };
+    exercise.base.bytes = 1 << 30;
+    std::fs::write(&exercise.workload, padded(1 << 20)).unwrap();
+    assert!(exercise.loaded().is_ok());
+    exercise.workload = scratch.path().join("long.json");
+    std::fs::write(&exercise.workload, padded((1 << 20) + 1)).unwrap();
+    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+    exercise.workload = scratch.path().join("fifo");
+    super::inputs_tests::fifo(&exercise.workload);
+    assert_eq!(exercise.loaded(), Err("KESTRIKE_CELL_WORKLOAD".to_owned()));
+}
+
+/// With a start ordinal of `u64::MAX`, `clean` skips the refused open at 5 and uses the clean end at 2.
+#[test]
+fn a_sparse_start_ordinal_finds_the_tenure_before_in_one_scan() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let record = |open| super::owner::OpenRecord {
+        open,
+        reason_code: "Open".to_owned(),
+        generation: Some(3),
+        session: Some(7),
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+    };
+    cycle.publish("open", 2, &open_record(base, 2, &record(Opened::Cold)));
+    cycle.publish("end", 2, &end_record(2, 0));
+    cycle.publish("open", 5, &open_record(base, 5, &record(Opened::Refused)));
+    cycle.publish("end", 5, &end_record(5, 1));
+    let (last, _) = opening(dir, 2, base).unwrap().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (dir, base) = (dir.to_owned(), base.clone());
+    std::thread::spawn(move || sender.send(clean(&dir, u64::MAX, &last, &base)));
+    let waited = receiver.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(waited, Ok(Ok(true)));
+}
+
+/// `last_start` rejects a directory, symlink, or FIFO at a `start` record path; `clean` rejects the same file types
+/// at an `open` record path.
+#[test]
+fn a_record_name_of_no_regular_file_is_refused() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), &cycle.base);
+    let open = |owner_file| Opening {
+        open: Opened::Cold,
+        reason_code: "Open".to_owned(),
+        generation: Some(3),
+        session: Some(7),
+        owner_file,
+    };
+    assert_eq!(last_start(dir).unwrap(), 0);
+    let made: [&dyn Fn(&Path); 3] = [
+        &|path| std::fs::create_dir(path).unwrap(),
+        &|path| std::os::unix::fs::symlink(dir.join(super::record::IDENTITY), path).unwrap(),
+        &|path| super::inputs_tests::fifo(path),
+    ];
+    for make in made {
+        for kind in ["start", "open"] {
+            let path = dir.join(record_name(kind, 4));
+            make(&path);
+            let refused = match kind {
+                "start" => last_start(dir).map(drop).map_err(|error| error.kind()),
+                _ => clean(dir, 9, &open(false), base)
+                    .map(drop)
+                    .map_err(|_| std::io::ErrorKind::InvalidData),
+            };
+            assert_eq!(refused, Err(std::io::ErrorKind::InvalidData), "{kind}");
+            if path.is_dir() && !path.is_symlink() {
+                std::fs::remove_dir(&path).unwrap();
+            } else {
+                std::fs::remove_file(&path).unwrap();
+            }
+        }
+    }
+    assert_eq!(clean(dir, 9, &open(false), base), Ok(false));
+}
