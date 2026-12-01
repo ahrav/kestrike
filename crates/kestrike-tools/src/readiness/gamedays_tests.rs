@@ -145,7 +145,7 @@ fn owners(row: &Value) -> Owners {
 fn nested(depth: u64, leaf: Option<&Value>) -> Value {
     let (inner, wraps) = match leaf {
         Some(leaf) => (leaf.clone(), depth),
-        None => (Value::Array(Vec::new()), depth - 1),
+        None => (Value::Array(Vec::new()), depth.saturating_sub(1)),
     };
     (0..wraps).fold(inner, |inner, _| Value::Array(vec![inner]))
 }
