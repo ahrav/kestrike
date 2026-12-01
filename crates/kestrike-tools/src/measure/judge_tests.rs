@@ -1,4 +1,5 @@
 use super::{Line, MEASURES, Refusal, Unit, Verdict, acknowledged, judge, judge_within};
+use crate::heap::asked;
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::samples::{PhaseName, Samples};
 use crate::measure::targets::Targets;
@@ -106,7 +107,7 @@ fn made() -> Made {
         let intended = 3_000_000 + 1000 * i;
         steady.push(started(
             intended,
-            intended + latency,
+            intended + latency - 1,
             intended + latency,
             "get",
             i % 8,
@@ -115,7 +116,7 @@ fn made() -> Made {
         ));
         steady.push(started(
             intended,
-            intended + 2001 + i,
+            intended + 2000 + i,
             intended + 2001 + i,
             "fill",
             8 + i,
@@ -664,12 +665,106 @@ fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
     );
     let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
     let verdict = judge(&other, &samples).expect("judged");
+    assert_eq!(verdict.kind(), "other");
     let text = verdict.text();
     assert_eq!(text.lines().count(), MEASURES.len());
     for (written, name) in text.lines().zip(MEASURES) {
         let target = format!(r#"MEASURE {{"target": "other.{name}", "value": "#);
         assert!(written.starts_with(&target), "{written}");
     }
+}
+
+#[test]
+fn a_refused_or_error_fill_changes_neither_fill_throughput_nor_refill_time() {
+    let made = made();
+    let before = made.verdict().expect("judged");
+    let mut failed = Made {
+        header: made.header.clone(),
+        phases: made.phases.clone(),
+    };
+    for outcome in ["refused", "error"] {
+        let load = row(1_000_000, 1_950_000, "fill", 0, LARGE, outcome);
+        failed.rows(0).push(load);
+        let refill = row(12_000_100, 12_900_000, "fill", 0, LARGE, outcome);
+        failed.rows(4).push(refill);
+    }
+    let after = failed.verdict().expect("judged");
+    for name in ["fill-throughput", "refill-time"] {
+        assert_eq!(line_of(&after, name), line_of(&before, name), "{name}");
+    }
+    failed.rows(4).retain(|row| !row.contains("\"fill\",7,"));
+    for outcome in ["refused", "error"] {
+        let refill = row(12_000_100, 12_107_000, "fill", 7, LARGE, outcome);
+        failed.rows(4).push(refill);
+    }
+    let lacking = failed.verdict().expect("judged");
+    let held = "refill-time: the acknowledged fills hold 7 of 8 keys";
+    assert!(noted(&lacking, held));
+    let lines = lacking.lines().iter();
+    assert_eq!(lines.filter(|line| line.name() == "refill-time").count(), 0);
+}
+
+/// `asked` counts bytes requested during `judge_within`; sample parsing happens before counting
+/// starts.
+#[test]
+fn a_measure_past_its_cap_is_refused_ahead_of_the_buffer_its_rows_fill() {
+    const ROWS: u64 = 4096;
+    let text = String::from_utf8(WORKLOAD.to_vec()).expect("UTF-8");
+    let population = r#""population_objects": 8,"#;
+    assert_eq!(text.matches(population).count(), 1);
+    let text = text.replacen(population, r#""population_objects": 8192,"#, 1);
+    let wide = Workload::read(text.as_bytes()).expect("the wider workload reads");
+    let cases: [(usize, &str, &str, u64, &str); 4] = [
+        (1, "hit-latency-p50", "get", 3_000_000, "hit"),
+        (1, "fill-latency-p99", "fill", 3_000_000, "acked"),
+        (3, "origin-load", "fill", 7_000_100, "acked"),
+        (4, "refill-time", "fill", 12_000_100, "acked"),
+    ];
+    for (phase, measure, op, intended, outcome) in cases {
+        let made_row = |i: u64| row(intended + i, intended + 200_000 + i, op, i, LARGE, outcome);
+        let mut made = made();
+        made.header = format!(
+            r#"{{"form":1,"kind":"made","seed":6,"workload_sha256":"{}","run":"r"}}"#,
+            wide.sha256()
+        );
+        for other in 0..5 {
+            made.rows(other).clear();
+        }
+        *made.rows(phase) = (0..ROWS).map(made_row).collect();
+        let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+        let (refused, bytes) = asked(|| judge_within(&wide, &samples, ROWS - 1));
+        let count = ROWS as usize;
+        assert_eq!(refused, Err(Refusal::Rows { measure, count }));
+        assert!(bytes < 4 * count, "{measure}: {bytes} bytes asked");
+        let (judged, bytes) = asked(|| judge_within(&wide, &samples, ROWS));
+        assert!(judged.is_ok(), "{measure}");
+        assert!(bytes >= 8 * count, "{measure}: {bytes} bytes asked");
+    }
+}
+
+#[test]
+fn a_span_of_15_microseconds_holds_ten_equal_parts_of_one_and_a_half() {
+    let same_part: Vec<bool> = (0..15_u64)
+        .map(|offset| {
+            let mut made = made();
+            made.phases[2].0 = r#"{"phase":"saturation","begin_us":5000000}"#.to_owned();
+            made.phases[2].2 = r#"{"phase":"saturation","end_us":5000015}"#.to_owned();
+            *made.rows(2) = [offset, offset + 1]
+                .into_iter()
+                .map(|at| row(5_000_000, 5_000_000 + at, "get", 0, 150, "hit"))
+                .collect();
+            let verdict = made.verdict().expect("judged");
+            let (value, low, high) = line_of(&verdict, "hit-throughput");
+            assert_eq!((value, low), (20_000_000, 0), "offset {offset}");
+            assert!([100_000_000, 200_000_000].contains(&high), "{high}");
+            high == 200_000_000
+        })
+        .collect();
+    let expected = [
+        true, false, false, true, false, false, true, false, false, true, false, false, true,
+        false, true,
+    ];
+    assert_eq!(same_part, expected);
 }
 
 fn line_of(verdict: &Verdict, name: &str) -> (u128, u128, u128) {
