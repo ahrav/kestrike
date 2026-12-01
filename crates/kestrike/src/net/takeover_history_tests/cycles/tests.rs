@@ -226,6 +226,12 @@ fn the_run_identity_is_a_fixed_encoding_of_every_field() {
     let reuse = Config::slot_reuse(1, 24);
     assert_eq!(reuse.identity(), "9f73e8a4174670b8");
     assert_ne!(reuse.identity(), Config::discovery(1, 24).identity());
+    let torn = Config {
+        torn: true,
+        ..Config::discovery(1, 6)
+    };
+    assert_eq!(torn.identity(), "a7cf6b64d59c1df4");
+    assert_ne!(torn.identity(), Config::discovery(1, 6).identity());
     let plants = [
         Plant::AlwaysMiss,
         Plant::RestoredEntryMiss,
@@ -491,11 +497,25 @@ fn control_a_tear_recorded_on_a_whole_unit_fails_safety_by_the_exposure_rule() {
     let [torn] = report.torn[..] else {
         panic!("one recorded tear: {:?}", report.torn);
     };
+    let Verdict::Fail(_, at) = &report.safety else {
+        panic!("{}", report.summary());
+    };
+    assert!(
+        at.starts_with("cycle 1: object ") && at.ends_with(&format!(" on unit {}", torn.unit)),
+        "{at}"
+    );
     assert_eq!(torn.before, 1);
     assert!(torn.entries > 0, "{torn:?}");
     assert_eq!(report.composed.torn, 0, "the tape tore no unit");
     assert_eq!(report.cycles[1].failed_units, 0);
     assert!(report.containment.passed(), "{}", report.summary());
+    assert_eq!(
+        one_tear(&report),
+        Err(
+            "seed 27: the recoveries counted [0, 0] failed units around a tear before cycle 1"
+                .into()
+        )
+    );
 }
 
 #[test]

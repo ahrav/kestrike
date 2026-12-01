@@ -867,9 +867,7 @@ impl Run<'_> {
     /// Records a tear of row unit `unit` attributed to object `n`. Its `entries` counts every captured object with a
     /// row on `unit`.
     fn tore(&mut self, world: &World, unit: u32, n: u8) {
-        let entries = (world.objects.iter())
-            .filter(|o| o.units.is_some_and(|(row, _)| row == unit))
-            .count();
+        let entries = world.rows_on(unit).count();
         self.torn.push(Torn {
             unit,
             object: n,
@@ -882,20 +880,22 @@ impl Run<'_> {
     /// resident slot's cache version and the unit. A key is resident when its route's fingerprint names a resident
     /// slot of `serving`'s storage.
     fn exposed(&self, world: &World, serving: &Serving<'_>) -> Option<(u8, u64, u32)> {
+        if self.torn.is_empty() {
+            return None;
+        }
         let mut facts = Vec::new();
         (serving.storage.slot_facts_into(&mut facts)).expect("a live pool");
         let resident: Vec<_> = facts.iter().filter(|fact| fact.resident).collect();
-        self.torn.iter().find_map(|torn| {
-            (world.objects.iter())
-                .filter(|o| o.units.is_some_and(|(row, _)| row == torn.unit))
-                .find_map(|o| {
-                    let route = serving.storage.fingerprint_of(&object_key(o.n));
-                    let fingerprint = route.expect("a route").2;
-                    (resident.iter())
-                        .find(|fact| fact.fingerprint == fingerprint)
-                        .map(|fact| (o.n, fact.version, torn.unit))
-                })
-        })
+        for torn in &self.torn {
+            for object in world.rows_on(torn.unit) {
+                let route = serving.storage.fingerprint_of(&object_key(object.n));
+                let fingerprint = route.expect("a route").2;
+                if let Some(fact) = resident.iter().find(|fact| fact.fingerprint == fingerprint) {
+                    return Some((object.n, fact.version, torn.unit));
+                }
+            }
+        }
+        None
     }
 
     /// Control-plane attach requests are idempotent for each `instance`.
@@ -3121,25 +3121,7 @@ pub(crate) fn torn_discovery(seeds: &[u64]) -> Result<Vec<String>, String> {
             ..Config::discovery(seed, TORN_CYCLES)
         });
         admitted(&report)?;
-        let [torn] = report.torn[..] else {
-            return Err(format!(
-                "seed {seed}: the run tore {} row units: {:?}",
-                report.torn.len(),
-                report.composed
-            ));
-        };
-        let loss: Vec<u32> = (report.cycles.iter())
-            .map(|cycle| cycle.failed_units)
-            .collect();
-        let expected: Vec<u32> = (0..TORN_CYCLES)
-            .map(|at| u32::from(at >= torn.before))
-            .collect();
-        if torn.before >= TORN_CYCLES || loss != expected {
-            return Err(format!(
-                "seed {seed}: the recoveries counted {loss:?} failed units around a tear before cycle {}",
-                torn.before
-            ));
-        }
+        let torn = one_tear(&report)?;
         lines.push(report.summary());
         lines.push(format!(
             "cycles: torn: seed {seed} tore one row unit before cycle {}; every later recovery counted 1 failed \
@@ -3153,6 +3135,36 @@ pub(crate) fn torn_discovery(seeds: &[u64]) -> Result<Vec<String>, String> {
         seeds.len()
     ));
     Ok(lines)
+}
+
+fn one_tear(report: &Report) -> Result<Torn, String> {
+    let seed = report.config.seed;
+    let [torn] = report.torn[..] else {
+        return Err(format!(
+            "seed {seed}: the run tore {} row units: {:?}",
+            report.torn.len(),
+            report.composed
+        ));
+    };
+    if torn.entries == 0 {
+        return Err(format!(
+            "seed {seed}: the torn unit {} holds no captured entry",
+            torn.unit
+        ));
+    }
+    let loss: Vec<u32> = (report.cycles.iter())
+        .map(|cycle| cycle.failed_units)
+        .collect();
+    let expected: Vec<u32> = (0..report.config.cycles)
+        .map(|at| u32::from(at >= torn.before))
+        .collect();
+    if torn.before >= report.config.cycles || loss != expected {
+        return Err(format!(
+            "seed {seed}: the recoveries counted {loss:?} failed units around a tear before cycle {}",
+            torn.before
+        ));
+    }
+    Ok(torn)
 }
 
 /// `slot_reuse_lines` produces the discovery lines for reports with a common cycle count. It validates each report

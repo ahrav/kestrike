@@ -91,6 +91,7 @@ use crate::storage::gate_fixture::{
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::page_coverage::Interval;
+use crate::storage::record::{Crc32c, RecordConfig, claim_header};
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Client as StoreClient, Store, WatermarkLog};
 use crate::storage::store_tests::{client as store_client, shard};
@@ -725,6 +726,18 @@ impl World {
         const VERSION_AT: usize = 48;
         let key = object_key(n);
         let mut bytes = self.unit(unit);
+        let (header, chunk_crc) = checked_unit(unit, &bytes);
+        assert_eq!(
+            Crc32c::detect().checksum(&bytes[header..]),
+            chunk_crc,
+            "row unit {unit}'s payload fails its chunk checksum before the tear"
+        );
+        let filled = u32::from_le_bytes(bytes[header..header + 4].try_into().unwrap());
+        assert_eq!(
+            filled as usize,
+            self.rows_on(unit).count(),
+            "row unit {unit}'s row count against the captured objects with a row on it"
+        );
         let opens: Vec<usize> = (bytes.windows(key.len()).enumerate())
             .filter(|(_, window)| *window == key)
             .map(|(at, _)| at)
@@ -739,20 +752,17 @@ impl World {
         self.land(unit, &bytes);
         self.events.push(Event::Damaged { unit });
         let torn = self.unit(unit);
-        let crc = crate::storage::record::Crc32c::detect();
-        let config = crate::storage::record::RecordConfig {
-            chunk_len: IO_UNIT as u32,
-        }
-        .validate()
-        .expect("one unit is a valid chunk length");
-        let claimed = crate::storage::record::claim_header(crc, &config, &torn)
-            .unwrap_or_else(|mismatch| panic!("the torn unit {unit}'s header fails: {mismatch:?}"));
-        let payload = &torn[claimed.layout.header_bytes()..];
+        let (header, chunk_crc) = checked_unit(unit, &torn);
         assert_ne!(
-            crc.checksum(payload),
-            claimed.verified.chunk_crc(0),
+            Crc32c::detect().checksum(&torn[header..]),
+            chunk_crc,
             "the torn unit {unit}'s payload matches its header's chunk checksum"
         );
+    }
+
+    /// `rows_on` yields captured objects whose checkpoint row lies on device unit `unit`.
+    fn rows_on(&self, unit: u32) -> impl Iterator<Item = &Object> {
+        (self.objects.iter()).filter(move |o| o.units.is_some_and(|(row, _)| row == unit))
     }
 
     /// Flips every byte of device unit `unit`, with no damage row.
@@ -4251,4 +4261,21 @@ fn the_owner_entry_reads_the_last_reports_registrant_judgment_and_hold() {
             "a Report with nobody holding"
         );
     });
+}
+
+/// `checked_unit` returns the payload offset and the CRC32C of chunk 0 that the header records, using a one-unit chunk
+/// length.
+///
+/// # Panics
+///
+/// When `claim_header` rejects the header.
+fn checked_unit(unit: u32, bytes: &[u8]) -> (usize, u32) {
+    let config = RecordConfig {
+        chunk_len: IO_UNIT as u32,
+    }
+    .validate()
+    .expect("one unit is a valid chunk length");
+    let claimed = claim_header(Crc32c::detect(), &config, bytes)
+        .unwrap_or_else(|mismatch| panic!("unit {unit}'s header fails: {mismatch:?}"));
+    (claimed.layout.header_bytes(), claimed.verified.chunk_crc(0))
 }
