@@ -1486,7 +1486,7 @@ fn a_cache_bit_reads_from_the_raw_identify_page_when_its_decode_fails() {
 }
 
 #[test]
-fn a_step_that_ends_on_a_clock_advance_signals_the_next_turn() {
+fn a_step_that_ends_on_a_clock_advance_begins_the_next_one() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 10, REPORTED.journal_bytes);
     run.write(1, block(0));
@@ -1495,22 +1495,15 @@ fn a_step_that_ends_on_a_clock_advance_signals_the_next_turn() {
     run.control.advance_to(2);
     run.control.post(token(2));
     run.control.advance_to(10);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
     assert_eq!(
         run.control.next_due(),
-        Some(10),
-        "a write the ended step left uncovered owes a turn: {}",
+        Some(20),
+        "{}",
         run.control.describe()
     );
-    run.control.advance_to(30);
-    run.pick();
-    assert_eq!(
-        run.delivered,
-        tokens(&[1]),
-        "a clock advance alone begins no step"
-    );
-    run.control.tick(0);
-    assert_eq!(run.control.next_due(), Some(40));
-    run.control.advance_to(40);
+    run.control.advance_to(20);
     run.pick();
     assert_eq!(run.delivered, tokens(&[1, 2]));
     run.assert_gate();
@@ -1669,4 +1662,84 @@ fn the_runs_of_one_landing_fit_the_journal_together() {
         journaled += run.control.cut(seed).sectors.len();
     }
     assert!(journaled > 0);
+}
+
+#[test]
+fn a_held_admit_on_a_halted_device_waits_for_the_resume_and_the_step() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.select(Stage::Post, 0).unwrap();
+    run.control.set_halted(true);
+    let held = run.control.select(Stage::Admit, 0).unwrap();
+    assert_eq!(held.effect, Effect::Covering);
+    for now in [4, 5, 100] {
+        run.control.advance_to(now);
+        run.pick();
+        assert!(run.delivered.is_empty(), "clock {now} while halted");
+        assert_eq!(run.control.next_due(), None, "clock {now} while halted");
+    }
+    run.control.set_halted(false);
+    run.pick();
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]), "{}", run.control.describe());
+    run.assert_gate();
+}
+
+#[test]
+fn a_held_admit_before_a_positive_deadline_is_delivered_at_the_due_time() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.select(Stage::Post, 0).unwrap();
+    let held = run.control.select(Stage::Admit, 0).unwrap();
+    assert_eq!(held.effect, Effect::Covering);
+    run.pick();
+    assert!(run.delivered.is_empty());
+    let due = run.control.next_due().expect("the step's end");
+    assert_eq!(due, 5);
+    run.control.advance_to(due);
+    run.pick();
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.assert_gate();
+}
+
+#[test]
+fn a_driver_that_selects_and_follows_next_due_delivers_every_completion() {
+    let arena = arena();
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Reporting, 3, REPORTED.journal_bytes);
+        for raw in 1..=6 {
+            run.write(raw, block(raw));
+        }
+        run.control.post(token(1));
+        run.control.tick(1);
+        let mut choice = seed;
+        for _ in 0..200 {
+            run.pick();
+            let ready: Vec<(Stage, usize)> = [Stage::Execute, Stage::Post, Stage::Admit]
+                .into_iter()
+                .flat_map(|stage| (0..run.control.ready(stage).len()).map(move |at| (stage, at)))
+                .collect();
+            if let Some(&(stage, at)) = ready.get(choice as usize % ready.len().max(1)) {
+                choice = choice
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1)
+                    >> 3;
+                run.control.select(stage, at).unwrap();
+            } else if let Some(due) = run.control.next_due() {
+                run.control.advance_to(due);
+            } else {
+                break;
+            }
+        }
+        run.pick();
+        let mut delivered = run.delivered.clone();
+        delivered.sort_by_key(|token| format!("{token:?}"));
+        let mut all = tokens(&[1, 2, 3, 4, 5, 6]);
+        all.sort_by_key(|token| format!("{token:?}"));
+        assert_eq!(delivered, all, "seed {seed}: {}", run.control.describe());
+        run.assert_gate();
+    }
 }
