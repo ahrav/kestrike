@@ -311,6 +311,9 @@ impl World {
 
             ancestry: Default::default(),
             standby: None,
+            reach: crate::failover::records::Reach::Shared,
+            label: None,
+            binding: None,
         };
         world.reconciler.create_shard(record).unwrap();
         world

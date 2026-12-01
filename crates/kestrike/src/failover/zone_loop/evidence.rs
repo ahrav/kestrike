@@ -824,6 +824,10 @@ impl VolumeMemory {
         self.health_of(entry)
     }
 
+    pub fn listed(&self, volume: VolumeId, tick: u64) -> bool {
+        (self.current(tick)).is_some_and(|listed| listed.contains_key(&volume))
+    }
+
     fn health_of(&self, (condition, errors): (VolumeCondition, u32)) -> Option<Health> {
         volume_health(Some(condition), errors, self.loss_ticks)
     }

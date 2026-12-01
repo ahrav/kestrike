@@ -1516,6 +1516,92 @@ fn the_paired_holds_stand_in_the_round_the_window_fired() {
     assert_eq!(judged(&later), Some(oracles::OWNER_UNJUDGED));
 }
 
+/// A hold's mark at the heal stands in the round its window healed, where the fleet takes it. Under an outage and
+/// under unknown replies, every heal mark moved to round 0, and every heal mark moved one round past its hold's
+/// acknowledgment, each with its counts kept, fail the release rule; and the unknown-reply report so altered reads
+/// the unknown-commit witness and the re-read witness unreached.
+#[test]
+fn a_heal_mark_of_another_round_than_the_heal_fails_the_release_rule_and_reaches_no_unknown_witness()
+ {
+    for (config, unknown) in [
+        (Config::serving_outage(1), false),
+        (Config::serving_unknown(1), true),
+    ] {
+        let live = passing(&config);
+        let healed = window(&live).healed().expect("a heal");
+        let marks = (live.degraded.serving.holds.iter()).map(|hold| hold.at_heal);
+        let rounds: Vec<_> = marks.map(|heal| heal.map(|heal| heal.round)).collect();
+        assert!(!rounds.is_empty() && rounds.iter().all(|round| *round == Some(healed)));
+        let first = edited(&live, &|r| {
+            for hold in &mut r.degraded.serving.holds {
+                hold.at_heal.as_mut().expect("a heal mark").round = 0;
+            }
+        });
+        let late = edited(&live, &|r| {
+            for hold in &mut r.degraded.serving.holds {
+                let acknowledged = hold.acknowledged.expect("an acknowledgment").round;
+                hold.at_heal.as_mut().expect("a heal mark").round = acknowledged + 1;
+            }
+        });
+        for (altered, case) in [(&first, "round 0"), (&late, "past the acknowledgment")] {
+            let released = judged(altered);
+            assert_eq!(released, Some(oracles::OWNER_UNRELEASED), "{case}");
+            if unknown {
+                let witnesses = oracles::serving_witnesses(altered);
+                assert!(
+                    witnesses.contains(&(false, hosts::UNKNOWN_COMMIT)),
+                    "{case}"
+                );
+                assert!(
+                    witnesses.contains(&(false, hosts::UNKNOWN_REREAD)),
+                    "{case}"
+                );
+            }
+        }
+        if unknown {
+            let witnesses = oracles::serving_witnesses(&live);
+            assert!(witnesses.contains(&(true, hosts::UNKNOWN_COMMIT)));
+            assert!(witnesses.contains(&(true, hosts::UNKNOWN_REREAD)));
+        }
+    }
+}
+
+/// The release bound is read at the top of the round range. Under an outage and under unknown replies, with every
+/// hold acknowledged at `u64::MAX`, the last round a report can hold, the release rule passes a window healed one
+/// round before and one healed one round less than [`RELEASE_PERIODS`](super::degraded::RELEASE_PERIODS) view
+/// periods before, with no sum past that round, and fails one healed exactly those periods before.
+#[test]
+fn the_release_rule_holds_at_the_last_rounds_a_report_can_hold() {
+    let bound = super::degraded::RELEASE_PERIODS * oracles::VIEW_ROUNDS;
+    for config in [Config::serving_outage(1), Config::serving_unknown(1)] {
+        let live = passing(&config);
+        let shards = live.shards.iter().map(|cell| cell.placement.shard.get());
+        let shards: BTreeSet<u32> = shards.collect();
+        let released = |before: u64| {
+            let healed = u64::MAX - before;
+            let top = edited(&live, &|r| {
+                let Close::Healed { round, .. } = &mut r.degraded.windows[0].close else {
+                    panic!("a healed window");
+                };
+                *round = healed;
+                for hold in &mut r.degraded.serving.holds {
+                    hold.at_heal.as_mut().expect("a heal mark").round = healed;
+                    hold.acknowledged.as_mut().expect("an acknowledgment").round = u64::MAX;
+                }
+            });
+            let failed = oracles::owner_release(window(&top), &top, &shards, "the last rounds");
+            failed.and_then(|verdict| verdict.rule())
+        };
+        assert_eq!(released(1), None, "{config:?}");
+        assert_eq!(released(bound - 1), None, "{config:?}");
+        assert_eq!(
+            released(bound),
+            Some(oracles::OWNER_UNRELEASED),
+            "{config:?}"
+        );
+    }
+}
+
 /// A GET that settled in a round before it went out has no timely settlement: a served GET of an object its shard
 /// serves, settled the round before it was sent, fails the missed rule.
 #[test]
@@ -1546,15 +1632,20 @@ fn an_unknown_commit_past_the_heals_commits_reads_the_unknown_commit_witness_unr
 }
 
 /// The latency witness sums the deferrals and the charged requests with checked arithmetic, since it runs before
-/// the judgment's count ceiling: a deferral of `u32::MAX` reads the witness `Unrun`, and an owner count of
-/// `u64::MAX` reads the run's count failure, each with no overflow.
+/// the judgment's count ceiling: a deferral of `u32::MAX` beside the other owners' turns, the log's sum of deferred
+/// turns at `u32::MAX`, reads the witness `Unrun`, where a saturating sum would equal the log's; an owner count of
+/// `u64::MAX` reads the run's count failure; and so does an owner count of half that, whose sum with the other
+/// owners' requests fits and whose product with the latency's rounds does not; each with no overflow.
 #[test]
 fn the_latency_witness_refuses_sums_past_their_range() {
     let latency = passing(&Config::serving_latency(1));
+    let turns = &latency.degraded.serving.deferrals;
+    assert!(turns.len() >= 2 && turns.values().all(|turns| *turns >= 1));
     let deferred = edited(&latency, &|r| {
         let deferrals = &mut r.degraded.serving.deferrals;
         let first = *deferrals.keys().next().expect("a deferral");
         deferrals.insert(first, u32::MAX);
+        r.degraded.serving.deferred = u32::MAX;
     });
     assert_eq!(unrun(&deferred), Some(hosts::LATENCY_ACK));
     let counted = edited(&latency, &|r| {
@@ -1568,6 +1659,25 @@ fn the_latency_witness_refuses_sums_past_their_range() {
         sent.reads = u64::MAX;
     });
     assert_eq!(hosts::expected(&counted).rule(), Some(oracles::UNCOUNTED));
+    // Half the range: the sum over the owners' rows fits, and its product with the latency's rounds does not.
+    let Action::Latency(rounds) = window(&latency).action else {
+        panic!("a latency window");
+    };
+    assert!(rounds >= 3, "{rounds} rounds a request");
+    let multiplied = edited(&latency, &|r| {
+        let Close::Healed { counts, .. } = &mut r.degraded.windows[0].close else {
+            panic!("a healed window");
+        };
+        let mut rows = counts.iter_mut();
+        let (_, sent) = rows
+            .find(|((of, _), _)| *of == duty_actor(0))
+            .expect("an owner row");
+        sent.reads = u64::MAX / 2;
+    });
+    assert_eq!(
+        hosts::expected(&multiplied).rule(),
+        Some(oracles::UNCOUNTED)
+    );
 }
 
 /// The outage witnesses read a count row without adding its counts and sum a shard's held-page rows with checked
