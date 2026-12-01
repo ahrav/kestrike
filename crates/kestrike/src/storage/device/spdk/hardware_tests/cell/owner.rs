@@ -1,6 +1,10 @@
 //! The owner's open, clean stop and zeroing as functions over a rig, with the open record and the owner file.
 
 use std::cell::OnceCell;
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -9,7 +13,7 @@ use super::state;
 use crate::failover::records::{
     Ancestry, Layout, MAX_ROOT_UNIT, MIN_SLOTS, ShardRecord, prefix_floor, slot_units,
 };
-use crate::index::{IndexConfig, Ratio, ShardLimits};
+use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{PossiblyNamed, StagedCheckpoint};
 use crate::storage::owner_fixture::TestPlatform;
@@ -50,6 +54,15 @@ impl Refused {
 pub(crate) struct Cut {
     pub(crate) what: String,
     pub(crate) unproven: bool,
+}
+
+impl From<Refused> for Cut {
+    fn from(refused: Refused) -> Self {
+        Self {
+            what: refused.code,
+            unproven: refused.unproven,
+        }
+    }
 }
 
 impl Cut {
@@ -111,8 +124,7 @@ impl Shape {
     }
 
     pub(crate) fn prefix(&self) -> Result<u64, String> {
-        let layout = self.layout()?;
-        self.payload(&layout)?;
+        let (layout, ..) = self.plan(false)?;
         let prefix = layout.units.checked_mul(IO_UNIT as u64);
         prefix.ok_or_else(|| "bytes: the metadata prefix".to_owned())
     }
@@ -189,7 +201,20 @@ impl Shape {
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    pub(crate) fn storage(&self) -> Result<Storage<TestPlatform>, String> {
+    pub(super) fn guard(&self) -> Result<Option<usize>, String> {
+        let payload = self.payload(&self.layout()?)?;
+        let slots = self.keys.checked_add(1).ok_or("keys: past u64")?;
+        let words = slots.div_ceil(64) + (payload / IO_UNIT).div_ceil(64) as u64;
+        let guard = usize::try_from(words)
+            .ok()
+            .and_then(|words| words.checked_mul(8));
+        Ok(guard.filter(|&guard| guard <= GUARD_LIMIT))
+    }
+
+    pub(super) fn plan(
+        &self,
+        warm: bool,
+    ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
         let layout = self.layout()?;
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
@@ -204,13 +229,10 @@ impl Shape {
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
-        let words = (slots as u64).div_ceil(64) + (payload / IO_UNIT).div_ceil(64) as u64;
-        let guard = usize::try_from(words)
-            .ok()
-            .and_then(|words| words.checked_mul(8))
-            .filter(|&guard| guard <= GUARD_LIMIT)
-            .ok_or("bytes: the warm load's guard")?;
-        volume.recovery.input_bytes = volume.recovery.input_bytes.max(guard);
+        if warm {
+            let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
+            volume.recovery.input_bytes = volume.recovery.input_bytes.max(guard);
+        }
         let config = StorageConfig {
             page_size: 4096,
             engine_budget: 1 << 28,
@@ -250,6 +272,11 @@ impl Shape {
         }
         .validate(&validated)
         .map_err(|error| format!("index config: {error:?}"))?;
+        Ok((layout, validated, index))
+    }
+
+    pub(crate) fn storage(&self, warm: bool) -> Result<Storage<TestPlatform>, String> {
+        let (_, validated, index) = self.plan(warm)?;
         let placement = PlacementConfig { control_home: 0 };
         let storage =
             Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
@@ -319,6 +346,7 @@ pub(crate) struct OpenRecord {
     pub(crate) owner_file: bool,
     pub(crate) fallback: bool,
     pub(crate) unproven: bool,
+    pub(crate) cut: Option<Cut>,
 }
 
 impl OpenRecord {
@@ -348,10 +376,10 @@ impl Storages {
     fn slot<'s>(
         &'s self,
         cell: &'s OnceCell<Storage<TestPlatform>>,
-        shape: &Shape,
+        (shape, warm): (&Shape, bool),
     ) -> Result<&'s Storage<TestPlatform>, Refused> {
         let storage = shape
-            .storage()
+            .storage(warm)
             .map_err(|error| Refused::new(format!("shape {error}")))?;
         cell.set(storage).map_err(|_| Refused::new("shape"))?;
         cell.get().ok_or_else(|| Refused::new("shape"))
@@ -470,7 +498,7 @@ pub(super) fn shut<'a, R: CellRig<'a>>(
             None
         }
     });
-    if quiesced.is_none() {
+    if quiesced.is_none() && !matches!(volume.close(), QuiesceProgress::Quiesced(_)) {
         rig.contain(volume);
         return Err(Cut::unproven("close"));
     }
@@ -497,9 +525,9 @@ fn cold<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
-    attach: &mut dyn FnMut(),
+    attach: &mut dyn FnMut() -> Result<(), Refused>,
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
-    attach();
+    attach()?;
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
     let opened = waited::<R, _>(|| {
@@ -537,7 +565,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     storage: &'s Storage<TestPlatform>,
     authority: ServingAuthority,
-    (file, layout, attach): (&OwnerFile, Layout, &mut dyn FnMut()),
+    (file, layout, attach): (&OwnerFile, Layout, &mut dyn FnMut() -> Result<(), Refused>),
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let named = file.captured.named;
     if layout.prefix_unit(named.slot, 0).is_none()
@@ -545,6 +573,9 @@ fn warm<'s, 'a, R: CellRig<'a>>(
         || file.captured.entries > layout.entries as usize
     {
         return Ok(Err("OwnerFile".to_owned()));
+    }
+    if u64::from(named.capture) != layout.units {
+        return Ok(Err("Layout".to_owned()));
     }
     let record = ShardRecord {
         generation: authority.session().generation(),
@@ -556,7 +587,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     let Some(source) = WarmSource::new(&record, layout, authority.session(), &fenced(&[])) else {
         return Ok(Err("Unnamed".to_owned()));
     };
-    attach();
+    attach()?;
     let mut volume = rig.try_attach(storage, warmed(authority, source))?;
     let mut out = Vec::with_capacity(EVENTS);
     let loaded = waited::<R, _>(|| {
@@ -613,13 +644,14 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     dir: &Path,
     shape: &Shape,
     storages: &'s Storages,
-    attach: &mut dyn FnMut(),
+    attach: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> (OpenRecord, Option<Tenure<'s, 'a, R::Disk>>) {
-    let mut first = Some(attach);
+    let mut stopped = None;
     let mut attach = || {
-        if let Some(attach) = first.take() {
-            attach();
-        }
+        attach().map_err(|cut| {
+            stopped = Some(cut);
+            Refused::new("attach")
+        })
     };
     let mut record = OpenRecord {
         open: Opened::Refused,
@@ -629,6 +661,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         owner_file: false,
         fallback: false,
         unproven: false,
+        cut: None,
     };
     let attempt = (|| -> Result<Tenure<'s, 'a, R::Disk>, Refused> {
         let standing = standing(rig, dir).inspect_err(|_| record.owner_file = true)?;
@@ -640,10 +673,17 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             record.generation = Some(authority.session().generation().get());
         };
         note(&mut record, &authority);
-        let mut storage = storages.slot(&storages.first, shape)?;
+        let earlier = |file: &OwnerFile| file.session < authority.session().get();
+        let warming = matches!(&standing, Some(Ok(file)) if earlier(file))
+            .then(|| shape.guard().ok().flatten().is_some());
+        let mut storage = storages.slot(&storages.first, (shape, warming == Some(true)))?;
         match standing {
             None => {}
-            Some(Ok(file)) if file.session < authority.session().get() => {
+            Some(Ok(_)) if warming == Some(false) => {
+                record.fallback = true;
+                record.reason_code = "Guard".to_owned();
+            }
+            Some(Ok(file)) if warming == Some(true) => {
                 match warm(rig, storage, authority, (&file, layout, &mut attach))? {
                     Ok(volume) => {
                         record.open = Opened::Warm;
@@ -655,7 +695,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 record.fallback = true;
                 authority = rig.authority()?;
                 note(&mut record, &authority);
-                storage = storages.slot(&storages.fallback, shape)?;
+                storage = storages.slot(&storages.fallback, (shape, false))?;
             }
             Some(Ok(_)) => {
                 record.fallback = true;
@@ -682,12 +722,11 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             record.fallback = false;
             record.reason_code = refused.code;
             record.unproven = refused.unproven;
+            record.cut = stopped;
             (record, None)
         }
     }
 }
-
-const CAPTURE: u32 = 1;
 
 pub(crate) fn clean_stop<'a, R: CellRig<'a>>(
     rig: &mut R,
@@ -730,7 +769,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     let checkpoint = Checkpoint {
         shard,
         session,
-        capture: CAPTURE,
+        capture: u32::try_from(layout.units).map_err(|_| Cut::new("checkpoint capture"))?,
     };
     let mut stage = StagedCheckpoint::new(
         Crc32c::detect(),
@@ -790,7 +829,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
     }
     state::retire(dir, state::OWNER)
         .map_err(|error| Cut::new(format!("owner-file {:?}", error.kind())))?;
-    let disk = rig.driver().map_err(|refused| Cut::new(refused.code))?;
+    let disk = rig.driver().map_err(Cut::from)?;
     let capacity = disk.geometry().capacity;
     if capacity != shape.bytes {
         return Err(Cut::new(format!("capacity {capacity}")).behind(rig.stop_driver(disk)));
@@ -862,47 +901,133 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(rig: &mut R, dir: &Path, shape: &Shape) -
     }
 }
 
-fn clear(path: &Path) -> Result<(), Cut> {
+fn mount_root(root: &File) -> std::io::Result<bool> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
+    // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+    let result =
+        unsafe { libc::statx(root.as_raw_fd(), c"".as_ptr(), flags, 0, found.as_mut_ptr()) };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let found = unsafe { found.assume_init() };
+    let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
+    if found.stx_attributes_mask & root == 0 {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    Ok(found.stx_attributes & root != 0)
+}
+
+fn held(path: &Path, what: &str) -> Result<Option<File>, Cut> {
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path);
+    match opened {
+        Ok(root) => Ok(Some(root)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP)) => {
+            Err(Cut::new(format!("{what} is no directory")))
+        }
+        Err(error) => Err(Cut::new(format!("soak-store {:?}", error.kind()))),
+    }
+}
+
+fn admitted(root: &File, mounted: Mounted<'_>) -> Result<(), Cut> {
+    match mounted(root) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Cut::new("soak-store is a mount point")),
+        Err(error) => Err(Cut::new(format!("soak-store {:?}", error.kind()))),
+    }
+}
+
+fn record(name: &str) -> bool {
+    let name = name.strip_suffix(".tmp").unwrap_or(name);
+    let kinds = ["shard-", "volume-", "page-", "standbys-", "replacement-"];
+    name == "watermark" || kinds.iter().any(|kind| name.starts_with(kind))
+}
+
+fn listed(root: &File) -> Result<Vec<std::ffi::CString>, Cut> {
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    let listing = format!("/proc/self/fd/{}", root.as_raw_fd());
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(path).map_err(failed)? {
+    for entry in std::fs::read_dir(listing).map_err(failed)? {
         let entry = entry.map_err(failed)?;
-        if !entry.file_type().map_err(failed)?.is_file() {
-            let name = entry.file_name();
+        let name = entry.file_name();
+        if !entry.file_type().map_err(failed)?.is_file() || !name.to_str().is_some_and(record) {
             return Err(Cut::new(format!(
-                "soak-store holds {}, which is no regular file",
+                "soak-store holds {}, which is no record of the store",
                 name.to_string_lossy()
             )));
         }
-        names.push(entry.path());
+        names.push(std::ffi::CString::new(name.as_bytes()).map_err(|_| Cut::new("soak-store"))?);
     }
-    for name in names {
-        std::fs::remove_file(name).map_err(failed)?;
-    }
-    std::fs::remove_dir(path).map_err(failed)
+    Ok(names)
 }
 
-pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
-    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let store = dir.join(crate::soak::STORE_DIR);
-    let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
-    let standing = |path: &Path| match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => Ok(true),
-        Ok(_) if path == store => Err(Cut::new("soak-store is no directory")),
-        Ok(_) => Err(Cut::new("the removed soak-store is no directory")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(failed(error)),
-    };
-    if standing(&removed)? {
-        clear(&removed)?;
-        state::sync_directory(dir).map_err(failed)?;
-    }
-    if standing(&store)? {
-        std::fs::rename(&store, &removed)
-            .and_then(|()| state::sync_directory(dir))
-            .map_err(failed)?;
-        clear(&removed)?;
-        state::sync_directory(dir).map_err(failed)?;
+fn clear(root: &File, names: Vec<std::ffi::CString>) -> Result<(), Cut> {
+    for name in names {
+        // SAFETY: `name` owns the NUL-terminated string for the duration of the `unlinkat` call.
+        if unsafe { libc::unlinkat(root.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+            let error = std::io::Error::last_os_error();
+            return Err(Cut::new(format!("soak-store {:?}", error.kind())));
+        }
     }
     Ok(())
 }
+
+fn identity(root: &File) -> std::io::Result<(u64, String)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = root.metadata()?;
+    Ok((meta.dev(), format!("{} {}\n", meta.dev(), meta.ino())))
+}
+
+type Mounted<'m> = &'m dyn Fn(&File) -> std::io::Result<bool>;
+
+pub(crate) fn remove_store(dir: &Path) -> Result<(), Cut> {
+    remove_store_with(dir, &mount_root)
+}
+
+pub(super) fn remove_store_with(dir: &Path, mounted: Mounted<'_>) -> Result<(), Cut> {
+    use std::os::unix::fs::MetadataExt;
+    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
+    let store = dir.join(crate::soak::STORE_DIR);
+    let removed = dir.join(format!("{}.removed", crate::soak::STORE_DIR));
+    let device = std::fs::metadata(dir).map_err(failed)?.dev();
+    let admit = |root: &File| -> Result<(String, Vec<std::ffi::CString>), Cut> {
+        let (on, line) = identity(root).map_err(failed)?;
+        if on != device {
+            return Err(Cut::new("soak-store is on another device"));
+        }
+        admitted(root, mounted)?;
+        Ok((line, listed(root)?))
+    };
+    let emptied = |root: &File, names| {
+        clear(root, names)?;
+        std::fs::remove_dir(&removed)
+            .and_then(|()| state::sync_directory(dir))
+            .and_then(|()| state::remove(dir, RETIRING))
+            .map_err(failed)
+    };
+    if let Some(root) = held(&removed, "the removed soak-store")? {
+        let (line, names) = admit(&root)?;
+        if state::read(dir, RETIRING).map_err(failed)? != Some(line) {
+            return Err(Cut::new(
+                "the removed soak-store is no retirement of this owner",
+            ));
+        }
+        emptied(&root, names)?;
+    }
+    if let Some(root) = held(&store, "soak-store")? {
+        let (line, names) = admit(&root)?;
+        state::publish(dir, RETIRING, line.as_bytes()).map_err(failed)?;
+        std::fs::rename(&store, &removed)
+            .and_then(|()| state::sync_directory(dir))
+            .map_err(failed)?;
+        emptied(&root, names)?;
+    }
+    Ok(())
+}
+
+pub(super) const RETIRING: &str = "soak-store.retiring";
