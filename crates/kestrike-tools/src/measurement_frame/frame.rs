@@ -586,13 +586,15 @@ fn quantiles() -> Value {
 }
 
 fn controlled(controls: &Value) -> bool {
-    let rows: Option<Vec<(&Text, &Object)>> = object(controls).and_then(|controls| {
-        controls
-            .iter()
-            .map(|(name, control)| object(control).map(|control| (name, control)))
-            .collect()
-    });
-    let Some(rows) = rows.filter(|rows| rows.len() == CONTROLS.len()) else {
+    let rows: Option<Vec<(&Text, &Object)>> = object(controls)
+        .filter(|controls| controls.len() == CONTROLS.len())
+        .and_then(|controls| {
+            controls
+                .iter()
+                .map(|(name, control)| object(control).map(|control| (name, control)))
+                .collect()
+        });
+    let Some(rows) = rows else {
         return false;
     };
     let mut found = Object::new();
