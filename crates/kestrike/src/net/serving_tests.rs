@@ -271,7 +271,12 @@ fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
         let (mut reader, writer) = std::io::pipe().unwrap();
         let later = on_standard_error(writer.as_fd(), || catch_unwind(|| Serving::start(LIMIT)));
         drop(writer);
-        drop(later.expect("a start onto a pipe returns its guard"));
+        drop(later.unwrap_or_else(|panic| {
+            panic!(
+                "a start onto a pipe panicked with `{}`",
+                panic_message(panic.as_ref())
+            )
+        }));
         let mut line = String::new();
         reader.read_to_string(&mut line).unwrap();
         assert_eq!(
