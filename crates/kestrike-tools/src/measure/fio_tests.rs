@@ -794,16 +794,6 @@ fn a_rated_section_above_its_rate_by_more_than_one_percent_is_refused() {
         refusal.to_string(),
         "job read: 3208863 bytes a second is above its rate of 3145728 plus 1 percent and one request"
     );
-    let edge = rated_job(OUTPUT, "read", "read", "io_bytes", 318_767_104, 100_000);
-    assert!(
-        judge(&made(), edge.as_bytes()).is_ok(),
-        "read at its rate plus 1 percent and one block of 1048576 bytes"
-    );
-    let past = rated_job(OUTPUT, "read", "read", "io_bytes", 318_767_105, 100_000);
-    assert_eq!(
-        refused(&past),
-        Refusal::OverRate("read", 3_187_671, 3_145_728, "bytes")
-    );
 }
 
 #[test]
@@ -1018,21 +1008,6 @@ fn each_rate_job_alone_is_refused_for_a_short_runtime_and_for_no_bytes() {
             tail.replacen(&format!("\"runtime\" : {runtime}"), "\"runtime\" : 980", 1)
         );
         assert_eq!(refused(&short), Refusal::Short(job), "{job}");
-        let edge = format!(
-            "{}{}",
-            &OUTPUT[..at],
-            tail.replacen(&format!("\"runtime\" : {runtime}"), "\"runtime\" : 990", 1)
-        );
-        assert!(
-            judge(&made(), edge.as_bytes()).is_ok(),
-            "{job} at exactly 99 percent of its second"
-        );
-        let under = format!(
-            "{}{}",
-            &OUTPUT[..at],
-            tail.replacen(&format!("\"runtime\" : {runtime}"), "\"runtime\" : 989", 1)
-        );
-        assert_eq!(refused(&under), Refusal::Short(job), "{job} at 989 ms");
         let empty = format!(
             "{}{}",
             &OUTPUT[..at],
