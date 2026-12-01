@@ -3,9 +3,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
-use super::measure::{checked, finished, guarded, load_figures, sealed, sealed_by};
+use super::measure::{checked, finished, guarded, load_figures, published, sealed, sealed_by};
 use super::owner::{Opened, Shape};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
@@ -459,28 +461,43 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
-    std::fs::write(scratch.path().join("samples"), SAMPLES).unwrap();
+    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
+    assert!(sealing.is_some());
     let lines = [
         r#"MEASURE {"target": "made.steady-p99", "value": 2, "low": 1, "high": 3}"#,
         r#"MEASURE {"target": "made.fill-throughput", "value": 1, "low": 1, "high": 1}"#,
     ];
+    let seen = scratch.path().join("seen");
+    let copied = format!(
+        "while [ $# -gt 1 ]; do [ \"$1\" = --samples ] && cat \"$2\" > {}; shift; done",
+        seen.display()
+    );
     stand_in(
         &inputs,
-        &format!("echo '{}'; echo '{}'", lines[0], lines[1]),
+        &format!("{copied}; echo '{}'; echo '{}'", lines[0], lines[1]),
     );
-    let samples = scratch.path().join("samples");
+    let samples = scratch.path().join("cell-samples");
     let judge = || judged(&inputs, "made", &samples, (&mut clock(), u64::MAX));
-    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, provenance());
+    let run = Provenance {
+        samples_sha256: stored,
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), judge, run.clone());
     assert_eq!(
         (end.exit, end.measures.as_slice()),
         (0, lines.map(str::to_owned).as_slice())
     );
+    let handed = std::fs::read(&seen).unwrap();
+    assert_eq!(handed, ran.samples.text().as_bytes());
+    let hashed: String = (Sha256::digest(&handed).iter())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let record = &end.record;
     for (key, value) in [
         ("commit", inputs.commit.as_str()),
         ("executable_sha256", &"e".repeat(64)),
         ("tools_sha256", &"f".repeat(64)),
-        ("samples_sha256", &"a".repeat(64)),
+        ("samples_sha256", &hashed),
         ("rustc", env!("KESTRIKE_RUSTC_VERSION")),
         ("load_source", "/proc/loadavg"),
         ("load_start", "0.10 0.20 0.30"),
@@ -509,19 +526,21 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert_eq!(words, format!("{handed}\n"));
     assert_eq!(state::read(scratch.path(), "cell-measures").unwrap(), None);
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut printed), 0);
+    let printed = String::from_utf8(printed).unwrap();
+    let (_, last) = printed.split_once("\nRECORD ").unwrap();
+    let saved = state::read(scratch.path(), "cell-record").unwrap().unwrap();
+    assert_eq!(saved, last);
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["samples_sha256"], hashed.as_str());
 
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
     candidate.targets = Some(scratch.path().join("targets.json"));
     stand_in(&candidate, "exit 0");
     let judge = || judged(&candidate, "made", &samples, (&mut clock(), u64::MAX));
-    let end = ended(
-        (&candidate, "made"),
-        Ok(&ran),
-        released(),
-        judge,
-        provenance(),
-    );
+    let end = ended((&candidate, "made"), Ok(&ran), released(), judge, run);
     assert_eq!((end.exit, end.measures.len()), (0, 0));
     assert_eq!(end.record["verdict"], "none");
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
