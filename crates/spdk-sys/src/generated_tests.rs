@@ -346,6 +346,21 @@ fn get_feature_links_with_the_pinned_signature() {
 }
 
 #[test]
+// Passing the function pointer to `black_box` requires the linker to resolve `spdk_nvme_ns_cmd_flush`.
+fn flush_links_with_the_pinned_signature() {
+    use crate::*;
+    use core::ffi::{c_int, c_void};
+
+    let flush: unsafe extern "C" fn(
+        *mut spdk_nvme_ns,
+        *mut spdk_nvme_qpair,
+        spdk_nvme_cmd_cb,
+        *mut c_void,
+    ) -> c_int = spdk_nvme_ns_cmd_flush;
+    let _ = core::hint::black_box(flush);
+}
+
+#[test]
 fn every_output_records_the_current_generator_digest() {
     let current = script("generator-digest.sh", None);
     let mut stale = Vec::new();
