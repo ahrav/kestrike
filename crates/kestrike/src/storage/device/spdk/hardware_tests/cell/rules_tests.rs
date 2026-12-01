@@ -1538,3 +1538,40 @@ fn a_hit_is_judged_only_in_its_own_slot_under_the_cases_seed_and_class_length() 
         assert!(plain.judged(&answers).is_err(), "{what}");
     }
 }
+
+#[test]
+fn a_peer_ledger_with_an_invalidation_off_the_pattern_is_refused() {
+    let pattern = pattern();
+    let acts = pattern.acts();
+    let first = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 6); KEYS as usize],
+    ));
+    let warm = opening(Opened::Warm, session(3, 6));
+    let peer = opening(Opened::Cold, session(3, 2));
+    let line = |seq, op, key| Line {
+        seq,
+        op,
+        key,
+        version: 1,
+        session: session(3, 2),
+    };
+    let whole = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    let second = ledger_of(vec![line(0, Op::Fill, 0), line(1, Op::Invalidate, 0)]);
+    let leading = ledger_of(vec![line(0, Op::Invalidate, 0)]);
+    for (theirs, admitted) in [(&whole, true), (&second, false), (&leading, false)] {
+        let scene = Scene {
+            pattern: &pattern,
+            ledger: &first,
+            open: &warm,
+            clean: false,
+            event: Event::Successor,
+            peer: Some((&peer, theirs)),
+            boundary: Some(observed(theirs)),
+        };
+        assert_eq!(scene.judged(&misses()).is_ok(), admitted, "{theirs:?}");
+    }
+}
