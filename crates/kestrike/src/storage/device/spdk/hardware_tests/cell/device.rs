@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::super::super::disk::SpdkDisk;
 use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume};
+use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach};
 use super::cap::Capped;
 use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, Shape, variant};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog};
@@ -191,9 +191,9 @@ impl<'a, 'l> Spdk<'a, 'l> {
         let mut registration = ArenaRegistration::register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .map_err(|_| Refused::new("registration"))?;
-        let attached = SpdkDisk::attach_qualification(
-            &self.host.0,
-            &self.lock.0,
+        let attached = attach(
+            &self.host,
+            self.lock,
             &mut registration,
             CONFIG,
             pair,

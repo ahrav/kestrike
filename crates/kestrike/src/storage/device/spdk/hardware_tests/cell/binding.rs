@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
+use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::owner::Refused;
 use super::record::Binding;
 use super::tools::sha256_of;
@@ -12,6 +13,9 @@ use crate::bind::{
     self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, Mappings, MappingsError,
     NvmeBinding, SysfsKernel, VfioPosture, WcManifest,
 };
+use crate::failover::evidence::Pair;
+use crate::native::ArenaRegistration;
+use crate::storage::ReservationLimits;
 
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
@@ -118,6 +122,18 @@ impl Host {
             .map(Resolved)
             .map_err(|error| format!("{error:?}"))
     }
+}
+
+#[inline(always)]
+pub(crate) fn attach<'l>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+    config: SpdkConfig,
+    own: Pair,
+    limits: ReservationLimits,
+) -> Result<SpdkDisk<'l>, SpdkAttachError> {
+    SpdkDisk::attach_without_authority(&host.0, &lock.0, registration, config, own, limits)
 }
 
 fn standing(
