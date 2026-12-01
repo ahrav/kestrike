@@ -126,7 +126,7 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     let blocks = || kept.iter().map(|share| share.0).chain([large]);
     if let Some(size) = blocks().find(|&size| size > BLOCK_MAX) {
         return Err(Refusal::Unfit(format!(
-            "sizes: a block of {size} bytes is above {BLOCK_MAX}, the most one read or write call transfers"
+            "sizes: a block of {size} bytes is above the block limit of {BLOCK_MAX} bytes"
         )));
     }
     if let Some(size) = blocks().find(|&size| size * SPAN_PARTS > span) {
@@ -316,6 +316,7 @@ pub enum Refusal {
     Partial(&'static str),
     Overrun(&'static str),
     Sync(&'static str),
+    Counts(&'static str, u128, u128),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
@@ -349,14 +350,18 @@ impl fmt::Display for Refusal {
             Refusal::Short(job) => {
                 write!(
                     f,
-                    "job {job}: its runtime is below its configured seconds less 1 ms"
+                    "job {job}: job_runtime is below its configured seconds less 1 ms"
                 )
             }
             Refusal::Partial(job) => write!(f, "job {job}: short_ios is above 0"),
             Refusal::Overrun(job) => write!(f, "job {job}: runtime is above job_runtime plus 1 ms"),
             Refusal::Sync(job) => write!(
                 f,
-                "job {job}: sync.total_ios is neither the count of its writes nor one fewer"
+                "job {job}: sync.total_ios is outside the window its writes and passes give"
+            ),
+            Refusal::Counts(job, bytes, requests) => write!(
+                f,
+                "job {job}: {bytes} bytes do not fit {requests} requests of its block sizes"
             ),
             Refusal::NoBytes(job) => write!(f, "job {job}: io_bytes is 0"),
             Refusal::OverRate(job, figure, rate, unit) => write!(
@@ -509,21 +514,77 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         let (members, path) = whole(job);
         child(members, word, path)
     };
+    for job in &expected {
+        for word in ["read", "write", "trim"] {
+            let (members, path) = side(job.name, word)?;
+            if integer(members, "short_ios", &path)? != 0 {
+                return Err(Refusal::Partial(job.name));
+            }
+        }
+    }
+    let span = u128::from(workload.volume_gib()) << 30;
     let (written, path) = side("prefill", "write")?;
     let bytes = integer(written, "io_bytes", &path)?;
-    if bytes != u128::from(workload.volume_gib()) << 30 {
+    if bytes != span {
         return Err(Refusal::Prefill(bytes));
     }
+    let sizes = split(workload);
+    let least = sizes.iter().map(|share| share.0).min().unwrap_or(BLOCK);
+    let largest = sizes.iter().map(|share| share.0).max().unwrap_or(BLOCK);
+    let whole_passes = span % least == 0 && sizes.iter().all(|share| share.0 % least == 0);
     for job in &expected {
-        if !job.options.iter().any(|(key, _)| *key == "fsync") {
+        let option = |key: &str| job.options.iter().find(|(name, _)| *name == key);
+        let number = |key: &str| option(key).and_then(|(_, value)| value.parse::<u128>().ok());
+        let Some(seconds) = number("runtime") else {
             continue;
+        };
+        let word = match option("rw").is_some_and(|(_, value)| value == "write") {
+            true => "write",
+            false => "read",
+        };
+        let (members, path) = side(job.name, word)?;
+        let runtime = integer(members, "runtime", &path)?;
+        if runtime == 0 {
+            return Err(Refusal::Runtime(job.name));
         }
-        let (sync, path) = side(job.name, "sync")?;
-        let syncs = integer(sync, "total_ios", &path)?;
-        let (written, path) = side(job.name, "write")?;
-        let writes = integer(written, "total_ios", &path)?;
-        if syncs != writes && syncs + 1 != writes {
-            return Err(Refusal::Sync(job.name));
+        let (whole, at) = whole(job.name);
+        let total = integer(whole, "job_runtime", at)?;
+        if total + 1 < seconds * 1000 {
+            return Err(Refusal::Short(job.name));
+        }
+        if runtime > total + 1 {
+            return Err(Refusal::Overrun(job.name));
+        }
+        let requests = integer(members, "total_ios", &path)?;
+        let bytes = integer(members, "io_bytes", &path)?;
+        let (low, high) = match number("bs") {
+            Some(block) => (block, block),
+            None => (least, largest),
+        };
+        if bytes < requests * low || bytes > requests * high {
+            return Err(Refusal::Counts(job.name, bytes, requests));
+        }
+        if option("fsync").is_some() {
+            let (sync, path) = side(job.name, "sync")?;
+            let syncs = integer(sync, "total_ios", &path)?;
+            let (fewest, most) = match whole_passes {
+                true => (0, 0),
+                false => (bytes.saturating_sub(1) / span, bytes / (span - least + 1)),
+            };
+            let low = (requests + fewest).saturating_sub(1);
+            if syncs < low || syncs > requests + most {
+                return Err(Refusal::Sync(job.name));
+            }
+        }
+        let (rate, count, unit, slack) = match (number("rate"), number("rate_iops")) {
+            (Some(rate), _) => (rate, bytes, "bytes", largest),
+            (None, Some(rate)) => (rate, requests, "requests", 1),
+            (None, None) => continue,
+        };
+        let window = total.min(seconds * 1000 + 1);
+        if above(count, slack, rate, window) {
+            let figure = count * 1000 / window;
+            return Err(Refusal::OverRate(job.name, figure, rate, unit));
         }
     }
     let mut lines = Vec::new();
@@ -563,66 +624,6 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
             micros,
             micros,
         ));
-    }
-    for job in &expected {
-        let seconds = job.options.iter().find(|(key, _)| *key == "runtime");
-        let Some(seconds) = seconds.and_then(|(_, value)| value.parse::<u128>().ok()) else {
-            continue;
-        };
-        let write = job
-            .options
-            .iter()
-            .any(|(key, value)| *key == "rw" && value == "write");
-        let (members, path) = side(job.name, if write { "write" } else { "read" })?;
-        if integer(members, "short_ios", &path)? != 0 {
-            return Err(Refusal::Partial(job.name));
-        }
-        let runtime = integer(members, "runtime", &path)?;
-        if runtime == 0 {
-            return Err(Refusal::Runtime(job.name));
-        }
-        let (whole, at) = whole(job.name);
-        let total = integer(whole, "job_runtime", at)?;
-        if runtime.min(total) + 1 < seconds * 1000 {
-            return Err(Refusal::Short(job.name));
-        }
-        if runtime > total + 1 {
-            return Err(Refusal::Overrun(job.name));
-        }
-    }
-    for job in &expected {
-        let option = |key: &str| {
-            let found = job.options.iter().find(|(name, _)| *name == key);
-            found.and_then(|(_, value)| value.parse::<u128>().ok())
-        };
-        let largest = split(workload).iter().map(|share| share.0).max();
-        let (rate, field, unit, slack) = match (option("rate"), option("rate_iops")) {
-            (Some(rate), _) => (rate, "io_bytes", "bytes", largest.unwrap_or(BLOCK)),
-            (None, Some(rate)) => (rate, "total_ios", "requests", 1),
-            (None, None) => continue,
-        };
-        let word = match job
-            .options
-            .iter()
-            .any(|(key, value)| *key == "rw" && value == "write")
-        {
-            true => "write",
-            false => "read",
-        };
-        let (members, path) = side(job.name, word)?;
-        let runtime = integer(members, "runtime", &path)?;
-        if runtime == 0 {
-            return Err(Refusal::Runtime(job.name));
-        }
-        let count = integer(members, field, &path)?;
-        if above(count, slack, rate, runtime) {
-            return Err(Refusal::OverRate(
-                job.name,
-                count * 1000 / runtime,
-                rate,
-                unit,
-            ));
-        }
     }
     let mut rates = Vec::new();
     for (measure, job, word) in [

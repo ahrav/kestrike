@@ -36,8 +36,9 @@ fio-job exits with the same statuses for its job file, and with 1 also for a wor
 cannot run as stated.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
-SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The tool streams its
-rows, so standard output may hold part of the tape when a signal ends the run.";
+SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
+the workload file's buffer is the one allocation whose refusal the tool detects, as exit 1. The tool
+streams its rows, so standard output may hold part of the tape when a signal ends the run.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Word {

@@ -489,7 +489,13 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "refuses an output whose jobs hold another digest or none",
             "write at requests_per_second times rates.miss_share",
             "its rate plus 1 percent and one request",
-            "a count of syncs equal to its count of writes",
+            "a count of syncs from its count of writes less",
+            "writes + floor(bytes / (span - least + 1)) syncs",
+            "a section runs below its cap where the device is slower",
+            "counted\nup to its seconds plus 1 ms",
+            "whose job_runtime is below its seconds\nless 1 ms",
+            "a timed side whose bytes do not fit its requests",
+            "truncates the file it is given under --output",
             "the file that fio writes under --output",
             "no identity of the device behind it",
             "the job file makes no file at an absent path",
@@ -501,6 +507,9 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
     assert!(run.stdout.is_empty());
     assert_eq!(run.status.code(), Some(2));
     assert!(stderr(&run).contains("measure-tape fio-job --workload FILE"));
+    let reserved =
+        "the workload file's buffer is the one allocation whose refusal the tool detects";
+    assert!(stderr(&run).contains(reserved), "{}", stderr(&run));
     let text = stderr(&judge(&[]));
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
