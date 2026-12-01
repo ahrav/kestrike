@@ -2279,6 +2279,32 @@ fn a_kernel_count_of_a_write_shorter_than_a_block_waits_for_its_step() {
 }
 
 #[test]
+fn a_scripted_kernel_count_that_moves_no_bytes_waits_for_its_step() {
+    let arena = arena();
+    let mut run = kernel(&arena, Kind::Reporting);
+    run.write(1, DeviceRange::new(0, 4096).unwrap());
+    run.control
+        .fault(token(1), Fault::Status(DeviceStatus::Kernel(4096)));
+    run.control.post(token(1));
+    assert!(
+        run.control.device(0, CAPACITY as usize) == seeded(),
+        "the scripted count moves no bytes"
+    );
+    run.pick();
+    assert!(
+        run.delivered.is_empty(),
+        "the scripted count waits for its step: {}",
+        run.control.describe()
+    );
+    run.control.tick(0);
+    assert!(run.control.events().contains(&Event::Flushed));
+    let (done, _) = pick(&mut run.disk, 4);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].status, DeviceStatus::Kernel(4096));
+    assert_eq!(done[0].status.classify(4096), Classification::Success);
+}
+
+#[test]
 #[should_panic(expected = "a write's success was delivered before a flush step covered it")]
 fn the_early_setting_fails_the_gate_check_on_a_kernel_count() {
     let arena = arena();
