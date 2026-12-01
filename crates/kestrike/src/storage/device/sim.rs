@@ -352,7 +352,7 @@ pub(crate) enum Effect {
     Posted,
     /// The completion's delivery gate opened.
     Admitted,
-    /// The completion's scripted gate opened, and the flush step that covers its write still holds it.
+    /// Once the scripted gate opens, the covering flush step holds the completion until the step ends. The completion then becomes eligible for a pick.
     Covering,
     /// A `DropCommand` or `DropCompletion` fault lost the command, which posts nothing and leaves the queue.
     Lost,
@@ -1356,6 +1356,11 @@ impl Core {
                 }
             }
         } else if self.cache.is_some() && total > 0 {
+            for index in (0..sectors).filter(|&index| changed(index)) {
+                if let Some(cache) = self.cache.as_mut() {
+                    cache.overwrite(start + index * SECTOR, SECTOR);
+                }
+            }
             self.log(Event::WrittenBack(token));
         }
         let media = Rc::clone(&self.store);
@@ -1428,9 +1433,14 @@ impl Core {
     }
 
     fn settle(&mut self, now: u64) {
-        let timed = (self.cache.as_ref()).is_some_and(|cache| cache.setting().cost > 0);
-        if timed && !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
+        if self.halted {
+            return;
+        }
+        if (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
             self.log(Event::Flushed);
+        }
+        if (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
+            self.log(Event::FlushBegan);
         }
     }
 
