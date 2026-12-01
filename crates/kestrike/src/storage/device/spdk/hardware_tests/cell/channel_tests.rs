@@ -836,6 +836,39 @@ fn the_session_check_is_answered_ahead_of_the_op_table_and_starts_no_operation()
 }
 
 #[test]
+fn adopt_takes_the_owner_s_session_from_the_session_check_and_holds_later_replies_to_it() {
+    let scratch = Scratch::new();
+    let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let ended = Arc::clone(&done);
+    let owner = std::thread::spawn(move || {
+        let mut held = Held(Some(Outcome::Acked), Vec::new());
+        while !ended.load(Ordering::Relaxed) {
+            server.turn(&mut held);
+            std::thread::yield_now();
+        }
+        held.1
+    });
+    let adopted = Remote::adopt(scratch.path(), ("run", 4), 8, (clock_us, LIMIT))
+        .and_then(|mut remote| remote.call(filled()));
+    done.store(true, Ordering::Relaxed);
+    assert_eq!(
+        adopted.map(|reply| (reply.session, reply.replied)),
+        Ok((9, Replied::Acked))
+    );
+    assert_eq!(owner.join().unwrap(), vec![0]);
+    let other = Scratch::new();
+    let peer = peer(
+        other.path(),
+        vec![format!("{}\n", told(0, 8, "acked")).into_bytes()],
+    );
+    let mixed = Remote::adopt(other.path(), ("run", 4), 8, (clock_us, LIMIT))
+        .and_then(|mut remote| remote.call(filled()));
+    assert_eq!(mixed.err(), Some("the reply is of session 8".to_owned()));
+    assert_eq!(peer.join().unwrap().len(), 1);
+}
+
+#[test]
 fn a_failed_receive_ends_the_remote_and_a_later_operation_writes_nothing() {
     let scratch = Scratch::new();
     let late = format!("{}\n", told(7, 9, "acked")).into_bytes();
