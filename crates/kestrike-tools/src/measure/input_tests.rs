@@ -12,7 +12,10 @@ fn a_source_two_bytes_past_its_reported_length_is_refused_inside_the_reservation
         let bytes = reserved(reported).expect("fits").expect("reserved");
         let (grown, bytes_asked) = asked(|| filled(&source[..], bytes, reported));
         let refused = grown.expect_err("the source grew").to_string();
-        assert_eq!(refused, "the file grew past the length it reported");
+        assert_eq!(
+            refused,
+            "the file yields more bytes than the length it reported"
+        );
         refusals.push(bytes_asked);
         let bytes = reserved(reported).expect("fits").expect("reserved");
         let (whole, bytes_asked) = asked(|| filled(&source[..length], bytes, reported));
@@ -79,6 +82,14 @@ mod on_64_bit_pointers {
         let read = read.expect("the manifest reads");
         assert_eq!((read.len(), read.capacity()), (length, length + 1));
         assert_eq!(bytes_asked, length + 1);
+        let status = Path::new("/proc/self/status");
+        let reported = std::fs::metadata(status).expect("the process status stands");
+        assert!(reported.is_file() && reported.len() == 0);
+        let refused = super::super::file(status, 1 << 20).expect_err("more bytes than reported");
+        assert_eq!(
+            refused,
+            "the file yields more bytes than the length it reported"
+        );
     }
 
     #[test]

@@ -270,6 +270,16 @@ fn a_refused_input_exits_1_with_no_line() {
             judge(&["samples", "--workload", &workload, "--samples", "/dev/null"]),
             "no regular file",
         ),
+        (
+            judge(&[
+                "samples",
+                "--workload",
+                &workload,
+                "--samples",
+                "/proc/self/status",
+            ]),
+            "\"/proc/self/status\": the file yields more bytes than the length it reported",
+        ),
     ];
     for (at, (run, reason)) in cases.iter().enumerate() {
         assert_eq!(run.status.code(), Some(1), "case {at}: {}", stderr(run));
@@ -313,7 +323,8 @@ fn a_usage_fault_exits_2_with_no_output() {
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         "Exit 0 once the lines are written whole.",
-        "and so is a file that grows past the length it reported.",
+        "So is a file that yields more bytes than the length it reported, whether it grew or its \
+         file system reports no length.",
         "Exit 3 where a write of the lines or the duplication of standard output returns an error",
         "These statuses hold for the faults the tool detects.",
         "an allocation the allocator refuses ends the process by a signal",
@@ -431,6 +442,8 @@ fn the_samples_limit_refuses_a_byte_past_8_gib_and_leaves_8_gib_to_the_reservati
         let run = crate::restart::bounded(command, std::time::Duration::from_secs(60));
         assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
         assert!(run.stdout.is_empty());
+        let named = format!("measure-judge: {:?}: ", Path::new(samples));
+        assert!(stderr(&run).contains(&named), "{}", stderr(&run));
         stderr(&run)
     };
     let past = refusal(&scratch.sparse("past.jsonl", limit + 1));
