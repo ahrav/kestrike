@@ -204,6 +204,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 phase,
             )
         };
+        let status = match self.misbound(owner) {
+            Some(_) => Status::idle(
+                owner.tenure().shard(),
+                self.records.holder.volume,
+                run,
+                phase,
+            ),
+            None => status,
+        };
         let published = link.status.publish(status);
         let Some(linking) = self.linking.as_mut() else {
             return;

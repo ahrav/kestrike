@@ -1422,22 +1422,34 @@ fn no_instance(
     None
 }
 
-fn first_duty_turn(
-    holder: fn(VolumeId) -> VolumeId,
-) -> (Option<Exit>, Vec<(u64, bool)>, Option<Cause>) {
+type DutyTurn = (
+    Option<Exit>,
+    Vec<(u64, bool)>,
+    Option<Cause>,
+    Option<crate::host::Status>,
+    VolumeId,
+);
+
+fn first_duty_turn(holder: fn(VolumeId) -> VolumeId) -> DutyTurn {
     let world = World::new();
     let mut client = world.client();
     let mut renewal = Renewal::new(&mut client);
     started!(world, owner, control, gate);
     inline(|| {
         rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let active = owner.tenure().active();
+        let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
+        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        let volume = holder(active);
+        rewrite(&world.store, |record| record.active = volume);
         let records = crate::host::duties::Records {
             holder: crate::failover::poll::Holder {
-                volume: holder(owner.tenure().active()),
+                volume,
                 ..fresh_tests::holder()
             },
             instance: &no_instance,
         };
+        let link: &'static crate::host::Link = Box::leak(Box::default());
         let lane = crate::host::Lane::inline(world.client(), owner.storage());
         let mut duties = crate::host::Duties::new(
             (&gate, crate::failover::reconcile::StandbyGate::qualified()),
@@ -1446,17 +1458,31 @@ fn first_duty_turn(
             None,
             crate::host::lane::tests::bounds(),
             crate::host::duties::tests::periods(),
-        );
+        )
+        .linked(crate::host::duties::Linked {
+            link,
+            run: crate::host::link::tests::run(42),
+            status_us: crate::host::duties::tests::TEST_VIEW_US,
+            recovery: None,
+        });
         let before = world.timed.reads.borrow().len();
         let exit = duties.turn(&mut owner, world.now());
         let reads = world.timed.reads.borrow()[before..].to_vec();
-        (exit, reads, owner.authority_withdrawal())
+        (
+            exit,
+            reads,
+            owner.authority_withdrawal(),
+            link.status.take(),
+            active,
+        )
     })
 }
 
 #[test]
 fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_with_no_job() {
-    let (exit, reads, withdrawn) = first_duty_turn(|_| VolumeId::new("vol-0f").unwrap());
+    use crate::failover::report::Phase;
+    let other = || VolumeId::new("vol-0f").unwrap();
+    let (exit, reads, withdrawn, status, _) = first_duty_turn(|_| VolumeId::new("vol-0f").unwrap());
     assert_eq!(
         exit,
         Some(Exit::Fault(
@@ -1468,12 +1494,30 @@ fn duties_whose_holder_names_another_volume_than_the_bump_end_at_the_first_turn_
         withdrawn, None,
         "the refusal precedes the view's withdrawal"
     );
-    let (exit, reads, withdrawn) = first_duty_turn(|active| active);
+    let status = status.expect("the ending turn publishes");
+    assert_eq!(
+        status,
+        crate::host::Status::idle(
+            crate::storage::store_tests::shard(),
+            other(),
+            crate::host::link::tests::run(42),
+            Phase::Serving,
+        ),
+        "the idle form under the holder's header"
+    );
+    let (exit, reads, withdrawn, status, active) = first_duty_turn(|active| active);
     assert_eq!((exit, withdrawn), (None, None), "the twin keeps serving");
     assert_eq!(
         reads.len(),
         2,
         "the twin's view reads both records: {reads:?}"
+    );
+    let status = status.expect("the twin's first status");
+    assert_eq!(status.volume, active);
+    assert_eq!(
+        status.entry.map(|entry| entry.volume),
+        Some(active),
+        "premise: the owner's entry names the bump's volume"
     );
 }
 
