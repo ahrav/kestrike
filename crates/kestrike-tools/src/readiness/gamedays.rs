@@ -23,7 +23,8 @@ pub const GAMEDAY_JUDGES: [(&str, &str); 1] = [(gameday::PACKAGE, gameday_judge:
 const PIN: &str = "gamedays_sha256";
 
 /// A package whose digest document nests deeper than this many levels is a fault of
-/// [`check_gamedays`].
+/// [`check_gamedays`], where `depth` counts an object of two or more members one level below its
+/// own.
 const DIGEST_DEPTH: usize = 988;
 
 const PROFILES_WHAT: &str = "fault-injection profiles";
@@ -64,7 +65,9 @@ fn admitted(fis: &Value) -> bool {
 /// entries in the order of [`GAMEDAYS`], then each entry's own rules in list order. `ctx.files` holds
 /// the catalog's pin once; a pin held twice or not at all is a fault. An entry reads the profile row
 /// it names in `ctx.fis`, and a manifest that [`check_fis`] refuses is a fault at that read. `owners`
-/// pairs each package id with its owning judge's key, as [`GAMEDAY_JUDGES`] does.
+/// pairs each package id with its owning judge's key, as [`GAMEDAY_JUDGES`] does: the first pair
+/// for an id names the judge its entry holds, an id with no pair holds a null judge, and the
+/// refusal's sentence names `GAMEDAY_JUDGES` whatever table `owners` is.
 pub fn check_gameday_catalog(
     ctx: &Context,
     runbooks: &BTreeSet<Text>,
@@ -107,18 +110,10 @@ pub fn check_gameday_catalog(
     };
     let mut by_id = Object::new();
     for entry in entries {
+        let id = python::str_of(member_of(entry, "id"));
         let profile = check_package(entry, budgets, &ctx.fis)?;
-        check_steps(
-            entry,
-            &python::str_of(member_of(entry, "id")),
-            profile,
-            runbooks,
-            owners,
-        )?;
-        by_id.insert(
-            python::str_of(member_of(entry, "id")),
-            Value::Object(entry.clone()),
-        );
+        check_steps(entry, &id, profile, Some((runbooks, owners)))?;
+        by_id.insert(id, Value::Object(entry.clone()));
     }
     Ok(Some(by_id))
 }
@@ -277,14 +272,16 @@ fn eligible(row: &Value, action: &str, fis: &Value) -> bool {
         if matches!(fis.get("eligible_types"), Some(Value::Object(types)) if types.get(action).is_some()))
 }
 
+type Index<'a> = (&'a BTreeSet<Text>, &'a [(&'a str, &'a str)]);
+
 /// `check_steps` checks nine rules in order, from `oracle` through `judge`, and returns the first
-/// refusal.
+/// refusal. With `index` of `None` it returns after the prerequisites rule, ahead of the two rules
+/// that read the runbook ids and the owning judges.
 fn check_steps(
     entry: &Object,
     name: &Text,
     profile: &Value,
-    runbooks: &BTreeSet<Text>,
-    owners: &[(&str, &str)],
+    index: Option<Index>,
 ) -> Result<(), Refusal> {
     let at = |key: &str| member_of(entry, key);
     let reached = matches!(at("oracle"), Value::Object(oracle)
@@ -323,6 +320,9 @@ fn check_steps(
     let counted = python::len(prerequisites).is_some_and(|length| length as u64 == count);
     required!(texts(prerequisites) && all_filled(prerequisites) && counted, CATALOG_WHAT;
         name, " prerequisites are not ", count.to_string(), " distinct texts")?;
+    let Some((runbooks, owners)) = index else {
+        return Ok(());
+    };
     let listed_runbooks = at("runbooks");
     let indexed = all_filled(listed_runbooks)
         && strings(listed_runbooks).all(|runbook| runbooks.contains(runbook));
@@ -425,14 +425,18 @@ fn budget_units() -> String {
 /// on every item, and each item holds the invalidators required by the package's run.
 ///
 /// `ctx.packages` holds the entries [`check_gameday_catalog`] returned for the same `ctx`, or `None`
-/// when that check finds the catalog's bytes absent.
+/// when that check finds the catalog's bytes absent. A caller that builds the whole report passes the
+/// record's pins, items and class rows through their own checks first; `check_gamedays` relies on
+/// those results.
 ///
 /// It returns each package's `mode`, `kind`, `digest` and `blocked` reasons by id, and the open reasons
 /// `gamedays` and `budgets`. Where `ctx.packages` is `None` it returns an empty package map and one
 /// `budgets` reason that reports the absent catalog. The digest is [`package_digest`] of the entry with
 /// the run rule and budgets of `ctx.gamedays` and `ctx.fis`. It faults at a member it reads whose
-/// kind it cannot read, which the earlier checks refuse, and for a package whose digest document
-/// nests deeper than 988 levels.
+/// kind it cannot read, which the earlier checks refuse; where a package's mode has no kind, an item a
+/// package grades is absent from the record, or a bound names no budget; where [`package_digest`]
+/// finds no part it reads; and for a package whose digest document nests deeper than
+/// [`DIGEST_DEPTH`] levels.
 pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object), Refusal> {
     let Some(packages) = &ctx.packages else {
         let absent = text!(
@@ -451,16 +455,26 @@ pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object)
         .map(|item| object_of(item, "an item of the readiness record"))
         .collect::<Result<Vec<_>, _>>()?;
     let mut items = BTreeMap::new();
+    let mut listed = Vec::new();
     for item in &listed_items {
         let id = text_of(held(item, "id", "an item")?, "an item's id")?;
         items.insert(id, *item);
+        listed.push((id, *item));
     }
+    let shape_budgets = match &ctx.gamedays {
+        Some(Value::Object(catalog)) => match held(catalog, "budgets", "the game-day catalog")? {
+            Value::Object(budgets) => budgets,
+            _ => return Err(fault("the game-day catalog's budgets are no object")),
+        },
+        _ => return Err(fault("the context's game-day catalog is no object")),
+    };
     for (name, entry) in packages.iter() {
         let entry = object_of(entry, "a package")?;
+        check_shape(entry, name, shape_budgets, &ctx.fis)?;
         let mode = held(entry, "mode", "a package")?;
         let kind = kind_of(mode)?;
         let cite = text!(GAMEDAY, ":", name);
-        let (grades, classes) = check_items(&listed_items, name, entry, &cite)?;
+        let (grades, classes) = check_items(&listed, name, entry, &cite)?;
         check_class_rows(record, name, kind, &cite, &classes)?;
         check_floors(entry, name, mode, &items, &grades)?;
         check_invalidators(entry, name, mode, &items, &grades)?;
@@ -468,26 +482,52 @@ pub fn check_gamedays(record: &Object, ctx: &Context) -> Result<(Object, Object)
     judged(record, ctx, packages)
 }
 
+/// `check_shape` requires the id of `entry` to equal `name`, runs [`check_package`] and the rules of
+/// [`check_steps`] through the prerequisites, and requires `runbooks` to be a list of filled texts.
+fn check_shape(entry: &Object, name: &Text, budgets: &Object, fis: &Value) -> Result<(), Refusal> {
+    if !python::equal(member_of(entry, "id"), &Value::String(name.clone())) {
+        return Err(Refusal::fault(text!(
+            "the package ",
+            name,
+            " holds another id"
+        )));
+    }
+    let off_shape = |refusal: Refusal| match refusal.kind() {
+        hit_gate::Kind::Refused => Refusal::fault(text!(
+            "the package ",
+            name,
+            " is off the catalog's shape: ",
+            refusal.sentence()
+        )),
+        _ => refusal,
+    };
+    let profile = check_package(entry, budgets, fis).map_err(off_shape)?;
+    check_steps(entry, name, profile, None).map_err(off_shape)?;
+    let runbooks = held(entry, "runbooks", "a package")?;
+    if !(matches!(runbooks, Value::Array(_)) && all_filled(runbooks)) {
+        return Err(fault("a package's runbooks are no list of filled texts"));
+    }
+    Ok(())
+}
+
 fn check_items<'a>(
-    listed_items: &[&'a Object],
+    listed: &[(&'a Text, &'a Object)],
     name: &Text,
     entry: &'a Object,
     cite: &Text,
 ) -> Result<(Vec<&'a Text>, BTreeSet<&'a Text>), Refusal> {
     let cited = Value::String(cite.clone());
     let mut citing = Vec::new();
-    for item in listed_items {
+    for (id, item) in listed {
         let source = held(item, "source", "an item")?;
         if !matches!(source, Value::Null | Value::String(_)) {
             return Err(fault("an item's source is neither null nor a text"));
         }
         if python::equal(source, &cited) {
-            citing.push(*item);
+            citing.push((*id, *item));
         }
     }
-    let mut graded = (citing.iter())
-        .map(|item| text_of(held(item, "id", "an item")?, "an item's id"))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut graded: Vec<&Text> = citing.iter().map(|(id, _)| *id).collect();
     graded.sort();
     let grades = text_list(held(entry, "items", "a package")?, "a package's items")?;
     let mut sorted = grades.clone();
@@ -496,7 +536,7 @@ fn check_items<'a>(
         listed_texts(sorted.iter().copied()), ", but the items citing it are ",
         listed_texts(graded.iter().copied()))?;
     let mut classes = BTreeSet::new();
-    for item in &citing {
+    for (_, item) in &citing {
         match held(item, "class", "an item")? {
             Value::Null => {}
             Value::String(class) => {
@@ -509,7 +549,7 @@ fn check_items<'a>(
     let classed = match class {
         Value::Null => classes.is_empty(),
         Value::String(class) => classes.contains(class),
-        _ => false,
+        _ => return Err(fault("a package's class is neither null nor a text")),
     };
     required!(classed, SUBJECT; name, " names class ", python::str_of(class),
         ", but its items grade the classes ", listed_texts(classes.iter().copied()))?;
@@ -534,22 +574,20 @@ fn check_class_rows(
         _ => Err(fault("a class row's evidence cell is no list of texts")),
     };
     for (class, row) in rows.iter() {
-        let Value::Object(evidence) =
-            held(object_of(row, "a class row")?, "evidence", "a class row")?
-        else {
-            return Err(fault("a class row's evidence is no object"));
-        };
+        let evidence = object_of(
+            held(object_of(row, "a class row")?, "evidence", "a class row")?,
+            "a class row's evidence",
+        )?;
         let mut cites_it = false;
-        for (_, cites) in evidence.iter() {
-            cites_it |= holds(cites)?;
+        let mut under = false;
+        for (cell, cites) in evidence.iter() {
+            let holds_it = holds(cites)?;
+            cites_it |= holds_it;
+            under |= holds_it && *cell == kind;
         }
         let grades_it = classes.contains(class);
         required!(!cites_it || grades_it, SUBJECT; "class ", class, " cites ", cite,
             ", which grades items of ", listed_texts(classes.iter().copied()), " only")?;
-        let under = match evidence.get(kind) {
-            Some(cites) if grades_it => holds(cites)?,
-            _ => false,
-        };
         required!(!grades_it || under, SUBJECT;
             "class ", class, " holds items ", name, " grades and cites it under no ", kind, " cell")?;
     }
@@ -569,10 +607,16 @@ fn check_floors(
     };
     let mut floored = BTreeSet::new();
     for clause in clause_list(held(entry, "hypothesis", "a package")?)? {
-        if matches!(held(clause, "bound", "a clause")?, Value::Null) {
+        let bounded = match held(clause, "bound", "a clause")? {
+            Value::Null => false,
+            Value::String(_) => true,
+            _ => return Err(fault("a clause's bound is neither null nor a text")),
+        };
+        let graded = text_list(held(clause, "items", "a clause")?, "a clause's items")?;
+        if !bounded {
             continue;
         }
-        for id in text_list(held(clause, "items", "a clause")?, "a clause's items")? {
+        for id in graded {
             if !matches!(floor(id)?, Value::Null) {
                 floored.insert(id);
             }
@@ -627,16 +671,11 @@ fn check_invalidators(
         }
     }
     let runbooks = held(entry, "runbooks", "a package")?;
-    if !matches!(runbooks, Value::Array(listed) if listed.iter().all(|runbook| matches!(runbook, Value::String(_))))
-    {
-        return Err(fault("a package's runbooks are no list of texts"));
-    }
-    let Value::Object(oracle) = held(entry, "oracle", "a package")? else {
-        return Err(fault("a package's oracle is no object"));
-    };
-    let Value::String(expected) = held(oracle, "expected", "an oracle")? else {
-        return Err(fault("an oracle's expected outcome is no text"));
-    };
+    let oracle = object_of(held(entry, "oracle", "a package")?, "a package's oracle")?;
+    let expected = text_of(
+        held(oracle, "expected", "an oracle")?,
+        "an oracle's expected outcome",
+    )?;
     let reads_index = expected.contains(&Text::from(RUNBOOK_INDEX));
     let rehearses = python::equal(mode, &value("rehearsal")) && python::truthy(runbooks);
     let reads = [
@@ -657,9 +696,10 @@ fn check_invalidators(
         required!(!(read && !unbound.is_empty()), SUBJECT; why, ", and its items ",
             listed_texts(unbound.iter().copied()), " lack the runbook invalidator")?;
     }
-    let Value::Object(injection) = held(entry, "injection", "a package")? else {
-        return Err(fault("a package's injection is no object"));
-    };
+    let injection = object_of(
+        held(entry, "injection", "a package")?,
+        "a package's injection",
+    )?;
     let owed: &[&str] = match held(injection, "profile", "an injection")? {
         Value::Null => &["guardrail"],
         Value::String(_) => &["guardrail", "manifest"],
@@ -813,14 +853,16 @@ fn document_depth(entry: &Object, rule: &Value, budgets: &Object, fis: &Value) -
         Some(Value::Array(clauses)) => clauses,
         _ => &[],
     };
-    let used = (clauses.iter())
-        .map(|clause| match clause {
-            Value::Object(clause) => match clause.get("bound") {
-                Some(Value::String(bound)) => budgets.get_text(bound).map_or(0, depth),
-                _ => 0,
-            },
-            _ => 0,
-        })
+    let mut named_bounds = BTreeSet::new();
+    for clause in clauses {
+        if let Value::Object(clause) = clause
+            && let Some(Value::String(bound)) = clause.get("bound")
+        {
+            named_bounds.insert(bound);
+        }
+    }
+    let used = (named_bounds.into_iter())
+        .map(|bound| budgets.get_text(bound).map_or(0, depth))
         .max()
         .map_or(1, |deepest| deepest + 1);
     let fis = match fis {

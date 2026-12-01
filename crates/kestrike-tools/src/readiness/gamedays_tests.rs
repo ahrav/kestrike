@@ -98,7 +98,7 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
     ctx.packages = match fields.get("packages") {
         None | Some(Value::Null) => None,
         Some(Value::String(_)) => {
-            let found = check_gameday_catalog(&ctx, &runbooks, &owners(row).table());
+            let found = check_gameday_catalog(&ctx, &runbooks, &owners(row));
             let catalog = entries(ctx.gamedays.as_ref().expect("a catalog"));
             assert_eq!(
                 found,
@@ -120,32 +120,22 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
     (record, ctx, runbooks)
 }
 
-struct Owners(Vec<(String, String)>);
-
-impl Owners {
-    fn table(&self) -> Vec<(&str, &str)> {
-        (self.0.iter())
-            .map(|(package, judge)| (package.as_str(), judge.as_str()))
-            .collect()
-    }
-}
-
-fn owners(row: &Value) -> Owners {
-    let mut table: Vec<(String, String)> = (GAMEDAY_JUDGES.iter())
-        .map(|(package, judge)| (package.to_string(), judge.to_string()))
-        .collect();
-    if let Some(added) = members(row).get("owners") {
-        for (package, judge) in members(added).iter() {
-            table.push((package.to_string(), string(judge).to_string()));
-        }
-    }
-    Owners(table)
+fn owners(row: &Value) -> Vec<(&str, &str)> {
+    let Some(table) = members(row).get("owners") else {
+        return GAMEDAY_JUDGES.to_vec();
+    };
+    (members(table).iter())
+        .map(|(package, judge)| {
+            let package = package.to_str().expect("a package id of UTF-8");
+            (package, string(judge).to_str().expect("a judge of UTF-8"))
+        })
+        .collect()
 }
 
 fn nested(depth: u64, leaf: Option<&Value>) -> Value {
     let (inner, wraps) = match leaf {
-        Some(leaf) => (leaf.clone(), depth),
-        None => (Value::Array(Vec::new()), depth.saturating_sub(1)),
+        Some(leaf) if !matches!(leaf, Value::Null) => (leaf.clone(), depth),
+        _ => (Value::Array(Vec::new()), depth.saturating_sub(1)),
     };
     (0..wraps).fold(inner, |inner, _| Value::Array(vec![inner]))
 }
@@ -192,8 +182,8 @@ fn outcome(row: &Value) -> Result<Value, Refusal> {
             );
             text("fis")
         }),
-        "check_gameday_catalog" => check_gameday_catalog(&ctx, &runbooks, &owners(row).table())
-            .map(|found| match found {
+        "check_gameday_catalog" => {
+            check_gameday_catalog(&ctx, &runbooks, &owners(row)).map(|found| match found {
                 None => Value::Null,
                 Some(found) => {
                     let catalog = ctx.gamedays.as_ref().expect("an admitted catalog");
@@ -205,7 +195,8 @@ fn outcome(row: &Value) -> Result<Value, Refusal> {
                     );
                     text("entries")
                 }
-            }),
+            })
+        }
         "package_digest" => {
             let catalog = members(ctx.gamedays.as_ref().expect("a catalog"));
             let named = string(members(row).get("entry").expect("the entry a row names"));
@@ -260,20 +251,42 @@ fn recorded_value(row: &Value) -> Option<Value> {
     ]))
 }
 
-/// A row whose `differs` is `fault` is a fault of the library over a recorded script result that is
-/// no fault. A row whose `differs` is `refusal` or `sentence` is a refusal of the row's `library`
-/// sentence over a recorded fault or a recorded refusal of another sentence. Otherwise a recorded
-/// `refusal` is a refusal of the same sentence, a recorded `fault` of any class a fault, and a recorded
-/// value the same value.
+/// `recorded_once` returns `true` when `expected` records exactly one script outcome: a value, a
+/// refusal's sentence, the class of a fault, or the packages and reasons that differ from the base
+/// context.
+fn recorded_once(expected: &Object) -> bool {
+    let named =
+        |key: &str| matches!(expected.get(key), Some(Value::String(text)) if !text.is_empty());
+    let held: Vec<&str> = ["value", "refusal", "fault", "against"]
+        .into_iter()
+        .filter(|key| expected.get(key).is_some())
+        .collect();
+    match held.as_slice() {
+        ["value"] => expected.len() == 1,
+        [key @ ("refusal" | "fault")] => expected.len() == 1 && named(key),
+        ["against"] => {
+            expected.len() == 3
+                && named("against")
+                && matches!(expected.get("packages"), Some(Value::Object(_)))
+                && matches!(expected.get("reasons"), Some(Value::Object(_)))
+        }
+        _ => false,
+    }
+}
+
+/// A row whose `differs` is `fault` is a fault of the library over a recorded value or refusal of the
+/// script. When `differs` is `sentence`, the library refuses with the row's `library` sentence, which
+/// differs from the recorded refusal. Otherwise a recorded `refusal` is a refusal of the same
+/// sentence, a recorded `fault` of any class a fault, and a recorded value the same value.
 fn assert_outcome(row: &Value) {
     let name = name(row);
     let found = outcome(row);
     let expected = expected(row);
+    assert!(recorded_once(expected), "{name} records one outcome");
     if let Some(differs) = members(row).get("differs") {
         let refusal = found.expect_err("a row that differs is no value of the library");
         let (kind, recorded) = match string(differs).to_string().as_str() {
             "fault" => (Kind::Fault, expected.get("fault").is_none()),
-            "refusal" => (Kind::Refused, expected.get("fault").is_some()),
             "sentence" => (
                 Kind::Refused,
                 expected
@@ -284,6 +297,9 @@ fn assert_outcome(row: &Value) {
         };
         assert_eq!(refusal.kind(), kind, "{name}: {refusal}");
         assert!(recorded, "{name} records the script's answer");
+        if expected.get("against").is_some() {
+            assert!(recorded_value(row).is_some(), "{name}");
+        }
         if kind == Kind::Refused {
             let library = members(row).get("library").map(string);
             assert_eq!(Some(refusal.sentence()), library, "{name}");
@@ -324,8 +340,8 @@ fn the_rows_name_the_recorded_context_and_the_count_of_each_function() {
     assert!(admitted_rows(&ROWS.replacen("acef4513", "acef4514", 1), CONTEXT).is_err());
     let counts = [
         ("check_fis", 18),
-        ("check_gameday_catalog", 190),
-        ("check_gamedays", 194),
+        ("check_gameday_catalog", 200),
+        ("check_gamedays", 214),
         ("package_digest", 1),
     ];
     for (named, count) in counts {
@@ -353,16 +369,23 @@ fn the_owning_judges_are_the_recorded_pair() {
 }
 
 /// The row's inputs as one value: the record, the pinned files, the manifest, the catalog, the packages
-/// the row reads and the runbook ids. Packages read from the catalog stand as one marker, so an edit of
-/// the catalog counts once.
+/// the row reads, the runbook ids and the table of owning judges. Packages read from the catalog stand
+/// as one marker, so an edit of the catalog counts once.
 fn input_value(row: &Value) -> Value {
     let [record, context] = edited_documents(row);
     let (_, ctx, runbooks) = inputs(row);
+    let deep_packages =
+        (members(row).get("deep")).is_some_and(|deep| members(deep).get("packages").is_some());
     let packages = match members(row).get("packages") {
         None | Some(Value::Null) => Value::Null,
+        Some(_) if deep_packages => Value::Object(ctx.packages.clone().expect("the packages")),
         Some(Value::Array(steps)) if !steps.is_empty() => Value::Array(steps.clone()),
         Some(_) => text("entries"),
     };
+    let mut table = Object::new();
+    for (package, judge) in owners(row) {
+        table.insert(package, text(judge));
+    }
     Value::Array(vec![
         record,
         members(&context).get("files").expect("the files").clone(),
@@ -370,7 +393,7 @@ fn input_value(row: &Value) -> Value {
         ctx.gamedays.unwrap_or(Value::Null),
         packages,
         Value::Array(runbooks.into_iter().map(Value::String).collect()),
-        (members(row).get("owners").cloned()).unwrap_or(Value::Object(Object::new())),
+        Value::Object(table),
     ])
 }
 
@@ -404,13 +427,16 @@ fn differences(left: &Value, right: &Value) -> usize {
 #[test]
 fn each_refusal_or_fault_differs_from_its_passing_control_in_one_member() {
     let mut controlled = 0;
+    let mut passed = BTreeSet::new();
     for row in rows() {
         let Some(control) = members(row).get("control") else {
             continue;
         };
         let control = self::row(&string(control).to_string());
         assert!(outcome(row).is_err(), "{} fails", name(row));
-        assert!(outcome(control).is_ok(), "{} passes", name(control));
+        if passed.insert(name(control).to_string()) {
+            assert!(outcome(control).is_ok(), "{} passes", name(control));
+        }
         assert_eq!(
             differences(&input_value(row), &input_value(control)),
             1,
@@ -420,7 +446,7 @@ fn each_refusal_or_fault_differs_from_its_passing_control_in_one_member() {
         );
         controlled += 1;
     }
-    assert_eq!(controlled, 262);
+    assert_eq!(controlled, 289);
 }
 
 fn carried(case: &str, count: usize) -> Vec<&'static Value> {
@@ -1434,7 +1460,7 @@ fn each_fault_row_faults_where_the_recorded_run_raised() {
             Some(differs) => differs == "fault",
         })
         .collect();
-    assert_eq!(faults.len(), 87);
+    assert_eq!(faults.len(), 104);
     for row in faults {
         let refusal = outcome(row).expect_err("a fault");
         assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal}", name(row));
@@ -1460,7 +1486,7 @@ fn the_first_of_two_broken_rules_refuses_in_the_order_of_the_rules() {
         assert_ne!(*both.sentence(), sentence(&second), "{}", name(row));
         ordered += 1;
     }
-    assert_eq!(ordered, 29);
+    assert_eq!(ordered, 30);
     refuses(
         row("GD-11 is a tabletop whose oracle reads the index"),
         "GD-11 is a tabletop of a runbook",
@@ -1501,7 +1527,7 @@ fn a_shape_the_earlier_checks_refuse_is_a_fault_where_the_script_reads_on() {
         .filter(|row| differs(row).as_deref() == Some("fault"))
         .map(name)
         .collect();
-    assert_eq!(differing.len(), 20);
+    assert_eq!(differing.len(), 33);
     for named in &differing {
         assert!(expected(row(named)).get("fault").is_none(), "{named}");
         let refusal = outcome(row(named)).expect_err("a fault");
@@ -1547,7 +1573,6 @@ fn an_object_of_two_members_at_the_bound_takes_one_level_more_than_one_of_one_me
 #[test]
 fn each_part_of_the_digest_document_faults_one_level_past_the_bound() {
     for (part, package, depths) in [
-        ("GD-9's claim", "GD-9", [986, 987]),
         ("the run rule", "GD-1", [987, 988]),
         ("origin-load's value", "GD-2", [985, 986]),
     ] {
@@ -1585,21 +1610,105 @@ fn a_code_point_unassigned_in_unicode_13_stands_as_it_is_where_the_script_escape
         library.sentence().to_string(),
         script.replace("\\u0378", "\u{378}")
     );
+    let assigned = row("the base catalog under a table whose GD-2 judge ends in U+0377");
+    assert_outcome(assigned);
+    refuses(assigned, "GD-2 judge is not 'gameday-judge\u{377}'");
+    let unassigned = row("the base catalog under a table whose GD-2 judge ends in U+0378");
+    assert_outcome(unassigned);
+    let script = string(expected(unassigned).get("refusal").expect("a refusal")).to_string();
+    let library = outcome(unassigned).expect_err("a refusal");
+    assert_eq!(
+        library.sentence().to_string(),
+        script.replace("\\u0378", "\u{378}")
+    );
 }
 
 #[test]
-fn a_package_class_nested_past_the_interpreters_limit_is_refused_where_the_script_raises() {
-    let inside = row("a package whose class is nested 900 deep");
-    assert_outcome(inside);
-    refuses(inside, "GD-1 names class [[");
-    let past = row("a package whose class is nested 995 deep");
-    assert_outcome(past);
-    assert_eq!(expected(past).get("fault"), Some(&text("RecursionError")));
-    let class = format!("{}{}", "[".repeat(995), "]".repeat(995));
-    refuses(
-        past,
-        &format!("GD-1 names class {class}, but its items grade the classes ['planned-handoff']"),
+fn a_package_off_the_catalogs_shape_is_a_fault_at_its_turn() {
+    for (named, words) in [
+        (
+            "the gamedays over a package whose class is a number",
+            "the package GD-1 is off the catalog's shape: malformed game-day catalog: GD-1 class is \
+             neither null nor a text",
+        ),
+        (
+            "a package whose class is nested 900 deep",
+            "the package GD-1 is off the catalog's shape: malformed game-day catalog: GD-1 class is \
+             neither null nor a text",
+        ),
+        (
+            "a package whose class is nested 995 deep",
+            "the package GD-1 is off the catalog's shape: malformed game-day catalog: GD-1 class is \
+             neither null nor a text",
+        ),
+        (
+            "the gamedays over a package whose runbooks hold a blank",
+            "a package's runbooks are no list of filled texts",
+        ),
+        (
+            "the gamedays over a package of another mode than its id fixes",
+            "the package GD-9 is off the catalog's shape: malformed game-day catalog: GD-9 mode is \
+             not causal, the mode GAMEDAY_MODES fixes",
+        ),
+        (
+            "the gamedays over a package whose id differs from its key",
+            "the package GD-9 holds another id",
+        ),
+    ] {
+        assert_outcome(row(named));
+        assert!(faults(row(named)), "{named}");
+        let refusal = outcome(row(named)).expect_err("a fault");
+        assert_eq!(*refusal.sentence(), words, "{named}");
+    }
+    assert!(
+        expected(row("a package whose class is nested 900 deep"))
+            .get("refusal")
+            .is_some()
     );
+    assert_eq!(
+        expected(row("a package whose class is nested 995 deep")).get("fault"),
+        Some(&text("RecursionError"))
+    );
+    let (_, empty) = judged_by("every budget set and every prerequisite met");
+    assert!(
+        texts_of(empty.get("gamedays").expect("the reasons"))
+            .contains(&"GD-11 is blocked: it names no runbook to walk".to_string())
+    );
+}
+
+#[test]
+fn a_null_cell_behind_the_cell_that_cites_the_package_is_a_fault() {
+    assert!(judged_by("GD-1 alone, judged").0.get("GD-1").is_some());
+    let named = "GD-1 alone, judged over a null cell behind the cell that cites it";
+    assert_outcome(row(named));
+    assert!(expected(row(named)).get("value").is_some());
+    assert!(faults(row(named)));
+}
+
+#[test]
+fn nested_reads_an_explicit_null_leaf_as_none() {
+    let empty = Value::Array(Vec::new());
+    for leaf in [None, Some(&Value::Null)] {
+        assert_eq!(nested(0, leaf), empty);
+        assert_eq!(nested(1, leaf), empty);
+        assert_eq!(nested(2, leaf), Value::Array(vec![empty.clone()]));
+    }
+    let leaf = Value::Object(Object::new());
+    assert_eq!(nested(0, Some(&leaf)), leaf);
+    assert_eq!(nested(1, Some(&leaf)), Value::Array(vec![leaf.clone()]));
+}
+
+#[test]
+fn a_recorded_outcome_is_one_value_refusal_fault_or_difference() {
+    let row = row("the gamedays over an uncited item whose id is a number");
+    assert!(recorded_once(expected(row)));
+    assert!(!recorded_once(&Object::new()));
+    let mut both = expected(row).clone();
+    both.insert("fault", text("KeyError"));
+    assert!(!recorded_once(&both));
+    let mut blank = Object::new();
+    blank.insert("refusal", text(""));
+    assert!(!recorded_once(&blank));
 }
 
 #[test]
@@ -1617,7 +1726,7 @@ fn a_judge_nested_past_the_bound_leaves_the_digests_as_they_were() {
 fn the_catalog_reads_the_owning_judges_from_the_table_its_caller_passes() {
     let owned = row("GD-14 names the owning judge under a table that names GD-14");
     assert_eq!(
-        owners(owned).table(),
+        owners(owned),
         [("GD-2", "gameday-judge"), ("GD-14", "gameday-judge")]
     );
     assert_outcome(owned);
@@ -1629,32 +1738,33 @@ fn the_catalog_reads_the_owning_judges_from_the_table_its_caller_passes() {
     );
 }
 
-/// The rows named in `unchecked` call [`check_gamedays`] directly with a nested member that
-/// [`check_gameday_catalog`] refuses: a judge, a claim, a run rule, a budget's value or a class near
-/// the depth bounds.
+/// Three rows of `unchecked` call [`check_gamedays`] directly with a judge, a run rule or a budget's
+/// value nested near the depth bounds, and the fourth with GD-1 alone; the rows of `admitted` read
+/// packages equal to the result of [`check_gameday_catalog`].
 #[test]
 fn a_row_of_package_steps_reads_packages_the_catalog_check_returns_but_for_the_nested_ones() {
     let mut unchecked = Vec::new();
+    let mut admitted = Vec::new();
     for row in rows() {
         let stepped = matches!(members(row).get("packages"), Some(Value::Array(_)));
         if !stepped || faults(row) || members(row).get("beside").is_some() {
             continue;
         }
         let (_, ctx, runbooks) = inputs(row);
-        if check_gameday_catalog(&ctx, &runbooks, &owners(row).table()) != Ok(ctx.packages.clone())
-        {
+        if check_gameday_catalog(&ctx, &runbooks, &owners(row)) == Ok(ctx.packages.clone()) {
+            admitted.push(name(row).to_string());
+        } else {
             unchecked.push(name(row).to_string());
         }
     }
+    assert!(admitted.contains(&"the recorded packages, judged".to_string()));
     assert_eq!(
         unchecked,
         [
             "GD-8's judge nested 995 deep",
-            "GD-9's claim nested 986 deep",
             "the run rule nested 987 deep",
             "origin-load's value nested 985 deep",
-            "a package whose class is nested 900 deep",
-            "a package whose class is nested 995 deep",
+            "GD-1 alone, judged",
         ]
     );
 }
@@ -1672,7 +1782,7 @@ fn a_refusal_ahead_of_a_later_fault_read_is_the_answer() {
         assert!(faults(beside), "{} faults alone", name(beside));
         paired += 1;
     }
-    assert_eq!(paired, 15);
+    assert_eq!(paired, 16);
 }
 
 #[test]
