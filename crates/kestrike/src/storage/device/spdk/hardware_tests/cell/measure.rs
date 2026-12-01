@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved};
+use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{
     Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, reported, unbound,
@@ -555,19 +555,24 @@ pub(crate) fn bind(
         ));
     }
     let bound = binder.bind(&device.serial, manifest, no_iommu_allowed());
-    let bound = bound.map_err(|unbound| {
-        let standing = match unbound.unrestored {
-            true => Standing::Unrestored,
-            false => stood(binder),
-        };
-        let step = match unbound.manifest {
-            true => "wc-manifest",
-            false => "bind",
-        };
-        (format!("{step}: {}", unbound.why), standing)
-    })?;
+    let bound = bound.map_err(|unbound| refused_bind(unbound, || stood(binder)))?;
     let unrecorded = || ("bind: no volume recorded".to_owned(), Standing::Unrestored);
     as_admitted(device, bound.ok_or_else(unrecorded)?)
+}
+
+pub(crate) fn refused_bind(
+    unbound: Unbound,
+    stood: impl FnOnce() -> Standing,
+) -> (String, Standing) {
+    let standing = match unbound.unrestored {
+        true => Standing::Unrestored,
+        false => stood(),
+    };
+    let step = match unbound.manifest {
+        true => "wc-manifest",
+        false => "bind",
+    };
+    (format!("{step}: {}", unbound.why), standing)
 }
 
 pub(crate) fn as_admitted(
