@@ -352,9 +352,8 @@ pub enum Refusal {
     Options(&'static str),
     Percentile(&'static str, &'static str),
     Longest(&'static str, &'static str, u128, u128, String, u128),
-    /// `Table` records the job and the entry count of a table of fewest terms whose reservation
-    /// failed.
-    Table(&'static str, u128),
+    /// `Table` records the entry count of a table of fewest terms whose reservation failed.
+    Table(u128),
 }
 
 impl fmt::Display for Refusal {
@@ -435,10 +434,10 @@ impl fmt::Display for Refusal {
                 "job {job}: {side}.lat_ns.max of {max} does not agree with its N of {count}, its \
                  mean of {mean} and its min of {min}"
             ),
-            Refusal::Table(job, entries) => write!(
+            Refusal::Table(entries) => write!(
                 f,
-                "job {job}: no memory for the {entries} entries that the check of its byte \
-                 total takes"
+                "jobs: no memory for the {entries} entries that the check of the splits' byte \
+                 totals takes"
             ),
         }
     }
@@ -538,38 +537,50 @@ impl Spread {
         self.reach() + 1
     }
 
+    /// `sum` returns the count of steps by which `bytes` exceeds `requests * least`. It accepts
+    /// totals from `requests * least` through `requests * largest` inclusive. For a positive
+    /// `step`, the excess over `requests * least` must be a multiple of `step`; for a `step` of
+    /// 0, the excess must be 0.
+    fn sum(&self, requests: u128, bytes: u128) -> Option<u128> {
+        let spare = bytes.checked_sub(requests * self.least)?;
+        if bytes > requests * self.largest {
+            return None;
+        }
+        match self.step {
+            0 => (spare == 0).then_some(0),
+            step => (spare % step == 0).then_some(spare / step),
+        }
+    }
+
+    /// `parts` returns `taken` and the rest of `sum`. For a reachable `sum` above `reach`, every
+    /// sum of fewest terms holds at least `taken` copies of the largest term. The rest is at most
+    /// `reach` and may hold more copies.
+    fn parts(&self, sum: u128) -> (u128, u128) {
+        let Some(&widest) = self.terms.last() else {
+            return (0, sum);
+        };
+        let taken = sum.saturating_sub(self.reach()).div_ceil(widest);
+        (taken, sum - taken * widest)
+    }
+
     /// `gives` reports whether `bytes` is a sum of exactly `requests` sizes of the split.
     /// `requests * least` accounts for `requests` requests of the least size, and each request
-    /// of a larger size adds one term times `step`. An `Err` holds the entry count of a table
-    /// whose reservation failed.
-    fn gives(&self, requests: u128, bytes: u128) -> Result<bool, u128> {
-        let spare = match bytes.checked_sub(requests * self.least) {
-            Some(spare) if bytes <= requests * self.largest => spare,
-            _ => return Ok(false),
+    /// of a larger size adds one term times `step`. `counts[rest]` gives the fewest `terms`
+    /// totaling `rest`, or `UNREACHED`.
+    fn gives(&self, requests: u128, bytes: u128, counts: &[u32]) -> bool {
+        let Some(sum) = self.sum(requests, bytes) else {
+            return false;
         };
-        if self.step == 0 || spare % self.step != 0 {
-            return Ok(spare == 0);
-        }
-        if self.terms.len() < 2 {
-            return Ok(true);
-        }
-        let fewest = self.fewest(spare / self.step)?;
-        Ok(fewest.is_some_and(|count| count <= requests))
+        let fewest = || self.fewest(sum, counts);
+        self.terms.len() < 2 || fewest().is_some_and(|count| count <= requests)
     }
 
     /// `fewest` returns the least count of `terms` that sum to `sum`, with `None` for an
-    /// unreachable sum. An `Err` holds the entry count of a table whose reservation failed.
-    fn fewest(&self, sum: u128) -> Result<Option<u128>, u128> {
-        let Some(&widest) = self.terms.last() else {
-            return Ok((sum == 0).then_some(0));
-        };
-        let taken = sum.saturating_sub(self.reach()).div_ceil(widest);
-        let rest = sum - taken * widest;
-        let table = table(&self.terms, rest)?;
-        Ok(table.last().and_then(|&count| match count {
-            UNREACHED => None,
-            count => Some(taken + u128::from(count)),
-        }))
+    /// unreachable sum and for a rest beyond `counts`.
+    fn fewest(&self, sum: u128, counts: &[u32]) -> Option<u128> {
+        let (taken, rest) = self.parts(sum);
+        let count = *counts.get(usize::try_from(rest).ok()?)?;
+        (count != UNREACHED).then(|| taken + u128::from(count))
     }
 }
 
@@ -765,6 +776,16 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let (least, largest) = (spread.least, spread.largest);
     let aligned = sizes.iter().all(|share| share.0 % least == 0);
     let whole_passes = span % least == 0 && aligned;
+    let mut last = 0;
+    for job in &expected {
+        if job.options.iter().any(|(key, _)| *key == "bssplit") {
+            let (members, path) = side(job.name, driven(job))?;
+            let requests = integer(members, "total_ios", &path)?;
+            let sum = spread.sum(requests, integer(members, "io_bytes", &path)?);
+            last = last.max(sum.map_or(0, |sum| spread.parts(sum).1));
+        }
+    }
+    let counts = table(&spread.terms, last).map_err(Refusal::Table)?;
     for job in &expected {
         let option = |key: &str| job.options.iter().find(|(name, _)| *name == key);
         let number = |key: &str| option(key).and_then(|(_, value)| value.parse::<u128>().ok());
@@ -773,9 +794,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         let bytes = integer(members, "io_bytes", &path)?;
         let fits = match number("bs") {
             Some(block) => bytes == requests * block,
-            None => spread
-                .gives(requests, bytes)
-                .map_err(|entries| Refusal::Table(job.name, entries))?,
+            None => spread.gives(requests, bytes, &counts),
         };
         if !fits {
             return Err(Refusal::Counts(job.name, bytes, requests));

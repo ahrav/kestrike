@@ -2697,21 +2697,32 @@ fn the_fewest_terms_of_a_split_agree_with_every_choice_of_its_sizes() {
             .collect();
         let split: Vec<(u128, u128)> = sizes.iter().map(|&size| (size, 1)).collect();
         let spread = super::spread(&split);
+        let last = 3 * spread.reach() + 2 * spread.terms[spread.terms.len() - 1];
+        let whole = super::table(&spread.terms, last).expect("the table is reserved");
+        let reach = &whole[..=spread.reach() as usize];
         for requests in 0..=6u128 {
             let given = sums(&sizes, requests);
             for bytes in (0..=requests * sizes[sizes.len() - 1] + 4096).step_by(2048) {
-                assert_eq!(
-                    spread.gives(requests, bytes),
-                    Ok(given.contains(&bytes)),
-                    "{sizes:?}: {requests} requests with {bytes} bytes"
-                );
+                let rest = spread.sum(requests, bytes).map(|sum| spread.parts(sum).1);
+                let own = &whole[..=rest.unwrap_or(0) as usize];
+                for counts in [own, reach, &whole[..]] {
+                    assert_eq!(
+                        spread.gives(requests, bytes, counts),
+                        given.contains(&bytes),
+                        "{sizes:?}: {requests} requests with {bytes} bytes"
+                    );
+                }
             }
         }
-        let last = 3 * spread.reach() + 2 * spread.terms[spread.terms.len() - 1];
-        let whole = super::table(&spread.terms, last).expect("the table is reserved");
         for (sum, &count) in whole.iter().enumerate() {
             let fewest = (count != super::UNREACHED).then_some(u128::from(count));
-            assert_eq!(spread.fewest(sum as u128), Ok(fewest), "{sizes:?}: {sum}");
+            assert_eq!(
+                spread.fewest(sum as u128, reach),
+                fewest,
+                "{sizes:?}: {sum}"
+            );
+            let rest = spread.parts(sum as u128).1 as usize;
+            assert_eq!(spread.fewest(sum as u128, &whole[..rest]), None);
         }
     }
     assert_eq!(splits, 120 + 210 + 252);
@@ -2752,9 +2763,10 @@ fn a_split_of_two_sizes_takes_every_total_on_its_step_inside_its_range() {
     let spread = super::spread(&split(&apart));
     assert_eq!((spread.reach(), spread.entries()), (0, 1));
     let larger = (1u128 << 30) - 4096;
-    assert_eq!(spread.gives(3, 3 * 4096 + 2 * larger), Ok(true));
-    assert_eq!(spread.gives(3, 3 * 4096 + 4 * larger), Ok(false));
-    assert_eq!(spread.gives(3, 3 * 4096 + larger / 2), Ok(false));
+    assert_eq!(super::table(&spread.terms, 0), Ok(vec![0]));
+    assert!(spread.gives(3, 3 * 4096 + 2 * larger, &[0]));
+    assert!(!spread.gives(3, 3 * 4096 + 4 * larger, &[0]));
+    assert!(!spread.gives(3, 3 * 4096 + larger / 2, &[0]));
 }
 
 #[test]
@@ -2785,16 +2797,97 @@ fn a_split_of_three_sizes_whose_table_passes_4194304_entries_is_refused_by_both_
 }
 
 #[test]
+fn the_four_split_jobs_of_an_output_read_one_table_as_each_would_read_its_own() {
+    let (workload, output) = three_sizes();
+    let spread = super::spread(&split(&workload));
+    assert_eq!((spread.terms.clone(), spread.reach()), (vec![3, 5], 12));
+    let jobs = [
+        ("read", "read"),
+        ("write", "write"),
+        ("read-rate", "read"),
+        ("write-rate", "write"),
+    ];
+    let mut verdicts = 0;
+    for (deep, deep_side) in [jobs[2], jobs[3]] {
+        for steps in [0u128, 8, 12] {
+            let held = moved(&output, deep, deep_side, 4, 4 * 8192 + steps * 4096);
+            for (job, side) in jobs.into_iter().filter(|(job, _)| *job != deep) {
+                for requests in 1..=4u128 {
+                    for bytes in (requests * 8192..=requests * 28_672).step_by(4096) {
+                        let sum = spread.sum(requests, bytes).expect("a total on the step");
+                        let own = super::table(&spread.terms, spread.parts(sum).1);
+                        let own = own.expect("the table is reserved");
+                        let output = moved(&held, job, side, requests, bytes);
+                        let counted = Err(Refusal::Counts(job, bytes, requests));
+                        let judged = judge(&workload, output.as_bytes());
+                        assert_eq!(
+                            judged == counted,
+                            !spread.gives(requests, bytes, &own),
+                            "{job} with {requests} requests and {bytes} bytes beside {deep} at \
+                             {steps} steps: {judged:?}"
+                        );
+                        verdicts += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(verdicts, 2 * 3 * 3 * (6 + 11 + 16 + 21));
+}
+
+#[test]
+fn a_runtime_stretched_to_the_widest_maximum_its_latency_summary_allows_is_judged() {
+    let bound = 706_624_762u128;
+    let widest = latency(OUTPUT, "read-rate", "read", "max", bound);
+    for (total, held) in [(1716u128, true), (1717, false)] {
+        let output = whole(&widest, "read-rate", "job_runtime", total);
+        let output = member(&output, "read-rate", "read", "runtime", total);
+        let judged = judge(&made(), output.as_bytes());
+        match held {
+            false => assert_eq!(judged, Err(Refusal::Overtime("read-rate")), "{total} ms"),
+            true => {
+                let verdict = judged.expect("the stretched runtime is judged");
+                let rate = verdict
+                    .lines()
+                    .iter()
+                    .find(|line| line.name() == "raw-read-rate")
+                    .expect("the read rate");
+                assert_eq!(rate.value(), 611_669_333, "{total} ms");
+            }
+        }
+    }
+    let recorded = judge(&made(), OUTPUT.as_bytes()).expect("the recorded output is judged");
+    let rate = recorded
+        .lines()
+        .iter()
+        .find(|line| line.name() == "raw-read-rate")
+        .expect("the read rate");
+    assert_eq!(rate.value(), 1_046_485_120);
+    let beyond = latency(&widest, "read-rate", "read", "max", bound + 1);
+    let beyond = whole(&beyond, "read-rate", "job_runtime", 1716);
+    let beyond = member(&beyond, "read-rate", "read", "runtime", 1716);
+    let mean = "2001015.745255".to_owned();
+    assert_eq!(
+        refused(&beyond),
+        Refusal::Longest("read-rate", "read", bound + 1, 1001, mean, 1_296_393)
+    );
+}
+
+#[test]
 fn a_split_of_one_size_takes_its_requests_times_that_size_alone() {
     let one = super::spread(&split(&made()));
     assert_eq!((one.least, one.largest, one.step), (1 << 20, 1 << 20, 0));
     assert!(one.terms.is_empty());
     assert_eq!((one.reach(), one.entries()), (0, 1));
-    assert_eq!(one.fewest(0), Ok(Some(0)));
-    assert_eq!(one.fewest(1), Ok(None));
-    assert_eq!(one.gives(3, 3 << 20), Ok(true));
+    let counts = super::table(&one.terms, 1).expect("the table is reserved");
+    assert_eq!(counts, [0, super::UNREACHED]);
+    assert_eq!(one.fewest(0, &counts), Some(0));
+    assert_eq!(one.fewest(1, &counts), None);
+    assert_eq!(one.sum(3, 3 << 20), Some(0));
+    assert!(one.gives(3, 3 << 20, &counts));
     for bytes in [0, (3 << 20) - 4096, (3 << 20) + 4096, 4 << 20] {
-        assert_eq!(one.gives(3, bytes), Ok(false), "{bytes}");
+        assert_eq!(one.sum(3, bytes), None, "{bytes}");
+        assert!(!one.gives(3, bytes, &counts), "{bytes}");
     }
 }
 
@@ -2811,13 +2904,12 @@ fn a_table_of_fewest_terms_that_is_not_reserved_is_named_with_its_entries() {
         terms: vec![1 << 31, (1 << 31) + 1],
     };
     assert_eq!(wide.reach(), 1 << 62);
-    assert_eq!(wide.fewest(1 << 62), Err((1 << 62) + 1));
+    let sum = wide.sum(1 << 40, (4096 << 40) + (4096 << 62));
+    assert_eq!(sum, Some(1 << 62));
+    assert_eq!(wide.parts(1 << 62), (0, 1 << 62));
+    assert_eq!(super::table(&wide.terms, 1 << 62), Err((1 << 62) + 1));
     assert_eq!(
-        wide.gives(1 << 40, (4096 << 40) + (4096 << 62)),
-        Err((1 << 62) + 1)
-    );
-    assert_eq!(
-        Refusal::Table("read", 4_194_304).to_string(),
-        "job read: no memory for the 4194304 entries that the check of its byte total takes"
+        Refusal::Table(4_194_304).to_string(),
+        "jobs: no memory for the 4194304 entries that the check of the splits' byte totals takes"
     );
 }
