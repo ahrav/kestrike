@@ -3584,8 +3584,9 @@ impl<'c> Fleet<'c> {
 
     /// The volumes attached to `member`'s instance that it serves through no bound tenure. In a reconciler scenario
     /// they are the zone double's attachment listings that name the instance, outside the volumes the host serves; a
-    /// volume the zone double does not list is not attached. A host scenario attaches no volume after seeding, so its
-    /// count is the seeded attaches of the cells the host does not serve.
+    /// volume the zone double does not list is not attached, and the read stops on a missing double of the member's
+    /// zone. A host scenario attaches no volume after seeding, so its count is the seeded attaches of the cells the
+    /// host does not serve.
     pub(super) fn attached_unbound(&self, member: usize, live: &Live<'_>) -> Option<u64> {
         let of = self.topology.members[member];
         let served: Vec<crate::failover::records::VolumeId> = (0..self.cells.len())
@@ -3598,7 +3599,7 @@ impl<'c> Fleet<'c> {
                 .filter(|cell| cell.attached().contains(&member));
             return Some(unbound.count() as u64);
         }
-        let double = self.zones.iter().find(|double| double.zone == of.zone)?;
+        let double = &self.zones[self.double_at(of.zone)];
         let unbound = (double.volumes.iter())
             .filter(|listed| !served.contains(&listed.volume))
             .filter(|listed| {

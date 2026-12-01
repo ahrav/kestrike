@@ -3,11 +3,13 @@
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};
 
+mod admit;
 mod constants;
 mod expression;
 mod input;
 mod receipt;
 
+pub use admit::{Admitted, Context, MAX_AT_INPUTS, admit};
 pub use constants::{Constants, constant, declared};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 pub use input::{COUNTS, check_input};
