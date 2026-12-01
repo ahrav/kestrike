@@ -1,6 +1,7 @@
 use super::acceptance::{
     AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism, Observation,
-    OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, attaches_kind, attaches_row, mechanism,
+    OwnershipReading, Provenance, Supply, SupplyRefusal, SupplyVerdict, attaches_kind,
+    attaches_row, mechanism,
 };
 use std::mem::offset_of;
 
@@ -90,6 +91,30 @@ fn the_record_writes_the_five_facts_on_an_accepted_single_reach_slot_alone() {
     assert_eq!(line, format!("S3 SupplyRefusal::NoMechanism {reading}"));
     let (line, reading) = s3(Some(Mechanism::NvmeReservations));
     assert_eq!(line, format!("S3 Mechanism::NvmeReservations {reading}"));
+}
+
+#[test]
+fn the_report_writes_its_instance_and_boot_escaped_and_printable_ascii_unchanged() {
+    let record = form(DeviceKind::Ebs, EBS);
+    let first = |instance: &str, boot: &str| {
+        let text = record.report(Provenance { instance, boot }).to_string();
+        text.lines().next().unwrap().to_owned()
+    };
+    let line = first("i-01\r\u{1b}[2J", "6f2a\u{1b}]0;x\r");
+    assert!(!line.contains('\r') && !line.contains('\u{1b}'), "{line:?}");
+    assert!(
+        line.starts_with("instance=i-01\\r\\u{1b}[2J boot=6f2a\\u{1b}]0;x\\r address="),
+        "{line:?}"
+    );
+    let (instance, boot) = (
+        "i-0123456789abcdef0",
+        "6f2a9a1c-0000-4000-8000-000000000001",
+    );
+    assert!(
+        first(instance, boot).starts_with(&format!("instance={instance} boot={boot} address=")),
+        "{}",
+        first(instance, boot)
+    );
 }
 
 #[test]

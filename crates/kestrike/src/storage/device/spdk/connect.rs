@@ -227,8 +227,7 @@ pub fn stop<N: Native>(
     registration
         .device_stopped(stopped)
         .map_err(|error| format!("device stopped: {error:?}"))?;
-    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Park))
-        .map_err(|error| format!("watchdog: {error}"))?;
+    let watchdog = teardown_watchdog()?;
     let undone = registration
         .unregister(&watchdog)
         .map_err(|retained| format!("unregister: {:?}", retained.error))?;
@@ -236,6 +235,11 @@ pub fn stop<N: Native>(
         return Err("the controller stayed attached".to_owned());
     }
     Ok(watchdog)
+}
+
+pub(crate) fn teardown_watchdog() -> Result<Watchdog, String> {
+    Watchdog::arm(Duration::from_secs(30), Arc::new(Park))
+        .map_err(|error| format!("watchdog: {error}"))
 }
 
 /// Ends a fencer's table that still owns a command through PROVEN-STOP: quiesces it until every command of the table

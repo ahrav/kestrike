@@ -541,11 +541,11 @@ fn the_acceptance_mode_refuses_another_selector_value_and_a_missing_mappings_pat
 fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_that_is_no_mappings_record_with_the_soak_s_text()
  {
     use std::os::unix::fs::PermissionsExt;
-    for case in ["held-lock", "open-directory", "no-record"] {
+    for case in ["held-lock", "open-directory", "open-held", "no-record"] {
         let dir = scratch(&format!("acceptance-{case}"));
         let mappings = dir.join("mappings");
         fs::write(&mappings, b"not a mappings record").unwrap();
-        let held = (case == "held-lock").then(|| {
+        let held = matches!(case, "held-lock" | "open-held").then(|| {
             let lock = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -554,7 +554,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
             lock.try_lock().unwrap();
             lock
         });
-        if case == "open-directory" {
+        if matches!(case, "open-directory" | "open-held") {
             fs::set_permissions(&*dir, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let output = acceptance("1", Some(&mappings));
@@ -565,7 +565,7 @@ fn the_acceptance_mode_refuses_a_held_lock_a_refused_state_directory_and_a_file_
         let stderr = String::from_utf8_lossy(&output.stderr);
         let expected = match case {
             "held-lock" => "kestrike-soak: owner lock: ",
-            "open-directory" => "kestrike-soak: state directory: ",
+            "open-directory" | "open-held" => "kestrike-soak: state directory: ",
             _ => "kestrike-soak: mappings: ",
         };
         assert_eq!(output.status.code(), Some(2), "{case}: {stderr}");

@@ -473,6 +473,21 @@ pub(crate) fn undone(registration: ArenaRegistration<'_>) -> Unregistered<'_> {
     registration.unregister(&watchdog()).unwrap()
 }
 
+/// With `retained`, the refusal keeps the arena held and the environment's count raised; without it, the rollback
+/// ends both.
+pub(crate) fn refused(
+    env: &Environment,
+    arena: &BufferArena<TestPlatform>,
+    retained: bool,
+) -> RegistrationError {
+    let fake = Fake::iommu();
+    fake.fail(Call::SpdkRegister, libc::ENOMEM);
+    if retained {
+        fake.fail(Call::SpdkUnregister, libc::EIO);
+    }
+    register(env, arena, &fake, IOMMU).unwrap_err()
+}
+
 /// The arena's release outcome: `Ok` when it unmapped, else the outstanding registration holds.
 fn release(arena: BufferArena<TestPlatform>) -> Result<Released, u32> {
     arena.release().map_err(|blocked| blocked.registrations)

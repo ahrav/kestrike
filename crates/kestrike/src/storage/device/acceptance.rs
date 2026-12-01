@@ -539,7 +539,8 @@ impl fmt::Display for AcceptanceReport<'_> {
             write!(
                 f,
                 "instance={} boot={} ",
-                provenance.instance, provenance.boot
+                provenance.instance.escape_default(),
+                provenance.boot.escape_default()
             )?;
         }
         writeln!(
