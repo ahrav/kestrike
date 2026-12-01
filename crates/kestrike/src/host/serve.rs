@@ -116,6 +116,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// A tenure whose record names no checkpoint starts cold, and `bring_up` formats its volume when the bootstrap reads
 /// `Unformatted`, both root slots invalid.
 ///
+/// On [`Basis::Record`], `bring_up` uses `records` to read the shard record and returns [`Exit::Fault`] if
+/// `records` is `None`.
+///
 /// The host has no invalidation-feed client. A loaded volume begins replay at position 0 of the storage's own feed
 /// contract and reports it complete at once, so a `Live` warm tenure honors the invalidations its fenced coverage
 /// and its certified suffixes carry.
