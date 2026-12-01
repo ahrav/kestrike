@@ -4,6 +4,8 @@
 //! them, with the round's time as the receive clock. [`judged`] accepts each record with the production readers,
 //! converts it to its contract view, evaluates every row of the catalog with the reference evaluator
 //! (`failover::report::alarm_tests`) and compares the set of fired rows with the scenario's expected set.
+//! [`refused_tags`] reads the zone loops' count of refused report tags from the sealed statuses, for the
+//! forged-report witness of the host scenario's outcome.
 //!
 //! - SEALED-ONLY: each evaluated record passed a production reader. A status comes only from a reconciler actor's
 //!   seal of its own tick's part, and a report only from a host agent's seal.
@@ -189,6 +191,25 @@ pub(crate) fn inputs(log: &AlarmLog) -> (Vec<Input>, u32) {
     (inputs, refused)
 }
 
+/// The greatest count of host reports refused for their tag that a zone part of a sealed status of `log` carries,
+/// over the statuses the production reader accepts in receive order; 0 when none carries one. A zone loop counts
+/// the reports it refused since it started, by kind, in the part of each tick, and its actor seals that part, so
+/// a count above 0 shows that a loop of the run refused a report's tag.
+pub(crate) fn refused_tags(log: &AlarmLog) -> u32 {
+    use crate::failover::report::status::{REFUSED, Refused, tests as status};
+    let tag = (REFUSED.iter()).position(|kind| *kind == Refused::Tag);
+    let tag = tag.expect("the table lists the tag label");
+    let mut reader = StatusReader::default();
+    let mut greatest = 0;
+    for sealed in (log.sealed.iter()).filter(|sealed| sealed.source == Source::Status) {
+        if let Ok(status) = reader.accept(&sealed.bytes, status::key_of) {
+            let counts = status.zones.iter().map(|zone| zone.events.refused[tag]);
+            greatest = counts.fold(greatest, u32::max);
+        }
+    }
+    greatest
+}
+
 /// Every firing of every row of `catalog` over `inputs`, row by row in catalog order.
 pub(crate) fn fired(catalog: &Value, inputs: &[Input]) -> Vec<Fired> {
     let rows = catalog["rows"].as_array().expect("the catalog's rows");
@@ -290,7 +311,8 @@ const ZONE_LOST: &[&str] = &[
 /// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
 /// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
 /// The dependency-fault scenarios (a control-plane outage and a store window over a reconciler, a host, the serving
-/// duties or an owner process), the drawn cycles and the paused zone have no expected set here. A one-zone repair scenario other than the settle, the full
+/// duties or an owner process), the successive-owner cells, the drawn cycles, the paused zone and the volume of an
+/// earlier format have no expected set here. A one-zone repair scenario other than the settle, the full
 /// census and the standby-target scenario has none under a census cap below its shard count, and the full census,
 /// the standby-target scenario and every two-zone scenario whose reconcilers run have none under a cap other than
 /// their fixture's. A scenario that runs no reconciler seals no status, so the census cap, which the status rows

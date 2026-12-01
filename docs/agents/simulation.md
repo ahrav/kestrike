@@ -491,7 +491,13 @@ situations it requires in the row's `judged` table, or, for a hostile
 entry, its profile, its credit and the count of situations it requires in
 the row's `hostile` table beside its alternative of the member expression;
 the catalog is kept by hand, so a
-scenario with no entry runs in no scheduled member. The lane's judges are
+scenario with no entry runs in no scheduled member. The entry also changes
+the row's `witnesses`: the run counts of the count line, the name of each new
+situation in the situations line, and the count of the digest line, which
+the self-test's `fleet_scenario_lines` in `scripts/test-select-tests.py`
+states too. A new situation takes its name in `FLEET_SITUATIONS` of that
+script, and a hostile entry takes its name in the exclusion list of the
+member expression's legal alternative. The lane's judges are
 in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
 `fleet-scenarios` row, `judge_fleet_cycles` for the `fleet-cycles` row and
 `judge_fleet_cycle_set` for the rows that `FLEET_CYCLE_SETS` names.
@@ -527,7 +533,8 @@ the zone loop's own tests judge the gone mark under the floor of 120 s. The
 `long-run` lane's `fleet-scenarios` row runs every catalog entry on roots 1
 to 16, replays each run from its identity and tape to an equal report,
 counts the runs that reached each situation the scenarios require, and has
-two fresh worker processes print the root-1 digest of every entry. Every run
+two fresh worker processes print the root-1 digest of every entry and of the
+drawn cycles of `Config::large` (`catalog::cycles_digest`). Every run
 is a member of that row: its member expression accepts a legal entry's line
 with credit `pass` and a hostile entry's line with its required outcome, so
 a new hostile entry, or an entry frozen as a finding with its required

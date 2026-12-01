@@ -575,6 +575,19 @@ fn a_horizon_above_max_cells_is_a_fault_and_one_at_it_gives_its_entry() {
             "the horizon block count 4097 is above 4096".to_owned()
         )
     );
+    let untoleranced = r#"{"unit": "s", "smallest_effect": null}"#;
+    for horizon in [MAX_CELLS + 1, u64::MAX] {
+        let above = blocks
+            .entry(LOWER, untoleranced, horizon, tail())
+            .expect_err("a horizon above MAX_CELLS and no tolerance");
+        assert_eq!(
+            (above.kind(), above.sentence().to_string()),
+            (
+                Kind::Fault,
+                format!("the horizon block count {horizon} is above 4096")
+            )
+        );
+    }
 }
 
 #[test]

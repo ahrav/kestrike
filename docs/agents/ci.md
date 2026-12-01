@@ -881,8 +881,9 @@ a package whose prerequisites are not as many distinct texts as
 `GAMEDAY_PREREQUISITES` counts (a met prerequisite stays listed without the
 marker), a bounded clause that grades a floor item, a package whose safety
 floor items are not the ones `GAMEDAY_SAFETY` fixes, a tabletop item without
-the `runbook` invalidator, an item without it whose package's oracle reads the
-runbook index, a package item without the `guardrail` invalidator
+the `runbook` invalidator, an item without it of a rehearsal that lists a
+runbook or of a package whose oracle reads the runbook index, a package item
+without the `guardrail` invalidator
 or, where its package names a profile, the `manifest` one, and a package that
 stops or restarts hosts, a partition or an AZ (GD-2 to GD-5, GD-7, GD-10, GD-12
 and GD-13) without the guardrails against a generation change and a
@@ -2042,7 +2043,8 @@ require:
   tree it made open and requires a directory of the effective user with no
   group or other bit there. It asks for mode 0700, and that check passes a
   mode the starter's umask narrows. The copy into the tree then needs the
-  owner's write and search bits, which 0300 keeps and 0500 lacks. The scratch
+  owner's write and search bits, which 0300 keeps and 0500 lacks; a starter
+  that may override file permissions, as root may, copies into either. The scratch
   parent must therefore create directories that report the effective user as
   their owner and no group or other bit. A mount is refused by what it
   reports, whatever its type: one that reports another owner, as an NFS

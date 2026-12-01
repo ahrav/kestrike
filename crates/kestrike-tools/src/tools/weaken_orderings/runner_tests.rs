@@ -1172,7 +1172,7 @@ fn a_declaration_read_again_with_a_case_name_of_another_shape_is_refused() {
         )
         .expect("written");
     };
-    let read = |path: &str| crate::genmc::read_source(&copy, path);
+    let read = |path: &str| crate::genmc::read_decoded(&copy, path);
     declare("join/../../x");
     assert_eq!(
         refusal_of(runner.prepare(&read)),
@@ -1324,18 +1324,19 @@ fn the_models_remembered_come_from_the_texts_the_check_read() {
     assert!(lacking.models.borrow().is_empty(), "nothing is remembered");
 }
 
-/// One read of a file gives its text with `\r\n` and a lone `\r` read as `\n`, the digest of its bytes,
-/// and whether the text is those bytes; bytes that are no UTF-8 fail with the kind and the text a read
-/// of the file as text fails with.
+/// The test compares `source.text` with the original line endings intact, `source.exact` (true when
+/// the text contains no `\r`), and `source.digest` with the digest of the original bytes. For invalid
+/// UTF-8, `source` returns the same `InvalidData` error kind and message as `read`.
 #[test]
 fn a_source_holds_the_text_the_digest_and_the_exactness_of_one_read() {
     let interrupt = Interrupt::new();
     let launch = Launch::new(&interrupt);
     let scratch = Scratch::new("weaken-source");
     let runner = modeled(&scratch, &launch, "");
-    let rows: [(&[u8], &str, bool); 3] = [
+    let rows: [(&[u8], &str, bool); 4] = [
         (b"a\nb\n", "a\nb\n", true),
-        (b"a\r\nb\rc\n", "a\nb\nc\n", false),
+        (b"a\r\nb\rc\n", "a\r\nb\rc\n", false),
+        (b"a\r\nb\r\n", "a\r\nb\r\n", false),
         (b"", "", true),
     ];
     for (bytes, text, exact) in rows {
@@ -1500,4 +1501,95 @@ fn a_module_file_that_is_no_rust_stops_the_lookup() {
             other => panic!("{opener}: {other:?}"),
         }
     }
+}
+
+const LONE: &str = "a carriage return with no line feed behind it";
+
+#[test]
+fn a_model_the_run_looks_up_with_a_lone_carriage_return_stops_it_beside_its_crlf_control() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let test = Text::from("m::t");
+    let failure = r#""the record holds""#;
+    let last = WITH_LITERAL.matches('\n').count() + 1;
+    let rows = [
+        (
+            "above the assertion the failure names",
+            format!("// a\rb\n{WITH_LITERAL}"),
+            1,
+            5,
+        ),
+        (
+            "between two tokens outside a comment",
+            WITH_LITERAL.replacen("mod m", "mod\rm", 1),
+            1,
+            4,
+        ),
+        ("the file's last byte", format!("{WITH_LITERAL}\r"), last, 3),
+    ];
+    for (label, model, line, fed) in rows {
+        let refusal = format!("{MODEL}:{line}: {LONE}");
+        let scratch = Scratch::new("weaken-lone-model");
+        let mut runner = modeled(&scratch, &launch, &model);
+        assert_eq!(refusal_of(runner.model(&test)), refusal, "{label}");
+        let output = failed_at("m::t", fed, "the record holds");
+        assert_eq!(
+            refusal_of(entry_judged(&mut runner, &test, failure, &output)),
+            refusal,
+            "{label}"
+        );
+        assert!(runner.models.borrow().is_empty(), "{label}");
+        let results = ["\r\n", "\n"].map(|end| {
+            let scratch = Scratch::new("weaken-fed-model");
+            let mut runner = modeled(&scratch, &launch, &model.replace('\r', end));
+            [fed - 1, fed].map(|panicked| {
+                let output = failed_at("m::t", panicked, "the record holds");
+                judged(&mut runner, "m::t", failure, &output).0
+            })
+        });
+        let expected = ["\"no verdict\"", "\"killed\""].map(str::to_owned);
+        assert_eq!(results, [expected.clone(), expected], "{label}'s control");
+    }
+}
+
+#[test]
+fn a_recorded_read_with_a_lone_carriage_return_is_refused_again_and_no_file_is_read() {
+    let interrupt = Interrupt::new();
+    let launch = Launch::new(&interrupt);
+    let scratch = Scratch::new("weaken-replayed-return");
+    let runner = modeled(&scratch, &launch, WITH_LITERAL);
+    type Looked = Result<Option<(String, usize)>, String>;
+    let lookup = |read: &dyn Fn(&str) -> std::io::Result<String>| -> Looked {
+        crate::orderings::sources::module_file("m::t", &runner.copy, read)
+            .map(|found| found.map(|(name, text)| (name, text.len())))
+            .map_err(|unread| unread.to_string())
+    };
+    let found: Looked = Ok(Some((MODEL.to_owned(), WITH_LITERAL.len())));
+    let rows: [(String, Looked); 3] = [
+        (
+            format!("// a\rb\n{WITH_LITERAL}"),
+            Err(format!("{MODEL}:1: {LONE}")),
+        ),
+        (WITH_LITERAL.replace('\n', "\r\n"), found.clone()),
+        (WITH_LITERAL.to_owned(), found.clone()),
+    ];
+    for (bytes, expected) in rows {
+        let source = super::Source::of(bytes.as_bytes()).expect("UTF-8");
+        assert_eq!(source.text, bytes);
+        let wrapper = super::Source::of(SPLICE.as_bytes()).expect("UTF-8");
+        let checked: super::Checked = [
+            (MODEL.to_owned(), Ok(source)),
+            (LIB.to_owned(), Ok(wrapper)),
+        ]
+        .into();
+        let read = super::replaying(&checked);
+        for request in 0..2 {
+            assert_eq!(lookup(&read), expected, "{bytes:?}: request {request}");
+        }
+    }
+    assert_eq!(
+        lookup(&|path| runner.read(path)),
+        found,
+        "the copy's file holds the model"
+    );
 }

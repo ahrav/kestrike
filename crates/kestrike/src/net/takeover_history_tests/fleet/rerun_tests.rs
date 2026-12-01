@@ -21,6 +21,14 @@ fn shard(report: &Report, shard: u32) -> &ShardReport {
         .expect("a shard of the layout")
 }
 
+/// Each tenure of `shard` that activated, in activation order: twice the attempt its record held, and its host.
+fn tenures(report: &Report, shard: u32) -> Vec<(u64, u64)> {
+    let activated = self::shard(report, shard).activated.iter();
+    activated
+        .map(|(tenure, host)| (tenure.a, host.get()))
+        .collect()
+}
+
 fn last_host(report: &Report, shard: u32) -> u64 {
     let activated = self::shard(report, shard).activated.last();
     activated.expect("an activated tenure").1.get()
@@ -32,8 +40,11 @@ fn last_host(report: &Report, shard: u32) -> u64 {
 /// current tenure and its takeover's compare-and-swap commits one attempt above it; every oracle passes. The held
 /// restart reads its host unhealthy, so the standbys of every shard the host holds take those shards over, the
 /// shards it restarted with tenures included: H1004 and H1006 take s1 to s4 over. Under [`Plant::UnreadBump`] the
-/// hosts keep the record they read before the bump: H1006's nomination names the earlier attempt, each takeover
-/// period refuses it, and s2 ends with no serving tenure and no blocker, which fleet oracle F5 alone fails.
+/// hosts keep the record they read before the bump: H1006's nomination names the earlier attempt, and every takeover
+/// period of s2 is H1006's and ends `Stopped` with no device command, the ending of a period that started no
+/// takeover or whose takeover's compare-and-swap did not commit. s2 keeps its boot tenure alone on a record that
+/// stays at the bumped attempt, and the hold's `Bump` is the one blocker its report lists. The settle check reads s2
+/// unserved with no named blocker, which fleet oracle F5 alone fails. The fleet counts no rerun of the held restart.
 #[test]
 fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_the_moved_record() {
     let report = run(&unknown_restarts(9)).expect("a run inside the limits");
@@ -52,17 +63,18 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
         "{:?}",
         s2.blockers
     );
-    let tenures: Vec<(u64, u64)> = (s2.activated.iter())
-        .map(|(tenure, host)| (tenure.a, host.get()))
-        .collect();
     // The boot tenure at attempt 5, then H1006's takeover from the bumped attempt 6 to attempt 7.
-    assert_eq!(tenures, [(10, 1001), (14, 1006)]);
+    assert_eq!(tenures(&report, 2), [(10, 1001), (14, 1006)]);
     let taken: Vec<(u32, u64)> = (1..=4).map(|of| (of, last_host(&report, of))).collect();
     assert_eq!(taken, [(1, 1004), (2, 1006), (3, 1004), (4, 1006)]);
 
     let planted =
         run(&unknown_restarts(9).hostile(Plant::UnreadBump, 0)).expect("a run inside the limits");
     assert!(planted.planted);
+    assert_eq!(
+        oracles::UNSETTLED,
+        "a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound"
+    );
     assert_eq!(
         planted.verdicts.settles,
         Verdict::Fail(oracles::UNSETTLED, "shard 2".to_owned()),
@@ -77,13 +89,26 @@ fn a_restart_held_on_a_committed_unknown_bump_is_taken_over_once_the_hosts_read_
             (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
         }
     }
-    assert_eq!(last_host(&planted, 2), 1001);
+    assert_eq!(planted.hosts.refused_reruns, 0);
+    // The boot tenure alone, on a record that stays at the bumped attempt 6.
+    assert_eq!(tenures(&planted, 2), [(10, 1001)]);
+    let s2 = shard(&planted, 2);
+    assert_eq!(s2.attempts, 6);
+    assert_eq!(s2.blockers, ["Bump"]);
+    let periods: BTreeSet<(u64, Option<&str>, &[&str])> = (planted.hosts.takeovers.iter())
+        .filter(|of| of.shard == 2)
+        .map(|of| (of.host, of.refused.as_deref(), &of.commands[..]))
+        .collect();
+    assert_eq!(periods, BTreeSet::from([(1006, Some("Stopped"), &[][..])]));
 }
 
 /// The draw's slot ledger admits a restart with an unknown bump reply only while each standby of the host's shards
 /// has a tenure slot for the shards it would take, and charges those takeovers: root 68 draws such a restart, and
 /// its draw otherwise takes a takeover past H2001's tenure slots, so the run stays inside the hosts' slots and
-/// passes every oracle.
+/// passes every oracle. The restart is H1005's, the boot owner of s7 and s8: it holds on s7 after its bump commits,
+/// the one `Bump` blocker of the run, and the standbys end with both shards. H1002 takes s7 over one attempt above
+/// the bumped record and serves it again after its own drawn restart, and H1004 takes over s8, which H1005 had
+/// restarted with a tenure.
 #[test]
 fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take_its_host_s_shards()
 {
@@ -92,4 +117,22 @@ fn a_restart_held_on_an_unknown_bump_charges_the_slots_of_the_standbys_that_take
     let restarts = drawn.filter(|(kind, _)| *kind == Kind::RestartUnknown);
     assert!(restarts.count() > 0, "{:?}", report.cycles.kinds);
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    let held: Vec<u32> = (report.shards.iter())
+        .filter(|of| of.blockers.iter().any(|blocker| blocker == "Bump"))
+        .map(|of| of.placement.shard.get())
+        .collect();
+    assert_eq!(held, [7]);
+    // The hold's `Bump` is the whole list of s7's report, so the run records it once.
+    assert_eq!(shard(&report, 7).blockers, ["Bump"]);
+    // The boot tenure at attempt 5, H1002's takeover from the bumped attempt 6 to attempt 7, and the tenure of
+    // H1002's own drawn restart at attempt 8.
+    assert_eq!(tenures(&report, 7), [(10, 1005), (14, 1002), (16, 1002)]);
+    let owned = report.shards.iter().filter(|of| of.owner.get() == 1005);
+    let taken: Vec<(u32, u64)> = owned
+        .map(|of| of.placement.shard.get())
+        .map(|of| (of, last_host(&report, of)))
+        .collect();
+    assert_eq!(taken, [(7, 1002), (8, 1004)]);
+    // The boot tenure at attempt 5, the tenure of H1005's restart at attempt 6 and H1004's takeover at attempt 7.
+    assert_eq!(tenures(&report, 8), [(10, 1005), (12, 1005), (14, 1004)]);
 }

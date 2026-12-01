@@ -2,7 +2,8 @@
 //! calls its `tick` and `Fleet::actuate_turn` calls `ZoneLoop::actuate` with `StandbyGate::qualified()`, and [`Fleet::unnamed_waits`] runs
 //! the production wait (`host::stand_by`) of each attached host the volume record does not enroll, whose unnamed or
 //! standby arm calls `enroll_standby`. [`Fleet::collect`] logs each status row's changed blocker behind that row as its
-//! refusal in [`ReconLog`]. [`Crashing`] and [`Effects`] apply a crash-table cell's arm to its effect and then set
+//! refusal in [`ReconLog`], and `Fleet::logged` each outcome an actuation returned as one row there
+//! ([`ReconLog::outcomes`]). [`Crashing`] and [`Effects`] apply a crash-table cell's arm to its effect and then set
 //! `Effected::dead`.
 
 use std::cell::RefCell;
@@ -283,6 +284,29 @@ pub(crate) struct Designation {
     pub(crate) round: u64,
 }
 
+/// One outcome an actuation returned: the round since the hosts started and the reconciler's actor id, which name
+/// the tick whose survey planned the step as [`Tick`](super::degraded::Tick) does, with the step and its verdict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Stepped {
+    pub(crate) round: u64,
+    pub(crate) actor: u32,
+    pub(crate) step: Step,
+    pub(crate) verdict: Verdict,
+}
+
+impl Stepped {
+    /// The kind and the shard of the row's step, as a tick logs a step of its plan.
+    pub(crate) fn planned(&self) -> (super::degraded::Kind, u32) {
+        let kind = super::degraded::Kind::of(&self.step);
+        (kind, self.step.shard().get())
+    }
+
+    /// Whether the step made or observed its effect.
+    pub(crate) fn advanced(&self) -> bool {
+        self.verdict == Verdict::Advance
+    }
+}
+
 /// The settle phase's start, in rounds since the hosts started, and its rounds to the first settled sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SettlePhase {
@@ -324,6 +348,13 @@ pub(crate) struct ReconLog {
     pub(crate) releases: u32,
     pub(crate) reclaims: Vec<(u32, Reclaim, u64)>,
     pub(crate) designations: Vec<Designation>,
+    /// One row for each outcome an actuation returned, in the order the fleet logged the actuations and in plan order
+    /// within one: the race's actuation and a tick's own both log theirs, and a held survey's later actuation, which
+    /// TICK-ORDER discards before any effect, returns no outcome and logs none. `reservations` and `releases` count
+    /// the `Reserve` and `Release` rows whose step advanced, `reservations` with one more for a crash cell's
+    /// committed write whose reply was unknown ([`Fleet::crashed`]). `oracles::unplanned` reads the steps of the
+    /// logged ticks of one round and actor, in log order, against the rows of that round and actor.
+    pub(crate) outcomes: Vec<Stepped>,
     pub(crate) refusals: Vec<(u64, u32, Refused)>,
     pub(crate) blockers: Vec<(u64, u32, Blocker, Option<u64>)>,
     /// Each continuous run of the status rows that named one blocker for a shard: the shard, the blocker, the round
@@ -1778,15 +1809,6 @@ impl Fleet<'_> {
         let requests = self.sink();
         let down = self.plane_down(zone);
         let planted = self.outage_call(zone);
-        let ends: Vec<(u32, u64)> = (survey.plan.steps.iter())
-            .filter_map(|step| match step {
-                crate::failover::zone_loop::plan::Step::End { shard, host } => {
-                    Some((shard.get(), host.get()))
-                }
-                _ => None,
-            })
-            .collect();
-        let held = survey.status.holds.zone_host;
         let detach = self.plant_down_detach(zone);
         let log_from = self.zones[at].log.borrow().len();
         let (outcomes, refused, sent, changed) = {
@@ -1837,6 +1859,12 @@ impl Fleet<'_> {
                 super::Profile::Hostile(Plant::CanaryOnBasic, _) => {
                     Some(crate::failover::rollout::tests::Plant::CanaryOnBasic)
                 }
+                super::Profile::Hostile(Plant::LaterColorDone, _) => {
+                    Some(crate::failover::rollout::tests::Plant::LaterColorDone)
+                }
+                super::Profile::Hostile(Plant::HealthyAtBump, _) => {
+                    Some(crate::failover::rollout::tests::Plant::HealthyAtBump)
+                }
                 _ => None,
             };
             // A gate plant counts as planted from the first actuation in which its branch returned another verdict
@@ -1860,7 +1888,6 @@ impl Fleet<'_> {
         for (kind, count) in sent.into_iter().enumerate() {
             self.zone_requests[at][kind] += count;
         }
-        self.down_ends(zone, &ends, held);
         self.planted |= planted.is_some();
         let complete = survey.status.complete;
         self.plane_tick(zone, refused, (complete.instances, complete.volumes));
@@ -2095,25 +2122,39 @@ impl Fleet<'_> {
         self.planted = true;
     }
 
-    /// A simulated second writer ends H1's live entry on s2's volume in place once a survey plans the `End` of H1
-    /// from s2, before that survey's actuation (`Plant::EndedElsewhere`).
+    /// A simulated second writer ends one live entry in place once a survey plans its `End`, before that survey's
+    /// actuation (`Plant::EndedElsewhere`): H1's entry on s2's volume in the exhausted-attach case, planned by
+    /// reconciler 0, and in [`Scenario::ZonePaused`] the first leftover entry that a survey of the open outage's zone
+    /// plans to end.
     fn plant_ended_elsewhere(&mut self, r: usize, survey: &Survey) {
         use crate::failover::records::EventKind;
-        if r != 0 || self.planted || !self.config.planted(Plant::EndedElsewhere) {
+        if self.planted || !self.config.planted(Plant::EndedElsewhere) {
             return;
         }
-        let shard = super::hosts::ATTACH_CELL as u32 + 1;
-        let Some(h1) = self.topology.members.get(1).map(|of| of.host) else {
+        let mut ends = (survey.plan.steps.iter()).filter_map(|step| match *step {
+            Step::End { shard, host } => Some((shard, host)),
+            _ => None,
+        });
+        let aimed = if self.config.scenario == Scenario::ZonePaused {
+            let zone = self.reconcilers[r].zone;
+            let leftover = ends.find(|&(shard, host)| self.down_leftover(zone, shard.get(), host));
+            leftover.and_then(|(shard, host)| Some((self.cell_of(shard)?, host)))
+        } else {
+            let at = super::hosts::ATTACH_CELL;
+            let h1 = self.topology.members.get(1).map(|of| of.host);
+            let shard = at as u32 + 1;
+            let planned = ends.any(|(of, host)| of.get() == shard && Some(host) == h1);
+            h1.filter(|_| r == 0 && planned).map(|h1| (at, h1))
+        };
+        let Some((at, host)) = aimed else {
             return;
         };
-        let planned = (survey.plan.steps.iter())
-            .any(|step| matches!(*step, Step::End { shard: of, host } if of.get() == shard && host == h1));
-        let key = Key::Volume(self.cells[super::hosts::ATTACH_CELL].placement.volume);
+        let key = Key::Volume(self.cells[at].placement.volume);
         let item = self.store.0.borrow().current(&key).cloned();
         let item = item.expect("a stored volume record");
         let mut record = VolumeRecord::decode(&item.value).expect("a stored volume record");
-        let entry = (record.events.iter_mut()).rfind(|event| event.host == h1);
-        let Some(entry) = entry.filter(|entry| planned && entry.kind == EventKind::Attach) else {
+        let entry = (record.events.iter_mut()).rfind(|event| event.host == host);
+        let Some(entry) = entry.filter(|entry| entry.kind == EventKind::Attach) else {
             return;
         };
         entry.kind = EventKind::Ended;
@@ -2356,7 +2397,8 @@ impl Fleet<'_> {
     }
 
     /// Logs reconciler `r`'s actuation of `survey`: `outcomes` are its steps' results and `detaches` the detach
-    /// requests its zone double logged during that actuation. A `Detach` step enters the reclaim log only with its
+    /// requests its zone double logged during that actuation. Each outcome enters [`ReconLog::outcomes`] as one row
+    /// under the round and the reconciler's actor. A `Detach` step enters the reclaim log only with its
     /// request among `detaches`, and an `End` or `ReleaseAttach` step only with a committed write of the actor's
     /// incarnation that moved the host's entry to `Ended` or `Gone` on the volume `survey` read active for the shard,
     /// which is the volume those steps write, whatever the step's verdict and whatever volume the shard record names
@@ -2402,8 +2444,15 @@ impl Fleet<'_> {
             let held = view.shards.iter().find(|held| held.shard == shard)?;
             Some(held.records.as_ref().ok()?.as_ref()?.record.active)
         };
+        let actor = self.reconcilers[r].actor_id(self.topology.members.len());
         for outcome in outcomes {
             let shard = outcome.step.shard();
+            self.recon.outcomes.push(Stepped {
+                round,
+                actor,
+                step: outcome.step,
+                verdict: outcome.verdict,
+            });
             let Some(at) = self.cell_of(shard) else {
                 continue;
             };
@@ -2422,6 +2471,11 @@ impl Fleet<'_> {
             };
             if let Some((phase, host)) = reclaimed {
                 (self.recon.reclaims).push((shard.get(), phase, host.get()));
+                if phase == Reclaim::End {
+                    let zone = self.reconcilers[r].zone;
+                    let held = status.holds.zone_host;
+                    self.down_ends(zone, &[(shard.get(), host.get())], held);
+                }
             }
             match (outcome.step, outcome.verdict) {
                 (Step::Reserve { .. }, Verdict::Advance) => {

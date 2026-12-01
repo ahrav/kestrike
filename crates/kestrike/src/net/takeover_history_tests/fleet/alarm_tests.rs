@@ -667,7 +667,10 @@ fn fires_its_set_with(config: Config, row: &str) {
 /// The unknown-bump scenario fires its stated set, `unknown-recovery-write`: H3's restart of s3 holds at a bump
 /// whose reply is unknown, and H3's reports carry s3's `Held` entry with that store outcome. Under `HeldNoRecovery`
 /// (code 100) the held entry carries no recovery attempt: the run's records judged against the scenario's set read
-/// that row missing, and its scenario's witness reads missing.
+/// that row missing, and its scenario's witness reads missing. The witness reads the whole refusal of the held
+/// entry the host log kept: a restart, refused at its bump, that holds, with the store class of an unknown reply.
+/// The legal run's report with one of the five altered reads the witness missing: every store error refuses the
+/// bump as a held restart, so without the class the witness would pass a bump the store refused or never reached.
 #[test]
 fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_it() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -684,6 +687,53 @@ fn the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_
         "{}",
         unrecorded.summary()
     );
+    use crate::failover::report::{
+        RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
+    };
+    let legal = run_shared(&Config::unknown_bump(1)).expect("a run that ends");
+    assert_eq!(hosts::expected(&legal), Verdict::Pass);
+    let held = |&(_, host, shard): &(u64, u64, u32)| (host, shard) == (hosts::UNKNOWN_HOST, 4);
+    let rows: Vec<usize> = (legal.hosts.held.iter().enumerate())
+        .filter(|(_, start)| held(start))
+        .map(|(row, _)| row)
+        .collect();
+    let refused = (
+        Some(RecoveryKind::Restart),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryCheck::Bump),
+        Some(RecoveryNext::Hold),
+        Some(StoreClass::Unknown),
+    );
+    assert!(!rows.is_empty());
+    for &row in &rows {
+        assert_eq!(legal.hosts.held_recovery[row], refused);
+    }
+    type Edit = fn(&mut hosts::HeldRecovery);
+    let edits: [(&str, Edit); 6] = [
+        ("a takeover", |held| held.0 = Some(RecoveryKind::Takeover)),
+        ("a running attempt", |held| {
+            held.1 = Some(RecoveryOutcome::Running);
+        }),
+        ("another check", |held| {
+            held.2 = Some(RecoveryCheck::Records)
+        }),
+        ("a flip request", |held| held.3 = Some(RecoveryNext::Flip)),
+        ("another store class", |held| {
+            held.4 = Some(StoreClass::Unavailable);
+        }),
+        ("no store class", |held| held.4 = None),
+    ];
+    let mut passed = Vec::new();
+    for (part, edit) in edits {
+        let mut altered = legal.clone();
+        for &row in &rows {
+            edit(&mut altered.hosts.held_recovery[row]);
+        }
+        if hosts::expected(&altered) != Verdict::Unrun(hosts::HELD_UNKNOWN) {
+            passed.push((part, hosts::expected(&altered)));
+        }
+    }
+    assert_eq!(passed, []);
 }
 
 /// The lone volume loss fires its stated set: the zone loop judges s3's volume lost (`volume-lost`), and the owner's
@@ -723,9 +773,12 @@ fn the_correlated_loss_fires_replacement_held_and_its_control_fails_it() {
 
 /// The forged-report scenario fires its stated set, `report-forged`: H2's first report after the boot reaches the
 /// zone loop with its tag altered, the loop refuses it and counts the refused tag, and H2's next report reaches it
-/// intact. Under `ForgeUndelivered` (code 102) the altered report never reaches the loop: the run's records judged
-/// against the scenario's set read that row missing, its log counts no forged report, and its scenario's witness
-/// reads missing.
+/// intact. The scenario's witness needs both halves: the altered report put before the loop, which the host log
+/// counts, and the loop's refusal, which a sealed status counts. The run's report reads the witness missing with
+/// the host log's count zeroed, and it reads it missing when it keeps the records sealed before the first status
+/// that counts the refused tag and none after. Under `ForgeUndelivered` (code 102) the altered report never reaches
+/// the loop: the run's records judged against the scenario's set read that row missing, its log counts no forged
+/// report, its statuses count no refused tag, and its scenario's witness reads missing.
 #[test]
 fn the_forged_report_scenario_fires_report_forged_and_its_control_fails_it() {
     let rule = "the fired alarm rows differ from the scenario's expected set";
@@ -734,6 +787,28 @@ fn the_forged_report_scenario_fires_report_forged_and_its_control_fails_it() {
     fires_its_set_with(Config::forged(1), "report-forged");
     let report = run_shared(&Config::forged(1)).expect("a run that ends");
     assert_eq!(report.hosts.forged, 1);
+    assert_eq!(alarms::refused_tags(&report.alarm_log), 1);
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    let missing = Verdict::Unrun(hosts::FORGED);
+    let mut uncounted = report.clone();
+    uncounted.hosts.forged = 0;
+    assert_eq!(hosts::expected(&uncounted), missing, "no altered report");
+    // The records up to the first status that counts the refused tag, that status left out.
+    let counted = |records: usize| {
+        let mut log = report.alarm_log.clone();
+        log.sealed.truncate(records);
+        alarms::refused_tags(&log)
+    };
+    let records = report.alarm_log.sealed.len();
+    let first = (1..=records).find(|&records| counted(records) == 1);
+    let mut unrefused = report.clone();
+    let before = first.expect("a status that counts the refused tag") - 1;
+    unrefused.alarm_log.sealed.truncate(before);
+    let kept = &unrefused.alarm_log.sealed;
+    let statuses = kept.iter().filter(|sealed| sealed.source == Source::Status);
+    assert!(statuses.count() > 0, "statuses sealed before the refusal");
+    assert_eq!(alarms::refused_tags(&unrefused.alarm_log), 0);
+    assert_eq!(hosts::expected(&unrefused), missing, "no refused tag");
     let at = planted_set(
         Config::forged(1),
         Plant::ForgeUndelivered,
@@ -743,9 +818,10 @@ fn the_forged_report_scenario_fires_report_forged_and_its_control_fails_it() {
     let plant = Config::forged(1).hostile(Plant::ForgeUndelivered, hosts::FORGED_MEMBER as u32);
     let undelivered = run_shared(&plant).expect("a run that ends");
     assert_eq!(undelivered.hosts.forged, 0, "{}", undelivered.summary());
+    assert_eq!(alarms::refused_tags(&undelivered.alarm_log), 0);
     assert_eq!(
         hosts::expected(&undelivered),
-        Verdict::Unrun(hosts::FORGED),
+        missing,
         "{}",
         undelivered.summary()
     );
