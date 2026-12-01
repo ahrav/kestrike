@@ -1,0 +1,713 @@
+//! [`report`] judges a measurement campaign into its report receipt under the committed records, a
+//! decoded value that [`crate::hit_gate::render`] writes as the receipt's text.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::binding::{demote, hit_gate};
+use super::bound::{index, object, texts};
+use super::campaign::{admit_hosts, campaign_id, check_shape, registration};
+use super::cell::{Summarized, judge_cell};
+use super::check::check;
+use super::columns::{columns, frame_gaps, hardware_gaps, identity_values};
+use super::controls::controls;
+use super::level::level;
+use super::measure::{Derived, measure};
+use super::policy::outcome;
+use super::records::{RecordKind, Records, evidence_problem, pin};
+use super::repository::{Sources, git_show};
+use super::samples::per_request;
+use super::values::VALUES;
+use super::verdict::{DECLARED, authority_gaps, bound_verdict, cited};
+use super::vocabulary::{
+    CLASSES, DERIVED, ENVELOPE, FAMILY, HEADER, IDENTITY, KINDS, NO_PATCH, RECORDS_PATH,
+    REGRESSION, SIZING,
+};
+use crate::hit_gate::judgment::reason;
+use crate::hit_gate::{Lane, ObligationIds, Refusal, parse, worst};
+use crate::json::{self, Object, Value};
+use crate::python::{equal, repr, str_of, truthy};
+use crate::text::{Text, text};
+
+/// A blob at a commit and a repository path, as [`git_show`] reads it from `sources`.
+pub(super) type Held<'h> =
+    dyn FnMut(&Sources, &Text, &Text) -> Result<Option<Vec<u8>>, Refusal> + 'h;
+
+/// The hit gate's result and bound runs for the campaign's `hit_gate` reference, its commit and its
+/// admitted hosts, as [`hit_gate()`] returns them.
+pub(super) type Binding<'b> =
+    dyn Fn(Option<&Value>, &Value, &Object) -> Result<(Value, Object), Refusal> + 'b;
+
+/// The summaries of one samples file, with the arguments of [`per_request`] in its order.
+pub(super) type Reader<'r> = dyn Fn(
+        &[u8],
+        &Text,
+        &Value,
+        &Value,
+        f64,
+    ) -> Result<BTreeMap<&'static str, (Object, Vec<Text>)>, Refusal>
+    + 'r;
+
+const RETAINED: &str = ", its commit holding the records it names; policy version ";
+
+const UNESTABLISHED: &str = "the campaign's registration or id is unestablished, so the hit \
+                             gate's samples bind nothing and its verdict decides nothing";
+
+const FAULTED: &str = "the campaign's header or controls are unestablished, so the hit gate's verdict decides nothing";
+
+/// `UNHELD` is the refusal where the second held read of the policy record returns `Ok(None)`.
+const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object must be str, \
+                      bytes or bytearray, not NoneType";
+
+/// `report` returns the report receipt of `campaign` under `records`, `log` and the manifest
+/// `document`, or the first refusal of its checks.
+///
+/// `records` and `log` are what [`load`](super::load) returns; `document` passed the hit gate's
+/// check, and `manifest_sha256` is the SHA-256 of its bytes. `campaign_sha256` and `judge_sha256`
+/// stand in the receipt as given, and `ids`, `lane` and `judge_sha256` reach the hit gate's judgment
+/// through [`hit_gate()`]. `log`, `campaign` and `document` must satisfy the JSON reader's nesting
+/// limit of [`json::MAX_DEPTH`] levels.
+///
+/// The root of `sources` is an absolute, resolved path, as [`check`] requires. [`check`] can start
+/// Git, the lister's build, the lister and the Python command of `sources`, and [`git_show`] starts
+/// Git for each record at the campaign's commit. The caller is each child's only waiter until it is
+/// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
+/// `SIGPIPE` stays ignored until the call returns. `sources` sets the per-child timeout (default:
+/// 600 seconds). Each Python, Cargo and lister child gets the full timeout, so `report` can run
+/// longer. Git children have unlimited runtime. `report` reads the evidence files the campaign
+/// names and the files [`check`] reads.
+///
+/// # Errors
+///
+/// A refusal of [`check`] or [`check_shape`]; a pin outside the log's list of its kind; a campaign
+/// that names a policy and lacks a frame, statistics or revision; a baseline or target off a
+/// revision contrast; blocks, a calibration or a safety manifest without a contrast; under another
+/// policy than the records', a held policy record that is no JSON or names another frame or
+/// statistics; under the records' policy, another frame or statistics pin; and header keys other
+/// than those of [`HEADER`]. `report` propagates refusals and faults from its callees and raises a
+/// fault when it reads a missing member or one of the wrong type.
+#[allow(clippy::too_many_arguments)]
+pub fn report(
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    campaign: &Value,
+    campaign_sha256: &Text,
+    document: &Value,
+    manifest_sha256: &Text,
+    ids: &ObligationIds,
+    lane: &Lane<'_>,
+    judge_sha256: &Text,
+) -> Result<Value, Refusal> {
+    let binding = |reference: Option<&Value>, commit: &Value, hosts: &Object| {
+        hit_gate(
+            reference,
+            commit,
+            hosts,
+            document,
+            manifest_sha256,
+            ids,
+            lane,
+            judge_sha256,
+        )
+    };
+    let mut held = git_show;
+    report_with(
+        sources,
+        records,
+        log,
+        campaign,
+        Named {
+            campaign_sha256,
+            document,
+            manifest_sha256,
+            judge_sha256,
+        },
+        &mut held,
+        &binding,
+        &per_request,
+    )
+}
+
+/// The digests and the manifest a receipt names.
+struct Named<'n> {
+    campaign_sha256: &'n Text,
+    document: &'n Value,
+    manifest_sha256: &'n Text,
+    judge_sha256: &'n Text,
+}
+
+fn refused(sentence: impl Into<Text>) -> Refusal {
+    Refusal::refused(sentence.into())
+}
+
+fn word<'v>(value: &'v Value, what: &str) -> Result<&'v Text, Refusal> {
+    match value {
+        Value::String(word) => Ok(word),
+        _ => Err(Refusal::fault(text!("the ", what, " is no text"))),
+    }
+}
+
+fn list<'v>(value: &'v Value, what: &str) -> Result<&'v [Value], Refusal> {
+    match value {
+        Value::Array(items) => Ok(items),
+        _ => Err(Refusal::fault(text!("the ", what, " is no list"))),
+    }
+}
+
+fn listed(items: &Value, item: &Value, what: &str) -> Result<bool, Refusal> {
+    Ok(list(items, what)?.iter().any(|found| equal(found, item)))
+}
+
+fn ended(mut receipt: Object, verdict: &str, reasons: &[Text]) -> Value {
+    receipt.insert("reasons", texts(reasons));
+    receipt.insert("verdict", Value::String(Text::from(verdict)));
+    Value::Object(receipt)
+}
+
+/// `report_with` is [`report`] with the held read, the binding and the samples reader its caller
+/// passes.
+#[allow(clippy::too_many_arguments)]
+fn report_with(
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    campaign: &Value,
+    named: Named<'_>,
+    held: &mut Held<'_>,
+    binding: &Binding<'_>,
+    reader: &Reader<'_>,
+) -> Result<Value, Refusal> {
+    let [frame, statistics, policy] = RecordKind::ALL.map(|kind| records.get(kind).document());
+    let document = named.document;
+    let qualification = index(document, "manifest", "qualification")?;
+    let open = check(sources, records, log, qualification, None)?;
+    check_shape(campaign)?;
+    let fields = object(campaign, "campaign")?;
+    let get = |key: &str| fields.get(key).unwrap_or(&Value::Null);
+    let mut receipt = Object::new();
+    receipt.insert("envelope", ENVELOPE.clone());
+    for kind in KINDS {
+        receipt.insert(kind, get(kind).clone());
+    }
+    let mut pins = Object::new();
+    for kind in RecordKind::ALL {
+        pins.insert(kind.name(), pin(records, kind)?);
+    }
+    receipt.insert("records", Value::Object(pins));
+    for (key, digest) in [
+        ("manifest_sha256", named.manifest_sha256),
+        ("campaign_sha256", named.campaign_sha256),
+        ("judge_sha256", named.judge_sha256),
+    ] {
+        receipt.insert(key, Value::String(digest.clone()));
+    }
+    receipt.insert("campaign", get("campaign").clone());
+    receipt.insert("open", texts(&open));
+    receipt.insert("reasons", Value::Array(Vec::new()));
+    for kind in KINDS {
+        let pinned = get(kind);
+        if !matches!(pinned, Value::Null)
+            && !listed(
+                index(log, "revision log", kind)?,
+                pinned,
+                "revision log's list",
+            )?
+        {
+            return Err(refused(text!(
+                "the campaign names ",
+                kind,
+                " ",
+                str_of(pinned),
+                ", which the revision log does not hold"
+            )));
+        }
+    }
+    if matches!(get("policy"), Value::Null) {
+        let reason = Text::from("the campaign names no policy version, so it counts for nothing");
+        return Ok(ended(receipt, "exploratory", &[reason]));
+    }
+    if KINDS.iter().any(|kind| matches!(get(kind), Value::Null)) || fields.get("revision").is_none()
+    {
+        return Err(refused(
+            "a campaign naming a policy names no frame, statistics or revision",
+        ));
+    }
+    let contrast = get("contrast");
+    let revision_contrast = matches!(contrast, Value::String(named) if *named == "revision");
+    if fields.get("baseline").is_some() != revision_contrast
+        || fields.get("target").is_some() && !revision_contrast
+    {
+        return Err(refused(
+            "a revision contrast names a baseline and may cite a target; no other campaign names \
+             either",
+        ));
+    }
+    let contrasted = !matches!(contrast, Value::Null);
+    if !contrasted
+        && ["blocks", "calibration", "safety"]
+            .iter()
+            .any(|key| fields.get(key).is_some())
+    {
+        return Err(refused(
+            "blocks, a calibration and a safety manifest belong to a campaign that declares a \
+             contrast",
+        ));
+    }
+    let registered = registration(campaign, |commit: &Text, path: &Text| {
+        held(sources, commit, path)
+    })?;
+    let revision = get("revision");
+    let commit_value = index(revision, "revision", "commit")?;
+    let commit = word(commit_value, "revision's commit")?;
+    let patch = word(
+        index(revision, "revision", "patch_sha256")?,
+        "revision's patch",
+    )?;
+    let mut digests = Vec::with_capacity(KINDS.len());
+    for kind in KINDS {
+        digests.push(word(index(get(kind), kind, "sha256")?, "pin's sha256")?);
+    }
+    let baseline = match fields.get("baseline").filter(|baseline| truthy(baseline)) {
+        None => None,
+        Some(baseline) => Some([
+            word(index(baseline, "baseline", "commit")?, "baseline's commit")?,
+            word(
+                index(baseline, "baseline", "patch_sha256")?,
+                "baseline's patch",
+            )?,
+        ]),
+    };
+    let expected = campaign_id(
+        [digests[0], digests[1], digests[2]],
+        commit,
+        patch,
+        baseline,
+    )?;
+    let mut provenance = registered.clone();
+    if !equal(get("campaign"), &Value::String(expected.clone())) {
+        provenance.push(text!(
+            "the campaign id is not ",
+            &expected,
+            ", the one its records and revision derive"
+        ));
+    }
+    let another_frame =
+        || refused("the campaign names another frame or statistics version than its policy");
+    if !equal(get("policy"), &pin(records, RecordKind::Policy)?) {
+        if registered.is_empty() {
+            let path = text!(RECORDS_PATH, "/policy.json");
+            let Some(data) = held(sources, commit, &path)? else {
+                return Err(refused(UNHELD));
+            };
+            let held = parse(&data, &Text::from("the campaign's policy record"))?;
+            let pinned = |key: &str| match &held {
+                Value::Object(members) => equal(members.get(key).unwrap_or(&Value::Null), get(key)),
+                _ => false,
+            };
+            if !(pinned("frame") && pinned("statistics")) {
+                return Err(another_frame());
+            }
+        }
+        if !provenance.is_empty() {
+            return Ok(ended(receipt, "inconclusive", &provenance));
+        }
+        let reason = text!(
+            "the campaign is registered under policy version ",
+            str_of(index(get("policy"), "campaign's policy", "version")?),
+            RETAINED,
+            str_of(index(policy, "policy", "version")?),
+            " does not re-judge it, and this receipt establishes no verdict for it: whether it \
+             was judged, and with what verdict, is for a receipt issued under its own version to \
+             show"
+        );
+        return Ok(ended(receipt, "retained", &[reason]));
+    }
+    if !(equal(get("frame"), &pin(records, RecordKind::Frame)?)
+        && equal(get("statistics"), &pin(records, RecordKind::Statistics)?))
+    {
+        return Err(another_frame());
+    }
+    let header = get("header");
+    let keys = match &*HEADER {
+        Value::Object(keys) => keys,
+        _ => unreachable!("HEADER is an object of the header's keys"),
+    };
+    let header_fields = match header {
+        Value::Object(members)
+            if members.len() == keys.len()
+                && members.iter().all(|(key, _)| keys.get_text(key).is_some()) =>
+        {
+            members
+        }
+        _ => {
+            let mut sorted: Vec<&Text> = keys.iter().map(|(key, _)| key).collect();
+            sorted.sort();
+            let sorted = sorted.into_iter().cloned().map(Value::String).collect();
+            return Err(refused(text!(
+                "the campaign header keys are not ",
+                repr(&Value::Array(sorted))
+            )));
+        }
+    };
+    let mut faults = Vec::new();
+    for (key, value) in header_fields.iter() {
+        let test = key.to_str().and_then(|key| VALUES.get(key));
+        let test = test.unwrap_or_else(|| unreachable!("VALUES tests each key of HEADER"));
+        if !matches!(value, Value::Null) && !test(value) {
+            faults.push(text!("header ", key, " ", repr(value), " is off its type"));
+        }
+    }
+    for (key, value) in object(index(frame, "frame", "envelope")?, "frame's envelope")?.iter() {
+        let stated = header_fields
+            .get_text(key)
+            .ok_or_else(|| Refusal::fault(text!("the campaign header holds no ", key)))?;
+        if !matches!(value, Value::Null) && !matches!(stated, Value::Null) && !equal(stated, value)
+        {
+            faults.push(text!(
+                "header ",
+                key,
+                " is not the envelope's ",
+                str_of(value)
+            ));
+        }
+    }
+    let offered = index(qualification, "qualification", "offered_rate")?;
+    let rate = index(header, "campaign header", "rate")?;
+    if !matches!(offered, Value::Null) && !matches!(rate, Value::Null) && !equal(rate, offered) {
+        faults.push(text!(
+            "header rate ",
+            str_of(rate),
+            " is not the qualification's offered rate ",
+            str_of(offered)
+        ));
+    }
+    let listed_hosts = match fields.get("hosts") {
+        None => &[][..],
+        Some(hosts) => list(hosts, "campaign's hosts")?,
+    };
+    let family = index(header, "campaign header", "cpu_family")?;
+    let hosts_value = Value::Object(admit_hosts(listed_hosts, family)?);
+    let hosts = object(&hosts_value, "hosts")?;
+    let (section, derived): (Option<Object>, Derived) = if truthy(contrast) {
+        let (section, derived) = measure(campaign, &expected, hosts, frame, statistics, policy)?;
+        (Some(section), derived)
+    } else {
+        let unreached = || (None, vec![Text::from("the campaign declares no contrast")]);
+        (None, DERIVED.map(|name| (name, unreached())))
+    };
+    let (controlled, unjudged) = controls(campaign, &derived)?;
+    faults.extend(controlled.iter().cloned());
+    let mut reasons: Vec<Text> = provenance.iter().chain(&faults).cloned().collect();
+    let (_, _, z) = level(statistics, policy)?;
+    let reference = fields.get("hit_gate");
+    let (mut h, mut bound) = binding(reference, commit_value, hosts)?;
+    let gate_result = h.clone();
+    if !provenance.is_empty() {
+        h = demote(&h, &[Text::from(UNESTABLISHED)])?;
+        bound = Object::new();
+    } else if !faults.is_empty() {
+        h = demote(&h, &[Text::from(FAULTED)])?;
+    }
+    if !matches!(reference, None | Some(Value::Null)) && *patch != NO_PATCH {
+        let reason = text!(
+            "the hit gate's lane admits only an unmodified tree of the commit, so no gate run is \
+             a build of patch ",
+            patch,
+            "; an unpatched campaign declares ",
+            NO_PATCH
+        );
+        h = demote(&h, &[reason])?;
+        bound = Object::new();
+    }
+    let platforms = index(document, "manifest", "platforms")?;
+    let envelope = index(frame, "frame", "envelope")?;
+    let terms = [
+        object(index(frame, "frame", "stages")?, "frame's stages")?,
+        object(index(frame, "frame", "fields")?, "frame's fields")?,
+    ];
+    let mut samples = Samples {
+        cache: HashMap::new(),
+        reader,
+        policy,
+        qualification,
+        z,
+    };
+    let listed_cells = match fields.get("cells") {
+        None => &[][..],
+        Some(cells) => list(cells, "campaign's cells")?,
+    };
+    let n_max = index(header, "campaign header", "n_max")?;
+    let mut cells = Object::new();
+    let mut seen = HashSet::new();
+    for cell in listed_cells {
+        let at = |key: &str| index(cell, "cell", key);
+        let host = at("host")?;
+        let entry = match host {
+            Value::String(host) => hosts.get_text(host),
+            _ => None,
+        };
+        let family = match entry {
+            Some(entry) => object(entry, "host's admission")?.get("cpu_family"),
+            None => None,
+        };
+        let held_n_max = match at("evidence")? {
+            evidence if listed(index(&HEADER, "header", "n_max")?, evidence, "kinds")? => {
+                match object(cell, "cell")?.get("header") {
+                    Some(own) => object(own, "cell's header")?.get("n_max").unwrap_or(n_max),
+                    None => n_max,
+                }
+            }
+            _ => &Value::Null,
+        };
+        let samples_sha256 = match object(cell, "cell")?.get("samples") {
+            Some(reference) => object(reference, "cell's samples")?.get("sha256"),
+            None => None,
+        };
+        let mut values = Vec::with_capacity(IDENTITY.len());
+        for key in IDENTITY {
+            values.push(match key {
+                "campaign" => Value::String(expected.clone()),
+                "commit" => commit_value.clone(),
+                "patch_sha256" => Value::String(patch.clone()),
+                "cpu_family" => family
+                    .cloned()
+                    .unwrap_or_else(|| Value::String(Text::from("undeclared"))),
+                "samples_sha256" => samples_sha256.cloned().unwrap_or(Value::Null),
+                "n_max" => held_n_max.clone(),
+                key => at(key)?.clone(),
+            });
+        }
+        let identity = Text::from(json::line(&Value::Array(values)));
+        if !seen.insert(identity.clone()) {
+            reasons.push(text!("cell ", identity, " repeats a run identity"));
+            continue;
+        }
+        let term = match at("field")? {
+            Value::String(field) => terms.iter().find_map(|terms| terms.get_text(field)),
+            _ => None,
+        };
+        let judged = judge_cell(
+            cell,
+            term.unwrap_or(&Value::Null),
+            entry.unwrap_or(&Value::Null),
+            header,
+            envelope,
+            offered,
+            platforms,
+            &bound,
+            |reference: &Value, workload: &Value| samples.summarized(reference, workload),
+        )?;
+        cells.insert(identity, Value::Object(judged));
+    }
+    let mut outcomes = Object::new();
+    for (class, _) in CLASSES {
+        let mut rows = Object::new();
+        for member in FAMILY {
+            rows.insert(
+                member,
+                Value::String(Text::from(outcome(policy, class, member)?)),
+            );
+        }
+        outcomes.insert(class, Value::Object(rows));
+    }
+    let columns = columns(frame, header, &cells, platforms)?;
+    let comparison = index(frame, "frame", "comparison")?;
+    let sized = index(
+        index(comparison, "comparison", "sizing")?,
+        "sizing",
+        "fields",
+    )?;
+    let mut sizing_cells = Vec::new();
+    for (identity, _) in cells.iter() {
+        let field = identity_values(identity)
+            .get("field")
+            .cloned()
+            .ok_or_else(|| Refusal::fault(text!("the cell key ", identity, " holds no field")))?;
+        if listed(sized, &field, "sizing fields")? {
+            sizing_cells.push(Value::String(identity.clone()));
+        }
+    }
+    let mut verdicts = vec![Value::String(Text::from("inconclusive"))];
+    for (_, host) in hosts.iter() {
+        if !truthy(index(host, "host's admission", "admitted")?) {
+            verdicts.push(Value::String(Text::from("inconclusive")));
+        }
+    }
+    let comparison = match section {
+        None => None,
+        Some(mut section) => {
+            let mut gaps = authority_gaps(campaign, policy, &hosts_value)?;
+            gaps.extend(hardware_gaps(header, platforms)?);
+            match section.get_mut("reasons") {
+                Some(Value::Array(found)) => found.extend(gaps.into_iter().map(Value::String)),
+                _ => {
+                    return Err(Refusal::fault(Text::from(
+                        "the section holds no reasons list",
+                    )));
+                }
+            }
+            if revision_contrast {
+                let (target, problem) = match cited(get("target"))? {
+                    Ok(target) => (Value::Object(target), None),
+                    Err(problem) => (Value::Null, Some(problem)),
+                };
+                let drift = derived
+                    .iter()
+                    .find(|(name, _)| *name == DERIVED[1])
+                    .map_or(&[][..], |(_, (_, why))| why.as_slice());
+                let mut validity: Vec<Value> = provenance
+                    .iter()
+                    .chain(faults.iter().filter(|fault| !unjudged.contains(fault)))
+                    .cloned()
+                    .map(Value::String)
+                    .collect();
+                let section_value = Value::Object(section);
+                validity.extend(
+                    list(index(&section_value, "section", "reasons")?, "reasons")?
+                        .iter()
+                        .cloned(),
+                );
+                let calibration = index(&section_value, "section", "calibration")?;
+                for found in list(index(calibration, "calibration", "reasons")?, "reasons")? {
+                    if !matches!(found, Value::String(found) if drift.contains(found)) {
+                        validity.push(found.clone());
+                    }
+                }
+                validity.extend(problem.map(Value::String));
+                let mut uncredited = unjudged.clone();
+                uncredited.push(Text::from(DECLARED));
+                uncredited.extend(frame_gaps(frame)?);
+                let ticket = bound_verdict(
+                    &section_value,
+                    &gate_result,
+                    &Value::Array(validity),
+                    &texts(&uncredited),
+                    statistics,
+                    frame,
+                    &target,
+                )?;
+                if matches!(ticket.get("verdict"), Some(Value::String(verdict)) if *verdict == REGRESSION)
+                {
+                    verdicts.push(Value::String(Text::from("fail")));
+                }
+                let Value::Object(found) = section_value else {
+                    unreachable!("the section is the object measure returned");
+                };
+                section = found;
+                section.insert("ticket", Value::Object(ticket));
+            }
+            section.insert("declared", Value::String(Text::from(DECLARED)));
+            Some(section)
+        }
+    };
+    verdicts.push(index(&h, "hit gate's result", "verdict")?.clone());
+    for (_, entry) in cells.iter() {
+        verdicts.push(index(entry, "cell's entry", "verdict")?.clone());
+    }
+    for (_, rows) in outcomes.iter() {
+        for (_, verdict) in object(rows, "outcomes")?.iter() {
+            let unscored = matches!(verdict, Value::String(found) if *found == "unscored");
+            verdicts.push(if unscored {
+                Value::String(Text::from("inconclusive"))
+            } else {
+                verdict.clone()
+            });
+        }
+    }
+    receipt.insert("reasons", texts(&reasons));
+    receipt.insert("cells", Value::Object(cells));
+    receipt.insert("outcomes", Value::Object(outcomes));
+    receipt.insert("hosts", hosts_value.clone());
+    receipt.insert("hit_gate", h);
+    receipt.insert("columns", Value::Object(columns));
+    let mut ranking = Object::new();
+    ranking.insert("withheld", texts(&controlled));
+    receipt.insert("ranking", Value::Object(ranking));
+    let mut sizing = Object::new();
+    sizing.insert("owner", Value::String(Text::from(SIZING)));
+    sizing.insert("cells", Value::Array(sizing_cells));
+    receipt.insert("sizing", Value::Object(sizing));
+    if let Some(section) = comparison {
+        receipt.insert("comparison", Value::Object(section));
+    }
+    receipt.insert("verdict", Value::String(Text::from(worst(&verdicts))));
+    Ok(Value::Object(receipt))
+}
+
+/// `Samples` caches the reader's first result for each samples digest within one report.
+struct Samples<'s> {
+    cache: HashMap<Text, Summarized>,
+    reader: &'s Reader<'s>,
+    policy: &'s Value,
+    qualification: &'s Value,
+    z: f64,
+}
+
+impl Samples<'_> {
+    /// `summarized` returns the problem [`evidence_problem`] finds in `reference` as the one reason
+    /// of an empty summary. Otherwise it returns the result kept for the reference's `sha256`, the
+    /// reader's summaries with no reason or, where the reader refuses or faults, that refusal's
+    /// reason with no summary.
+    fn summarized(&mut self, reference: &Value, workload: &Value) -> Result<Summarized, Refusal> {
+        let data = match evidence_problem(reference, &Text::from("cell samples"))? {
+            Ok(data) => data,
+            Err(problem) => return Ok((None, vec![problem])),
+        };
+        let digest = word(
+            index(reference, "cell's samples", "sha256")?,
+            "samples' sha256",
+        )?;
+        if let Some(kept) = self.cache.get(digest) {
+            return Ok(kept.clone());
+        }
+        let workload = word(workload, "bound run's workload")?;
+        let found = match (self.reader)(&data, workload, self.policy, self.qualification, self.z) {
+            Ok(summaries) => {
+                let mut pairs = Object::new();
+                for (field, (summary, reasons)) in summaries {
+                    pairs.insert(
+                        field,
+                        Value::Array(vec![Value::Object(summary), texts(&reasons)]),
+                    );
+                }
+                (Some(pairs), Vec::new())
+            }
+            Err(refusal) => match reason(&refusal) {
+                Value::String(sentence) => (None, vec![sentence]),
+                _ => unreachable!("a refusal's reason is a text"),
+            },
+        };
+        self.cache.insert(digest.clone(), found.clone());
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn report_by(
+    sources: &mut Sources,
+    records: &Records,
+    log: &Value,
+    campaign: &Value,
+    campaign_sha256: &Text,
+    document: &Value,
+    manifest_sha256: &Text,
+    judge_sha256: &Text,
+    held: &mut Held<'_>,
+    binding: &Binding<'_>,
+    reader: &Reader<'_>,
+) -> Result<Value, Refusal> {
+    let named = Named {
+        campaign_sha256,
+        document,
+        manifest_sha256,
+        judge_sha256,
+    };
+    report_with(
+        sources, records, log, campaign, named, held, binding, reader,
+    )
+}
+
+#[cfg(test)]
+#[path = "report_tests.rs"]
+mod tests;
