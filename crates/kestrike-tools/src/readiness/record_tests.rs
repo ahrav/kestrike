@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
@@ -9,10 +7,6 @@ use crate::readiness::record_support::{
     CONTEXT, ROWS, admitted_rows, alarms, context, edited, edited_documents, packages, record,
     recorded, rows, runbook_ids, vocabulary,
 };
-
-fn root() -> PathBuf {
-    top()
-}
 
 fn text(value: &str) -> Value {
     Value::String(Text::from(value))
@@ -88,7 +82,7 @@ fn assert_outcome(row: &Value, found: &Result<(), Refusal>) {
 }
 
 fn checked(row: &Value) -> Result<(), Refusal> {
-    let (record, ctx) = edited(row, root());
+    let (record, ctx) = edited(row, top());
     check_pins(&record, &ctx)
 }
 
@@ -117,14 +111,14 @@ fn a_null_pin_is_an_open_item_and_never_a_match() {
 #[test]
 fn each_check_pins_row_gives_the_recorded_outcome() {
     let rows = of("check_pins");
-    assert!(rows.len() > 40, "{} rows", rows.len());
+    assert_eq!(rows.len(), 46);
     for row in rows {
         assert_outcome(row, &checked(row));
     }
 }
 
 fn digests(row: &Value) -> Vec<Result<(&'static str, Option<String>), Refusal>> {
-    let (record, ctx) = edited(row, root());
+    let (record, ctx) = edited(row, top());
     let pins = record
         .get("pins")
         .expect("a pin_digests row keeps the pins");
@@ -209,7 +203,7 @@ fn each_refusal_row_differs_from_its_passing_control_in_one_member() {
         );
         controlled += 1;
     }
-    assert!(controlled >= 25, "{controlled} rows hold a control");
+    assert_eq!(controlled, 29);
 }
 
 #[test]
@@ -542,8 +536,8 @@ fn the_recorded_context_holds_each_member_of_its_kind_and_count() {
     let record = record();
     assert_eq!(record.len(), KEYS.len());
     assert!(KEYS.iter().all(|key| record.get(key).is_some()));
-    let ctx = context(root());
-    assert_eq!(ctx.root, root());
+    let ctx = context(top());
+    assert_eq!(ctx.root, top());
     let keys: Vec<_> = ctx.files.iter().map(|(key, _)| *key).collect();
     assert_eq!(keys, PINS.map(|(key, ..)| key));
     let size = |key: &str| {
@@ -566,7 +560,7 @@ fn the_recorded_context_holds_each_member_of_its_kind_and_count() {
         );
     }
     assert!(matches!(ctx.acceptance, Value::Object(_)));
-    assert!(!ctx.acceptance_cited.0.is_empty() && !ctx.acceptance_cited.1.is_empty());
+    assert!(!ctx.acceptance_cited.sources.is_empty() && !ctx.acceptance_cited.ids.is_empty());
     assert_eq!(ctx.catalog.len(), 6);
     assert!(
         ctx.catalog
@@ -645,5 +639,148 @@ fn every_row_names_a_function_a_case_runs() {
             "{} names {function}",
             name(row)
         );
+    }
+}
+
+#[test]
+fn the_rows_file_holds_the_recorded_count_of_each_function() {
+    let counts = [
+        ("check_pins", 46),
+        ("pin_digests", 45),
+        ("filled", 18),
+        ("distinct_texts", 13),
+        ("applicable", 15),
+        ("runbook_slug", 17),
+        ("dated", 22),
+        ("REQUIREMENT", 19),
+        ("NAME", 15),
+        ("SLUG", 9),
+        ("casefold", 14),
+        ("same_person", 14),
+        ("need", 4),
+        ("need_index", 2),
+    ];
+    for (function, count) in counts {
+        assert_eq!(of(function).len(), count, "{function}");
+    }
+    assert_eq!(
+        rows().len(),
+        counts.iter().map(|(_, count)| count).sum::<usize>()
+    );
+}
+
+fn fault(row: &str) -> Text {
+    let row = rows()
+        .iter()
+        .find(|other| name(other) == row)
+        .unwrap_or_else(|| panic!("the rows hold {row}"));
+    let refusal = checked(row).expect_err("the row is refused");
+    assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+    refusal.sentence().clone()
+}
+
+#[test]
+fn each_fault_names_the_member_that_is_missing() {
+    let cases = [
+        (
+            "the record holds no pins",
+            "the readiness record holds no member pins",
+        ),
+        (
+            "the files hold no acceptance_sha256",
+            "the pinned files hold no member acceptance_sha256",
+        ),
+        (
+            "the files hold no alarms_sha256",
+            "the pinned files hold no member alarms_sha256",
+        ),
+        (
+            "two refusable pins: the files hold no acceptance, hardware null",
+            "the pinned files hold no member acceptance_sha256",
+        ),
+    ];
+    for (row, sentence) in cases {
+        assert_eq!(fault(row), Text::from(sentence), "{row}");
+    }
+}
+
+#[test]
+fn a_pinned_file_held_twice_is_a_fault_and_once_is_read() {
+    let ctx = context(top());
+    let pins = Value::Object(members(record().get("pins").expect("the pins")).clone());
+    assert!(pin_digests(&pins, &ctx.files, &PINS).all(|item| item.is_ok()));
+    let mut files = ctx.files.clone();
+    files.push(files[0].clone());
+    let found: Vec<_> = pin_digests(&pins, &files, &PINS).collect();
+    let [Err(refusal)] = found.as_slice() else {
+        panic!("the walk stops at the repeated key: {found:?}");
+    };
+    assert_eq!(refusal.kind(), Kind::Fault);
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from("the pinned files hold the member acceptance_sha256 twice")
+    );
+}
+
+#[test]
+fn the_walk_reads_the_table_it_is_given() {
+    let empty = Value::Object(Object::new());
+    assert_eq!(pin_digests(&empty, &[], &[]).count(), 0);
+    let mut one = Object::new();
+    one.insert("a", Value::Null);
+    let one = Value::Object(one);
+    let refused: Vec<_> = pin_digests(&one, &[], &[]).collect();
+    let [Err(refusal)] = refused.as_slice() else {
+        panic!("an object of a key the table lacks is refused: {refused:?}");
+    };
+    assert_eq!(
+        refusal.sentence(),
+        &Text::from("malformed readiness record: pins are not []")
+    );
+    let table = [("a", "a.json", Some("gate"))];
+    let walked: Vec<_> = pin_digests(&one, &[("a", None)], &table).collect();
+    assert!(matches!(walked.as_slice(), [Ok(("a", None))]), "{walked:?}");
+    let faulted: Vec<_> = pin_digests(&one, &[], &table).collect();
+    assert!(
+        matches!(faulted.as_slice(), [Err(refusal)] if refusal.kind() == Kind::Fault),
+        "{faulted:?}"
+    );
+    let twice = [("a", "a.json", Some("gate")), ("a", "a.json", Some("gate"))];
+    let mut two = Object::new();
+    two.insert("a", Value::Null);
+    two.insert("b", Value::Null);
+    let two = Value::Object(two);
+    let refused: Vec<_> = pin_digests(&two, &[("a", None)], &twice).collect();
+    assert!(
+        matches!(refused.as_slice(), [Err(refusal)] if refusal.kind() == Kind::Refused),
+        "a key outside a table that repeats a key is refused: {refused:?}"
+    );
+}
+
+#[test]
+fn the_count_of_differences_counts_each_changed_member() {
+    let row = rows()
+        .iter()
+        .find(|row| name(row) == "two refusable pins: acceptance off, hardware null")
+        .expect("the row");
+    let base = rows()
+        .iter()
+        .find(|row| name(row) == "the base record")
+        .expect("the base row");
+    let [record, files] = edited_documents(row);
+    let [base_record, base_files] = edited_documents(base);
+    assert_eq!(differences(&record, &base_record), 2);
+    assert_eq!(differences(&files, &base_files), 0);
+}
+
+#[test]
+fn each_fold_is_its_own_fold_and_starts_at_a_scalar() {
+    for (from, to) in FOLDS.iter() {
+        assert!(!(0xd800..=0xdfff).contains(from), "{from:x} is a scalar");
+        assert!(
+            (1..=3).contains(&to.code_points().count()),
+            "{from:x} folds to one to three"
+        );
+        assert_eq!(&casefold(to), to, "the fold of {from:x} folds to itself");
     }
 }

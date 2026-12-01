@@ -1,5 +1,6 @@
-//! The `*_KEYS` arrays list a record's keys in code point order. A check takes its inputs as arguments
-//! and returns its result; it reads the pinned files' bytes through the [`Context`] its caller builds.
+//! The readiness record's vocabulary, patterns and predicates, and the check of its pins against the
+//! pinned files' bytes. The `*_KEYS` arrays and `KEYS` list a record's keys in code point order. A check
+//! reads the pinned files' bytes through the [`Context`] its caller builds.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -15,7 +16,7 @@ use crate::measurement_frame::EVIDENCE;
 use crate::python;
 use crate::text::{Text, is_space, text};
 
-const SUBJECT: &str = "readiness record";
+pub const SUBJECT: &str = "readiness record";
 
 pub const KEYS: [&str; 13] = [
     "authority",
@@ -34,6 +35,8 @@ pub const KEYS: [&str; 13] = [
 ];
 
 pub const PARENT_KEYS: [&str; 3] = ["digest", "plan", "specification"];
+
+const _: () = assert!(EVIDENCE.len() == 4);
 
 pub const KINDS: [&str; 7] = [
     EVIDENCE[0],
@@ -539,16 +542,9 @@ pub fn distinct_texts(value: &Value) -> bool {
     };
     let mut seen = BTreeSet::new();
     !items.is_empty()
-        && items.iter().all(filled)
-        && items.iter().all(|item| seen.insert(item_text(item)))
-}
-
-/// The text of a member that [`filled`] admitted.
-fn item_text(item: &Value) -> Option<&Text> {
-    match item {
-        Value::String(text) => Some(text),
-        _ => None,
-    }
+        && items
+            .iter()
+            .all(|item| matches!(item, Value::String(text) if filled(item) && seen.insert(text)))
 }
 
 /// Whether `value` is the text `applicable`, or an object of exactly the members `not_applicable`,
@@ -595,15 +591,15 @@ static FOLDS: LazyLock<Vec<(u32, Text)>> = LazyLock::new(|| {
     };
     let folds: Vec<(u32, Text)> = folds
         .iter()
-        .map(|fold| match fold {
-            Value::Array(pair) => match pair.as_slice() {
-                [from, Value::Array(to)] => (
-                    code_point(from),
-                    Text::from_code_points(to.iter().map(code_point)).expect("a code point"),
-                ),
-                _ => panic!("a fold is a code point and a list of code points"),
-            },
-            _ => panic!("a fold is a list"),
+        .map(|fold| {
+            let Value::Array(pair) = fold else {
+                panic!("a fold is a list");
+            };
+            let [from, Value::Array(to)] = pair.as_slice() else {
+                panic!("a fold is a code point and a list of code points");
+            };
+            let to = Text::from_code_points(to.iter().map(code_point)).expect("a code point");
+            (code_point(from), to)
         })
         .collect();
     assert!(
@@ -646,9 +642,8 @@ pub struct Context {
     /// Each pin's key in the order of [`PINS`], with its file's bytes, or `None` where the file is absent.
     pub files: Vec<(&'static str, Option<Vec<u8>>)>,
     pub acceptance: Value,
-    /// The acceptance record's source names, then the ids of the catalog records and class packages it
-    /// cites.
-    pub acceptance_cited: (BTreeSet<Text>, BTreeSet<Text>),
+    /// The acceptance record's source names and the ids it cites.
+    pub acceptance_cited: Cited,
     /// Each obligation record under its id.
     pub catalog: Object,
     /// The parsed fault-injection profiles.
@@ -661,8 +656,16 @@ pub struct Context {
     pub root: PathBuf,
 }
 
+/// What the acceptance record cites, each the identity of a receipt whose home is that record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cited {
+    pub sources: BTreeSet<Text>,
+    /// The catalog record ids its sources list and the package ids of its classes.
+    pub ids: BTreeSet<Text>,
+}
+
 /// Each pin's value for each entry of `table` in order: `None` for a null pin and the SHA-256 of its
-/// file's bytes for any other, ending at the first refusal. The keys of `table` are distinct.
+/// file's bytes for any other, ending at the first refusal.
 ///
 /// The walk refuses `pins` that are no object of exactly the keys of `table`, then for each entry in
 /// turn a null pin for an ungated entry and a non-null pin whose file is `None`. A `files` that holds no
@@ -697,14 +700,15 @@ pub fn pin_digests<'a>(
         })
 }
 
-/// The member of `pins` under each key of `table`, in its order, where `pins` is an object of exactly
-/// those keys. An object holds each key once, so equal counts with every key present give equal key
-/// sets.
+/// The member of `pins` under each key of `table`, in its order, where the keys of `pins` and of
+/// `table` form one set.
 fn keyed<'a>(pins: &'a Value, table: &[(&str, &str, Option<&str>)]) -> Option<Vec<&'a Value>> {
     let Value::Object(pins) = pins else {
         return None;
     };
-    if pins.len() != table.len() {
+    let named: BTreeSet<&str> = table.iter().map(|(key, ..)| *key).collect();
+    let held: BTreeSet<&Text> = pins.iter().map(|(key, _)| key).collect();
+    if held.len() != named.len() || !named.iter().all(|key| pins.get(key).is_some()) {
         return None;
     }
     table.iter().map(|(key, ..)| pins.get(key)).collect()
@@ -726,11 +730,22 @@ fn digest(
     value: &Value,
     files: &[(&'static str, Option<Vec<u8>>)],
 ) -> Result<(&'static str, Option<String>), Refusal> {
-    let Some((_, data)) = files.iter().find(|(name, _)| *name == key) else {
-        return Err(Refusal::fault(text!(
-            "the pinned files hold no member ",
-            key
-        )));
+    let mut held = files.iter().filter(|(name, _)| *name == key);
+    let data = match (held.next(), held.next()) {
+        (Some((_, data)), None) => data,
+        (None, _) => {
+            return Err(Refusal::fault(text!(
+                "the pinned files hold no member ",
+                key
+            )));
+        }
+        (Some(_), Some(_)) => {
+            return Err(Refusal::fault(text!(
+                "the pinned files hold the member ",
+                key,
+                " twice"
+            )));
+        }
     };
     if matches!(value, Value::Null) {
         need(
@@ -756,15 +771,17 @@ pub fn check_pins(record: &Object, ctx: &Context) -> Result<(), Refusal> {
             "the readiness record holds no member pins"
         )));
     };
+    let object = match pins {
+        Value::Object(pins) => Some(pins),
+        _ => None,
+    };
     for (&(_, path, _), item) in PINS.iter().zip(pin_digests(pins, &ctx.files, &PINS)) {
         let (key, digest) = item?;
         let expected = digest.map_or(Value::Null, |digest| Value::String(Text::from(digest)));
-        let pin = match pins {
-            Value::Object(pins) => pins.get(key),
-            _ => None,
-        };
         need(
-            pin.is_some_and(|pin| python::equal(&expected, pin)),
+            object
+                .and_then(|pins| pins.get(key))
+                .is_some_and(|pin| python::equal(&expected, pin)),
             || text!("pin ", key, " is not the SHA-256 of ", path),
             SUBJECT,
         )?;

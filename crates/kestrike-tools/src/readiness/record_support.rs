@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use super::{Context, PINS};
+use super::{Cited, Context, PINS};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::apply;
 use crate::measurement_frame::test_support::{items, members};
@@ -157,10 +157,10 @@ fn built(context: &Value, root: PathBuf) -> Context {
     Context {
         files,
         acceptance: get("acceptance").clone(),
-        acceptance_cited: (
-            texts(cited.get("sources").expect("the cited sources")),
-            texts(cited.get("cited").expect("the cited ids")),
-        ),
+        acceptance_cited: Cited {
+            sources: texts(cited.get("sources").expect("the cited sources")),
+            ids: texts(cited.get("cited").expect("the cited ids")),
+        },
         catalog: members(get("catalog")).clone(),
         fis: get("fis").clone(),
         gamedays: match get("gamedays") {
