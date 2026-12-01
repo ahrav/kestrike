@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
-use super::measure::{checked, finished, guarded, load_figures, sealed};
+use super::measure::{checked, finished, guarded, load_figures, sealed, sealed_by};
 use super::owner_tests::Scratch;
 use super::phases::{Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, plan, ran};
@@ -1012,4 +1012,80 @@ fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
         );
     }
     assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn the_record_line_stays_within_4096_bytes_where_every_note_is_escaped() {
+    let storage = plan().shape.storage().unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    for (one, width) in [("\u{1}", 6), ("\"", 2), ("\\", 2), ("\n", 2), ("\u{e9}", 2)] {
+        let long = one.repeat(40_000);
+        let noted = Provenance {
+            io: io_shape(&storage).ok(),
+            limit_reached: true,
+            unstopped: true,
+            teardown: Some(long.clone()),
+            ..provenance()
+        };
+        let refused = Err(long.clone());
+        let end = ended(
+            (&inputs, "made"),
+            Err(long.clone()),
+            refused,
+            unstarted,
+            noted,
+        );
+        for key in ["cut", "teardown", "release"] {
+            let text = end.record[key].as_str().unwrap();
+            assert_eq!(text, one.repeat(256 / width), "{key} {one:?}");
+        }
+        let failing = |_: &[u8]| Err(std::io::Error::other("the directory's sync"));
+        let amended = sealed_by(end, failing, || {});
+        assert!(amended.record["unsynced"].is_string());
+        let line = format!("RECORD {}", amended.record);
+        assert!(line.len() <= 4096, "{one:?} {}", line.len());
+    }
+    let mixed = format!("{}\u{1}", "a".repeat(251));
+    let end = ended(
+        (&inputs, "made"),
+        Err(mixed.clone()),
+        Err(mixed.clone()),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!(end.record["cut"].as_str().unwrap(), "a".repeat(251));
+    let shifted = format!("a{}", "\u{e9}".repeat(40_000));
+    let end = ended(
+        (&inputs, "made"),
+        Err(shifted.clone()),
+        Err(shifted.clone()),
+        unstarted,
+        provenance(),
+    );
+    let text = end.record["cut"].as_str().unwrap();
+    assert!(shifted.starts_with(text) && text.len() == 255);
+}
+
+#[test]
+fn a_whole_run_behind_an_unproven_stop_starts_no_judge() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unproven = Provenance {
+        unstopped: true,
+        teardown: None,
+        ..provenance()
+    };
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        Ok("ok".to_owned()),
+        unstarted,
+        unproven,
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert!(end.record["verdict"].is_null());
 }

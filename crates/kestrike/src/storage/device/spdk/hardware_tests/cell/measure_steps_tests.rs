@@ -495,6 +495,17 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
         pinned(&mut inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
+    let plain = scratch.path().join("plain");
+    std::fs::copy("/bin/sh", &plain).unwrap();
+    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o644)).unwrap();
+    inputs.tools = plain.clone();
+    assert_eq!(
+        pinned(&mut inputs).err().as_deref(),
+        Some("KESTRIKE_CELL_TOOLS")
+    );
+    std::fs::set_permissions(&plain, PermissionsExt::from_mode(0o755)).unwrap();
+    inputs.tools = plain;
+    assert_eq!(pinned(&mut inputs).map(|(_, digest)| digest), Ok(shell));
     let script = scratch.path().join("script");
     std::fs::set_permissions(&script, PermissionsExt::from_mode(0o755)).unwrap();
     inputs.tools = script;
