@@ -41,7 +41,9 @@ fn device(inputs: &Inputs, step: Binding) -> Device {
 }
 
 pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> Host {
-    Host::rooted(root, instance, boot)
+    let host = Host::rooted(root, instance, boot);
+    std::fs::create_dir_all(host.sys().join("block")).unwrap();
+    host
 }
 
 #[test]
@@ -76,6 +78,13 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     let unread = probed(&inputs, &host, &lock).unwrap_err();
     assert!(unread.contains("NotADirectory"), "{unread}");
     std::fs::remove_file(&listing).unwrap();
+    let unlisted = probed(&inputs, &host, &lock).unwrap_err();
+    assert_eq!(unlisted, "the block listing: NotFound");
+    symlink(host.sys().join("devices"), &listing).unwrap();
+    let linked = probed(&inputs, &host, &lock).unwrap_err();
+    assert!(linked.starts_with("the block listing: "), "{linked}");
+    std::fs::remove_file(&listing).unwrap();
+    std::fs::create_dir(&listing).unwrap();
 
     mark(&state, pair.1).unwrap();
     let unstopped = probed(&inputs, &host, &lock).unwrap_err();

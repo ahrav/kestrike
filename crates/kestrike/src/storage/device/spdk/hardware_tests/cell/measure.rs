@@ -101,17 +101,29 @@ fn on(file: &File, own: libc::c_long) -> bool {
     found.f_type == own
 }
 
-fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+fn base(root: &Path, own: libc::c_long) -> Option<u64> {
     let root = File::open(root).ok()?;
     let (base, mounted) = mount(&root)?;
-    if mounted && !on(&root, own) {
-        return None;
-    }
+    (!mounted || on(&root, own)).then_some(base)
+}
+
+fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let base = base(root, own)?;
     let file = opened(path)?;
     if mount(&file)?.0 != base {
         return None;
     }
     within(file, limit)
+}
+
+pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
+    let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
+    match found.is_some_and(|(base, (id, _))| base == id) {
+        true => Ok(()),
+        false => Err(io::Error::other("the directory is on another mount")),
+    }
 }
 
 /// `shown_attribute` checks and reads `path` through the same descriptor. The descriptor must share `sys`'s mount. If `sys` is a mount root, its filesystem must be sysfs.
@@ -232,6 +244,9 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
     let held = binding::held(lock, (&instance, &boot))?;
     let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
+        if let Err(error) = shown_directory(host.sys(), &host.sys().join("block")) {
+            return Err(format!("the block listing: {:?}", error.kind()));
+        }
         match fs::symlink_metadata(&named) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Ok(_) => {
@@ -258,7 +273,7 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
         .join("block")
         .join(&namespace)
         .join("device/serial");
-    let serial = attribute(&sysfs).ok_or("the serial is unreadable")?;
+    let serial = shown_attribute(host.sys(), &sysfs).ok_or("the serial is unreadable")?;
     let controller =
         (host.resolved(&serial)).map_err(|error| format!("the controller: {error}"))?;
     if controller.namespace() != namespace {
