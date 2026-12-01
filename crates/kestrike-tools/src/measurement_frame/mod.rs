@@ -47,6 +47,7 @@ pub(crate) mod test_support;
 #[cfg(test)]
 pub(crate) mod tracked_tree;
 mod values;
+mod verdict;
 mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
@@ -87,6 +88,7 @@ pub use statistics::check_statistics;
 pub use values::{
     VALUES, ValueTest, Values, digest, fraction, is_pin, is_ref, malformed, text, texts,
 };
+pub use verdict::{DECLARED, authority_gaps, bound_verdict, cited, improvement, reader_verdicts};
 pub use vocabulary::{
     ARRIVAL_KEYS, CAMPAIGN_KEYS, CLASSES, COLD, COLUMNS, COMPARISON_KEYS, CONTRASTS, CONTROLS,
     DERIVED, ENVELOPE, ENVELOPE_KEYS, EVIDENCE, F, FAMILY, FIELD_KEYS, FIXED, FLOOR_EXAMPLE,
