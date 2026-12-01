@@ -39,7 +39,7 @@ fn device(inputs: &Inputs, step: Binding) -> Device {
     }
 }
 
-fn made_host(root: &Path, instance: &str, boot: &str) -> crate::bind::Host {
+pub(crate) fn made_host(root: &Path, instance: &str, boot: &str) -> crate::bind::Host {
     let (sys, proc) = (root.join("sys"), root.join("proc"));
     let identity = sys.join("devices/virtual/dmi/id");
     let random = proc.join("sys/kernel/random");
@@ -167,7 +167,7 @@ fn the_store_is_advanced_past_the_last_session_of_the_run() {
 }
 
 /// If another test forks while the owner lock is held, the child can keep the lock held after the parent drops it, until exec. `freed` retries `step` on owner-lock refusal.
-fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn freed<T>(mut step: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     let mut tries = 0;
     loop {
         match step() {

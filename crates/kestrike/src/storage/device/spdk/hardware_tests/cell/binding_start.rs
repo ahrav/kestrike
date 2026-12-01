@@ -153,6 +153,15 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
     })
 }
 
+pub(crate) fn swapped(mappings: &Mappings, serial: &str, bdf: &str) -> Mappings {
+    let mut other = mappings.clone();
+    if let Some(nvme) = other.nvme.as_mut() {
+        nvme.volume = serial.replacen("vol", "vol-", 1);
+        nvme.bdf = bdf.to_owned();
+    }
+    other
+}
+
 /// `Mappings` treats each NVMe binding as an EBS volume binding.
 pub(crate) fn of_another_kind(_: &Mappings) -> Option<Mappings> {
     None

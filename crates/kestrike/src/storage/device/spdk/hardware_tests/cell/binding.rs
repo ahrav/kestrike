@@ -148,6 +148,16 @@ pub(crate) fn controller_of(recorded: &Recorded, (nsid, capacity): (u32, u64)) -
     })
 }
 
+pub(crate) fn swapped(mappings: &Mappings, serial: &str, bdf: &str) -> Mappings {
+    let mut other = mappings.clone();
+    if let Some(nvme) = other.nvme.as_mut() {
+        nvme.volume = serial.replacen("vol", "vol-", 1);
+        nvme.serial = serial.to_owned();
+        nvme.bdf = bdf.to_owned();
+    }
+    other
+}
+
 pub(crate) fn of_another_kind(mappings: &Mappings) -> Option<Mappings> {
     let mut other = mappings.clone();
     other.nvme.as_mut()?.kind = DeviceKind::Nvme;

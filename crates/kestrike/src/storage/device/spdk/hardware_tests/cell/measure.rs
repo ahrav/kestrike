@@ -307,13 +307,13 @@ pub(crate) fn admit(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Standing {
+pub(crate) enum Standing {
     None,
     Stale,
     Unrestored,
 }
 
-fn bind(
+pub(crate) fn bind(
     device: &Device,
     manifest: &WcManifest,
     binder: &Binder<SysfsKernel>,
@@ -654,7 +654,7 @@ fn kernel_read(host: &Host, serial: &str, whole: Option<&Recorded>) -> Option<St
     Some(read_label(file.read_at(block, 0)))
 }
 
-fn release(
+pub(crate) fn release(
     serial: &str,
     whole: Option<&Recorded>,
     binder: &Binder<SysfsKernel>,
