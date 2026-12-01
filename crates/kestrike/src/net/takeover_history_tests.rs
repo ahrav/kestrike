@@ -1805,15 +1805,32 @@ impl<'w> Serving<'w> {
 /// attach that refused before its first device write restored nothing. An opened load that names a cut also records
 /// a restore from that cut for every resident slot.
 /// `activate` brings an opened load to `Live`. The caller completes the bootstrap first.
+///
+/// `source` is how the attach found its entries: [`Source::Named`] when the tenure's authority carried a warm source
+/// into the attach and [`Source::Cold`] when it carried none. `serve` passes the source its history names, which
+/// `open` applied to the authority, and the fleet passes the one its tenure carries (`Fleet::opened`).
+///
+/// # Panics
+///
+/// When the device's write count contradicts `source`. A warm bootstrap commits with no root write, so an attach
+/// from a named source that wrote is the attach of a tenure with no warm source, one whose shard record names no
+/// checkpoint: it attached cold under a named source. A cold bootstrap persists both RESET roots before it opens,
+/// so a cold attach that opened with no write served roots it did not write; one that refused at its root probes
+/// wrote nothing and did not open.
 fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> MetadataOutcome {
     let tenure = serving.tenure;
     let outcome = serving.owner.volume_metadata_outcome();
     let warm = serving.control.accepted(Operation::Write) == 0;
-    assert_eq!(
-        warm,
-        source == Source::Named,
-        "a warm attach writes nothing"
-    );
+    match source {
+        Source::Named => assert!(
+            warm,
+            "an attach from a named warm source wrote: a tenure with no warm source attaches cold"
+        ),
+        Source::Cold => assert!(
+            !warm || outcome != MetadataOutcome::Open,
+            "an attach with no warm source opened before it wrote its roots"
+        ),
+    }
     let cut = (serving.restores.filter(|_| warm)).map(|named| world.cut_of(named));
     world.events.push(Event::Activate { tenure, cut });
     (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
@@ -2759,6 +2776,54 @@ fn control_a_cold_start_after_host_loss_fails_though_every_lookup_misses() {
         violated(world.ownership()),
         (Obligation::Restart, recovered)
     );
+}
+
+/// The takeover's tenure, attached with its entries found as `attached`, once its bootstrap ended.
+fn attached_from<'w>(
+    world: &mut World,
+    ground: (&'w Grounds, &'w Pools<'w>),
+    attached: Source,
+) -> Serving<'w> {
+    let (taken, _) = world.takeover(c_host());
+    let mut serving = open(world, ground, taken.expect("the takeover"), attached, 0);
+    let _inline = Inline::set();
+    for _ in 0..2_000 {
+        if !serving.owner.readiness().initializing() {
+            break;
+        }
+        serving.step();
+    }
+    assert!(
+        !serving.owner.readiness().initializing(),
+        "the bootstrap finished"
+    );
+    serving
+}
+
+/// `activate` stops an attach whose device writes contradict a named source. The takeover's tenure attaches with
+/// no warm source, as a tenure whose shard record names no checkpoint does, and writes its own roots. Activated
+/// from `Source::Named`, it is a cold attach under a named source.
+#[test]
+#[should_panic(expected = "an attach from a named warm source wrote")]
+fn activate_stops_a_cold_attach_under_a_named_source() {
+    let mut world = World::new(4, false);
+    let grounds = Grounds::over(storage(1));
+    let pools = Pools::new(&grounds);
+    let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Cold);
+    activate(&mut world, &mut serving, Source::Named);
+}
+
+/// `activate` stops an attach that opened with no device write under no source. The takeover's tenure loads from
+/// its warm source, which commits with no root write, and opens. Activated from `Source::Cold`, it is an attach
+/// that serves roots a cold bootstrap would have rewritten.
+#[test]
+#[should_panic(expected = "an attach with no warm source opened before it wrote its roots")]
+fn activate_stops_an_attach_that_opened_with_no_write_under_no_source() {
+    let mut world = World::new(4, false);
+    let grounds = Grounds::over(storage(1));
+    let pools = Pools::new(&grounds);
+    let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+    activate(&mut world, &mut serving, Source::Cold);
 }
 
 /// The control "shrink coverage". A acknowledges an INVALIDATE of one object and then of another on the same

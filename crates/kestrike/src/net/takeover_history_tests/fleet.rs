@@ -447,6 +447,13 @@ pub(crate) enum Plant {
     /// The zone loops' deploy gates let a release's canary free its next action on basic evidence (the gate's own
     /// canary-on-basic plant). The plant ignores the profile's index.
     CanaryOnBasic,
+    /// The zone loops' deploy gates read every color after a release's first done, whatever the shards of its hosts
+    /// hold (the gate's own later-color-done plant). The plant ignores the profile's index.
+    LaterColorDone,
+    /// The zone loops' deploy gates grade an admitted action healthy with full evidence once the shard record names
+    /// its serving host owner above the admitted attempt count, the host's report unread (the gate's own
+    /// healthy-at-bump plant). The plant ignores the profile's index.
+    HealthyAtBump,
     /// In a restart cell, the fleet drops each rerun that an incarnation of the restarting host's process queued
     /// (`Fleet::rerun_refused`), as a supervisor that starts no next incarnation would. The plant ignores the
     /// profile's index.
@@ -484,9 +491,9 @@ pub(crate) enum Plant {
     /// A window of device errors is in force and the device double fails no command. The plant ignores the profile's
     /// index.
     ErrorsWithheld,
-    /// A restart that ends with no tenure after its bump moved the shard record, a bump whose reply is unknown and
-    /// that committed, leaves the zone's hosts on the record they read before it: no host reads the moved record
-    /// until another write the host loop makes. The plant ignores the profile's index.
+    /// In [`Scenario::Cycles`], a restart that ends with no tenure after its bump moved the shard record, a bump
+    /// whose reply is unknown and that committed, leaves the zone's hosts on the record they read before it: no host
+    /// reads the moved record until another write the host loop makes. The plant ignores the profile's index.
     UnreadBump,
     /// In [`Scenario::EarlierFormat`], the cell's volume holds this build's format with both roots' version fields
     /// damaged, in place of an earlier build's whole root: the root pair shows no other format, so no retirement is
@@ -504,7 +511,7 @@ pub(crate) enum Plant {
 }
 
 impl Plant {
-    pub(crate) const ALL: [Self; 87] = [
+    pub(crate) const ALL: [Self; 89] = [
         Self::TwinTenure,
         Self::LossEvidence,
         Self::RestoredEntryMiss,
@@ -577,6 +584,8 @@ impl Plant {
         Self::FaultUnarmed,
         Self::ColorOnBasic,
         Self::CanaryOnBasic,
+        Self::LaterColorDone,
+        Self::HealthyAtBump,
         Self::DroppedRerun,
         Self::DroppedNomination,
         Self::DroppedFence,
@@ -669,6 +678,8 @@ impl Plant {
             Self::FaultUnarmed => 65,
             Self::ColorOnBasic => 66,
             Self::CanaryOnBasic => 67,
+            Self::LaterColorDone => 73,
+            Self::HealthyAtBump => 74,
             Self::DroppedRerun => 27,
             Self::DroppedNomination => 28,
             Self::DroppedFence => 29,
@@ -1444,9 +1455,10 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
-pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v81-stall-window-closes-at-takeover";
+pub(crate) const IDENTITY_TAG: &[u8] = b"fleet-v86-volume-record-names-shard";
 
-/// One tenure that restarted, loaded warm and opened its client session.
+/// One tenure that started, loaded from the source it carried and opened its client session: warm from the
+/// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Recovered {
     pub(crate) tenure: Tenure,
@@ -2694,6 +2706,10 @@ struct Cell {
     period_published: std::cell::Cell<bool>,
     /// Whether the cell runs a replacement volume, which retains nothing.
     cold: bool,
+    /// Whether no tenure has served the cell's replacement volume yet: a first activation sets it as it installs the
+    /// replacement, and the first tenure whose client session opens there takes it and counts the replacement's cold
+    /// start ([`volumes::VolumeLog::cold`]), whichever sequence acquired that tenure.
+    cold_start_due: bool,
     fresh_refused: bool,
     /// The round, the replacement volume and the owner member of a fresh activation whose role read failed or whose
     /// incarnation ended with an exit that names a rerun; the activation retries from a later round while the record
@@ -2884,6 +2900,7 @@ impl Cell {
             published: std::cell::RefCell::default(),
             period_published: std::cell::Cell::new(false),
             cold: false,
+            cold_start_due: false,
             fresh_refused: false,
             fresh_unread: None,
             planned: Vec::new(),
@@ -3045,8 +3062,8 @@ impl Cell {
     /// authority latched, settles the INVALIDATEs the tenure held and never acknowledged against the coverage pages
     /// committed under its fence, adds the Reports the volume's table logged since the tenure started and, when
     /// `counted`, counts an authority that no longer reads `Serving`. A caller counts a tenure whose client session
-    /// opened and that no fault deposed. A tenure that ends at a `Rerun` or a `Deposed` exit closes uncounted:
-    /// `hosts::unscripted_exit` judges its exit.
+    /// opened and that no fault deposed. A tenure whose duties named an exit closes uncounted at every caller,
+    /// whatever `counted` reads: the close lists the exit, and `hosts::unscripted_exit` judges it.
     fn close(&mut self, serving: &Serving<'_>, counted: bool) {
         closed(&self.world, serving);
         let opened = (serving.duties.as_ref())
@@ -3069,7 +3086,8 @@ impl Cell {
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
         self.flip_requests += usize::from(authority.flip.is_some());
-        self.withdrawals += usize::from(counted && authority.state != State::Serving);
+        let unnamed = serving.duty_exit.is_none();
+        self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
     }
 
     /// Resolves each INVALIDATE `tenure` held and never acknowledged. It took effect when a committed version of its
@@ -3771,11 +3789,11 @@ impl<'c> Fleet<'c> {
             fleet.reconcile();
         }
         fleet.plant_records();
-        // A restart run tears no tenure down, so a tenure whose duties named an exit closes uncounted: its exit
-        // judges it.
+        // A restart run tears no tenure down, so a tenure whose duties named an exit is still in its slot: the close
+        // leaves it uncounted.
         for (cell, serving) in fleet.cells.iter_mut().zip(&live) {
             if let Some(serving) = serving {
-                cell.close(serving, !awaits_teardown(serving));
+                cell.close(serving, true);
             }
         }
         let decisions = draws.decisions();
@@ -3879,13 +3897,13 @@ impl<'c> Fleet<'c> {
             .collect();
         fleet.plant_records();
         fleet.plant_admission();
-        // A tenure whose exit still awaits its teardown, on a host that stayed paused, closes uncounted: its exit
-        // judges it. A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
+        // A tenure whose exit still awaits its teardown, on a host that stayed paused, is one whose duties named an
+        // exit: the close leaves it uncounted. A tenure whose bring-up is in progress has not served, so its close
+        // counts no withdrawal.
         let rising: Vec<usize> = fleet.rises.iter().map(|rise| rise.at).collect();
         for (at, (cell, serving)) in fleet.cells.iter_mut().zip(&live).enumerate() {
             if let Some(serving) = serving {
-                let counted = !rising.contains(&at) && !awaits_teardown(serving);
-                cell.close(serving, counted);
+                cell.close(serving, !rising.contains(&at));
             }
         }
         let slots = live.iter().skip(fleet.cells.len());
@@ -4239,6 +4257,7 @@ impl<'c> Fleet<'c> {
                 self.park_periods();
             }
         }
+        self.unlink_ended(live);
         if self.repairs() {
             self.reconcile_round();
         }
@@ -4371,7 +4390,8 @@ impl<'c> Fleet<'c> {
     /// rounds run and end with one more sample of the device (`Serving::tear_down`). Lists the tenure in
     /// [`DutyLog::torn`] and returns whether the owner shut down with its parts returned. The close counts no
     /// withdrawal, whichever caller ends the tenure: `hosts::unscripted_exit` judges its exit. A host crash, an
-    /// injected volume loss and a bring-up that ends short of serving end a tenure with the cell's close alone.
+    /// injected volume loss, a bring-up that ends short of serving and a fresh activation over an ended tenure
+    /// whose host is paused end a tenure with the cell's close alone.
     fn tear_down(&mut self, at: usize, serving: Serving<'_>) -> bool {
         self.cells[at].close(&serving, false);
         let tenure = serving.tenure;
@@ -4446,11 +4466,20 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Whether a shard's current tenure on a running host named an exit that waits for `Fleet::tear_down_ended`.
+    /// Whether a tenure on a running host waits for the next turn to end it: a shard's current tenure that named an
+    /// exit `Fleet::tear_down_ended` tears down, or a deposed tenure in a slot past the cells that withdrew, which
+    /// `Fleet::withdraw` tears down. The host loop takes one more turn while either waits, so its run ends with
+    /// each such tenure torn down and listed. A tenure on a paused host holds no run open: its teardown waits for
+    /// the resume. A deposed tenure that has not withdrawn holds none either: the run's end counts it unwithdrawn.
     fn ending(&self, live: &Live<'_>) -> bool {
-        let mut current = live.iter().take(self.cells.len()).enumerate();
-        current
-            .any(|(at, serving)| serving.as_ref().is_some_and(awaits_teardown) && self.stepping(at))
+        let waits = |slot: usize, serving: &Serving<'_>| match slot < self.cells.len() {
+            true => awaits_teardown(serving),
+            false => serving.withdrawn,
+        };
+        let mut slots = live.iter().enumerate();
+        slots.any(|(slot, serving)| {
+            serving.as_ref().is_some_and(|serving| waits(slot, serving)) && self.stepping(slot)
+        })
     }
 
     fn settle(
@@ -4709,7 +4738,7 @@ impl<'c> Fleet<'c> {
         match owners::incarnate(cell, self.round, ground.0, &mut client, sources) {
             owners::Incarnation::Tenure(tenure, control, now) => {
                 match self.rise(live, ground, (at, pair), (*tenure, control, now)) {
-                    Some(_) => self.serve_opened(live, at, Source::Named),
+                    Some(_) => self.serve_opened(live, at),
                     None => Ok(None),
                 }
             }
@@ -4729,21 +4758,16 @@ impl<'c> Fleet<'c> {
         }
     }
 
-    /// Runs the bootstrap of the tenure [`Fleet::rise`] put into `live[at]`, activates its load from `source` and opens
-    /// its client session, taking turns until each is done. Returns the tenure whose session opened; a load that did
-    /// not open reports a blocker and returns `None` with `live[at]` empty.
-    fn serve_opened(
-        &mut self,
-        live: &mut Live<'_>,
-        at: usize,
-        source: Source,
-    ) -> Result<Option<Tenure>, Stopped> {
+    /// Runs the bootstrap of the tenure [`Fleet::rise`] put into `live[at]`, activates its load ([`Fleet::opened`]) and
+    /// opens its client session, taking turns until each is done. Returns the tenure whose session opened; a load
+    /// that did not open reports a blocker and returns `None` with `live[at]` empty.
+    fn serve_opened(&mut self, live: &mut Live<'_>, at: usize) -> Result<Option<Tenure>, Stopped> {
         let tenure = live[at].as_ref().expect("the rising tenure").tenure;
         self.recovering = Some(at);
         self.turns_until(live, (at, "the bootstrap"), |serving| {
             serving.rising.is_none() && !serving.owner.readiness().initializing()
         })?;
-        if !self.opened(live, at, source) {
+        if !self.opened(live, at) {
             return Ok(None);
         }
         self.turns_until(live, (at, "the client session"), |serving| {
@@ -4753,14 +4777,24 @@ impl<'c> Fleet<'c> {
         Ok(Some(tenure))
     }
 
-    /// Activates the load from `source` of cell `at`'s tenure, whose bootstrap left its initializing states, arms its
-    /// serving duties and asks for its client session. Returns whether the load opened; one that did not reports a
-    /// blocker and its charge, and leaves `live[at]` empty.
-    fn opened(&mut self, live: &mut Live<'_>, at: usize, source: Source) -> bool {
+    /// Activates the load of cell `at`'s tenure, whose bootstrap left its initializing states, arms its serving
+    /// duties and asks for its client session. Returns whether the load opened; one that did not reports a blocker
+    /// and its charge, and leaves `live[at]` empty.
+    ///
+    /// The load's source is the one the tenure carries, as in the product, where a restart or takeover builds a
+    /// warm source exactly when the shard record it read names a checkpoint (`WarmSource::new`): a tenure that
+    /// carries one loads from it with no device write, and a tenure that carries none attaches cold. A fresh
+    /// activation's tenure carries none, and neither does a restart's or a takeover's over a replacement volume no
+    /// tenure has published a checkpoint on. `activate` checks the device's write count against that source.
+    fn opened(&mut self, live: &mut Live<'_>, at: usize) -> bool {
         let host = self.topology.members[self.cells[at].holder].host;
         let cell = &mut self.cells[at];
         let serving = live[at].as_mut().expect("the recovered tenure");
         let tenure = serving.tenure;
+        let source = match serving.restores {
+            Some(_) => Source::Named,
+            None => Source::Cold,
+        };
         let outcome = activate(&mut cell.world, serving, source);
         let short = match &serving.risen {
             Some(crate::host::serve::Rising::Short(exit)) => Some(exit.clone()),

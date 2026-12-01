@@ -214,7 +214,8 @@ impl State {
 /// Why the gate refused, waits, holds or halts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
-    /// The gate has not rebuilt its accounting since its start, or the loop is in its warm-up.
+    /// The gate has not rebuilt its accounting since its start, the loop is in its warm-up, or the loop has not yet
+    /// accepted a report of every zone host since its start.
     Rebuilding,
     /// No wave is installed.
     NoWave,
@@ -253,7 +254,9 @@ pub enum Reason {
     OwnerInFlight,
     /// The owner of a shard the action touches has no serving entry at its recorded tenure.
     OwnerNotServing,
-    /// An owner reports a roll due or active.
+    /// The owner of a shard the host stands by for reports a roll due or active. The gate reads the owner's report
+    /// alone, so the refusal stands while that entry reads `roll_due` set, whether or not the owner's duties start the
+    /// due roll: duties with no capture policy or no roll cap keep the flag set for the rest of their tenure.
     Roll,
     /// A needed report is missing or stale, or a zone host reports no build: a host with no unreleased restart, or
     /// the host of the restart a delivery names.
@@ -1153,6 +1156,11 @@ impl Gate {
             return Some(Reason::StoreRegression);
         }
         let started = self.wave.as_ref()?;
+        // The planted reading: a finished release's build inputs are unread.
+        #[cfg(test)]
+        if started.finished() && super::tests::planted(super::tests::Plant::FinishedBuildsUnread) {
+            return None;
+        }
         for fact in &observation.hosts {
             let Some(report) = fact.report.filter(|_| fact.fresh) else {
                 continue;
@@ -1508,6 +1516,11 @@ impl Gate {
         observation: &Observation<'_>,
         except: Option<ExitOperation>,
     ) -> Option<Reason> {
+        // The planted reading: no host's unknown build holds the wave or a delivery.
+        #[cfg(test)]
+        if super::tests::planted(super::tests::Plant::BuildUnread) {
+            return None;
+        }
         let unknown = (observation.hosts.iter()).any(|fact| {
             let built = observation
                 .report(fact.host)
@@ -1757,6 +1770,15 @@ impl Gate {
     /// Whether every host of `color` in the zone holds a verified action of `release` with full evidence for each
     /// shard it owns. A host that owns no shard reads done.
     fn color_done(&self, observation: &Observation<'_>, release: &Release, color: Color) -> bool {
+        // The planted reading: every color after the release's first is done.
+        #[cfg(test)]
+        if release.colors.first() != Some(&color)
+            && super::tests::replaces(super::tests::Plant::LaterColorDone, || {
+                !self.color_done(observation, release, color)
+            })
+        {
+            return true;
+        }
         // The planted reading: the color is done once each shard of its hosts holds evidence, basic or full.
         #[cfg(test)]
         {

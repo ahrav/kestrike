@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 15 |
+| Revision | 17 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes. |
 | Verification | For a handoff refused at step 2: the decision and its reason are recorded, the shard record still names the owner at step 1's `(g, E)`, and for `receipts` the escalation is acknowledged. For a moved shard: the shard record names the target owner at `E + 2` or above and the target's entry reads `serving` at the record's tenure; the former owner's exit reads `exited`, or its reports stopped and the missing exit is recorded. The gate releases that handoff's action only once a report of the former owner showed the exit `withdrawn`, `waiting` or `exited` and a new standby is enrolled, with the shard row `Protected`, the target's entry counts a served read and `{wave_window_us}` has passed since the admission (step 4 lists every condition); until then the action keeps its slot. For a shard that resumed in place: the shard record still names the original owner at its `(g, E)`, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`; a retry that verifies has moved the shard, and the first branch then applies. For a shard whose owner restarted once on its own tenure, after a refused transfer write or an unknown one that left the record at its tenure (step 3): the shard record names the original owner at its generation and at a higher attempt counter, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`. For a drained host: no shard record names it owner, and no record names it standby where step 5's check 5 named another host or none; a drain in which it gained such a role is recorded as open, with the gained role and the acknowledged escalation. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A planned action: a host to drain, a shard to move. The deploy rows `exit-restarting` and `exit-stuck` read this procedure's outcomes; `handoff-due` reads a roll the owner starts itself. |
+| Entry points | A planned action: a host to drain, a shard to move. The deploy rows `exit-restarting` and `exit-stuck` read this procedure's outcomes; `handoff-due` reads a bound of the owner's tenure and not this procedure: an owner whose duties hold a capture policy and a roll cap starts the bound roll itself once its local checks hold (ROLL-START in `host/duties_roll.rs`), and an owner whose duties hold no capture policy or no roll cap starts none ([RB-route-deploy](RB-route-deploy.md)). |
 | Evidence | The records before and after, the exit statuses, in `{evidence_store}`. |
 
 ## What the code does
@@ -141,7 +141,7 @@
   `progress-unverified` ([RB-wave](RB-wave.md) step 5). Only an approved `Abandon` releases it
   ([RB-wave](RB-wave.md) step 7); for a live host whose action will not verify, the target proof of that abandon
   reads `TBD - BLOCKS EXECUTION`. The `Abandon` releases the action and leaves the halt latched (`Command::Abandon`
-  in `failover/rollout/gate.rs`): once the gate reads `halted` with `progress-unverified` it refuses every handoff
+  in `failover/rollout/gate.rs`): once the gate reads `Halted` with `progress-unverified` it refuses every handoff
   under a new id `halted`, in the whole zone, until an approved `Resume` ([RB-wave](RB-wave.md) step 6) that
   follows the `Abandon`. A tick latches a halt once more after it took its commands (`Gate::tick`), so a `Resume`
   the gate takes on an earlier tick than the `Abandon` is undone in that tick: the same halt latches again while
@@ -155,7 +155,7 @@
   this label records that restart with its operation id; [RB-wave](RB-wave.md) step 3 watches a wave's restarts.
   `resumed-*`: read the reason. The gate keeps the action and admits its one retry by itself, with no further
   command, once `{wave_retry_us}` has passed since it read the resume and while the record still names the owner,
-  the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `held` with
+  the tenure and the target (`Gate::retry` in `failover/rollout/gate.rs`); until then it reads `Held` with
   `resumed`, or `moved` when the record changed. The retry is a request of its own under another operation id,
   which the gate derives from step 2's id (`retry_identity` in `failover/rollout/gate.rs`); the readback of that
   id, the gate's action list, reads `TBD - BLOCKS EXECUTION`. Watch the retry from this step's start under its own
@@ -165,7 +165,7 @@
   before its retry needs an approved `Abandon` of the action too. The target proof of either abandon is
   [RB-wave](RB-wave.md) step 7's. For a live host that step holds a proof for a resumed action under a `moved`
   hold and for a retry under a `resumed-twice` halt, each read first from the owner's report of the operation;
-  while the gate reads `held` with `resumed`, the target proof reads `TBD - BLOCKS EXECUTION`.
+  while the gate reads `Held` with `resumed`, the target proof reads `TBD - BLOCKS EXECUTION`.
 - **Retry or reconcile:** none for the operator; the gate retries a resumed handoff once.
 - **Rollback or roll-forward:** a resumed owner serves at its tenure; the gate's retry or an `Abandon` settles the
   action.
@@ -289,13 +289,17 @@
   `active` as retiring and ends such an attach when it binds an instance and its recorded pair, if it has one,
   holds the attach's own key or a spent one (`end_ready`). Every standby attach the reconciler records has that
   form (`Reconciler::record_standby` binds each live entry, and `VolumeRecord::enroll` takes a pair only under its
-  attach's key). An attach `end_ready` refuses stays, and where its host holds the shard's census entry at the
-  record's target the plan keeps that host as the shard's enrollment candidate: `Zone::slot_failed` reads a
-  retiring entry host as failed only once it holds no live attach, and `Zone::enroll` resumes the entry host's
-  enrollment up to its `Designate`. It asks `Zone::choose`, which refuses a draining host, only where the record
-  names another host a live standby with a live attach. Whether the planner reaches that state, the designation of
-  a draining host on a later tick than the one that spans the edit: `TBD - BLOCKS EXECUTION` (#2598 traces it and
-  asks that the planner designate no draining host). On this tree those steps are behind `StandbyGate`. One
+  attach's key). A tick later than the one that spans the edit gives the host no standby role (DRAIN-YIELDS in
+  `failover/zone_loop/plan.rs`): a census entry's host that the directory lists `draining` and the shard record,
+  at `E` above 0, names neither owner nor standby takes no attach record, attach request or designation, and the
+  plan ends its live attach of the active volume (`Zone::ends`). A draining slot host whose attach takes no end
+  yields its slot: where the entry binds no instance, or its recorded pair is under a key that is neither the
+  entry's own nor a spent one, or where the host holds no live attach, the plan reads the host as failed for the
+  slot, as a host that reads lost does (`drained` and `Zone::slot_failed`), and reserves the slot for another
+  host, or for the live named standby alone; the attach stays live with no end. At `E = 0` no host is
+  designated: `Reconciler::designate` refuses a record with no attempt. The draining host the record already
+  names standby keeps that role and its census entry while it holds a live attach. On this tree those steps are
+  behind `StandbyGate`. One
   designation can still land across the edit: the loop carries out a designation it planned on the survey before
   the edit with no further read of the directory (`Reconciler::designate` reads the volume record, the shard
   record and the census), so the tick that spans the edit can name the host standby. That tick has ended once a
@@ -315,7 +319,8 @@
   later pass and hand off every shard the host came to own. A record that names the host
   standby where check 5 named another host or none is a standby role the host gained while it reads `draining`, in
   the Action's read or on a later pass: record it and escalate to `{escalation_owner}`; the Expected invariant
-  allows it only in the tick that spans the edit, and #2598 holds the question of a later tick. The drain then
+  allows it only in the tick that spans the edit, and a later tick gives the host none (DRAIN-YIELDS), so say in
+  the escalation which read first showed the role. The drain then
   stays open and is not reported complete, until a later read shows that record naming another standby or none, or
   the Rollback leaves it unfinished.
 - **Rollback or roll-forward:** set the host `active` again in a later version. That ends the drain unfinished and
