@@ -155,6 +155,10 @@ impl OwnerView {
     /// accepted shard record; `Standby` also needs that record to name the own volume active and the last
     /// own-volume read to list a local pair, and without an own-volume read a role other than `Owner` or
     /// `Replacement` is `None`.
+    pub(super) fn own(&self) -> Option<VolumeId> {
+        self.own
+    }
+
     pub(super) fn recorded(&self) -> Option<Recorded<'_>> {
         let own = self.own?;
         let role = self

@@ -1116,6 +1116,60 @@ fn a_load_that_completes_after_its_last_naming_read_aged_past_the_window_stays_s
     );
 }
 
+/// The Live view withdraws a record-basis tenure when the holder and the bump name different volumes, on a record
+/// that names the bump's volume.
+#[test]
+fn the_live_view_withdraws_a_tenure_whose_holder_names_another_volume_than_its_bump() {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        let other = VolumeId::new("vol-0f").unwrap();
+        let read = (world.client().read::<ShardRecord>(key())).expect("the naming record");
+        assert_eq!(read.value().active, owner.tenure().active(), "premise");
+        advance(&mut owner, &world, STEP);
+        let active = owner.tenure().active();
+        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Serving, None),
+            "the positive twin: a holder of the bump's volume keeps the tenure"
+        );
+        owner.observe_shard_view(other, Some(&read), None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Flipped)),
+        );
+    });
+}
+
+/// The Live view withdraws a record-basis tenure whose view latched another volume before the crossing, on a record
+/// that names the latched volume.
+#[test]
+fn a_volume_latched_before_the_crossing_withdraws_the_record_basis_tenure_at_the_live_view() {
+    let world = World::new();
+    let mut client = world.client();
+    let mut renewal = Renewal::new(&mut client);
+    started!(world, owner, control, gate);
+    inline(|| {
+        let other = VolumeId::new("vol-0f").unwrap();
+        assert_eq!(owner.window_basis(), None, "premise: before the crossing");
+        owner.observe_shard_view(other, None, None, None, world.now());
+        rise(&mut owner, &control, &gate, &mut renewal, &world);
+        rewrite(&world.store, |record| record.active = other);
+        let read = (world.client().read::<ShardRecord>(key())).expect("the rewritten record");
+        advance(&mut owner, &world, STEP);
+        let active = owner.tenure().active();
+        owner.observe_shard_view(active, Some(&read), None, None, world.now());
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Flipped)),
+        );
+    });
+}
+
 #[test]
 fn the_live_view_withdraws_on_a_record_naming_the_holders_volume_when_the_bump_committed_another() {
     let world = World::new();

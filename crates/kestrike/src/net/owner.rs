@@ -2024,13 +2024,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) {
         let session = self.volume.tenure();
-        let own = match self.volume.window_basis() {
-            Some(crate::storage::Basis::Record) => session.active(),
-            _ => own,
+        let (own, misbound) = match self.volume.window_basis() {
+            Some(crate::storage::Basis::Record) => {
+                let active = session.active();
+                let latched = self.ownership_view.own().unwrap_or(active);
+                (active, own != active || latched != active)
+            }
+            _ => (own, false),
         };
-        if let Some(cause) = self
+        let observed = self
             .ownership_view
-            .observe(session, own, shard, volume, owner, now_us)
+            .observe(session, own, shard, volume, owner, now_us);
+        // A record-basis tenure binds both the caller's `own` and any latched `own` to `session.active()`; a mismatch
+        // withdraws the tenure. `observed` supplies the cause when present; otherwise the mismatch supplies
+        // `Cause::Flipped`.
+        if let Some(cause) =
+            observed.or(misbound.then_some(crate::failover::serving::Cause::Flipped))
         {
             self.authority_event(crate::failover::serving::Event::Withdraw(cause), now_us);
         }
