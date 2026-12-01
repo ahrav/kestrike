@@ -3,11 +3,15 @@
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};
 
+mod check;
+#[cfg(test)]
+pub(crate) mod check_support;
 mod constants;
 mod expression;
 mod input;
 mod receipt;
 
+pub use check::{LEVELS, PINNED, STORE, WORKSHEET, check, load};
 pub use constants::{Constants, constant, declared};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 pub use input::{COUNTS, check_input};
