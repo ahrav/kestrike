@@ -43,6 +43,7 @@ pub(super) struct Uncovered {
     pub ordinal: u64,
     pub start: usize,
     pub len: usize,
+    pub first: usize,
     pub qualified: bool,
 }
 
@@ -160,6 +161,12 @@ impl Cache {
     pub(super) fn step_due(&self) -> Option<u64> {
         let step = self.step?;
         step.began.checked_add(self.setting.cost)
+    }
+
+    pub(super) fn owes_step(&self) -> bool {
+        self.setting.delivery != Delivery::Hidden
+            && self.step.is_none()
+            && self.covered < self.taken
     }
 
     pub(super) fn begin_step(&mut self, now: u64) -> bool {

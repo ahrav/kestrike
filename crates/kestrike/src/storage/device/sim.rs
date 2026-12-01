@@ -734,6 +734,7 @@ enum Lands<'a> {
 struct Caught<'a> {
     start: usize,
     len: usize,
+    first: usize,
     ordinal: u64,
     qualified: bool,
     lands: Lands<'a>,
@@ -1324,26 +1325,38 @@ impl Core {
         let sectors = command.device.byte_len() as usize / SECTOR;
         debug_assert!((command.device.byte_len() as usize).is_multiple_of(SECTOR));
         let (token, ordinal) = (command.token, command.ordinal);
-        let mut run = None;
-        for index in 0..=sectors {
-            let changed = index < sectors && sector_draw(seed, index).below(3) != 0;
-            match (changed, run) {
-                (true, None) => run = Some(index),
-                (false, Some(first)) => {
-                    let write = Uncovered {
-                        token,
-                        ordinal,
-                        start: start + first * SECTOR,
-                        len: (index - first) * SECTOR,
-                        qualified: false,
-                    };
-                    if let Some((_, true)) = self.journal(write) {
-                        self.log(Event::WrittenBack(token));
-                    }
-                    run = None;
-                }
-                _ => {}
+        let changed = |index: usize| sector_draw(seed, index).below(3) != 0;
+        let total = (0..sectors).filter(|&index| changed(index)).count() * SECTOR;
+        let room =
+            (self.cache.as_ref()).is_some_and(|cache| total <= cache.setting().journal_bytes);
+        if room {
+            while let Some(oldest) = self
+                .cache
+                .as_mut()
+                .and_then(|cache| cache.write_back_for(total))
+            {
+                self.log(Event::WrittenBack(oldest));
             }
+            let mut run = None;
+            for index in 0..=sectors {
+                match (index < sectors && changed(index), run) {
+                    (true, None) => run = Some(index),
+                    (false, Some(first)) => {
+                        let _ = self.journal(Uncovered {
+                            token,
+                            ordinal,
+                            start: start + first * SECTOR,
+                            len: (index - first) * SECTOR,
+                            first,
+                            qualified: false,
+                        });
+                        run = None;
+                    }
+                    _ => {}
+                }
+            }
+        } else if self.cache.is_some() && total > 0 {
+            self.log(Event::WrittenBack(token));
         }
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
@@ -1391,6 +1404,7 @@ impl Core {
             ordinal: command.ordinal,
             start: usize::try_from(command.device.start()).unwrap(),
             len,
+            first: 0,
             qualified: self.qualified(command.device),
         };
         self.journal(write)
@@ -1417,9 +1431,6 @@ impl Core {
         let timed = (self.cache.as_ref()).is_some_and(|cache| cache.setting().cost > 0);
         if timed && !self.halted && (self.cache.as_mut()).is_some_and(|cache| cache.end_step(now)) {
             self.log(Event::Flushed);
-            if (self.cache.as_mut()).is_some_and(|cache| cache.begin_step(now)) {
-                self.log(Event::FlushBegan);
-            }
         }
     }
 
@@ -1480,6 +1491,7 @@ impl Core {
             .map(|&(start, len, ordinal, device, memory)| Caught {
                 start,
                 len,
+                first: 0,
                 ordinal,
                 qualified: self.qualified(device),
                 lands: Lands::Waiting(memory),
@@ -1487,6 +1499,7 @@ impl Core {
             .chain(lost.iter().map(|(write, preimage, kept)| Caught {
                 start: write.start,
                 len: write.len,
+                first: write.first,
                 ordinal: write.ordinal,
                 qualified: write.qualified,
                 lands: Lands::Uncovered { preimage, kept },
@@ -1536,7 +1549,7 @@ impl Core {
             if settled.contains(&at) {
                 continue;
             }
-            let mut choice = sector_draw(seed, index);
+            let mut choice = sector_draw(seed, write.first + index);
             let drawn = Landing::drawn(choice.below(3));
             let landing = if write.qualified { whole } else { drawn };
             let sector = &mut media[at..at + SECTOR];
@@ -1584,7 +1597,10 @@ impl Core {
                 let number = self.transfer(at, full, false);
                 (self.success(len), number)
             }
-            Some(Fault::Status(status)) => (status, self.unmoved(at, op)),
+            Some(Fault::Status(status)) if status.classify(len) == Classification::Success => {
+                (status, self.unmoved(at, op))
+            }
+            Some(Fault::Status(status)) => (status, None),
             Some(Fault::Short { units }) => {
                 let moved = (units as usize * UNIT).min(full);
                 let number = self.transfer(at, moved, false);
@@ -2256,13 +2272,17 @@ impl SimControl {
     /// A delay whose time the clock reached leaves its command due, which the ready sets show.
     pub(crate) fn next_due(&self) -> Option<u64> {
         let core = self.0.borrow();
-        let step = (core.cache.as_ref()).and_then(Cache::step_due);
         let running = !core.halted;
+        let step = (core.cache.as_ref())
+            .filter(|_| running)
+            .and_then(Cache::step_due);
+        let owed = (core.cache.as_ref()).is_some_and(Cache::owes_step) && running;
         core.pending
             .iter()
             .filter_map(|command| command.delay.map(|delay| delay.until))
             .filter(|until| *until > core.now)
-            .chain(step.filter(|&due| running || due > core.now))
+            .chain(step)
+            .chain(owed.then_some(core.now))
             .map(|due| due.max(core.now))
             .min()
     }
