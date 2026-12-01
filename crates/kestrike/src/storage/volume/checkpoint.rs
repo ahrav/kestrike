@@ -135,6 +135,7 @@ pub(crate) enum UnitRefused {
     Range,
     /// No maintenance buffer is free.
     Buffer,
+    /// The stage's units use a different block-write verdict from the volume's metadata area.
     Encoding,
 }
 
@@ -145,7 +146,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// `Unreserved` when the slot is named, quarantined, or reserved by another stage, or `staged`'s Publish was
-    /// submitted; `Range` for a unit past the stage's units; then as [`stage_unit_read`](Self::stage_unit_read).
+    /// submitted; `Encoding` when `staged` uses a different block-write verdict from the volume's metadata area; `Range` for a unit past the stage's units; then as [`stage_unit_read`](Self::stage_unit_read).
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
