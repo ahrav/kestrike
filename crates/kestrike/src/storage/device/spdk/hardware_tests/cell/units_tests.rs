@@ -13,9 +13,9 @@ use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    LISTING_BYTES, Live, OWNER_CASE, Stopped, TOOL_PATH, Units, Waited, awaited, ended, jobs_words,
-    list_words, live_units, named, queued_units, ran, run_words, stop_exit, stop_status,
-    stop_words, system_tool, unit_name, waited,
+    LISTING_BYTES, Live, OWNER_CASE, Stopped, TOOL_PATH, Units, Waited, awaited, drain_s, ended,
+    jobs_words, list_words, live_units, named, queued_units, ran, run_words, stop_exit,
+    stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -426,6 +426,16 @@ other-4-1.service loaded active running other
     let cell = module_path!().strip_suffix("::units_tests").unwrap();
     let owner = format!("{}::{OWNER_CASE}", env!("CARGO_CRATE_NAME"));
     assert_eq!(owner, format!("{cell}::commands::owner"));
+}
+
+#[test]
+fn the_owners_drain_ends_inside_half_the_stop_timeout_which_ends_inside_the_limit() {
+    for limit_s in [1, 2, 3, 4, 5, 7, 59, 60, 61, 3_600, 604_800] {
+        let (drain_ms, stop_ms) = (drain_s(limit_s) * 1_000, stop_timeout_ms(limit_s));
+        assert!(drain_ms * 2 <= stop_ms, "limit {limit_s}");
+        assert!(stop_ms < limit_s * 1_000, "limit {limit_s}");
+    }
+    assert_eq!((drain_s(60), stop_timeout_ms(60)), (15, 30_000));
 }
 
 fn shell(script: &str) -> std::process::Command {

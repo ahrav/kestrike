@@ -132,6 +132,14 @@ pub(crate) fn stop_words(unit: &str) -> Vec<String> {
     ]
 }
 
+pub(crate) fn stop_timeout_ms(limit_s: u64) -> u64 {
+    limit_s.saturating_mul(500)
+}
+
+pub(crate) fn drain_s(limit_s: u64) -> u64 {
+    limit_s / 4
+}
+
 /// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
 pub(crate) fn run_words(
     unit: &str,
@@ -144,10 +152,7 @@ pub(crate) fn run_words(
         "--collect".to_owned(),
         "--quiet".to_owned(),
         "--property=LimitMEMLOCK=infinity".to_owned(),
-        format!(
-            "--property=TimeoutStopSec={}ms",
-            limit_s.saturating_mul(500)
-        ),
+        format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(limit_s)),
     ];
     words.extend(
         env.iter()

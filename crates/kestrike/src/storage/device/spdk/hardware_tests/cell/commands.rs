@@ -274,7 +274,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
             (&base.run, base.cycle),
             tenure,
             Serving::requested,
-            (clock_us, base.limit_s),
+            (clock_us, super::units::drain_s(base.limit_s)),
         )
         .map_err(|cut| eprintln!("cell: {}", cut.what))
         .is_ok(),
