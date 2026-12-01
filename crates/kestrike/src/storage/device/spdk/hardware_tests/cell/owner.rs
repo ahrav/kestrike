@@ -1157,7 +1157,7 @@ pub(crate) fn drawn_behind_zero<T>(
         let kept = keep_store(dir).map_err(|cut| cut.what);
         kept.map(|()| aside.set(true))
     });
-    match (drawn, settle_store(dir, aside.get(), true)) {
+    match (drawn, settle_store(dir, aside.get())) {
         (Ok(drawn), Ok(())) => Ok(drawn),
         (Ok(_), Err(kept)) => Err(kept),
         (Err(refused), Ok(())) => Err(Cut::new(refused)),
@@ -1169,19 +1169,11 @@ pub(crate) fn store_absent(dir: &Path) -> Result<bool, Cut> {
     present(&dir.join(crate::soak::STORE_DIR)).map(|standing| !standing)
 }
 
-pub(crate) fn settle_store(dir: &Path, aside_now: bool, zeroed: bool) -> Result<(), Cut> {
-    let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
-    let (store, kept) = (dir.join(crate::soak::STORE_DIR), dir.join(KEPT));
-    if !aside_now || !present(&kept)? {
-        return Ok(());
+pub(crate) fn settle_store(dir: &Path, aside_now: bool) -> Result<(), Cut> {
+    match aside_now && present(&dir.join(KEPT))? {
+        true => remove_kept_store(dir),
+        false => Ok(()),
     }
-    if zeroed {
-        return remove_kept_store(dir);
-    }
-    remove_store(dir)?;
-    aside(&kept, &store)
-        .and_then(|()| state::sync_directory(dir))
-        .map_err(failed)
 }
 
 pub(crate) fn recover_store(dir: &Path) -> Result<(), Cut> {

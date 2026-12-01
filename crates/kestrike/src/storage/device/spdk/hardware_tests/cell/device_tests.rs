@@ -519,7 +519,7 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     assert_eq!(store_absent(state), Ok(true));
     let fresh = drawn(&mut lock).unwrap();
     assert!(fresh <= last, "{fresh} {last}");
-    assert_eq!(settle_store(state, true, false), Ok(()));
+    assert_eq!(recover_store(state), Ok(()));
     let resumed = drawn(&mut lock).unwrap();
     assert!(resumed > last, "{resumed} {last}");
 
@@ -534,7 +534,7 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     assert!(needed <= tries, "{needed} {tries}");
     assert_eq!(remove_store(state), Ok(()));
     assert_eq!(store_absent(state), Ok(true));
-    assert_eq!(settle_store(state, false, true), Ok(()));
+    assert_eq!(settle_store(state, false), Ok(()));
     assert!(!advanced(|| drawn(&mut lock), recovered, needed - 1));
     assert_eq!(remove_store(state), Ok(()));
     let mut draws = 0;
