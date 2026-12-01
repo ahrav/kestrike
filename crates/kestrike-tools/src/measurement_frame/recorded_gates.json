@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "1f2ede6c6017c553e629c6830bf99d3b90b6239f",
+  "commit": "750e1d6d326e408781c2a1b562548611bac0c6ca",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "reader": "pip._vendor.tomli",
@@ -142,7 +142,7 @@
    "package = \"p\"\n[[bin]]\nname = \"p\"\n",
    {
     "library": true,
-    "autobins": true,
+    "autobins": false,
     "named": [],
     "inferred": []
    }
@@ -152,7 +152,7 @@
    "package = \"autobins = false\"\n",
    {
     "library": true,
-    "autobins": true,
+    "autobins": false,
     "named": [],
     "inferred": []
    }
@@ -942,6 +942,88 @@
    "lib = { path = 1 }\nat = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = { k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k.k = 1 } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } } }\n[package]\nname = \"p\"\n",
    {
     "library": false,
+    "autobins": true,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_integer",
+   "package = 7\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_text_alone",
+   "package = \"x\"\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_array_autobins_false",
+   "[[package]]\nautobins = false\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_array_autobins_true",
+   "[[package]]\nautobins = true\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_array_named",
+   "[[package]]\nname = \"p\"\n[[bin]]\nname = \"p\"\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_integer_bin_name",
+   "package = 7\n[[bin]]\nname = \"ab\"\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [],
+    "inferred": []
+   }
+  ],
+  [
+   "package_integer_bin_path",
+   "package = 7\n[[bin]]\nname = \"ab\"\npath = \"src/bin/ab.rs\"\n",
+   {
+    "library": true,
+    "autobins": false,
+    "named": [
+     "src/bin/ab.rs"
+    ],
+    "inferred": []
+   }
+  ],
+  [
+   "package_table_autobins_true",
+   "[package]\nautobins = true\n",
+   {
+    "library": true,
     "autobins": true,
     "named": [],
     "inferred": []
@@ -2799,16 +2881,11 @@
     "refused": "no `mod main;` line in d/lib.rs declares d/main.rs"
    },
    "listed": [
-    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad",
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad"
    ],
    "read": [
     [
      "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
      "source"
     ]
    ]
@@ -2836,1987 +2913,14 @@
     ]
    ],
    "expected": {
-    "raises": "RecursionError"
+    "refused": "no `mod main;` line in d/lib.rs declares d/main.rs"
    },
    "listed": [
-    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad",
-    "e97ce52d296b71c2d21588f8012c7bddf3df104658968a0c430c0b4ab0671238"
+    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad"
    ],
    "read": [
     [
      "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
      "source"
     ]
    ]
@@ -6688,13 +4792,12 @@
     ]
    ],
    "expected": {
-    "value": true
+    "refused": "no `mod lib;` line in x/a/main.rs declares x/a/lib.rs"
    },
    "listed": [
     "bfd429d207af87a30a08eab0b6d562444395ee4b502e7ad9efa5f0f8a134844a",
     "29a3c32f9ac91854dfb889cb631d5e30e1160be2cbc9b88f11bc34e2a7c0212c",
-    "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3",
-    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad"
+    "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3"
    ],
    "read": [
     [
@@ -6711,30 +4814,6 @@
     ],
     [
      "<root>/x/a/y.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
      "source"
     ],
     [
@@ -6774,12 +4853,11 @@
     ]
    ],
    "expected": {
-    "refused": "no `mod main;` line in x/a/lib.rs declares x/a/main.rs"
+    "refused": "no `mod lib;` line in x/a/main.rs declares x/a/lib.rs"
    },
    "listed": [
     "bfd429d207af87a30a08eab0b6d562444395ee4b502e7ad9efa5f0f8a134844a",
-    "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3",
-    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad"
+    "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3"
    ],
    "read": [
     [
@@ -6792,14 +4870,6 @@
     ],
     [
      "<root>/x/a/y.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
      "source"
     ],
     [
@@ -9838,13 +7908,12 @@
     ]
    ],
    "expected": {
-    "value": true
+    "refused": "no `mod lib;` line in x/a/main.rs declares x/a/lib.rs"
    },
    "listed": [
     "7fcd912072ad9785508dd16428cc8cc5b7e41d9060e31291d8fd0b340811368e",
     "29a3c32f9ac91854dfb889cb631d5e30e1160be2cbc9b88f11bc34e2a7c0212c",
     "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3",
-    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad",
     "011fff886cafca7493a13842822de376110c518ed84ac3204bb51baf48d9f65b"
    ],
    "read": [
@@ -9869,66 +7938,6 @@
      "source"
     ],
     [
-     "<root>/x/a/main.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/z.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/z.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
      "<root>/x/a/w.rs",
      "source"
     ],
@@ -9938,66 +7947,6 @@
     ],
     [
      "<root>/x/a/z.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/y.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/w.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/y.rs",
-     "source"
-    ],
-    [
-     "<root>/x/a/main.rs",
      "source"
     ],
     [
@@ -10049,7 +7998,7 @@
     ]
    ],
    "expected": {
-    "raises": "RecursionError"
+    "refused": "its parent module d/bad.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
    },
    "listed": [
     "59ae53d3be18e9b94bc8e308723acb1712f91bd0a52f1444d075a57c1ac35098",
@@ -10083,1955 +8032,7 @@
      "source"
     ],
     [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
-     "source"
-    ],
-    [
-     "<root>/d/main.rs",
+     "<root>/d/bad.rs",
      "source"
     ],
     [
@@ -12040,10 +8041,6 @@
     ],
     [
      "<root>/d/main.rs",
-     "source"
-    ],
-    [
-     "<root>/d/lib.rs",
      "source"
     ]
    ]
@@ -12387,6 +8384,1843 @@
      "source"
     ]
    ]
+  },
+  {
+   "name": "package_integer_main",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "package = 7\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in src/lib.rs declares src/main.rs"
+   },
+   "listed": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "package_integer_bin_file",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "package = 7\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "package_text_main",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "package = \"x\"\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in src/lib.rs declares src/main.rs"
+   },
+   "listed": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "package_text_bin_file",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "package = \"x\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "package_array_main",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[[package]]\nautobins = false\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in src/lib.rs declares src/main.rs"
+   },
+   "listed": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "package_array_bin_file",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[[package]]\nautobins = false\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "package_absent_main",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     ""
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "package_absent_bin_file",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     ""
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_tool_tracked",
+   "target": "src/bin/tool.rs",
+   "untracked": [
+    "src/bin/tool/main.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_tool_on_disk",
+   "target": "src/bin/tool/main.rs",
+   "untracked": [
+    "src/bin/tool/main.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in src/bin/tool.rs declares src/bin/tool/main.rs"
+   },
+   "listed": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ],
+    [
+     "<root>/src/bin/tool.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_tool_both_file",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_tool_both_main",
+   "target": "src/bin/tool/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in src/bin/tool.rs declares src/bin/tool/main.rs"
+   },
+   "listed": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ],
+    [
+     "<root>/src/bin/tool.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_tool_main_tracked",
+   "target": "src/bin/tool/main.rs",
+   "untracked": [
+    "src/bin/tool.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_tool_main_on_disk",
+   "target": "src/bin/tool.rs",
+   "untracked": [
+    "src/bin/tool.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_own_bin_tracked",
+   "target": "src/bin/x.rs",
+   "untracked": [
+    "src/main.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+    ],
+    [
+     "src/bin/x.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_own_bin_on_disk",
+   "target": "src/main.rs",
+   "untracked": [
+    "src/main.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+    ],
+    [
+     "src/bin/x.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/main.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_own_main_tracked",
+   "target": "src/main.rs",
+   "untracked": [
+    "src/bin/x.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+    ],
+    [
+     "src/bin/x.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_own_main_on_disk",
+   "target": "src/bin/x.rs",
+   "untracked": [
+    "src/bin/x.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+    ],
+    [
+     "src/bin/x.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/x.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_own_both_bin",
+   "target": "src/bin/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+    ],
+    [
+     "src/bin/x.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/x.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_own_both_main",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+    ],
+    [
+     "src/bin/x.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/main.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "ring",
+   "target": "scratch/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "scratch/lib.rs",
+     "mod main;\npub fn ghost() {}\n"
+    ],
+    [
+     "scratch/main.rs",
+     "mod lib;\npub fn ghost() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod lib;` line in scratch/main.rs declares scratch/lib.rs"
+   },
+   "listed": [
+    "ba0e775d6e894c880e5dd584843908a1af685c8d9f53ab7abeb8d4e1e916ba8f"
+   ],
+   "read": [
+    [
+     "<root>/scratch/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "ring_without_main_line",
+   "target": "scratch/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "scratch/lib.rs",
+     "pub fn ghost() {}\n"
+    ],
+    [
+     "scratch/main.rs",
+     "mod lib;\npub fn ghost() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in scratch/lib.rs declares scratch/main.rs"
+   },
+   "listed": [
+    "9a8afc3e9aa00ee9226e7cfa7aa3090aa386399c349a31e8c6c607b5a1b62ce7"
+   ],
+   "read": [
+    [
+     "<root>/scratch/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/scratch/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "ring_without_lib_line",
+   "target": "scratch/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "scratch/lib.rs",
+     "mod main;\npub fn ghost() {}\n"
+    ],
+    [
+     "scratch/main.rs",
+     "pub fn ghost() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod lib;` line in scratch/main.rs declares scratch/lib.rs"
+   },
+   "listed": [
+    "ba0e775d6e894c880e5dd584843908a1af685c8d9f53ab7abeb8d4e1e916ba8f"
+   ],
+   "read": [
+    [
+     "<root>/scratch/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "path_option_and_test",
+   "target": "src/both.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg_attr(unix, path = \"both.rs\")]\n#[cfg_attr(test, path = \"both.rs\")]\nmod both;\n"
+    ],
+    [
+     "src/both.rs",
+     "pub fn real() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod both;` line in src/lib.rs declares src/both.rs"
+   },
+   "listed": [
+    "27d900e172d8f2e3779229b4ba5866809308b743622e3da166e465ed3d97a630"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "path_test_alone",
+   "target": "src/both.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg_attr(test, path = \"both.rs\")]\nmod both;\n"
+    ],
+    [
+     "src/both.rs",
+     "pub fn real() {}\n"
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [
+    "29f81ad7cb0dc021c710e62281e2b490545940e2a9e685b7fc172a9534282915"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "path_option_alone",
+   "target": "src/both.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg_attr(unix, path = \"both.rs\")]\nmod both;\n"
+    ],
+    [
+     "src/both.rs",
+     "pub fn real() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod both;` line in src/lib.rs declares src/both.rs"
+   },
+   "listed": [
+    "8dd2b0f0c24584604eb1f515dd87fa98e48367fd93192b9aa0aabbee7290946e"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "path_option_and_test_other_file",
+   "target": "src/part.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg_attr(unix, path = \"part.rs\")]\n#[cfg_attr(test, path = \"part.rs\")]\nmod both;\n"
+    ],
+    [
+     "src/part.rs",
+     "pub fn real() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod part;` line in src/lib.rs declares src/part.rs"
+   },
+   "listed": [
+    "a7810b09c2861892404cab173fa82eb0e3d7530654bd48bea440dca4a7082913"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "path_test_alone_other_file",
+   "target": "src/part.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg_attr(test, path = \"part.rs\")]\nmod both;\n"
+    ],
+    [
+     "src/part.rs",
+     "pub fn real() {}\n"
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "4916f995a6feb401b14ea6c8b0ce8fc60fdf918797970deffc58764fba938a50"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "path_option_alone_other_file",
+   "target": "src/part.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "#[cfg_attr(unix, path = \"part.rs\")]\nmod both;\n"
+    ],
+    [
+     "src/part.rs",
+     "pub fn real() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod part;` line in src/lib.rs declares src/part.rs"
+   },
+   "listed": [
+    "e89ef2ccaa538e875038a0c582eb0be9936b4cbcfb8bbc0cf3a3438eb2b8ee84"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "gated_path_line_in_undeclared_file",
+   "target": "src/probe_part.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/alone.rs",
+     "#[path = \"lone_part.rs\"]\nmod lone;\n#[cfg(test)]\n#[path = \"probe_part.rs\"]\nmod probe;\n"
+    ],
+    [
+     "src/lone_part.rs",
+     "pub fn ghost() {}\n"
+    ],
+    [
+     "src/probe_part.rs",
+     "pub fn ghost() {}\n"
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "e393cc9312392acef7a0287527dd22b50ad64550f5f8c2eeaa603857961b8464"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/alone.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lone_part.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "plain_path_line_in_undeclared_file",
+   "target": "src/lone_part.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/alone.rs",
+     "#[path = \"lone_part.rs\"]\nmod lone;\n#[cfg(test)]\n#[path = \"probe_part.rs\"]\nmod probe;\n"
+    ],
+    [
+     "src/lone_part.rs",
+     "pub fn ghost() {}\n"
+    ],
+    [
+     "src/probe_part.rs",
+     "pub fn ghost() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod alone;` line in src/lib.rs declares src/alone.rs"
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "e393cc9312392acef7a0287527dd22b50ad64550f5f8c2eeaa603857961b8464"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/alone.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/probe_part.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/probe_part.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "refused_beside_then_walk_above",
+   "target": "p/d/x.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "p/lib.rs",
+     "mod d;\n"
+    ],
+    [
+     "p/d.rs",
+     "mod c;\n"
+    ],
+    [
+     "p/d/bad.rs",
+     "// path = nothing\nfn (\n"
+    ],
+    [
+     "p/d/c.rs",
+     "#[path = \"x.rs\"]\nmod q;\n"
+    ],
+    [
+     "p/d/x.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "its parent module p/d/bad.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+   },
+   "listed": [
+    "d78a76402efd2dbde99ef49250f2893ab359083ce3ae069b6b97c334846ea0e5",
+    "370948859971c408475be8a0111d243b83bd63277c59a4b9962c29ab0c70e943",
+    "4823060fbc51af448c81ee10c1797b65ffeb467244d527009f9a117be494acea",
+    "8299d77a4103d0dd82f113f58d0465f139eba6e9964390274177ce42a649d98c"
+   ],
+   "read": [
+    [
+     "<root>/p/d.rs",
+     "source"
+    ],
+    [
+     "<root>/p/d/bad.rs",
+     "source"
+    ],
+    [
+     "<root>/p/d/c.rs",
+     "source"
+    ],
+    [
+     "<root>/p/d.rs",
+     "source"
+    ],
+    [
+     "<root>/p/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_same_name_other_tracked",
+   "target": "src/main.rs",
+   "untracked": [
+    "src/main.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+    ],
+    [
+     "src/bin/x/main.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/main.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_same_name_tracked",
+   "target": "src/main.rs",
+   "untracked": [
+    "src/bin/x/main.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+    ],
+    [
+     "src/bin/x/main.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "inferred_tool_none_tracked",
+   "target": "src/bin/tool.rs",
+   "untracked": [
+    "src/bin/tool.rs",
+    "src/bin/tool/main.rs"
+   ],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ],
+    [
+     "src/bin/tool/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no file above src/bin/tool.rs declares it, and it is no crate root"
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "package_integer_bin_file_named",
+   "target": "src/bin/tool.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "package = 7\n[[bin]]\nname = \"t\"\npath = \"src/bin/tool.rs\"\n"
+    ],
+    [
+     "src/bin/tool.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "package_array_true_main",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[[package]]\nautobins = true\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in src/lib.rs declares src/main.rs"
+   },
+   "listed": [
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+   ],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "package_table_true_main",
+   "target": "src/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nautobins = true\n"
+    ],
+    [
+     "src/lib.rs",
+     ""
+    ],
+    [
+     "src/main.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "value": false
+   },
+   "listed": [],
+   "read": [
+    [
+     "<root>/Cargo.toml",
+     "manifest"
+    ]
+   ]
+  },
+  {
+   "name": "ring_then_gated_directory_file",
+   "target": "d/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "d/lib.rs",
+     "mod main;\n"
+    ],
+    [
+     "d/main.rs",
+     "mod lib;\n"
+    ],
+    [
+     "d.rs",
+     "#[cfg(test)]\nmod lib;\n"
+    ]
+   ],
+   "expected": {
+    "value": true
+   },
+   "listed": [
+    "e97ce52d296b71c2d21588f8012c7bddf3df104658968a0c430c0b4ab0671238",
+    "39baa3c63c7ae2cb24629a70951ad01eca0ca86b23012afc933796fe89144473"
+   ],
+   "read": [
+    [
+     "<root>/d/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/d.rs",
+     "source"
+    ],
+    [
+     "<root>/d.rs",
+     "source"
+    ],
+    [
+     "<root>/d/lib.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "ring_then_plain_directory_file",
+   "target": "d/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "d/lib.rs",
+     "mod main;\n"
+    ],
+    [
+     "d/main.rs",
+     "mod lib;\n"
+    ],
+    [
+     "d.rs",
+     "mod other;\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod lib;` line in d/main.rs or d.rs declares d/lib.rs"
+   },
+   "listed": [
+    "e97ce52d296b71c2d21588f8012c7bddf3df104658968a0c430c0b4ab0671238",
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1"
+   ],
+   "read": [
+    [
+     "<root>/d/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/d.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "ring_with_leaf_from_main",
+   "target": "scratch/main.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "scratch/lib.rs",
+     "mod main;\nmod leaf;\n"
+    ],
+    [
+     "scratch/main.rs",
+     "mod lib;\n"
+    ],
+    [
+     "scratch/leaf.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod lib;` line in scratch/main.rs declares scratch/lib.rs"
+   },
+   "listed": [
+    "2977ef4f442824e7eda6633a1f86f938297456553fbed7e3cca6aca1079c15dc"
+   ],
+   "read": [
+    [
+     "<root>/scratch/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/scratch/leaf.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "ring_with_leaf_from_leaf",
+   "target": "scratch/leaf.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "scratch/lib.rs",
+     "mod main;\nmod leaf;\n"
+    ],
+    [
+     "scratch/main.rs",
+     "mod lib;\n"
+    ],
+    [
+     "scratch/leaf.rs",
+     ""
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod main;` line in scratch/lib.rs declares scratch/main.rs"
+   },
+   "listed": [
+    "2977ef4f442824e7eda6633a1f86f938297456553fbed7e3cca6aca1079c15dc",
+    "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad"
+   ],
+   "read": [
+    [
+     "<root>/scratch/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/scratch/main.rs",
+     "source"
+    ]
+   ]
+  },
+  {
+   "name": "ungated_path_line_in_undeclared_file",
+   "target": "src/probe_part.rs",
+   "untracked": [],
+   "links": {},
+   "modes": {},
+   "tree": "tree",
+   "dirs": [],
+   "gone": [],
+   "limit": null,
+   "unrecorded": [],
+   "bare": false,
+   "files": [
+    [
+     "Cargo.toml",
+     "[package]\nname = \"p\"\n"
+    ],
+    [
+     "src/lib.rs",
+     "mod other;\n"
+    ],
+    [
+     "src/alone.rs",
+     "#[path = \"lone_part.rs\"]\nmod lone;\n#[path = \"probe_part.rs\"]\nmod probe;\n"
+    ],
+    [
+     "src/lone_part.rs",
+     "pub fn ghost() {}\n"
+    ],
+    [
+     "src/probe_part.rs",
+     "pub fn ghost() {}\n"
+    ]
+   ],
+   "expected": {
+    "refused": "no `mod alone;` line in src/lib.rs declares src/alone.rs"
+   },
+   "listed": [
+    "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1",
+    "164e40bbec0c39b5e976ba8aa69d2a87d78ad4153b2593544628847edb41b6d5"
+   ],
+   "read": [
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/alone.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lone_part.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lib.rs",
+     "source"
+    ],
+    [
+     "<root>/src/lone_part.rs",
+     "source"
+    ]
+   ]
   }
  ],
  "depth": {
@@ -12439,19 +10273,26 @@
   "069db08c407776352f6d6958080c543f3c4ae798a93edca809a309da837e7941": "gated\tmodule\tmod shared\nproduction\titem\tfn main\n",
   "0a7ae389b3b3b32510143986cf884b58173652c34cbe6df1424164d0a2a40d66": "gated\tmodule\tmod tool\n",
   "0ca2aaa00948536e31631b777a9f662bbae640dba67fb291be11bfd96e6fc7a3": "production\titem\tmod q\nproduction\tpath\tmod q = main.rs\n",
+  "164e40bbec0c39b5e976ba8aa69d2a87d78ad4153b2593544628847edb41b6d5": "production\titem\tmod lone\nproduction\tpath\tmod lone = lone_part.rs\nproduction\titem\tmod probe\nproduction\tpath\tmod probe = probe_part.rs\n",
   "17f2a16fe66451fe90692fff0db8f8a19d37b526862619370172837cf712a6e9": "gated\titem\tmod support\ngated\tpath\tmod support = ./helper.rs\n",
   "18ddf640493425affc805813c45048e84c3036d248d3df82732a71cc691861b9": "production\titem\tmod support\n",
+  "1ec13c5f236a9d14ca4d70c38630b86cab1dda1d982529f4382ba7cfc05a41ab": "production\titem\tpub fn real\n",
   "1f69d96e3da396c725d7ffd5cb0b41c92ad173dbe0eb88b7e1f1923b21e5b12d": "production\titem\tmod x\u0301\nproduction\tpath\tmod x\u0301 = helper.rs\ngated\tmodule\tmod helper\n",
   "208091821feaaf91af0f6f448bd41d8171d4581ddb74bc0d11e0a03890f50ff0": "production\titem\tmod s\nproduction\tpath\tmod s = x.rs\nproduction\titem\tmod t\nproduction\tpath\tmod t = y.rs\n",
   "21bdc1cc29765502000e429f477343b19e1b5fddff9e12d7339c94dba24bd836": "gated\titem\tmod support\ngated\tpath\tmod support = helper.rs\ngated\titem\tmod s2\ngated\tpath\tmod s2 = helper.rs\n",
+  "27d900e172d8f2e3779229b4ba5866809308b743622e3da166e465ed3d97a630": "production\titem\tmod both\n",
+  "2977ef4f442824e7eda6633a1f86f938297456553fbed7e3cca6aca1079c15dc": "production\tmodule\tmod main\nproduction\tmodule\tmod leaf\n",
   "29a3c32f9ac91854dfb889cb631d5e30e1160be2cbc9b88f11bc34e2a7c0212c": "gated\titem\tmod q\ngated\tpath\tmod q = main.rs\n",
+  "29f81ad7cb0dc021c710e62281e2b490545940e2a9e685b7fc172a9534282915": "production\tmodule\tmod both\ngated\tpath\tmod both = both.rs\n",
   "32d200ead5c38dc873f9fec3fa23c957d2cfab1564568e88971e762f981f39c3": "production\tmodule\tmod m1\n",
   "35bcb860adf143a7ebfa6eb3e5d3feee5df57262efee80ecc803cfd2fe273023": "production\tmodule\tmod x\n",
   "39aeb8c0dea12f66626d097a2953dc7e02c4c8c590327b3ea22be01afb59142f": "production\titem\tmod m\nproduction\tpath\tmod m = mod.rs\n",
+  "39baa3c63c7ae2cb24629a70951ad01eca0ca86b23012afc933796fe89144473": "gated\tmodule\tmod lib\n",
   "3a87bc510b36c64996160a38d0f650851bea77e4b5ac6ffaa80ec7e0ace0ad24": "production\tmodule\tmod a\n",
   "3d2cc9035eff96b5a57cf3c96ff75edbae7339ffdac801c26a861ae0eabf9a70": "production\tmodule\tmod b_placed\n",
   "3f68c5b14247b7fdbcf01f80e8683f468c0e73deff476f0c69f93dc528acb013": "gated\tmodule\tmod a\nproduction\tmodule\tmod lib\n",
   "4823060fbc51af448c81ee10c1797b65ffeb467244d527009f9a117be494acea": "production\titem\tmod q\nproduction\tpath\tmod q = x.rs\n",
+  "4916f995a6feb401b14ea6c8b0ce8fc60fdf918797970deffc58764fba938a50": "production\tmodule\tmod both\ngated\tpath\tmod both = part.rs\n",
   "4a218ec3c3b64aa04acc0094e9de01469b5a97317e167d979ac57926bed7d2c5": "production\tmodule\tpub(crate) mod a\n",
   "4d9f56d946c0371d8a2bafba1b9de9ab2997d9644df955db37bbb2643c9f69a8": "production\tmodule\tmod other\nproduction\tmodule\tmod good\n",
   "50d1d1766d18596970b5903256642d3ff7cf29b58274138372286e7d98c4b676": "gated\titem\tmod support\ngated\tpath\tmod support = helper.rs\n",
@@ -12477,33 +10318,41 @@
   "8b060bcba8a87526f8ce2cd6aeb0cc3b287d93d9ed4ed7857d3cd07e018e6ae4": "gated\titem\tmod tu\ngated\tpath\tmod tu = helper.rs\n",
   "8bcc0231aa9ae819ddce916e91d79b2dc720959498f6f3a2f12005eeb2546004": "gated\titem\tmod part\ngated\tpath\tmod part = part.rs\nproduction\titem\tfn main\n",
   "8c28cec9d05fd45f7696fc6d08e7cbcbc858f8da5fc6452c079a66fb3f2234ad": "production\tmodule\tmod lib\n",
+  "8dd2b0f0c24584604eb1f515dd87fa98e48367fd93192b9aa0aabbee7290946e": "production\titem\tmod both\n",
   "8fd6a691cc7e951c509cbe04fc4aaf0565ffdffb616467f86b1072e4f6ce828f": "gated\titem\tmod t\ud838\ude90\ngated\tpath\tmod t\ud838\ude90 = helper.rs\n",
   "91d236d731b46e4d79bf981dddd5060f965ad69417b527e876cd7784b4e90fd1": "production\tmodule\tmod other\n",
+  "9a8afc3e9aa00ee9226e7cfa7aa3090aa386399c349a31e8c6c607b5a1b62ce7": "production\titem\tpub fn ghost\n",
   "9b2920f77daada47e43e4c5490d61f683c8dc6e0584d2b878b1a6c3fa987ede3": "gated\tmodule\tmod a\nproduction\tmodule\tmod ab\n",
   "9ca6d9e6619dcb1cd528fd3687d1512577976f8b1a22bf46160f754837349b90": "production\titem\tmod part\nproduction\tpath\tmod part = part.rs\nproduction\titem\tfn main\n",
   "9cdbe6e5302ab6e1300be3b65177c9c55f4f50012b6d1225c19b8c41f3bebfdd": "production\tmodule\tpub mod a\n",
   "9d1d2c7726295c631367fde89860259e9ea32ecb230ec9974494860dddfa7c16": "gated\titem\tmod support\ngated\tpath\tmod support = other.rs\n",
   "a4cb96302f9db62fcecd0dd9df2685f2940e6c3a2105055bfe7e5b155b8fe95e": "production\tmodule\tmod other\nproduction\tmodule\tmod side\n",
   "a6c7c3326fbbe09bb9ba96b403b853def6b877d47424f4f3abda09a353f85dc8": "gated\tmodule\tmod main\n",
+  "a7810b09c2861892404cab173fa82eb0e3d7530654bd48bea440dca4a7082913": "production\titem\tmod both\n",
   "a79d7bd0851ac852a01cf9dcb450d0e751b4a90cf918a1d577a202e198e46207": "production\tmodule\tmod sub\n",
+  "a92f3fa616cd28b7474fea19162a0ef87d28f0416694c410ee344420f223dec1": "production\tmodule\tmod lib\nproduction\titem\tpub fn ghost\n",
   "ae6ca9216412906c6397d249293276b7f1ecb2c36db52ccb4c672c50462c5c54": "gated\titem\tmod q\ngated\tpath\tmod q = x.rs\n",
   "aea3ade06d733e4b966d273f3518db8de0af3405df7355147e080fc8867ce61f": "production\tmodule\tmod m3\n",
   "b3d8ae820790583014b05c419f8a6494d0f1dcff34ecccf9e00bfc1af3786bba": "production\titem\tmod xy\nproduction\tpath\tmod xy = helper.rs\ngated\tmodule\tmod helper\n",
+  "ba0e775d6e894c880e5dd584843908a1af685c8d9f53ab7abeb8d4e1e916ba8f": "production\tmodule\tmod main\nproduction\titem\tpub fn ghost\n",
   "bbf8c1d960ec823a100dedc5f0940aaa0c141cc0f265e3d303e1abb217c778f9": "gated\titem\tmod t\ngated\tpath\tmod t = sub/helper.rs\n",
   "bf247c35e1ceca223033629399109be7289ce18e0f32528c05e10e2252b3827c": "production\tmodule\tmod b\n",
   "bfd429d207af87a30a08eab0b6d562444395ee4b502e7ad9efa5f0f8a134844a": "production\tmodule\tmod y\n",
   "c0ed31d88076412abbfb74aa6ab7b10b2a694f12550974504a8c8a6197b72d7d": "production\tmodule\tmod m2\n",
   "c65e47d212e9309ad9fcb5b7f65f1a92270102cd5a7d3a26b53a31a0ef5c340c": "production\titem\tfn plain\n",
   "caa2b3a2ed4280951df96a4f3230c094b3d8b1d817c6be22830e9ddbba83c664": "gated\tmodule\tmod a\n",
+  "d78a76402efd2dbde99ef49250f2893ab359083ce3ae069b6b97c334846ea0e5": "production\tmodule\tmod c\n",
   "d83ea60ee329ce81480c112b401ca07ce1107c5f431ef58c97e316ca831e95c2": "production\titem\tmod support\nproduction\tpath\tmod support = ./helper.rs\n",
   "d8afcb4598ecf2652e32adf02354e0e2ce2f4ed3b0fd385d7f4192b921019524": "production\titem\tfn big\n",
   "dc44f3aad70bfb9841164547e7fdef3df6f0aa82bc88458d444873ce473db910": "gated\tmodule\tmod lib\nproduction\titem\tfn main\n",
   "dca712232c388d713beb2e8ccc16fdd4c8402f4bf111e08babb1793067b8ee30": "production\titem\tmod q\nproduction\tpath\tmod q = helper.rs\n",
   "e05c24920dff50fa6c59b5ebeb23bb580d29cc03043e3afbb6d2f88d4c29593b": "production\titem\tmod p\nproduction\tpath\tmod p = y.rs\n",
   "e250c37f5af16e00a209048a03164a4ba50265de1550e76a0b3a452e3e5d4a78": "gated\titem\tmod support\ngated\tpath\tmod support = helper.rs\nproduction\titem\tmod s2\nproduction\tpath\tmod s2 = helper.rs\n",
+  "e393cc9312392acef7a0287527dd22b50ad64550f5f8c2eeaa603857961b8464": "production\titem\tmod lone\nproduction\tpath\tmod lone = lone_part.rs\ngated\titem\tmod probe\ngated\tpath\tmod probe = probe_part.rs\n",
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": "",
   "e654fba8b7c65a4da604aec0c6298c7d627f9aa66554c6bcf00acd0d6a12c7ab": "production\titem\tmod m\nproduction\tpath\tmod m = x.rs\n",
   "e74e59947341a06a058f13d6300cc93bb461ae16827a888d6939bbc9bf71cd85": "production\tmodule\tmod ab\nproduction\tmodule\tmod ba\n",
+  "e89ef2ccaa538e875038a0c582eb0be9936b4cbcfb8bbc0cf3a3438eb2b8ee84": "production\titem\tmod both\n",
   "e97ce52d296b71c2d21588f8012c7bddf3df104658968a0c430c0b4ab0671238": "production\tmodule\tmod main\n",
   "e9cc2b527532ff6e7b06efd1cafe899d45a673342fae5b6613a526ec994b9f95": "production\titem\tmod y\nproduction\tpath\tmod y = sub/x.rs\ngated\tmodule\tmod sub\n",
   "eab7e7c4a19d33360895d6e17c45f6b735b028eda975222cf0651b3e27f74c09": "gated\tmodule\tmod other\nproduction\titem\tfn main\n",

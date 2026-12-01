@@ -3551,7 +3551,9 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         // DETACH-AFTER-DROP: C's attachment stays attached while its pair is recorded.
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
-            reclaim.detachable(volume.volume, c_host()).map(drop),
+            reclaim
+                .detachable(&record_of(&store), volume.volume, c_host())
+                .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"
         );
@@ -4268,7 +4270,7 @@ fn a_parked_transfer_write_leaves_one_serving_host_on_either_side_of_the_owner_s
         let clock = crate::storage::gate_fixture::Ticking::default();
         let recovery = restarted_over(
             owner,
-            releasing,
+            (releasing, crate::host::recover_tests::reached_over(&store)),
             (disk, &arena, &clock),
             Box::new(crate::storage::gate_fixture::ZeroClock),
         );

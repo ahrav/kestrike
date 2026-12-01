@@ -231,7 +231,10 @@ where
     let (recovered, kept) = keeping(cell, || {
         host::recover(
             &gate,
-            role,
+            (
+                role,
+                host::Reached::of(&record, crate::failover::single_reach::execution(b"fleet")),
+            ),
             (&inputs, &peers),
             sources,
             fencer,
@@ -834,12 +837,16 @@ impl Fleet<'_> {
                     self.log.twin_started += 1;
                     self.planted = true;
                 }
+                // A member that serves holds nothing: a hold of its own that stood through its takeover ends
+                // here with its device hold, as a restart's does.
+                self.cells[at].device_holds.remove(&member);
                 if lineage {
                     let shard = self.cells[at].placement.shard.get();
                     let host = self.topology.members[member].host.get();
                     let round = self.round - self.host_start;
                     self.volumes.arm.push((shard, host, round));
                 }
+                self.unhold(at);
                 let rounds = active - lost_at;
                 self.recovered(live, at, tenure, rounds, (true, true))?;
                 None

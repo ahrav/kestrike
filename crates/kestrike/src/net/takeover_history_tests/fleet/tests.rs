@@ -1656,6 +1656,25 @@ fn a_hosts_use_takes_each_shards_largest_attach_peak_and_every_share() {
     assert!(others.into_iter().all(|(_, used)| used.peak_bytes == 0));
 }
 
+/// A fleet with no reconciler reads each host's roles from its topology alone and decodes no stored record for them:
+/// a value under a census key that decodes as no census leaves every host's use as it was.
+#[test]
+fn a_fleet_with_no_reconciler_reads_each_hosts_roles_from_its_topology_alone() {
+    let config = Config::dense(1);
+    assert!(!config.scenario.repairs());
+    let fleet = seeded(&config);
+    let used = fleet.host_use();
+    let roles: Vec<u32> = used.iter().map(|used| used.roles).collect();
+    let members = 0..fleet.topology.members.len();
+    let placed: Vec<u32> = members.map(|at| fleet.topology.roles(at)).collect();
+    assert_eq!(roles, placed);
+    let key = Key::Standbys(crate::failover::standbys::Zone(1));
+    let write = Write::Create(b"no census".to_vec());
+    let written = Store::write(&mut fleet.store.clone(), &key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    assert_eq!(fleet.host_use(), used);
+}
+
 #[test]
 fn a_neighbour_get_counts_inside_the_window_only_while_it_is_open() {
     let config = Config::six(1);
@@ -1951,7 +1970,15 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     let refused = refused_under(&guard, &undrawn("guard"));
     assert!(refused.contains("the write guard is armed"), "{refused}");
 
-    for plant in ["unbound", "unrevalidated", "published-only", "any-hold"] {
+    let agent_plants = [
+        "unbound",
+        "unrevalidated",
+        "published-only",
+        "any-hold",
+        "unordered",
+        "kept-order",
+    ];
+    for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &undrawn("agent plant"));
         assert!(
             refused.contains("a host agent plant is armed"),
@@ -2018,7 +2045,7 @@ fn a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery() {
     );
     let refused = refused_under(&checkpoint, &|| run_shared(&config));
     assert!(refused.contains("checkpoint::PLANT is armed"), "{refused}");
-    for plant in ["unbound", "unrevalidated", "published-only", "any-hold"] {
+    for plant in agent_plants {
         let refused = refused_under(&agent_plant(plant), &|| run_shared(&config));
         assert!(
             refused.contains("a host agent plant is armed"),
@@ -2227,6 +2254,40 @@ fn an_unfired_race_hook_stops_the_racing_run_by_name_and_no_other() {
         Err("reconciler 0 read no census, so the race never ran")
     );
     assert_eq!(unfired(&Config::settle(1)), Ok(()));
+}
+
+/// Each logged actuation counts its status's zone host hold once, under the reconciler that surveyed it. Both
+/// reconcilers of the racing fleet survey the hosts' first round, ahead of every host report, so both statuses read
+/// the hold. Reconciler 1's survey comes back from the race with its loop, as the race's hook leaves them, and the log
+/// counts one held tick under reconciler 1 and none under reconciler 0; reconciler 0's own turn then counts one under
+/// reconciler 0 and leaves reconciler 1's count at one.
+#[test]
+fn a_raced_actuation_counts_its_zone_host_hold_under_reconciler_1_and_a_turn_under_its_own() {
+    let config = Config::racing(1);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    fleet.start_hosts();
+    let [own, raced] = [0, 1].map(|r| fleet.survey_turn(r));
+    let held = [&own, &raced].map(|survey| survey.status.holds.zone_host);
+    assert_eq!(held, [true; 2], "surveys ahead of every host report");
+    let other = fleet.reconcilers[1].zone_loop.take();
+    let other = other.expect("reconciler 1's loop");
+    *fleet.raced.borrow_mut() = Some((other, raced, Vec::new()));
+    fleet.raced_back();
+    let round = fleet.round - fleet.host_start;
+    let counted = |fleet: &Fleet<'_>| {
+        let log = &fleet.recon;
+        let ticks = [log.held_ticks_of(0), log.held_ticks_of(1)];
+        (ticks, log.zone_held_rounds.clone())
+    };
+    assert!(fleet.recon.raced && fleet.reconcilers[1].zone_loop.is_some());
+    assert_eq!(counted(&fleet), ([0, 1], vec![round]), "the raced tick");
+    fleet.actuate_turn(0, own);
+    assert_eq!(
+        counted(&fleet),
+        ([1, 1], vec![round; 2]),
+        "reconciler 0's turn"
+    );
 }
 
 /// The panic text of `run`, or `None` when it returns.
@@ -3138,9 +3199,10 @@ fn away_and_back(fleet: &Fleet<'_>, at: usize, record: ShardRecord) {
 
 /// A held fresh activation's ownership boundary is the count of record versions at its hold, and a later mark of
 /// the same activation keeps it. With the record naming another owner and then the first owner again before the
-/// device returns, the rerun of the hold is no retry; with those two versions committed between the device's return
-/// and the owner's crash, the crash's mark is no retry either. A crash with no owner change between keeps the
-/// retry, and so do two such versions committed before the hold, which stand behind the boundary the hold sets.
+/// device returns, the rerun of the hold marks no retry and queues the hold's next incarnation as a restart; with
+/// those two versions committed between the device's return and the owner's crash, the crash's mark is no retry
+/// either, and the cell stays among those the host's return restarts. A crash with no owner change between keeps
+/// the retry, and so do two such versions committed before the hold, which stand behind the boundary the hold sets.
 /// The hold sets the boundary, and a mark keeps it, by the hold's mark that it is an activation's: each case holds
 /// for the hold of a first activation, of kind `Fresh`, and for the hold of a retry that ran the restart sequence.
 #[test]
@@ -3177,16 +3239,19 @@ fn a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role: crate::host::R
         fleet.round += 1;
     };
 
-    let (mut fleet, record, _) = held();
+    let (mut fleet, record, owner) = held();
     away_and_back(&fleet, record);
     fleet.rerun_held(at);
     fleet.round = 6;
     let now = fleet.record_now(at);
     assert_eq!((now.active, now.owner), (record.active, record.owner));
-    assert!(fleet.cells[at].fresh_unread.is_some(), "the rerun's mark");
     assert!(
-        !fleet.fresh_retries(at, &now),
-        "the shard left its owner and came back before the device returned"
+        fleet.cells[at].fresh_unread.is_none(),
+        "the shard left its owner and came back before the device returned: the rerun marks no retry"
+    );
+    assert!(
+        fleet.refused.contains_key(&(at, owner)),
+        "the hold's next incarnation is queued as a restart"
     );
 
     let (mut fleet, record, owner) = held();
@@ -3199,6 +3264,10 @@ fn a_second_mark_keeps_the_boundary_of_an_activation_s_hold(role: crate::host::R
     assert!(
         !fleet.fresh_retries(at, &fleet.record_now(at)),
         "the shard left its owner and came back before the owner's crash"
+    );
+    assert!(
+        fleet.held_at_stop.contains(&(at, owner)),
+        "the crashed host's return restarts the cell"
     );
 
     let (mut fleet, _, owner) = held();

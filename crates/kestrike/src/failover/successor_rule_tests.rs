@@ -78,6 +78,9 @@ fn shard() -> ShardRecord {
         namespace: Namespace::new([0x11; 16]).expect("premise: a nonzero namespace"),
         ancestry: chain(&[suffix(8, 90, 140, 140), suffix(10, 140, 150, 160)]),
         standby: None,
+        reach: crate::failover::records::Reach::Shared,
+        label: None,
+        binding: None,
     }
 }
 

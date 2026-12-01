@@ -1121,6 +1121,53 @@ fn holder_age_tracks_serving_clock_at_encoding() {
 }
 
 #[test]
+fn a_view_asserts_serving_without_a_report_age_only_on_the_record_basis() {
+    use crate::storage::{AuthorityReport, Basis};
+    scene(&PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let token = token(&scene);
+        let judged = scene.owner.volume.authority_report();
+        assert_eq!(
+            (judged.basis, judged.report_age_us.is_some()),
+            (Some(Basis::Report), true),
+            "premise: the scene's window rests on a Report"
+        );
+        let claim = |report: AuthorityReport, admitted: bool| {
+            let body = scene.owner.ownership_view.body(token, report, admitted);
+            (body.validity.bits(), body.report_age_us)
+        };
+        assert_eq!(
+            claim(judged, true).0,
+            Validity::ALL,
+            "premise: the judged view asserts every bit"
+        );
+        let ageless = AuthorityReport {
+            report_age_us: None,
+            ..judged
+        };
+        assert_eq!(
+            claim(ageless, true),
+            (0, 0),
+            "a Report-basis window with no Report age asserts no bit"
+        );
+        let record = AuthorityReport {
+            basis: Some(Basis::Record),
+            ..ageless
+        };
+        assert_eq!(
+            claim(record, true),
+            (Validity::SERVING | Validity::LIVE, 0),
+            "a record-basis window that admits reads asserts SERVING and LIVE with REPORT clear"
+        );
+        assert_eq!(
+            claim(record, false),
+            (0, 0),
+            "a record-basis window that admits no read asserts no bit"
+        );
+    });
+}
+
+#[test]
 fn wrong_owner_above_high_water() {
     let at = |generation: u64, epoch: u32, host: Exhid| Tenure {
         generation: ShardGeneration::new(generation).unwrap(),

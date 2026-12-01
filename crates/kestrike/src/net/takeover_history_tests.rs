@@ -50,6 +50,14 @@
 //! recorded cut that captured no key of a group is judged against that cut in the group as in the whole history:
 //! its retained set there is empty. An activation of a cut the history never recorded stays a cold start.
 //!
+//! A published cut is judged against the entries live at its walk. The World keeps each tenure's entries as the
+//! history's own operations leave them ([`Members`]): the objects its activation found resident and each FILL it
+//! published, less each entry an INVALIDATE's hold removed. At the observation of a published checkpoint
+//! ([`World::note_capture`]) the checkpoint's entries must be its tenure's entries at a point its pass can have
+//! walked, so a cut of no entry passes only where the tenure held none then. The history records no walk: the
+//! points are those between the earliest start of the pass and the observation, and a cut that is the tenure's
+//! entries at none of them joins [`World::off_walk`], which the fleet's retention check reads.
+//!
 //! When the client judgment and every group's judgment pass, `World::judged` returns the ownership monitor's verdict
 //! over the volume's steps: each takeover and restart that returns its capability emits `Fenced`, each owner turn
 //! emits `Commands`, the first turn whose authority reads `Withdrawn` emits `Withdrawn`, as does a stale-owner
@@ -57,6 +65,7 @@
 //! `Recovered`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -369,6 +378,94 @@ struct World {
     named: RefCell<Vec<(NamedCheckpoint, CutId)>>,
     /// A planted control's cut, which every restore names in place of the cut its tenure activated.
     restore_from: Option<CutId>,
+    /// The entries of each tenure's index as the history's operations leave them, which every tenure of the
+    /// volume changes and a published cut is judged against ([`World::note_capture`]).
+    members: Rc<RefCell<Members>>,
+    /// Each published cut whose entries are the publishing tenure's live entries at no point its pass can have
+    /// walked, in observation order ([`World::note_capture`]).
+    off_walk: Vec<CutId>,
+}
+
+/// The entries of each tenure's index as the history's own operations leave them: the measure of a published cut.
+/// A tenure's entries start as the objects its activation found resident ([`activate`]). A FILL the tenure
+/// publishes adds its object ([`Serving::stream`]), and an INVALIDATE's hold that removes an entry takes its
+/// object out ([`hold`]), each at the call that changes the index, whether or not the INVALIDATE is acknowledged
+/// later. An entry that leaves the index in any other way stays one of the tenure's entries here, so a cut
+/// that leaves it out differs from them.
+///
+/// A capture pass walks the index as it stands when the pass starts, a time the history does not record. Two
+/// facts bound it. A pass starts after its tenure's activation and after the Publish of every earlier checkpoint
+/// of the tenure; and a checkpoint the shard record names at one look of the World and did not name at the look
+/// before was published between the two. So a cut is compared with the tenure's entries from the look before the
+/// observation of the tenure's previous observed cut, or from its activation, up to the cut's own observation,
+/// and it passes when it is the tenure's entries at one of those points ([`Members::walked`]).
+#[derive(Default)]
+struct Members(Vec<Resident>);
+
+/// One tenure's entries over its serving time.
+struct Resident {
+    tenure: Tenure,
+    /// The tenure's entries after its activation and after each change since, oldest first.
+    sets: Vec<BTreeSet<u8>>,
+    /// The index in `sets` of the earliest entries that a pass whose cut the World has yet to observe can have
+    /// walked.
+    from: usize,
+    /// The index in `sets` of the tenure's entries at the World's last look at the shard record.
+    looked: usize,
+}
+
+impl Members {
+    /// `tenure` activated with the objects `entries` resident.
+    fn activated(&mut self, tenure: Tenure, entries: BTreeSet<u8>) {
+        self.0.push(Resident {
+            tenure,
+            sets: vec![entries],
+            from: 0,
+            looked: 0,
+        });
+    }
+
+    fn of(&mut self, tenure: Tenure) -> Option<&mut Resident> {
+        self.0.iter_mut().rev().find(|of| of.tenure == tenure)
+    }
+
+    /// `tenure`'s entries gain object `n` when `live`, and lose it otherwise. A tenure whose load never opened
+    /// holds no entry to change.
+    fn set(&mut self, tenure: Tenure, n: u8, live: bool) {
+        let Some(resident) = self.of(tenure) else {
+            return;
+        };
+        let mut entries = resident.sets.last().cloned().unwrap_or_default();
+        let changed = match live {
+            true => entries.insert(n),
+            false => entries.remove(&n),
+        };
+        if changed {
+            resident.sets.push(entries);
+        }
+    }
+
+    /// The World looked at the shard record through `tenure`: a checkpoint the record names from now on and did
+    /// not name at this look was published after it.
+    fn looked(&mut self, tenure: Tenure) {
+        if let Some(resident) = self.of(tenure) {
+            resident.looked = resident.sets.len() - 1;
+        }
+    }
+
+    /// Whether `rows`, the entries of a cut of `tenure` the World observes now, are the tenure's entries at a
+    /// point the cut's pass can have walked: from the look before the observation of the tenure's previous
+    /// observed cut, or from its activation, up to now. The call also moves that bound for the tenure's next cut
+    /// to its last look, the latest one that did not find this cut named. A cut of a tenure that never activated
+    /// in this history is the entries of none.
+    fn walked(&mut self, tenure: Tenure, rows: &BTreeSet<u8>) -> bool {
+        let Some(resident) = self.of(tenure) else {
+            return false;
+        };
+        let walked = resident.sets[resident.from..].contains(rows);
+        resident.from = resident.looked;
+        walked
+    }
 }
 
 /// The volume's ownership steps in emission order, and whether a tenure's device capture passed its bound.
@@ -488,6 +585,8 @@ impl World {
             cuts,
             named,
             restore_from: None,
+            members: Rc::default(),
+            off_walk: Vec::new(),
         }
     }
 
@@ -531,30 +630,42 @@ impl World {
     ///
     /// The members are the pass's walk as the checkpoint encodes it, whatever FILL or INVALIDATE the tenure ran
     /// between the walk and this observation.
+    ///
+    /// The observation judges the cut against the entries live at its walk: the checkpoint's entries are the
+    /// entries of the tenure that published it, the tenure of the checkpoint's session, at a point its pass can
+    /// have walked ([`Members::walked`]). A cut that leaves out an entry live at every such point, or holds one
+    /// that was live at none, joins [`World::off_walk`]; a cut of no entry stays out of it only where the tenure
+    /// held no entry at one of those points. Every call is one look at the shard record through `serving`'s
+    /// tenure, whether or not it observes a checkpoint.
     fn note_capture(&mut self, serving: &Serving<'_>) {
-        let Some(named) = self.checkpoint_named() else {
-            return;
-        };
-        if self.cuts.iter().any(|(of, _)| *of == named) {
-            return;
+        let unobserved =
+            (self.checkpoint_named()).filter(|named| self.cuts.iter().all(|(of, _)| of != named));
+        if let Some(named) = unobserved {
+            let cut = self.cut_of(named);
+            self.record_cut(named, cut);
+            let entries = checkpoint_entries(serving.storage, &self.a.media, (self.shard, named));
+            let mut rows = BTreeSet::new();
+            for (index, entry) in entries.iter().enumerate() {
+                let captured = |o: &&Object| object_key(o.n) == entry.key;
+                let object = (self.objects.iter().find(captured))
+                    .expect("an entry of a key the history knows");
+                let unit = payload_unit(entry);
+                let (n, label) = (object.n, object.label_on(u64::from(unit)));
+                let units = (row_unit(named, index), unit);
+                rows.insert(n);
+                self.events.push(Event::Captured {
+                    n,
+                    label,
+                    units,
+                    cut,
+                });
+            }
+            let publisher = tenure_of(named.session);
+            if !self.members.borrow_mut().walked(publisher, &rows) {
+                self.off_walk.push(cut);
+            }
         }
-        let cut = self.cut_of(named);
-        self.record_cut(named, cut);
-        let entries = checkpoint_entries(serving.storage, &self.a.media, (self.shard, named));
-        for (index, entry) in entries.iter().enumerate() {
-            let captured = |o: &&Object| object_key(o.n) == entry.key;
-            let object =
-                (self.objects.iter().find(captured)).expect("an entry of a key the history knows");
-            let unit = payload_unit(entry);
-            let (n, label) = (object.n, object.label_on(u64::from(unit)));
-            let units = (row_unit(named, index), unit);
-            self.events.push(Event::Captured {
-                n,
-                label,
-                units,
-                cut,
-            });
-        }
+        self.members.borrow_mut().looked(serving.tenure);
     }
 
     /// Records that the history holds the capture of checkpoint `named` as cut `cut`: the cut joins
@@ -961,6 +1072,61 @@ fn a_volume_loss_row_between_two_reads_of_one_tenure_is_refused() {
     world.damage_outside_reads();
 }
 
+/// A published cut is judged against its tenure's entries at each point its pass can have walked
+/// ([`Members::walked`]), on a tenure that activates with objects 1 and 2 and publishes a FILL of object 3. A cut
+/// observed before any look after the FILL can have walked on either side of it, so a cut of the two objects and
+/// a cut of the three both pass. Once the World has looked after the FILL and observed a cut, the next cut's
+/// pass walked the three objects: a cut that leaves object 3 out fails, and so does a cut that holds an object
+/// the tenure never held. A cut of no entry fails while the tenure holds an entry at every such point and
+/// passes once holds have removed them all. A cut of a tenure that never activated fails.
+#[test]
+fn a_published_cut_is_judged_against_its_tenures_entries_at_each_point_its_pass_can_have_walked() {
+    let tenure = Tenure { g: 3, a: 10 };
+    let cut = |entries: &[u8]| entries.iter().copied().collect::<BTreeSet<u8>>();
+    let filled = || {
+        let mut members = Members::default();
+        members.activated(tenure, cut(&[1, 2]));
+        members.set(tenure, 3, true);
+        members
+    };
+    for either_side in [cut(&[1, 2]), cut(&[1, 2, 3])] {
+        assert!(filled().walked(tenure, &either_side), "{either_side:?}");
+    }
+    let observed = || {
+        let mut members = filled();
+        members.looked(tenure);
+        assert!(members.walked(tenure, &cut(&[1, 2, 3])), "the first cut");
+        members.looked(tenure);
+        members
+    };
+    assert!(observed().walked(tenure, &cut(&[1, 2, 3])));
+    assert!(
+        !observed().walked(tenure, &cut(&[1, 2])),
+        "a live entry left out"
+    );
+    assert!(
+        !observed().walked(tenure, &cut(&[1, 2, 3, 4])),
+        "an entry never held"
+    );
+    assert!(
+        !observed().walked(tenure, &cut(&[])),
+        "no entry, with three live"
+    );
+    let mut emptied = observed();
+    for n in 1..=3 {
+        emptied.set(tenure, n, false);
+    }
+    assert!(
+        emptied.walked(tenure, &cut(&[])),
+        "no entry, with none live"
+    );
+    let other = Tenure { g: 3, a: 12 };
+    assert!(
+        !observed().walked(other, &cut(&[])),
+        "a tenure that never activated"
+    );
+}
+
 /// How a successor's attach finds its entries.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -1047,6 +1213,8 @@ struct Serving<'w> {
     restores: Option<NamedCheckpoint>,
     /// The tenure's recovery line, once its first-safe-hit span has closed.
     recovery_line: Option<String>,
+    /// The world's record of each tenure's entries, which an INVALIDATE's hold changes ([`hold`]).
+    members: Rc<RefCell<Members>>,
 }
 
 impl<'w> Serving<'w> {
@@ -1095,7 +1263,7 @@ impl<'w> Serving<'w> {
             Some(_) => {
                 let gate = crate::host::HostGate::qualified();
                 let now = self.time();
-                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, || now);
+                let risen = crate::host::serve::turn_up(&gate, &mut self.owner, None, || now);
                 if risen != crate::host::serve::Rising::Initializing {
                     (self.rising, self.risen) = (None, Some(risen));
                 }
@@ -1439,6 +1607,7 @@ impl<'w> Serving<'w> {
         }
         let tenure = Some(self.tenure);
         world.events.push(Event::Publish { n, label, tenure });
+        world.members.borrow_mut().set(self.tenure, n, true);
         world.objects.push(Object {
             n,
             units: None,
@@ -1579,12 +1748,18 @@ fn interval() -> Interval {
 }
 
 /// Holds an INVALIDATE of object `n` in the tenure's coverage. Returns the owner's refusal, rendered, or whether
-/// the INVALIDATE removed a resident entry.
+/// the INVALIDATE removed a resident entry. A removed entry leaves the tenure's entries in the world's record
+/// ([`Members`]) with this call: the index no longer holds it, whatever becomes of the INVALIDATE's
+/// acknowledgement.
 fn hold(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
     let mut budget = WorkBudget::new(1 << 20);
     let held = (serving.owner).invalidate_interval(&object_key(n), interval(), 4, &mut budget);
     let held = held.map_err(|refused| format!("{refused:?}"))?;
-    Ok(held.is_some_and(|invalidation| invalidation.removed.is_some()))
+    let removed = held.is_some_and(|invalidation| invalidation.removed.is_some());
+    if removed {
+        (serving.members.borrow_mut()).set(serving.tenure, n, false);
+    }
+    Ok(removed)
 }
 
 /// Runs the held INVALIDATE of object `n` through its coverage page write, at most 64 rounds, and records it once
@@ -1821,6 +1996,7 @@ impl<'w> Serving<'w> {
             risen: None,
             restores: None,
             recovery_line: None,
+            members: Rc::clone(&world.members),
         }
     }
 }
@@ -1831,7 +2007,8 @@ impl<'w> Serving<'w> {
 /// builds it from its last read of the shard record, so a write to the record after that read changes neither the
 /// checkpoint the load restores nor the cut it activates from. A tenure with no warm source names no cut: a cold
 /// attach that refused before its first device write restored nothing. An opened load that names a cut also records
-/// a restore from that cut for every resident slot.
+/// a restore from that cut for every resident slot, and the objects of those slots are the entries the tenure
+/// starts with in the world's record ([`Members`]); an opened load that names no cut starts with none.
 /// `activate` brings an opened load to `Live`. The caller completes the bootstrap first.
 ///
 /// `source` is how the attach found its entries: [`Source::Named`] when the tenure's authority carried a warm source
@@ -1863,9 +2040,13 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     world.events.push(Event::Activate { tenure, cut });
     (world.steps.borrow_mut().list).push(Step::Recovered { tenure, cut });
     if outcome == MetadataOutcome::Open {
+        let mut entries = BTreeSet::new();
         if let Some(cut) = cut {
             world.record_restores(serving, cut);
+            let resident = serving.resident().into_iter();
+            entries.extend(resident.map(|(slot, _)| world.resident_object(serving, slot).n));
         }
+        world.members.borrow_mut().activated(tenure, entries);
         // The production bring-up replayed the load in the turn that ended it.
         if serving.risen.is_none() {
             assert_eq!(serving.owner.readiness(), Readiness::Loaded);

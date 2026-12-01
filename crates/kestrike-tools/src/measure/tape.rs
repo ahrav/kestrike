@@ -108,7 +108,7 @@ pub fn write(workload: &Workload, seed: u64, out: &mut impl Write) -> Result<(),
     Ok(out.flush()?)
 }
 
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
         match c {

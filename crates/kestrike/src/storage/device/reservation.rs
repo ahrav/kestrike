@@ -534,12 +534,13 @@ impl ReportError {
     /// [`NotSole::ForeignRegistrant`]. A header count above the registrant bound, which is at least one, counts a
     /// second registrant: [`NotSole::Excess`]. A second record with the own host ID, or the own host ID under another
     /// key, is an alias of the own attachment: [`NotSole::DuplicateOwnRecord`]. A length, width or validation refusal
-    /// is [`NotSole::Unreadable`]. A reservation type NVMe defines other than Exclusive Access shows the reservation
-    /// held under that type: [`NotSole::ReservationType`]. A reserved type value is no observation of the
-    /// reservation: [`NotSole::Unreadable`].
+    /// is [`NotSole::Unreadable`]. A reservation type NVMe defines other than Exclusive Access (1, 3 to 6) shows the
+    /// reservation held under that type: [`NotSole::ReservationType`]. Every other type value is no observation of
+    /// the reservation, so it is no retirement evidence: a value NVMe reserves (7 to 255), and None (0) or Exclusive
+    /// Access (2), which the parser reads as a type and never refuses: [`NotSole::Unreadable`].
     pub fn refusal(self) -> NotSole {
         match self {
-            Self::ReservationType(1..=6) => NotSole::ReservationType,
+            Self::ReservationType(1 | 3..=6) => NotSole::ReservationType,
             Self::ReservationType(_) => NotSole::Unreadable,
             Self::DuplicateOwnHostId { .. } | Self::OwnHostIdKey => NotSole::DuplicateOwnRecord,
             Self::DuplicateKey | Self::Identity(_) => NotSole::ForeignRegistrant,
@@ -661,13 +662,16 @@ pub(crate) enum AboveBound<'a> {
     Full(Report<'a>),
 }
 
-/// The Report one row above the bound for `own` ([`AboveBound`]).
+/// The Report one row above the bound for `own` ([`AboveBound`]). `entries` holds at least
+/// `limits.registrants() + 1` rows.
 ///
 /// # Errors
 ///
 /// `Truncated` when `bytes` lacks the 64-byte header, and `Inconclusive` with the header's count whenever the bytes
 /// are neither state, a row that fails decoding included, so such a Report refuses as [`parse_extended_report`]
-/// refuses it.
+/// refuses it. `OutputShort` when the header counts `limits.registrants() + 1` rows, `bytes` holds them all and
+/// `entries` holds fewer: a short slice reads no row, so it stays the caller's error, which
+/// [`ReportError::refusal`] reads as no observation of the table.
 pub(crate) fn parse_above_bound<'a>(
     bytes: &[u8],
     limits: ReservationLimits,
@@ -681,8 +685,10 @@ pub(crate) fn parse_above_bound<'a>(
     if regctl != bound + 1 {
         return refused(regctl);
     }
-    let Ok(report) = parse_rows(bytes, regctl, 0, entries) else {
-        return refused(regctl);
+    let report = match parse_rows(bytes, regctl, 0, entries) {
+        Ok(report) => report,
+        Err(ReportError::OutputShort) => return Err(ReportError::OutputShort),
+        Err(_) => return refused(regctl),
     };
     let (rtype, submitted_at) = (report.rtype, report.submitted_at);
     let mut own_rows = report

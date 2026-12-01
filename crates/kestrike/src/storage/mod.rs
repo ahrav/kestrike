@@ -579,6 +579,8 @@ mod row;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_read_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod sequence_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_reserve_abort_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_tests;
@@ -1138,8 +1140,8 @@ pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
-    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
-    SupplyVerdict,
+    LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
+    SupplySlot, SupplyVerdict,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1153,7 +1155,7 @@ pub use device::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, DeviceStatus, Disk,
     DmaRange, HoldError, IO_UNIT, NicHold, PacketLayout, PoolExhausted, PoolKind, PoolSpec,
     QuiesceStatus, RefusalReason, RegistrationHold, ReleaseBlocked, Released, RxPosted, SECTOR,
-    SourceRange, SpanError, SubmitRefusal, ValidDeviceGeometry, ValidatedBufferConfig,
+    SingleReach, SourceRange, SpanError, SubmitRefusal, ValidDeviceGeometry, ValidatedBufferConfig,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1241,6 +1243,9 @@ pub use record::{
 pub(crate) use recovery::BLOCK_VERSION as RECOVERY_BLOCK_VERSION;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::LSN_LIMIT;
+pub(crate) use recovery::Labeled;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::SEALED_BLOCK_VERSION as RECOVERY_SEALED_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_tests::{
     ORACLES as CAPTURE_ORACLES, finish as finish_test_capture, mutate as capture_mutate,
@@ -1307,11 +1312,12 @@ pub(crate) use volume::contain;
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
-    AttachError, ControlRefusal, CpuSet, Fenced, GateRefusal, GateStep, GeometryRefusal, Grant,
-    KeyReadError, MAX_CPUS, MAX_READ_AHEAD, PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS,
-    ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecoveryLimits, RecoveryPhase,
-    RecoveryReport, TickConfig, TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume,
-    VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks, WriteProgress,
+    AttachError, Basis, ControlRefusal, CpuSet, Fenced, GateRefusal, GateStep, GeometryRefusal,
+    Grant, KeyReadError, MAX_CPUS, MAX_READ_AHEAD, OpenReason, PhaseReport, RECOVERY_PHASES,
+    RECOVERY_TRANSITIONS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecoveryLimits,
+    RecoveryPhase, RecoveryReport, TickConfig, TickReport, Transition, ValidatedChunk,
+    VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks,
+    WriteProgress,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};

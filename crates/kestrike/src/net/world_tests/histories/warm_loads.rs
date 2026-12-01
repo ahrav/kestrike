@@ -551,7 +551,7 @@ fn staged(world: &mut Mixed<'_, '_, '_>, counter: u32) -> Option<StagedCheckpoin
         capture: counter,
     };
     StagedCheckpoint::new(
-        Crc32c::detect(),
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         &mut warm.possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),

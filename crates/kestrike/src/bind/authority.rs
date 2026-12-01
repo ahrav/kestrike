@@ -1,6 +1,6 @@
 //! Persistent authority preparation under the attachment's owner lock.
 
-use super::{Host, Imds, Mappings, Metadata, OwnerLock};
+use super::{Host, Imds, Mappings, Metadata, NvmeBinding, OwnerLock};
 use crate::failover::admission::{self, AdmissionError, FreshError};
 use crate::failover::assignment::{self, AuthenticatedAssignment};
 use crate::failover::identity::{Incarnation, Key, is_az};
@@ -14,6 +14,9 @@ use std::path::Path;
 #[derive(Debug)]
 pub(crate) struct AttachAuthority {
     pub(crate) record: LocalRecord,
+    /// The mapped device entry of the locked mappings file that the connect is checked against: the admission's read
+    /// for an attach, the restart's own read for a restart.
+    pub(crate) mapped: NvmeBinding,
 }
 impl AttachAuthority {
     pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
@@ -221,7 +224,7 @@ impl OwnerLock {
         key: Key,
         cas: impl FnOnce() -> Result<(), C>,
     ) -> Result<(), FreshError<C>> {
-        let binding = self.binding(host, metadata, assignment)?;
+        let binding = self.binding(host, metadata, assignment)?.0;
         let a = assignment.fields();
         if self.retained_refusal(owner, &binding, a.incarnation)? {
             return Err(AdmissionError::Retained.into());
@@ -268,7 +271,7 @@ impl OwnerLock {
         key: Key,
     ) -> Result<LocalRecord, AdmissionError> {
         let (owner, assignment) = self.assignment()?;
-        let binding = self.binding(host, metadata, &assignment)?;
+        let binding = self.binding(host, metadata, &assignment)?.0;
         let a = assignment.fields();
         if key.incarnation() != a.incarnation {
             return Err(AdmissionError::Key);
@@ -298,7 +301,7 @@ impl OwnerLock {
         host: &Host,
         metadata: &dyn Metadata,
         assignment: &AuthenticatedAssignment,
-    ) -> Result<Binding, AdmissionError> {
+    ) -> Result<(Binding, NvmeBinding), AdmissionError> {
         let (instance, boot) = host.instance_and_boot().ok_or(AdmissionError::Instance)?;
         if metadata
             .get("instance-id")
@@ -313,7 +316,7 @@ impl OwnerLock {
         mappings
             .check_current(&instance, &boot)
             .map_err(|_| AdmissionError::Binding)?;
-        let volume = &mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?.volume;
+        let nvme = mappings.nvme.as_ref().ok_or(AdmissionError::Volume)?;
         let az = || {
             let az = metadata
                 .get("placement/availability-zone")
@@ -324,7 +327,9 @@ impl OwnerLock {
             }
             Ok(az.to_owned())
         };
-        admission::admit(assignment, &instance, az, volume)
+        let reach = crate::storage::device::reach_of(nvme.kind, nvme.pci);
+        admission::admit(assignment, &instance, az, (&nvme.volume, reach))
+            .map(|binding| (binding, nvme.clone()))
     }
     /// `owner` comes from this preparation's directory check, which found the
     /// directory owned by `owner` with mode 0700 and every ancestor of its path
@@ -338,14 +343,14 @@ impl OwnerLock {
         metadata: &dyn Metadata,
         assignment: AuthenticatedAssignment,
     ) -> Result<AttachAuthority, AdmissionError> {
-        let binding = self.binding(host, metadata, &assignment)?;
+        let (binding, mapped) = self.binding(host, metadata, &assignment)?;
         let a = assignment.fields();
         let key = Key::attachment(a.incarnation);
         let record = admission::validate_record(&binding, key, self.read_local(owner)?)?;
         if self.retained_refusal(owner, &binding, a.incarnation)? {
             return Err(AdmissionError::Retained);
         }
-        Ok(AttachAuthority { record })
+        Ok(AttachAuthority { record, mapped })
     }
 }
 

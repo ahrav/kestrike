@@ -2244,3 +2244,69 @@ fn the_stale_counters_do_not_claim_a_timed_out_reports_completion() {
         );
     }
 }
+
+#[test]
+fn the_table_forwards_the_single_reach_statement_and_reads_none_from_a_stopped_driver() {
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 23);
+    assert!(table.single_reach().is_none());
+    let own = crate::failover::assignment_tests::record().pair();
+    control.state_single_reach(own, crate::failover::records::Reach::Instance);
+    assert_eq!(table.single_reach().map(|reach| reach.own()), Some(own));
+    assert_eq!(control.statement_reads(), 2);
+    table.admit_medium(&crate::storage::Fenced::assumed_for(own));
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let token = table.submit_read(buffer, block(0)).unwrap();
+    control.set_quiesce(QuiesceMode::Reset);
+    let mut out = Vec::with_capacity(1);
+    assert_eq!(
+        table.quiesce(&mut out),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    assert!(matches!(out.pop(), Some(Terminal::Quiesced { token: t, .. }) if t == token));
+    assert_eq!(table.report().admission, Admission::Stopped);
+    assert!(table.single_reach().is_none());
+    assert_eq!(
+        control.statement_reads(),
+        2,
+        "a stopped table reads no statement from its driver"
+    );
+    drop((out, table));
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_closed_or_lost_table_reads_no_single_reach_statement_from_its_driver() {
+    let own = crate::failover::assignment_tests::record().pair();
+    for (seed, admission) in [(24, Admission::Closed), (25, Admission::Lost)] {
+        let (arena, _log) = arena();
+        let (mut table, control) = table(&arena, seed);
+        control.state_single_reach(own, crate::failover::records::Reach::Instance);
+        assert_eq!(table.single_reach().map(|reach| reach.own()), Some(own));
+        table.admit_medium(&crate::storage::Fenced::assumed_for(own));
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let buffer = if admission == Admission::Closed {
+            table.close();
+            buffer
+        } else {
+            control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            });
+            refused(table.submit_read(buffer, block(0))).0
+        };
+        assert_eq!(table.report().admission, admission);
+        let before = control.statement_reads();
+        assert!(
+            table.single_reach().is_none(),
+            "{admission:?}: a table that admits no submit forwards no statement"
+        );
+        assert_eq!(
+            control.statement_reads(),
+            before,
+            "{admission:?}: the table reads no statement from its driver"
+        );
+        drop((buffer, table));
+        assert!(arena.release().is_ok());
+    }
+}

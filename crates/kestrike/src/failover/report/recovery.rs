@@ -2,7 +2,7 @@
 //! and end on it, and copies [`RecoveryStatus::recovery`] into the entry's recovery part.
 
 use super::{Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass};
-use crate::failover::{fresh, restart, takeover};
+use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
 use crate::storage::store::StoreError;
 
@@ -193,6 +193,47 @@ impl From<&takeover::Refused> for RecoveryRefusal {
     }
 }
 
+impl RecoveryRefusal {
+    pub(crate) fn of_single_reach(refused: &single_reach::Refused, next: RecoveryNext) -> Self {
+        let (check, store) = single_reach_check(&refused.check);
+        Self {
+            check,
+            next,
+            store: store.map(StoreClass::from),
+            lineage: false,
+        }
+    }
+}
+
+fn single_reach_check(
+    check: &single_reach::SingleReachCheck,
+) -> (RecoveryCheck, Option<&StoreError>) {
+    use RecoveryCheck as R;
+    use single_reach::SingleReachCheck as C;
+    match check {
+        C::Records(error) => (R::Records, Some(error)),
+        C::Deposed => (R::Deposed, None),
+        C::Reach(_) => (R::Records, None),
+        C::Fresh => (R::Fresh, None),
+        C::Restart => (R::Restart, None),
+        C::Volume(_) | C::AttachPending => (R::Volume, None),
+        C::Exhausted(_) => (R::Exhausted, None),
+        C::SuffixOnly => (R::SuffixOnly, None),
+        C::Origin => (R::Origin, None),
+        C::Local(_) => (R::Local, None),
+        C::EnrollRefused(_) => (R::EnrollRefused, None),
+        C::Superseded => (R::Superseded, None),
+        C::Persist(_) => (R::Persist, None),
+        C::EnrollWrite(error) => (R::EnrollWrite, Some(error)),
+        C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) => (R::Driver, None),
+        C::Ready(_) | C::Mint => (R::Ready, None),
+        C::Bump(error) => (R::Bump, Some(error)),
+        C::Confirm(error) => (R::Confirm, Some(error)),
+        C::Named => (R::Named, None),
+        C::Coverage(refused) => (R::Coverage, fence_store(refused)),
+    }
+}
+
 impl From<&fresh::Refused> for RecoveryRefusal {
     fn from(refused: &fresh::Refused) -> Self {
         let next = if refused.flip.is_some() {
@@ -240,6 +281,7 @@ fn restart_check(check: &restart::Check) -> (RecoveryCheck, Option<&StoreError>)
         C::RecordedHolder | C::Lineage(_) => (R::RecordedHolder, None),
         C::Unheld => (R::Unheld, None),
         C::Fresh => (R::Fresh, None),
+        C::Reach(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::SuffixOnly => (R::SuffixOnly, None),
@@ -295,6 +337,7 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Unobserved => (R::Unobserved, None),
         C::Deposed => (R::Deposed, None),
         C::Restart => (R::Restart, None),
+        C::Reach(_) => (R::Records, None),
         C::Volume(_) => (R::Volume, None),
         C::Origin => (R::Origin, None),
         C::Exhausted(_) => (R::Exhausted, None),

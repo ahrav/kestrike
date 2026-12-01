@@ -9,7 +9,8 @@ use super::device::sim::{
     Media, Mode, SimConfig, SimControl, SimDisk, StatusForm, media, sim_attached,
 };
 use super::device::{
-    AttachFacts, BufferArena, BufferConfig, IO_UNIT, Operation, PoolKind, PoolSpec, TransferLimits,
+    AttachFacts, BlockWrite, BufferArena, BufferConfig, IO_UNIT, Operation, PoolKind, PoolSpec,
+    TransferLimits,
 };
 use super::extent::ExtentLocator;
 use super::lease::ExtentLease;
@@ -158,8 +159,13 @@ pub(crate) fn facts(max_transfer: u32) -> AttachFacts {
 
 /// The attach facts of a `capacity`-byte device with 512-byte sectors, a device-wide atomic unit of [`unit`] bytes and a `max_transfer`-byte command limit.
 pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
+    let one_block = ONE_BLOCK.get();
+    let awupf = match one_block {
+        Some(_) => 0,
+        None => u16::try_from(unit() / 512 - 1).expect("a unit of at most BUFFER bytes"),
+    };
     let fields = Fields {
-        awupf: u16::try_from(unit() / 512 - 1).expect("a unit of at most BUFFER bytes"),
+        awupf,
         nsfeat: 0,
         nawupf: 0,
         nabo: 0,
@@ -172,7 +178,34 @@ pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
         },
         ..EBS
     };
-    facts_sized(fields, capacity / 512)
+    AttachFacts {
+        block_write: one_block.unwrap_or(BlockWrite::Atomic),
+        ..facts_sized(fields, capacity / 512)
+    }
+}
+
+thread_local! {
+    static ONE_BLOCK: std::cell::Cell<Option<BlockWrite>> = const { std::cell::Cell::new(None) };
+}
+
+/// While the calling thread holds `OneBlock`, [`facts_for`] reports AWUPF 0 (one 512-byte block), with the held
+/// verdict as the facts' `block_write`; dropping the guard, on return or unwind, returns the thread to its [`unit`]
+/// and the `Atomic` verdict.
+#[must_use = "the facts return to the thread's unit once the guard drops"]
+pub(crate) struct OneBlock(std::marker::PhantomData<*const ()>);
+
+impl OneBlock {
+    pub(crate) fn hold(block_write: BlockWrite) -> Self {
+        assert_eq!(ONE_BLOCK.get(), None, "the one-block facts are held once");
+        ONE_BLOCK.set(Some(block_write));
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl Drop for OneBlock {
+    fn drop(&mut self) {
+        ONE_BLOCK.set(None);
+    }
 }
 
 thread_local! {
@@ -398,13 +431,25 @@ pub(crate) fn attach_shaped<'s, 'a>(
     depth: u16,
     max_transfer: u32,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
+    attach_sized(storage, arena, depth, max_transfer, MEDIA)
+}
+
+/// [`attach_shaped`] over a simulated disk of `capacity` bytes.
+pub(crate) fn attach_sized<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    depth: u16,
+    max_transfer: u32,
+    capacity: u64,
+) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
     let (disk, control) = sim_attached(
         SimConfig {
             queue_depth: u32::from(depth),
+            capacity,
             ..config(7, max_transfer)
         },
-        media(MEDIA),
-        facts(max_transfer),
+        media(capacity),
+        facts_for(capacity, max_transfer),
     );
     let tick = TickConfig {
         submit_burst: u32::from(depth),
@@ -611,7 +656,7 @@ pub(crate) fn decoded_roots(
     store: &Media,
     layout: super::recovery::Layout,
 ) -> [Option<(super::recovery::FormatId, super::recovery::Root)>; 2] {
-    use super::recovery::{Slot, decode};
+    use super::recovery::{Slot, decode_written as decode};
     let unit = layout.unit;
     let media = store.borrow();
     [Slot::A, Slot::B].map(|slot| {

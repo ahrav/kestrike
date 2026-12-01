@@ -146,6 +146,7 @@ pub struct ServingAuthority {
     pub(super) pending_fence: Option<super::fence::Fenced>,
     /// The warm source a restart's or takeover's record names, which the attach moves into its metadata owner.
     pub(super) warm: Option<Box<super::warm::WarmSource>>,
+    pub(super) label: crate::storage::recovery::Labeled,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
     /// The count of trailing pairs of `recorded` that a Report listed under an ended attach's key; the pairs before
@@ -257,8 +258,10 @@ pub struct AuthorityReport {
     pub state: State,
     /// The `(g, a)` of the tenure's session.
     pub tenure: (ShardGeneration, ActivatedEpoch),
-    /// Report age uses the serving clock; a missing Report window, a missing clock reading, or a reading below the last deadline sample yields `None`.
+    /// Report age measures serving-clock time since Report submission. The field is `None` when the serving window is absent or has [`Basis::Record`](super::fence::Basis::Record), or when the serving clock yields no reading or a value below the last deadline sample.
     pub report_age_us: Option<u64>,
+    /// What renews the tenure's serving window; `None` before the fencing boundary.
+    pub basis: Option<super::fence::Basis>,
     /// The heartbeat read age: the time since the tenure's freshness clock last refreshed, on the serving clock, with `None` under the same clock conditions as `report_age_us` or before the first refresh. A sender samples it when it builds each heartbeat, after receiving the heartbeat that heartbeat acknowledges.
     pub freshness_age_us: Option<u64>,
     /// The withdrawal cause [`Machine::cause`](crate::failover::serving::Machine::cause) reports.
@@ -414,6 +417,7 @@ impl ServingAuthority {
             held: false,
             pending_fence: None,
             warm: None,
+            label: crate::storage::recovery::Labeled::Shared,
             recorded: None,
             ended_admitted: 0,
             ended_pairs: Box::new([]),
@@ -458,6 +462,15 @@ impl ServingAuthority {
             ..Self::crossed(bounds, clock, session, fenced, (recorded, ended))
         };
         (authority, fencing)
+    }
+
+    pub(crate) fn labeled(self, label: crate::storage::recovery::Labeled) -> Self {
+        Self { label, ..self }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {
+        self.label
     }
 
     /// Takes the warm source a restart or takeover named, so the attach starts cold.
@@ -627,13 +640,16 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     pub fn authority_report(&self) -> AuthorityReport {
         let a = &self.authority;
         let now = a.reading();
+        let basis = a.machine.basis();
         AuthorityReport {
             state: a.machine.state(),
             tenure: a.machine.tenure(),
             report_age_us: a
                 .machine
                 .window_start()
+                .filter(|_| basis != Some(super::fence::Basis::Record))
                 .and_then(|start| now.map(|now| now.saturating_sub(start))),
+            basis,
             freshness_age_us: now.and_then(|now| a.machine.read_age(now)),
             withdrawal: a.machine.cause(),
             flip: a.machine.flip_request(),
@@ -781,7 +797,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             .is_some_and(|now| self.metadata_admitted(kind, now))
     }
 
-    fn metadata_admitted(&self, kind: serving::MetadataKind, now: u64) -> bool {
+    pub(super) fn metadata_admitted(&self, kind: serving::MetadataKind, now: u64) -> bool {
         let Some(token) = self.serving_token() else {
             return false;
         };
@@ -1159,6 +1175,9 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                     super::fence::succeeded(status, limits.report_bytes())
                 });
             let verdict = match own {
+                Some(_) if limits.is_some() && self.table.single_reach().is_some() => {
+                    Err(super::fence::GateRefusal::Unsupported)
+                }
                 Some(own) => super::fence::judge(succeeded, &parsed, own, &self.authority.bounds),
                 None => Err(super::fence::GateRefusal::AuthorityLost),
             };
@@ -1207,10 +1226,28 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         true
     }
 
-    /// Recovery and restart owners supply tuple-scoped events on this thread.
+    /// A machine that renews its window on shard-record reads takes its renewals through
+    /// [`Self::authority_renewal`], and an [`Event::Refresh`] here updates its withhold alone.
     pub fn authority_event(&mut self, event: Event) -> Outcome {
         self.authority_deadlines();
-        self.authority_apply(event)
+        match event {
+            Event::Refresh { at } if self.authority.machine.renews_on_reads() => {
+                self.authority.machine.refresh_withhold(at)
+            }
+            event => self.authority_apply(event),
+        }
+    }
+
+    pub(crate) fn authority_renewal(&mut self, naming: crate::storage::store::Naming) -> Outcome {
+        self.authority_deadlines();
+        let shared = !naming.single_reach() && self.window_basis() == Some(super::Basis::Record);
+        if !naming.names(self.tenure()) || shared {
+            let state = self.authority.machine.state();
+            return Outcome::Rejected(serving::Rejection::Unsupported { state });
+        }
+        self.authority_apply(Event::Refresh {
+            at: naming.sent_at(),
+        })
     }
 
     #[cfg(test)]

@@ -102,6 +102,44 @@ pub fn connect_restart<'l, N: Native>(
     readied(disk, registration)
 }
 
+/// The single-reach restart's connect: [`SpdkDisk::attach_single_restart`] under `record` and the shard record's
+/// `reach`, then [`ready`], with the obligations of [`connect_restart`].
+///
+/// # Errors
+///
+/// As for [`connect_restart`].
+pub fn connect_single_restart<'l, N: Native>(
+    host: &Host,
+    lock: &'l OwnerLock,
+    registration: &mut ArenaRegistration<'_>,
+    config: SpdkConfig,
+    held: (LocalRecord, crate::failover::records::Reach),
+    limits: ReservationLimits,
+) -> Connected<SpdkDisk<'l, N>> {
+    let disk = attach_or_hold(registration, |registration| {
+        SpdkDisk::attach_single_restart(host, lock, registration, config, held, limits)
+    })
+    .map_err(ConnectError::Attach)?;
+    readied(disk, registration)
+}
+
+/// The single-reach fresh sequence's admission ahead of its bump: the assignment's authentication and the checks of
+/// the local record the fresh path persisted, its instance, mapped volume and zone through `metadata`, as
+/// [`SpdkDisk::attach`] runs them before its connect.
+///
+/// # Errors
+///
+/// `SpdkAttachError::Authority` with the admission's refusal.
+pub fn admit_fresh(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn Metadata,
+) -> Result<(), super::disk::SpdkAttachError> {
+    lock.prepare_authority(host, metadata)
+        .map(drop)
+        .map_err(super::disk::SpdkAttachError::Authority)
+}
+
 /// The fresh first acquisition's connect: [`SpdkDisk::attach`], which authenticates the assignment, reads the local
 /// record the fresh path persisted under `lock` and confirms the instance and availability zone through `metadata`,
 /// then [`ready`]. The fresh path calls it only after its acknowledged `E` bump.

@@ -153,6 +153,12 @@ fn holder_process_entry() {
 /// Starts a process of `executable`, this test executable, that holds
 /// `target` open and marks itself undumpable. Returns it once it reports
 /// holding the target.
+///
+/// The spawn takes no [`spawn_quiet`](super::fixture::spawn_quiet) guard.
+/// Its caller is the only thread of a process forked from the test's, where
+/// the test's fixture stays live for as long as the process runs: the
+/// guard's wait would not end there, and no second thread opens a lock file
+/// for the starting holder to share.
 fn undumpable_holder(executable: &Path, target: &Path) -> Option<Child> {
     let mut holder = Command::new(executable)
         .args(["--exact", HOLDER_ENTRY, "--nocapture", "--test-threads=1"])

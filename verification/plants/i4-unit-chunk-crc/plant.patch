@@ -1,14 +1,14 @@
 diff --git a/crates/kestrike/src/storage/recovery/checkpoint.rs b/crates/kestrike/src/storage/recovery/checkpoint.rs
-index f49fac39..c7cdcc48 100644
+index 8a471727..16fa50d7 100644
 --- a/crates/kestrike/src/storage/recovery/checkpoint.rs
 +++ b/crates/kestrike/src/storage/recovery/checkpoint.rs
-@@ -2058,9 +2058,6 @@ impl Context {
+@@ -2111,9 +2111,6 @@ impl Context {
          let verified = verify_header(self.crc, &self.config, bytes, &expected)
              .map_err(|mismatch| UnitDamage::Header { unit, mismatch })?;
-         let payload = &bytes[self.layout.header_bytes()..];
--        if self.crc.checksum(payload) != verified.chunk_crc(0) {
+         let start = self.layout.header_bytes();
+-        if self.crc.checksum(&bytes[start..]) != verified.chunk_crc(0) {
 -            return Err(UnitDamage::Chunk { unit });
 -        }
-         let u64_at = |at: usize| u64::from_le_bytes(payload[at..at + 8].try_into().unwrap());
-         if unit == 0 {
-             let recorded = u32::from_le_bytes(payload[16..20].try_into().unwrap());
+         let gathered: [u8; UNIT_LEN];
+         let payload = match self.write {
+             BlockWrite::Atomic => &bytes[start..],

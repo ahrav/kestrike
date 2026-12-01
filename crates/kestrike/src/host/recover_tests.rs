@@ -2,7 +2,9 @@ use super::fencer::{Fencer, Release};
 use super::fencer_tests::{commands, connected, fencer_of, shared_table, stop};
 use super::inputs::peers;
 use super::inputs_tests::inputs_of;
-use super::recover::{Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role};
+use super::recover::{
+    Reached, Recovery, Role, Sources, Tenure, fresh_exit, recover, restart_exit, role,
+};
 use super::{Exit, HostGate, Inputs, Refusal, Rerun};
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::Peer;
@@ -20,6 +22,7 @@ use crate::failover::restart::tests::{host as owner_host, shard_record, store, v
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::restart::{self as restart_seq, Check, Local, LocalSource};
 use crate::failover::retire::Target;
+use crate::failover::single_reach::tests::execution_bytes;
 use crate::failover::takeover::tests::{
     b_host, b_pair, c_host, c_pair, holder_of, instance_of, lineage, with_c, with_c_and_b,
 };
@@ -290,13 +293,18 @@ pub(crate) fn restarted_as<'a>(
     ),
     serving: Box<dyn crate::storage::ServingClock>,
 ) -> Recovery<'a, TestPlatform, Reserving> {
-    restarted_over(identity, store.clone(), device, serving)
+    restarted_over(
+        identity,
+        (store.clone(), reached_over(store)),
+        device,
+        serving,
+    )
 }
 
 /// [`restarted_as`] whose store client reaches the store through `store`.
 pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     identity: Identity,
-    store: S,
+    (store, reached): (S, Reached),
     (disk, arena, clock): (
         Reserving,
         &'a BufferArena<TestPlatform>,
@@ -309,7 +317,7 @@ pub(crate) fn restarted_over<'a, S: crate::storage::store::Store>(
     let fencer = fencer_of(disk, identity.pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        Role::Restart,
+        (Role::Restart, reached),
         (&inputs_of(identity.host), &[]),
         Sources {
             client: &mut Client::open(store, MemLog::default()).unwrap(),
@@ -354,7 +362,7 @@ pub(super) fn recovered_on<'a>(
     let fencer = fencer_of(disk, pair, arena, clock);
     recover(
         &HostGate::qualified(),
-        role,
+        (role, reached_over(store)),
         (&inputs(), &[]),
         Sources {
             client: &mut client(store),
@@ -415,13 +423,27 @@ pub(super) fn ended(
     }
 }
 
-fn driver(registry: &Control) -> (Reserving, SimControl) {
+pub(super) fn driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, own(), 1)
 }
 
 /// A driver over `registry` for the fresh path's pair.
 fn fresh_driver(registry: &Control) -> (Reserving, SimControl) {
     super::fencer_tests::host(registry, fresh_tests::own(), 1)
+}
+
+/// The selector the role read's record gives over `store`, read without consuming the store's scheduled arms. A store
+/// whose shard record is absent or fails to decode returns no record to select by, so the selector is
+/// [`Reached::unread`], and the reservation sequence's own first read then reports the store's state.
+pub(crate) fn reached_over(store: &Shared) -> Reached {
+    let stored = store
+        .0
+        .borrow()
+        .current(&Key::Shard(shard()))
+        .and_then(|current| ShardRecord::decode(&current.value).ok());
+    stored.map_or_else(Reached::unread, |record| {
+        Reached::of(&record, execution_bytes())
+    })
 }
 
 /// The pair `role`'s owner issues as over `store`: a fresh role's is the fresh fixture's, and a restart's is the
@@ -708,8 +730,9 @@ fn the_own_register_beside_a_full_table_is_read_through_the_fencer_and_the_arm_c
 /// none of this host's. Each row ends before the bump with Report #1 as the one command and the table unchanged.
 /// Every row admitted refuses `Lineage(Full)`: the host ends `Held` at the step-1 target and the status reads the
 /// recorded-holder check with the next step hold. This host's own pair holding beside admitted rows refuses
-/// `Unobserved` and ends `Held` as well. Nobody holding parks on `Unheld`. An unknown registrant, an
-/// unrecorded holder, an own-host row under another key and a count two above the bound request the flip.
+/// `Unobserved` and ends `Held` as well. Nobody holding parks on `Unheld`. An unknown registrant, beside C's
+/// holding and beside this host's own pair holding, an unrecorded holder, an own-host row under another key and a
+/// count two above the bound request the flip.
 #[test]
 fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_admitted_rows() {
     use crate::failover::evidence::{Pair, Registrant};
@@ -724,7 +747,7 @@ fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_
         fn(&mut Vec<Registrant>),
         (Exit, Option<Class>),
     );
-    let rows: [Row; 7] = [
+    let rows: [Row; 8] = [
         (
             "every row admitted",
             n_reg - 1,
@@ -760,6 +783,17 @@ fn a_table_one_above_the_bound_is_judged_through_the_fencer_and_holds_only_over_
             "an unknown registrant",
             n_reg - 1,
             |rows| rows.last_mut().unwrap().pair = foreign(),
+            (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
+        ),
+        (
+            "the own pair holding beside an unknown registrant",
+            n_reg - 1,
+            |rows| {
+                rows.iter_mut().for_each(|entry| entry.holder = false);
+                rows[0].pair = foreign();
+                let last = rows.last_mut().unwrap();
+                (last.pair, last.holder) = (own(), true);
+            },
             (Exit::Retire(read), Some((RecoveryCheck::NotHolding, flip))),
         ),
         (
@@ -854,7 +888,7 @@ where
     let (mut client, recorder) = traced_client(store);
     let recovery = recover(
         &HostGate::qualified(),
-        role,
+        (role, reached_over(store)),
         (&inputs(), peers),
         Sources {
             client: &mut client,
@@ -1694,5 +1728,211 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
         );
         assert_eq!(exit.parks(), parks, "{check:?}");
         assert!(parks || exit == Exit::Deposed, "{check:?}");
+    }
+}
+
+pub(super) fn owned(fresh: bool) -> (Shared, fresh_tests::Records) {
+    let log = fresh_tests::Log::default();
+    match fresh {
+        true => (
+            fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record()),
+            fresh_tests::records(&log),
+        ),
+        false => (store(shard_record(4), with_c()), restart_local(&log)),
+    }
+}
+
+fn commit_total(store: &Shared) -> usize {
+    let held = store.0.borrow();
+    held.keys().map(|key| held.commit_count(key)).sum()
+}
+
+#[test]
+fn an_owned_single_reach_record_runs_its_single_reach_sequence_which_refuses_a_reserving_fencer_with_no_bump()
+ {
+    use crate::failover::records::{Execution, Reach, TenureBinding};
+    use crate::failover::takeover::tests::rewrite;
+    let bound = TenureBinding {
+        instance: instance_of(owner_host()),
+        execution: Execution::new([7; 8]),
+    };
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let key = Key::Shard(shard());
+    for fresh in [false, true] {
+        for reach in [Reach::Instance, Reach::Attached] {
+            for binding in [None, Some(bound)] {
+                let context = format!("fresh {fresh} {reach:?} bound {}", binding.is_some());
+                let (store, mut local) = owned(fresh);
+                rewrite(&store, |record| ShardRecord {
+                    spare: None,
+                    reach,
+                    binding,
+                    ..record
+                });
+                let stored = store.0.borrow().current(&key).cloned().unwrap();
+                let commits = commit_total(&store);
+                let shard_commits = store.0.borrow().commit_count(&key);
+                let (mut client, recorder) = traced_client(&store);
+                let read = role(&mut client, shard(), inputs().holder()).unwrap();
+                let (registry, pair) = match fresh {
+                    true => (shared_table(Vec::new()), fresh_tests::own()),
+                    false => (own_holds(), own()),
+                };
+                let disk = super::fencer_tests::host(&registry, pair, 1).0;
+                let fencer = fencer_of(disk, pair, &arena, &clock);
+                let recovery = recover(
+                    &HostGate::qualified(),
+                    (read, reached_over(&store)),
+                    (&inputs(), &[]),
+                    Sources {
+                        client: &mut client,
+                        local: &mut local,
+                        plane: &mut fresh_tests::plane(),
+                        refusals: &mut Refusals::default(),
+                    },
+                    fencer,
+                    Box::new(ZeroClock),
+                );
+                let Recovery::Ended(ended) = recovery else {
+                    panic!("{context}: the recovery did not end");
+                };
+                let (role, exit, next) = match fresh {
+                    true => (
+                        Role::Fresh,
+                        Exit::Rerun(Rerun::Unactivated),
+                        RecoveryNext::Restart,
+                    ),
+                    false => (
+                        Role::Restart,
+                        Exit::Held {
+                            recovery: Target::of(&shard_now(&store)),
+                        },
+                        RecoveryNext::Hold,
+                    ),
+                };
+                assert_eq!(read, role, "{context}");
+                assert_eq!(ended.exit, exit, "{context}");
+                assert_eq!(
+                    class_of(ended.refusal),
+                    Some((RecoveryCheck::Driver, next)),
+                    "{context}"
+                );
+                assert!(matches!(ended.device, Release::Unconnected), "{context}");
+                assert_eq!(commands(&registry), Vec::<&str>::new(), "{context}");
+                let keyed = super::wait_tests::keyed(&recorder);
+                assert_eq!(
+                    keyed[..2],
+                    reads_of(inputs().holder().volume)[..],
+                    "{context}"
+                );
+                assert_eq!(
+                    store.0.borrow().commit_count(&key),
+                    shard_commits,
+                    "{context}: no bump"
+                );
+                let volume_writes = usize::from(fresh);
+                assert_eq!(commit_total(&store), commits + volume_writes, "{context}");
+                let now = store.0.borrow().current(&key).cloned().unwrap();
+                assert_eq!(
+                    (now.version, now.value),
+                    (stored.version, stored.value),
+                    "{context}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_owned_records_at_shared_reach_run_their_sequence_to_its_bump() {
+    let arena = arena_with(16, 9);
+    let clock = Ticking::default();
+    let (store, _) = owned(false);
+    let read = role(&mut client(&store), shard(), inputs().holder());
+    assert_eq!(read, Ok(Role::Restart));
+    let registry = own_holds();
+    let restarted = recovered(Role::Restart, &store, driver(&registry).0, &arena, &clock);
+    assert!(matches!(restarted, Recovery::Tenure(_)));
+    assert_eq!(shard_now(&store).attempts, 5);
+    let (store, _) = owned(true);
+    let read = role(&mut client(&store), shard(), inputs().holder());
+    assert_eq!(read, Ok(Role::Fresh));
+    let registry = shared_table(Vec::new());
+    let started = recovered(
+        Role::Fresh,
+        &store,
+        fresh_driver(&registry).0,
+        &arena,
+        &clock,
+    );
+    assert!(!matches!(started, Recovery::Waits));
+    assert_eq!(fresh_tests::shard_now(&store).attempts, 1);
+}
+
+#[test]
+fn a_single_reach_record_keeps_each_role_the_volume_state_gives_ahead_of_the_reach_check() {
+    use crate::failover::records::Reach;
+    use crate::failover::takeover::tests::rewrite;
+    let elsewhere = VolumeId::new("vol-0c").unwrap();
+    let cases = [
+        (volume_id(), VolumeState::Retired, Role::Retired),
+        (volume_id(), VolumeState::Deleted, Role::Retired),
+        (elsewhere, VolumeState::Active, Role::Retired),
+        (elsewhere, VolumeState::Retired, Role::Retired),
+        (elsewhere, VolumeState::Fresh, Role::Unnamed),
+        (elsewhere, VolumeState::Provisioning, Role::Unnamed),
+        (volume_id(), VolumeState::Active, Role::Restart),
+        (volume_id(), VolumeState::Fresh, Role::Restart),
+        (volume_id(), VolumeState::Provisioning, Role::Restart),
+    ];
+    for reach in [Reach::Instance, Reach::Attached] {
+        for attempts in [0, 4] {
+            for (active, state, expected) in cases {
+                let expected = match expected {
+                    Role::Restart if attempts == 0 => Role::Fresh,
+                    other => other,
+                };
+                let held = VolumeRecord { state, ..with_c() };
+                let named = ShardRecord {
+                    active,
+                    ..shard_record(attempts)
+                };
+                let store = store(named, held);
+                rewrite(&store, |record| ShardRecord {
+                    spare: None,
+                    standby: None,
+                    reach,
+                    ..record
+                });
+                let (read, calls) = traced_role(&store, &holder_of(owner_host()));
+                let context = format!("{reach:?} E {attempts} {active:?} {state:?}");
+                assert_eq!(read, Ok(expected), "{context}");
+                assert_eq!(calls, two_reads(), "{context}");
+                let unnamed = match expected {
+                    Role::Restart | Role::Fresh => Role::Unnamed,
+                    other => other,
+                };
+                for other in [b_host(), c_host()] {
+                    let (read, calls) = traced_role(&store, &holder_of(other));
+                    assert_eq!(read, Ok(unnamed), "{context} {other:?}");
+                    assert_eq!(calls, two_reads(), "{context} {other:?}");
+                }
+            }
+            let store = store(shard_record(attempts), with_c());
+            rewrite(&store, |record| ShardRecord {
+                spare: None,
+                standby: Some(c_host()),
+                reach,
+                ..record
+            });
+            let (read, calls) = traced_role(&store, &holder_of(c_host()));
+            assert_eq!(
+                read,
+                Err(StoreError::Codec(CodecError::Field)),
+                "{reach:?} E {attempts}: a single-reach record that names a standby"
+            );
+            assert_eq!(calls, two_reads(), "{reach:?} E {attempts}");
+        }
     }
 }

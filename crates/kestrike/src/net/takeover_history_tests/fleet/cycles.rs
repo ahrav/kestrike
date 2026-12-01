@@ -1172,12 +1172,29 @@ impl Fleet<'_> {
     /// runs, so an episode that fired ahead of it would sample that shard as untouched and then see the read. Each
     /// reconciler whose loop dropped has also started its next incarnation: a drawn crash drops a loop only on a
     /// running reconciler ([`Fleet::crash_reconciler`]), so the next round's episode waits with its boundary for the
-    /// restart. The queues hold what the host loop has yet to run and no tenure's own state: a tenure that named its
-    /// exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it from the live tenures
-    /// (`Fleet::ending`).
+    /// restart. A fresh activation the host loop has yet to run keeps the fleet from rest as a queued process does,
+    /// since it reads and writes its shard's records when it runs: one that is due, a first activation or a retry
+    /// ([`Fleet::fresh_due`]), and one refused for the first time that waits for its retry's turn
+    /// ([`Fleet::fresh_first`]). A cell whose device reads `Device::Lost`, whose operator's release (`Action::Release`)
+    /// has fired and whose record still names the lost volume active keeps the fleet from rest as well: the flip
+    /// writes that shard's record when it runs, so an episode that fired ahead of it would sample the shard as
+    /// untouched and then see the write. The queues hold what the host loop has yet to run and no tenure's own state:
+    /// a tenure that named its exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it
+    /// from the live tenures (`Fleet::ending`).
     pub(super) fn rested(&self) -> bool {
         use super::reconcile::Status::Running;
+        use super::volumes::Device;
         let down = self.reconcilers.iter().any(|actor| actor.status != Running);
+        let released = |at: usize| {
+            let script = self.faults.episodes.iter().zip(&self.faults.fired);
+            let mut fired = script.filter(|(_, fired)| fired.is_some());
+            fired.any(|(episode, _)| episode.action == Action::Release(at))
+        };
+        let unflipped = self.cells.iter().enumerate().any(|(at, cell)| {
+            cell.device == Device::Lost
+                && released(at)
+                && self.record_now(at).active == cell.placement.volume
+        });
         self.faults.healed()
             && self.rises.is_empty()
             && self.restarts.is_empty()
@@ -1187,6 +1204,9 @@ impl Fleet<'_> {
             && self.nominated.is_empty()
             && self.held_witness.is_none()
             && !down
+            && self.fresh_due().is_none()
+            && !self.fresh_first()
+            && !unflipped
     }
 
     /// Whether an episode set for round `at` may fire: in a drawn-cycles run, once the boundary before its round is
@@ -1985,24 +2005,25 @@ fn unwindowed(report: &Report) -> Result<(), String> {
 
 /// The boundary ledger's planted controls over a passing report: a transient at one sample fails by
 /// `CYCLE_TRANSIENT`, storage tables the conservation judge refuses fail by the judge's rule, and an unread pool or
-/// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a round that did not fire, a drawn round
-/// the log lacks and one dropped reconciler loop more than the drawn reconciler crashes read `Unrun(CYCLE_ROUNDS)`,
-/// and an untouched-shards check that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
-/// A hosts' log short of its last episode's firing round misses the rounds witness first in [`witnesses`], which its
-/// control reads alone, since the dependency-fault judgments hold that log to the driver's log of firings and
+/// unreadable tables read `Unrun(CYCLE_UNREAD)`. The witnesses' controls: a drawn round the log lacks and one dropped
+/// reconciler loop more than the drawn reconciler crashes read `Unrun(CYCLE_ROUNDS)`, and an untouched-shards check
+/// that is unrun for a reason other than `NO_OVERLAP` reads `Unrun(CYCLE_UNTOUCHED)`.
+/// A hosts' log whose first episode did not fire and one short of its last episode's firing round each miss the
+/// rounds witness first in [`witnesses`], which their controls read alone, since the dependency-fault judgments hold
+/// that log to the driver's log of firings, and each store and control-plane window to its episode's firing, and
 /// refuse the copy first.
 /// The boundary witness's controls read `Unrun(CYCLE_BOUNDARIES)`: a boundary short of the count, a duplicate
 /// `(round, shard)` sample, a boundary missing one shard's sample, a boundary sampled after its round's episode
-/// fired, a boundary sampled while a fired episode awaited its heal, an entry outside the shape, at a round past the
-/// last boundary or for a shard past the shape's, and a report whose first episodes of rounds one and two fired in
-/// each other's places; on a report that drew a volume loss one more does, the report whose release fired in the
-/// round of its loss. A report short of one shard of the shape with that shard's boundary entries computes no
-/// verdict, since the outcome's other judges index the report's shard list by shard number: its control reads
-/// [`witnesses`] alone, where the boundary witness is the first one the report misses. So do the controls of a
-/// report whose first two drawn rounds fired in one round and of one whose first drawn round of several episodes
-/// fired its first episode a round before its second, which the dependency-fault judgments would refuse first; a
-/// report that drew no round of several episodes plants no such copy. A log short of its last drawn round, with
-/// that round's episodes and the last boundary's record, misses the boundary witness behind the rounds witness.
+/// fired, a boundary sampled while a fired episode awaited its heal, and an entry outside the shape, at a round past
+/// the last boundary or for a shard past the shape's; on a report that drew a volume loss one more does, the report
+/// whose release fired in the round of its loss. A report short of one shard of the shape with that shard's
+/// boundary entries computes no verdict, since the outcome's other judges index the report's shard list by shard
+/// number: its control reads [`witnesses`] alone, where the boundary witness is the first one the report misses. So
+/// do the controls of a report whose first episodes of rounds one and two fired in each other's places, of one whose
+/// first two drawn rounds fired in one round and of one whose first drawn round of several episodes fired its first
+/// episode a round before its second, which the dependency-fault judgments would refuse first; a report that drew
+/// no round of several episodes plants no such copy. A log short of its last drawn round, with that round's episodes
+/// and the last boundary's record, misses the boundary witness behind the rounds witness.
 /// Ten workloads read `Unrun(CYCLE_WORK)`:
 /// one that held no INVALIDATE in any span, sent no GET or published no FILL, one that ran in one span fewer, one
 /// short of its last boundary's round, one that ran a span before the hosts started, a round before its work round or
@@ -2048,23 +2069,13 @@ fn controls(report: &Report) -> Result<(), String> {
             ));
         }
     }
-    // A round that did not fire, a drawn round the log lacks, a dropped reconciler loop beyond the drawn crashes, a
-    // boundary short of the count, an untouched-shards check that read unrun for another reason, a workload short of
-    // a hold or a span, a persistence site credited while no crash window held an INVALIDATE, a crash with no window
-    // and a crash with its window beyond the drawn host crashes each read unrun by their own witness.
+    // Each row of `unreached` alters a copy of the whole report and reads unrun by the witness beside it.
     let whole = |edit: &dyn Fn(&mut Report)| {
         let mut report = report.clone();
         edit(&mut report);
         super::hosts::expected(&report)
     };
     let unreached = [
-        (
-            whole(&|report| {
-                report.hosts.fired[0] = None;
-                report.degraded.firings.retain(|firing| firing.episode != 0);
-            }),
-            CYCLE_ROUNDS,
-        ),
         // The log lacks its last drawn round, with the loop that round dropped when it crashed a reconciler.
         (
             whole(&|report| {
@@ -2119,13 +2130,16 @@ fn controls(report: &Report) -> Result<(), String> {
         ),
         (whole(&|report| report.cycles.work.gets = 0), CYCLE_WORK),
         (whole(&|report| report.cycles.work.fills = 0), CYCLE_WORK),
-        // A span that held no INVALIDATE on a tenure it admits, beside spans whose totals stay positive, and a run
-        // whose held count is above its spans' sum.
+        // A span that held no INVALIDATE on a tenure it admits, in a run whose held count is its spans' sum and
+        // stays positive, so the span's own count alone refuses it; and a run whose held count is above its spans'
+        // sum.
         (
             whole(&|report| {
-                let mut spans = report.cycles.work.by_span.iter_mut();
-                let holding = spans.find(|counts| counts[0] > 0);
-                holding.expect("a span that admits a tenure")[1] = 0;
+                let work = &mut report.cycles.work;
+                let holding = (work.by_span.iter_mut()).find(|counts| counts[0] > 0);
+                let held = &mut holding.expect("a span that admits a tenure")[1];
+                work.held -= std::mem::take(held);
+                assert!(work.held > 0, "a hold in another span");
             }),
             CYCLE_WORK,
         ),
@@ -2253,21 +2267,28 @@ fn controls(report: &Report) -> Result<(), String> {
             "a report short of one shard missed {missed:?} first"
         ));
     }
-    // Reversing the first episodes of rounds one and two preserves each boundary's episode count.
+    // A hosts' log whose first episode did not fire misses the rounds witness first. The control reads the witnesses
+    // alone: the dependency-fault judgments hold that log to the driver's log of firings and each store and
+    // control-plane window to its episode's firing, so on a report whose first episode opened a window they refuse
+    // the copy first, whether or not the copy keeps that episode's firing row.
+    let mut unfired = report.clone();
+    unfired.hosts.fired[0] = None;
+    let missed = first_missed(&unfired);
+    if missed != Some(CYCLE_ROUNDS) {
+        return Err(format!(
+            "a report whose first episode did not fire missed {missed:?} first"
+        ));
+    }
+    // Reversing the first episodes of rounds one and two preserves each boundary's episode count. The control reads
+    // the witnesses alone: a window that either episode opened keeps its round, so the dependency-fault judgments
+    // refuse the copy first, whether or not the copy exchanges the two episodes' firing rows.
     let mut swapped = report.clone();
     let other = report.cycles.kinds[0].0.episodes();
     swapped.hosts.fired.swap(0, other);
-    for firing in &mut swapped.degraded.firings {
-        firing.episode = match firing.episode {
-            0 => other,
-            episode if episode == other => 0,
-            episode => episode,
-        };
-    }
-    let verdict = super::hosts::expected(&swapped);
-    if verdict != Verdict::Unrun(CYCLE_BOUNDARIES) {
+    let missed = first_missed(&swapped);
+    if missed != Some(CYCLE_BOUNDARIES) {
         return Err(format!(
-            "a report with two episodes out of order read {verdict:?}"
+            "a report with two episodes out of order missed {missed:?} first"
         ));
     }
     // A volume loss's release that both logs hold in the round of its loss misses the boundary witness: the release
@@ -2371,10 +2392,8 @@ mod tests {
     /// Root 2 under a drawn set with no kind that crashes a host passes with no crash, no window and no reached site,
     /// since the windows witness holds for a run that drew no host crash, and its controls read their verdicts too:
     /// the crash with no window is planted as one crash more than the windows, a form that changes every report.
-    /// Root 2 is the root of 1 to 8 of that set on which every other planted form reaches its witness; on the other
-    /// seven the dependency-fault judgments refuse an altered copy first. Root 1's report with its crashes, windows
-    /// and reached sites cleared is no run without a host crash: its drawn kinds crash hosts, so it reads the windows
-    /// witness unrun.
+    /// Root 1's report with its crashes, windows and reached sites cleared is no run without a host crash: its drawn
+    /// kinds crash hosts, so it reads the windows witness unrun.
     #[test]
     fn the_boundary_controls_read_their_verdicts_on_a_passing_report_with_no_crash() {
         let report = run_shared(&Config::large(1)).expect("a run inside the limits");
@@ -2422,6 +2441,31 @@ mod tests {
         assert_eq!(quiet.cycles.crashes, 0);
         assert!(quiet.cycles.windows.is_empty() && quiet.cycles.reached.is_empty());
         assert_eq!(controls(&quiet), Ok(()));
+    }
+
+    /// The planted forms of [`controls`] read their verdicts on a passing report whose first or second drawn round
+    /// opens a dependency-fault window. Root 8 of the `large` layout draws a reconciler's store latency in its first
+    /// round, and root 4 a control-plane outage in its second, behind a reconciler's crash. Both pass. The
+    /// dependency-fault judgments hold a window to its episode's firing, so they fail root 8's report with its first
+    /// episode unfired, and root 4's with the first episodes of rounds one and two exchanged, ahead of the copy's
+    /// witness: the controls of the two copies read the witness list alone.
+    #[test]
+    fn the_boundary_controls_read_their_verdicts_where_a_first_round_opens_a_window() {
+        let windows = [(8, 0, Kind::ReconcilerLatency), (4, 1, Kind::PlaneOutage)];
+        let mut read = Vec::new();
+        for (root, round, window) in windows {
+            let report = run_shared(&Config::large(root)).expect("a run inside the limits");
+            assert_eq!(
+                hosts::expected(&report),
+                Verdict::Pass,
+                "{}",
+                report.summary()
+            );
+            let (kind, _) = report.cycles.kinds[round];
+            assert_eq!(kind, window, "root {root} round {round}");
+            read.push(controls(&report));
+        }
+        assert_eq!(read, [Ok(()), Ok(())]);
     }
 
     /// The drawn cycles' credit reads the census verdict and the fence verdict. Root 1 of the `large` layout passes

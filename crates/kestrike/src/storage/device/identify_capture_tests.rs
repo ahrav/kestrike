@@ -2,7 +2,7 @@
 
 use sha2::{Digest, Sha256};
 
-use super::identify::{IdentifyFacts, TransferLimits};
+use super::identify::{BlockWrite, IdentifyFacts, TransferLimits};
 use super::identify_fixture::{
     EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, PCIE_MAX_TRANSFER, SECTORS, facts, facts_sized,
 };
@@ -272,14 +272,14 @@ fn tile_refusal_unit_below_io_unit_refuses_the_area_of_the_nvme_cd01_profile() {
     let units = ACTIVATION_UNIT + 4;
     let one_block = derive(NVME_CD01).expect("the capture derives a profile");
     assert_eq!(
-        Area::new(one_block, units).err(),
+        Area::new(one_block, units, BlockWrite::Atomic).err(),
         Some(AreaRefusal::Layout {
             refusal: TileRefusal::UnitBelowIoUnit,
             unit: 512,
         })
     );
     let whole = derive(HDD_8061).expect("the capture derives a profile");
-    assert_eq!(Area::new(whole, units).err(), None);
+    assert_eq!(Area::new(whole, units, BlockWrite::Atomic).err(), None);
     for (name, fields) in [
         (
             "eight 512-byte blocks",
@@ -303,7 +303,11 @@ fn tile_refusal_unit_below_io_unit_refuses_the_area_of_the_nvme_cd01_profile() {
             4096,
             "{name}"
         );
-        assert_eq!(Area::new(at_floor, units).err(), None, "{name}");
+        assert_eq!(
+            Area::new(at_floor, units, BlockWrite::Atomic).err(),
+            None,
+            "{name}"
+        );
     }
 }
 
