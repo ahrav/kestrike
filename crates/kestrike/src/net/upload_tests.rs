@@ -5685,6 +5685,8 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_supplied_fragment_wakes_the_client_at_once,
     a_zero_byte_upload_publishes_after_its_header_write,
     an_owner_close_during_writes_ends_the_upload_unknown_and_frees_its_slots,
+    an_unknown_upload_frees_a_source_no_device_reads,
+    an_unknown_upload_keeps_its_device_held_source_until_the_device_returns_it,
     an_upload_beyond_the_peer_share_fails_typed,
     an_upload_streams_its_fragments_and_publishes_the_exact_bytes,
     closed_sources_keep_the_arena_until_the_device_returns_them,

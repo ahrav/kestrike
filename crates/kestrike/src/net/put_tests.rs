@@ -6490,6 +6490,8 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact,
     a_fragment_above_the_grant_is_dropped,
     a_fragment_ahead_of_a_frame_a_replay_window_later_is_taken,
+    a_fragment_ahead_of_a_frame_inside_its_replay_window_is_taken,
+    a_fragment_ahead_of_a_get_three_replay_windows_later_is_taken,
     a_freed_command_goes_to_the_over_share_upload_while_no_peer_below_its_share_waits,
     a_freed_write_command_goes_to_the_peer_below_its_share,
     a_full_window_burst_acknowledges_only_the_window,
