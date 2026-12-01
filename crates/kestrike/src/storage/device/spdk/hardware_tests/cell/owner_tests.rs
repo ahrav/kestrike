@@ -27,18 +27,6 @@ impl Scratch {
         ))
     }
 
-    /// A scratch directory under the user's home. The soak store refuses a state directory under an ancestor that others can write, as a shared temporary directory is.
-    pub(crate) fn private() -> Self {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let base = home
-            .filter(|home| home.is_absolute())
-            .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")))
-            .join(".tmp/kestrike-cell-tests");
-        let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
-        super::binding::prepare_state_dir(&base, owner).unwrap();
-        Self(crate::scratch::own_dir(&base, "cell", 0o700))
-    }
-
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.0
     }

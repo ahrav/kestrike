@@ -1,21 +1,47 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::binding::{Check, OwnerLock, Record, admitted_volume, controller_of, moved};
-use super::device::{Sessions, arena, authorities};
-use super::owner::{Cut, KEPT, Opened, Refused, Shape, store_absent};
+use super::device::{Sessions, arena, authorities, drawn};
+use super::measure::{Device, Standing, advanced, as_admitted};
+use super::measure_steps_tests::freed;
+use super::owner::{
+    Cut, KEPT, Opened, Refused, Shape, keep_store, recover_store, remove_store, settle_store,
+    store_absent,
+};
 use super::owner_tests::{Scratch, shape};
 use super::phases::{Bench, Plan, Runner, Stretch, five_phases};
 use super::phases_tests::{TAPE, form, plan};
+use super::record::Binding;
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 use crate::storage::{BufferArena, ServingAuthority};
+
+pub(crate) struct BuildScratch(PathBuf);
+
+impl BuildScratch {
+    pub(crate) fn new() -> Self {
+        let executable = std::env::current_exe().unwrap();
+        let beside = executable.parent().unwrap();
+        Self(crate::scratch::own_dir(beside, "cell-store", 0o700))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for BuildScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn a_mappings_file_with_an_eni_no_volume_or_another_instance_is_refused() {
@@ -254,7 +280,7 @@ fn leftovers(dir: &Path) -> Vec<String> {
 }
 
 /// `stored` writes the sample mappings and an owner file into `scratch`, draws three sessions from its soak store and returns the lock with those sessions.
-fn stored(scratch: &Scratch) -> (OwnerLock, Vec<u64>) {
+fn stored(scratch: &BuildScratch) -> (OwnerLock, Vec<u64>) {
     Record::sample().write(scratch.path());
     let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
     let earlier = numbers(&authorities(&mut lock, 3));
@@ -266,7 +292,7 @@ fn stored(scratch: &Scratch) -> (OwnerLock, Vec<u64>) {
 /// A run draws twice, each time with no store standing, the metadata prefix and the owner file gone and no driver attached: directly behind a zeroing that ran to its end. Each draw starts the sessions of a fresh store, the load's and the restart's opens take sessions of the first draw, the refill's open takes one of the second, and the store that stands behind the run gives the session that follows the second draw's.
 #[test]
 fn each_draw_stands_behind_a_zeroing_that_ran_to_its_end_and_each_open_takes_its_session() {
-    let (plan, scratch) = (plan(), Scratch::private());
+    let (plan, scratch) = (plan(), BuildScratch::new());
     let dir = scratch.path();
     let (mut lock, earlier) = stored(&scratch);
     let tape = Tape::parse(TAPE).unwrap();
@@ -315,7 +341,7 @@ fn each_draw_stands_behind_a_zeroing_that_ran_to_its_end_and_each_open_takes_its
 /// A second zeroing that the clock cuts behind its first write keeps the store, which still gives a session above every session of the run's opens. The next run over the same medium and state directory zeroes first, draws from a fresh store behind that zeroing, and opens cold with no owner file under the first session of that draw.
 #[test]
 fn a_zeroing_cut_before_its_end_keeps_the_store_and_the_next_run_draws_behind_its_own_zeroing() {
-    let (plan, scratch) = (plan(), Scratch::private());
+    let (plan, scratch) = (plan(), BuildScratch::new());
     let dir = scratch.path();
     let (mut lock, earlier) = stored(&scratch);
     let tape = Tape::parse(TAPE).unwrap();
@@ -376,7 +402,7 @@ fn no_mappings(dir: &Path) {
 #[test]
 fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_the_run_where_refused_twice()
  {
-    let (plan, scratch) = (plan(), Scratch::private());
+    let (plan, scratch) = (plan(), BuildScratch::new());
     let dir = scratch.path();
     let (mut lock, earlier) = stored(&scratch);
     let tape = Tape::parse(TAPE).unwrap();
@@ -406,4 +432,102 @@ fn a_refused_draw_behind_a_zeroing_is_drawn_again_from_a_fresh_store_and_cuts_th
     assert_eq!(standings(&bench.draws)[1], behind_zero(1, &[]));
     assert!(bench.zeroed() && store_absent(dir).unwrap());
     assert_eq!(leftovers(dir), Vec::<String>::new());
+}
+
+#[test]
+fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behind_a_zeroing() {
+    let scratch = BuildScratch::new();
+    let state = scratch.path();
+    Record::sample().write(state);
+    let locked = || freed(|| OwnerLock::acquire(state).map_err(|_| "the owner lock".to_owned()));
+    let mut lock = locked().unwrap();
+    assert_eq!(recover_store(state), Ok(()));
+    let sessions = |lock: &mut OwnerLock, count: usize| -> Vec<u64> {
+        let drawn = authorities(lock, count).into_iter();
+        drawn.map(|draw| draw.unwrap().session().get()).collect()
+    };
+    let ahead = sessions(&mut lock, 6);
+    assert!(ahead.windows(2).all(|pair| pair[0] < pair[1]), "{ahead:?}");
+    let last = ahead[5];
+
+    assert_eq!(keep_store(state), Ok(()));
+    assert_eq!(store_absent(state), Ok(true));
+    let fresh = drawn(&mut lock).unwrap();
+    assert!(fresh <= last, "{fresh} {last}");
+    assert_eq!(settle_store(state, true, false), Ok(()));
+    let resumed = drawn(&mut lock).unwrap();
+    assert!(resumed > last, "{resumed} {last}");
+
+    assert_eq!(keep_store(state), Ok(()));
+    assert_eq!(recover_store(state), Ok(()));
+    let recovered = drawn(&mut lock).unwrap();
+    assert!(recovered > resumed, "{recovered} {resumed}");
+
+    let step = ahead[1] - ahead[0];
+    let needed = usize::try_from((recovered - ahead[0]) / step).unwrap() + 2;
+    let tries = usize::try_from(recovered).unwrap().saturating_add(2);
+    assert!(needed <= tries, "{needed} {tries}");
+    assert_eq!(remove_store(state), Ok(()));
+    assert_eq!(store_absent(state), Ok(true));
+    assert_eq!(settle_store(state, false, true), Ok(()));
+    assert!(!advanced(|| drawn(&mut lock), recovered, needed - 1));
+    assert_eq!(remove_store(state), Ok(()));
+    let mut draws = 0;
+    let counted = |lock: &mut OwnerLock, draws: &mut usize| {
+        *draws += 1;
+        drawn(lock)
+    };
+    assert!(advanced(
+        || counted(&mut lock, &mut draws),
+        recovered,
+        tries
+    ));
+    assert_eq!(draws, needed);
+    let next = drawn(&mut lock).unwrap();
+    assert!(next > recovered, "{next} {recovered}");
+    drop(lock);
+
+    let mut lock = locked().unwrap();
+    let reopened = drawn(&mut lock).unwrap();
+    assert!(reopened > next, "{reopened} {next}");
+}
+
+#[test]
+fn a_fresh_bind_is_held_to_the_admitted_serial_controller_and_namespace() {
+    let (held, _) = Record::sample().standing(Check::Current).unwrap();
+    let whole = controller_of(&held, (held.nsid(), held.capacity()));
+    let admitted = Device {
+        serial: held.serial().to_owned(),
+        namespace: whole.namespace().to_owned(),
+        size: held.capacity(),
+        step: Binding::Bind,
+        bound: None,
+        resolved: Some(whole),
+        boot: super::binding::BOOT.to_owned(),
+    };
+    assert_eq!(as_admitted(&admitted, held.clone()), Ok(held.clone()));
+
+    let why = "bind: the bound volume is not the admitted controller and namespace";
+    let refusal = Err((why.to_owned(), Standing::Unrestored));
+    let elsewhere = moved(&held, "0000:00:1e.0");
+    assert_eq!(as_admitted(&admitted, elsewhere), refusal);
+    let renumbered = (held.nsid() + 1, held.capacity());
+    let resized = (held.nsid(), held.capacity() + 4096);
+    for (nsid, capacity) in [renumbered, resized] {
+        let other = Device {
+            resolved: Some(controller_of(&held, (nsid, capacity))),
+            ..admitted.clone()
+        };
+        assert_eq!(as_admitted(&other, held.clone()), refusal);
+    }
+    let renamed = Device {
+        serial: "vol0123456789abcdef1".to_owned(),
+        ..admitted.clone()
+    };
+    assert_eq!(as_admitted(&renamed, held.clone()), refusal);
+    let unresolved = Device {
+        resolved: None,
+        ..admitted
+    };
+    assert_eq!(as_admitted(&unresolved, held), refusal);
 }

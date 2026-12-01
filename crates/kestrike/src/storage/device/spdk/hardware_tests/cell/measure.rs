@@ -290,7 +290,49 @@ pub(crate) fn fits(bytes: u64, size: u64) -> bool {
         .is_some_and(|end| end <= size)
 }
 
-pub(crate) fn claimed(state: &Path, line: &str) -> io::Result<bool> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unclaimed {
+    Refused(String),
+    Left(String),
+}
+
+impl Unclaimed {
+    pub(crate) fn why(&self) -> &str {
+        match self {
+            Unclaimed::Refused(why) | Unclaimed::Left(why) => why,
+        }
+    }
+}
+
+pub(crate) fn claim_kind(
+    linked: io::Result<()>,
+    sync: impl FnOnce() -> io::Result<()>,
+    unlink: impl FnOnce() -> io::Result<()>,
+) -> Result<bool, Unclaimed> {
+    let name = super::record::IDENTITY;
+    match linked {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(Unclaimed::Refused(error.to_string())),
+    }
+    let Err(unsynced) = sync() else {
+        return Ok(true);
+    };
+    let absent = match unlink() {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    };
+    Err(match absent {
+        true => Unclaimed::Refused(format!(
+            "{name} was linked, unsynced and removed again: {unsynced}"
+        )),
+        false => Unclaimed::Left(format!(
+            "{name} was linked, unsynced and left in place: {unsynced}"
+        )),
+    })
+}
+
+pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
     let name = super::record::IDENTITY;
     let (process, ticks) = (std::process::id(), clock_us().unwrap_or(0));
     let staged = state.join(format!(".{name}.{process}.{ticks}.claim"));
@@ -298,31 +340,21 @@ pub(crate) fn claimed(state: &Path, line: &str) -> io::Result<bool> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&staged)?;
+        .open(&staged)
+        .map_err(|error| Unclaimed::Refused(error.to_string()))?;
     let linked = file
         .write_all(line.as_bytes())
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::hard_link(&staged, state.join(name)));
     let _ = fs::remove_file(&staged);
-    match linked {
-        Ok(()) => state::sync_directory(state)
-            .map(|()| true)
-            .map_err(|error| {
-                let kept = match fs::remove_file(state.join(name)) {
-                    Ok(()) => "removed again",
-                    Err(_) => "left in place",
-                };
-                io::Error::new(
-                    error.kind(),
-                    format!("{name} was linked, unsynced and {kept}: {error}"),
-                )
-            }),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
-    }
+    claim_kind(
+        linked,
+        || state::sync_directory(state),
+        || fs::remove_file(state.join(name)),
+    )
 }
 
-pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), String> {
+pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Unclaimed> {
     admitted_by(state, line, step, || claimed(state, line))
 }
 
@@ -330,24 +362,31 @@ pub(crate) fn admitted_by(
     state: &Path,
     line: &str,
     step: Binding,
-    claim: impl FnOnce() -> io::Result<bool>,
-) -> Result<(), String> {
-    let failed = |error: io::Error| format!("KESTRIKE_CELL_STATE: {error}");
+    claim: impl FnOnce() -> Result<bool, Unclaimed>,
+) -> Result<(), Unclaimed> {
+    let stated = |why: String| Unclaimed::Refused(format!("KESTRIKE_CELL_STATE: {why}"));
+    let failed = |error: io::Error| stated(error.to_string());
     let synced = || state::sync_directory(state).map_err(failed);
     let held = || state::read_bounded(state, super::record::IDENTITY, line.len()).map_err(failed);
-    let other = || Err("the state directory is of another run, cycle, size or device".to_owned());
+    let other = || {
+        let why = "the state directory is of another run, cycle, size or device";
+        Err(Unclaimed::Refused(why.to_owned()))
+    };
     match held()? {
         Some(held) if held == line.as_bytes() => synced(),
         Some(_) => other(),
         None if step == Binding::Reuse => {
-            Err("the state directory holds a bound volume and no identity record".to_owned())
+            let why = "the state directory holds a bound volume and no identity record";
+            Err(Unclaimed::Refused(why.to_owned()))
         }
-        None => match claim().map_err(failed)? {
-            true => Ok(()),
-            false => match held()? {
+        None => match claim() {
+            Ok(true) => Ok(()),
+            Ok(false) => match held()? {
                 Some(held) if held == line.as_bytes() => synced(),
                 _ => other(),
             },
+            Err(Unclaimed::Refused(why)) => Err(stated(why)),
+            Err(left) => Err(left),
         },
     }
 }
@@ -378,11 +417,26 @@ pub(crate) fn settled(state: &Path, owner: u32) -> Result<(), String> {
         .map_err(|error| format!("KESTRIKE_CELL_STATE: {error}"))
 }
 
+pub(crate) struct Admitted {
+    pub(crate) device: Device,
+    pub(crate) lock: OwnerLock,
+    pub(crate) left: Option<String>,
+}
+
 pub(crate) fn admit(
     inputs: &Inputs,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
-) -> Result<(Device, OwnerLock), String> {
+) -> Result<Admitted, String> {
+    admit_by(inputs, owner, probe, claimed)
+}
+
+pub(crate) fn admit_by(
+    inputs: &Inputs,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+    claim: impl FnOnce(&Path, &str) -> Result<bool, Unclaimed>,
+) -> Result<Admitted, String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     state_rule(&inputs.state, owner).map_err(stated)?;
     let lock = OwnerLock::acquire(&inputs.state)
@@ -392,8 +446,29 @@ pub(crate) fn admit(
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     let line = identity(inputs, &device.serial, &device.namespace);
-    admitted(&inputs.state, &line, device.step)?;
-    Ok((device, lock))
+    let claim = || claim(&inputs.state, &line);
+    let left = match admitted_by(&inputs.state, &line, device.step, claim) {
+        Ok(()) => None,
+        Err(Unclaimed::Left(why)) => Some(why),
+        Err(Unclaimed::Refused(why)) => return Err(why),
+    };
+    Ok(Admitted { device, lock, left })
+}
+
+pub(crate) const IDENTITY_UNSYNCED: &str = "identity-unsynced";
+
+pub(crate) fn begun(
+    state: &Path,
+    device: &Device,
+    left: Option<String>,
+) -> Result<(), (String, Standing)> {
+    let standing = standing_of(device.step);
+    let retired = retired(state, &device.boot);
+    match (left, retired) {
+        (None, retired) => retired.map_err(|why| (why, standing)),
+        (Some(left), Ok(())) => Err((format!("{IDENTITY_UNSYNCED}: {left}"), standing)),
+        (Some(left), Err(why)) => Err((format!("{IDENTITY_UNSYNCED}: {left}; {why}"), standing)),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,7 +565,25 @@ pub(crate) fn bind(
         (format!("{step}: {}", unbound.why), standing)
     })?;
     let unrecorded = || ("bind: no volume recorded".to_owned(), Standing::Unrestored);
-    bound.ok_or_else(unrecorded)
+    as_admitted(device, bound.ok_or_else(unrecorded)?)
+}
+
+pub(crate) fn as_admitted(
+    device: &Device,
+    bound: Recorded,
+) -> Result<Recorded, (String, Standing)> {
+    let same = |admitted: &Resolved| {
+        bound.serial() == device.serial
+            && admitted.bdf() == bound.bdf()
+            && admitted.same_namespace(&bound)
+    };
+    match device.resolved.as_ref().is_some_and(same) {
+        true => Ok(bound),
+        false => {
+            let why = "bind: the bound volume is not the admitted controller and namespace";
+            Err((why.to_owned(), Standing::Unrestored))
+        }
+    }
 }
 
 pub(crate) fn timely(
@@ -516,6 +609,7 @@ fn standing_of(step: Binding) -> Standing {
 }
 
 pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), String> {
+    marked(state, boot)?;
     match early {
         true => mark(state, boot).map_err(|error| {
             let _ = state::remove(state, UNSTOPPED);
@@ -1034,7 +1128,6 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
-    (plan.shape.layout()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     let tools = tools_of(&inputs)?;
@@ -1088,10 +1181,11 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    let (device, lock) = match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {
-        Ok(admitted) => admitted,
-        Err(reason) => return usage(&reason),
-    };
+    let Admitted { device, lock, left } =
+        match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {
+            Ok(admitted) => admitted,
+            Err(reason) => return usage(&reason),
+        };
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: Some(executable_sha256),
@@ -1122,8 +1216,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         released,
         teardown,
         unstopped,
-    } = match retired(&inputs.state, &device.boot)
-        .map_err(|why| (why, standing_of(device.step)))
+    } = match begun(&inputs.state, &device, left)
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
             let tools = runnable(&tools, device.step)?;
