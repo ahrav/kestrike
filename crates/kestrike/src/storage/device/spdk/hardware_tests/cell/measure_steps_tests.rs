@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use super::binding::{Host, OwnerLock, Record};
 use super::inputs::Inputs;
 use super::measure::{
-    Device, Stopped, admit, admitted, admitted_by, advanced, attribute_within, awaited, checked,
-    claimed, cleared, concluded, custody_begun, custody_ended, device as probed, finished, load_of,
-    mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
-    published, read_label, redrawn, retired, sealed, sealed_by, settled, shed, shown_attribute,
-    staged, stale_step,
+    Device, Standing, Stopped, admit, admitted, admitted_by, advanced, attribute_within, awaited,
+    checked, claimed, cleared, concluded, custody_begun, custody_ended, device as probed, finished,
+    handed_back, load_of, mark, marked, node_entry, node_serial, outside_run, persisted,
+    persisted_by, pinned, placed, published, read_label, redrawn, retired, runnable, sealed,
+    sealed_by, settled, shed, shown_attribute, staged, stale_step,
 };
 use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
 use super::owner::Refused;
@@ -352,6 +352,54 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
     assert!(!scratch.path().join("words").exists());
 }
 
+/// A refused tools image reads as a refused step ahead of the bind: its name with the standing the admitted step leaves, then exit 1, no measure and a record whose `cut` names the step and whose `tools_sha256` is null.
+#[test]
+fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measure() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let why = "the tools image: memfd_create: Unsupported".to_owned();
+    let refused: Result<super::tools::Tools, String> = Err(why.clone());
+    let standings = [
+        (Binding::Bind, Standing::None),
+        (Binding::Reuse, Standing::Unrestored),
+        (Binding::RemoveThenBind, Standing::Stale),
+        (Binding::Refuse, Standing::Stale),
+    ];
+    for (step, standing) in standings {
+        let named = runnable(&refused, step).err();
+        assert_eq!(named, Some((why.clone(), standing)));
+    }
+    let held = Ok(sh());
+    let kept = runnable(&held, Binding::Bind)
+        .ok()
+        .map(|tools| tools.sha256());
+    assert_eq!(kept, held.as_ref().ok().map(|tools| tools.sha256()));
+
+    let unbound = handed_back(Standing::None, || panic!("a release with no bind"));
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let unpinned = super::record::Provenance {
+        tools_sha256: None,
+        samples_sha256: None,
+        ..provenance()
+    };
+    let end = ended(
+        (&inputs, "made"),
+        Err(why.clone()),
+        unbound,
+        unstarted,
+        unpinned,
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], why.as_str());
+    assert!(end.record["tools_sha256"].is_null());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut out), 1);
+    drop(lock);
+    let printed = String::from_utf8(out).unwrap();
+    assert!(printed.starts_with("\nRECORD {") && !printed.contains("MEASURE"));
+}
+
 #[test]
 fn an_unproven_driver_stop_skips_the_release_and_tells_the_operator_to_reboot() {
     let scratch = Scratch::new();
@@ -563,7 +611,10 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
-        (read.tools.sha256(), read.executable_sha256),
+        (
+            read.tools.as_ref().unwrap().sha256(),
+            read.executable_sha256
+        ),
         (shell.as_str(), own)
     );
     assert_eq!(read.inputs.tools, Path::new("/bin/sh"));

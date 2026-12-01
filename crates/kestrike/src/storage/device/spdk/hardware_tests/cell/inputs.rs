@@ -37,9 +37,9 @@ Required variables:
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path: a regular file, its last name no symbolic link
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
-  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable, an absolute path: a build with both
-                             `measure-tape tape` and `measure-judge samples`; the judge first runs behind
-                             the phases and the release
+  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable of at most 1 GiB, an absolute path:
+                             a build with both `measure-tape tape` and `measure-judge samples`; the judge
+                             first runs behind the phases and the release
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
@@ -51,10 +51,14 @@ or where rates.concurrency times the largest record of a class with a weight is 
 the owner's bound on the bytes of the fills in flight.
 The tape's rows stay in memory for the five phases at 48 bytes a row: at most 4.5 GiB where the load,
 open and saturation sections each hold 2^25 rows. The tape's text is read a line at a time.
+The tools binary is copied once, ahead of the bind, into a memory file that the kernel seals against every
+write. Both tools run from that copy, and RECORD's tools_sha256 is the copy's digest. A file at
+KESTRIKE_CELL_TOOLS that reads other bytes behind a tool's run ends that step.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU. A run the controller ends at its limit
 there is a killed owner: reboot the host before the next bind. A run whose RECORD holds `unstopped` ended with a
 driver's stop unproven and the device still bound: reboot the host before the next bind.
-Exit 0: every phase ran and the judge exited 0. Exit 1: the bind or the tape was refused, a phase was cut,
+Exit 0: every phase ran and the judge exited 0. Exit 1: the kernel refused the sealed copy of the tools binary,
+the bind or the tape was refused, a phase was cut,
 an open or the release was refused, the teardown left a driver or the environment standing, the limit passed,
 the judge exited otherwise, or the record did not sync; no MEASURE line. Exit 1 also where a line of
 standard output was refused: the lines ahead of it stand and cell-record holds the run's outcome.

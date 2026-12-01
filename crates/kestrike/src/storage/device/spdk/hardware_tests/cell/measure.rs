@@ -20,7 +20,7 @@ use super::record::{Binding, Ended, Provenance, Released, ended, identity};
 use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
-use super::tools::{MEASURES, TAPE, Tools, judged, sha256_of, sha256_through, taped};
+use super::tools::{MEASURES, TAPE, Tools, Unpinned, judged, sha256_of, sha256_through, taped};
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -31,6 +31,7 @@ const OPENS: usize = 3;
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
 const UNSTOPPED: &str = "cell-unstopped";
+const TOOLS: &str = "KESTRIKE_CELL_TOOLS";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 
@@ -979,9 +980,20 @@ pub(crate) fn persisted_by(
     found.iter().try_for_each(|holder| sync(holder))
 }
 
-/// `pinned` opens the tools binary once and takes its digest through that descriptor. `inputs.tools` keeps the operator's path.
+/// `pinned` opens the tools binary once and pins its sealed image; `inputs.tools` keeps the operator's path. `Err` reads `KESTRIKE_CELL_TOOLS` where the path holds no executable ELF file, and names the refused step where the image was refused.
 pub(crate) fn pinned(inputs: &Inputs) -> Result<Tools, String> {
-    Tools::pinned(&inputs.tools).ok_or_else(|| "KESTRIKE_CELL_TOOLS".to_owned())
+    Tools::pinned(&inputs.tools).map_err(|unpinned| match unpinned {
+        Unpinned::File => TOOLS.to_owned(),
+        Unpinned::Image(refused) => refused,
+    })
+}
+
+/// `runnable` returns the pinned tools of a run, or the image's refusal with the standing that `step` leaves where no bind was tried.
+pub(crate) fn runnable(
+    tools: &Result<Tools, String>,
+    step: Binding,
+) -> Result<&Tools, (String, Standing)> {
+    (tools.as_ref()).map_err(|refused| (refused.clone(), standing_of(step)))
 }
 
 pub(crate) struct Checked {
@@ -989,7 +1001,8 @@ pub(crate) struct Checked {
     pub(crate) workload: Workload,
     pub(crate) plan: Plan,
     pub(crate) executable_sha256: String,
-    pub(crate) tools: Tools,
+    /// `Err` names the step of the sealed image that was refused.
+    pub(crate) tools: Result<Tools, String>,
     bytes: Vec<u8>,
     limit_us: u64,
 }
@@ -1068,7 +1081,10 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     (plan.shape.layout()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    let tools = pinned(&inputs)?;
+    let tools = match pinned(&inputs) {
+        Err(usage) if usage == TOOLS => return Err(usage),
+        tools => tools,
+    };
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());
     }
@@ -1126,7 +1142,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: Some(executable_sha256),
-        tools_sha256: Some(tools.sha256().to_owned()),
+        tools_sha256: (tools.as_ref().ok()).map(|tools| tools.sha256().to_owned()),
         workload_sha256: workload_sha256.clone(),
         wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),
         samples_sha256: None,
@@ -1157,13 +1173,15 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         .map_err(|why| (why, standing_of(device.step)))
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
+            let tools = runnable(&tools, device.step)?;
             let manifest = approved(&manifest, device.step)?;
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
-            bind(&device, manifest, &binder, lock, clock, &inputs)
+            let binding = bind(&device, manifest, &binder, lock, clock, &inputs)?;
+            Ok((binding, tools))
         }) {
-        Ok(binding) => {
+        Ok((binding, tools)) => {
             let tape = taped(
-                (&inputs, &tools),
+                (&inputs, tools),
                 (&workload.kind, &workload_sha256),
                 (workload.tape_rows(), workload.tape_bytes()),
                 (&mut now, limit_us),
@@ -1207,7 +1225,8 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     let mut after = clock_us;
     let judge = || {
         let judge = || {
-            let judging = (&inputs, &tools);
+            let tools = tools.as_ref().map_err(Clone::clone)?;
+            let judging = (&inputs, tools);
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
             let same = tools.unchanged();
             if same.is_err() {
