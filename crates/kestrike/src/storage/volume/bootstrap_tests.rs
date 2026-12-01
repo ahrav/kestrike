@@ -366,8 +366,8 @@ fn format_refuses_and_writes_nothing_unless_both_slots_decode_invalid() {
 
 /// FOREIGN-FORMAT at the cold probe: a whole root of version `0x8003` in slot A beside an invalid slot B refuses
 /// `ForeignFormat` naming slot A and that version, and the same root with its version field damaged, which leaves its
-/// crc unmatched, refuses `Unsupported`; each writes nothing, a format request refuses with the outcome, and the media
-/// is unchanged.
+/// crc unmatched, refuses `Unsupported`; each reads slot A's block and slot B's and nothing else, writes nothing, a
+/// format request refuses with the outcome, and the media is unchanged.
 #[test]
 fn a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_refuses_unsupported()
 {
@@ -401,6 +401,11 @@ fn a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_re
         let mut volume = attach(&storage, &arena, disk);
         assert_eq!(run(&mut volume, &control), refused);
         assert_eq!(volume.format(), Err(refused));
+        assert_eq!(
+            read_starts(&control),
+            [0, 4096],
+            "{refused:?}: the two root probes alone"
+        );
         assert!(writes(&control).is_empty(), "{refused:?}");
         assert!(*store.borrow() == before, "{refused:?} left the media");
     }

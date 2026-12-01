@@ -37,6 +37,12 @@ const READERS: usize = 2;
 /// block and running the thread.
 const EXIT_PAUSE: Duration = Duration::from_millis(1);
 
+/// The time `output` waits behind a cancel for its readers to end. A reader in its poll leaves at the
+/// cancel. A read and the close of a stream each take the pipe's lock in the kernel, which a process
+/// with a copy of the stream's write end holds across a write that stalls; a reader that waits for
+/// that lock past `LEAVE` can outlive `output`.
+const LEAVE: Duration = Duration::from_secs(2);
+
 /// `argv` follows `aws` on the command line; `retry` controls whether the AWS CLI applies its own
 /// retries.
 #[derive(Clone, Copy)]
@@ -58,8 +64,9 @@ pub struct CallFailed {
 /// How a call failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// For example, [`launch`] uses `NoAnswer` when [`environ::check`] rejects `env`, and [`output`]
-    /// uses it when `command.spawn()` fails.
+    /// The call reports `NoAnswer` for a refusal before the start, a failed start, a failed setup of
+    /// its readers, the cut, a failed wait or read, a reader that panicked, and output other than
+    /// UTF-8. The text is the reason that follows `gave no answer: ` in the call's sentence.
     NoAnswer(String),
     /// The child exited other than 0. `code` is negative for a child a signal ended, and `tail` is the
     /// last 400 characters of its standard error, stripped of Python's whitespace.
@@ -171,12 +178,18 @@ fn run(
 /// `output` checks the disposition once at entry.
 ///
 /// Invariant: `output` returns with every reader thread it started joined and with its ends of the
-/// child's two pipes and of the cancel pipe closed. Once the child has started, `output` makes the
-/// cancel pipe and sets its two read ends of the child's pipes non-blocking. Each reader polls its
-/// stream beside the cancel pipe's read end and leaves once `output` cancels, whatever its stream does.
-/// The cut, a raised signal and a failed wait cancel, and `output` then joins both readers, so the join
-/// ends even if a descendant holds a stream open. `output` targets only the child, so the descendant
-/// can keep running. Once all copies of the stream's read end close, the descendant's next write fails.
+/// child's two pipes and of the cancel pipe closed, but for a reader held in the kernel for two
+/// seconds behind a cancel. Once the child has started, `output` makes the cancel pipe and sets its
+/// two read ends of the child's pipes non-blocking. Each reader polls its stream beside the cancel
+/// pipe's read end and leaves its poll once `output` cancels, whatever its stream does. The cut, a
+/// raised signal and a failed wait cancel, and `output` then waits up to two seconds (`LEAVE`) on the
+/// monotonic clock for both readers to close their streams and count themselves finished. Once both
+/// are counted it joins them, which waits for each thread's exit. Otherwise it returns without a
+/// join, and a failure says that a reader did not end; an interruption carries its signal alone. A
+/// reader left behind owns its buffer, its stream's read end and a handle of the cancel pipe's read
+/// end, and closes them when it ends. `output` targets only the child, so a descendant that holds a
+/// stream can keep running. Once all copies of the stream's read end close, the descendant's next
+/// write fails.
 ///
 /// # Errors
 ///
@@ -185,7 +198,9 @@ fn run(
 /// pipe or configure a stream's read end. If cancel-pipe creation or non-blocking setup fails, `output`
 /// attempts to kill the child and then calls `wait` even if `kill` fails. [`Ended::Failed`] also
 /// reports a reader thread, a wait or a read that fails, output other than UTF-8, the cut, or an exit
-/// other than 0.
+/// other than 0. Where the cancel pipe, a stream's setup or a reader thread's start fails, `output`
+/// closes each read end that no reader holds on the calling thread, ahead of the kill. That close
+/// takes the pipe's lock and can wait with no bound for a writer that stalls while holding it.
 pub fn output(
     record: &mut Record<'_>,
     mut command: Command,
@@ -230,8 +245,9 @@ pub fn output(
         Ok(err) => err,
         Err(error) => {
             let stopped = stop(&mut child, &mut cancel);
-            let _ = out.join();
-            return Err(no_answer(&unstopped(error, stopped)));
+            let reason = unstopped(error, stopped);
+            let joined = join_within([out], &finished, Instant::now);
+            return Err(no_answer(&unjoined(reason, joined)));
         }
     };
     let waited = wait(
@@ -243,17 +259,15 @@ pub fn output(
         cut,
         Instant::now,
     );
-    if waited.is_err() {
-        cancel.close();
-    }
-    let (out, err) = (out.join(), err.join());
-    let status = waited.map_err(|end| match end {
-        Waited::Raised(raised) => Ended::Interrupted(raised),
-        Waited::Cut(stopped) => {
-            no_answer(&unstopped(format_args!("timed out after {cut:?}"), stopped))
+    let status = match waited {
+        Ok(status) => status,
+        Err(end) => {
+            cancel.close();
+            let readers = [out, err];
+            return Err(unanswered(end, readers, &finished, argv, cut, Instant::now));
         }
-        Waited::Failed(error) => no_answer(&error),
-    })?;
+    };
+    let (out, err) = (out.join(), err.join());
     let stdout = decoded(out).map_err(|error| no_answer(&error))?;
     let stderr = decoded(err).map_err(|error| no_answer(&error))?;
     let code = returncode(status);
@@ -276,6 +290,58 @@ fn unstopped(reason: impl fmt::Display, stopped: io::Result<()>) -> String {
         Ok(()) => reason.to_string(),
         Err(error) => format!("{reason}, and the child was not stopped: {error}"),
     }
+}
+
+/// `unanswered` builds the wait error for `output` behind the cancel. It calls [`join_within`] with
+/// the clock `now`. If that returns false, the timeout or wait-failure message reports a reader that
+/// did not end. An interruption carries its signal alone.
+fn unanswered(
+    end: Waited,
+    readers: [Reader; READERS],
+    finished: &Finished,
+    argv: &[&str],
+    cut: Duration,
+    now: impl FnMut() -> Instant,
+) -> Ended {
+    let joined = join_within(readers, finished, now);
+    let reason = match end {
+        Waited::Raised(raised) => return Ended::Interrupted(raised),
+        Waited::Cut(stopped) => unstopped(format_args!("timed out after {cut:?}"), stopped),
+        Waited::Failed(error) => error.to_string(),
+    };
+    Ended::Failed(CallFailed::no_answer(argv, unjoined(reason, joined)))
+}
+
+/// Waits behind a cancel until `finished` counts every one of `readers`, joins them and returns true.
+/// Each turn reads the clock `now` and then the count. It returns false, with no join, when a reader
+/// is uncounted at a look that follows a reading of [`LEAVE`] or more past the first; dropping the
+/// handles lets that reader end by itself. The bound covers the wait for the count, which each reader
+/// adds to once its stream is closed; the joins behind a full count wait for each thread's exit.
+fn join_within<const N: usize>(
+    readers: [Reader; N],
+    finished: &Finished,
+    mut now: impl FnMut() -> Instant,
+) -> bool {
+    let begun = now();
+    loop {
+        let rest = LEAVE.saturating_sub(now().saturating_duration_since(begun));
+        let seen = finished.count();
+        if seen >= N {
+            readers.into_iter().for_each(|reader| drop(reader.join()));
+            return true;
+        }
+        if rest.is_zero() {
+            return false;
+        }
+        finished.wait(seen, rest);
+    }
+}
+
+fn unjoined(reason: String, joined: bool) -> String {
+    if joined {
+        return reason;
+    }
+    format!("{reason}, and a reader of the child's output did not end within {LEAVE:?}")
 }
 
 /// `program` selects the executable; the child receives `aws` as `argv[0]`. `command` uses the first
@@ -366,8 +432,9 @@ impl Finished {
 }
 
 /// Counts its reader as finished when the reader's thread drops it, at a return and at a panic alike.
-/// The thread drops it after the value it returns is whole, so a counted reader has read its stream's
-/// end, failed, panicked, or observed cancellation.
+/// The thread drops it after the value it returns is whole and its stream is closed, so a counted
+/// reader has read its stream's end, failed, panicked, or observed cancellation, and holds its stream
+/// no longer.
 struct Notice(Arc<Finished>);
 
 impl Drop for Notice {
@@ -433,8 +500,8 @@ fn block(finished: usize, left: Duration) -> Duration {
     left.min(pause)
 }
 
-/// `stop` attempts to send SIGKILL to an unreaped child, closes `cancel`, which ends both readers, and
-/// waits for the child. `child.wait()` can block indefinitely.
+/// `stop` attempts to send SIGKILL to an unreaped child, closes `cancel`, at which a reader in its
+/// poll leaves, and waits for the child. `child.wait()` can block indefinitely.
 fn stop(child: &mut Child, cancel: &mut Cancel) -> io::Result<()> {
     let killed = child.kill();
     cancel.close();
@@ -475,15 +542,19 @@ impl Cancel {
 /// A thread that reads `stream` to its end. Before each read it blocks until the stream has bytes or
 /// its end to give or `cancelled` reports the call's cancel; from the cancel on the thread returns no
 /// bytes and drops the stream, which closes it. A read that would block, as on a non-blocking stream
-/// whose poll reported bytes that the read does not find, leads back to the poll. The thread counts
-/// itself in `finished` when it ends.
+/// whose poll reported bytes that the read does not find, leads back to the poll. The thread closes
+/// its stream and then counts itself in `finished`, at each of its ends.
 fn read_all(
-    mut stream: impl Read + AsFd + Send + 'static,
+    stream: impl Read + AsFd + Send + 'static,
     cancelled: Arc<PipeReader>,
     finished: Arc<Finished>,
 ) -> io::Result<Reader> {
     thread::Builder::new().spawn(move || {
         let _notice = Notice(finished);
+        // Locals drop in reverse order of declaration, at a return and at an unwind alike, so this
+        // binding closes the stream ahead of the notice above. `join_within` joins a counted reader
+        // with no bound and rests on that order.
+        let mut stream = stream;
         let mut bytes = Vec::new();
         let mut buffer = [0; 8192];
         while readable(stream.as_fd(), cancelled.as_fd())? {

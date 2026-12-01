@@ -11,7 +11,7 @@ mod cell;
 mod constants;
 mod documents;
 mod generator;
-mod judgment;
+pub(crate) mod judgment;
 mod number;
 pub(crate) mod parse;
 mod qualification;
@@ -23,6 +23,7 @@ mod safety;
 pub(crate) mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
+mod tree;
 
 pub use admission::{Admitted, Lane, admit};
 pub use binding::{Bound, bound_samples};
@@ -46,3 +47,4 @@ pub use statistics::{
     Arm, Run, Sample, Stratum, arm_stats, hit_latencies, lag_us, latency_us, microseconds, ms,
     quantile, routed, wait_us,
 };
+pub use tree::{TREE_DEPTH, TREE_ENTRIES, plain_tree};

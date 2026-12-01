@@ -105,7 +105,8 @@ coded!(IdentityError:
 );
 coded!(SpdkAttachError:
     Config, Authority(error), ExtendedReportUnsupported, ReservationLimits, Mappings, Stale, AlreadyAttached,
-    DeviceLock(error), Connect, Identity(part: fields), Limits(error), Geometry, Capture, Qpair, HostIdMismatch,
+    DeviceLock(error), OverflowUser(refusal: fields), Connect, Identity(part: fields), Limits(error), Geometry,
+    Capture, Qpair, HostIdMismatch,
     HostIdUnconfirmed(failure), KernelBinding, Unsupplied [..]
 );
 coded!(AttachError:

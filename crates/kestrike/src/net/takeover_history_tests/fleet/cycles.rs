@@ -1150,12 +1150,16 @@ impl Fleet<'_> {
             return Ok(());
         }
         // A boundary samples the fleet at rest. Until then the host loop heals the fired episodes and runs the queued
-        // owner processes on its turns, and the round's episode waits for the sample (`Fleet::bounded`).
-        if !self.rested() {
+        // owner processes on its turns, and the round's episode waits for the sample (`Fleet::bounded`). A tenure
+        // that named its exit and waits for the turn that tears it down (`Fleet::ending`) is not at rest either: the
+        // teardown queues its process's next incarnation, which reads the shard's records, and the sample would
+        // read the tables of an owner about to close. The drain's turns can leave such a tenure behind, once the GET
+        // its teardown waited for has settled.
+        if !self.rested() || self.ending(live) {
             return Ok(());
         }
         self.drain(live)?;
-        if !self.rested() {
+        if !self.rested() || self.ending(live) {
             return Ok(());
         }
         self.sample_boundary(live);
@@ -1168,7 +1172,12 @@ impl Fleet<'_> {
     /// runs, so an episode that fired ahead of it would sample that shard as untouched and then see the read. Each
     /// reconciler whose loop dropped has also started its next incarnation: a drawn crash drops a loop only on a
     /// running reconciler ([`Fleet::crash_reconciler`]), so the next round's episode waits with its boundary for the
-    /// restart.
+    /// restart. A fresh activation the host loop has yet to run keeps the fleet from rest as a queued process does,
+    /// since it reads and writes its shard's records when it runs: one that is due, a first activation or a retry
+    /// ([`Fleet::fresh_due`]), and one refused for the first time that waits for its retry's turn
+    /// ([`Fleet::fresh_first`]). The queues hold what the host loop has yet to run and no tenure's own state: a tenure
+    /// that named its exit and waits for its teardown is in none of them, and [`Fleet::boundary`] reads it from the
+    /// live tenures (`Fleet::ending`).
     pub(super) fn rested(&self) -> bool {
         use super::reconcile::Status::Running;
         let down = self.reconcilers.iter().any(|actor| actor.status != Running);
@@ -1181,6 +1190,8 @@ impl Fleet<'_> {
             && self.nominated.is_empty()
             && self.held_witness.is_none()
             && !down
+            && self.fresh_due().is_none()
+            && !self.fresh_first()
     }
 
     /// Whether an episode set for round `at` may fire: in a drawn-cycles run, once the boundary before its round is
@@ -1469,8 +1480,10 @@ pub(crate) fn discovery(roots: std::ops::RangeInclusive<u64>) -> Result<Vec<Stri
 /// When a run stops, ends without credit pass or replays to another report: the count of such runs, each with its
 /// root and its reason, the run lines so far and the report lines of the first of them that ended with a report; a
 /// stopped run has none. The first passing run's report returns the error of [`controls`], which refuses a report
-/// with no boundary sample and a planted form that reads otherwise than its own, each passing run's report the
-/// error of [`unwindowed`], and a census that refuses the runs returns its refusal.
+/// with no boundary sample and a planted form that reads otherwise than its own, and each passing run's report the
+/// error of [`unwindowed`]; either error is followed by the count of the runs that failed ahead of that report,
+/// each with its root and its reason, when there are any. No run to judge, with `configs` empty, is an error, and
+/// a census that refuses the runs returns its refusal.
 pub(crate) fn discover(configs: impl Iterator<Item = Config>) -> Result<Vec<String>, String> {
     discover_by(configs, replay)
 }
@@ -1512,10 +1525,18 @@ pub(crate) fn discover_by(
             first.get_or_insert_with(|| report.lines().join("\n"));
             continue;
         }
-        if reports.is_empty() {
-            controls(&report)?;
+        let checked = if reports.is_empty() {
+            controls(&report)
+        } else {
+            Ok(())
+        };
+        if let Err(why) = checked.and_then(|()| unwindowed(&report)) {
+            if failed.is_empty() {
+                return Err(why);
+            }
+            let count = failed.len();
+            return Err(format!("{why}\n{count} runs failed: {}", failed.join("; ")));
         }
-        unwindowed(&report)?;
         reports.push(Ran {
             identity: report.identity,
             reached: report.cycles.reached,
@@ -1534,6 +1555,9 @@ pub(crate) fn discover_by(
             failed.join("; "),
             lines.join("\n")
         ));
+    }
+    if reports.is_empty() {
+        return Err("no run to judge".to_owned());
     }
     let rows =
         census(&reports).map_err(|refused| format!("the census refused the runs: {refused:?}"))?;
@@ -2100,13 +2124,16 @@ fn controls(report: &Report) -> Result<(), String> {
         ),
         (whole(&|report| report.cycles.work.gets = 0), CYCLE_WORK),
         (whole(&|report| report.cycles.work.fills = 0), CYCLE_WORK),
-        // A span that held no INVALIDATE on a tenure it admits, beside spans whose totals stay positive, and a run
-        // whose held count is above its spans' sum.
+        // A span that held no INVALIDATE on a tenure it admits, in a run whose held count is its spans' sum and
+        // stays positive, so the span's own count alone refuses it; and a run whose held count is above its spans'
+        // sum.
         (
             whole(&|report| {
-                let mut spans = report.cycles.work.by_span.iter_mut();
-                let holding = spans.find(|counts| counts[0] > 0);
-                holding.expect("a span that admits a tenure")[1] = 0;
+                let work = &mut report.cycles.work;
+                let holding = (work.by_span.iter_mut()).find(|counts| counts[0] > 0);
+                let held = &mut holding.expect("a span that admits a tenure")[1];
+                work.held -= std::mem::take(held);
+                assert!(work.held > 0, "a hold in another span");
             }),
             CYCLE_WORK,
         ),
@@ -2344,7 +2371,7 @@ fn controls(report: &Report) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{hosts, run_shared};
+    use super::super::{Verdicts, hosts, oracles, run_shared};
     use super::*;
 
     /// The planted forms of [`controls`] read their verdicts on a passing report that crashed hosts and on one that
@@ -2403,6 +2430,62 @@ mod tests {
         assert_eq!(quiet.cycles.crashes, 0);
         assert!(quiet.cycles.windows.is_empty() && quiet.cycles.reached.is_empty());
         assert_eq!(controls(&quiet), Ok(()));
+    }
+
+    /// The drawn cycles' credit reads the census verdict and the fence verdict. Root 1 of the `large` layout passes
+    /// both and earns credit. Its report with the census left unrun, for no reservation or for a zone whose census
+    /// never covered its named standbys, has that verdict as its credit, and so has its report with the fence check
+    /// left unrun for no admission. The untouched-shards verdict stays out of the credit: its witness admits the one
+    /// unrun reading of a request that no recovery overlapped, and the report that reads so keeps its credit.
+    #[test]
+    fn a_drawn_cycles_report_with_the_census_or_the_fence_check_unrun_earns_no_credit() {
+        let report = run_shared(&Config::large(1)).expect("a run inside the limits");
+        assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+        let credit = |edit: &dyn Fn(&mut Verdicts)| {
+            let mut report = report.clone();
+            edit(&mut report.verdicts);
+            report.credit()
+        };
+        for why in [oracles::NO_RESERVATION, oracles::NO_COVERAGE] {
+            let unrun = Verdict::Unrun(why);
+            let judged = credit(&|verdicts| verdicts.census = Some(Verdict::Unrun(why)));
+            assert_eq!(judged, unrun, "a census left unrun");
+        }
+        let unrun = Verdict::Unrun(oracles::NO_ADMISSION);
+        let judged =
+            credit(&|verdicts| verdicts.fenced = Some(Verdict::Unrun(oracles::NO_ADMISSION)));
+        assert_eq!(judged, unrun, "a fence check left unrun");
+        let judged = credit(&|verdicts| verdicts.untouched = Verdict::Unrun(oracles::NO_OVERLAP));
+        assert_eq!(judged, Verdict::Pass, "a request no recovery overlapped");
+    }
+
+    /// A drawn-cycles run whose loops reserved no census slot earns no credit. Root 1 of the `large` layout under
+    /// host restarts alone loses no host, so no loop names a standby after boot: the run reaches every witness of
+    /// the cycles, every other verdict passes, and the census verdict, unrun for no reservation, is its credit.
+    #[test]
+    fn a_drawn_cycles_run_that_reserved_no_census_slot_earns_no_credit() {
+        let config = Config {
+            drawn: Kinds(0).with(Kind::Restart),
+            ..Config::large(1)
+        };
+        let report = run(&config).expect("a run inside the limits");
+        let restarted = |(kind, _): &Drawn| *kind == Kind::Restart;
+        assert!(report.cycles.kinds.iter().all(restarted), "restarts alone");
+        assert_eq!(report.recon.reservations, 0);
+        assert_eq!(
+            hosts::expected(&report),
+            Verdict::Pass,
+            "{}",
+            report.summary()
+        );
+        let unreserved = Verdict::Unrun(oracles::NO_RESERVATION);
+        for (name, verdict) in report.verdicts.named() {
+            match name {
+                "census cap" => assert_eq!(*verdict, unreserved),
+                _ => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            }
+        }
+        assert_eq!(report.credit(), unreserved, "{}", report.summary());
     }
 
     /// The device-error witness follows the draw in both directions. Root 1 of the `large` layout draws no window of
