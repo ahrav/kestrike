@@ -59,7 +59,7 @@
     "crates/kestrike/src/storage/recovery/persisted.rs": "c7b67ab8335afb965879550bda669b555251eac319b52e8594d1d251aa5425ee",
     "crates/kestrike/src/storage/recovery/durable.rs": "5486d2e43a56949e47c1e588fd756af56122baab247148e38f24540d1ac979b9",
     "crates/kestrike/src/storage/release.rs": "8698356bec442bd28f912016ed50ae33a8fd95f1bb5b09cbcdbb7fe1e0e3e009",
-    "crates/kestrike/src/storage/volume/checkpoint.rs": "1f7cd5c5a70b2fe77d2d123aa6a3c2db71665a54d80cb119abc9580da1655a2b",
+    "crates/kestrike/src/storage/volume/checkpoint.rs": "8021c025b574ea33fa17c3e262905498eb91d86517607d89b0cf0d2577f27113",
     "crates/kestrike/src/storage/portable/expiry.rs": "99ff6b7a4e4a1a638a7f7e9e95fe1629d47d6171c3d92cf4dca6efee4582a960",
     "crates/kestrike/src/storage/coverage/step.rs": "109e128e1595098041fadba8a086ff271f63604a0cf4d13592b7267bbded42d5",
     "crates/kestrike/src/storage/coverage/epochs.rs": "da316e314f580612ddc0f5355c6e63ccffccdf18fb3b4bee7fcf23663419e911",
