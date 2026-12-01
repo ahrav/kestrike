@@ -1195,6 +1195,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let refused = match load.verdict {
             Err(refusal) => Some(refusal),
             Ok(()) if unread || !load.suffix.unread.is_empty() => Some(LoadRefusal::Unreadable),
+            Ok(()) if !load.suffix.other.is_empty() => Some(LoadRefusal::OtherEncoding),
             Ok(()) if !load.installable() => Some(LoadRefusal::StaleWrite),
             Ok(()) if lost => Some(LoadRefusal::StaleWrite),
             Ok(()) if load.slot_withheld > 0 || !load.suffix.withheld.is_empty() => {
@@ -1294,7 +1295,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let gate = super::fence::Fenced::assumed();
         match &self.metadata.phase {
             Phase::Gate { .. } => self.authority.pending_fence = Some(gate),
-            Phase::ProbeA if self.metadata.commands.iter().all(Option::is_none) => {
+            Phase::ProbeA
+                if self.metadata.commands.iter().all(Option::is_none)
+                    && self.metadata.wider.is_none() =>
+            {
                 self.metadata.fenced = Some(gate);
             }
             _ => return Err(()),
@@ -1316,7 +1320,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return self.end(MetadataOutcome::MetadataFailed);
         };
         let reader = SlotReader::with_read_len(
-            self.crc,
+            (self.crc, self.metadata.area.block_write()),
             &source.layout,
             source.shard,
             (source.named, source.cut, source.ancestry.as_slice()),

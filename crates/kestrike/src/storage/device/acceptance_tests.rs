@@ -4,7 +4,7 @@ use super::acceptance::{
 };
 use std::mem::offset_of;
 
-use super::identify::{AttachFacts, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
+use super::identify::{AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot};
 use super::identify_fixture::{EBS, Fields, HDD_8061, HDD_CD02, NVME_CD01, facts};
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::DeviceKind;
@@ -64,6 +64,7 @@ fn form(kind: DeviceKind, fields: Fields) -> DeviceAcceptance {
 const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMechanism);
 const ACCEPTED_S1: SupplyVerdict = ACCEPTED[0];
 const ACCEPTED_S2: SupplyVerdict = ACCEPTED[1];
+const SEALED: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::Sealed);
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
@@ -519,7 +520,7 @@ fn local_under(
 }
 
 #[test]
-fn the_s2_floor_alone_leaves_a_full_local_row_unsupplied() {
+fn the_sealed_rule_alone_changes_s2_of_a_full_local_row_below_4096_bytes() {
     let row = [
         Some(Mechanism::CompletionWithoutVolatileCache),
         Some(Mechanism::IdentifyAtomicUnit),
@@ -536,20 +537,19 @@ fn the_s2_floor_alone_leaves_a_full_local_row_unsupplied() {
     for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
         let record = local_under(kind, row, &below);
         let mut expected = accepted;
-        expected[1] = NO_MECHANISM;
+        expected[1] = SEALED;
         assert_eq!(record.verdicts(), expected, "{kind}");
-        assert!(record.unsupplied(), "{kind}");
+        assert!(!record.unsupplied(), "{kind}");
+        assert_eq!(record.block_write(), BlockWrite::Sealed, "{kind}");
         let record = local_under(kind, row, &at_floor);
         assert_eq!(record.verdicts(), accepted, "{kind}");
         assert!(!record.unsupplied(), "{kind}");
+        assert_eq!(record.block_write(), BlockWrite::Atomic, "{kind}");
     }
 }
 
-/// On `nvme` and `hdd` a derived unit below 4096 bytes reads `NoMechanism`
-/// on S2; `ebs` accepts S2 for the same units, and a record of a local kind
-/// stays unsupplied.
 #[test]
-fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_s2() {
+fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4096_bytes() {
     let derive = |refusal| SupplyVerdict::Refused(SupplyRefusal::Derive(refusal));
     let cached = derive(DeriveRefusal::Ineligible(
         ProfileRefusal::VolatileWriteCache,
@@ -596,7 +596,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
             "nvme cd01: one 512-byte block",
             facts(NVME_CD01),
             Some((1, UnitSource::OneBlock)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -607,7 +607,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..NVME_CD01
             }),
             Some((4, UnitSource::Standard)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -618,7 +618,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..NVME_CD01
             }),
             Some((4, UnitSource::Standard)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -630,7 +630,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..NVME_CD01
             }),
             Some((4, UnitSource::Standard)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -641,7 +641,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 ..HDD_8061
             }),
             Some((7, UnitSource::Vendor)),
-            [ACCEPTED_S1, NO_MECHANISM],
+            [ACCEPTED_S1, SEALED],
             [ACCEPTED_S1, ACCEPTED_S2],
         ),
         (
@@ -716,6 +716,15 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_a_4096_byte_floor_on_
                 }
             };
             assert_eq!(record.verdicts(), expected, "{name} on {kind}");
+            assert_eq!(
+                record.block_write() == BlockWrite::Sealed,
+                expected[1] == SEALED,
+                "{name} on {kind}"
+            );
+            assert!(
+                kind != DeviceKind::Ebs || record.block_write() == BlockWrite::Atomic,
+                "{name}: ebs never reads Sealed"
+            );
             assert_eq!(
                 record.unsupplied(),
                 kind != DeviceKind::Ebs,
@@ -1030,4 +1039,51 @@ fn the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism(
         ),
         "{row}"
     );
+}
+
+#[test]
+fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
+    for (kind, fields, expected) in [
+        (DeviceKind::Nvme, NVME_CD01, BlockWrite::Sealed),
+        (DeviceKind::Hdd, NVME_CD01, BlockWrite::Sealed),
+        (DeviceKind::Ebs, NVME_CD01, BlockWrite::Atomic),
+        (DeviceKind::Hdd, HDD_8061, BlockWrite::Atomic),
+        (DeviceKind::Hdd, HDD_CD02, BlockWrite::Atomic),
+    ] {
+        for held in [BlockWrite::Atomic, BlockWrite::Sealed] {
+            let mut given = facts(fields);
+            given.block_write = held;
+            let (returned, record) = DeviceAcceptance::form_over(
+                kind,
+                "0000:00:1f.0".to_owned(),
+                "Amazon Elastic Block Store".to_owned(),
+                (0x1d0f, 0x8061),
+                given.clone(),
+                true,
+            );
+            assert_eq!(returned.block_write, expected, "{kind}");
+            assert_eq!(record.block_write(), expected, "{kind}");
+            given.block_write = expected;
+            assert_eq!(returned, given, "{kind}: every other fact stands");
+        }
+    }
+}
+
+#[test]
+fn no_sealed_verdict_kind_attaches_so_the_recovery_block_writes_the_atomic_root_alone() {
+    use crate::failover::rollout::{Family, FormatSet};
+    let below = facts(NVME_CD01);
+    for kind in KINDS {
+        let record = record(kind, &below, true);
+        let sealed = record.block_write() == BlockWrite::Sealed;
+        assert!(
+            !(sealed && (attaches_kind(kind) || !record.unsupplied())),
+            "{kind} attaches under the sealed verdict, so this build originates a sealed root"
+        );
+    }
+    let versions = FormatSet::current().versions(Family::RecoveryBlock);
+    let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
+    let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
+    assert_eq!(versions.reads, (atomic, sealed));
+    assert_eq!(versions.writes, (atomic, atomic));
 }

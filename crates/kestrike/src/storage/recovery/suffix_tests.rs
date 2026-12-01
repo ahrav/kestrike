@@ -19,6 +19,7 @@ use super::durable::{LSN_LIMIT, NO_RECORD, UNSTAGED, position, reusable};
 use super::suffix::*;
 use super::{JournalHold, JournalWords, PARKED_EPOCH};
 use crate::failover::records::{Layout, Suffix};
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::Crc32c;
 use crate::storage::seeded::SplitMix64;
@@ -958,6 +959,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
         // The suffix-only replay and each checkpoint entry's patch fate compose the batch replay's entries; the ghost's
         // check runs first, so a planted defect it catches reports the ghost's property.
         let (live, _, patch) = super::delta_replay::patch(
+            crate::storage::device::BlockWrite::Atomic,
             reader,
             (&layout(blocks), &super::delta_replay_tests::limits()),
             cut,
@@ -1566,4 +1568,72 @@ fn the_backlog_counts_blocks_not_yet_durable_and_ages_from_the_oldest() {
         backlog(0, Some(0)),
         "every block durable"
     );
+}
+
+fn sealed_log(reserved: u64) -> SuffixLog {
+    let mut log = SuffixLog::default();
+    log.seals(BlockWrite::Sealed);
+    let suffix = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: reserved,
+    };
+    let identity = (Crc32c::detect(), shard());
+    assert!(log.open(identity, (LIMITS, &layout(8)), suffix, 0));
+    log
+}
+
+#[test]
+fn a_sealed_log_keeps_its_verdict_across_a_close_and_a_retry_encodes_the_same_bytes() {
+    let mut log = sealed_log(4);
+    log.append(0, &insert(0, 0)).unwrap();
+    log.seal_cut();
+    let (lsn, first) = take(&mut log).expect("the sealed block");
+    let expected = block(lsn);
+    let verifies = |write, unit: &[u8]| {
+        super::delta::verifies(Crc32c::detect(), write, expected, SESSION, unit)
+    };
+    assert!(verifies(BlockWrite::Sealed, &first[..]));
+    assert!(!verifies(BlockWrite::Atomic, &first[..]));
+    log.failed(lsn);
+    log.close();
+    log.seals(BlockWrite::Atomic);
+    assert_eq!(log.block_write(), BlockWrite::Sealed);
+    let (again, retry) = take(&mut log).expect("the block stays queued");
+    assert_eq!(again, lsn);
+    assert!(retry == first, "the retry encodes the same bytes");
+    log.written(lsn);
+    log.seals(BlockWrite::Atomic);
+    assert_eq!(log.block_write(), BlockWrite::Sealed);
+}
+
+#[test]
+fn a_record_that_fills_one_atomic_block_spans_two_sealed_blocks_and_is_admitted_by_the_reserved_end()
+ {
+    let bodies = |extents: usize| {
+        let record = Record::Insert(wide(0, 0, extents));
+        let len = record.body().unwrap().1.len();
+        let mut atomic = opened((LIMITS, 8), (0, 1), 0);
+        let mut sealed = sealed_log(1);
+        (len, atomic.append(0, &record), sealed.append(0, &record))
+    };
+    let admitted: Vec<_> = (460..=480).map(bodies).collect();
+    let fits = |len: usize, room: usize| len <= room - 26;
+    for (len, atomic, sealed) in &admitted {
+        assert_eq!(atomic.is_ok(), fits(*len, 3980), "{len}: {atomic:?}");
+        assert_eq!(sealed.is_ok(), fits(*len, 3868), "{len}: {sealed:?}");
+    }
+    let split = |ok: bool, sealed_ok: bool| {
+        (admitted.iter())
+            .any(|(_, atomic, sealed)| atomic.is_ok() == ok && sealed.is_ok() == sealed_ok)
+    };
+    assert!(split(true, true) && split(true, false), "{admitted:?}");
+    let mut wide_sealed = sealed_log(2);
+    let (len, _, refused) = admitted.iter().find(|row| row.2.is_err()).unwrap();
+    assert_eq!(*refused, Err(SuffixRefusal::Reserved), "{len}");
+    let record = Record::Insert(wide(0, 0, 480));
+    wide_sealed.append(0, &record).unwrap();
+    wide_sealed.seal_cut();
+    assert_eq!(wide_sealed.head(), 2, "the record spans two sealed blocks");
 }

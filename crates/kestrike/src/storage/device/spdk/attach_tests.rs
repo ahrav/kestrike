@@ -927,7 +927,12 @@ fn local_verdicts(recorded: &Recorded) -> [SupplyVerdict; 4] {
     )));
     match (recorded.kind, recorded.pci) {
         (DeviceKind::Ebs, _) => ACCEPTED,
-        (DeviceKind::Nvme, (0x1d0f, 0xcd01)) => [durable, NO_MECHANISM, SINGLE_REACH, NO_MECHANISM],
+        (DeviceKind::Nvme, (0x1d0f, 0xcd01)) => [
+            durable,
+            SupplyVerdict::Accepted(Mechanism::Sealed),
+            SINGLE_REACH,
+            NO_MECHANISM,
+        ],
         (DeviceKind::Hdd, (0x1d0f, 0xcd02)) => [cached, cached, SINGLE_REACH, NO_MECHANISM],
         (DeviceKind::Hdd, (0x1d0f, 0x8061)) => [durable, ACCEPTED[1], SINGLE_REACH, NO_MECHANISM],
         (kind, pci) => panic!("{kind} on {pci:04x?} is no recorded row"),
@@ -965,6 +970,7 @@ fn local_cases() -> [Local; 7] {
         share_fits,
     };
     let (durable, atomic) = (ACCEPTED[0], ACCEPTED[1]);
+    let sealed = SupplyVerdict::Accepted(Mechanism::Sealed);
     let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
         ProfileRefusal::VolatileWriteCache,
     )));
@@ -975,7 +981,7 @@ fn local_cases() -> [Local; 7] {
             registrants: 2048,
             report_bytes: 131_200,
             ownership: reads(false, false, false),
-            verdicts: [durable, NO_MECHANISM, SINGLE_REACH, NO_MECHANISM],
+            verdicts: [durable, sealed, SINGLE_REACH, NO_MECHANISM],
         },
         Local {
             name: "nvme cd01 with one 4096-byte block",

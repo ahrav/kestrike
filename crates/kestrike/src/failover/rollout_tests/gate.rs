@@ -397,7 +397,10 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         ),
         (
             Family::RecoveryBlock,
-            one(crate::storage::RECOVERY_BLOCK_VERSION.into()),
+            (
+                crate::storage::RECOVERY_BLOCK_VERSION.into(),
+                crate::storage::RECOVERY_SEALED_VERSION.into(),
+            ),
         ),
         (
             Family::Watermark,
@@ -424,15 +427,16 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
     for (at, (family, range)) in expected.into_iter().enumerate() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
-        let reads = match family {
-            Family::VolumeRecord => (range.0, u32::from(records::STAMP_VERSION)),
-            _ => range,
-        };
         let writes = match family {
+            Family::RecoveryBlock => one(crate::storage::RECOVERY_BLOCK_VERSION.into()),
             Family::ShardRecord => (
                 u32::from(records::SHARD_VERSION),
                 u32::from(records::STANDBY_VERSION),
             ),
+            _ => range,
+        };
+        let reads = match family {
+            Family::VolumeRecord => (range.0, u32::from(records::STAMP_VERSION)),
             _ => range,
         };
         assert_eq!(

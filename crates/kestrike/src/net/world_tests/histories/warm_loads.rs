@@ -179,18 +179,18 @@ const BOUNDS: SuffixBounds = SuffixBounds {
 /// The hypothesis the judgment's captured and activate rows cite: the warm
 /// relaunch from the published checkpoint.
 const EVIDENCE: Hypothesis = Hypothesis("warm-relaunch");
-const CUT: CutId = CutId(9);
+pub(super) const CUT: CutId = CutId(9);
 /// The length of each published key's body, in bytes.
-const BODY: u64 = 1000;
+pub(super) const BODY: u64 = 1000;
 
 pub(super) const ADMITTED: &str = "the volume admits the warm layout";
 const KEY_1: &str = "key 1 has a resident slot";
-const KEY_2: &str = "key 2 published";
-const KEY_3: &str = "key 3 published";
+pub(super) const KEY_2: &str = "key 2 published";
+pub(super) const KEY_3: &str = "key 3 published";
 pub(super) const PASS_STARTED: &str = "a capture pass started";
 pub(super) const PASS_PUBLISHED: &str = "the capture pass published";
 pub(super) const SUFFIX_OPENED: &str = "the tenure's suffix opened";
-const SUFFIX_LANDED: &str = "every suffix block landed";
+pub(super) const SUFFIX_LANDED: &str = "every suffix block landed";
 const AFTER_DRAIN: &str = "the start after the drain refused Drained";
 const ATTEMPT_ENDED: &str = "the attempted pass ended";
 const UNMARKED_STARTED: &str = "a pass started with the drain unmarked";
@@ -198,16 +198,16 @@ const UNMARKED_PUBLISHED: &str = "the pass after the drain published";
 const JOIN_UNMARKED: &str = "the fill's mark on the pass was cleared";
 const RACED_PUBLISHED: &str = "the pass the fill raced published";
 pub(super) const OWNER_CLOSED: &str = "the first tenure's owner closed";
-const RELAUNCHED: &str = "owner relaunched warm";
-const LOADED_OPEN: &str = "the warm load ended Open";
-const LOOKED_UP: &str = "each published key was looked up";
+pub(super) const RELAUNCHED: &str = "owner relaunched warm";
+pub(super) const LOADED_OPEN: &str = "the warm load ended Open";
+pub(super) const LOOKED_UP: &str = "each published key was looked up";
 const ALL_SERVED: &str = "every published key served";
-const KEPT: &str = "the warm load kept every captured entry";
+pub(super) const KEPT: &str = "the warm load kept every captured entry";
 const RESTORED: &str = "every published key restored";
 const UNJUDGED: &str = "the warm load reached no restart verdict";
 const PAST_CAP_REFUSED: &str = "the fill past the cap was refused";
 const PAST_CAP_ACKED: &str = "the fill past the cap was acknowledged";
-const PROBED: &str = "the successor's load was probed";
+pub(super) const PROBED: &str = "the successor's load was probed";
 const DEADLINE_READ: &str = "key 2's portable deadline was read";
 const FIRST_OPEN: &str = "the first warm load ended Open";
 const FILL_REFUSED: &str = "the unrecorded fill was refused";
@@ -219,7 +219,7 @@ const UNIT_KEPT: &str = "the unrecorded fill left key 2's unit";
 const RESTORED_OVER: &str = "the second load restored key 2";
 const UNIT_HELD: &str = "the first load held key 2's unit";
 const READ_REWRITTEN: &str = "key 2's GET read the rewritten unit";
-const PAGES_FENCED: &str = "the tenure fenced its coverage pages";
+pub(super) const PAGES_FENCED: &str = "the tenure fenced its coverage pages";
 const FOUR_ACKED: &str = "four INVALIDATEs of key 2 acknowledged";
 const BURST_HELD: &str = "over 20 entries of key 2's page held";
 const HELD_ADMITS: &str = "the held coverage admits key 2 at 20";
@@ -244,7 +244,7 @@ const SECOND_NS: u64 = 1_000_000_000;
 const SECOND_I64: i64 = 1_000_000_000;
 const ENTRIES_REFUSED: &str = "the warm load refused Entries";
 
-const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+pub(super) const LOST: &str = "a retained entry outside every damage set was lost on host loss";
 
 /// For published key `k` in `1..=4`, `UNRESTORED[k - 1]` is its loss mark.
 /// Key 4 is published only by the `wl3` control's `WIDE` tenure.
@@ -264,28 +264,28 @@ pub(super) struct Warm {
     host: Client<Shared, MemLog>,
     /// The seeded record store, which holds the shard record and its
     /// coverage pages.
-    records: Shared,
+    pub(super) records: Shared,
     /// The shard record as last read, which the relaunch step takes to bump.
-    read: Option<Read<ShardRecord>>,
+    pub(super) read: Option<Read<ShardRecord>>,
     /// The ownership target the shard record names.
     own: Own,
     /// The records layout the tenure publishes and records under.
-    layout: Layout,
+    pub(super) layout: Layout,
     /// The checkpoint the first tenure may have named, which a publication
     /// advances.
-    possible: PossiblyNamed,
+    pub(super) possible: PossiblyNamed,
     /// The first tenure's encoded session.
     session: u64,
     /// The capture pass in flight, if any.
-    pass: Option<Pass>,
+    pub(super) pass: Option<Pass>,
     /// Each key the first tenure published: its number, its label and the
     /// first device unit its slot occupies.
-    published: Vec<(u8, Label, u64)>,
+    pub(super) published: Vec<(u8, Label, u64)>,
     /// The successor's encoded session, 0 until the relaunch step sets it.
-    successor: u64,
+    pub(super) successor: u64,
     /// The published keys whose GET on the successor served their exact
     /// bytes.
-    served: Vec<u8>,
+    pub(super) served: Vec<u8>,
     /// The GET of the key at this index of `published` that the look-up
     /// step waits for.
     looking: (usize, Option<RequestId>),
@@ -300,7 +300,7 @@ pub(super) struct Warm {
     waiting: Option<u64>,
     /// The published keys resident in the probe's storage after the probe
     /// read the successor's load.
-    probed: Option<Vec<u8>>,
+    pub(super) probed: Option<Vec<u8>>,
     /// Key 2's portable deadline in nanoseconds since the Unix epoch, read
     /// from the entry the capture pass staged.
     deadline_ns: Option<u64>,
@@ -311,9 +311,9 @@ pub(super) struct Warm {
 /// One capture pass's progress through staging, its unit writes and their
 /// read-back.
 #[derive(Default)]
-struct Pass {
+pub(super) struct Pass {
     counter: u32,
-    staged: Option<StagedCheckpoint>,
+    pub(super) staged: Option<StagedCheckpoint>,
     unit: u32,
     reading: bool,
     submitted: bool,
@@ -322,11 +322,11 @@ struct Pass {
     deadline: u64,
 }
 
-fn warm_state<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Warm {
+pub(super) fn warm_state<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Warm {
     world.history.warm.as_mut().expect("the warm-load state")
 }
 
-fn resident_unit(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
+pub(super) fn resident_unit(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
     let fingerprint = storage.fingerprint_of(&key(n))?.2;
     let mut facts = Vec::new();
     storage.slot_facts_into(&mut facts).ok()?;
@@ -408,11 +408,11 @@ fn fill_key(world: &mut Mixed<'_, '_, '_>, n: u8, version: CacheVersion) -> u64 
     1
 }
 
-fn fill_2(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn fill_2(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fill_key(world, 2, CacheVersion(0))
 }
 
-fn fill_3(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn fill_3(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     fill_key(world, 3, CacheVersion(0))
 }
 
@@ -462,7 +462,7 @@ fn attempt_past_cap(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     }
 }
 
-fn publish_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn publish_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     publish_key(world, now, 2, KEY_2)
 }
 
@@ -478,7 +478,7 @@ fn publish_2_unmarked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     premised(world, unmarked, JOIN_UNMARKED)
 }
 
-fn publish_3(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn publish_3(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     publish_key(world, now, 3, KEY_3)
 }
 
@@ -551,7 +551,12 @@ fn staged(world: &mut Mixed<'_, '_, '_>, counter: u32) -> Option<StagedCheckpoin
         capture: counter,
     };
     StagedCheckpoint::new(
-        Crc32c::detect(),
+        (
+            Crc32c::detect(),
+            storage
+                .block_write()
+                .unwrap_or(crate::storage::device::BlockWrite::Atomic),
+        ),
         &mut warm.possible,
         (checkpoint, &entries),
         &EngineBudget::unlimited(),
@@ -559,7 +564,7 @@ fn staged(world: &mut Mixed<'_, '_, '_>, counter: u32) -> Option<StagedCheckpoin
     .ok()
 }
 
-enum Advanced {
+pub(super) enum Advanced {
     /// A unit command is outstanding or was just submitted.
     Waiting,
     Published,
@@ -578,7 +583,7 @@ enum Advanced {
 /// record store and ends it. On `Published`, `Refused`, `Released` or
 /// `Failed`, `advance` abandons any remaining stage, which releases an
 /// unpublished stage's reservation.
-fn advance(world: &mut Mixed<'_, '_, '_>, now: u64) -> Advanced {
+pub(super) fn advance(world: &mut Mixed<'_, '_, '_>, now: u64) -> Advanced {
     let Some(mut pass) = warm_state(world).pass.take() else {
         return Advanced::Refused;
     };
@@ -673,7 +678,7 @@ fn advance_pass(world: &mut Mixed<'_, '_, '_>, now: u64, pass: &mut Pass) -> Adv
     }
 }
 
-fn pass_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+pub(super) fn pass_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     warm.pass.as_ref().is_none_or(|pass| {
         !pass.submitted || pass.polled != world.owner_polls || now > pass.deadline
@@ -764,11 +769,11 @@ pub(super) fn open_tenure_suffix(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     premised(world, opened, SUFFIX_OPENED)
 }
 
-fn suffix_landed(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+pub(super) fn suffix_landed(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     suffix_idle(world.storage())
 }
 
-fn mark_landed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn mark_landed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, SUFFIX_LANDED)
 }
 
@@ -777,14 +782,14 @@ pub(super) fn close_first(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     mark(world, OWNER_CLOSED)
 }
 
-fn relaunchable(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+pub(super) fn relaunchable(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     world.relaunchable()
 }
 
 /// Bumps the record's attempts and relaunches the closed owner warm under
 /// the session of the bumped record. The successor's device must share the
 /// run's one media handle for `RELAUNCHED` to hold.
-fn relaunch_warm(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn relaunch_warm(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let layout = warm_state(world).layout;
     relaunched_under(world, now, layout)
 }
@@ -795,7 +800,7 @@ fn relaunch_warm(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// committed, at the version it wrote, which a later bump compares against.
 /// `None` when the state holds no record, the bump fails or its activation
 /// is refused.
-fn bumped(world: &mut Mixed<'_, '_, '_>) -> Option<(ShardRecord, Session)> {
+pub(super) fn bumped(world: &mut Mixed<'_, '_, '_>) -> Option<(ShardRecord, Session)> {
     let warm = warm_state(world);
     let read = warm.read.take()?;
     let bumped = warm.host.bump(&read).ok()?;
@@ -1030,7 +1035,7 @@ fn relaunch_through_past(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// outcome. Waiting longer than `BOUND_US` to issue the next GET, a refused
 /// GET, or a GET that ends other than `Complete` or `Missing` ends the run
 /// Unsuccessful under `LOOKED_UP`.
-fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     if warm_state(world).probed.is_some() {
         return 1;
     }
@@ -1095,7 +1100,7 @@ fn look_up(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     STAY
 }
 
-fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     match warm.looking {
         (_, Some(id)) => world.scene.clients[0].outcome(id).is_some(),
@@ -1172,7 +1177,7 @@ fn restored_judged(world: &mut Mixed<'_, '_, '_>, withheld: Option<u8>) -> u64 {
 /// Records a judgment's verdict: `None` marks the kept check, a violation
 /// fails the run under the rule the oracle returned, and any other verdict
 /// ends it Unsuccessful.
-fn judged(
+pub(super) fn judged(
     world: &mut Mixed<'_, '_, '_>,
     verdict: Option<Option<(Obligation, &'static str)>>,
 ) -> u64 {
@@ -1252,26 +1257,26 @@ fn judge_withheld_3(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     restored_judged(world, Some(3))
 }
 
-fn fence_pages(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn fence_pages(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let store = warm_state(world).records.clone();
     let installed = fence_over(world, &store);
     premised(world, installed, PAGES_FENCED)
 }
 
-fn one(version: u64) -> Interval {
+pub(super) fn one(version: u64) -> Interval {
     Interval::new(CacheVersion(version), CacheVersion(version)).expect("an ordered interval")
 }
 
 /// A successful `hold` leaves the invalidation pending for the next page
 /// write.
-fn hold(world: &mut Mixed<'_, '_, '_>, (key, interval): Entry) -> bool {
+pub(super) fn hold(world: &mut Mixed<'_, '_, '_>, (key, interval): Entry) -> bool {
     let owner = &mut world.scene.owner;
     (owner.invalidate_interval(&key, interval, 4, &mut budget())).is_ok()
 }
 
 /// Writes the held pages over the family's store: the entries the writes
 /// acknowledged, `None` when the fencing withdrew.
-fn write(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<Vec<Entry>> {
+pub(super) fn write(world: &mut Mixed<'_, '_, '_>, now: u64) -> Option<Vec<Entry>> {
     let mut client = client(&warm_state(world).records.clone());
     let mut acknowledged = Vec::new();
     let owner = &mut world.scene.owner;
