@@ -1,18 +1,25 @@
+//! A cycle's owner runs as a transient systemd service.
+
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use super::exercise::{end_status, last_start, opening, record_name};
 use super::inputs::Base;
+use super::measure::inside;
 use super::rules::Opening;
 use super::tools::Clock;
 
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell::commands::owner";
+/// `system_tool` searches only this path for the systemd tools.
+pub(crate) const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const ENDED: [&str; 2] = ["inactive", "failed"];
 const CHILD_POLL: Duration = Duration::from_millis(5);
-const LISTING_BYTES: usize = 1 << 20;
+pub(crate) const LISTING_BYTES: usize = 1 << 20;
 /// `systemctl stop` returns 5 when systemd reports the unit as not loaded.
 const NOT_LOADED: i32 = 5;
 
@@ -158,12 +165,115 @@ pub(crate) fn run_words(
     words
 }
 
+/// `system_tool` searches only `TOOL_PATH` for `program`.
+pub(crate) fn system_tool(program: &str) -> Result<Command, String> {
+    let path = (TOOL_PATH.split(':'))
+        .map(|directory| Path::new(directory).join(program))
+        .find(|path| {
+            std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+        })
+        .ok_or_else(|| format!("{program}: no executable along {TOOL_PATH}"))?;
+    let mut command = Command::new(path);
+    command.env_clear().env("PATH", TOOL_PATH);
+    Ok(command)
+}
+
 fn drained(out: impl Read) -> std::io::Result<Option<Vec<u8>>> {
     let mut text = Vec::new();
     let mut out = out.take(LISTING_BYTES as u64 + 1);
     out.read_to_end(&mut text)?;
     std::io::copy(&mut out.into_inner(), &mut std::io::sink())?;
     Ok((text.len() <= LISTING_BYTES).then_some(text))
+}
+
+/// One reading of a child's wait against its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Waited {
+    Running,
+    Exited(ExitStatus),
+    /// The child had exited when observed at or after the limit.
+    Late,
+    /// The child was still running when observed at or after the limit.
+    Unfinished,
+    /// The wait failed, so the child's PID may name another process.
+    Failed(std::io::ErrorKind),
+}
+
+pub(crate) fn waited(observed: std::io::Result<Option<ExitStatus>>, timely: bool) -> Waited {
+    match (observed, timely) {
+        (Err(error), _) => Waited::Failed(error.kind()),
+        (Ok(Some(status)), true) => Waited::Exited(status),
+        (Ok(Some(_)), false) => Waited::Late,
+        (Ok(None), true) => Waited::Running,
+        (Ok(None), false) => Waited::Unfinished,
+    }
+}
+
+/// `ran` kills and reaps the child on `Waited::Unfinished`.
+pub(crate) fn ran(
+    name: &str,
+    mut command: Command,
+    listing: bool,
+    (clock, limit_us): Clock<'_>,
+) -> Result<(ExitStatus, String), String> {
+    if !inside(clock(), limit_us) {
+        return Err(format!("{name}: the limit passed ahead of its start"));
+    }
+    let failed = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let out = if listing {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let quiet = super::binding::spawn_quiet();
+    let spawned = command.stdin(Stdio::null()).stdout(out).spawn();
+    drop(quiet);
+    let mut child = spawned.map_err(failed)?;
+    let read = (child.stdout.take()).map(|out| {
+        let (sent, read) = mpsc::channel();
+        std::thread::spawn(move || sent.send(drained(out)));
+        read
+    });
+    let status = loop {
+        let observed = child.try_wait();
+        match waited(observed, inside(clock(), limit_us)) {
+            Waited::Running => std::thread::sleep(CHILD_POLL),
+            Waited::Exited(status) => break status,
+            Waited::Late => return Err(format!("{name}: ended at or past the limit")),
+            Waited::Unfinished => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{name}: unfinished at the limit"));
+            }
+            Waited::Failed(kind) => return Err(format!("{name}: its wait: {kind:?}")),
+        }
+    };
+    let Some(read) = read else {
+        return Ok((status, String::new()));
+    };
+    let left = clock().map_or(0, |now| limit_us.saturating_sub(now));
+    let text = match read.recv_timeout(Duration::from_micros(left)) {
+        Ok(Ok(Some(text))) => text,
+        Ok(Ok(None)) => return Err(format!("{name}: past {LISTING_BYTES} bytes of output")),
+        Ok(Err(error)) => return Err(failed(error)),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            return Err(format!("{name}: its output stayed open at the limit"));
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(format!("{name}: the output's reader panicked"));
+        }
+    };
+    let text = String::from_utf8(text).map_err(|_| format!("{name}: output not UTF-8"))?;
+    Ok((status, text))
+}
+
+/// `systemctl stop` exits 5 for a unit systemd reports not loaded, which `stop_status` reads as `Absent`.
+pub(crate) fn stop_status(unit: &str, status: ExitStatus) -> Result<Stopped, String> {
+    match status {
+        status if status.success() => Ok(Stopped::Ended),
+        status if status.code() == Some(NOT_LOADED) => Ok(Stopped::Absent),
+        status => Err(format!("systemctl stop {unit}: {status}")),
+    }
 }
 
 pub(crate) struct Systemd<C: FnMut() -> Option<u64>> {
@@ -178,45 +288,9 @@ impl<C: FnMut() -> Option<u64>> Systemd<C> {
         words: &[String],
         listing: bool,
     ) -> Result<(ExitStatus, String), String> {
-        let failed = |error: std::io::Error| format!("{program}: {:?}", error.kind());
-        let out = if listing {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        };
-        let quiet = crate::bind::fixture::spawn_quiet();
-        let spawned = Command::new(program)
-            .args(words)
-            .stdin(Stdio::null())
-            .stdout(out)
-            .spawn();
-        drop(quiet);
-        let mut child = spawned.map_err(failed)?;
-        let reader = (child.stdout.take()).map(|out| std::thread::spawn(move || drained(out)));
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
-                Ok(None) if (self.clock)().is_some_and(|now| now < self.limit_us) => {
-                    std::thread::sleep(CHILD_POLL)
-                }
-                waited => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(format!("{program}: unfinished at the limit ({waited:?})"));
-                }
-            }
-        };
-        let text = match reader.map(std::thread::JoinHandle::join) {
-            None => Vec::new(),
-            Some(Ok(Ok(Some(text)))) => text,
-            Some(Ok(Ok(None))) => {
-                return Err(format!("{program}: past {LISTING_BYTES} bytes of output"));
-            }
-            Some(Ok(Err(error))) => return Err(failed(error)),
-            Some(Err(_)) => return Err(format!("{program}: the output's reader panicked")),
-        };
-        let text = String::from_utf8(text).map_err(|_| format!("{program}: output not UTF-8"))?;
-        Ok((status?, text))
+        let mut command = system_tool(program)?;
+        command.args(words);
+        ran(program, command, listing, (&mut self.clock, self.limit_us))
     }
 
     pub(crate) fn run(&mut self, words: &[String]) -> Result<(), String> {
@@ -246,11 +320,8 @@ impl<C: FnMut() -> Option<u64>> Units for Systemd<C> {
     }
 
     fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
-        match self.ran("systemctl", &stop_words(unit), false)?.0 {
-            status if status.success() => Ok(Stopped::Ended),
-            status if status.code() == Some(NOT_LOADED) => Ok(Stopped::Absent),
-            status => Err(format!("systemctl stop {unit}: {status}")),
-        }
+        let (status, _) = self.ran("systemctl", &stop_words(unit), false)?;
+        stop_status(unit, status)
     }
 }
 

@@ -1,16 +1,21 @@
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::{Duration, Instant};
 
 use super::exercise::{
     Ended, end_record, end_status, open_record, opening, record_name, start_record, started,
 };
 use super::exercise_tests::base;
+use super::measure::clock_us;
 use super::measure_tests::clock;
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    Live, OWNER_CASE, Stopped, Units, awaited, ended, jobs_words, list_words, live_units, named,
-    queued_units, run_words, stop_exit, stop_words, unit_name,
+    LISTING_BYTES, Live, OWNER_CASE, Stopped, TOOL_PATH, Units, Waited, awaited, ended, jobs_words,
+    list_words, live_units, named, queued_units, ran, run_words, stop_exit, stop_status,
+    stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -421,4 +426,113 @@ other-4-1.service loaded active running other
     let cell = module_path!().strip_suffix("::units_tests").unwrap();
     let owner = format!("{}::{OWNER_CASE}", env!("CARGO_CRATE_NAME"));
     assert_eq!(owner, format!("{cell}::commands::owner"));
+}
+
+fn shell(script: &str) -> std::process::Command {
+    let mut command = system_tool("sh").unwrap();
+    command.args(["-c", script]);
+    command
+}
+
+fn within(millis: u64) -> u64 {
+    clock_us().unwrap() + millis * 1_000
+}
+
+#[test]
+fn a_failed_wait_is_no_limit_and_only_a_running_child_at_the_limit_is_killed() {
+    let error = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    let exited = ExitStatus::from_raw(0);
+    for timely in [true, false] {
+        let failed = Waited::Failed(std::io::ErrorKind::NotFound);
+        assert_eq!(waited(error(), timely), failed, "timely {timely}");
+    }
+    assert_eq!(waited(Ok(None), true), Waited::Running);
+    assert_eq!(waited(Ok(None), false), Waited::Unfinished);
+    assert_eq!(waited(Ok(Some(exited)), true), Waited::Exited(exited));
+    assert_eq!(waited(Ok(Some(exited)), false), Waited::Late);
+}
+
+#[test]
+fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
+    let begun = Instant::now();
+    let ran = ran(
+        "sh",
+        shell("sleep 4 & echo listed"),
+        true,
+        (&mut clock_us, within(300)),
+    );
+    assert!(ran.unwrap_err().contains("stayed open"));
+    assert!(
+        begun.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+#[test]
+fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
+    let env = system_tool("env").unwrap();
+    let (status, text) = ran("env", env, true, (&mut clock_us, within(10_000))).unwrap();
+    assert!(status.success());
+    assert_eq!(text, format!("PATH={TOOL_PATH}\n"));
+    let absent = system_tool("no-such-systemd-tool").unwrap_err();
+    assert!(absent.contains(TOOL_PATH), "{absent}");
+}
+
+#[test]
+fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
+    let limit = || within(10_000);
+    let (status, text) = ran(
+        "sh",
+        shell("echo listed; exit 3"),
+        true,
+        (&mut clock_us, limit()),
+    )
+    .unwrap();
+    assert_eq!((status.code(), text.as_str()), (Some(3), "listed\n"));
+    let (status, text) = ran("sh", shell("echo listed"), false, (&mut clock_us, limit())).unwrap();
+    assert_eq!((status.code(), text.as_str()), (Some(0), ""));
+    let over = format!("head -c {} /dev/zero", LISTING_BYTES + 1);
+    let over = ran("sh", shell(&over), true, (&mut clock_us, limit()));
+    assert!(over.unwrap_err().contains("bytes of output"));
+    let exact = format!("head -c {LISTING_BYTES} /dev/zero");
+    let (_, text) = ran("sh", shell(&exact), true, (&mut clock_us, limit())).unwrap();
+    assert_eq!(text.len(), LISTING_BYTES);
+    let invalid = ran(
+        "sh",
+        shell("printf '\\377'"),
+        true,
+        (&mut clock_us, limit()),
+    );
+    assert!(invalid.unwrap_err().contains("UTF-8"));
+
+    let begun = Instant::now();
+    let unfinished = ran(
+        "sh",
+        shell("exec sleep 4"),
+        false,
+        (&mut clock_us, within(200)),
+    );
+    assert!(unfinished.unwrap_err().contains("unfinished at the limit"));
+    assert!(begun.elapsed() < Duration::from_secs(3));
+
+    let scratch = Scratch::new();
+    let touched = scratch.path().join("touched");
+    let script = format!("touch '{}'", touched.display());
+    let passed = clock_us().unwrap();
+    let late = ran("sh", shell(&script), false, (&mut clock_us, passed));
+    assert!(late.unwrap_err().contains("ahead of its start"));
+    assert!(!touched.exists(), "no child starts past the limit");
+}
+
+#[test]
+fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
+    let unit = "made-run-1-4-1";
+    let status = |code: i32| ExitStatus::from_raw(code * 256);
+    assert_eq!(stop_status(unit, status(0)), Ok(Stopped::Ended));
+    assert_eq!(stop_status(unit, status(5)), Ok(Stopped::Absent));
+    for raw in [status(1), status(4), ExitStatus::from_raw(libc::SIGKILL)] {
+        let refused = stop_status(unit, raw).unwrap_err();
+        assert!(refused.contains(unit), "{refused}");
+    }
 }
