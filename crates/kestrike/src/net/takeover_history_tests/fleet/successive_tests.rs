@@ -3,7 +3,7 @@
 //! commits, a successor stopped after its ownership write on either side of its reservation preempt, and recovery by
 //! a third host.
 
-use super::degraded_tests::{judged, unrun};
+use super::degraded_tests::{failed_at, judged, unrun};
 use super::hosts;
 use super::oracles;
 use super::repair_tests::planted;
@@ -32,8 +32,9 @@ fn served(of: &Incarnation) -> Option<Tenure> {
     }
 }
 
-/// Sets `report`'s whole-run request counts to the sums of its incarnations' requests, after an alteration that
-/// changed a request or removed an incarnation, so the alteration alone decides the judgment.
+/// Sets `report`'s whole-run request counts to the sums of its incarnations' requests, and the snapshots of its store
+/// windows to the requests of the incarnations before them (`respan`), after an alteration that changed a request
+/// or removed an incarnation, so the alteration alone decides the judgment.
 fn retotal(report: &mut Report) {
     let mut totals = std::collections::BTreeMap::new();
     for of in &report.degraded.restarts.incarnations {
@@ -46,6 +47,7 @@ fn retotal(report: &mut Report) {
         }
     }
     report.degraded.restarts.totals = totals.into_iter().collect();
+    super::degraded_tests::respan(report);
 }
 
 /// Whether `witness` reads unreached in `report`, whatever the judgment says of it.
@@ -949,7 +951,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         ),
         (
             oracles::SUCCESSIVE_STOPPED,
-            "a stopped takeover ended other than refused at its cell's check, logged reservation commands other than those through the one its device failed, or its next incarnation found other records or another table than those commands left",
+            "a stopped-successor cell's run holds other than one takeover of s2 that returned no tenure, or that takeover ended other than refused at its cell's check, logged reservation commands other than those through the one its device failed, or its next incarnation found other records or another table than those commands left",
         ),
         (
             oracles::SUCCESSIVE_INTERRUPTED,
@@ -961,15 +963,15 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         ),
         (
             oracles::SUCCESSIVE_MINTED,
-            "an incarnation returned a tenure of s2 that s2 did not activate, that no version of its record names or that no bump of a record naming its host by that incarnation through its arm's commands produced, s2's record ends at another target than the last one returned, s2 activated a tenure after its boot tenure that no incarnation returned or activated one twice, or s2 did not activate its seeded boot tenure once and first",
+            "an incarnation returned a tenure of s2 that s2 did not activate, that no version of its record names or that no bump of a record naming its host by that incarnation through its arm's commands produced, an incarnation of s2 ended with a tenure the fleet dropped, or ended with no tenure and logged a returned target, s2's record ends at another target than the last one returned, s2 activated a tenure after its boot tenure that no incarnation returned or activated one twice, or s2 did not activate its seeded boot tenure once and first",
         ),
         (
             oracles::SUCCESSIVE_SEEDED,
-            "a shard row of a successive cell holds another placement than its layout gives its index, or another owner or standby host than the layout gives the seeded members",
+            "a successive cell's report holds a shape the fleet's shape check refuses, or a shard row of it holds another placement than its layout gives its index, or another owner or standby host than the layout gives the seeded members",
         ),
         (
             oracles::SUCCESSIVE_BOUND,
-            "an owner process of a successive cell sent more requests of a record in one incarnation than its intended operations, its store actor sent a request outside an incarnation, or an incarnation names another host than its store actor's",
+            "an owner process of a successive cell sent more requests of a record in one incarnation than its intended operations, its store actor sent a request outside an incarnation, an incarnation names another host than its store actor's, or the returning cell's report holds other windows over H5's owner process than its script's one store outage, closed",
         ),
     ];
     for (rule, text) in texts {
@@ -1393,8 +1395,8 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     assert_eq!(judged(&taking), Some(oracles::SUCCESSIVE_MINTED));
     assert!(unreached(&taking, hosts::RETURN_BEFORE_COMMIT));
     // The store window of H5's owner process logged as a latency or an unknown-outcome window, its rounds and
-    // counts kept: the takeover it stopped met no store outage. The dependency-fault judgment fails the window,
-    // which is not the script's episode, and the witness reads unreached.
+    // counts kept: the takeover it stopped met no store outage. The cell's bound fails the window, which is not its
+    // script's store outage, and the witness reads unreached.
     for action in [
         faults::Action::Latency(super::degraded::LATENCY_ROUNDS),
         faults::Action::Unknown { commit: false },
@@ -1404,7 +1406,11 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         let mut windows = relabeled.degraded.windows.iter_mut();
         let window = windows.find(|window| window.reach.holds(actor));
         window.expect("the window of H5's owner process").action = action.clone();
-        assert_eq!(judged(&relabeled), Some(oracles::UNSCRIPTED), "{action:?}");
+        assert_eq!(
+            judged(&relabeled),
+            Some(oracles::SUCCESSIVE_BOUND),
+            "{action:?}"
+        );
         assert!(
             unreached(&relabeled, hosts::RETURN_BEFORE_COMMIT),
             "{action:?}"
@@ -1448,7 +1454,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     assert_eq!(judged(&commandless), Some(oracles::SUCCESSIVE_MINTED));
     assert!(unreached(&commandless, hosts::RETURN_BEFORE_COMMIT));
     // H5's refused takeovers with every request row zeroed: a row that counts no read and no write is no request
-    // the outage stopped.
+    // the outage stopped. The outage's span holds no row that counts none, so the bound fails the rows too.
     let unsent = |r: &mut Report| {
         for of in &mut r.degraded.restarts.incarnations[..h0] {
             if of.shard == SHARD && of.takeover {
@@ -1459,10 +1465,10 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         }
         retotal(r);
     };
-    assert_eq!(
-        missing(&returning, &unsent),
-        Some(hosts::RETURN_BEFORE_COMMIT)
-    );
+    let mut zeroed = returning.clone();
+    unsent(&mut zeroed);
+    assert_eq!(judged(&zeroed), Some(oracles::SUCCESSIVE_BOUND));
+    assert!(unreached(&zeroed, hosts::RETURN_BEFORE_COMMIT));
     // H5's takeovers of s2 after H0's restart are those whose read of s2's record returned the record H0's bump
     // wrote, at the target the restart returned.
     let bumped = returning.degraded.restarts.incarnations[h0].returned;
@@ -1540,6 +1546,7 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let expected = [
         (false, hosts::RETURN_BEFORE_COMMIT),
         (true, hosts::RETURN_AFTER_COMMIT),
+        (true, oracles::FAULT_HEALED),
     ];
     assert_eq!(witnesses, expected);
     // A takeover of H5 after H0's restart logged under H0's host with a reservation command: its store actor is
@@ -1687,7 +1694,9 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
     let mut taking = returning.clone();
     taking.degraded.restarts.incarnations[waits].takeover = true;
     assert!(unreached(&taking, hosts::RETURN_AFTER_COMMIT));
-    // H5's takeovers of s2 after H0's restart with every request cleared: none of them read a record.
+    // H5's takeovers of s2 after H0's restart with every request cleared: none of them read a record. They ran in
+    // the outage's first recovery window, whose span holds no row that counts no request, so the bound fails the
+    // cleared rows too.
     let silent = |r: &mut Report| {
         for of in &mut r.degraded.restarts.incarnations {
             if lost(of) {
@@ -1698,12 +1707,13 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         }
         retotal(r);
     };
-    assert_eq!(
-        missing(&returning, &silent),
-        Some(hosts::RETURN_BEFORE_COMMIT)
-    );
+    let mut silenced = returning.clone();
+    silent(&mut silenced);
+    assert_eq!(judged(&silenced), Some(oracles::SUCCESSIVE_BOUND));
+    assert!(unreached(&silenced, hosts::RETURN_BEFORE_COMMIT));
     // The same takeovers with the row of s2's record cleared, their reply and their read of the volume record
-    // kept: none of them counted a read of s2's record.
+    // kept: none of them counted a read of s2's record. The bound fails the cleared row as it fails the cleared
+    // requests above.
     let uncounted = |r: &mut Report| {
         for of in &mut r.degraded.restarts.incarnations {
             if lost(of) {
@@ -1719,10 +1729,10 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         }
         retotal(r);
     };
-    assert_eq!(
-        missing(&returning, &uncounted),
-        Some(hosts::RETURN_BEFORE_COMMIT)
-    );
+    let mut unread_record = returning.clone();
+    uncounted(&mut unread_record);
+    assert_eq!(judged(&unread_record), Some(oracles::SUCCESSIVE_BOUND));
+    assert!(unreached(&unread_record, hosts::RETURN_BEFORE_COMMIT));
     // H0's wait for s0 removed, with its requests: s1's wait alone does not show that H0 restarted every shard H3
     // took over.
     let unwaited = |r: &mut Report| {
@@ -2065,6 +2075,24 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
             judged_after(&stopped, &twice),
             Some(oracles::SUCCESSIVE_INTERRUPTED),
             "a second later activation of a tenure the stopped takeover never named"
+        );
+        // The stopped takeover logged as a restart: no takeover of s2 stopped, where the cell stops one.
+        let unstopped = |r: &mut Report| r.degraded.restarts.incarnations[first].takeover = false;
+        assert_eq!(
+            judged_after(&stopped, &unstopped),
+            Some(oracles::SUCCESSIVE_STOPPED),
+            "no takeover of s2 that returned no tenure"
+        );
+        // s2's next incarnation logged a round before the stopped takeover: it follows the takeover in the log
+        // and not in the run.
+        let earlier = |r: &mut Report| {
+            let incarnations = &mut r.degraded.restarts.incarnations;
+            incarnations[next].round = incarnations[first].round - 1;
+        };
+        assert_eq!(
+            judged_after(&stopped, &earlier),
+            Some(oracles::SUCCESSIVE_INTERRUPTED),
+            "a next incarnation in an earlier round than the stopped takeover"
         );
         let relogged = |r: &mut Report| {
             r.degraded.successive.found[0].commands.pop();
@@ -2928,6 +2956,34 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         None,
         "one more restart of H5 by its own bump"
     );
+    // The same restart with its returned target, its version, its activation and its recovery kept, under the ending
+    // of a tenure the fleet dropped, which the incarnation acquired and never served, and under each ending that
+    // names no tenure: each fails, since a returned target stands under a served tenure or an unopened one alone.
+    // Under the ending of a tenure whose session did not open, which keeps its target, the report passes.
+    let unserved = [
+        Ending::Discarded,
+        Ending::Refused {
+            check: None,
+            store: None,
+            held: None,
+        },
+        Ending::Waits,
+        Ending::Unnamed,
+    ];
+    for ending in unserved {
+        let ended = |r: &mut Report| rebumped(r, &|again, _| again.ending = ending.clone());
+        assert_eq!(
+            judged_after(&isolated, &ended),
+            Some(oracles::SUCCESSIVE_MINTED),
+            "{ending:?}"
+        );
+    }
+    let sessionless = |r: &mut Report| rebumped(r, &|again, _| again.ending = Ending::Unopened);
+    assert_eq!(
+        judged_after(&isolated, &sessionless),
+        None,
+        "a returned target under the ending of a tenure whose session did not open"
+    );
     let misowned = |r: &mut Report| {
         rebumped(r, &|again, bumped| {
             let other = crate::failover::records::Host::new(H3).expect("H3");
@@ -3366,6 +3422,16 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
         .collect();
     disordered.evidence.activations.swap(of_s2[1], of_s2[2]);
     assert_eq!(unrun(&disordered), Some(hosts::THIRD_HOST));
+    // H5's takeover, the first that served s2, logged a round after the crash of H5 fired: the crash that lost the
+    // first successor does not lie between the two takeovers.
+    let crashed = third.hosts.fired[1].expect("the crash of H5");
+    let mut late = third.clone();
+    let mut takeovers = late.degraded.restarts.incarnations.iter_mut();
+    let first = takeovers.find(|of| of.shard == SHARD && of.takeover);
+    let first = first.expect("H5's takeover of s2");
+    assert!(first.round <= crashed);
+    first.round = crashed + 1;
+    assert_eq!(unrun(&late), Some(hosts::THIRD_HOST));
     // The third host's takeover, with its store actor, its activation and its recovery, moved to H0: three
     // activations on two hosts. The minted rule fails the returned target, which no version of s2's record names,
     // and the witness reads unreached.
@@ -3386,6 +3452,162 @@ fn each_successive_clause_fails_alone_on_its_altered_report() {
     retotal(&mut repeated);
     assert_eq!(judged(&repeated), Some(oracles::SUCCESSIVE_MINTED));
     assert!(unreached(&repeated, hosts::THIRD_HOST));
+}
+
+/// The whole-run request bound of a successive cell holds the incarnations of the last round a report can hold. In
+/// the isolated-owner report H5's takeover that serves s2, logged at that round with its requests taken out of its
+/// actor's whole-run counts, fails the bound for requests outside an incarnation, and with a page count no version
+/// of s2's record holds it fails the bound at that round. With its requests in the whole-run counts it passes.
+#[test]
+fn the_successive_bound_holds_an_incarnation_of_the_last_round_a_report_can_hold() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let incarnations = &isolated.degraded.restarts.incarnations;
+    let serves = |of: &Incarnation| of.shard == SHARD && of.takeover && served(of).is_some();
+    let at = incarnations.iter().position(serves);
+    let at = at.expect("H5's takeover that serves s2");
+    let actor = super::restarting::owner_actor(hosts::TAKER);
+    assert_eq!(incarnations[at].actor, actor);
+    let mut moved = isolated.clone();
+    moved.degraded.restarts.incarnations[at].round = u64::MAX;
+    // The takeover's requests leave its actor's whole-run counts, and a row they emptied leaves with them.
+    let mut uncounted = moved.clone();
+    let totals = &mut uncounted.degraded.restarts.totals;
+    for (key, sent) in &incarnations[at].sent {
+        let mut rows = totals.iter_mut();
+        let (_, total) = rows
+            .find(|(of, _)| *of == (actor, *key))
+            .expect("the key's whole-run row");
+        total.reads -= sent.reads;
+        total.writes -= sent.writes;
+        total.stopped -= sent.stopped;
+    }
+    totals.retain(|(_, sent)| *sent != Default::default());
+    let outside = "the whole run: requests outside an incarnation".to_string();
+    assert_eq!(failed_at(&uncounted), (oracles::SUCCESSIVE_BOUND, outside));
+    let mut unplaced = uncounted.clone();
+    let of = &mut unplaced.degraded.restarts.incarnations[at];
+    of.pages = u16::MAX;
+    let pages = format!("round {}: {:?}, {} pages", u64::MAX, of.volume, u16::MAX);
+    assert_eq!(failed_at(&unplaced), (oracles::SUCCESSIVE_BOUND, pages));
+    assert_eq!(judged(&moved), None);
+}
+
+/// A successive report holds one shard row for each shard of its shape. The successive rules read the rows a report
+/// holds: the isolated-owner report cut to the rows of shards 1 to 3, with the histories of the other shards
+/// removed, passes every one of them, and the dependency-fault judgment fails it behind them by the shard-row rule.
+/// The host rules return that failure ahead of their own rules and of the witnesses.
+#[test]
+fn a_successive_report_cut_to_three_shard_rows_fails_the_shard_row_rule_behind_its_own_rules() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let mut cut = isolated.clone();
+    cut.shards.truncate(3);
+    cut.evidence.histories.retain(|(shard, _)| shard.get() <= 3);
+    assert_eq!(oracles::successive_verdict(&cut), None);
+    let three = "shard rows [1, 2, 3] of 6 shards".to_string();
+    assert_eq!(failed_at(&cut), (oracles::SHARD_ROWS, three.clone()));
+    let failed = Verdict::Fail(oracles::SHARD_ROWS, three);
+    assert_eq!(hosts::expected(&cut), failed);
+}
+
+/// A successive report's shape is one a run starts on, whose counts are its layout's. The isolated-owner report under
+/// a shape of seven shards with a seventh shard row, which the `small` layout's table does not place, fails the
+/// seeded rule by the shape check.
+#[test]
+fn a_successive_report_of_more_shards_than_its_layout_places_fails_the_seeded_rule() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let mut seventh = isolated.clone();
+    seventh.config.shape.shards = 7;
+    let last = seventh.shards.last().expect("a shard row").clone();
+    seventh.shards.push(last);
+    let small = "shape: Placing(Small)".to_string();
+    assert_eq!(failed_at(&seventh), (oracles::SUCCESSIVE_SEEDED, small));
+}
+
+/// The isolated-owner report relabeled to the `az` layout, whose first six placements and hosts are `small`'s and
+/// whose counts are not the report's shape's, fails the seeded rule by the shape check.
+#[test]
+fn a_successive_report_relabeled_to_a_layout_of_other_counts_fails_the_seeded_rule() {
+    let isolated = passing(&Config::successive(1, Cell::Isolated));
+    let mut relabeled = isolated.clone();
+    relabeled.config.shape.placing = Placing::Az;
+    let az = "shape: Placing(Az)".to_string();
+    assert_eq!(failed_at(&relabeled), (oracles::SUCCESSIVE_SEEDED, az));
+}
+
+/// The returning cell's store outage bounds H5's owner process in its fault span and in its first recovery window,
+/// and its heal is a witness. On the passing report, the window with its heal and recovery counts set to its firing
+/// counts, with 500 more reads of s2's record in the fault span, with those reads in the first recovery window
+/// alone, and logged as ended 40 rounds after it fired with its heal counts each fail the bound, as do the report
+/// with the window open and the report with no window. The window whose first recovery window is not closed passes
+/// the judgment and reads the heal witness unrun.
+#[test]
+fn the_returning_cells_store_outage_bounds_h5s_owner_process_in_both_spans_and_its_heal_is_a_witness()
+ {
+    use super::faults::Close;
+    use crate::storage::store::sim::Counts;
+    let returning = passing(&Config::successive(1, Cell::Returning));
+    let actor = super::restarting::owner_actor(hosts::TAKER);
+    let mut windows = returning.degraded.windows.iter();
+    let at = windows.position(|window| window.reach.holds(actor));
+    let at = at.expect("the window of H5's owner process");
+    let window = &returning.degraded.windows[at];
+    let (fired, at_fire) = (window.fired, window.at_fire.clone());
+    let Close::Healed {
+        round: healed,
+        counts,
+        after: Some(after),
+    } = window.close.clone()
+    else {
+        panic!("a healed window whose first recovery window closed: {window:?}");
+    };
+    let recovery = healed..healed + window.recovery();
+    let closed = |close: Close| {
+        let mut altered = returning.clone();
+        altered.degraded.windows[at].close = close;
+        altered
+    };
+    let healed_with = |counts: &Counts, after: Option<Counts>| Close::Healed {
+        round: healed,
+        counts: counts.clone(),
+        after,
+    };
+    let silent = closed(healed_with(&at_fire, Some(at_fire.clone())));
+    assert_eq!(judged(&silent), Some(oracles::SUCCESSIVE_BOUND));
+    // 500 more reads of s2's record under H5's owner actor at a snapshot.
+    let key = (actor, Key::Shard(Shard::new(SHARD).expect("s2")));
+    let more = |counts: &Counts| {
+        let mut counts = counts.clone();
+        counts.entry(key).or_default().reads += 500;
+        counts
+    };
+    let outside = |rounds: &std::ops::Range<u64>| {
+        let place = format!("rounds {rounds:?}: requests outside an incarnation");
+        (oracles::SUCCESSIVE_BOUND, place)
+    };
+    let during = closed(healed_with(&more(&counts), Some(more(&after))));
+    assert_eq!(failed_at(&during), outside(&(fired..healed)));
+    let recovering = closed(healed_with(&counts, Some(more(&after))));
+    assert_eq!(failed_at(&recovering), outside(&recovery));
+    let ended = closed(Close::Ended {
+        round: fired + 40,
+        counts: counts.clone(),
+    });
+    assert_eq!(judged(&ended), Some(oracles::SUCCESSIVE_BOUND));
+    let unwitnessed = closed(healed_with(&counts, None));
+    assert_eq!(judged(&unwitnessed), None);
+    assert_eq!(
+        hosts::expected(&unwitnessed),
+        Verdict::Unrun(oracles::FAULT_HEALED)
+    );
+    let unwindowed = "the store outage of H5's owner process".to_string();
+    let open = closed(Close::Open);
+    assert_eq!(
+        failed_at(&open),
+        (oracles::SUCCESSIVE_BOUND, unwindowed.clone())
+    );
+    let mut none = returning.clone();
+    none.degraded.windows.remove(at);
+    assert_eq!(failed_at(&none), (oracles::SUCCESSIVE_BOUND, unwindowed));
 }
 
 #[test]
