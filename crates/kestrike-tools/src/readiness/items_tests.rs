@@ -241,7 +241,7 @@ fn beside_its_control(edited: &Value) -> Refusal {
 
 #[test]
 fn the_rows_hold_the_recorded_rows_and_each_row_holds_its_recorded_result() {
-    assert_eq!(rows().len(), 379);
+    assert_eq!(rows().len(), 390);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -276,7 +276,7 @@ fn of_two_broken_rules_the_earlier_refuses() {
         .iter()
         .filter(|row| member(row, "order").is_some())
         .collect();
-    assert_eq!(ordered.len(), 32);
+    assert_eq!(ordered.len(), 34);
     for both in ordered {
         let refusal = checked(both).expect_err("a row of two broken rules refuses");
         assert_eq!(refusal.kind(), Kind::Refused, "{}", name(both));
@@ -574,4 +574,25 @@ fn a_text_with_an_unassigned_code_point_is_written_as_it_stands() {
             name(row)
         );
     }
+}
+
+#[test]
+fn membership_in_a_text_and_equality_across_types_read_as_the_script_reads_them() {
+    for named in [
+        "census-full excludes a text naming staging and simulation",
+        "host-loss simulation evidence a text naming safety and containment",
+        "host-loss of the acceptance record without simulation evidence",
+        "census-full-staging of the kind true citing a package of zero, by itself",
+        "the first item with an extra member",
+    ] {
+        assert_eq!(
+            beside_its_control(row(named)).kind(),
+            Kind::Refused,
+            "{named}"
+        );
+    }
+    let _kept = checked(row(
+        "host-loss-multi-shard excludes the text simulation and keeps staging safety alone",
+    ))
+    .expect("a text of exclusions that holds simulation stands for a simulation exclusion");
 }
