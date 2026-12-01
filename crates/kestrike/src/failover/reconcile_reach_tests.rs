@@ -589,27 +589,74 @@ fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read(
 }
 
 #[test]
-fn an_end_beside_a_single_reach_shard_refuses_ahead_of_the_volume_conflict() {
+fn an_end_beside_a_single_reach_shard_refuses_ahead_of_the_volume_and_attempt_conflicts() {
     let gate = StandbyGate::qualified();
-    let other = vol("vol-0b");
+    let active = record().active;
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
-        let store = standby_world(&[SPARE], &[SPARE]);
-        let seq = latest_seq(&store, SPARE);
+        for (unattempted, volume) in [(false, vol("vol-0b")), (true, active)] {
+            let store = match unattempted {
+                true => activated(),
+                false => standby_world(&[SPARE], &[SPARE]),
+            };
+            let seq = latest_seq(&store, SPARE);
+            rewrite(&store, |record| ShardRecord { reach, ..record });
+            assert_eq!(shard_held(&store).attempts == 0, unattempted);
+            let before = all_commits(&store);
+            let recorder = Recorder::new(&store);
+            let answer = recorded(&recorder).end_attach(&gate, sid(), volume, host(SPARE), seq);
+            let refusal = match reach {
+                Reach::Shared => ReconcileError::Conflict,
+                Reach::Instance | Reach::Attached => ReconcileError::SingleReach,
+            };
+            let context = format!("{reach:?} E = 0 {unattempted}");
+            assert_eq!(answer.map(drop), Err(refusal), "{context}");
+            assert_eq!(
+                recorder.take(),
+                [Request::Read(Key::Shard(sid()))],
+                "{context}"
+            );
+            assert_eq!(all_commits(&store), before, "{context}");
+        }
+    }
+}
+
+#[test]
+fn an_admitted_create_refuses_a_single_reach_shard_before_the_issue_write_and_the_provider() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let store = world();
+        bump(&store);
+        let open = receipt_after(&store, 0).into_value();
         rewrite(&store, |record| ShardRecord { reach, ..record });
         let before = all_commits(&store);
+        let mut provider = Provisioner::default();
         let recorder = Recorder::new(&store);
-        let answer = recorded(&recorder).end_attach(&gate, sid(), other, host(SPARE), seq);
-        let refusal = match reach {
-            Reach::Shared => ReconcileError::Conflict,
-            Reach::Instance | Reach::Attached => ReconcileError::SingleReach,
-        };
-        assert_eq!(answer.map(drop), Err(refusal), "{reach:?}");
+        let answer = recorded(&recorder).create_attempt(
+            &StandbyGate::qualified(),
+            (open.request, open.attempt),
+            0,
+            &mut provider,
+        );
+        let requests = recorder.take();
+        let reads = [
+            Request::Read(Key::Replacement(sid())),
+            Request::Read(Key::Shard(sid())),
+        ];
+        if reach == Reach::Shared {
+            answer.unwrap();
+            assert_eq!(requests[..2], reads);
+            assert_eq!(provider.calls, 1);
+            assert_eq!(stored_receipt(&store).phase.volume().is_some(), true);
+            continue;
+        }
         assert_eq!(
-            recorder.take(),
-            [Request::Read(Key::Shard(sid()))],
+            answer.map(drop),
+            Err(ReconcileError::SingleReach),
             "{reach:?}"
         );
+        assert_eq!(requests, reads, "{reach:?}");
+        assert_eq!(provider.calls, 0, "{reach:?}");
         assert_eq!(all_commits(&store), before, "{reach:?}");
+        assert_eq!(stored_receipt(&store), open, "{reach:?}");
     }
 }
 
