@@ -12,7 +12,7 @@
 //! The version and layout fields are read before the crc, so a block whose version bytes 8..10 were damaged reads `Unsupported` and one whose layout bytes 12..24 were damaged reads `ForeignLayout`, each of which refuses a cold attach, where damage elsewhere reads `Invalid`. A damaged version field leaves the crc unmatched, so such a block reads `Unsupported` and never `Foreign`.
 
 use super::super::record::{Crc32c, RunningCrc};
-use super::sector::{SECTOR, WriteId, stamp, stamped};
+use super::sector::{WriteId, stamp, stamped};
 #[cfg(test)]
 use crate::failover::records::MAX_ROOT_UNIT;
 
@@ -95,9 +95,10 @@ pub(crate) fn seal(crc: Crc32c, layout: Layout, header: Header, block: &mut [u8]
 }
 
 pub(crate) fn seal_sectored(crc: Crc32c, layout: Layout, header: Header, block: &mut [u8]) {
-    assert!(
-        block.len().is_multiple_of(SECTOR),
-        "a sealed block is whole sectors"
+    assert_eq!(
+        block.len(),
+        super::checkpoint::UNIT_LEN,
+        "a sealed block is one unit"
     );
     frame(SECTORED, layout, header, block);
     let trailer = block.len() - TRAILER;
@@ -128,6 +129,9 @@ pub(crate) fn open_sectored(
     role: Role,
     index: u64,
 ) -> Result<(FormatId, u64, u64), Undecodable> {
+    if block.len() < HEAD {
+        return Err(Undecodable::Invalid);
+    }
     if !sectored(layout, block) {
         return open(crc, layout, block, role, index);
     }

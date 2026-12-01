@@ -814,3 +814,54 @@ fn a_whole_root_of_the_sealed_version_under_a_longer_unit_reads_foreign_through_
     assert_eq!(open(crc, wide, &block, Role::Root, 0), foreign);
     assert_eq!(open_sectored(crc, wide, &block, Role::Root, 0), foreign);
 }
+
+#[test]
+fn a_slice_shorter_than_the_head_reads_invalid_through_the_sealed_opener_at_every_length() {
+    use super::block::{HEAD, MAGIC, Role, SECTORED, open_sectored};
+    let crc = Crc32c::detect();
+    let mut lead = MAGIC.to_vec();
+    lead.extend_from_slice(&SECTORED.to_le_bytes());
+    lead.resize(HEAD, 0);
+    let magic = Layout {
+        unit: 8,
+        metadata_units: LAYOUT.metadata_units,
+    };
+    assert_eq!(
+        open_sectored(crc, magic, &MAGIC, Role::Root, 0),
+        Err(Undecodable::Invalid)
+    );
+    for len in 0..HEAD {
+        let layout = Layout {
+            unit: len as u32,
+            metadata_units: LAYOUT.metadata_units,
+        };
+        assert_eq!(
+            open_sectored(crc, layout, &lead[..len], Role::Root, 0),
+            Err(Undecodable::Invalid),
+            "a {len}-byte slice under a unit of {len}"
+        );
+    }
+}
+
+#[test]
+fn the_sealed_encoder_refuses_a_block_of_another_length_before_it_writes_a_byte() {
+    use super::block::{Header, Role, seal_sectored};
+    let crc = Crc32c::detect();
+    let wide = Layout {
+        unit: 8192,
+        metadata_units: LAYOUT.metadata_units,
+    };
+    let header = Header {
+        role: Role::Root,
+        format: FORMAT,
+        generation: 9,
+        sequence: 1,
+        index: 0,
+    };
+    let mut block = vec![0xA5; 8192];
+    let sealed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        seal_sectored(crc, wide, header, &mut block)
+    }));
+    sealed.expect_err("an 8,192-byte block is refused");
+    assert!(block.iter().all(|&byte| byte == 0xA5));
+}
