@@ -894,21 +894,33 @@ fn kernel_read(host: &Host, serial: &str, whole: &Recorded) -> Option<String> {
     Some(read_label(file.read_at(block, 0)))
 }
 
+pub(crate) fn released_then<T>(
+    release: impl FnOnce() -> Result<T, String>,
+    deadline: impl FnOnce() -> u64,
+    mut read: impl FnMut(&T) -> Option<String>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    pause: impl Fn(),
+) -> Released {
+    let admitted = release()?;
+    let limit_us = deadline();
+    let read = awaited(|| read(&admitted), clock, limit_us, pause);
+    read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
+}
+
 pub(crate) fn release(
     serial: &str,
     whole: Option<&Recorded>,
     binder: &Binder,
-    limit_us: u64,
+    deadline: impl FnOnce() -> u64,
 ) -> Released {
-    let admitted = binder.release(serial, whole)?;
     let mut now = clock_us;
-    let read = awaited(
-        || kernel_read(binder.host(), serial, &admitted),
+    released_then(
+        || binder.release(serial, whole),
+        deadline,
+        |admitted| kernel_read(binder.host(), serial, admitted),
         &mut now,
-        limit_us,
         || std::thread::sleep(NODE_POLL),
-    );
-    read.ok_or_else(|| "the volume's block node did not return inside the limit".to_owned())
+    )
 }
 
 pub(crate) fn sealed_by(
@@ -1230,7 +1242,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         ran: Err(why),
         released: handed_back(standing, || {
             let whole = held_to(device.step, device.bound.as_ref());
-            release(&device.serial, whole, &binder, limit_us)
+            release(&device.serial, whole, &binder, || limit_us)
         }),
         teardown: None,
         unstopped: false,
@@ -1273,7 +1285,7 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
                 tenures(&of, &mut provenance.io, &mut custody, run, last)
             });
             concluded(ran, || {
-                release(&device.serial, Some(&binding), &binder, limit_us)
+                release(&device.serial, Some(&binding), &binder, || limit_us)
             })
         }
         Err((why, standing)) => unbound(why, standing),

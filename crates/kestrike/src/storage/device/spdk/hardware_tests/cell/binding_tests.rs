@@ -104,15 +104,15 @@ fn a_record_of_another_volume_address_or_kind_is_refused_at_the_attach_check_and
     let binder = Binder::new(host, state.clone());
     let before = (std::fs::read(&path).unwrap(), listing(&state));
     let refusal = Err("release: the mappings file: mappings-volume".to_owned());
-    let other = freed(|| release(OTHER_SERIAL, None, &binder, u64::MAX));
+    let other = freed(|| release(OTHER_SERIAL, None, &binder, || u64::MAX));
     assert_eq!(other, refusal);
-    let rehomed = freed(|| release(SERIAL, Some(&elsewhere), &binder, u64::MAX));
+    let rehomed = freed(|| release(SERIAL, Some(&elsewhere), &binder, || u64::MAX));
     assert_eq!(rehomed, refusal);
     assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
 
     if let Some(local) = mappings.of_another_kind() {
         local.write(&state);
-        let unkind = freed(|| release(SERIAL, None, &binder, u64::MAX));
+        let unkind = freed(|| release(SERIAL, None, &binder, || u64::MAX));
         assert_eq!(
             unkind,
             Err("release: the mappings file: mappings".to_owned())
@@ -277,7 +277,10 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
     };
     refused_under(&state);
     let refusal = Err("release: the mappings file: mappings".to_owned());
-    assert_eq!(freed(|| release(SERIAL, None, &binder, u64::MAX)), refusal);
+    assert_eq!(
+        freed(|| release(SERIAL, None, &binder, || u64::MAX)),
+        refusal
+    );
     assert!(std::fs::symlink_metadata(&path).unwrap().is_symlink());
     assert_eq!(std::fs::read(&aside).unwrap(), kept);
 
@@ -285,7 +288,10 @@ fn a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released() {
     let mut mkfifo = std::process::Command::new("mkfifo");
     assert!(output_quiet(mkfifo.arg(&path)).unwrap().status.success());
     refused_under(&state);
-    assert_eq!(freed(|| release(SERIAL, None, &binder, u64::MAX)), refusal);
+    assert_eq!(
+        freed(|| release(SERIAL, None, &binder, || u64::MAX)),
+        refusal
+    );
     let left = std::fs::symlink_metadata(&path).unwrap().file_type();
     assert!(std::os::unix::fs::FileTypeExt::is_fifo(&left));
 }
@@ -311,7 +317,7 @@ fn a_mappings_file_of_the_other_format_is_refused_and_left_in_place() {
     assert_eq!(probe, "the mappings file: Version");
     drop(lock);
     let binder = Binder::new(host, state.clone());
-    let released = freed(|| release(SERIAL, None, &binder, u64::MAX));
+    let released = freed(|| release(SERIAL, None, &binder, || u64::MAX));
     assert_eq!(
         released,
         Err("release: the mappings file: mappings".to_owned())
@@ -571,7 +577,7 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
         assert_eq!(refused, "the host's identity");
         drop(lock);
         let binder = Binder::new(host.clone(), state.clone());
-        let released = freed(|| release(SERIAL, None, &binder, u64::MAX));
+        let released = freed(|| release(SERIAL, None, &binder, || u64::MAX));
         assert_eq!(released, Err("release: the host's identity".to_owned()));
         assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
     }

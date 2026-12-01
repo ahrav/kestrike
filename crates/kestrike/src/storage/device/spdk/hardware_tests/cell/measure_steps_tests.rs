@@ -13,8 +13,8 @@ use super::measure::{
     advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared, closed,
     concluded, custody_begun, custody_ended, device as probed, finished, handed_back, load_of,
     mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
-    published, read_label, retired, runnable, sealed, sealed_by, settled, shed, shown_attribute,
-    staged, stale_step,
+    published, read_label, released_then, retired, runnable, sealed, sealed_by, settled, shed,
+    shown_attribute, staged, stale_step,
 };
 use super::measure_tests::{clock, inputs, provenance, released, sh, stand_in, whole};
 use super::owner::{Refused, redrawn};
@@ -2075,4 +2075,40 @@ fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_
     assert_eq!(listing(&scratch.path().join("cells")), ["state"]);
     let sentence = "leaves that directory, created where absent; a refusal of the device,\nof its size or of the identity record leaves its bind.lock too; every other refusal has no effect.";
     assert!(USAGE.contains(sentence));
+}
+
+#[test]
+fn the_node_wait_behind_a_release_starts_at_the_release_s_return() {
+    const WINDOW: u64 = 1_000_000;
+    let now = Cell::new(0u64);
+    let release = || {
+        now.set(now.get() + 800_000);
+        Ok(7u8)
+    };
+    let read = |admitted: &u8| (now.get() >= 1_100_000).then(|| format!("read {admitted}"));
+    let mut clock = || Some(now.get());
+    let pause = || now.set(now.get() + 50_000);
+
+    let window = || now.get() + WINDOW;
+    let fresh = released_then(release, window, read, &mut clock, pause);
+    assert_eq!(fresh, Ok("read 7".to_owned()));
+
+    now.set(0);
+    let armed = now.get() + WINDOW;
+    let spent = released_then(release, || armed, read, &mut clock, pause);
+    let late = "the volume's block node did not return inside the limit";
+    assert_eq!(spent, Err(late.to_owned()));
+    assert_eq!(now.get(), WINDOW);
+
+    let refused = released_then(
+        || Err::<u8, _>("release: the owner lock: WouldBlock".to_owned()),
+        || panic!("a deadline was armed behind a refused release"),
+        |_| panic!("a node was read behind a refused release"),
+        &mut clock,
+        || {},
+    );
+    assert_eq!(
+        refused,
+        Err("release: the owner lock: WouldBlock".to_owned())
+    );
 }
