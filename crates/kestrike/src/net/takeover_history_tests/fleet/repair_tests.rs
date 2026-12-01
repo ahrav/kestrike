@@ -531,7 +531,11 @@ fn a_full_census_refuses_s5_both_needs_and_admits_it_on_a_released_entry_to_reco
 /// zone host hold on every tick, and reconciler 1's, on the tick after each of reconciler 0's, reports neither. The log
 /// keeps each reconciler's latest cap warning and hold count apart: reconciler 0 reads (5, 6) and one more held tick a
 /// round up to [`reconcile::RETIRE_TICKS`], reconciler 1 reads none and zero, and the longest hold of any reconciler
-/// reaches the operator's retirement count, while every held tick's round stands in `zone_held_rounds`.
+/// reaches the operator's retirement count, while every held tick's round stands in `zone_held_rounds`. Reconciler 1
+/// then reports both for three ticks: it reads the warning and three held ticks, and the longest hold stays
+/// reconciler 0's count, which a sum of the two counts exceeds. One tick of reconciler 0 that reports neither then
+/// removes its warning and returns its count to zero, while reconciler 1 keeps its warning and its three ticks, now
+/// the longest hold.
 #[test]
 fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() {
     use crate::failover::zone_loop::config::CapBelowShards;
@@ -582,11 +586,36 @@ fn two_reconcilers_statuses_stand_apart_in_the_cap_warning_and_the_hold_count() 
         .map(|round| 2 * round)
         .collect();
     assert_eq!(log.zone_held_rounds, rounds);
+
+    let later = 2 * u64::from(held);
+    for round in later..later + 3 {
+        log.cap_below_by(1, &warned);
+        log.held_by(1, &warned, round);
+    }
+    let counts = |log: &reconcile::ReconLog| {
+        let each = [log.held_ticks_of(0), log.held_ticks_of(1)];
+        (each, log.held_ticks())
+    };
+    assert_eq!(counts(&log), ([held, 3], held), "the longer of two holds");
+
+    log.cap_below_by(0, &quiet);
+    log.held_by(0, &quiet, later + 3);
+    let warnings = (log.cap_below_of(0), log.cap_below_of(1));
+    assert_eq!(warnings, (None, Some((5, 6))), "a warning that cleared");
+    assert_eq!(counts(&log), ([0, 3], 3), "a hold that ended");
 }
 
+/// The rounds since the hosts started past which [`stalled_on_reconciler_1`] stops its run of the exhausted-attach
+/// case on root 1, below the host loop's horizon. It is above the round at which the operator retires the lost hosts
+/// with reconciler 1 ticking alone. It is also above the round in which the last recovery's sweep of that run ends:
+/// a sweep's turns run inside one pass of the host loop, which reads its horizon once a pass, so the stall comes in
+/// the first round past this bound.
+const ALONE_HORIZON: u64 = 200;
+
 /// `config` on two reconcilers of its zone with reconciler 0 down from the hosts' start, so that every tick of the
-/// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run stops stalled at its
-/// settle, and the report is the fleet's as the stall left it.
+/// run is reconciler 1's. The settle phase waits for every reconciler to run, so the run never settles: it stops
+/// stalled at its settle in the first round past [`ALONE_HORIZON`], and the report is the fleet's as the stall left
+/// it.
 fn stalled_on_reconciler_1(mut config: Config) -> Report {
     config.shape.reconcilers = 2;
     let mut draws = Draws::record(config.root);
@@ -595,15 +624,17 @@ fn stalled_on_reconciler_1(mut config: Config) -> Report {
     let mut stalled = None;
     let report = fleet.play_script_with(draws, |fleet, live, slots| {
         fleet.reconcilers[0].status = reconcile::Status::Down { until: u64::MAX };
+        fleet.horizon = ALONE_HORIZON;
         match fleet.run_hosts(live, slots) {
             Err(Stopped::Stalled(stall)) => {
-                stalled = Some(stall.waited);
+                stalled = Some((stall.waited, stall.round - fleet.host_start));
                 Ok(())
             }
             other => other,
         }
     });
-    assert_eq!(stalled, Some("the host scenario's settle"));
+    let past = ("the host scenario's settle", ALONE_HORIZON + 1);
+    assert_eq!(stalled, Some(past), "the stall and its round");
     report.expect("the stalled fleet's report")
 }
 
