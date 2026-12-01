@@ -260,6 +260,36 @@ fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_ung
 }
 
 #[test]
+fn the_ungated_pass_under_a_held_token_of_another_pair_passes_for_that_pair_and_admits_once() {
+    let held = super::gate_fixture::foreign();
+    assert_ne!(held, super::gate_fixture::own());
+    assert!(UNGATED.get(), "the test-only ungated pass is set");
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = device_with(7, BUFFER);
+    let authority = ServingAuthority::fixture_pair_under(
+        super::gate_fixture::limits(),
+        crate::storage::next_session(),
+        held,
+    );
+    assert!(authority.pending_fence.is_none());
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    assert!(volume.table.reservation_limits().is_none());
+    assert!(volume.table.single_reach().is_none());
+    ticks(&mut volume, &control, 32);
+    assert!(
+        !matches!(volume.metadata_outcome(), MetadataOutcome::Unfenced(_)),
+        "{:?}",
+        volume.metadata_outcome()
+    );
+    assert_eq!(
+        volume.metadata.fenced.as_ref().map(Fenced::own),
+        Some(held),
+        "the gate passed for the held token's pair"
+    );
+    assert_eq!(control.admissions(), 1);
+}
+
+#[test]
 fn a_statement_that_begins_while_the_gate_s_report_is_outstanding_ends_unfenced_unsupported() {
     use super::metadata::Phase;
     let (arena, storage) = (super::gate_fixture::arena(), plain(2));

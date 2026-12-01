@@ -258,8 +258,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             if UNGATED.get() {
                 if let Some(fenced) = self.authority.pending_fence.take() {
                     self.pass_gate(fenced);
-                } else if self.serving_token().is_some() {
-                    self.pass_gate(Fenced::assumed());
+                } else if let Some(token) = self.serving_token() {
+                    self.pass_gate(Fenced::assumed_for(Pair {
+                        exhid: token.exhid,
+                        key: token.key,
+                    }));
                 }
                 return 0;
             }
