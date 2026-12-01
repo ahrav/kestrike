@@ -202,13 +202,21 @@ impl FormatSet {
     /// names a shard stays in format 4 under this build. [`compatible`] reads these ranges and no stored record, so
     /// it admits this build beside a build that reads volume formats 2 and 3 whatever the store holds: that build
     /// refuses a stored volume record that names a shard at its length check, and the comparison does not show it.
+    /// The shard family reads formats 2 to 4 and declares writes 2 to 3, so the gate admits a build that reads and
+    /// writes 2 to 3 beside this one in both directions.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
-            Family::ShardRecord => Versions::both(
-                version(records::SHARD_VERSION),
-                version(records::STANDBY_VERSION),
-            ),
+            Family::ShardRecord => Versions {
+                reads: (
+                    version(records::SHARD_VERSION),
+                    version(records::SINGLE_REACH_VERSION),
+                ),
+                writes: (
+                    version(records::SHARD_VERSION),
+                    version(records::SHARD_CREATE_MAX),
+                ),
+            },
             // The read range runs to the format that names a shard; this build's writers originate formats 2 and 3.
             Family::VolumeRecord => Versions {
                 reads: (

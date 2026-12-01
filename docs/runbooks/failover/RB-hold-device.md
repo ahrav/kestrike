@@ -25,7 +25,9 @@ rehearsal records the action digests, a change of `failover/restart.rs` reads th
 An alarm confers no authority. `loss::decide` reads only volume health and returns `Decision::Provision` only for
 an active volume EC2 reports lost with no other impaired or lost volume in the zone (`failover/loss.rs`); an
 impaired volume reads `Decision::Retain`. A device hold is host evidence, which no replacement decision reads:
-host loss keeps the volume (HOST-LOSS-KEEPS-VOLUME).
+host loss keeps the volume (HOST-LOSS-KEEPS-VOLUME). A shard whose record states single reach
+(`Reach::Instance` or `Reach::Attached`) is retained by the decision for every evidence, given no standby need
+and refused by the flip with `SingleReach`.
 
 ## A device hold
 
