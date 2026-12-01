@@ -643,3 +643,83 @@ fn a_reader_that_skips_the_sector_identity_reads_each_landing_under_its_header_d
         Some(UnitDamage::Chunk { .. } | UnitDamage::Header { .. })
     ));
 }
+
+const FIXTURE_ROOT: &[u8] = include_bytes!("fixtures/root-sealed-1.block");
+const FIXTURE_SLOT: &[u8] = include_bytes!("fixtures/checkpoint-sealed-1.slot");
+const FIXTURE_DELTA: &[u8] = include_bytes!("fixtures/delta-sealed-1.blocks");
+const FIXTURE_LSN: u64 = 0x0000_0000_0000_0021;
+const FIXTURE_CAPTURE: u32 = 5;
+
+fn fixture_root() -> Root {
+    Root {
+        sequence: 0x0A0B_0C0D_0E0F_1011,
+        ..reset(0x0000_0005_0000_0006)
+    }
+}
+
+fn fixture_entries() -> Vec<CaptureEntry> {
+    let mut entries = single(UNIT_ENTRIES as usize + 2, 0x0203_0405_0607_0831);
+    entries[1].version = 0x0203_0405_0607_0832;
+    entries
+}
+
+fn fixture_records() -> Vec<Record> {
+    let mut records = inserts(0x0102_0304_0506_0721, 0x0102_0304_0506_0722);
+    records.push(Record::Insert(wide(7, 4096, 600)));
+    records
+}
+
+fn flat(units: &[Box<[u8; UNIT_LEN]>]) -> Vec<u8> {
+    units.iter().flat_map(|unit| unit.iter().copied()).collect()
+}
+
+#[test]
+fn the_sealed_encoders_reproduce_the_committed_root_slot_and_delta_blocks() {
+    assert!(root_block(SEALED, &fixture_root()) == FIXTURE_ROOT);
+    assert!(flat(&slot(FIXTURE_CAPTURE, &fixture_entries(), SEALED)) == FIXTURE_SLOT);
+    assert!(flat(&packed_sectored(FIXTURE_LSN, &fixture_records())) == FIXTURE_DELTA);
+}
+
+#[test]
+fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_values() {
+    assert_eq!(FIXTURE_ROOT.len(), UNIT_LEN);
+    assert_eq!(FIXTURE_ROOT[8..10], 0x8005u16.to_le_bytes());
+    assert_eq!(
+        tags(FIXTURE_ROOT),
+        [(0x0000_0005_0000_0006, 0x0A0B_0C0D_0E0F_1011); 7]
+    );
+    assert_eq!(
+        read_root(SEALED, FIXTURE_ROOT),
+        Ok((FORMAT, fixture_root()))
+    );
+
+    assert_eq!(FIXTURE_SLOT.len(), 3 * UNIT_LEN);
+    let mut fed = Fed::of_sectored(3, FIXTURE_CAPTURE);
+    for (at, unit) in FIXTURE_SLOT.chunks_exact(UNIT_LEN).enumerate() {
+        assert_eq!(unit[16..24], *b"IMGCKCS1");
+        assert_eq!(tags(unit), [tags(unit)[0]; 7]);
+        fed.land(at, unit);
+    }
+    let loaded = fed.finish();
+    assert_eq!(loaded.damage, None);
+    assert_eq!(loaded.load(), GuardedLoad::Warm(fixture_entries()));
+
+    assert_eq!(FIXTURE_DELTA.len(), 2 * UNIT_LEN);
+    let mut assembler = super::delta::Assembler::default();
+    let mut records = Vec::new();
+    for (at, unit) in FIXTURE_DELTA.chunks_exact(UNIT_LEN).enumerate() {
+        let lsn = FIXTURE_LSN + at as u64;
+        assert_eq!(unit[16..24], *b"IMGCKDS1");
+        assert_eq!(tags(unit), [(SESSION, lsn); 7]);
+        let mut bytes = unit.to_vec();
+        let crc = Crc32c::detect();
+        let parts = open(crc, SEALED, block(lsn), SESSION, &mut bytes, Vec::new()).unwrap();
+        assembler.admit(&parts).unwrap();
+        for part in parts {
+            if let Some(body) = assembler.feed(part).unwrap() {
+                records.push(Record::decode(part.0.kind, &body).unwrap());
+            }
+        }
+    }
+    assert_eq!(records, fixture_records());
+}
