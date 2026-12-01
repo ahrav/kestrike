@@ -267,7 +267,7 @@ fn index<'l>(lines: impl IntoIterator<Item = &'l Line>, keys: u64) -> Vec<Vec<&'
     of
 }
 
-fn covered(own: &[&Line], version: u64) -> bool {
+pub(crate) fn covered(own: &[&Line], version: u64) -> bool {
     let Some(last) = own.iter().rposition(|line| line.op == Op::Invalidate) else {
         return false;
     };

@@ -6,7 +6,8 @@ use super::owner::Opened;
 use super::owner_tests::Scratch;
 use super::pattern::{Act, DEFAULT_KEYS, Fate, Pattern};
 use super::rules::{
-    Answer, Boundary, Case, Event, Opening, Six, admitted, filled, follows, superseded, unjudged,
+    Answer, Boundary, Case, Event, Opening, Six, admitted, covered, filled, follows, superseded,
+    unjudged,
 };
 
 pub(crate) const SEED: u64 = 11;
@@ -1784,5 +1785,28 @@ fn a_cut_reads_the_generation_from_refills_an_earlier_check_made_under_the_open(
     assert!(
         judged(Event::Cut, 3).is_err(),
         "refills that reach into the pattern"
+    );
+}
+
+#[test]
+fn a_version_filled_ahead_of_the_last_invalidation_stays_covered_after_a_refill() {
+    let line = |seq, op| Line {
+        seq,
+        op,
+        key: 4,
+        version: 1,
+        session: session(3, 2),
+    };
+    let (fill, gone, again) = (
+        line(0, Op::Fill),
+        line(1, Op::Invalidate),
+        line(2, Op::Fill),
+    );
+    assert!(!covered(&[&fill], 1));
+    assert!(covered(&[&fill, &gone], 1));
+    assert!(!covered(&[&fill, &gone], 2));
+    assert!(
+        covered(&[&fill, &gone, &again], 1),
+        "a later fill clears no cover"
     );
 }
