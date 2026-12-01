@@ -1,10 +1,12 @@
 //! The rules that hold the readiness record's source table, its class rows with their citations, and
 //! its map of failure classes to the acceptance record and the game-day packages a [`Context`] holds.
-//! Each check reads decoded values alone and refuses at the first rule broken, in the order the record
-//! is walked: the acceptance record's classes, then sources, then classes, then the failure-class map,
-//! each table in document order.
+//! Each check reads decoded values alone and refuses at the first rule broken. [`check_classes`] reads,
+//! in this order, the record's `sources`, `classes` and `unmapped`, the acceptance record's classes, each
+//! source, the reserved name `gameday`, the class table's shape, the names of both tables, the sources
+//! named like the acceptance record, each class row, the sources no row cites, the delegated rows and the
+//! failure-class map, and walks each table in document order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     CLASS_KEYS, Cited, Context, DELEGATE, DELEGATED_FAILURE_CLASSES, FAILURE_CLASSES, GAMEDAY,
@@ -72,9 +74,10 @@ fn white(text: &Text) -> bool {
 fn holds(container: &Value, member: &Text, what: impl FnOnce() -> Text) -> Result<bool, Refusal> {
     match container {
         Value::Object(object) => Ok(object.get_text(member).is_some()),
-        Value::Array(items) => Ok(items
-            .iter()
-            .any(|item| python::same(item, &Value::String(member.clone())))),
+        Value::Array(items) => {
+            let needle = Value::String(member.clone());
+            Ok(items.iter().any(|item| python::same(item, &needle)))
+        }
         Value::String(text) => Ok(text.contains(member)),
         other => Err(fault(text!(
             what(),
@@ -161,9 +164,7 @@ pub fn acceptance_cited(acceptance: &Value) -> Result<Cited, Refusal> {
         let package = class
             .get("package")
             .ok_or_else(|| fault(text!("acceptance class ", name, " holds no package")))?;
-        if !matches!(package, Value::Null) {
-            cited(package, &|| text!("the package of acceptance class ", name))?;
-        }
+        cited(package, &|| text!("the package of acceptance class ", name))?;
     }
     Ok(Cited {
         sources: sources.iter().map(|(name, _)| name.clone()).collect(),
@@ -260,12 +261,10 @@ pub fn one_home(name: &Text, cite: &Text, ctx: &Context) -> Result<Text, Refusal
 }
 
 fn upper_is(item: &Text, id: &str) -> bool {
-    item.code_points()
-        .map(|code| match char::from_u32(code) {
-            Some(letter) if letter.is_ascii_lowercase() => code - 0x20,
-            _ => code,
-        })
-        .eq(id.bytes().map(u32::from))
+    item.as_bytes()
+        .iter()
+        .map(u8::to_ascii_uppercase)
+        .eq(id.bytes())
 }
 
 /// The `kind` of `source` in the record's source table; none when the table holds no such source or
@@ -290,12 +289,26 @@ fn source_kind(record: &Object, source: &Text) -> Result<Option<Value>, Refusal>
 /// The source of citation `cite`, which class `name`, a row of its own, lists under `kind`. Refuses, in
 /// this order, what [`one_home`] refuses, a citation of the acceptance record, an item that names a
 /// game-day package under a source other than `gameday`, a package [`gameday_kind`] gives no kind
-/// for, a source whose kind the record's source table lacks, and a kind other than `kind`.
+/// for, a source whose kind the record's source table lacks, and a kind other than `kind`. Returns a
+/// fault where [`gameday_kind`] returns one for a `gameday` citation, or where `record` holds no
+/// `sources` or its source table or the cited source is no object.
 pub fn check_citation(
     name: &Text,
     kind: &Text,
     cite: &Text,
     record: &Object,
+    ctx: &Context,
+) -> Result<Text, Refusal> {
+    citation(name, kind, cite, &|source| source_kind(record, source), ctx)
+}
+
+type KindOf<'a> = dyn Fn(&Text) -> Result<Option<Value>, Refusal> + 'a;
+
+fn citation(
+    name: &Text,
+    kind: &Text,
+    cite: &Text,
+    kind_of: &KindOf<'_>,
     ctx: &Context,
 ) -> Result<Text, Refusal> {
     let source = one_home(name, cite, ctx)?;
@@ -339,7 +352,7 @@ pub fn check_citation(
             )
         })?
     } else {
-        needed(source_kind(record, &source)?, || {
+        needed(kind_of(&source)?, || {
             text!(
                 "class ",
                 name,
@@ -397,6 +410,15 @@ pub fn check_class(
     name: &Text,
     class: &Value,
     record: &Object,
+    ctx: &Context,
+) -> Result<BTreeSet<Text>, Refusal> {
+    class_row(name, class, &|source| source_kind(record, source), ctx)
+}
+
+fn class_row(
+    name: &Text,
+    class: &Value,
+    kind_of: &KindOf<'_>,
     ctx: &Context,
 ) -> Result<BTreeSet<Text>, Refusal> {
     let row = needed(
@@ -616,12 +638,8 @@ pub fn check_class(
         SUBJECT,
     )?;
     cites()
-        .map(|(kind, cite)| check_citation(name, kind, cite, record, ctx))
+        .map(|(kind, cite)| citation(name, kind, cite, kind_of, ctx))
         .collect()
-}
-
-fn keys(object: &Object) -> BTreeSet<&Text> {
-    object.iter().map(|(key, _)| key).collect()
 }
 
 /// The acceptance record's classes are the names [`DELEGATED_FAILURE_CLASSES`] binds; otherwise the
@@ -631,7 +649,10 @@ fn keys(object: &Object) -> BTreeSet<&Text> {
 /// non-empty, every source and class name satisfies [`is_name`], and each row passes [`check_class`] in
 /// document order. The class rows cite every source, and the rows delegated to the acceptance record
 /// are exactly its classes. Each `unmapped` entry gives a filled reason. Each failure class has either a
-/// row that names it or an `unmapped` reason, exclusively.
+/// row that names it or an `unmapped` reason, exclusively. Returns a fault where the record holds no
+/// `sources`, `classes` or `unmapped`, where the acceptance record is no object, holds no `classes` or
+/// holds a `classes` whose members are no texts, or where [`check_class`] or the read of a delegated
+/// class's `unrun` kinds returns one.
 pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> {
     let part = |key: &str| {
         record
@@ -653,27 +674,17 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         .collect();
     let mut held = Vec::new();
     for member in members.iter() {
-        match member {
-            Value::String(name) => held.push(name),
-            Value::Array(_) | Value::Object(_) => {
-                return Err(fault(
-                    "a member of the acceptance record's classes is an array or an object",
-                ));
-            }
-            _ => {}
-        }
-    }
-    held.sort();
-    let texts_alone = held.len() == members.len();
-    if !(texts_alone
-        && held.iter().all(|name| bound.contains(*name))
-        && bound.iter().all(|name| held.contains(&name)))
-    {
-        if !texts_alone {
+        let Value::String(name) = member else {
             return Err(fault(
                 "a member of the acceptance record's classes is no text, so no sorted list names it",
             ));
-        }
+        };
+        held.push(name);
+    }
+    held.sort();
+    if !(held.iter().all(|name| bound.contains(*name))
+        && bound.iter().all(|name| held.contains(&name)))
+    {
         return Err(Refusal::refused(text!(
             "readiness.py binds failure classes to the acceptance classes ",
             listed(&bound),
@@ -689,25 +700,29 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         },
         || text!("sources is no map of sources"),
     )?;
+    let mut kinds_by_source = BTreeMap::new();
     for (name, source) in sources.iter() {
-        let formed = matches!(source, Value::Object(source)
-            if keys_are(source, &["evidence", "kind", "owner"])
-                && among(member(source, "kind"), &KINDS)
-                && filled(member(source, "owner"))
-                && filled(member(source, "evidence")));
-        need(
-            formed,
-            || {
-                text!(
-                    "source ",
-                    name,
-                    " is not {kind, owner, evidence} with a kind of ",
-                    kinds(),
-                    " and text owner and evidence"
-                )
-            },
-            SUBJECT,
-        )?;
+        let kind = match source {
+            Value::Object(source)
+                if keys_are(source, &["evidence", "kind", "owner"])
+                    && among(member(source, "kind"), &KINDS)
+                    && filled(member(source, "owner"))
+                    && filled(member(source, "evidence")) =>
+            {
+                Some(member(source, "kind"))
+            }
+            _ => None,
+        };
+        let kind = needed(kind, || {
+            text!(
+                "source ",
+                name,
+                " is not {kind, owner, evidence} with a kind of ",
+                kinds(),
+                " and text owner and evidence"
+            )
+        })?;
+        kinds_by_source.insert(name, kind);
     }
     need(
         sources.get(GAMEDAY).is_none(),
@@ -739,8 +754,9 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         },
         SUBJECT,
     )?;
-    let reserved: BTreeSet<&Text> = keys(sources)
-        .into_iter()
+    let reserved: BTreeSet<&Text> = kinds_by_source
+        .keys()
+        .copied()
         .filter(|name| reserved_names.contains(*name) || **name == DELEGATE)
         .collect();
     need(
@@ -754,12 +770,16 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         },
         SUBJECT,
     )?;
+    let kind_of = |source: &Text| -> Result<Option<Value>, Refusal> {
+        Ok(kinds_by_source.get(source).map(|&kind| kind.clone()))
+    };
     let mut cited = BTreeSet::new();
     for (name, class) in classes.iter() {
-        cited.extend(check_class(name, class, record, ctx)?);
+        cited.extend(class_row(name, class, &kind_of, ctx)?);
     }
-    let uncited: BTreeSet<&Text> = keys(sources)
-        .into_iter()
+    let uncited: BTreeSet<&Text> = kinds_by_source
+        .keys()
+        .copied()
         .filter(|name| !cited.contains(*name))
         .collect();
     need(

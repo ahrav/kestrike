@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use super::*;
 use crate::hit_gate::Kind;
 use crate::hit_gate::test_support::top;
-use crate::measurement_frame::edits_support::{apply, name, string};
+use crate::measurement_frame::edits_support::{apply, line_of, name, string};
 use crate::measurement_frame::test_support::{items, members};
 use crate::readiness::record_support::{CONTEXT, admitted_rows, context, edited, packages};
 
@@ -45,6 +45,9 @@ fn edit(value: &mut Value, row: &Value, key: &str) {
 }
 
 fn inputs(row: &Value) -> (Object, Context) {
+    for key in ["fis", "catalog"] {
+        assert!(member(row, key).is_none(), "{} edits {key}", name(row));
+    }
     let (record, mut ctx) = edited(row, top());
     let mut packages = Value::Object(packages());
     edit(&mut packages, row, "packages");
@@ -54,13 +57,9 @@ fn inputs(row: &Value) -> (Object, Context) {
         other => panic!("the packages are an object or null, not {other:?}"),
     };
     edit(&mut ctx.acceptance, row, "acceptance");
-    edit(&mut ctx.fis, row, "fis");
     let mut gamedays = ctx.gamedays.take().unwrap_or(Value::Null);
     edit(&mut gamedays, row, "gamedays");
     ctx.gamedays = (!matches!(gamedays, Value::Null)).then_some(gamedays);
-    let mut catalog = Value::Object(std::mem::take(&mut ctx.catalog));
-    edit(&mut catalog, row, "catalog");
-    ctx.catalog = members(&catalog).clone();
     (record, ctx)
 }
 
@@ -114,7 +113,7 @@ fn assert_outcome(row: &Value, found: &Result<Value, Refusal>) {
         (Some(value), None, None, Ok(found)) => assert_eq!(found, value, "{name}"),
         (None, Some(Value::String(sentence)), None, Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Refused, "{name}: {refusal}");
-            assert_eq!(refusal.sentence(), sentence, "{name}");
+            assert_eq!(refusal.sentence(), &unescaped(row, sentence), "{name}");
         }
         (None, None, Some(Value::String(_)), Err(refusal)) => {
             assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
@@ -139,7 +138,11 @@ fn checked(row: &Value) -> Result<Value, Refusal> {
         let refusal = found
             .as_ref()
             .expect_err("a row with an asserted part refuses");
-        assert!(refusal.sentence().contains(asserted), "{}", name(row));
+        assert!(
+            refusal.sentence().contains(&unescaped(row, asserted)),
+            "{}",
+            name(row)
+        );
     }
     for part in member(row, "part").map(items).unwrap_or_default() {
         let [path, value] = items(part) else {
@@ -317,18 +320,22 @@ fn control(site: &Value) -> &'static Value {
     )
 }
 
-fn inputs_of(row: &Value) -> [Option<&Value>; 7] {
+fn inputs_of(row: &Value) -> [Option<&Value>; 6] {
     [
         "record",
         "files",
         "acceptance",
         "packages",
         "gamedays",
-        "fis",
-        "catalog",
+        "arguments",
     ]
     .map(|key| member(row, key))
 }
+
+const SITES: [u64; 34] = [
+    895, 896, 898, 907, 908, 912, 915, 916, 923, 924, 928, 930, 932, 934, 939, 940, 947, 950, 952,
+    956, 959, 969, 973, 975, 978, 979, 981, 984, 986, 988, 990, 994, 996, 999,
+];
 
 #[test]
 fn each_rule_site_refuses_alone_beside_a_control_that_passes() {
@@ -348,23 +355,17 @@ fn each_rule_site_refuses_alone_beside_a_control_that_passes() {
             "{} differs from its control in one input",
             name(row)
         );
-        for key in ["function", "arguments"] {
-            assert_eq!(member(row, key), member(control, key), "{}", name(row));
-        }
+        assert_eq!(
+            member(row, "function"),
+            member(control, "function"),
+            "{}",
+            name(row)
+        );
         assert!(checked(control).is_ok(), "{} passes", name(control));
-        lines.push(string_of_line(row));
+        lines.push(line_of(row).expect("a site names its line"));
     }
-    assert_eq!(lines.len(), 34);
     lines.sort_unstable();
-    lines.dedup();
-    assert_eq!(lines.len(), 34, "each site has one row");
-}
-
-fn string_of_line(row: &Value) -> u64 {
-    match member(row, "line") {
-        Some(Value::Integer(line)) => line.to_string().parse().expect("a line number"),
-        other => panic!("a site names its line, not {other:?}"),
-    }
+    assert_eq!(lines, SITES);
 }
 
 /// [`gameday_kind`] returns a catalog entry that reads as false as it stands, so a citation of an
@@ -394,7 +395,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
         .iter()
         .filter(|row| expected(row).get("fault").is_some())
         .collect();
-    assert_eq!(faults.len(), 23);
+    assert_eq!(faults.len(), 36);
     for row in faults {
         let refusal = checked(row).expect_err("a fault row refuses");
         assert_eq!(refusal.kind(), Kind::Fault, "{}", name(row));
@@ -408,7 +409,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
 
 #[test]
 fn every_row_gives_the_recorded_outcome() {
-    assert_eq!(rows().len(), 202);
+    assert_eq!(rows().len(), 249);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -439,6 +440,10 @@ fn gameday_kind_reads_the_kind_of_the_entry_s_mode() {
         ("the kind of GD-9", Value::String(Text::from("staging"))),
         ("the kind of GD-11", Value::String(Text::from("rehearsal"))),
         ("the kind of GD-1", Value::String(Text::from("staging"))),
+        (
+            "the kind of GD-9 of the mode tabletop",
+            Value::String(Text::from("rehearsal")),
+        ),
         ("the kind of GD-99", Value::Null),
         ("the kind of GD-9 with no catalog", Value::Null),
     ] {
@@ -456,6 +461,13 @@ fn the_rows_file_names_the_context_file_its_digest_and_its_commit() {
     let other = ROWS.replacen(&digest, &"0".repeat(64), 1);
     assert!(admitted_rows(ROWS, CONTEXT).is_ok());
     assert!(admitted_rows(&other, CONTEXT).is_err());
+    let head = members(ROWS_FILE.get("recorded").expect("the rows file's head"));
+    assert_eq!(head.get("python").map(string), Some(&Text::from("3.9.25")));
+    assert!(
+        head.get("command")
+            .map(string)
+            .is_some_and(|command| !command.is_empty())
+    );
 }
 
 #[test]
@@ -477,36 +489,37 @@ fn rows_with(key: &str) -> Vec<&'static Value> {
         .collect()
 }
 
+fn recorded_refusal(row: &Value) -> String {
+    match expected(row).get("refusal") {
+        Some(Value::String(sentence)) => sentence.to_string(),
+        other => panic!("{} records a refusal, not {other:?}", name(row)),
+    }
+}
+
 #[test]
 fn of_two_rules_broken_the_one_the_script_checks_first_refuses() {
     let rows = rows_with("order");
-    assert_eq!(rows.len(), 13);
+    assert_eq!(rows.len(), 23);
     for row in rows {
-        let refusal = checked(row).expect_err("a row of two broken rules refuses");
-        assert_eq!(refusal.kind(), Kind::Refused, "{}", name(row));
+        recorded_refusal(row);
     }
 }
 
 #[test]
 fn a_list_in_a_sentence_keeps_the_order_the_script_writes() {
     let rows = rows_with("listed");
-    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.len(), 10);
     for row in rows {
-        let refusal = checked(row).expect_err("a row of two listed names refuses");
-        assert!(
-            refusal.sentence().to_string().contains("', '"),
-            "{}",
-            name(row)
-        );
+        assert!(recorded_refusal(row).contains("', '"), "{}", name(row));
     }
 }
 
 #[test]
 fn the_sources_and_the_kinds_of_a_row_are_walked_in_document_order() {
     let rows = rows_with("walked");
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 4);
     for row in rows {
-        checked(row).expect_err("the first malformed member refuses");
+        recorded_refusal(row);
     }
 }
 
@@ -515,8 +528,54 @@ fn a_delegated_row_passes_every_citation_but_its_own_through_one_home() {
     for named in [
         "isolated-live-owner cites a cycles run",
         "host-loss renamed after a record the acceptance record cites",
+        "host-loss cites a package id of the acceptance record under model",
+        "host-loss cites a drill run, a cycles run and a package id under simulation",
     ] {
         checked(row(named)).expect_err("the row refuses");
+    }
+}
+
+#[test]
+fn delegated_evidence_equals_its_own_citations_in_any_member_order() {
+    assert_eq!(
+        checked(row(
+            "host-loss lists its delegated evidence in reverse order"
+        )),
+        checked(row("the base record"))
+    );
+}
+
+#[test]
+fn the_report_keeps_each_list_in_the_order_the_script_builds() {
+    checked(row("a report whose lists keep their own orders")).expect("the row passes");
+}
+
+/// The library's `repr` writes U+0378 as the code point, so each refusal holds U+0378 where the
+/// recorded sentence holds its escape.
+#[test]
+fn a_code_point_unassigned_in_unicode_13_is_written_as_it_is() {
+    let rows = rows_with("escaped");
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        let refusal = checked(row).expect_err("the row refuses");
+        assert!(
+            refusal.sentence().to_string().contains('\u{378}'),
+            "{}",
+            name(row)
+        );
+        assert!(
+            !refusal.sentence().to_string().contains("\\u0378"),
+            "{}",
+            name(row)
+        );
+    }
+}
+
+fn unescaped(row: &Value, sentence: &Text) -> Text {
+    match member(row, "escaped").map(items) {
+        Some([escape, code]) => sentence.replace(string(escape), string(code)),
+        Some(other) => panic!("an escape and its code point, not {other:?}"),
+        None => sentence.clone(),
     }
 }
 
