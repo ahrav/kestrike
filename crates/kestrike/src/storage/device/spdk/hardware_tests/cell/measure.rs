@@ -972,6 +972,10 @@ fn collides(state: &Path, path: &Path) -> io::Result<bool> {
 
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
     let mut inputs = Inputs::read(var)?;
+    let upward = |part| part == std::path::Component::ParentDir;
+    if inputs.state.components().any(upward) {
+        return Err("KESTRIKE_CELL_STATE".to_owned());
+    }
     let state = located(&inputs.state).map_err(|_| "KESTRIKE_CELL_STATE")?;
     let given = [
         ("WC_MANIFEST", Some(&inputs.wc_manifest)),

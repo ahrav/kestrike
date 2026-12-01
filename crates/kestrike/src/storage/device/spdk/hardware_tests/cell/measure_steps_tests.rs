@@ -1401,3 +1401,24 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
     assert_eq!(shown_attribute(&sys, &serial), None);
     assert_eq!(shown_attribute(&sys.join("absent"), &serial), None);
 }
+
+#[test]
+fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
+    let scratch = Scratch::new();
+    let workload = scratch.path().join("workload.json");
+    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
+    let refusal = |state: &Path| {
+        let mut whole = super::measure_tests::variables(state);
+        let path = workload.to_str().unwrap().to_owned();
+        whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path);
+        whole.insert("KESTRIKE_CELL_TOP".to_owned(), "/".to_owned());
+        checked(&|name| whole.get(name).cloned()).err()
+    };
+    for detour in ["absent/../elsewhere", "absent/elsewhere/..", "../state"] {
+        let refused = refusal(&scratch.path().join(detour));
+        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{detour}");
+    }
+    assert_eq!(refusal(&scratch.path().join("absent/./plain//state")), None);
+    let entries = std::fs::read_dir(scratch.path()).unwrap().count();
+    assert_eq!(entries, 1);
+}
