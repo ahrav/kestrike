@@ -60,7 +60,7 @@ fn each_shared_pattern_has_ten_rows_or_more() {
         panic!("the table holds rows");
     };
     for pattern in [
-        "UNSHOWN", "LINKED", "SPAN", "ANCHORED", "LED", "TAGGED", "BARE",
+        "UNSHOWN", "LINKED", "SPAN", "ANCHORED", "LED", "TAGGED", "BARE", "CLOSED",
     ] {
         let count = rows
             .iter()
@@ -73,7 +73,7 @@ fn each_shared_pattern_has_ten_rows_or_more() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 37);
+    assert_eq!(documents_support::pairs_hold(&rows), 40);
 }
 
 #[test]

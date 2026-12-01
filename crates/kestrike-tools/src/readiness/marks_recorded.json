@@ -1,4 +1,4 @@
-{"recorded": {"commit": "42df2f51575903c7cdc0e7f5830ff083eecc9bbe", "python": "3.9.25", "command": "python3 -I -B - < record.py, the recording program the pull request that adds this file gives, run in the checkout's top level at the commit"},
+{"recorded": {"commit": "34a0ad13d928e02c0de1ce977f1850ef9c46a8f9", "python": "3.9.25", "command": "python3 -I -B - < record.py, the recording program the pull request that adds this file gives, run in the checkout's top level at the commit"},
 "rows": [
 {"pattern": "UNSHOWN", "name": "a destination behind ]", "use": "unshown", "input": "](a)", "pair": "a parenthesis behind a letter", "result": true},
 {"pattern": "UNSHOWN", "name": "a parenthesis behind a letter", "use": "unshown", "input": "x(a)", "result": false},
@@ -150,6 +150,11 @@
 {"pattern": "CLOSED", "name": "a closed anchor with spaces before its close", "use": "closed", "input": "<a id=\"x\">  </a>", "result": true},
 {"pattern": "CLOSED", "name": "a closed anchor by name", "use": "closed", "input": "<a name=\"x\"></a>", "result": true},
 {"pattern": "CLOSED", "name": "an id holding an angle bracket", "use": "closed", "input": "<a id=\"x<\"></a>", "result": false},
+{"pattern": "CLOSED", "name": "a form feed inside the tag", "use": "closed", "input": "<a\fid=\"x\"></a>", "pair": "a vertical tab inside the tag", "result": true},
+{"pattern": "CLOSED", "name": "a vertical tab inside the tag", "use": "closed", "input": "<a\u000bid=\"x\"></a>", "result": false},
+{"pattern": "CLOSED", "name": "a NUL in the id", "use": "closed", "input": "<a id=\"x\u0000\"></a>", "pair": "a start of heading in the id", "result": false},
+{"pattern": "CLOSED", "name": "a start of heading in the id", "use": "closed", "input": "<a id=\"x\u0001\"></a>", "result": true},
+{"pattern": "CLOSED", "name": "a tab before the close", "use": "closed", "input": "<a id=\"x\">\t</a>", "result": true},
 {"pattern": "INSET", "name": "three backticks behind a character", "use": "inset", "input": "x```", "pair": "three backticks at the first column", "result": true},
 {"pattern": "INSET", "name": "three backticks at the first column", "use": "inset", "input": "```", "result": false},
 {"pattern": "INSET", "name": "three tildes behind a character", "use": "inset", "input": "x~~~", "pair": "three tildes at the first column", "result": true},

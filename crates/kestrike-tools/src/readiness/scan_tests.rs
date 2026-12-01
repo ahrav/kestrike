@@ -437,7 +437,7 @@ fn the_documents_are_the_29_ascii_runbook_files_at_the_recorded_commit() {
     }
     assert_eq!(
         documents_support::head("commit"),
-        "42df2f51575903c7cdc0e7f5830ff083eecc9bbe"
+        "34a0ad13d928e02c0de1ce977f1850ef9c46a8f9"
     );
     assert_eq!(documents_support::head("python"), "3.9.25");
 }
@@ -520,7 +520,7 @@ fn each_row_gives_the_script_s_recorded_result_but_the_stated_differences() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 48);
+    assert_eq!(documents_support::pairs_hold(&rows), 53);
 }
 
 #[test]
