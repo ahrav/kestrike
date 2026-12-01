@@ -1022,12 +1022,15 @@ fn a_tenure_refuses_operations_past_its_limit() {
     assert_eq!(binding, Binding::Full, "a sequence above the mark");
     let binding = classed(&mut ledger, at(latest, 900), State::Serving);
     assert_eq!(binding, Binding::Repeat);
-    let binding = classed(&mut ledger, at(request(0), 901), State::Serving);
-    assert_eq!(
-        binding,
-        Binding::Consumed,
-        "an earlier operation of a full tenure"
-    );
+    for n in 0..OPERATIONS_MAX - 1 {
+        let earlier = at(request(n), 901 + n as u32);
+        let binding = classed(&mut ledger, earlier, State::Serving);
+        assert_eq!(
+            binding,
+            Binding::Consumed,
+            "an earlier operation of a full tenure: {n}"
+        );
+    }
 }
 
 #[test]
@@ -1046,8 +1049,12 @@ fn a_request_while_a_roll_runs_refuses_busy_and_raises_the_mark() {
     let binding = classed(&mut ledger, at(first, 8), State::Serving);
     assert_eq!(binding, Binding::Repeat);
     ledger.resumed(first.operation);
+    let held = Ledger {
+        rolling: true,
+        ..ledger.clone()
+    };
     assert!(ledger.start_roll());
-    let held = ledger.clone();
+    assert_eq!(ledger, held, "a roll's start changes the roll flag alone");
     assert!(!ledger.start_roll(), "one roll at a time");
     assert_eq!(ledger, held);
     let binding = classed(&mut ledger, at(other, 20), State::Serving);
@@ -1059,7 +1066,12 @@ fn a_request_while_a_roll_runs_refuses_busy_and_raises_the_mark() {
         Binding::Repeat,
         "the roll is not the latest requested operation"
     );
+    let resumed = Ledger {
+        rolling: false,
+        ..ledger.clone()
+    };
     ledger.roll_resumed();
+    assert_eq!(ledger, resumed, "a roll's end changes the roll flag alone");
     for low in [15, 20] {
         let binding = classed(&mut ledger, at(other, low), State::Serving);
         assert_eq!(
