@@ -1086,6 +1086,17 @@ fn a_slice_shorter_than_the_head_reads_invalid_through_the_sealed_opener_at_ever
             "a {len}-byte slice under a unit of {len}"
         );
     }
+    let mut root = vec![0; 4096];
+    encode(crc, LAYOUT, FORMAT, &reset(9), Slot::A, &mut root);
+    root[8..10].copy_from_slice(&SECTORED.to_le_bytes());
+    for unit in [512, 8192] {
+        let other = Layout { unit, ..LAYOUT };
+        assert_eq!(
+            open_sectored(crc, other, &root, Role::Root, 0),
+            Err(Undecodable::Invalid),
+            "a 4096-byte block under a unit of {unit}"
+        );
+    }
 }
 
 #[test]

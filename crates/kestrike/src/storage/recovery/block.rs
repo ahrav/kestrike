@@ -129,7 +129,7 @@ pub(crate) fn open_sectored(
     role: Role,
     index: u64,
 ) -> Result<(FormatId, u64, u64), Undecodable> {
-    if block.len() < HEAD {
+    if block.len() < HEAD || block.len() != layout.unit as usize {
         return Err(Undecodable::Invalid);
     }
     if !sectored(layout, block) {
