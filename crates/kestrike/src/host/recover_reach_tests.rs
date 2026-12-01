@@ -899,21 +899,33 @@ fn the_fencer_mints_only_from_a_statement_of_the_reach_its_sequence_checked() {
         Device::mint(&fencer, &session, own, Reach::Instance).is_some(),
         "the checked reach mints"
     );
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Attached).is_none(),
+        "a caller's reach other than the fencer's mapped reach mints nothing"
+    );
     control.state_single_reach(own, Reach::Attached);
     assert!(
         Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
         "a statement of another reach than the checked one mints nothing"
     );
-    assert!(Device::mint(&fencer, &session, own, Reach::Attached).is_some());
-    control.state_single_reach(crate::storage::gate_fixture::foreign(), Reach::Attached);
     assert!(
         Device::mint(&fencer, &session, own, Reach::Attached).is_none(),
+        "a fencer mapped and readied as Instance mints nothing for a later Attached statement"
+    );
+    control.state_single_reach(own, Reach::Instance);
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_some(),
+        "a statement of the kept reach mints"
+    );
+    control.state_single_reach(crate::storage::gate_fixture::foreign(), Reach::Instance);
+    assert!(
+        Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
         "a statement of another pair mints nothing"
     );
-    control.state_single_reach(own, Reach::Attached);
+    control.state_single_reach(own, Reach::Instance);
     control.set_gone();
     assert!(
-        Device::mint(&fencer, &session, own, Reach::Attached).is_none(),
+        Device::mint(&fencer, &session, own, Reach::Instance).is_none(),
         "an ended statement mints nothing"
     );
     assert_eq!(medium(&control), 0);

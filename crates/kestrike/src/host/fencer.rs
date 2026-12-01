@@ -696,8 +696,12 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
         let State::Stated { disk, pair } = &self.state else {
             return None;
         };
+        let Mode::SingleReach { reach: kept } = self.mode else {
+            return None;
+        };
         let reach = disk.single_reach()?;
-        let single = *pair == own && reach.own() == own && reach.reach() == expected;
+        let single =
+            *pair == own && reach.own() == own && reach.reach() == kept && expected == kept;
         (single && disk.reservation_limits().is_none())
             .then(|| Fenced::single_reach(&reach, own))
             .flatten()
