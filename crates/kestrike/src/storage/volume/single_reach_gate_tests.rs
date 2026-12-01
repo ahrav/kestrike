@@ -175,18 +175,22 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
         authority.pending_fence = Some(Fenced::assumed_record_for(pair));
         authority
     };
-    let mut pending_under_a_foreign_token = ServingAuthority::fixture_pair_under(
-        super::gate_fixture::limits(),
-        crate::storage::next_session(),
-        other_key,
-    );
-    pending_under_a_foreign_token.pending_fence = Some(Fenced::assumed_record_for(own));
+    let pending_under_a_token_of = |held| {
+        let mut authority = ServingAuthority::fixture_pair_under(
+            super::gate_fixture::limits(),
+            crate::storage::next_session(),
+            held,
+        );
+        authority.pending_fence = Some(Fenced::assumed_record_for(own));
+        authority
+    };
     let cases = [
         (pending(other_key), own),
         (pending(other_host), own),
         (ServingAuthority::fixture(), other_key),
         (ServingAuthority::fixture(), other_host),
-        (pending_under_a_foreign_token, own),
+        (pending_under_a_token_of(other_key), own),
+        (pending_under_a_token_of(other_host), own),
     ];
     for (authority, stated) in cases {
         let _gated = gated();
@@ -204,6 +208,11 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
             "statement {stated:?}, token {token:?}, pending {pending:?}"
         );
         assert!(volume.metadata.fenced.is_none());
+        assert_eq!(
+            control.admissions(),
+            0,
+            "statement {stated:?}, token {token:?}, pending {pending:?}"
+        );
         assert_eq!(medium(&control), 0);
     }
 }
