@@ -11,9 +11,11 @@ use crate::measurement_frame::edits_support::apply;
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::tracked_tree::starts;
 use crate::paths::tests::Scratch;
+use crate::python::hexdigest;
 use crate::sizing_worksheet::COUNTS;
 use crate::sizing_worksheet::check_support::{
-    DOCUMENT, Planted, checked, planted, recorded, records, word, worksheet, worksheet_text,
+    DOCUMENT, Planted, checked, planted, recorded, records, records_with, word, worksheet,
+    worksheet_text,
 };
 use crate::text::Text;
 
@@ -37,7 +39,23 @@ fn edited(row: &Object) -> Value {
         &mut edited,
         row.get("edits").expect("a row holds its edits"),
     );
+    assert_eq!(
+        hexdigest(json::line(&edited).as_bytes()),
+        word(
+            row.get("worksheet_sha256")
+                .expect("a row holds its worksheet's digest")
+        ),
+        "{}",
+        name(row)
+    );
     edited
+}
+
+fn row_records(row: &Object) -> Records {
+    match row.get("records") {
+        Some(overrides) => records_with(members(overrides)),
+        None => records(),
+    }
 }
 
 /// `answer` returns the result of checking `worksheet` in the recorder's format: the open items
@@ -81,6 +99,13 @@ fn expected(row: &Object) -> &Value {
                 "a library answer names its difference: {row:?}"
             );
             assert_ne!(json::dump(library), json::dump(script), "{row:?}");
+            if members(library).get("fault").is_some() {
+                assert_eq!(
+                    json::dump(script),
+                    "{\"raises\":\"TypeError\"}\n",
+                    "{row:?}"
+                );
+            }
             library
         }
     }
@@ -93,11 +118,11 @@ fn passes(answer: &Value) -> bool {
 /// `answers` asserts, for each row of `case`, that the library's answer to the row's worksheet
 /// equals [`expected`], and returns the count of the case's rows.
 fn answers(case: &str) -> usize {
-    let (planted, records) = (planted(), records());
+    let planted = planted();
     let mut count = 0;
     for row in rows().filter(|row| word(row.get("case").expect("a row names its case")) == case) {
         assert_eq!(
-            json::dump(&answer(&planted, &records, &edited(row))),
+            json::dump(&answer(&planted, &row_records(row), &edited(row))),
             json::dump(expected(row)),
             "{}",
             name(row)
@@ -286,7 +311,8 @@ fn beside(row: &Object) -> &'static Object {
 }
 
 #[test]
-fn the_count_of_differences_sees_a_member_added_and_a_leaf_changed() {
+fn the_count_of_differences_sees_members_added_or_dropped_and_a_leaf_changed() {
+    assert_eq!(differences(&edited(row("an extra key")), &worksheet()), 1);
     let two = row("two broken rules: properties and assumptions");
     assert_eq!(differences(&edited(two), &worksheet()), 2);
     assert_eq!(differences(&edited(row("version 0")), &worksheet()), 1);
@@ -299,7 +325,7 @@ fn every_row_that_names_a_control_differs_from_it_in_one_member() {
     for row in &named {
         beside(row);
     }
-    assert!(named.len() >= 60, "the rows name their controls");
+    assert_eq!(named.len(), 64, "the rows name their controls");
 }
 
 /// Each triple names a test's line in the script, a part of its refusal's sentence and a row that
@@ -394,7 +420,7 @@ fn each_of_the_twenty_six_tests_fires_alone_beside_a_control() {
 /// `named_rows` checks each named row's answer against [`expected`], checks a row that names a
 /// control with [`beside`], and returns the library's answers in the order of `names`.
 fn named_rows(names: &[&str]) -> Vec<Value> {
-    let (planted, records) = (planted(), records());
+    let planted = planted();
     names
         .iter()
         .map(|name| {
@@ -402,7 +428,7 @@ fn named_rows(names: &[&str]) -> Vec<Value> {
             if row.get("beside").is_some() {
                 beside(row);
             }
-            let found = answer(&planted, &records, &edited(row));
+            let found = answer(&planted, &row_records(row), &edited(row));
             assert_eq!(json::dump(&found), json::dump(expected(row)), "{name}");
             found
         })
@@ -411,7 +437,7 @@ fn named_rows(names: &[&str]) -> Vec<Value> {
 
 #[test]
 fn every_new_row_answers_as_recorded() {
-    assert_eq!(answers("new"), 80);
+    assert_eq!(answers("new"), 97);
 }
 
 #[test]
@@ -636,4 +662,187 @@ fn a_worksheet_file_that_is_absent_is_refused_by_its_path() {
     );
     fs::write(&path, worksheet_text()).expect("the worksheet is written");
     assert!(load(&path, Form::Path).is_ok());
+}
+
+fn refused_with(found: &Value) -> &str {
+    word(members(found).get("refused").expect("the row is refused"))
+}
+
+#[test]
+fn the_first_of_two_broken_rules_in_the_scripts_order_decides() {
+    let found = named_rows(&[
+        "two broken rules: properties and assumptions",
+        "both pins off",
+        "an at refused behind a later input's own rule",
+        "an undeclared name ahead of a later row's shape",
+        "a row rule ahead of a scenario rule",
+        "an earlier scenario's rule ahead of a later one's",
+        "a ratio of no measured input ahead of a store ratio",
+        "an unplaced row ahead of an unread input",
+    ]);
+    let parts = [
+        "the property map does not name",
+        "pins another frame",
+        "owner input mutation_rate names no owner",
+        "row detection reads undeclared inputs",
+        "row host_ram breaks the row shape",
+        "scenario standby-takeover quantile is none of",
+        "scales a step by no measured ratio input",
+        "rows ['spare'] belong to no scenario",
+    ];
+    for (found, part) in found.iter().zip(parts) {
+        assert!(refused_with(found).contains(part), "{found:?}");
+    }
+}
+
+/// The pins compare by Python's equality: a version of `4.0` and the pin's keys in another order
+/// equal the frame's pin.
+#[test]
+fn the_pins_compare_by_value_whatever_their_key_order_or_number_type() {
+    for found in named_rows(&[
+        "the frame pin of version 4.0",
+        "the frame pin with its keys reversed",
+    ]) {
+        assert!(passes(&found), "{found:?}");
+    }
+}
+
+/// A frame record other than the committed one refuses the committed worksheet's pin, and a
+/// worksheet pinned to that record reads its envelope, whose `n_max` holds a value.
+#[test]
+fn the_worksheet_is_checked_against_the_records_passed() {
+    let found = named_rows(&[
+        "the committed worksheet beside other records",
+        "the worksheet pinned to other records",
+    ]);
+    assert!(refused_with(&found[0]).contains("pins another frame"));
+    let open = texts(
+        members(&found[1])
+            .get("open")
+            .expect("the worksheet passes"),
+    );
+    assert_eq!(open.len(), 40);
+    assert!(
+        !open
+            .iter()
+            .any(|item| item == "the frame envelope declares no n_max")
+    );
+}
+
+#[test]
+fn a_value_above_its_floor_passes() {
+    let found = named_rows(&["checkpoint_slots above its floor"]);
+    assert_eq!(
+        texts(
+            members(&found[0])
+                .get("open")
+                .expect("the worksheet passes")
+        )
+        .len(),
+        40
+    );
+}
+
+/// `at_least` orders an integer against a double by exact value: 2^53 + 3 is below the double
+/// 2^53 + 4, which the integer rounds to as a double.
+#[test]
+fn a_floor_compares_an_integer_and_a_double_exactly() {
+    let name = Text::from("slots");
+    let low = Value::Float(9_007_199_254_740_996.0);
+    let value =
+        |digits: &str| Value::Integer(json::Integer::from_digits(false, digits).expect("digits"));
+    assert_eq!(
+        super::at_least(&name, &value("9007199254740995"), &low),
+        Ok(false)
+    );
+    assert_eq!(
+        super::at_least(&name, &value("9007199254740996"), &low),
+        Ok(true)
+    );
+}
+
+#[test]
+fn the_open_items_follow_the_inputs_document_order_across_kinds() {
+    let found = named_rows(&["an envelope input behind the owner inputs"]);
+    let open = texts(
+        members(&found[0])
+            .get("open")
+            .expect("the worksheet passes"),
+    );
+    assert_eq!(
+        open.last().map(String::as_str),
+        Some("the frame envelope declares no n_max")
+    );
+}
+
+#[test]
+fn a_listed_sentence_sorts_by_code_point_and_writes_each_name_by_repr() {
+    let found = named_rows(&[
+        "two unplaced rows in reverse code point order",
+        "two rows of both families in reverse code point order",
+        "two cold inputs read in other than code point order",
+        "unread inputs whose names repr writes apart",
+    ]);
+    let parts = [
+        "rows ['aa_spare', 'zz_spare'] belong",
+        "rows ['aa_share', 'zz_share'] serve",
+        "reads concurrent_volume_losses, bound to",
+        "inputs [\"o'k\", '\u{e9}'] are read",
+    ];
+    for (found, part) in found.iter().zip(parts) {
+        assert!(refused_with(found).contains(part), "{found:?}");
+    }
+}
+
+fn loads(name: &str) -> (Vec<u8>, &'static Object) {
+    let row = items(recorded("loads"))
+        .iter()
+        .map(members)
+        .find(|row| word(row.get("name").expect("a load is named")) == name)
+        .expect("the document holds the load");
+    let hex = word(row.get("bytes").expect("a load holds its bytes"));
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("hexadecimal"))
+        .collect();
+    (
+        bytes,
+        members(row.get("script").expect("a load holds the script's answer")),
+    )
+}
+
+/// The script reads the JSON object in UTF-16 and `load` refuses it; both read the object in
+/// UTF-8 and refuse a file that is no JSON.
+#[test]
+fn load_reads_utf_8_alone_and_refuses_a_file_that_is_no_json() {
+    let directory = Scratch::new("worksheet-loads");
+    let path = directory.0.join("load.json");
+    let read = |name: &str| {
+        let (bytes, script) = loads(name);
+        fs::write(&path, bytes).expect("the file is written");
+        (load(&path, Form::Path), script)
+    };
+    let (found, script) = read("a JSON object in UTF-8");
+    assert_eq!(
+        json::dump(&found.expect("UTF-8 loads")),
+        json::dump(script.get("loaded").expect("the script loads it"))
+    );
+    let (found, script) = read("a JSON object in UTF-16");
+    assert!(script.get("loaded").is_some());
+    let refusal = found.expect_err("UTF-16 is refused");
+    assert!(
+        refusal
+            .sentence()
+            .to_string()
+            .starts_with("sizing worksheet is not JSON: "),
+        "{refusal}"
+    );
+    let (found, script) = read("a file that is no JSON");
+    let refusal = found.expect_err("a file that is no JSON is refused");
+    let prefix = "sizing worksheet is not JSON: ";
+    assert!(word(script.get("refused").expect("the script refuses it")).starts_with(prefix));
+    assert!(
+        refusal.sentence().to_string().starts_with(prefix),
+        "{refusal}"
+    );
 }

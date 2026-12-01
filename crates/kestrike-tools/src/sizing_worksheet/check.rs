@@ -56,6 +56,7 @@ const COLD: &str = "actual-volume-loss";
 /// An `at` value names an input of one of these kinds.
 const AT: [&str; 3] = ["envelope", "structural", "owner"];
 
+/// A row's `level` is one of these.
 pub const LEVELS: [&str; 2] = ["host", "shared"];
 
 const RESOURCES: [&str; 14] = [
@@ -94,9 +95,12 @@ const SCENARIO_KEYS: [&str; 6] = [
 /// order. `records` supplies the committed records for the worksheet's pins and the frame's rules.
 ///
 /// `check` passes `sources`, `constants` and `counts` to [`check_input`] for each input, so one
-/// `Sources` and one `Constants` for the checkout's root serve the whole check. The structural rule
-/// can start Git, Cargo to build the lister, the lister, and the Python command for a path that ends
-/// in `.py`; Cargo, the lister and the Python command run under the limit of `sources`. While the
+/// `Sources` and one `Constants` for the checkout's root serve the whole check. The root of
+/// `sources` is the checkout's absolute, resolved path, and `constants` is fresh or bound to that
+/// root. `records` are records the frame's own check accepts. The structural rule can start Git,
+/// Cargo to build the lister, the lister, and the Python command for a path that ends in `.py`;
+/// Cargo, the lister and the Python command run under the limit of `sources`, and Git's listing of
+/// the tracked files waits independently of that limit. While the
 /// call runs, the caller keeps the conditions of [`check_input`]: the call is each child's only
 /// waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a handler
 /// without `SA_NOCLDWAIT`, and SIGPIPE stays ignored.
@@ -202,13 +206,15 @@ fn tables<'w>(worksheet: &'w Value, records: &'w Records) -> Result<Tables<'w>, 
         }
         _ => return refused(text!("the worksheet keys are not ", listed(&KEYS))),
     };
-    for kind in RecordKind::ALL {
-        if PINNED.contains(&kind.name())
-            && !equal(member(keyed, kind.name())?, &pin(records, kind)?)
-        {
+    for pinned in PINNED {
+        let kind = RecordKind::ALL
+            .into_iter()
+            .find(|kind| kind.name() == pinned)
+            .ok_or_else(|| Refusal::fault(text!("no record kind is named ", pinned)))?;
+        if !equal(member(keyed, pinned)?, &pin(records, kind)?) {
             return refused(text!(
                 "the worksheet pins another ",
-                kind.name(),
+                pinned,
                 " than the committed one"
             ));
         }
@@ -487,40 +493,35 @@ fn scenario_check(
     scenario: &Value,
     cover: &mut Cover,
 ) -> Result<bool, Refusal> {
-    let Value::Object(scenario) = scenario else {
-        return refused(text!(
-            "scenario ",
-            name,
-            " keys are not ",
-            listed(&SCENARIO_KEYS)
-        ));
+    let scenario = match scenario {
+        Value::Object(scenario) if keys_are(scenario, &SCENARIO_KEYS) => scenario,
+        _ => {
+            return refused(text!(
+                "scenario ",
+                name,
+                " keys are not ",
+                listed(&SCENARIO_KEYS)
+            ));
+        }
     };
-    if !keys_are(scenario, &SCENARIO_KEYS) {
-        return refused(text!(
-            "scenario ",
-            name,
-            " keys are not ",
-            listed(&SCENARIO_KEYS)
-        ));
-    }
     let owner = text!("scenario ", name);
     let class = key(name, scenario, "class")?;
     hashable(&owner, "its class", class)?;
     let classes = CLASSES.map(|(class, _)| class);
-    let Value::String(class_name) = class else {
-        return refused(text!(
-            "scenario ",
-            name,
-            " names no frame class or no trigger"
-        ));
+    let class_name = match class {
+        Value::String(class_name)
+            if spells(Some(class), &classes) && is_text(key(name, scenario, "trigger")?) =>
+        {
+            class_name
+        }
+        _ => {
+            return refused(text!(
+                "scenario ",
+                name,
+                " names no frame class or no trigger"
+            ));
+        }
     };
-    if !spells(Some(class), &classes) || !is_text(key(name, scenario, "trigger")?) {
-        return refused(text!(
-            "scenario ",
-            name,
-            " names no frame class or no trigger"
-        ));
-    }
     let quantile = key(name, scenario, "quantile")?;
     if *quantile != Value::Null {
         hashable(&owner, "its quantile", quantile)?;
@@ -718,14 +719,7 @@ fn ratio_rows(tables: &Tables<'_>, owner: &Text, capacity: &[Value]) -> Result<b
 
 impl Cover {
     fn check(&self, tables: &Tables<'_>) -> Result<(), Refusal> {
-        let unplaced: Vec<&Text> = tables
-            .rows
-            .iter()
-            .map(|(row, _)| row)
-            .filter(|row| !self.placed.contains(*row))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let unplaced = absent(tables.rows, &self.placed);
         if !unplaced.is_empty() {
             return refused(text!(
                 "rows ",
@@ -733,14 +727,7 @@ impl Cover {
                 " belong to no scenario"
             ));
         }
-        let unread: Vec<&Text> = tables
-            .inputs
-            .iter()
-            .map(|(input, _)| input)
-            .filter(|input| !self.used.contains(*input))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let unread = absent(tables.inputs, &self.used);
         if !unread.is_empty() {
             return refused(text!(
                 "inputs ",
@@ -763,6 +750,14 @@ impl Cover {
         }
         Ok(())
     }
+}
+
+fn absent<'o>(object: &'o Object, seen: &BTreeSet<Text>) -> BTreeSet<&'o Text> {
+    object
+        .iter()
+        .map(|(key, _)| key)
+        .filter(|key| !seen.contains(*key))
+        .collect()
 }
 
 fn open_item(tables: &Tables<'_>, name: &Text) -> Result<Option<Text>, Refusal> {

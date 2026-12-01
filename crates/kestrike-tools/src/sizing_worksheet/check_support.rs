@@ -85,8 +85,15 @@ pub(crate) fn worksheet() -> Value {
 /// `records` writes the four recorded record files into a scratch directory of its own and loads
 /// them there, so each record's digest is the digest of its recorded bytes.
 pub(crate) fn records() -> Records {
+    records_with(&Object::new())
+}
+
+/// `records_with` loads the recorded record files with the texts of `overrides` in place of the
+/// files they name.
+pub(crate) fn records_with(overrides: &Object) -> Records {
     let directory = Scratch::new("worksheet-records");
     for (name, text) in members(recorded("records")).iter() {
+        let text = overrides.get_text(name).unwrap_or(text);
         fs::write(directory.0.join(name.to_string()), word(text)).expect("the record is written");
     }
     load(&directory.0)
@@ -142,7 +149,8 @@ pub(crate) fn planted() -> Planted {
 }
 
 impl Planted {
-    /// The `Sources` that `sources` returns starts the replaying stand-in as Cargo.
+    /// The returned `Sources` runs the replaying stand-in as Cargo; the tree's anchors are Rust
+    /// files, and a case that adds a path ending in `.py` adds a Python stand-in by `with_python`.
     pub(crate) fn sources(&self) -> (Sources, Constants) {
         (
             sources(&self.root).with_cargo(self.cargo.clone().into()),
