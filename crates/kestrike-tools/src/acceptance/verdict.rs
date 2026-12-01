@@ -1,0 +1,429 @@
+//! The readers extract one citation's verdict and reasons from a judge's output: a catalog record
+//! from its lane's credit ([`lane_verdict`]), a package verdict from a package receipt
+//! ([`package_verdict`]), and a comparison row or outcome from a comparison receipt
+//! ([`comparison_read`]). Verdicts and reasons are [`Value`]s, since a comparison row and a label
+//! may hold any decoded value.
+//!
+//! Each reader takes decoded values alone. A read of a member that is absent, or of a kind its rule
+//! cannot read, returns a refusal of kind [`Kind::Fault`](crate::hit_gate::Kind::Fault).
+
+use std::cmp::Ordering;
+
+use crate::hit_gate::{Refusal, worst};
+use crate::json::{Object, Value};
+use crate::measurement_frame::NO_PATCH;
+use crate::python::{equal, iterated, less, same, str_of, truthy};
+use crate::text::{Text, text};
+
+/// What a lane's judge returned under the job and module the inputs file names. `module` is `None`
+/// where the inputs file names none, and an `entry` that is `null` stands for no entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaneEntry {
+    pub job: Text,
+    pub module: Option<Text>,
+    pub entry: Value,
+}
+
+fn string(value: impl Into<Text>) -> Value {
+    Value::String(value.into())
+}
+
+fn fault(sentence: Text) -> Refusal {
+    Refusal::fault(sentence)
+}
+
+fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Object, Refusal> {
+    match value {
+        Value::Object(object) => Ok(object),
+        other => Err(fault(text!("the ", what, " is no object: ", str_of(other)))),
+    }
+}
+
+fn member<'a>(object: &'a Object, key: &str, what: &str) -> Result<&'a Value, Refusal> {
+    object
+        .get(key)
+        .ok_or_else(|| fault(text!("the ", what, " holds no ", key)))
+}
+
+/// Whether `container` holds `id` as Python's `in` reads it: an object by key, an array by a member
+/// that is the same text, a text by substring. A number, a boolean or `null` is a fault.
+fn holds(container: &Value, id: &Text, what: &str) -> Result<bool, Refusal> {
+    match container {
+        Value::Object(object) => Ok(object.get_text(id).is_some()),
+        Value::Array(items) => Ok(items.iter().any(|item| same(item, &string(id.clone())))),
+        Value::String(holder) => Ok(holder.contains(id)),
+        other => Err(fault(text!(
+            "the ",
+            what,
+            " cannot hold an id: ",
+            str_of(other)
+        ))),
+    }
+}
+
+fn members<'a>(value: &'a Value, what: &str) -> Result<std::borrow::Cow<'a, [Value]>, Refusal> {
+    iterated(value)
+        .ok_or_else(|| fault(text!("the ", what, " cannot be iterated: ", str_of(value))))
+}
+
+fn joined(items: &[Value], what: &str) -> Result<Text, Refusal> {
+    let texts = items
+        .iter()
+        .map(|item| match item {
+            Value::String(text) => Ok(text),
+            other => Err(fault(text!(
+                "the ",
+                what,
+                " joins a value that is no text: ",
+                str_of(other)
+            ))),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Text::join("; ", texts))
+}
+
+fn unhashable(value: &Value) -> bool {
+    matches!(value, Value::Array(_) | Value::Object(_))
+}
+
+pub fn combine(verdicts: &[Value]) -> &'static str {
+    let unrun = string("unrun");
+    if !verdicts.is_empty() && verdicts.iter().all(|verdict| equal(verdict, &unrun)) {
+        return "unrun";
+    }
+    worst(verdicts)
+}
+
+pub fn demoted(verdict: &Value, reasons: &[Value]) -> Value {
+    if !reasons.is_empty() && equal(verdict, &string("pass")) {
+        string("inconclusive")
+    } else {
+        verdict.clone()
+    }
+}
+
+pub fn decided(verdict: &Value, binding: &[Value], reasons: &[Value]) -> (Value, Vec<Value>) {
+    if binding.is_empty() {
+        (demoted(verdict, reasons), reasons.to_vec())
+    } else {
+        let mut held = binding.to_vec();
+        held.extend_from_slice(reasons);
+        (string("inconclusive"), held)
+    }
+}
+
+/// `lane_verdict` returns the verdict, the reasons and the identity of the catalog record
+/// `record_id`, with `null` as the identity where the lane gives none. `catalog` holds each record
+/// under its id; of two entries of `lanes` with the record's `job` and `module`, the last stands.
+pub fn lane_verdict(
+    record_id: &Text,
+    lanes: &[LaneEntry],
+    catalog: &Object,
+) -> Result<(Value, Vec<Value>, Value), Refusal> {
+    let record = catalog
+        .get_text(record_id)
+        .ok_or_else(|| fault(text!("the catalog holds no record ", record_id)))?;
+    let record = object(record, "catalog record")?;
+    let job = member(record, "job", "catalog record")?;
+    let module = record.get("module").unwrap_or(&Value::Null);
+    for (name, value) in [("job", job), ("module", module)] {
+        if unhashable(value) {
+            return Err(fault(text!(
+                "the record's ",
+                name,
+                " is no key: ",
+                str_of(value)
+            )));
+        }
+    }
+    let found = lanes.iter().rev().find(|lane| {
+        matches!(job, Value::String(job) if *job == lane.job)
+            && match (module, &lane.module) {
+                (Value::Null, None) => true,
+                (Value::String(module), Some(named)) => module == named,
+                _ => false,
+            }
+    });
+    let Some(lane) = found
+        .map(|lane| &lane.entry)
+        .filter(|entry| **entry != Value::Null)
+    else {
+        let mut reason = text!("no lane evidence for job ", str_of(job));
+        if truthy(module) {
+            reason.push_text(&text!(" module ", str_of(module)));
+        }
+        return Ok((string("unrun"), vec![Value::String(reason)], Value::Null));
+    };
+    let lane = object(lane, "lane entry")?;
+    if let Some(missing) = lane.get("missing") {
+        return Ok((string("inconclusive"), vec![missing.clone()], Value::Null));
+    }
+    let mut identity = Object::new();
+    identity.insert("job", job.clone());
+    identity.insert("module", module.clone());
+    for key in ["receipt_sha256", "judge_sha256"] {
+        identity.insert(key, member(lane, key, "lane entry")?.clone());
+    }
+    let identity = Value::Object(identity);
+    if let Some(blocked) = lane.get("blocked")
+        && holds(blocked, record_id, "lane's blocked")?
+    {
+        let at = object(blocked, "lane's blocked")?
+            .get_text(record_id)
+            .ok_or_else(|| fault(text!("the lane's blocked holds no ", record_id)))?;
+        let values = withheld(object(at, "record's blocked")?)?;
+        let reason = text!("withheld at ", str_of(&Value::Array(values)));
+        return Ok((
+            string("inconclusive"),
+            vec![Value::String(reason)],
+            identity,
+        ));
+    }
+    let obligations = member(lane, "obligations", "lane entry")?;
+    if !holds(obligations, record_id, "lane's obligations")? {
+        let reason = string("the lane's credit judged no such record");
+        return Ok((string("inconclusive"), vec![reason], identity));
+    }
+    let listed = members(member(lane, "refusals", "lane entry")?, "lane's refusals")?;
+    let mut refused = Vec::new();
+    for refusal in listed.iter() {
+        let refusal = object(refusal, "refusal")?;
+        let named = refusal.get("record").unwrap_or(&Value::Null);
+        if equal(named, &Value::Null) || equal(named, &string(record_id.clone())) {
+            refused.push(refusal);
+        }
+    }
+    let mut reasons = Vec::new();
+    for refusal in refused {
+        let code = member(refusal, "code", "refusal")?;
+        let reason = member(refusal, "reason", "refusal")?;
+        reasons.push(Value::String(text!(str_of(code), ": ", str_of(reason))));
+    }
+    let verdict = if reasons.is_empty() {
+        "pass"
+    } else {
+        "inconclusive"
+    };
+    Ok((string(verdict), reasons, identity))
+}
+
+/// `withheld` keeps the first of each group of equal `blocked` values and returns the distinct
+/// values in ascending order. A NaN is a fault, since its place among sorted numbers depends on the
+/// order of the input.
+fn withheld(blocked: &Object) -> Result<Vec<Value>, Refusal> {
+    let mut distinct: Vec<Value> = Vec::new();
+    for (_, value) in blocked.iter() {
+        if unhashable(value) {
+            return Err(fault(text!("the record's blocked holds ", str_of(value))));
+        }
+        if !distinct.iter().any(|kept| same(kept, value)) {
+            distinct.push(value.clone());
+        }
+    }
+    if distinct
+        .iter()
+        .any(|value| matches!(value, Value::Float(float) if float.is_nan()))
+    {
+        return Err(fault(text!("the record's blocked holds a NaN")));
+    }
+    if let [first, rest @ ..] = distinct.as_slice()
+        && let Some(other) = rest.iter().find(|value| less(first, value).is_none())
+    {
+        let pair = text!(str_of(first), " and ", str_of(other));
+        return Err(fault(text!(
+            "the record's blocked holds ",
+            pair,
+            " without an order"
+        )));
+    }
+    distinct.sort_by(|left, right| match (less(left, right), less(right, left)) {
+        (Some(true), _) => Ordering::Less,
+        (_, Some(true)) => Ordering::Greater,
+        _ => Ordering::Equal,
+    });
+    Ok(distinct)
+}
+
+/// `package_verdict` returns the verdict and the reasons of `item` in the package receipt `entry`,
+/// with a binding reason where the receipt's `package`, `class` or `revision` differs from the one
+/// passed.
+pub fn package_verdict(
+    entry: Option<&Value>,
+    item: &Text,
+    revision: &Text,
+    package: &Text,
+    class: &Text,
+) -> Result<(Value, Vec<Value>), Refusal> {
+    let Some(entry) = entry.filter(|entry| **entry != Value::Null) else {
+        return Ok((string("unrun"), vec![string("no package campaign")]));
+    };
+    let entry = object(entry, "package entry")?;
+    if let Some(missing) = entry.get("missing") {
+        return Ok((string("inconclusive"), vec![missing.clone()]));
+    }
+    let ran = member(entry, "package", "package entry")?;
+    let of = member(entry, "class", "package entry")?;
+    let mut binding = Vec::new();
+    if !(equal(ran, &string(package.clone())) && equal(of, &string(class.clone()))) {
+        let named = text!("package ", str_of(ran), " of class ", str_of(of));
+        binding.push(Value::String(text!(
+            "the campaign is ",
+            named,
+            ", not ",
+            package,
+            " of ",
+            class
+        )));
+    }
+    let at = member(entry, "revision", "package entry")?;
+    if !equal(at, &string(revision.clone())) {
+        let sentence = text!("the package ran at ", str_of(at), ", not ", revision);
+        binding.push(Value::String(sentence));
+    }
+    let raw = object(
+        member(entry, "verdicts", "package entry")?,
+        "package's verdicts",
+    )?
+    .get_text(item)
+    .ok_or_else(|| fault(text!("the package's verdicts hold no ", item)))?;
+    let verdict = match raw {
+        Value::String(raw) if *raw == "pass" => "pass",
+        Value::String(raw) if raw.starts_with(&Text::from("fail")) => "fail",
+        Value::String(_) => "inconclusive",
+        other => {
+            return Err(fault(text!(
+                "the verdict of ",
+                item,
+                " is no text: ",
+                str_of(other)
+            )));
+        }
+    };
+    let mut reasons = if verdict == "pass" {
+        Vec::new()
+    } else {
+        vec![raw.clone()]
+    };
+    if !truthy(member(entry, "credited", "package entry")?) {
+        let mut open =
+            members(member(entry, "open", "package entry")?, "package's open")?.into_owned();
+        let held = members(
+            member(entry, "reasons", "package entry")?,
+            "package's reasons",
+        )?;
+        open.extend(held.iter().cloned());
+        let mut why = joined(&open, "package's open and reasons")?;
+        if why.is_empty() {
+            why = Text::from("a kind failed");
+        }
+        reasons.push(Value::String(text!("the package is uncredited: ", why)));
+    }
+    Ok(decided(&string(verdict), &binding, &reasons))
+}
+
+/// `comparison_read` returns the verdict and the reasons of the hardware row `key` of `frame_class`
+/// in `entry.receipt` when `rows` is true, and of outcome `key` otherwise. It collects the reasons
+/// from the receipt's `reasons`, its `ranking.withheld` and `extra`, keeping the first occurrence of
+/// each value.
+pub fn comparison_read(
+    entry: Option<&Value>,
+    revision: &Text,
+    frame_class: &Text,
+    key: &Text,
+    rows: bool,
+    extra: &[Text],
+) -> Result<(Value, Vec<Value>), Refusal> {
+    let Some(entry) = entry.filter(|entry| **entry != Value::Null) else {
+        return Ok((string("unrun"), vec![string("no comparison campaign")]));
+    };
+    let entry = object(entry, "comparison entry")?;
+    if let Some(missing) = entry.get("missing") {
+        return Ok((string("inconclusive"), vec![missing.clone()]));
+    }
+    let receipt = object(
+        member(entry, "receipt", "comparison entry")?,
+        "comparison receipt",
+    )?;
+    let Some(columns) = receipt.get("columns") else {
+        let verdict = member(receipt, "verdict", "comparison receipt")?;
+        let reasons = members(
+            member(receipt, "reasons", "comparison receipt")?,
+            "receipt's reasons",
+        )?;
+        let why = joined(&reasons, "receipt's reasons")?;
+        let sentence = text!("the comparison reads ", str_of(verdict), ": ", why);
+        return Ok((string("inconclusive"), vec![Value::String(sentence)]));
+    };
+    let hardware = object(
+        member(
+            object(columns, "receipt's columns")?,
+            "hardware",
+            "receipt's columns",
+        )?,
+        "receipt's hardware column",
+    )?;
+    let label = member(hardware, "label", "receipt's hardware column")?;
+    let at = member(entry, "revision", "comparison entry")?;
+    let patch = member(entry, "patch", "comparison entry")?;
+    let mut binding = Vec::new();
+    if !(equal(at, &string(revision.clone())) && equal(patch, &string(NO_PATCH))) {
+        let ran = text!(str_of(at), " with patch ", str_of(patch));
+        binding.push(Value::String(text!(
+            "the campaign ran at ",
+            ran,
+            ", not the unpatched ",
+            revision
+        )));
+    }
+    if truthy(label) {
+        binding.push(label.clone());
+    }
+    let ranking = object(
+        member(receipt, "ranking", "comparison receipt")?,
+        "receipt's ranking",
+    )?;
+    let held = members(
+        member(receipt, "reasons", "comparison receipt")?,
+        "receipt's reasons",
+    )?;
+    let withheld = members(
+        member(ranking, "withheld", "receipt's ranking")?,
+        "ranking's withheld",
+    )?;
+    let extra: Vec<Value> = extra.iter().cloned().map(Value::String).collect();
+    let mut reasons: Vec<Value> = Vec::new();
+    for reason in held.iter().chain(withheld.iter()).chain(&extra) {
+        if unhashable(reason) {
+            return Err(fault(text!(
+                "a comparison reason is no key: ",
+                str_of(reason)
+            )));
+        }
+        if !reasons.iter().any(|kept| same(kept, reason)) {
+            reasons.push(reason.clone());
+        }
+    }
+    let values = if rows {
+        member(hardware, "rows", "receipt's hardware column")?
+    } else {
+        member(receipt, "outcomes", "comparison receipt")?
+    };
+    let value = object(values, "receipt's values")?
+        .get_text(frame_class)
+        .ok_or_else(|| fault(text!("the receipt's values hold no ", frame_class)))?;
+    let value = object(value, "receipt's class values")?
+        .get_text(key)
+        .ok_or_else(|| {
+            fault(text!(
+                "the receipt's values of ",
+                frame_class,
+                " hold no ",
+                key
+            ))
+        })?;
+    Ok(decided(value, &binding, &reasons))
+}
+
+#[cfg(test)]
+#[path = "verdict_tests.rs"]
+mod tests;

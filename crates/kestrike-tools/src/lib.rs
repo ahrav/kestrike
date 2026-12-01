@@ -3,6 +3,8 @@
 //! The binary starts a tool as `kestrike-tools <top> <tool> <arguments>`; `top` is the checkout's top
 //! level, from which a tool reads its inputs.
 
+#[cfg(target_os = "linux")]
+pub mod acceptance;
 pub mod args;
 #[cfg(target_os = "linux")]
 pub mod chaos_replay;
