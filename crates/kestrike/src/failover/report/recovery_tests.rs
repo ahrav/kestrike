@@ -920,7 +920,7 @@ fn each_single_reach_check_reports_its_label_and_store_class() {
             C::Persist(_) => (RecoveryCheck::Persist, None),
             C::EnrollRefused(_) => (RecoveryCheck::EnrollRefused, None),
             C::EnrollWrite(_) => (RecoveryCheck::EnrollWrite, Some(StoreClass::Unknown)),
-            C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied(_) => {
+            C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => {
                 (RecoveryCheck::Driver, None)
             }
             C::Ready(_) | C::Mint => (RecoveryCheck::Ready, None),

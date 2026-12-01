@@ -1290,7 +1290,7 @@ fn single_reach_check_unsupplied_for_a_kind_the_build_attaches_no_device_of() {
         let built = Fencer::single_reach(&gate, &entry, (connect, admit), &arena);
         assert_eq!(
             built.err(),
-            Some(SingleReachCheck::Unsupplied(kind)),
+            Some(SingleReachCheck::Unsupplied),
             "{kind:?}: a supply slot of the kind names no mechanism in this build"
         );
         assert_eq!(called.get(), 0, "{kind:?}: no admission and no connect");

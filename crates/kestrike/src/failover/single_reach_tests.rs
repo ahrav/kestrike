@@ -2067,7 +2067,7 @@ pub(crate) fn variant(check: &SingleReachCheck) -> usize {
         C::Named => 23,
         C::Coverage(_) => 24,
         C::Reread(_) => 25,
-        C::Unsupplied(_) => 26,
+        C::Unsupplied => 26,
     }
 }
 
@@ -2115,7 +2115,7 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
         (SingleReachCheck::Mint, "reruns"),
         (SingleReachCheck::Confirm(StoreError::Unknown), "reruns"),
         (SingleReachCheck::Reread(StoreError::Unavailable), "parks"),
-        (SingleReachCheck::Unsupplied(DeviceKind::Nvme), "parks"),
+        (SingleReachCheck::Unsupplied, "parks"),
         (SingleReachCheck::Superseded, "deposed"),
         (SingleReachCheck::Named, "parks"),
         (

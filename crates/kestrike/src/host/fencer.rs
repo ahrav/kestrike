@@ -222,7 +222,7 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
             return Err(SingleReachCheck::Statement(Statement::Neither));
         }
         if !attaches_kind(mapped.kind) {
-            return Err(SingleReachCheck::Unsupplied(mapped.kind));
+            return Err(SingleReachCheck::Unsupplied);
         }
         Ok(Self {
             arena,

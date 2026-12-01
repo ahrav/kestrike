@@ -1014,7 +1014,7 @@ pub(crate) fn single_exit(
         | C::Local(_)
         | C::EnrollRefused(_)
         | C::Reread(_)
-        | C::Unsupplied(_)
+        | C::Unsupplied
         | C::Named => parked(),
         C::AttachPending
         | C::Persist(_)

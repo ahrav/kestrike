@@ -225,7 +225,7 @@ fn single_reach_check(
         C::Superseded => (R::Superseded, None),
         C::Persist(_) => (R::Persist, None),
         C::EnrollWrite(error) => (R::EnrollWrite, Some(error)),
-        C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied(_) => {
+        C::Driver(_) | C::Attach(_) | C::Statement(_) | C::Mapped(_) | C::Unsupplied => {
             (R::Driver, None)
         }
         C::Ready(_) | C::Mint => (R::Ready, None),
