@@ -20,7 +20,7 @@ use super::super::bundle::{
 };
 use super::super::nic_return_link;
 use super::super::replay::{Edit, Replayed, Stop, premise, reduce, replay};
-use super::super::{Plant, Ran, mixed, upload_code};
+use super::super::{LIMITS, Plant, Ran, mixed, mixed_run, sites_for, upload_code};
 use super::{LARGE_LEN, collision_plan, mixed_size_plan};
 
 /// The root every sample manifest names, so a direct run and a bundle of
@@ -196,6 +196,79 @@ fn collided(ran: &Ran) -> bool {
         .any(|pair| pair[0].false_positives == 0 && pair[1].false_positives == 1);
     let last = ran.seen.last().map(|seen| seen.false_positives);
     crossed && last == Some(1) && ran.get == Some((Some(Outcome::Missing), true))
+}
+
+/// A read of an unpublished key on the resident object's fingerprint ends
+/// `Missing` with no byte on roots 1 to 16, and root 1 with the keys hashed
+/// apart keeps the false-positive count at zero.
+///
+/// # Errors
+///
+/// A run failure yields an error naming the root and the first failure.
+/// Each root must reach `Done`, read `Missing` with no byte, move its
+/// false-positive count from 0 to 1 and hold it there, issue the read after
+/// the publication's collection, and pass its audit; root 1 with the keys
+/// apart must reach `Done` and read `Missing` at a false-positive count of 0.
+pub(crate) fn collision_lines() -> Result<Vec<String>, String> {
+    const NAME: &str = "boundary-collision";
+    const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;
+    let published = upload_code(UploadOutcome::Published);
+    let run = |root: u64, plan: Option<super::super::Plan>| {
+        let (profile, own, goal) = named(NAME, root).ok_or("the catalog lacks the scenario")?;
+        let plan = plan.unwrap_or(own);
+        let chooser = profile.recorder(&sites_for(&plan));
+        let (ran, first, _) = mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ());
+        if let Some(first) = first {
+            return Err(format!("root {root}: first failure {first:?}"));
+        }
+        if ran.report.end != End::Done {
+            return Err(format!(
+                "root {root}: the scenario reached no goal: the run ended {:?}",
+                ran.report.end
+            ));
+        }
+        if ran.get != Some((Some(Outcome::Missing), true)) {
+            return Err(format!(
+                "root {root}: the read of the stranger key ended {:?}",
+                ran.get
+            ));
+        }
+        Ok::<_, String>(ran)
+    };
+    let mut lines = Vec::new();
+    for root in ROOTS {
+        let ran = run(root, None)?;
+        if !collided(&ran) {
+            let counts: Vec<u64> = ran.seen.iter().map(|seen| seen.false_positives).collect();
+            return Err(format!(
+                "root {root}: no collision formed: false positives {:?} to {:?}",
+                counts.first(),
+                counts.last()
+            ));
+        }
+        let collected = ran.first(ActionKind::PutOutcome, |outcome| outcome == published);
+        let issued = ran.first(ActionKind::Get, |outcome| outcome > 0);
+        if !matches!((collected, issued), (Some(collected), Some(issued)) if collected < issued) {
+            return Err(format!(
+                "root {root}: the publication was collected at turn {collected:?}, the read issued at turn {issued:?}"
+            ));
+        }
+        if ran.audit != Verdict::Pass {
+            return Err(format!("root {root}: the audit judged {:?}", ran.audit));
+        }
+        lines.push(format!(
+            "boundary: collision: root {root}: the read of the stranger key ended Missing with no byte; false positives 0 to 1"
+        ));
+    }
+    let apart = run(1, Some(collision_plan(false)))?;
+    if apart.seen.iter().any(|seen| seen.false_positives != 0) {
+        return Err("root 1 with the keys apart: a false positive was counted".into());
+    }
+    lines.push(format!(
+        "boundary: collision: {} roots; root 1 with the keys apart ended Missing with no false positive",
+        ROOTS.count()
+    ));
+    Ok(lines)
 }
 
 /// The stranger key hashes to the resident object's word, so the GET
