@@ -3505,6 +3505,10 @@ struct Fleet<'c> {
     /// The cells whose tenures' serving duties run under [`capture_policy`]: each such tenure publishes a checkpoint
     /// of its own at its open, and its World records that capture as a cut of its own ([`World::note_capture`]).
     capturing: Vec<usize>,
+    /// The objects the boot workload of each cell of [`Fleet::capturing`] invalidates after its own INVALIDATE
+    /// ([`Fleet::invalidate_each`]), so that a capture pass of the boot tenure walks a resident set that lacks them.
+    /// Empty unless a case sets it.
+    also_invalidated: Vec<u8>,
     /// The rounds since the hosts started after which an unsettled host scenario stops as stalled:
     /// `hosts::HORIZON_ROUNDS`, or fewer in a control that expects the stall.
     horizon: u64,
@@ -3730,6 +3734,7 @@ impl<'c> Fleet<'c> {
             witnessed: std::collections::BTreeMap::new(),
             rerun_first: false,
             capturing: Vec::new(),
+            also_invalidated: Vec::new(),
             horizon: hosts::HORIZON_ROUNDS,
             witness_hold: None,
             kept_owner: false,
@@ -3945,12 +3950,43 @@ impl<'c> Fleet<'c> {
     }
 
     /// Each serving tenure, in shard order, opens its suffix, publishes a FILL of a new object and acknowledges an
-    /// INVALIDATE of its first checkpoint object.
+    /// INVALIDATE of its first checkpoint object. The tenure of a cell in [`Fleet::capturing`] then acknowledges an
+    /// INVALIDATE of each object of [`Fleet::also_invalidated`].
     fn workload(&mut self, live: &mut Live<'_>) {
         let fill = self.config.shape.objects + 1;
         for at in 0..self.cells.len() {
             if live[at].is_some() {
                 self.cells[at].acknowledged = self.acknowledge(live, at, (fill, BOOT_INVALIDATE));
+                if self.capturing.contains(&at) {
+                    self.invalidate_each(live, at);
+                }
+            }
+        }
+    }
+
+    /// Cell `at`'s serving tenure holds an INVALIDATE of each object of [`Fleet::also_invalidated`] in one owner
+    /// turn, so no capture pass walks between two of the holds, and its duties' turns then acknowledge them
+    /// ([`duties_acknowledged_each`]). An object whose hold removes no entry is left out. A held INVALIDATE no
+    /// turn acknowledged stays unsettled, as [`Fleet::acknowledge`] leaves its own. With no object named, the
+    /// tenure takes no turn.
+    fn invalidate_each(&mut self, live: &mut Live<'_>, at: usize) {
+        let Some(serving) = live[at].as_mut() else {
+            return;
+        };
+        let tenure = serving.tenure;
+        let removed = |n: &u8| super::hold(serving, *n) == Ok(true);
+        let held: Vec<u8> = (self.also_invalidated.iter().copied())
+            .filter(removed)
+            .collect();
+        let cell = &mut self.cells[at];
+        let acknowledged =
+            duties_acknowledged_each(&mut cell.world, serving, &held, actors::duties);
+        for n in held {
+            if acknowledged.contains(&n) {
+                cell.invalidated.insert(n);
+            } else {
+                let page = cell.page_key(n);
+                cell.unsettled.push((n, page, tenure));
             }
         }
     }
@@ -5949,23 +5985,47 @@ fn duties_acknowledged(
     n: u8,
     turn: fn(&mut Serving<'_>) -> Option<crate::host::Exit>,
 ) -> bool {
-    let key = crate::storage::warm_sim::object_key(n);
-    for _ in 0..OPEN_ROUNDS {
+    duties_acknowledged_each(world, serving, &[n], turn) == [n]
+}
+
+/// [`duties_acknowledged`] for the held INVALIDATEs of the objects `held`, at most [`OPEN_ROUNDS`] rounds an object:
+/// the rounds end once every object is acknowledged. Each round records the INVALIDATE event of every object its
+/// turn's adopted commit acknowledged, since the duties' next turn replaces that list. Returns the acknowledged
+/// objects in the order their events were recorded. With no object held, no round runs.
+fn duties_acknowledged_each(
+    world: &mut World,
+    serving: &mut Serving<'_>,
+    held: &[u8],
+    turn: fn(&mut Serving<'_>) -> Option<crate::host::Exit>,
+) -> Vec<u8> {
+    let mut pending = held.to_vec();
+    let mut acknowledged = Vec::new();
+    for _ in 0..OPEN_ROUNDS as usize * held.len() {
+        if pending.is_empty() {
+            break;
+        }
         let exited = serving.duty_exit.is_some() || turn(serving).is_some();
         note_capture(world, serving);
         if exited {
-            return false;
+            break;
         }
         let Some(duties) = serving.duties.as_ref() else {
-            return false;
+            break;
         };
-        if duties.acknowledged().iter().any(|(of, _)| *of == key) {
+        let adopted = duties.acknowledged();
+        let committed = |n: &u8| {
+            let key = crate::storage::warm_sim::object_key(*n);
+            adopted.iter().any(|(of, _)| *of == key)
+        };
+        let (now, later): (Vec<u8>, Vec<u8>) = pending.into_iter().partition(committed);
+        pending = later;
+        for n in now {
             let tenure = Some(serving.tenure);
             world.events.push(super::Event::Invalidate { n, tenure });
-            return true;
+            acknowledged.push(n);
         }
     }
-    false
+    acknowledged
 }
 
 /// The reads and the writes of the tenures' serving duties, or of one view period of a standby wait, by key.
