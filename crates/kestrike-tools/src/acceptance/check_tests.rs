@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use super::*;
 use crate::acceptance::context_support::{edited, names_context};
-use crate::acceptance::{SUBJECT, Table};
+use crate::acceptance::{ROWS, SUBJECT, Table};
 use crate::hit_gate::Kind;
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::edits_support::string as text;
@@ -28,6 +28,32 @@ const REBOOT: [&str; 4] = [
 
 /// The package kinds without `residuals`, which the row `293 kinds lacking residuals` records.
 const WITHOUT_RESIDUALS: [&str; 4] = ["safety", "containment", "retention", "progress"];
+
+/// The frame's classes with `reboot` added twice, which the row `294 frame classes with reboot
+/// twice` records.
+const REBOOT_TWICE: [&str; 5] = [
+    "warm-takeover",
+    "same-host-restart",
+    "volume-loss-control",
+    "reboot",
+    "reboot",
+];
+
+/// The package kinds without `residuals` and with `progress` twice, which the row `293 kinds
+/// lacking residuals with progress twice` records.
+const WITHOUT_RESIDUALS_PROGRESS_TWICE: [&str; 5] =
+    ["safety", "containment", "retention", "progress", "progress"];
+
+/// The package kinds with `progress` twice, which the row `293 kinds with progress twice pass`
+/// records.
+const PROGRESS_TWICE: [&str; 6] = [
+    "safety",
+    "containment",
+    "retention",
+    "progress",
+    "residuals",
+    "progress",
+];
 
 const PROGRESS: [&str; 9] = [
     "first_safe_hit",
@@ -156,17 +182,20 @@ fn context_for(row: &Object) -> (Value, Context) {
     for (table, recorded) in object(tables).iter() {
         match table.to_str() {
             Some("classes") => {
-                assert_eq!(*recorded, words(&REBOOT), "{}: the classes", name(row));
-                ctx.classes = &REBOOT;
+                ctx.classes = [&REBOOT[..], &REBOOT_TWICE]
+                    .into_iter()
+                    .find(|&classes| *recorded == words(classes))
+                    .unwrap_or_else(|| panic!("{}: no constant holds the classes", name(row)));
             }
             Some("kinds") => {
-                assert_eq!(
-                    *recorded,
-                    words(&WITHOUT_RESIDUALS),
-                    "{}: the kinds",
-                    name(row)
-                );
-                ctx.kinds = &WITHOUT_RESIDUALS;
+                ctx.kinds = [
+                    &WITHOUT_RESIDUALS[..],
+                    &WITHOUT_RESIDUALS_PROGRESS_TWICE,
+                    &PROGRESS_TWICE,
+                ]
+                .into_iter()
+                .find(|&kinds| *recorded == words(kinds))
+                .unwrap_or_else(|| panic!("{}: no constant holds the kinds", name(row)));
             }
             Some("rows") => {
                 ctx.rows = [WITHOUT_CELLS, CERTIFIED_CUT, CAPTURE_DURATION]
@@ -276,7 +305,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 251, "the count of recorded rows");
+    assert_eq!(rows().len(), 257, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
@@ -820,7 +849,7 @@ fn each_fault_fires_beside_a_control() {
             name(fault)
         );
     }
-    assert_eq!(faults.len(), 40, "the count of fault rows");
+    assert_eq!(faults.len(), 42, "the count of fault rows");
 }
 
 /// Each row named `order` breaks two adjacent rules with the edits of their single rows, and
@@ -1010,4 +1039,93 @@ fn each_state_gives_its_gates_and_unrun_domains() {
     assert_eq!(count(&staged, line), 1);
     let place = |unrun: &[Text]| unrun.iter().position(|at| *at == line);
     assert_eq!(place(&staged), place(&unrun));
+}
+
+const PROGRESS_THEN_CAPTURE: Table = &[ROWS[0], ROWS[1], ROWS[2], CAPTURE_DURATION[1]];
+
+const CAPTURE_THEN_PROGRESS: Table = &[ROWS[0], CAPTURE_DURATION[1], ROWS[2], ROWS[1]];
+
+const PROGRESS_THEN_WITHOUT_CELLS: Table = &[ROWS[0], ROWS[1], ROWS[2], WITHOUT_CELLS[1]];
+
+const WITHOUT_CELLS_THEN_PROGRESS: Table = &[ROWS[0], WITHOUT_CELLS[1], ROWS[2], ROWS[1]];
+
+fn with_rows(rows: Table) -> Value {
+    let (record, mut ctx) = context_for(row(BASE));
+    ctx.rows = rows;
+    outcome(check(&record, &ctx))
+}
+
+/// Of two entries of one column in `ctx.rows`, `check` reads the first alone, for the unrun cells
+/// and for rule 378.
+#[test]
+fn a_column_named_twice_in_the_rows_is_read_at_its_first_entry() {
+    let base = expected(row(BASE));
+    assert_eq!(with_rows(PROGRESS_THEN_CAPTURE), base);
+    assert_eq!(
+        with_rows(CAPTURE_THEN_PROGRESS),
+        expected(row("382 rows reading a cell drop its unrun line"))
+    );
+    assert_eq!(with_rows(PROGRESS_THEN_WITHOUT_CELLS), base);
+    assert_eq!(
+        with_rows(WITHOUT_CELLS_THEN_PROGRESS),
+        expected(row("378 rows reading a field without cells"))
+    );
+}
+
+/// Rule 293 accepts a repeated `progress` when `ctx.kinds` includes `residuals`; when `residuals`
+/// is missing, the refusal lists `progress` twice.
+#[test]
+fn a_repeated_class_stands_once_and_a_repeated_kind_twice() {
+    for name_of in [
+        "294 frame classes with reboot twice",
+        "293 kinds lacking residuals with progress twice",
+        "293 kinds with progress twice pass",
+    ] {
+        assert_eq!(run(row(name_of)), expected(row(name_of)), "{name_of}");
+    }
+    assert_eq!(
+        refusal(row("294 frame classes with reboot twice")),
+        refusal(row("the frame holds a reboot class"))
+    );
+    assert!(
+        refusal(row("293 kinds lacking residuals with progress twice"))
+            .contains(&Text::from("'progress', 'progress'"))
+    );
+    assert_eq!(
+        expected(row("293 kinds with progress twice pass")),
+        expected(row(BASE))
+    );
+}
+
+/// A catalog record that another source's citation names as its item, a package verdict or a
+/// comparison row, counts as cited, and a manifest exclusion whose owner is `null` passes while
+/// `excluded` lacks its key. Rules 341 and 345 refuse a record that no citation names and an
+/// exclusion with an owner dropped from `excluded`.
+#[test]
+fn the_kept_rows_of_341_and_345_pass_beside_a_row_that_refuses() {
+    for (kept, refusing) in [
+        (
+            "341 a record named as a package verdict counts as cited",
+            "histories name an unused record",
+        ),
+        (
+            "341 a record named as a comparison item counts as cited",
+            "histories name an unused record",
+        ),
+        (
+            "345 a null manifest exclusion the record lacks passes",
+            "a dropped manifest exclusion",
+        ),
+    ] {
+        let (kept, refusing) = (row(kept), row(refusing));
+        assert_eq!(run(kept), expected(kept), "{}", name(kept));
+        assert_eq!(kind_of(&expected(kept)), "result", "{}", name(kept));
+        assert_eq!(run(refusing), expected(refusing), "{}", name(refusing));
+        assert_eq!(
+            kind_of(&expected(refusing)),
+            "refused",
+            "{}",
+            name(refusing)
+        );
+    }
 }

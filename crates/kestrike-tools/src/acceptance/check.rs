@@ -1,8 +1,8 @@
 //! The check of the whole acceptance record against a [`Context`] its caller built. [`check`]
-//! returns the refusal of the first rule the record breaks; for a record that passes, it returns the
-//! open gates and the unrun domains. A [`Kind::Fault`](crate::hit_gate::Kind::Fault) stands where a
-//! read meets a member that is absent or of a kind the read cannot take. The check reads decoded
-//! values alone.
+//! returns the refusal of the first rule the record or the context breaks; for a record that passes,
+//! it returns the open gates and the unrun domains. A [`Kind::Fault`](crate::hit_gate::Kind::Fault)
+//! stands where a read meets a member that is absent or of a kind the read cannot take, or where a
+//! sort compares two members that do not order. The check reads decoded values alone.
 //!
 //! The check writes a reason that is an array or an object through [`str_of`], which recurses once
 //! for each level of the value's nesting, so it needs each value it reads within
@@ -212,12 +212,20 @@ fn same_names(one: &[&str], other: &[&str]) -> bool {
 /// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `check` writes and copies values by
 /// recursion, once per level.
 ///
+/// Of two entries of one column in `ctx.rows`, `check` reads the first. A refusal over
+/// `ctx.classes` lists a name the slice repeats once; a refusal over `ctx.kinds` lists it as often
+/// as the slice holds it.
+///
 /// # Errors
 ///
 /// `check` returns [`Kind::Refused`](crate::hit_gate::Kind::Refused) for the first rule that fails
-/// over the record and the context, under the subject `judge` for the context's kinds, classes and
-/// rows and `owner report` for its open items, and [`Kind::Fault`](crate::hit_gate::Kind::Fault)
-/// where a rule reads a member of the record or the context that is missing or has the wrong kind.
+/// over the record and the context. The subject is `judge` where `ctx.kinds` or `ctx.classes`
+/// differ as sets from the verdict names or the class names in [`FRAMES`], respectively, or
+/// `ctx.rows` reads a field outside [`TERMS`] that the frame's comparison cells lack, and
+/// `owner report` where `ctx.open` lacks an item of the owners' legs, phases or recovery; the
+/// refusals of [`check_source`] and [`check_class`] keep their own subjects.
+/// [`Kind::Fault`](crate::hit_gate::Kind::Fault) stands where a rule reads a member of the record
+/// or the context that is missing or has the wrong kind, or sorts two members that do not order.
 pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Refusal> {
     let frame = ctx.records.get(RecordKind::Frame).document();
     let policy = ctx.records.get(RecordKind::Policy).document();
@@ -671,7 +679,6 @@ fn quoted(sources: &Object, cited: &[Text]) -> Result<(), Refusal> {
         })
         .collect();
     unquoted.sort_unstable();
-    unquoted.dedup();
     refuse(unquoted.is_empty(), || {
         let pairs: Vec<String> = unquoted
             .iter()
@@ -914,7 +921,8 @@ fn uncited(classes: &Object, unrun: &mut Vec<Text>) -> Result<(), Refusal> {
 
 /// `unread` refuses a context whose rows read a field outside [`TERMS`] that the frame's comparison
 /// cells lack. It reports the names missing from the cells in field order, then stage order, a
-/// shared name in field order alone, and then each cell that `ctx.rows` leaves unread.
+/// shared name in field order alone, and then each cell that `ctx.rows` leaves unread. Of two
+/// entries of one column, it reads the first.
 fn unread(frame: &Value, ctx: &Context, unrun: &mut Vec<Text>) -> Result<(), Refusal> {
     let cells = at(
         at(frame, "comparison", "the frame")?,
