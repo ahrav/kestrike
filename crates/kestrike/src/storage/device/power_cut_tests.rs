@@ -416,7 +416,7 @@ impl<'a> Run<'a> {
                 _ => continue,
             };
             let write = (self.writes[self.epoch..].iter()).find(|write| write.token == token);
-            let Some(write) = write.filter(|write| executed.iter().all(|seen| seen.token != token))
+            let Some(write) = write.filter(|_| executed.iter().all(|seen| seen.token != token))
             else {
                 continue;
             };
