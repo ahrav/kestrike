@@ -1,4 +1,4 @@
-{"recorded": {"commit": "6ddf7d2d43e8e5b931d15258b56b97d977beed6a", "python": "3.9.25", "command": "python3 -I -B - crates/kestrike-tools/src/readiness/reads_recorded.json 6ddf7d2d43e8e5b931d15258b56b97d977beed6a < the program the pull request gives"},
+{"recorded": {"commit": "275596f9631bcd3bf1f1e48d781b90eccfd9fc11", "python": "3.9.25", "command": "python3 -I -B - crates/kestrike-tools/src/readiness/reads_recorded.json 275596f9631bcd3bf1f1e48d781b90eccfd9fc11 < the program the pull request gives"},
  "rows": [
 {"name": "base", "case": "each_state_of_a_root_reads_as_the_walk_finds_it", "function": "open_beneath", "tree": [["dir", "a", "700"], ["file", "a/f", "bytes\n", "600"]], "path": "a/f", "expected": {"outcome": "Opened", "path": "{root}/a/f", "bytes": "bytes\n"}},
 {"name": "root absent", "case": "each_state_of_a_root_reads_as_the_walk_finds_it", "function": "open_beneath", "root": "missing", "tree": [["dir", "a", "700"], ["file", "a/f", "bytes\n", "600"]], "path": "a/f", "control": "base", "expected": {"outcome": "Absent"}},
