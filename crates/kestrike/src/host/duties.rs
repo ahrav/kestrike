@@ -1180,6 +1180,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     };
                     owner.authority_event(Event::Withdraw(cause), now);
                 }
+                // `Verdict::Withdraw` ends a record-basis incarnation on the turn that produces the verdict.
+                if owner.window_basis() == Some(crate::storage::Basis::Record) {
+                    let exit = super::serve::ended(owner);
+                    return Some(exit.unwrap_or(Exit::Rerun(Rerun::Withdrawn)));
+                }
             }
         }
         let holder = matches!(owner.authority_state(), State::Withdrawn | State::Closed)

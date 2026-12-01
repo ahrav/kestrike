@@ -2074,6 +2074,44 @@ fn from_live_a_view_read_of_a_later_tenure_withdraws_the_record_basis_tenure_and
     });
 }
 
+/// `amend` injects test state through a direct `Write::Exact` against the version of the own volume's record.
+fn amend(store: &Shared, edit: impl FnOnce(&mut crate::failover::records::VolumeRecord)) {
+    use crate::failover::records::VolumeRecord;
+    let key = Key::Volume(volume());
+    let item = (store.0.borrow().current(&key).cloned()).expect("the volume record");
+    let mut record = VolumeRecord::decode(&item.value).expect("a volume record");
+    edit(&mut record);
+    let write = Write::Exact {
+        expect: item.version,
+        value: record.encode(),
+    };
+    let outcome = store.clone().write(&key, &write);
+    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+}
+
+/// A view whose volume record shows the own attach entry ended gives the owner poll's `Withdraw` verdict. A
+/// record-basis tenure has no Report for a later poll to judge, so the turn that takes the verdict withdraws the
+/// tenure with no flip request and ends the incarnation `Rerun::Withdrawn`.
+#[test]
+fn from_live_a_withdraw_verdict_ends_the_record_basis_incarnation_on_its_turn_with_no_flip() {
+    use crate::host::Rerun;
+    live_with_duties(|world, owner, duties, control, _| {
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(exit, None, "premise: the tenure serves");
+        amend(&world.store, |record| {
+            record.events[0].kind = crate::failover::records::EventKind::Ended;
+        });
+        let (_, exit) = next_view(owner, duties, control, world);
+        assert_eq!(
+            (owner.authority_state(), owner.authority_withdrawal()),
+            (State::Withdrawn, Some(Cause::Unheld)),
+            "the verdict withdraws the tenure"
+        );
+        assert_eq!(owner.authority_flip(), None, "no flip request");
+        assert_eq!(exit, Some(Exit::Rerun(Rerun::Withdrawn)));
+    });
+}
+
 #[test]
 fn from_live_a_record_basis_owner_claims_serving_and_live_with_no_certified_report() {
     use crate::net::ownership::Validity;
