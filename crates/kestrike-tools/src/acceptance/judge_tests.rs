@@ -88,8 +88,9 @@ fn stand_in_among(results: &[Value], at: &Value) -> Result<Value, Refusal> {
             panic!("the result at {at} names its base by a place, not {of:?}");
         };
         let base: usize = base.to_string().parse().expect("a place is an index");
+        let whole = object(&results[base]);
         assert!(
-            base < at && object(&results[base]).get("result").is_some(),
+            base < at && whole.get("result").is_some() && whole.get("of").is_none(),
             "the result at {at} edits a whole value at an earlier place, not the one at {base}"
         );
         let mut value = stand_in_among(results, of).expect("edits apply to a value");
@@ -1497,6 +1498,14 @@ fn a_result_that_edits_no_earlier_whole_value_is_refused_by_its_place() {
         (vec![whole.clone(), of(2), whole.clone()], 1),
         (vec![whole.clone(), of(0), of(1)], 2),
         (vec![j(r#"{"refusal": "no"}"#), of(0)], 1),
+        (
+            vec![
+                whole.clone(),
+                j(r#"{"result": {}, "of": 0, "edits": []}"#),
+                of(1),
+            ],
+            2,
+        ),
     ] {
         let panic = read(results, at).expect_err("the base is refused");
         let message = panic.downcast_ref::<String>().expect("a formatted panic");

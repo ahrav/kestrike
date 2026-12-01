@@ -349,7 +349,9 @@ fn missing(entry: &Object) -> Option<&Value> {
 /// gives its receipt's `campaign_sha256` and the receipt's digest. `sizing` is `null` when the
 /// evidence holds none, the sizing value itself when falsy, and otherwise its truthy `missing`
 /// reason or its digest. Of two lanes with one job and module, the key keeps the first lane's
-/// place and holds the last lane's identity.
+/// place and holds the last lane's identity. Each entry nests within
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `identities` copies and digests an entry by
+/// recursion, once per level.
 ///
 /// # Errors
 ///
@@ -573,6 +575,10 @@ fn closed(reopen: &Object, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<
 /// of each class in document order, `verdict`, which [`combine`] gives over the classes'
 /// verdicts, and `accepted`, which holds where that verdict is `pass` and no gate stands. The three
 /// digest members preserve the caller's values verbatim.
+///
+/// The record, the context and each judge's `Ok` value nest within
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `judge` copies and digests them by
+/// recursion, once per level.
 ///
 /// # Errors
 ///
