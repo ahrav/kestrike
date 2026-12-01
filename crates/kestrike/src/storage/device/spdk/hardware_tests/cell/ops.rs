@@ -7,8 +7,8 @@ use crate::storage::seeded::SplitMix64;
 use crate::storage::warm_cycle::{Rig, RigVolume};
 use crate::storage::{
     BeginError, CacheVersion, Decision, FillPublishError, FillReserveError, InvalidateError,
-    LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError,
-    Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
+    LookupError, MetadataOutcome, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Readiness,
+    ReceiveError, Registration, Storage, VerifiedReadInfo, WorkBudget, WritableFill,
 };
 
 pub(crate) const TRIES: usize = 2;
@@ -195,10 +195,10 @@ impl<'s, 'a> Filling<'s, 'a> {
     }
 }
 
-pub(super) struct Prepared {
-    pub(super) request: Request,
-    pub(super) ready: bool,
-    pub(super) body: Option<Vec<u8>>,
+struct Prepared {
+    request: Request,
+    ready: bool,
+    body: Option<Vec<u8>>,
 }
 
 struct Reading {
@@ -227,7 +227,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     departed: bool,
     staged: usize,
     pub(super) staged_limit: usize,
-    pub(super) prepared: Option<Prepared>,
+    prepared: Option<Prepared>,
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
@@ -237,18 +237,20 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
-        let storage = tenure.volume.storage();
+        let storage = tenure.volume().storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
             !matches!(decision, Decision::Ineligible(_))
         };
         classes.iter().all(fits).then_some(())?;
+        let reader = storage.register().ok()?;
+        let (volume, marks) = tenure.parts();
         Some(Self {
             rig,
             storage,
-            volume: &mut tenure.volume,
-            marks: &mut tenure.marks,
-            reader: storage.register().ok()?,
+            volume,
+            marks,
+            reader,
             seed,
             classes,
             fills: Vec::new(),
@@ -269,12 +271,28 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn prepared(&self) -> Option<(Request, bool, Option<usize>)> {
+        let prepared = self.prepared.as_ref()?;
+        let body = prepared.body.as_ref().map(Vec::len);
+        Some((prepared.request, prepared.ready, body))
+    }
+
+    #[cfg(test)]
+    pub(super) fn write_prepared(&mut self, request: Request, body: Option<Vec<u8>>) {
+        self.prepared = Some(Prepared {
+            request,
+            ready: true,
+            body,
+        });
+    }
+
     pub(crate) fn in_flight(&self) -> usize {
         self.fills.len() + self.reads.len() + self.settling.len()
     }
 
     fn retire(&mut self) -> bool {
-        self.marks.retire()
+        self.marks.retire().is_ok()
     }
 
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
@@ -487,11 +505,12 @@ pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
     }
 }
 
-pub(super) fn settled(journal: bool, metadata: MetadataOutcome) -> Option<Outcome> {
-    match (journal, metadata) {
-        (false, _) => None,
-        (true, MetadataOutcome::Open) => Some(Outcome::Acked),
-        (true, _) => Some(Outcome::Error),
+pub(super) fn settled(live: bool, journal: bool, metadata: MetadataOutcome) -> Option<Outcome> {
+    match (live, journal, metadata) {
+        (false, ..) => Some(Outcome::Error),
+        (true, false, _) => None,
+        (true, true, MetadataOutcome::Open) => Some(Outcome::Acked),
+        (true, true, _) => Some(Outcome::Error),
     }
 }
 
@@ -504,6 +523,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             body: None,
         };
         if request.op == Op::Fill
+            && prepared.ready
             && let Some(class) = self.classes.get(request.class)
             && self.staged.saturating_add(class.staged()) <= self.staged_limit
         {
@@ -519,7 +539,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             return Some(Outcome::Error);
         };
         let ready = match &prepared {
-            Some(prepared) => prepared.ready,
+            Some(prepared) => prepared.ready && (request.op == Op::Get || self.marks.retired()),
             None => request.op == Op::Get || self.retire(),
         };
         if !ready {
@@ -527,10 +547,11 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         }
         match request.op {
             Op::Get => self.get(id, request.key, class),
-            Op::Fill => {
-                let body = prepared.and_then(|prepared| prepared.body);
-                self.fill(id, request, (class, body))
-            }
+            Op::Fill => match prepared {
+                Some(Prepared { body: None, .. }) => Some(Outcome::Refused),
+                Some(Prepared { body, .. }) => self.fill(id, request, (class, body)),
+                None => self.fill(id, request, (class, None)),
+            },
             Op::Invalidate => self.invalidate(id, request.key),
         }
     }
@@ -545,8 +566,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
+        let live = !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
         let journal = self.volume.journal_settled();
-        if let Some(outcome) = settled(journal, self.volume.metadata_outcome()) {
+        let outcome = settled(live, journal, self.volume.metadata_outcome());
+        if let Some(outcome) = outcome {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
             ended.extend(self.settling.drain(..).map(|id| (id, outcome)));
         }

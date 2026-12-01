@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::ops::{Local, STAGED_LIMIT};
 use super::owner::{
-    CellRig, Cut, OpenRecord, Shape, Storages, Tenure, clean_stop, open, stop, zero,
+    Attach, CellRig, Cut, OpenRecord, Shape, Storages, Tenure, clean_stop, open, stop, zero,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -71,6 +71,36 @@ fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<u64
     }
 }
 
+struct Gate<'g, C> {
+    clock: &'g mut C,
+    limit_us: u64,
+    samples: &'g mut Samples,
+    commanded: Option<(&'static str, u64)>,
+    command: Option<Result<u64, Cut>>,
+}
+
+impl<C: FnMut() -> Option<u64>> Attach for Gate<'_, C> {
+    fn admit(&mut self) -> Result<(), Cut> {
+        match &self.command {
+            Some(Err(cut)) => Err(cut.clone()),
+            _ => reading(self.clock, self.limit_us).map(|_| ()),
+        }
+    }
+
+    fn observe(&mut self) {
+        if self.command.is_some() {
+            return;
+        }
+        let read = reading(self.clock, self.limit_us).and_then(|at| {
+            if let Some((phase, begin_us)) = self.commanded {
+                self.samples.begin(phase, begin_us, Some(at))?;
+            }
+            Ok(at)
+        });
+        self.command = Some(read);
+    }
+}
+
 fn admitting<'c>(
     clock: &'c mut impl FnMut() -> Option<u64>,
     limit_us: u64,
@@ -103,21 +133,16 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         storages: &'s Storages,
         commanded: Option<(&'static str, u64)>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
-        let (limit_us, clock) = (self.plan.limit_us, &mut self.clock);
-        let samples = &mut self.samples;
-        let mut command = None;
-        let mut gate = || {
-            let at = reading(clock, limit_us)?;
-            if command.is_none()
-                && let Some((phase, begin_us)) = commanded
-            {
-                samples.begin(phase, begin_us, Some(at))?;
-            }
-            command = command.or(Some(at));
-            Ok(())
+        let mut gate = Gate {
+            clock: &mut self.clock,
+            limit_us: self.plan.limit_us,
+            samples: &mut self.samples,
+            commanded,
+            command: None,
         };
         let (shape, dir) = (&self.plan.shape, self.dir);
         let (record, tenure) = open(self.rig, dir, shape, storages, &mut gate);
+        let command = gate.command;
         let refused = match &record.reason {
             Some(reason) => format!("open refused {} {reason}", record.reason_code),
             None => format!("open {} {}", record.open.word(), record.reason_code),
@@ -129,14 +154,15 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             None => Ok(()),
         };
         self.opens.push(record);
-        match (tenure, cut, command) {
-            (Some(tenure), None, Some(command_us)) => Ok((tenure, command_us)),
-            (Some(tenure), Some(cut), _) => Err(self.halt(tenure, cut)),
-            (Some(tenure), None, None) => {
-                Err(self.halt(tenure, Cut::new("open: no attach reading")))
+        match (tenure, command) {
+            (Some(tenure), Some(Ok(command_us))) => Ok((tenure, command_us)),
+            (Some(tenure), Some(Err(cut))) => Err(self.halt(tenure, cut)),
+            (Some(tenure), None) => Err(self.halt(tenure, Cut::new("open: no attach reading"))),
+            (None, command) => {
+                let observed = command.and_then(|read| read.err());
+                let cut = cut.or(observed).unwrap_or_else(|| Cut::new(refused));
+                Err(cut.behind(stopped))
             }
-            (None, Some(cut), _) => Err(cut.behind(stopped)),
-            (None, None, _) => Err(Cut::new(refused).behind(stopped)),
         }
     }
 

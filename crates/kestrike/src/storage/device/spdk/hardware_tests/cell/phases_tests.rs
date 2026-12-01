@@ -756,8 +756,7 @@ fn a_limit_at_a_commanded_attach_reading_or_inside_the_refill_is_named_limit() {
     for begun in [3, 4] {
         let command_us = phases[begun].command_us.unwrap();
         let attaches = &whole.attached_at;
-        let drawn = command_us + PREPARE_US;
-        let attach = attaches.iter().position(|&at| at == drawn).unwrap();
+        let attach = attaches.iter().position(|&at| at == command_us).unwrap();
         for refused_attach in [None, Some(attach)] {
             let faults = Faults {
                 refused_attach,
@@ -807,7 +806,8 @@ fn a_limit_at_a_commanded_attach_reading_or_inside_the_refill_is_named_limit() {
             ..Faults::default()
         };
         let held = watched(&limited, TAPE, &Scratch::new(), held);
-        assert_eq!(held.ran.cut, Some(Cut::unproven(named)));
+        let cut = held.ran.cut.as_ref().expect(named);
+        assert!(cut.what.starts_with(named) && cut.unproven, "{cut:?}");
         assert_eq!(held.starts, held.stops + 1, "{named}");
     }
 }
@@ -1112,9 +1112,9 @@ fn a_limit_reached_ahead_of_a_zero_or_an_open_starts_neither() {
     assert!(owner.is_some());
 
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
-    let gate = reading_of(&whole, whole.attached_at[0] - PREPARE_US) as usize;
+    let command = reading_of(&whole, whole.attached_at[0]) as usize;
     let ahead_of_the_open = Plan {
-        limit_us: whole.log[gate - 2],
+        limit_us: whole.log[command - 3],
         ..plan()
     };
     let watch = watched(&ahead_of_the_open, TAPE, &Scratch::new(), Faults::default());
@@ -1428,7 +1428,7 @@ fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
 }
 
 #[test]
-fn command_us_is_the_last_reading_ahead_of_the_open_s_session_and_its_first_attach() {
+fn command_us_is_the_reading_just_ahead_of_the_open_s_first_attach() {
     for (plan, tape) in [(plan(), TAPE), (planned(200_000), WARM_TAPE)] {
         let watch = watched(&plan, tape, &Scratch::new(), Faults::default());
         assert_eq!(watch.ran.cut, None);
@@ -1438,10 +1438,11 @@ fn command_us_is_the_last_reading_ahead_of_the_open_s_session_and_its_first_atta
             let command_us = phase.command_us.unwrap();
             let mut attaches = watch.attached_at.iter();
             let first = attaches.find(|&&at| at > phase.begin_us);
-            assert_eq!(first, Some(&(command_us + PREPARE_US)), "{text}");
+            assert_eq!(first, Some(&command_us), "{text}");
             let read = reading_of(&watch, command_us) as usize;
-            assert_eq!(watch.log[read - 2], phase.begin_us);
-            assert!(watch.log[read] > command_us + PREPARE_US);
+            assert_eq!(watch.log[read - 3], phase.begin_us);
+            let admitted = watch.log[read - 2];
+            assert!(command_us >= admitted + PREPARE_US + STEP_US, "{text}");
         }
     }
 }
@@ -1583,23 +1584,25 @@ fn the_samples_writer_releases_its_staged_rows_once_they_are_written() {
 }
 
 #[test]
-fn a_reading_at_the_attach_that_fails_or_reaches_the_limit_starts_no_attach() {
+fn an_admission_reading_that_fails_or_reaches_the_limit_starts_no_attach() {
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let (_, _, phases) = form(whole.ran.samples.text());
     let refill = &phases[4];
     let command_us = refill.command_us.unwrap();
-    assert!(refill.begin_us + 1 < command_us);
+    let command = reading_of(&whole, command_us);
+    let admitted_us = whole.log[command as usize - 2];
+    assert!(refill.begin_us < admitted_us && admitted_us + PREPARE_US < command_us);
 
     let late = Plan {
         limit_us: refill.begin_us + 1,
         ..plan()
     };
     let clock = Faults {
-        failed_reading: Some(reading_of(&whole, command_us)),
+        failed_reading: Some(command - 1),
         ..Faults::default()
     };
     let equal = Plan {
-        limit_us: command_us,
+        limit_us: admitted_us,
         ..plan()
     };
     for (plan, faults, named) in [
@@ -1627,6 +1630,42 @@ fn a_reading_at_the_attach_that_fails_or_reaches_the_limit_starts_no_attach() {
         );
         assert_eq!((last.session, last.generation), (None, None));
         assert_eq!(cut.ran.opens.len(), whole.ran.opens.len());
+    }
+}
+
+#[test]
+fn a_command_reading_that_fails_or_reaches_the_limit_cuts_the_run_behind_its_attach() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let command_us = phases[4].command_us.unwrap();
+    let clock = Faults {
+        failed_reading: Some(reading_of(&whole, command_us)),
+        ..Faults::default()
+    };
+    let equal = Plan {
+        limit_us: command_us,
+        ..plan()
+    };
+    for (plan, faults, named) in [
+        (equal, Faults::default(), "limit"),
+        (plan(), clock, "clock"),
+    ] {
+        let cut = watched(&plan, TAPE, &Scratch::new(), faults);
+        assert_eq!(cut_of(&cut.ran), Some(named));
+        let attaches = whole.attached_at.len();
+        assert_eq!(cut.attached_at.len(), attaches, "{named}");
+        assert_eq!(
+            cut.attached_at[..attaches - 1],
+            whole.attached_at[..attaches - 1]
+        );
+        assert_eq!((cut.starts, cut.stops), (whole.starts, whole.starts));
+        assert!(!cut.attached);
+        let (_, _, begun) = form(cut.ran.samples.text());
+        assert_eq!(names(&begun), names(&phases[..4]));
+        assert!(cut.ran.samples.whole());
+        let last = cut.ran.opens.last().unwrap();
+        assert_eq!((last.open, last.cut.as_ref()), (Opened::Cold, None));
+        assert!(last.session.is_some());
     }
 }
 
@@ -1668,7 +1707,8 @@ fn a_row_past_the_quota_is_refused_ahead_of_any_reservation_and_a_cut_names_unwr
 }
 
 #[test]
-fn a_fallback_s_attach_past_the_limit_and_an_opening_line_past_the_samples_limit_start_no_attach() {
+fn a_fallback_s_attach_past_the_limit_and_one_behind_an_opening_line_past_the_samples_limit_do_not_start()
+ {
     let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     let text = whole.ran.samples.text();
     let (_, _, phases) = form(text);
@@ -1678,7 +1718,7 @@ fn a_fallback_s_attach_past_the_limit_and_an_opening_line_past_the_samples_limit
         4,
         "a warm attempt and its cold fallback"
     );
-    assert_eq!(restart.command_us, Some(whole.attached_at[1] - PREPARE_US));
+    assert_eq!(restart.command_us, Some(whole.attached_at[1]));
 
     let late = Plan {
         limit_us: whole.attached_at[2] - PREPARE_US,
@@ -1705,7 +1745,11 @@ fn a_fallback_s_attach_past_the_limit_and_an_opening_line_past_the_samples_limit
     let cut = watched(&short, TAPE, &Scratch::new(), Faults::default());
     let named = format!("samples: the file would pass {} bytes", before + line - 1);
     assert_eq!(cut_of(&cut.ran), Some(named.as_str()));
-    assert_eq!(cut.attached_at, whole.attached_at[..1]);
+    assert_eq!(cut.attached_at, whole.attached_at[..2]);
+    assert_eq!(
+        cut.log.len() as u64,
+        reading_of(&whole, whole.attached_at[1])
+    );
     assert_eq!(cut.ran.samples.text(), &text[..before]);
     assert_eq!(cut.starts, cut.stops);
 
