@@ -436,9 +436,12 @@ pub(crate) fn tenure_authority(lock: &mut OwnerLock) -> crate::storage::ServingA
 }
 
 #[cfg(test)]
+pub(crate) type Records = crate::host::renewal::Renewal<'static>;
+
+#[cfg(test)]
 pub(crate) struct Tenancy {
     pub(crate) authority: crate::storage::ServingAuthority,
-    pub(crate) records: Option<crate::host::renewal::Renewal<'static>>,
+    pub(crate) records: Option<Records>,
 }
 
 #[cfg(test)]

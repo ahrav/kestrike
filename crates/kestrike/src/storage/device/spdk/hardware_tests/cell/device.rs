@@ -158,7 +158,7 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) arena: &'a BufferArena<TestPlatform>,
     pub(crate) registration: Option<ArenaRegistration<'a>>,
     pub(crate) authorities: VecDeque<Result<crate::soak::Tenancy, Refused>>,
-    pub(crate) records: Option<crate::host::renewal::Renewal<'static>>,
+    pub(crate) records: Option<crate::soak::Records>,
     pub(crate) serial: String,
     pub(crate) bytes: u64,
     pub(crate) unstopped: bool,
@@ -315,7 +315,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         Ok(drawn.authority)
     }
 
-    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>> {
+    fn records(&mut self) -> Option<&mut crate::soak::Records> {
         self.records.as_mut()
     }
 

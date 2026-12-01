@@ -311,7 +311,7 @@ pub(crate) trait CellRig<'a>: Rig<'a> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused>;
 
-    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>>;
+    fn records(&mut self) -> Option<&mut crate::soak::Records>;
 
     /// Attaches `storage`'s volume over a fresh driver under `authority`. A refused attach stops that driver before it returns.
     fn try_attach<'s>(

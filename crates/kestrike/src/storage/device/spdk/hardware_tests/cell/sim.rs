@@ -48,7 +48,7 @@ pub(crate) struct SingleReach<'a> {
     pub(crate) draw: Box<dyn FnMut() -> crate::soak::Tenancy + 'a>,
     pub(crate) pair: crate::failover::evidence::Pair,
     pub(crate) reach: crate::failover::records::Reach,
-    pub(crate) records: Option<crate::host::renewal::Renewal<'static>>,
+    pub(crate) records: Option<crate::soak::Records>,
 }
 
 impl<'a> Sim<'a> {
@@ -179,7 +179,7 @@ impl<'a> CellRig<'a> for Sim<'a> {
         )))
     }
 
-    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>> {
+    fn records(&mut self) -> Option<&mut crate::soak::Records> {
         self.reach.as_mut().and_then(|reach| reach.records.as_mut())
     }
 

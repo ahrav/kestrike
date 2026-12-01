@@ -56,7 +56,7 @@ pub(crate) use open::{begin_replay, format, read_step, window_open};
 pub use receipt::open_receipt;
 pub use store::STORE_DIR;
 #[cfg(test)]
-pub(crate) use store::{Tenancy, recorded_tenure_authority, tenancy, tenure_authority};
+pub(crate) use store::{Records, Tenancy, recorded_tenure_authority, tenancy, tenure_authority};
 
 use std::io::Write;
 use std::num::NonZeroU8;

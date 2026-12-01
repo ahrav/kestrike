@@ -185,7 +185,7 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
 }
 
 impl<'a, const POLLS: usize> CellRig<'a> for Tight<'a, POLLS> {
-    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>> {
+    fn records(&mut self) -> Option<&mut crate::soak::Records> {
         self.sim.records()
     }
 

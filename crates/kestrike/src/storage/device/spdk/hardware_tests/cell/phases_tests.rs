@@ -145,7 +145,7 @@ impl<'a> Rig<'a> for Watched<'a, '_> {
 }
 
 impl<'a> CellRig<'a> for Watched<'a, '_> {
-    fn records(&mut self) -> Option<&mut crate::host::renewal::Renewal<'static>> {
+    fn records(&mut self) -> Option<&mut crate::soak::Records> {
         self.sim.records()
     }
 
