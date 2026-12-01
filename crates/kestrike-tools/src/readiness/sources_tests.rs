@@ -639,7 +639,7 @@ fn the_stand_ins_start_where_the_sources_name_the_commands() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result_or_its_stated_difference() {
     let rows = rows();
-    assert_eq!(rows.len(), 223);
+    assert_eq!(rows.len(), 224);
     assert_eq!(rows.iter().filter(|row| row.differs.is_some()).count(), 27);
     checked(&rows.iter().collect::<Vec<_>>());
 }
@@ -689,7 +689,7 @@ fn each_pair_differs_from_its_row_in_one_input_and_in_its_outcome() {
         );
         paired += 1;
     }
-    assert_eq!(paired, 134);
+    assert_eq!(paired, 135);
 }
 
 const SITES: [(&str, &str); 16] = [
