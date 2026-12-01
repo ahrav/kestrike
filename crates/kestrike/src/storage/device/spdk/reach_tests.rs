@@ -140,6 +140,26 @@ fn the_statement_s_gate_value_opens_the_medium_for_the_driver_s_own_pair_alone()
     assert_eq!(read(&mut disk, memory), Err(RefusalReason::NotVerified));
     assert_eq!(device_commands(&calls()), 0);
     let own = disk.own();
+    let near = [
+        crate::failover::evidence::Pair {
+            key: foreign.key,
+            ..own
+        },
+        crate::failover::evidence::Pair {
+            exhid: foreign.exhid,
+            ..own
+        },
+    ];
+    for pair in near {
+        disk.admit_medium(&Fenced::assumed_for(pair));
+        assert!(disk.medium_withheld(), "{pair:?}");
+        assert_eq!(
+            read(&mut disk, memory),
+            Err(RefusalReason::NotVerified),
+            "{pair:?}"
+        );
+        assert_eq!(device_commands(&calls()), 0, "{pair:?}");
+    }
     let minted = disk
         .single_reach()
         .and_then(|reach| Fenced::single_reach(&reach, own));
@@ -268,6 +288,7 @@ struct Gated {
     outcome: crate::storage::MetadataOutcome,
     log: Vec<Call>,
     withheld: bool,
+    fenced: bool,
 }
 
 fn gate_arena() -> crate::storage::BufferArena<crate::storage::test_platform::TestPlatform> {
@@ -383,6 +404,7 @@ fn gate_over(falsified: Falsified, index: usize) -> Gated {
         outcome: volume.metadata_outcome(),
         log: calls()[before..].to_vec(),
         withheld: volume.table_mut().driver().medium_withheld(),
+        fenced: volume.fenced(),
     }
 }
 
@@ -392,11 +414,13 @@ fn the_single_reach_gate_over_the_native_driver_opens_the_medium_for_the_driver_
         outcome,
         log,
         withheld,
+        fenced,
     } = gate_over(Falsified::Nothing, 0);
     assert!(
         !matches!(outcome, crate::storage::MetadataOutcome::Unfenced(_)),
         "{outcome:?}"
     );
+    assert!(fenced, "the gate pass stored its fence value");
     assert!(!withheld, "the gate pass admitted the medium");
     assert!(
         log.contains(&Call::Submit),
@@ -429,6 +453,7 @@ fn each_of_the_five_facts_made_false_alone_leaves_no_statement_and_no_medium_com
             gate.log
         );
         assert!(gate.withheld, "{falsified:?}: the medium stays withheld");
+        assert!(!gate.fenced, "{falsified:?}: no fence value is stored");
     }
     let bdf = "0000:5d:1c.6";
     let setup = recorded_attach(1, Live::Recorded, bdf);
@@ -460,10 +485,11 @@ fn a_fatal_status_or_a_set_failure_flag_beside_enable_and_ready_leaves_no_statem
         if gate.outcome != MetadataOutcome::Unfenced(GateRefusal::Unsupported)
             || device_commands(&gate.log) != 0
             || !gate.withheld
+            || gate.fenced
         {
             wrong.push(format!(
-                "{falsified:?} under the matching held token: {:?}, medium withheld {}, {:?}",
-                gate.outcome, gate.withheld, gate.log
+                "{falsified:?} under the matching held token: {:?}, medium withheld {}, fenced {}, {:?}",
+                gate.outcome, gate.withheld, gate.fenced, gate.log
             ));
         }
     }

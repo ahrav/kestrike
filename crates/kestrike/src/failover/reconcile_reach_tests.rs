@@ -559,6 +559,36 @@ fn release_refuses_a_single_reach_shard_behind_its_shard_read_and_keeps_the_cens
 }
 
 #[test]
+fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let store = standby_world(&[SPARE], &[SPARE]);
+        let seq = latest_seq(&store, SPARE);
+        rewrite(&store, |record| ShardRecord { reach, ..record });
+        let before = all_commits(&store);
+        let held = stored_volume(&store, active);
+        let recorder = Recorder::new(&store);
+        let answer = recorded(&recorder).end_attach(&gate, sid(), active, host(SPARE), seq);
+        let requests = recorder.take();
+        if reach == Reach::Shared {
+            assert!(!answer.unwrap().named());
+            assert_eq!(all_commits(&store), before + 1);
+            assert_eq!(stored_volume(&store, active), ended(&held, SPARE));
+            continue;
+        }
+        assert_eq!(
+            answer.map(drop),
+            Err(ReconcileError::SingleReach),
+            "{reach:?}"
+        );
+        assert_eq!(requests, [Request::Read(Key::Shard(sid()))], "{reach:?}");
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+        assert_eq!(stored_volume(&store, active), held, "{reach:?}");
+    }
+}
+
+#[test]
 fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_single_reach() {
     let gate = StandbyGate::qualified();
     let active = record().active;

@@ -132,22 +132,15 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
         authority.pending_fence = Some(Fenced::assumed_for(pair));
         authority
     };
-    let pending_under_a_token_of = |held| {
-        let mut authority = ServingAuthority::fixture_pair_under(
-            super::gate_fixture::limits(),
-            crate::storage::next_session(),
-            held,
-        );
-        authority.pending_fence = Some(Fenced::assumed_for(own));
-        authority
-    };
     let cases = [
         (pending(other_key), own),
         (pending(other_host), own),
         (ServingAuthority::fixture(), other_key),
         (ServingAuthority::fixture(), other_host),
-        (pending_under_a_token_of(other_key), own),
-        (pending_under_a_token_of(other_host), own),
+        (pending_under_a_token_of(other_key, own), own),
+        (pending_under_a_token_of(other_host, own), own),
+        (pending_under_a_token_of(other_key, other_key), own),
+        (pending_under_a_token_of(other_host, other_host), own),
     ];
     for (authority, stated) in cases {
         let _gated = gated();
@@ -257,6 +250,36 @@ fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_ung
         assert_eq!(control.admissions(), 0, "token {held:?}");
         assert_eq!(medium(&control), 0, "token {held:?}");
     }
+}
+
+#[test]
+fn the_ungated_pass_under_a_held_token_of_another_pair_passes_for_that_pair_and_admits_once() {
+    let held = super::gate_fixture::foreign();
+    assert_ne!(held, super::gate_fixture::own());
+    assert!(UNGATED.get(), "the test-only ungated pass is set");
+    let (arena, storage) = (arena(), plain(2));
+    let (disk, control) = device_with(7, BUFFER);
+    let authority = ServingAuthority::fixture_pair_under(
+        super::gate_fixture::limits(),
+        crate::storage::next_session(),
+        held,
+    );
+    assert!(authority.pending_fence.is_none());
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    assert!(volume.table.reservation_limits().is_none());
+    assert!(volume.table.single_reach().is_none());
+    ticks(&mut volume, &control, 32);
+    assert!(
+        !matches!(volume.metadata_outcome(), MetadataOutcome::Unfenced(_)),
+        "{:?}",
+        volume.metadata_outcome()
+    );
+    assert_eq!(
+        volume.metadata.fenced.as_ref().map(Fenced::own),
+        Some(held),
+        "the gate passed for the held token's pair"
+    );
+    assert_eq!(control.admissions(), 1);
 }
 
 #[test]
@@ -559,6 +582,28 @@ fn the_simulated_disk_keeps_its_medium_closed_after_a_quiesce_or_a_foreign_admis
     foreign.admit_medium(&Fenced::assumed_for(super::gate_fixture::foreign()));
     refuses_both(&mut foreign, device, memory);
     assert_eq!(control.refused(Origin::Model), 2);
+    let (own, other) = (super::gate_fixture::own(), super::gate_fixture::foreign());
+    let near = [
+        crate::failover::evidence::Pair {
+            key: other.key,
+            ..own
+        },
+        crate::failover::evidence::Pair {
+            exhid: other.exhid,
+            ..own
+        },
+    ];
+    let (mut held, control) = single_reach();
+    for (admissions, pair) in near.into_iter().enumerate() {
+        held.admit_medium(&Fenced::assumed_for(pair));
+        refuses_both(&mut held, device, memory);
+        assert_eq!(
+            control.refused(Origin::Model),
+            2 * (admissions + 1),
+            "{pair:?}"
+        );
+        assert_eq!(held.single_reach().map(|reach| reach.own()), Some(own));
+    }
 }
 
 #[test]
