@@ -7,7 +7,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::binding::{Host, OwnerLock, Record};
-use super::inputs::Inputs;
+use super::inputs::{Inputs, USAGE};
 use super::measure::{
     Admitted, Device, Standing, Stopped, Unclaimed, admit, admit_by, admitted, admitted_by,
     advanced, attribute_within, awaited, begun, checked, claim_kind, claimed, cleared, concluded,
@@ -819,6 +819,14 @@ fn the_second_of_two_first_claimants_is_refused_and_the_first_identity_stands() 
         Ok(false)
     };
     assert_eq!(admitted_by(dir, &first, Binding::Bind, other_wins), Ok(()));
+    std::fs::remove_file(&identity).unwrap();
+    let unsynced = with_one_failed_directory_sync(|| {
+        admitted_by(dir, &first, Binding::Bind, other_wins).unwrap_err()
+    });
+    assert!(
+        unsynced.why().starts_with("KESTRIKE_CELL_STATE: "),
+        "{unsynced:?}"
+    );
     std::fs::remove_file(&identity).unwrap();
     let collided = admitted_by(dir, &second, Binding::Bind, other_wins).unwrap_err();
     assert!(collided.why().contains("of another run"), "{collided:?}");
@@ -1876,4 +1884,63 @@ fn a_run_that_starts_with_a_kept_store_beside_a_live_one_zeroes_ahead_of_its_fir
         "{standing:?}"
     );
     assert!(!store.exists());
+}
+
+#[test]
+fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let boot = super::binding::BOOT;
+    let earlier = "6f2a9a1c-0000-4000-8000-000000000001";
+    let held = || std::fs::read_to_string(dir.join("cell-unstopped")).unwrap();
+    mark(dir, boot).unwrap();
+    for early in [false, true] {
+        let refused = custody_begun(dir, boot, early).unwrap_err();
+        assert!(refused.contains("unproven in this boot"), "{refused}");
+        assert_eq!(held(), boot);
+    }
+    mark(dir, earlier).unwrap();
+    assert_eq!(custody_begun(dir, boot, false), Ok(()));
+    assert_eq!(held(), earlier);
+    assert_eq!(custody_begun(dir, boot, true), Ok(()));
+    assert_eq!(held(), boot);
+
+    let source = include_str!("measure.rs");
+    let from = source.find("pub(crate) fn tenures<T>(").unwrap();
+    let body = &source[from..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |call: &str| body.find(call).unwrap();
+    let (locked, checked) = (at("bound(of.state"), at("custody_begun(of.state"));
+    assert!(locked < checked && checked < at("driven(of"));
+}
+
+#[test]
+fn a_refusal_behind_the_state_directory_s_creation_leaves_the_directory_and_its_lock_alone() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = super::device_tests::BuildScratch::new();
+    let state = scratch.path().join("cells/state");
+    let inputs = inputs(&state);
+    let user = owner(scratch.path());
+    let listing = |dir: &Path| {
+        let names = std::fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(settled(&state, user), Ok(()));
+    assert_eq!(listing(&state).len(), 0);
+    let short = Device {
+        size: inputs.bytes + 4095,
+        ..device(&inputs, Binding::Bind)
+    };
+    let refused = freed(|| admit(&inputs, user, |_| Ok(short.clone())).map(drop));
+    assert_eq!(refused, Err("KESTRIKE_CELL_BYTES".to_owned()));
+    assert_eq!(listing(&state), ["bind.lock"]);
+    let unread = |_: &OwnerLock| Err("the serial is unreadable".to_owned());
+    let refused = freed(|| admit(&inputs, user, unread).map(drop));
+    let named = "KESTRIKE_CELL_DEVICE: the serial is unreadable".to_owned();
+    assert_eq!(refused, Err(named));
+    assert_eq!(listing(&state), ["bind.lock"]);
+    assert_eq!(listing(&scratch.path().join("cells")), ["state"]);
+    assert!(USAGE.contains("leaves that directory, created where absent, with its bind.lock"));
 }

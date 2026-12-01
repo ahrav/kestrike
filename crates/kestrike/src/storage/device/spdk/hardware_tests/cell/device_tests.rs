@@ -2,25 +2,26 @@ use std::path::{Path, PathBuf};
 
 use super::binding::{Check, OwnerLock, Record, admitted_volume, controller_of, moved};
 use super::device::{arena, authorities, drawn};
-use super::measure::advanced;
+use super::measure::{Device, Standing, advanced, as_admitted};
 use super::measure_steps_tests::freed;
 use super::owner::{
     Refused, Shape, keep_store, recover_store, remove_store, settle_store, store_absent,
 };
 use super::owner_tests::{Scratch, shape};
+use super::record::Binding;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::test_platform::{Fail, Op};
 
-struct BuildScratch(PathBuf);
+pub(crate) struct BuildScratch(PathBuf);
 
 impl BuildScratch {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let executable = std::env::current_exe().unwrap();
         let beside = executable.parent().unwrap();
         Self(crate::scratch::own_dir(beside, "cell-store", 0o700))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -166,4 +167,44 @@ fn the_soak_store_draws_rising_sessions_and_the_advance_passes_the_last_one_behi
     let mut lock = locked().unwrap();
     let reopened = drawn(&mut lock).unwrap();
     assert!(reopened > next, "{reopened} {next}");
+}
+
+#[test]
+fn a_fresh_bind_is_held_to_the_admitted_serial_controller_and_namespace() {
+    let (held, _) = Record::sample().standing(Check::Current).unwrap();
+    let whole = controller_of(&held, (held.nsid(), held.capacity()));
+    let admitted = Device {
+        serial: held.serial().to_owned(),
+        namespace: whole.namespace().to_owned(),
+        size: held.capacity(),
+        step: Binding::Bind,
+        bound: None,
+        resolved: Some(whole),
+        boot: super::binding::BOOT.to_owned(),
+    };
+    assert_eq!(as_admitted(&admitted, held.clone()), Ok(held.clone()));
+
+    let why = "bind: the bound volume is not the admitted controller and namespace";
+    let refusal = Err((why.to_owned(), Standing::Unrestored));
+    let elsewhere = moved(&held, "0000:00:1e.0");
+    assert_eq!(as_admitted(&admitted, elsewhere), refusal);
+    let renumbered = (held.nsid() + 1, held.capacity());
+    let resized = (held.nsid(), held.capacity() + 4096);
+    for (nsid, capacity) in [renumbered, resized] {
+        let other = Device {
+            resolved: Some(controller_of(&held, (nsid, capacity))),
+            ..admitted.clone()
+        };
+        assert_eq!(as_admitted(&other, held.clone()), refusal);
+    }
+    let renamed = Device {
+        serial: "vol0123456789abcdef1".to_owned(),
+        ..admitted.clone()
+    };
+    assert_eq!(as_admitted(&renamed, held.clone()), refusal);
+    let unresolved = Device {
+        resolved: None,
+        ..admitted
+    };
+    assert_eq!(as_admitted(&unresolved, held), refusal);
 }

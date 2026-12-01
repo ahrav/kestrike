@@ -567,7 +567,25 @@ pub(crate) fn bind(
         (format!("{step}: {}", unbound.why), standing)
     })?;
     let unrecorded = || ("bind: no volume recorded".to_owned(), Standing::Unrestored);
-    bound.ok_or_else(unrecorded)
+    as_admitted(device, bound.ok_or_else(unrecorded)?)
+}
+
+pub(crate) fn as_admitted(
+    device: &Device,
+    bound: Recorded,
+) -> Result<Recorded, (String, Standing)> {
+    let same = |admitted: &Resolved| {
+        bound.serial() == device.serial
+            && admitted.bdf() == bound.bdf()
+            && admitted.same_namespace(&bound)
+    };
+    match device.resolved.as_ref().is_some_and(same) {
+        true => Ok(bound),
+        false => {
+            let why = "bind: the bound volume is not the admitted controller and namespace";
+            Err((why.to_owned(), Standing::Unrestored))
+        }
+    }
 }
 
 pub(crate) fn timely(
@@ -593,6 +611,7 @@ fn standing_of(step: Binding) -> Standing {
 }
 
 pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), String> {
+    marked(state, boot)?;
     match early {
         true => mark(state, boot).map_err(|error| {
             let _ = state::remove(state, UNSTOPPED);
@@ -1140,7 +1159,6 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
-    (plan.shape.layout()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
     let tools = pinned(&inputs)?;
