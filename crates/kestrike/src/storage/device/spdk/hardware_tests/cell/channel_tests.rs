@@ -116,7 +116,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
         (&base.run, base.cycle),
         tenure.unwrap(),
         || done.load(Ordering::Relaxed),
-        clock_us,
+        (clock_us, 60),
     );
     assert_eq!(served.unwrap().session, session);
     client.join().unwrap();

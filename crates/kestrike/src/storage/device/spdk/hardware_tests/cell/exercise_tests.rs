@@ -999,3 +999,42 @@ fn a_record_name_of_no_regular_file_is_refused() {
     }
     assert_eq!(clean(dir, 9, &open(false), base), Ok(false));
 }
+
+/// The owner gives in-flight work up to `limit_s` seconds on the injected clock to settle. An unreadable clock or a
+/// microsecond window exceeding `u64::MAX` makes `settled` return `false` before the first turn.
+#[test]
+fn the_owners_drain_lasts_the_commands_limit_on_the_injected_clock() {
+    use super::exercise::settled;
+    let mut now = 0;
+    let mut second = || {
+        now += 1_000_000;
+        Some(now)
+    };
+    let mut turns = 0;
+    let stuck = settled(&mut turns, |_| 1, |turns, _| *turns += 1, &mut second, 3);
+    assert_eq!((stuck, turns), (false, 2));
+    let mut left = 3;
+    let done = settled(
+        &mut left,
+        |left| *left,
+        |left, _| *left -= 1,
+        &mut second,
+        60,
+    );
+    assert_eq!((done, left), (true, 0));
+    for (clock, limit_s) in [
+        (&mut || None as Option<u64>, 60),
+        (&mut || Some(0), u64::MAX),
+    ] as [(&mut dyn FnMut() -> Option<u64>, u64); 2]
+    {
+        let mut turns = 0;
+        assert!(!settled(
+            &mut turns,
+            |_| 1,
+            |turns, _| *turns += 1,
+            clock,
+            limit_s
+        ));
+        assert_eq!(turns, 0);
+    }
+}

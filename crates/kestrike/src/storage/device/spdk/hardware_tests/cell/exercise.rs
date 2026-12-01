@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use serde_json::{Value, json};
 
@@ -282,7 +281,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     (run, cycle): (&str, u64),
     mut tenure: Tenure<'_, 'a, R::Disk>,
     mut requested: impl FnMut() -> bool,
-    mut clock: impl FnMut() -> Option<u64>,
+    (mut clock, limit_s): (impl FnMut() -> Option<u64>, u64),
 ) -> Result<OwnerFile, Cut> {
     let desk = Desk::new(run, cycle, tenure.volume.session());
     let mut server = match Server::bind(dir, desk) {
@@ -296,22 +295,23 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         None => false,
         Some(mut ops) => {
             let mut ended = Vec::with_capacity(1);
-            let mut turn = |ops: &mut Local<'_, '_, 'a, R>, server: &mut Server| {
+            let mut turn = |ops: &mut Local<'_, '_, 'a, R>,
+                            server: &mut Server,
+                            clock: &mut dyn FnMut() -> Option<u64>| {
                 ops.step(&mut ended);
                 for (_, outcome) in ended.drain(..) {
                     server.ended(outcome, ops.verified.take(), clock());
                 }
             };
             while !requested() {
-                turn(&mut ops, &mut server);
+                turn(&mut ops, &mut server, &mut clock);
                 server.turn(&mut ops);
             }
-            let (started, mut polls) = (Instant::now(), 0);
-            while ops.in_flight() > 0 && R::PATIENCE.allows(polls, started.elapsed()) {
-                turn(&mut ops, &mut server);
-                polls += 1;
-            }
-            ops.in_flight() == 0
+            let in_flight = |ops: &Local<'_, '_, 'a, R>| ops.in_flight();
+            let drain = |ops: &mut Local<'_, '_, 'a, R>, clock: &mut dyn FnMut() -> Option<u64>| {
+                turn(ops, &mut server, clock);
+            };
+            settled(&mut ops, in_flight, drain, &mut clock, limit_s)
         }
     };
     drop(server);
@@ -320,6 +320,28 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         return Err(Cut::new("an operation stayed in flight"));
     }
     clean_stop(rig, dir, shape, tenure)
+}
+
+/// `settled` returns `true` whenever it observes `in_flight(state) == 0`. The deadline is the first `clock` reading
+/// plus `limit_s` seconds, in microseconds. While work remains, `settled` returns `false` if either required clock
+/// reading is missing, the conversion or addition overflows, or the pre-turn reading reaches or exceeds the deadline.
+pub(crate) fn settled<T>(
+    state: &mut T,
+    in_flight: impl Fn(&T) -> usize,
+    mut turn: impl FnMut(&mut T, &mut dyn FnMut() -> Option<u64>),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_s: u64,
+) -> bool {
+    let limit = (limit_s.checked_mul(1_000_000))
+        .zip(clock())
+        .and_then(|(window, now)| now.checked_add(window));
+    while in_flight(state) > 0 {
+        if !limit.zip(clock()).is_some_and(|(limit, now)| now < limit) {
+            return false;
+        }
+        turn(state, clock);
+    }
+    true
 }
 
 fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
