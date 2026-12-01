@@ -2366,7 +2366,7 @@ fn a_fuse_mount_is_taken_only_where_the_pusher_or_root_made_it() {
 
 #[test]
 fn a_link_is_refused_where_a_filesystem_is_procfs_or_its_query_fails() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 
     use super::linked;
     let failed = || Err(std::io::Error::other("a failed query"));
@@ -2387,7 +2387,10 @@ fn a_link_is_refused_where_a_filesystem_is_procfs_or_its_query_fails() {
     let scratch = crate::paths::tests::Scratch::new("link-filesystem");
     let (holder, target) = (scratch.0.join("holder"), scratch.0.join("target"));
     for directory in [&holder, &target] {
-        std::fs::create_dir(directory).expect("the directory is made");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(directory)
+            .expect("the directory is made");
     }
     symlink(&target, holder.join("link")).expect("the link is made");
     let known = |holder: &std::path::Path, link: &std::path::Path| {
@@ -2426,9 +2429,14 @@ fn a_link_is_refused_where_a_filesystem_is_procfs_or_its_query_fails() {
 
 #[test]
 fn the_walk_refuses_the_first_entry_whose_mount_the_listing_marks_or_lacks() {
+    use std::os::unix::fs::DirBuilderExt;
+
     let scratch = crate::paths::tests::Scratch::new("mapped-mount");
     let (private, link) = (scratch.0.join("private"), scratch.0.join("link"));
-    std::fs::create_dir(&private).expect("the directory is made");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&private)
+        .expect("the directory is made");
     std::os::unix::fs::symlink("private", &link).expect("the link is made");
     let me = crate::ownership::real_uid();
     let top = std::path::Path::new("/");
@@ -2622,7 +2630,7 @@ fn a_path_follows_40_links_and_stops_at_the_41st() {
 /// name present, the same spelling is refused for the directory others can write.
 #[test]
 fn a_directory_others_can_write_is_refused_only_where_the_walk_looks_a_name_up_in_it() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     let scratch = crate::paths::tests::Scratch::new("writable-holder");
     let at = |name: &str| scratch.0.join(name);
@@ -2631,7 +2639,13 @@ fn a_directory_others_can_write_is_refused_only_where_the_walk_looks_a_name_up_i
         std::fs::set_permissions(at(directory), std::fs::Permissions::from_mode(mode))
             .expect("the mode is set");
     }
-    std::fs::create_dir(at("sticky/leaf")).expect("the directory is made");
+    let only_mine = |directory: &str| {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(at(directory))
+            .expect("the directory is made");
+    };
+    only_mine("sticky/leaf");
     let me = crate::ownership::real_uid();
     let mounts = listing(&scratch.0);
     let mounts = Some(mounts.as_bytes());
@@ -2646,14 +2660,14 @@ fn a_directory_others_can_write_is_refused_only_where_the_walk_looks_a_name_up_i
         walk("absent/../open/leaf"),
         Ok(Walk::Missing(at("absent"), Gap::Absent))
     );
-    std::fs::create_dir(at("absent")).expect("the directory is made");
+    only_mine("absent");
     assert_eq!(walk("absent/../open/leaf"), open("open"));
     for (directory, mode) in [("open/leaf/deep", 0o700), ("sticky/leaf/open", 0o777)] {
         std::fs::create_dir(at(directory)).expect("the directory is made");
         std::fs::set_permissions(at(directory), std::fs::Permissions::from_mode(mode))
             .expect("the mode is set");
     }
-    std::fs::create_dir(at("sticky/leaf/open/last")).expect("the directory is made");
+    only_mine("sticky/leaf/open/last");
     std::fs::set_permissions(at("sticky/leaf"), std::fs::Permissions::from_mode(0o700))
         .expect("the mode is set");
     std::os::unix::fs::symlink("open/leaf", at("via")).expect("the link is made");
@@ -3556,52 +3570,83 @@ struct TestMount<'a>(Option<&'a std::path::Path>);
 #[cfg(target_os = "linux")]
 impl<'a> TestMount<'a> {
     fn start(path: &'a std::path::Path) -> Option<Self> {
-        use std::os::unix::ffi::OsStrExt;
-        let name =
-            std::ffi::CString::new(path.as_os_str().as_bytes()).expect("mount path is NUL-free");
-        // SAFETY: the static strings and the NUL-terminated name live through mount.
-        let mounted = unsafe {
-            libc::mount(
-                c"tmpfs".as_ptr(),
-                name.as_ptr(),
-                c"tmpfs".as_ptr(),
-                0,
-                c"mode=0700".as_ptr().cast(),
-            )
+        let mount = |name: &std::ffi::CStr| {
+            // SAFETY: the static strings and the NUL-terminated name live through mount.
+            let mounted = unsafe {
+                libc::mount(
+                    c"tmpfs".as_ptr(),
+                    name.as_ptr(),
+                    c"tmpfs".as_ptr(),
+                    0,
+                    c"mode=0700".as_ptr().cast(),
+                )
+            };
+            Self::answer(mounted)
         };
-        if mounted == 0 {
-            return Some(Self(Some(path)));
-        }
-        let error = std::io::Error::last_os_error();
-        if matches!(
-            error.raw_os_error(),
-            Some(libc::EPERM | libc::EACCES | libc::ENODEV)
-        ) {
-            eprintln!("skipped: tmpfs is unavailable in the private namespace: {error}");
-            return None;
-        }
-        panic!("tmpfs mount failed: {error}");
+        Self::reported(Self::placed(path, "tmpfs", mount))
     }
 
     /// `bind` mounts the directory `path` over itself: the mount's root has the directory's
     /// device and inode and a mount id of its own.
-    fn bind(path: &'a std::path::Path) -> Self {
+    fn bind(path: &'a std::path::Path) -> Option<Self> {
+        let mount = |name: &std::ffi::CStr| {
+            // SAFETY: the NUL-terminated name lives through mount, which reads a bind mount's
+            // source and target alone.
+            let mounted = unsafe {
+                libc::mount(
+                    name.as_ptr(),
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_BIND,
+                    std::ptr::null(),
+                )
+            };
+            Self::answer(mounted)
+        };
+        Self::reported(Self::placed(path, "a bind mount", mount))
+    }
+
+    fn answer(mounted: libc::c_int) -> std::io::Result<()> {
+        if mounted == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    /// `placed` hands `mount` the name of `path` and returns the mount that call made there.
+    /// Where the call answers `EPERM`, `EACCES` or `ENODEV`, `placed` returns the line of the
+    /// skip, which names `kind` and the error.
+    ///
+    /// # Panics
+    ///
+    /// On every other error of `mount`.
+    fn placed(
+        path: &'a std::path::Path,
+        kind: &str,
+        mount: impl FnOnce(&std::ffi::CStr) -> std::io::Result<()>,
+    ) -> Result<Self, String> {
         use std::os::unix::ffi::OsStrExt;
         let name =
             std::ffi::CString::new(path.as_os_str().as_bytes()).expect("mount path is NUL-free");
-        // SAFETY: the NUL-terminated name lives through mount, which reads a bind mount's source
-        // and target alone.
-        let mounted = unsafe {
-            libc::mount(
-                name.as_ptr(),
-                name.as_ptr(),
-                std::ptr::null(),
-                libc::MS_BIND,
-                std::ptr::null(),
-            )
-        };
-        assert_eq!(mounted, 0, "{}", std::io::Error::last_os_error());
-        Self(Some(path))
+        match mount(&name) {
+            Ok(()) => Ok(Self(Some(path))),
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EPERM | libc::EACCES | libc::ENODEV)
+                ) =>
+            {
+                Err(format!(
+                    "skipped: {kind} is unavailable in the private namespace: {error}"
+                ))
+            }
+            Err(error) => panic!("{kind} failed: {error}"),
+        }
+    }
+
+    fn reported(placed: Result<Self, String>) -> Option<Self> {
+        placed.map_err(|skip| eprintln!("{skip}")).ok()
     }
 
     fn detach(mut self) {
@@ -3634,11 +3679,58 @@ impl Drop for TestMount<'_> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_denied_mount_gives_the_line_of_its_skip_and_another_error_panics() {
+    let path = std::path::Path::new("/mounted/by/no/call");
+    let answered = |errno: Option<i32>| {
+        TestMount::placed(path, "a bind mount", |name| {
+            assert_eq!(name.to_bytes(), path.as_os_str().as_encoded_bytes());
+            errno.map_or(Ok(()), |errno| {
+                Err(std::io::Error::from_raw_os_error(errno))
+            })
+        })
+        .map(|mut mount| mount.0.take())
+    };
+    for errno in [libc::EPERM, libc::EACCES, libc::ENODEV] {
+        let error = std::io::Error::from_raw_os_error(errno);
+        let skip =
+            format!("skipped: a bind mount is unavailable in the private namespace: {error}");
+        assert_eq!(answered(Some(errno)), Err(skip), "{errno}");
+    }
+    assert_eq!(answered(None), Ok(Some(path)));
+    let other = std::panic::catch_unwind(|| answered(Some(libc::EINVAL)))
+        .expect_err("an error that is no denial panics");
+    let line = other
+        .downcast_ref::<String>()
+        .expect("the panic has a line");
+    let error = std::io::Error::from_raw_os_error(libc::EINVAL);
+    assert_eq!(line, &format!("a bind mount failed: {error}"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     use std::process::Command;
 
     const CASE: &str = "tools::pre_push_checks::worktree::tests::a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id";
     const PARENT_NS: &str = "KESTRIKE_TEST_HELD_MOUNT_PARENT_NS";
+    const TMPFS_DONE: &str = "held tmpfs checks completed";
+    const BIND_DONE: &str = "final bind checks completed";
+    const NO_IDS: &str = "skipped: the kernel does not report mount ids";
+    /// Each arm of the isolated run: the line it prints at its end, its name in the parent's
+    /// output, and the start of the line that a denied mount of its kind prints.
+    const ARMS: [(&str, &str, &str); 2] = [
+        (
+            TMPFS_DONE,
+            "a tmpfs placed over the held entry",
+            "skipped: tmpfs is unavailable",
+        ),
+        (
+            BIND_DONE,
+            "a bind mount placed at the final listing",
+            "skipped: a bind mount is unavailable",
+        ),
+    ];
     let here = std::fs::read_link("/proc/self/ns/mnt").expect("the mount namespace has a link");
     if let Some(parent) = std::env::var_os(PARENT_NS) {
         assert_ne!(
@@ -3677,18 +3769,27 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             String::from_utf8_lossy(&run.stderr)
         );
         let errors = String::from_utf8_lossy(&run.stderr);
-        if !output
-            .lines()
-            .any(|line| line == "held tmpfs checks completed")
-        {
-            assert!(
-                errors.contains("skipped:"),
-                "the isolated run must assert or explain its skip: {output}\n{errors}"
-            );
-            eprint!("{errors}");
-        } else {
+        let mut skipped = 0;
+        for (done, arm, denied) in ARMS {
+            let skip = errors
+                .lines()
+                .find(|line| line.starts_with(denied) || *line == NO_IDS);
+            if output.lines().any(|line| line == done) {
+                assert_eq!(skip, None, "the arm of {arm} ran: {output}\n{errors}");
+                println!("{done}");
+            } else {
+                let skip = skip.unwrap_or_else(|| {
+                    panic!(
+                        "the isolated run must assert or explain its skip of {arm}: \
+                         {output}\n{errors}"
+                    )
+                });
+                eprintln!("{skip}; the arm of {arm} did not run");
+                skipped += 1;
+            }
+        }
+        if skipped == 0 {
             assert!(!errors.contains("skipped:"), "{errors}");
-            println!("held tmpfs checks completed");
         }
         return;
     }
@@ -3706,109 +3807,124 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
 
     let scratch = crate::paths::tests::Scratch::new("held-overmount");
     let parent = scratch.0.join("parent");
-    std::fs::create_dir(&parent).expect("the mount point is made");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&parent)
+        .expect("the mount point is made");
     let Some(original) = mount_of(&parent) else {
-        eprintln!("skipped: the kernel does not report mount ids");
+        eprintln!("{NO_IDS}");
         return;
     };
     let ordinary = listing(&scratch.0);
-    let marked = ordinary.replace(
-        &mount_line(original, "rw,relatime"),
-        &mount_line(original, "rw,idmapped"),
-    );
-    assert_ne!(marked, ordinary);
-    let me = crate::ownership::real_uid();
-    let baseline = reached(&parent);
-    let control = |listed: &str| {
-        foreign_entry(
+    'tmpfs: {
+        let marked = ordinary.replace(
+            &mount_line(original, "rw,relatime"),
+            &mount_line(original, "rw,idmapped"),
+        );
+        assert_ne!(marked, ordinary);
+        let me = crate::ownership::real_uid();
+        let baseline = reached(&parent);
+        let control = |listed: &str| {
+            foreign_entry(
+                Some(&scratch.0),
+                &parent,
+                me,
+                Mapping::Whole,
+                Some(listed.as_bytes()),
+            )
+        };
+        assert_eq!(control(&ordinary), Ok(baseline));
+        let current = std::cell::RefCell::new(None);
+        let entries = Swapped {
+            original: status_of(&parent),
+            done: std::cell::Cell::new(false),
+            swap: &|| *current.borrow_mut() = TestMount::start(&parent),
+        };
+        let walk = walked(
             Some(&scratch.0),
             &parent,
             me,
             Mapping::Whole,
-            Some(listed.as_bytes()),
-        )
-    };
-    assert_eq!(control(&ordinary), Ok(baseline));
-    let current = std::cell::RefCell::new(None);
-    let entries = Swapped {
-        original: status_of(&parent),
-        done: std::cell::Cell::new(false),
-        swap: &|| *current.borrow_mut() = TestMount::start(&parent),
-    };
-    let walk = walked(
-        Some(&scratch.0),
-        &parent,
-        me,
-        Mapping::Whole,
-        &entries,
-        || Some(marked.as_bytes().to_vec()),
-    );
-    assert!(
-        entries.done.get(),
-        "the walk reaches the entry before the mount is placed"
-    );
-    let Some(placed) = current.take() else { return };
-    assert_ne!(
-        mount_of(&parent).expect("the new mount has an id"),
-        original
-    );
-    assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Mapped)));
-    assert_eq!(
-        control(&marked),
-        Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted))
-    );
-    placed.detach();
+            &entries,
+            || Some(marked.as_bytes().to_vec()),
+        );
+        assert!(
+            entries.done.get(),
+            "the walk reaches the entry before the mount is placed"
+        );
+        let Some(placed) = current.take() else {
+            break 'tmpfs;
+        };
+        assert_ne!(
+            mount_of(&parent).expect("the new mount has an id"),
+            original
+        );
+        assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Mapped)));
+        assert_eq!(
+            control(&marked),
+            Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted))
+        );
+        placed.detach();
 
-    let before = TestMount::start(&parent).expect("the first mount starts again");
-    let id = mount_of(&parent).expect("the first mount has an id");
-    let listing =
-        || std::fs::read_to_string("/proc/thread-self/mountinfo").expect("mountinfo reads");
-    assert_eq!(control(&listing()), Ok(reached(&parent)));
-    let current = std::cell::RefCell::new(Some(before));
-    let entries = Swapped {
-        original: status_of(&parent),
-        done: std::cell::Cell::new(false),
-        swap: &|| {
-            current.take().expect("the first mount was made").detach();
-            *current.borrow_mut() =
-                Some(TestMount::start(&parent).expect("the replacement mount starts"));
-        },
-    };
-    let walk = walked(
-        Some(&scratch.0),
-        &parent,
-        me,
-        Mapping::Whole,
-        &entries,
-        || {
-            let listing = listing();
-            let replacement = mount_of(&parent).expect("the replacement mount has an id");
-            assert_ne!(id, replacement);
-            let has_id = |id| {
-                listing.lines().any(|line| {
-                    line.split(' ')
-                        .next()
-                        .and_then(|name| name.parse::<u64>().ok())
-                        == Some(id)
-                })
-            };
-            assert!(!has_id(id));
-            assert!(has_id(replacement));
-            Some(listing.into_bytes())
-        },
-    );
-    assert!(entries.done.get(), "the walk reaches the held tmpfs");
-    assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted)));
-    current
-        .take()
-        .expect("the replacement mount was made")
-        .detach();
+        let before = TestMount::start(&parent).expect("the first mount starts again");
+        let id = mount_of(&parent).expect("the first mount has an id");
+        let listing =
+            || std::fs::read_to_string("/proc/thread-self/mountinfo").expect("mountinfo reads");
+        assert_eq!(control(&listing()), Ok(reached(&parent)));
+        let current = std::cell::RefCell::new(Some(before));
+        let entries = Swapped {
+            original: status_of(&parent),
+            done: std::cell::Cell::new(false),
+            swap: &|| {
+                current.take().expect("the first mount was made").detach();
+                *current.borrow_mut() =
+                    Some(TestMount::start(&parent).expect("the replacement mount starts"));
+            },
+        };
+        let walk = walked(
+            Some(&scratch.0),
+            &parent,
+            me,
+            Mapping::Whole,
+            &entries,
+            || {
+                let listing = listing();
+                let replacement = mount_of(&parent).expect("the replacement mount has an id");
+                assert_ne!(id, replacement);
+                let has_id = |id| {
+                    listing.lines().any(|line| {
+                        line.split(' ')
+                            .next()
+                            .and_then(|name| name.parse::<u64>().ok())
+                            == Some(id)
+                    })
+                };
+                assert!(!has_id(id));
+                assert!(has_id(replacement));
+                Some(listing.into_bytes())
+            },
+        );
+        assert!(entries.done.get(), "the walk reaches the held tmpfs");
+        assert_eq!(walk, Ok(Walk::Foreign(parent.clone(), Exposure::Unlisted)));
+        current
+            .take()
+            .expect("the replacement mount was made")
+            .detach();
+        println!("\n{TMPFS_DONE}");
+    }
 
-    let leaf = scratch.0.join("leaf");
-    std::fs::create_dir(&leaf).expect("the directory is made");
+    let (leaf, shared) = (scratch.0.join("leaf"), scratch.0.join("shared"));
+    for (path, mode) in [(&leaf, 0o700), (&shared, 0o775)] {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .expect("the directory is made");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
     let (identity, walked_mount) = (status_of(&leaf).identity(), mount_of(&leaf));
     let bound = std::cell::RefCell::new(None);
-    let confirmed = |at_final_listing: &dyn Fn()| {
+    let confirmed = |path: &std::path::Path, at_final_listing: &dyn Fn()| {
         let reads = std::cell::Cell::new(0);
         let file = |name: &str, _: u64| match name {
             "self/uid_map" => Some((b"0 0 4294967295\n".to_vec(), 0)),
@@ -3821,12 +3937,21 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             }
             _ => None,
         };
-        let result = super::checked_with(file, Some(&scratch.0), leaf.as_os_str());
+        let result = super::checked_with(file, Some(&scratch.0), path.as_os_str());
         assert_eq!(reads.get(), 2);
         result
     };
-    assert_eq!(confirmed(&|| {}), Ok(leaf.clone()));
-    let moved = confirmed(&|| *bound.borrow_mut() = Some(TestMount::bind(&leaf)));
+    assert_eq!(confirmed(&leaf, &|| {}), Ok(leaf.clone()));
+    assert_eq!(
+        confirmed(&shared, &|| {}),
+        Err(Unusable::Exposed {
+            parent: shared.clone(),
+            at: shared.clone(),
+            exposure: Exposure::Writable,
+        })
+    );
+    let moved = confirmed(&leaf, &|| *bound.borrow_mut() = TestMount::bind(&leaf));
+    let Some(placed) = bound.take() else { return };
     assert_eq!(status_of(&leaf).identity(), identity);
     assert_ne!(mount_of(&leaf), walked_mount);
     assert_eq!(
@@ -3836,10 +3961,10 @@ fn a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id() {
             leaf.display()
         )))
     );
-    bound.take().expect("the bind mount was made").detach();
+    placed.detach();
     assert_eq!(mount_of(&leaf), walked_mount);
-    assert_eq!(confirmed(&|| {}), Ok(leaf.clone()));
-    println!("\nheld tmpfs checks completed");
+    assert_eq!(confirmed(&leaf, &|| {}), Ok(leaf.clone()));
+    println!("\n{BIND_DONE}");
 }
 
 /// At the read of the listing the walk holds each entry it opened, and it opens none after the
@@ -4154,6 +4279,65 @@ fn a_mode_read_at_a_final_parent_step_reaches_the_judgment_of_the_directory() {
             parent: path.clone(),
             at: path.clone(),
             exposure: Exposure::Writable,
+        })
+    );
+}
+
+#[test]
+fn a_directory_read_as_writable_at_a_parent_step_refuses_a_name_and_opens_a_parent_step() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let scratch = crate::paths::tests::Scratch::new("parent-writable");
+    let private = scratch.0.join("private");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(private.join("inner"))
+        .expect("the directories are made");
+    let me = crate::ownership::real_uid();
+    let walk = |path: &str, parent_mode| {
+        let entries = Shifted {
+            device: 0,
+            inode: 0,
+            parent_mount: 7,
+            parent_mode,
+            link_owner: None,
+        };
+        let listing = || Some(mount_line(7, "rw").into_bytes());
+        walked(
+            Some(&scratch.0),
+            &private.join(path),
+            me,
+            Mapping::Whole,
+            &entries,
+            listing,
+        )
+    };
+    let above = status_of(&scratch.0);
+    assert_eq!(above.mode & 0o7777, 0o700);
+    for mode in [None, Some(0o40700), Some(0o41777)] {
+        assert_eq!(
+            walk("inner/../inner", mode),
+            Ok(reached(&private.join("inner"))),
+            "{mode:?}"
+        );
+        assert_eq!(
+            walk("inner/../..", mode),
+            Ok(reached(&scratch.0)),
+            "{mode:?}"
+        );
+    }
+    assert_eq!(
+        walk("inner/../inner", Some(0o40777)),
+        Ok(Walk::Foreign(private.clone(), Exposure::Writable))
+    );
+    assert_eq!(
+        walk("inner/../..", Some(0o40777)),
+        Ok(Walk::Reached {
+            device: above.device,
+            inode: above.inode,
+            owner: above.owner,
+            mode: above.mode | 0o022,
         })
     );
 }
@@ -4610,14 +4794,26 @@ fn final_confirmation_checks_the_mount_id_and_can_only_veto_a_safe_status() {
 
 /// The final open returns a file's own status, and the confirmation refuses it by its kind:
 /// the walk's result names the file's device, inode and mount in the first arm, so those three
-/// match. The control hands the same confirmation a directory.
+/// match. The control hands the same confirmation two directories whose modes the fixture sets:
+/// the confirmation accepts the directory of mode 0700 and rejects the one of mode 0775 as
+/// writable.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_final_confirmation_refuses_a_path_whose_last_entry_is_no_directory() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
     let scratch = crate::paths::tests::Scratch::new("final-kind");
     let (file, directory) = (scratch.0.join("file"), scratch.0.join("directory"));
+    let shared = scratch.0.join("shared");
     std::fs::write(&file, "").expect("the file is written");
-    std::fs::create_dir(&directory).expect("the directory is made");
+    for (path, mode) in [(&directory, 0o700), (&shared, 0o775)] {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .expect("the directory is made");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
+    }
     let me = crate::ownership::real_uid();
     let confirm = |path: &std::path::Path| {
         let (found, mount) = super::resolved(path)
@@ -4644,6 +4840,12 @@ fn the_final_confirmation_refuses_a_path_whose_last_entry_is_no_directory() {
         confirm(&directory),
         (super::Kind::Directory, Ok(directory.clone()))
     );
+    let writable = Unusable::Exposed {
+        parent: shared.clone(),
+        at: shared.clone(),
+        exposure: Exposure::Writable,
+    };
+    assert_eq!(confirm(&shared), (super::Kind::Directory, Err(writable)));
     let refused = Unusable::Fault(format!(
         "{}: the path resolves to another entry than the directory its names and links give",
         file.display()

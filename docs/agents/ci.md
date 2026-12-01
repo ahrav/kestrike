@@ -1689,9 +1689,9 @@ ends with exit 1 and
 at a `..` step counts for the directory above. Its group and other write
 bits join those that the owner tests read for that directory's links and
 directories, a link or directory held from an earlier lookup included. Where
-the mode gives such access without the sticky bit, the next lookup in that
-directory is refused, and so is the directory itself where the path ends
-there. The walk
+the mode gives such access without the sticky bit, the next lookup of a name
+other than `..` in that directory is refused, a `..` there is still opened,
+and the directory itself is refused where the path ends there. The walk
 keeps every descriptor open through the mount listing and the final path check.
 A walk holds at most 256 entries, including `/`, each new lookup in a held
 directory and each `..` it opens. A path can reach this limit below `PATH_MAX`.
