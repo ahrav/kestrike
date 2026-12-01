@@ -11,6 +11,8 @@ The harness is five things:
    `tape.jsonl`, `samples.jsonl` and `workload.json`;
 5. `cell/binding_start.rs` copied over `cell/binding.rs`.
 
+The start checkout also resolves the kind's dependency set, which every later build of the kind is held to.
+
 `cell/binding.rs` is the one file of the executor that names an item of the crate's `bind` module: the owner
 lock, the host's roots, the mappings record, the controller, the bind request, the manifest and the binder.
 `cell/binding_start.rs` holds the same items against the bind module of the start commit. No `mod` line
@@ -37,17 +39,47 @@ sed -i 's/^mod warm_cycle;$/mod cell;\nmod warm_cycle;/' \
 git -C "$tree" diff --stat
 test "$(git -C "$tree" diff --numstat | cut -f1,2 | sort | tr '\t\n' '+ ')" = "1+0 7+0 "
 cp "$tree/$cell/binding_start.rs" "$tree/$cell/binding.rs"
+kind="$(cd .. && pwd)/kestrike-kind"
+mkdir "$kind"
 cd "$tree"
+test ! -e Cargo.lock
 
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test -p kestrike --lib --no-run
+cp Cargo.lock "$kind/Cargo.lock"
+cargo tree --locked -p kestrike -e normal,build,dev --prefix none \
+  | sed 's/ (.*//' | sort -u > "$kind/closure.txt"
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
+  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
-  cargo test -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list
+  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list
 
-cargo test -p kestrike --lib --release --no-run
-cargo test -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
+cargo test --locked -p kestrike --lib --release --no-run
+cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
+sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
+```
+
+## A later build of the kind
+
+The start checkout is the first build of a kind: it starts with no `Cargo.lock`, and the file its first Cargo
+command leaves is the kind's lock file, kept in `$kind` beside the listing of the executable's packages. Every
+later build of the kind (this commit's tree, each candidate's tree) runs these commands from the root of its own
+checkout, with `kind` set as above:
+
+```sh
+cp "$kind/Cargo.lock" Cargo.lock
+cargo metadata --format-version 1 > /dev/null
+cargo tree --locked -p kestrike -e normal,build,dev --prefix none \
+  | sed 's/ (.*//' | sort -u | cmp - "$kind/closure.txt"
+
+CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
+  cargo test --locked -p kestrike --lib --no-run
+CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
+  cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
+
+cargo test --locked -p kestrike --lib --release --no-run
+cargo test --locked -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
+sha256sum "$kind/Cargo.lock" Cargo.lock "$kind/closure.txt"
 ```
 
 ## What each step holds
@@ -62,9 +94,20 @@ cargo test -p kestrike --lib --release -- storage::device::spdk::hardware_tests:
   and the function are then taken by hand.
 - `git status --short` in the start checkout lists the two modified files, `cell/` and
   `crates/kestrike-tools/tests/measure/` as the whole difference from the start commit.
-- The repository tracks no `Cargo.lock`, so each tree resolves its own. To build the start checkout with the
-  versions of this commit's build wherever the manifests agree, copy this checkout's `Cargo.lock` into the
-  start checkout ahead of the first build.
+- The repository tracks no `Cargo.lock`. A kind's measured runs are built from one resolved set of the packages
+  the executable links. The start checkout resolves that set: `test ! -e Cargo.lock` fails where a lock file
+  stands ahead of its first build. A later build copies the kind's lock file and lets `cargo metadata` adapt
+  it once without `--locked`: Cargo keeps every locked version and adds or removes only the packages that
+  tree's own manifests ask for. The `cmp` then compares the packages of `kestrike`'s normal, build and dev
+  dependencies, by name and version, with the first build's listing, byte for byte, and the build ends there
+  where they differ. Every Cargo command behind that carries `--locked`, so Cargo refuses a further change of
+  the tree's lock file.
+- A `cmp` that fails means the later tree's manifests change a package of the executable's closure, so that
+  tree cannot be built under the kind's set. Such a candidate is built only by a ruling that names each package
+  that differs.
+- Each build ends with three SHA-256 values: the kind's lock file, the tree's own lock file (the same bytes in
+  the start checkout, the adapted file in a later tree) and the closure listing. A run's record names the lock
+  file's digest beside the executable's.
 - Each `--no-run` build prints the path of the test executable. The measured run is that executable's ignored
   case `storage::device::spdk::hardware_tests::cell::measure::measure`; the executable's SHA-256 identifies the
   build in a run's record.
