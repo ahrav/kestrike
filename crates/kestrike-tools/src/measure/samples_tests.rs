@@ -690,7 +690,7 @@ fn a_refusal_reads_as_its_line_number_and_its_problem() {
         ),
         (
             Problem::UnansweredFill,
-            "line 7: is a fill with no miss of its key and intended_us in its phase that ended by its start_us",
+            "line 7: is a fill with no miss of its key and intended_us in its phase that ended by its start_us, or a fill past the count of those misses",
         ),
         (
             Problem::CommandBeforeBegin,
@@ -904,12 +904,6 @@ fn an_open_loop_fill_with_no_earlier_miss_of_its_key_and_intent_is_refused_at_it
         .expect("a fill may stand before its miss in the file");
     let miss_at = miss_line - opens()[1] - 1;
     assert_eq!(samples.phases()[1].rows()[miss_at].op(), Op::Fill);
-    let again = fill
-        .timed(fill.intended, fill.end + 50, fill.end + 150)
-        .line();
-    let samples =
-        Samples::read(inserted(line + 1, &again).as_bytes()).expect("a retried fill reads");
-    assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() + 1);
     let (last_line, last) = rows_of(1).pop().expect("steady holds rows");
     let mut both = lines();
     both[line - 1] = steady;
@@ -1184,6 +1178,15 @@ fn a_saturation_fill_answers_an_earlier_miss_of_its_key_and_intent() {
     let samples = Samples::read(joined(&rows).as_bytes()).expect("an answering fill reads");
     let read = samples.phases()[2].rows()[2];
     assert!(read.intended_us() < read.start_us());
+    let mut twice = rows.clone();
+    twice.insert(
+        fill_line,
+        fill.timed(fill.intended, fill.end, fill.end).line(),
+    );
+    assert_eq!(
+        refused(&joined(&twice)),
+        (fill_line + 1, Problem::UnansweredFill)
+    );
     rows[fill_line - 1] = fill.timed(fill.intended + 1, fill.start, fill.end).line();
     assert_eq!(
         refused(&joined(&rows)),
@@ -1300,6 +1303,29 @@ fn two_misses_of_one_key_and_intent_answer_a_fill_from_the_earlier_end_and_a_mis
     unfilled.remove(line - 1);
     let samples = Samples::read(joined(&unfilled).as_bytes()).expect("a miss may stay unfilled");
     assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() - 1);
+}
+
+#[test]
+fn a_fill_beyond_the_misses_of_its_key_and_intent_is_refused_at_its_line() {
+    let ((miss_line, miss), (line, fill)) = answered(1);
+    assert!(miss_line < line);
+    let again = fill
+        .timed(fill.intended, fill.end + 50, fill.end + 150)
+        .line();
+    assert_eq!(
+        refused(&inserted(line + 1, &again)),
+        (line + 1, Problem::UnansweredFill)
+    );
+    let mut rows = lines();
+    rows.insert(line, again);
+    rows.insert(miss_line, miss.line());
+    let samples = Samples::read(joined(&rows).as_bytes()).expect("two misses answer two fills");
+    assert_eq!(samples.phases()[1].rows().len(), rows_of(1).len() + 2);
+    let third = fill
+        .timed(fill.intended, fill.end + 200, fill.end + 300)
+        .line();
+    rows.insert(line + 2, third);
+    assert_eq!(refused(&joined(&rows)), (line + 3, Problem::UnansweredFill));
 }
 
 #[test]
