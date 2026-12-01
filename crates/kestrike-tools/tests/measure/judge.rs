@@ -182,6 +182,34 @@ fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
 }
 
 #[test]
+fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
+    let scratch = Scratch::new();
+    let mut flushed = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    for (from, to) in [
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"raw_flush\": false", "\"raw_flush\": true"),
+    ] {
+        assert_eq!(flushed.matches(from).count(), 1, "{from}");
+        flushed = flushed.replacen(from, to, 1);
+    }
+    let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
+    let output = path("fio-flush-mixed.out");
+    let run = judge(&["fio", "--workload", &workload, "--output", &output]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("raw-measures-flush-mixed.txt")));
+    let job = tool(&["fio-job", "--workload", &workload]);
+    assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
+    let job = String::from_utf8(job.stdout).expect("UTF-8");
+    assert_eq!(job.matches("bs_unaligned=1\n").count(), 4);
+    assert_eq!(job.matches("fsync=1\nend_fsync=1\n").count(), 2);
+}
+
+#[test]
 fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
     let workload = path("workload.json");
     let run = tool(&["fio-job", "--workload", &workload]);

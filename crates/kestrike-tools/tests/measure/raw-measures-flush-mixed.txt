@@ -1,0 +1,7 @@
+MEASURE {"target": "made.raw-read-p50", "value": 0.651, "low": 0.651, "high": 0.651}
+MEASURE {"target": "made.raw-read-p90", "value": 0.765, "low": 0.765, "high": 0.765}
+MEASURE {"target": "made.raw-read-p99", "value": 0.765, "low": 0.765, "high": 0.765}
+MEASURE {"target": "made.raw-read-large-p99", "value": 0.790, "low": 0.790, "high": 0.790}
+MEASURE {"target": "made.raw-write-p99", "value": 1.613, "low": 1.613, "high": 1.613}
+MEASURE {"target": "made.raw-read-rate", "value": 34502969, "low": 34103296, "high": 34938880}
+MEASURE {"target": "made.raw-write-rate", "value": 9034091, "low": 8513536, "high": 9584640}

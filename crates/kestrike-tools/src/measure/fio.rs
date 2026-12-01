@@ -304,6 +304,7 @@ pub enum Refusal {
     Short(&'static str),
     Partial(&'static str),
     Overrun(&'static str),
+    Sync(&'static str),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
@@ -342,6 +343,10 @@ impl fmt::Display for Refusal {
             }
             Refusal::Partial(job) => write!(f, "job {job}: short_ios is above 0"),
             Refusal::Overrun(job) => write!(f, "job {job}: runtime is above job_runtime plus 1 ms"),
+            Refusal::Sync(job) => write!(
+                f,
+                "job {job}: sync.total_ios is neither the count of its writes nor one fewer"
+            ),
             Refusal::NoBytes(job) => write!(f, "job {job}: io_bytes is 0"),
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
@@ -482,22 +487,34 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         }
         checked.push((job.name, members, path));
     }
-    let (_, prefill, path) = checked
-        .iter()
-        .find(|(name, _, _)| *name == "prefill")
-        .expect("the derivation holds the prefill");
-    let (written, path) = child(prefill, "write", path)?;
-    let bytes = integer(written, "io_bytes", &path)?;
-    if bytes != u128::from(workload.volume_gib()) << 30 {
-        return Err(Refusal::Prefill(bytes));
-    }
-    let side = |job: &str, word: &str| -> Result<(&Members, String), Refusal> {
+    let whole = |job: &str| -> (&Members, &str) {
         let (_, members, path) = checked
             .iter()
             .find(|(name, _, _)| *name == job)
             .expect("the jobs of the derivation are checked");
+        (*members, path.as_str())
+    };
+    let side = |job: &str, word: &str| -> Result<(&Members, String), Refusal> {
+        let (members, path) = whole(job);
         child(members, word, path)
     };
+    let (written, path) = side("prefill", "write")?;
+    let bytes = integer(written, "io_bytes", &path)?;
+    if bytes != u128::from(workload.volume_gib()) << 30 {
+        return Err(Refusal::Prefill(bytes));
+    }
+    for job in &expected {
+        if !job.options.iter().any(|(key, _)| *key == "fsync") {
+            continue;
+        }
+        let (sync, path) = side(job.name, "sync")?;
+        let syncs = integer(sync, "total_ios", &path)?;
+        let (written, path) = side(job.name, "write")?;
+        let writes = integer(written, "total_ios", &path)?;
+        if syncs != writes && syncs + 1 != writes {
+            return Err(Refusal::Sync(job.name));
+        }
+    }
     let mut lines = Vec::new();
     let mut previous: Option<(&str, u128)> = None;
     for (measure, job, word, key) in [
@@ -553,10 +570,7 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if runtime == 0 {
             return Err(Refusal::Runtime(job.name));
         }
-        let (_, whole, at) = checked
-            .iter()
-            .find(|(name, _, _)| *name == job.name)
-            .expect("the jobs of the derivation are checked");
+        let (whole, at) = whole(job.name);
         let total = integer(whole, "job_runtime", at)?;
         if runtime.min(total) + 1 < seconds * 1000 {
             return Err(Refusal::Short(job.name));

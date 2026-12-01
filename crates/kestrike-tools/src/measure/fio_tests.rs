@@ -3,6 +3,8 @@ use crate::measure::workload::Workload;
 
 const WORKLOAD: &str = include_str!("../../tests/measure/workload.json");
 const OUTPUT: &str = include_str!("../../tests/measure/fio.json");
+const FLUSHED: &str = include_str!("../../tests/measure/fio-flush-mixed.out");
+const NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 
 fn workload_with(changes: &[(&str, &str)]) -> Workload {
     let mut text = WORKLOAD.to_owned();
@@ -606,7 +608,7 @@ fn the_large_read_rounds_its_block_up_to_a_multiple_of_4096() {
 }
 
 #[test]
-fn a_flushed_workload_refuses_the_unflushed_output_and_judges_its_own() {
+fn a_flushed_workload_refuses_the_unflushed_output_and_one_of_its_options_with_no_sync() {
     let flushed = workload_with(&[("\"raw_flush\": false", "\"raw_flush\": true")]);
     let mut text = stamped(&flushed, OUTPUT);
     assert_ne!(text, OUTPUT);
@@ -624,8 +626,14 @@ fn a_flushed_workload_refuses_the_unflushed_output_and_judges_its_own() {
         assert_eq!(text.matches(&from).count(), 1, "{from}");
         text = text.replacen(&from, &to, 1);
     }
-    let verdict = judge(&flushed, text.as_bytes()).expect("the flushed output is judged");
-    assert_eq!(verdict.lines().len(), 7);
+    assert_eq!(
+        judge(&flushed, text.as_bytes()),
+        Err(Refusal::Sync("write"))
+    );
+    assert_eq!(
+        Refusal::Sync("write").to_string(),
+        "job write: sync.total_ios is neither the count of its writes nor one fewer"
+    );
 }
 
 #[test]
@@ -1293,4 +1301,72 @@ fn a_measured_side_that_reports_a_short_transfer_is_refused() {
         Refusal::Partial("read").to_string(),
         "job read: short_ios is above 0"
     );
+}
+
+fn flushed_mixed() -> Workload {
+    workload_with(&[
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"raw_flush\": false", "\"raw_flush\": true"),
+    ])
+}
+
+#[test]
+fn a_flushed_fio_run_of_a_mixed_split_is_judged_behind_its_four_notices() {
+    let workload = flushed_mixed();
+    let json = FLUSHED
+        .strip_prefix(NOTICE.repeat(4).as_str())
+        .expect("four notices stand ahead of the JSON");
+    assert!(json.starts_with("{\n  \"fio version\" : \"fio-3.32\","));
+    let verdict = judge(&workload, FLUSHED.as_bytes()).expect("the run is judged");
+    assert_eq!(
+        verdict.text(),
+        include_str!("../../tests/measure/raw-measures-flush-mixed.txt")
+    );
+    for count in [3, 5] {
+        let noted = format!("{}{json}", NOTICE.repeat(count));
+        assert!(
+            matches!(
+                judge(&workload, noted.as_bytes()),
+                Err(Refusal::Unreadable(_))
+            ),
+            "{count} notices"
+        );
+    }
+}
+
+#[test]
+fn a_flushed_write_job_whose_syncs_are_neither_its_writes_nor_one_fewer_is_refused() {
+    let workload = flushed_mixed();
+    for (job, writes, syncs) in [("write", 2u128, 2u128), ("write-rate", 894, 893)] {
+        let stands = member(FLUSHED, job, "sync", "total_ios", syncs);
+        assert_eq!(stands, FLUSHED, "{job}: the run's count");
+        let stands = member(FLUSHED, job, "write", "total_ios", writes);
+        assert_eq!(stands, FLUSHED, "{job}: the run's writes");
+        for held in [writes, writes - 1] {
+            let output = member(FLUSHED, job, "sync", "total_ios", held);
+            let judged = judge(&workload, output.as_bytes());
+            assert!(judged.is_ok(), "{job} with {held} syncs: {judged:?}");
+        }
+        for other in [writes - 2, writes + 1] {
+            let output = member(FLUSHED, job, "sync", "total_ios", other);
+            assert_eq!(
+                judge(&workload, output.as_bytes()),
+                Err(Refusal::Sync(job)),
+                "{job} with {other} syncs"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_random_generators_notices_ahead_of_the_json_are_refused_as_unreadable() {
+    let notices = "fio: file /dev/made exceeds 32-bit tausworthe random generator.\n\
+                   fio: Switching to tausworthe64. Use the random_generator= option to get rid of this warning.\n";
+    let noted = format!("{notices}{OUTPUT}");
+    assert!(matches!(refused(&noted), Refusal::Unreadable(_)));
 }
