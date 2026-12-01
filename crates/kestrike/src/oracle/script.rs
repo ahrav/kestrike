@@ -585,6 +585,15 @@ impl Script {
         op
     }
 
+    /// The existence of `cut`: its capture was published, whatever entries
+    /// it holds. The row names no key.
+    pub(crate) fn cut_recorded(&mut self, evidence: impl Into<Evidence>, cut: CutId) {
+        let mut row = self.evidence(ActionKind::CutRecorded, evidence, KeyId(0), None);
+        row.subject = None;
+        row.cut = Some(cut);
+        self.instant(row);
+    }
+
     /// Damage found in `unit`, or in the whole volume when `None`.
     pub(crate) fn damaged(&mut self, evidence: impl Into<Evidence>, unit: Option<u32>) {
         let mut row = self.evidence(ActionKind::Damaged, evidence, KeyId(0), None);

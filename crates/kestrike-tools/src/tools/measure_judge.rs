@@ -45,8 +45,14 @@ A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio 
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard output
 empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or aarch64, ahead of
-the arguments, with standard output empty. Exit 3 where writing the lines fails; standard output may
-then hold part of them.";
+the arguments, with standard output empty. Exit 3 where a write of the lines returns an error;
+standard output may then hold part of them.
+These statuses hold for the faults the tool detects. A signal's default action ends the run with no
+exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
+SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
+an input file's buffer is the one allocation whose refusal the tool detects, as exit 1.
+Where the restart span holds no recovered hit, first-recovered-hit reads restart_span_s on its line,
+and standard error says so.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Word {
