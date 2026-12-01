@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported` or `foreign-format` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
@@ -89,7 +89,7 @@ check, the mark a damaged version field leaves, or a whole root of another versi
 one. On an `nvme` or `hdd` device whose metadata area is admitted as sealed blocks, a root of another version or
 recorded layout whose crc fails is a torn write, reads as an invalid root and holds no attach (the sealed items of
 [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) state the rule), so there `unsupported`
-names a block of another version whose crc checks. On such an area a warm attach judges a root of a longer unit on the 4096 bytes of its one read,
+names a block of another version whose crc checks; a root whose 512-byte sectors carry the write identities of two writes reads as an invalid root there as well, whatever its crc reads. On such an area a warm attach judges a root of a longer unit on the 4096 bytes of its one read,
 where its crc fails, so that root reads invalid and raises neither `unsupported` nor `foreign-format`
 ([RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). The host holds
 the volume without formatting it. The shard counts in `shard-blocked` while the entry reads

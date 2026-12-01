@@ -705,6 +705,10 @@ fn a_probe_that_skips_the_sector_identity_opens_over_a_root_whose_sector_identit
         );
         let _planted = super::super::recovery::sealed_tests::skips_identity();
         let (opened, _) = ended(state);
-        assert_eq!((opened.outcome, opened.writes), (MetadataOutcome::Open, 2));
+        assert_eq!(
+            (opened.outcome, opened.writes),
+            (MetadataOutcome::Open, 2),
+            "the probe opened over a root whose sector identities disagree"
+        );
     }
 }
