@@ -433,14 +433,18 @@ fn rule_6_holds_rule_2_over_both_ledgers_and_a_successor_issues_versions_above_t
     );
 }
 
-/// The former's session stays constant. Rule 6 reports `Six::Late` where `Boundary::last_seq` precedes a former fill or `Boundary::replies` records an acknowledged fill or a hit, and `Six::BoundaryAbsent` where the case holds no boundary.
 #[test]
 fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
     let pattern = pattern();
     let acts = pattern.acts();
     let warm = opening(Opened::Warm, session(3, 6));
     let peer = opening(Opened::Cold, session(3, 2));
-    let former = ledger_of(lines(&acts[..2], &[session(3, 2); 2]));
+    let ahead_len = KEYS as usize + 1;
+    assert_eq!(acts[ahead_len - 1].op, Op::Invalidate);
+    let former = ledger_of(lines(
+        &acts[..ahead_len],
+        &[session(3, 2); KEYS as usize + 1],
+    ));
     let based = pattern.clone().starting_at(2).unwrap();
     let empty = ledger_of(Vec::new());
     let ahead = Scene {
@@ -451,8 +455,8 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
         event: Event::Successor,
         peer: Some((&peer, &former)),
         boundary: Some(Boundary {
-            last_seq: Some(1),
-            replies: &[(Op::Get, Outcome::Miss), (Op::Invalidate, Outcome::Acked)],
+            last_seq: Some(KEYS),
+            replies: &[(Op::Get, Outcome::Miss), (Op::Fill, Outcome::Refused)],
         }),
     };
     let case = |scene: &Scene<'_>| {
@@ -477,27 +481,29 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
     );
     assert_eq!(case(&ahead), Ok(()));
 
-    let moved = Scene {
-        boundary: Some(Boundary {
-            last_seq: Some(0),
-            replies: &[],
-        }),
-        ..ahead
-    };
-    assert_eq!(
-        moved.verdict(&misses()),
-        Some("6"),
-        "one fill behind the mark"
-    );
-    assert_eq!(case(&moved), Err(Six::Late));
+    for (last_seq, what) in [
+        (KEYS - 2, "one fill behind the mark"),
+        (KEYS - 1, "one invalidation behind the mark"),
+    ] {
+        let moved = Scene {
+            boundary: Some(Boundary {
+                last_seq: Some(last_seq),
+                replies: &[],
+            }),
+            ..ahead
+        };
+        assert_eq!(moved.verdict(&misses()), Some("6"), "{what}");
+        assert_eq!(case(&moved), Err(Six::Late), "{what}");
+    }
 
     for replies in [
         &[(Op::Fill, Outcome::Acked)][..],
+        &[(Op::Invalidate, Outcome::Acked)],
         &[(Op::Get, Outcome::Hit)],
     ] {
         let answered = Scene {
             boundary: Some(Boundary {
-                last_seq: Some(1),
+                last_seq: Some(KEYS),
                 replies,
             }),
             ..ahead

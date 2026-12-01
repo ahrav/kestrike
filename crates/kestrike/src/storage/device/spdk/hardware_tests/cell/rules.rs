@@ -175,9 +175,9 @@ pub(crate) struct Case<'c> {
     pub(crate) boundary: Option<Boundary<'c>>,
 }
 
-/// `Boundary` marks the successor's start in the former owner's history.
+/// `Boundary` is the former owner's exclusion, the instant its authority to acknowledge ends. Every acknowledgment the former owner started has finished by then.
 ///
-/// `last_seq` is the former ledger's last sequence number observed ahead of the successor's start, `None` for an empty ledger. `replies` holds the former owner's reply outcomes behind that mark in reply order.
+/// `last_seq` is the former ledger's last sequence number at the boundary, or `None` for an empty ledger. `replies` records the former owner's reply outcomes after the boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Boundary<'b> {
     pub(crate) last_seq: Option<u64>,
@@ -197,7 +197,7 @@ pub(crate) enum Six {
     Peer,
     /// Rule 6 requires a takeover boundary to judge the former owner's acts.
     BoundaryAbsent,
-    /// After the boundary, the former ledger records a fill or the former owner acknowledges a fill or returns a hit.
+    /// After the boundary, the former ledger records a line, or the former owner acknowledges an operation or returns a hit for `Op::Get`.
     Late,
     /// Rule 6 requires disjoint ledger sessions, former sessions below the successor's, and hits answered by the successor's cell alone.
     Sessions,
@@ -463,10 +463,9 @@ impl Judged<'_> {
         } else {
             (theirs, own)
         };
-        let late_line =
-            (former.lines.iter()).any(|line| line.op == Op::Fill && boundary.behind(line));
+        let late_line = (former.lines.iter()).any(|line| boundary.behind(line));
         let late_reply = (boundary.replies.iter())
-            .any(|reply| matches!(reply, (Op::Fill, Outcome::Acked) | (Op::Get, Outcome::Hit)));
+            .any(|reply| matches!(reply, (_, Outcome::Acked) | (Op::Get, Outcome::Hit)));
         if late_line || late_reply {
             return Err(Six::Late);
         }
