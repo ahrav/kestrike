@@ -19,6 +19,8 @@ const CONTROL: &str =
 const REFUSED: &str = "net::serving_tests::a_refused_install_returns_its_errno_and_leaves_sigterm_for_a_later_install";
 const SECOND: &str =
     "net::serving_tests::a_guard_installed_on_a_second_signal_restores_that_signal_at_its_drop";
+const REFUSING: &str =
+    "net::serving_tests::a_start_returns_its_guard_installed_when_standard_error_refuses_its_line";
 const OWNERSHIP: &str = "one serving loop owns SIGTERM at a time";
 /// Far past a child's deadline, so only a close request ends a loop.
 const LIMIT: Duration = Duration::from_secs(600);
@@ -201,6 +203,51 @@ fn a_live_serving_that_took_sigterm_keeps_it_until_its_drop() {
             sigterm_action(),
             inherited,
             "the later Serving's drop restores the inherited action"
+        );
+    });
+}
+
+#[test]
+fn a_start_returns_its_guard_installed_when_standard_error_refuses_its_line() {
+    use std::os::fd::AsRawFd;
+    crate::exact_child::run(REFUSING, DEADLINE, || {
+        reinstall_inherited(libc::SIGTERM);
+        let inherited = sigterm_action();
+        let full = std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        // SAFETY: descriptor 2 is open when `dup` copies it.
+        let saved = unsafe { libc::dup(2) };
+        assert!(saved >= 0, "descriptor 2 is saved");
+        // SAFETY: both descriptors are open, and `dup2` only repoints descriptor 2.
+        assert_eq!(unsafe { libc::dup2(full.as_raw_fd(), 2) }, 2);
+        // SAFETY: the one-byte buffer lives across the call.
+        let written = unsafe { libc::write(2, b"x".as_ptr().cast(), 1) };
+        let started = catch_unwind(|| Serving::start(LIMIT));
+        // SAFETY: `saved` is open, and `dup2` only repoints descriptor 2.
+        assert_eq!(unsafe { libc::dup2(saved, 2) }, 2);
+        // SAFETY: `saved` is open and owned by this test alone.
+        assert_eq!(unsafe { libc::close(saved) }, 0);
+        assert_eq!(written, -1, "standard error refused the write");
+        let serving = started.unwrap_or_else(|panic| {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or_default();
+            panic!("the start panicked with `{message}`")
+        });
+        assert_ne!(
+            sigterm_action().0,
+            inherited.0,
+            "the returned guard holds SIGTERM"
+        );
+        drop(serving);
+        assert_eq!(
+            sigterm_action(),
+            inherited,
+            "the guard's drop restores the inherited action"
         );
     });
 }
