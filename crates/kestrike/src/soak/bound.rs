@@ -4,20 +4,24 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{Closed, Soak, SoakConfig, SoakFailure};
+use super::store::Opened;
+use super::{Closed, Ended, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
     Host, NvmeBinding, OwnerLock, authority_directory, private_canonical_outside_proc,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
+use crate::failover::records::Reach;
+use crate::failover::single_reach::SingleReachCheck;
+use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
 use crate::native::{ArenaRegistration, DmaPolicy, EnvConfig, Environment, Watchdog, pci_address};
 use crate::net::serving::Serving;
-use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, hold, stop};
+use crate::storage::device::{Exclusion, ReservationLimits, exclusion};
 use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use crate::storage::{
-    BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, EngineBudget,
-    FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform, Native, NodeMask,
+    BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale, CpuSet, Disk, EngineBudget,
+    FeedContract, Finalization, HugepageSize, IO_UNIT, LinuxPlatform, Native, NodeMask, OpenReason,
     PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, Released, SegmentV2,
     ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage, StorageConfig, TickConfig,
     ValidatedConfig, Volume, VolumeConfig, VolumeWatermarks, WorkBudget,
@@ -50,7 +54,7 @@ pub struct BoundConfig {
 /// The operator supplies every reservation-command and serving bound before
 /// the owner lock.
 #[derive(Debug, PartialEq, Eq)]
-enum OperatorInputError {
+pub(super) enum OperatorInputError {
     Missing(&'static str),
     Invalid(&'static str),
 }
@@ -105,6 +109,40 @@ fn operator_reservations(
         return Err(OperatorInputError::Invalid("KESTRIKE_N_REG"));
     }
     Ok(limits)
+}
+
+pub(super) fn operator_inputs(
+    read: impl Fn(&'static str) -> Result<String, OperatorInputError>,
+    recorded: impl FnOnce() -> Option<Exclusion>,
+) -> Result<Option<ReservationLimits>, OperatorInputError> {
+    let baseline = operator_reservations(&read);
+    let own = |name| match name {
+        "KESTRIKE_N_RESV" => count(&read, name).is_ok_and(|commands| commands == 2),
+        _ => number(&read, name).is_ok_and(|timeout| timeout > 0),
+    };
+    if baseline.is_ok() || (own("KESTRIKE_N_RESV") && own("KESTRIKE_T_PA")) {
+        return baseline.map(Some);
+    }
+    if !matches!(recorded(), Some(Exclusion::SingleReach(_))) {
+        return baseline.map(Some);
+    }
+    operator_reservations(|name| match name {
+        "KESTRIKE_N_RESV" => Ok("2".to_owned()),
+        "KESTRIKE_T_PA" => Ok("1".to_owned()),
+        name => read(name),
+    })
+    .map(|_| None)
+    .map_err(|error| match error {
+        OperatorInputError::Invalid("KESTRIKE_T_REPORT or KESTRIKE_T_PA") => {
+            OperatorInputError::Invalid("KESTRIKE_T_REPORT")
+        }
+        error => error,
+    })
+}
+
+pub(super) fn recorded_exclusion(mappings: &Path) -> Option<Exclusion> {
+    let nvme = crate::bind::Mappings::read(mappings).ok()?.nvme?;
+    exclusion(nvme.kind.name(), nvme.pci)
 }
 
 /// The serving bounds, in microseconds of the serving clock. They repeat
@@ -265,7 +303,15 @@ pub(super) fn arena<P: Platform>(
     budget: &mut EngineBudget,
     reservations: ReservationLimits,
 ) -> Result<BufferArena<P>, String> {
-    let pools = [
+    arena_with(platform, budget, Some(reservations))
+}
+
+pub(super) fn arena_with<P: Platform>(
+    platform: P,
+    budget: &mut EngineBudget,
+    reservations: Option<ReservationLimits>,
+) -> Result<BufferArena<P>, String> {
+    let mut pools = vec![
         PoolSpec {
             kind: PoolKind::ReadResponse,
             count: 16,
@@ -281,12 +327,12 @@ pub(super) fn arena<P: Platform>(
             count: 1,
             buffer_len: 16384,
         },
-        PoolSpec {
-            kind: PoolKind::Reservation,
-            count: reservations.commands(),
-            buffer_len: reservations.report_bytes().max(4096).next_power_of_two(),
-        },
     ];
+    pools.extend(reservations.map(|reservations| PoolSpec {
+        kind: PoolKind::Reservation,
+        count: reservations.commands(),
+        buffer_len: reservations.report_bytes().max(4096).next_power_of_two(),
+    }));
     let nodes = NodeMask::from_nodes(&[0]).ok_or("node 0")?;
     let validated = BufferConfig {
         hugepage: HUGEPAGE,
@@ -456,27 +502,31 @@ pub fn soak_bound<W: Write>(
     bound: BoundConfig,
     receipt: impl FnOnce(&Path) -> Result<W, String>,
 ) -> Result<Option<SoakFailure>, String> {
-    let reservations = operator_reservations(|name| {
-        std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
-    })
+    let reservations = operator_inputs(
+        |name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)),
+        || recorded_exclusion(mappings),
+    )
     .map_err(|error| format!("reservation inputs: {error}"))?;
     let serving =
         operator_serving(|name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)))
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
     let receipt = receipt(lock.state_dir())?;
-    let Recorded { nvme, .. } = recorded(&Host::system(), &lock)?;
-    let session = super::store::session(&mut lock, &nvme)?;
+    let (nvme, reach, opened) = store_opened(&Host::system(), &mut lock, reservations.is_some())?;
+    let Opened {
+        session,
+        mut client,
+        read,
+    } = opened;
+    let mut records = Renewal::new(&mut client);
+    records.enroll((reach != Reach::Shared).then_some(read));
+    let limits = reservations.filter(|_| reach == Reach::Shared);
     let allowed = [pci_address(&nvme.bdf).ok_or("the volume's PCI address")?];
     let core = current_cpu().ok_or("the current CPU")?;
     // The storage and the arena come before the native environment, so a
     // configuration they refuse leaves the environment uninitialized.
     let mut storage = storage(&config, &bound, core)?;
-    let arena = match arena(
-        LinuxPlatform,
-        &mut EngineBudget::new(usize::MAX),
-        reservations,
-    ) {
+    let arena = match arena_with(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits) {
         Ok(arena) => arena,
         Err(error) => return Err(early_exit(error, &mut storage, None)),
     };
@@ -509,28 +559,61 @@ pub fn soak_bound<W: Write>(
     // detach SPDK refused leaves it attached with the arena registered
     // and no handle to stop it, so the process keeps custody.
     let disk = connect::attach_or_hold(&mut registration, |registration| {
-        SpdkDisk::<crate::storage::device::Spdk>::attach(
+        SpdkDisk::<crate::storage::device::Spdk>::attach_mapped(
             &Host::system(),
             &lock,
             &metadata,
             registration,
             SPDK,
-            reservations,
+            (limits, &nvme),
         )
     })
     .map_err(|error| format!("attach: {error}"))?;
-    let (outcome, watchdog) = drive(
+    let (outcome, watchdog) = drive_under(
         &mut storage,
         &arena,
         registration,
         disk,
         config,
-        (serving, session),
+        (serving, session, Some(&mut records)),
         &bound,
         receipt,
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
     conclude(outcome, finished)
+}
+
+pub(super) fn store_opened(
+    host: &Host,
+    lock: &mut OwnerLock,
+    reserving: bool,
+) -> Result<(NvmeBinding, Reach, Opened), String> {
+    let Recorded { nvme, .. } = recorded(host, lock)?;
+    let reach = super::store::reach(&nvme);
+    if !reserving && reach == Reach::Shared {
+        let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
+        return Err(format!(
+            "the mappings record kind {} of {reach:?} reach, read as single reach outside the owner lock: {code}",
+            nvme.kind
+        ));
+    }
+    let opened = super::store::open(lock, &nvme)?;
+    Ok((nvme, reach, opened))
+}
+
+pub(super) fn tenure(
+    serving: Bounds,
+    session: Session,
+    own: crate::failover::evidence::Pair,
+    clock: Box<dyn crate::storage::ServingClock>,
+    records: Option<&Renewal<'_>>,
+) -> ServingAuthority {
+    let machine = crate::failover::serving::Machine::gated(serving, &session, own);
+    let authority = ServingAuthority::new(serving, machine, clock, session);
+    match records.and_then(Renewal::enrolled) {
+        Some(read) => crate::host::recover::enrolled(authority, read),
+        None => authority,
+    }
 }
 
 pub(super) fn torn_down<E: std::fmt::Debug>(
@@ -690,25 +773,56 @@ pub(super) fn release<P: Platform>(arena: BufferArena<P>) -> Result<(), String> 
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
 )]
+#[cfg(test)]
 pub(super) fn drive<N: Native, P: Platform, W: Write>(
     storage: &mut Storage<P>,
     arena: &BufferArena<P>,
-    mut registration: ArenaRegistration<'_>,
-    mut disk: SpdkDisk<'_, N>,
+    registration: ArenaRegistration<'_>,
+    disk: SpdkDisk<'_, N>,
     config: SoakConfig,
     (serving, session): (Bounds, Session),
     bound: &BoundConfig,
     receipt: W,
 ) -> Result<(Outcome, Watchdog), String> {
-    let machine = crate::failover::serving::Machine::gated(serving, &session, disk.own());
-    let authority = ServingAuthority::new(
-        serving,
-        machine,
-        Box::new(crate::storage::BootClock::default()),
-        session,
-    );
+    let under = (serving, session, None);
+    drive_under(
+        storage,
+        arena,
+        registration,
+        disk,
+        config,
+        under,
+        bound,
+        receipt,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the run takes the operator's serving bounds with its device, storage and configurations"
+)]
+fn drive_under<N: Native, P: Platform, W: Write>(
+    storage: &mut Storage<P>,
+    arena: &BufferArena<P>,
+    mut registration: ArenaRegistration<'_>,
+    mut disk: SpdkDisk<'_, N>,
+    config: SoakConfig,
+    (serving, session, records): (Bounds, Session, Option<&mut Renewal<'_>>),
+    bound: &BoundConfig,
+    receipt: W,
+) -> Result<(Outcome, Watchdog), String> {
+    let clock = Box::new(crate::storage::BootClock::default());
+    let authority = tenure(serving, session, disk.own(), clock, records.as_deref());
     let (outcome, disk) = match ready(&mut registration, &mut disk) {
-        Ok(()) => run(storage, arena, disk, config, authority, bound.run, receipt),
+        Ok(()) => run(
+            storage,
+            arena,
+            disk,
+            config,
+            (authority, records),
+            bound.run,
+            receipt,
+        ),
         Err(error) => (Err(error), disk),
     };
     let watchdog = stop(disk, registration, config.patience)?;
@@ -747,7 +861,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
     arena: &BufferArena<P>,
     disk: SpdkDisk<'l, N>,
     config: SoakConfig,
-    authority: ServingAuthority,
+    (authority, records): (ServingAuthority, Option<&mut Renewal<'_>>),
     run: Duration,
     receipt: W,
 ) -> (Outcome, SpdkDisk<'l, N>) {
@@ -778,14 +892,34 @@ fn run<'l, N: Native, P: Platform, W: Write>(
         Ok(volume) => volume,
         Err((error, disk)) => return (Err(format!("volume: {error:?}")), disk),
     };
-    let mut soak = Soak::new(storage, volume, reader, config, receipt);
+    let soak = Soak::new(storage, volume, reader, config, receipt);
+    let ended = soaked(soak, run, records);
+    let Closed::Drained(volume) = ended.closed else {
+        hold("the volume's stop stayed unproven")
+    };
+    let disk = match volume.release_driver() {
+        Ok((_proof, disk)) => disk,
+        Err(kept) => {
+            let _kept = kept;
+            hold("the quiesced volume kept its driver")
+        }
+    };
+    (Ok(ended.failure), disk)
+}
+
+/// Each step takes `records` when the handle holds the tenure's shard record.
+pub(super) fn soaked<'s, 'a, P: Platform, D: Disk, W: Write>(
+    mut soak: Soak<'s, 'a, P, D, W>,
+    run: Duration,
+    mut records: Option<&mut Renewal<'_>>,
+) -> Ended<'s, 'a, P, D, W> {
     // The first step runs before the deadline is read, so every accepted
     // run exercises the workload; the signal is read once per step, inside
     // the loop, so one that lands after the deadline ended the run leaves
     // the timed completion standing.
     let started = Instant::now();
     loop {
-        let _ = soak.step();
+        let _ = soak.step_with(records.as_deref_mut());
         if soak.failure().is_some() {
             break;
         }
@@ -801,18 +935,7 @@ fn run<'l, N: Native, P: Platform, W: Write>(
             break;
         }
     }
-    let ended = soak.close();
-    let Closed::Drained(volume) = ended.closed else {
-        hold("the volume's stop stayed unproven")
-    };
-    let disk = match volume.release_driver() {
-        Ok((_proof, disk)) => disk,
-        Err(kept) => {
-            let _kept = kept;
-            hold("the quiesced volume kept its driver")
-        }
-    };
-    (Ok(ended.failure), disk)
+    soak.close()
 }
 
 pub(super) fn drain<P: Platform>(storage: &mut Storage<P>) -> Result<(), String> {
@@ -843,7 +966,10 @@ pub(super) fn drain<P: Platform>(storage: &mut Storage<P>) -> Result<(), String>
 
 #[cfg(test)]
 mod operator_input_tests {
-    use super::{OperatorInputError, operator_reservations, operator_serving};
+    use super::{
+        Exclusion, OperatorInputError, operator_inputs, operator_reservations, operator_serving,
+    };
+    use crate::failover::records::Reach;
 
     fn fixture(name: &'static str) -> Result<String, OperatorInputError> {
         Ok(match name {
@@ -961,6 +1087,150 @@ mod operator_input_tests {
                         name
                     }
                 ))
+            );
+        }
+    }
+
+    fn without(
+        absent: &'static [&'static str],
+    ) -> impl Fn(&'static str) -> Result<String, OperatorInputError> {
+        move |name| match absent.contains(&name) {
+            true => Err(OperatorInputError::Missing(name)),
+            false => fixture(name),
+        }
+    }
+
+    const KINDS: [Option<Exclusion>; 4] = [
+        Some(Exclusion::Reservations),
+        Some(Exclusion::SingleReach(Reach::Instance)),
+        Some(Exclusion::SingleReach(Reach::Attached)),
+        None,
+    ];
+
+    #[test]
+    fn both_reservation_inputs_present_give_the_baseline_s_limits_on_every_kind_with_no_mappings_read()
+     {
+        let baseline = operator_reservations(fixture).unwrap();
+        for kind in KINDS {
+            let read = std::cell::Cell::new(false);
+            let limits = operator_inputs(fixture, || {
+                read.set(true);
+                kind
+            });
+            assert_eq!(limits, Ok(Some(baseline)), "{kind:?}");
+            assert!(!read.get(), "{kind:?}: the mappings stay unread");
+        }
+        for (name, value, refused) in [
+            ("KESTRIKE_N_REG", "0", "KESTRIKE_N_REG"),
+            ("KESTRIKE_N_REG", "32768", "KESTRIKE_N_REG"),
+            (
+                "KESTRIKE_T_REPORT",
+                "0",
+                "KESTRIKE_T_REPORT or KESTRIKE_T_PA",
+            ),
+        ] {
+            let given = |field| match field == name {
+                true => Ok(value.to_owned()),
+                false => fixture(field),
+            };
+            for kind in KINDS {
+                assert_eq!(
+                    operator_inputs(given, || panic!("no mappings read")),
+                    Err(OperatorInputError::Invalid(refused)),
+                    "{name}={value} on {kind:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_reservation_input_absent_or_refused_goes_on_without_limits_on_single_reach_alone() {
+        type Given = Box<dyn Fn(&'static str) -> Result<String, OperatorInputError>>;
+        let set = |name: &'static str, value: &'static str| -> Given {
+            Box::new(move |field| match field == name {
+                true => Ok(value.to_owned()),
+                false => fixture(field),
+            })
+        };
+        let cases: [(&str, Given); 7] = [
+            (
+                "no KESTRIKE_N_RESV",
+                Box::new(without(&["KESTRIKE_N_RESV"])),
+            ),
+            ("no KESTRIKE_T_PA", Box::new(without(&["KESTRIKE_T_PA"]))),
+            (
+                "neither",
+                Box::new(without(&["KESTRIKE_N_RESV", "KESTRIKE_T_PA"])),
+            ),
+            ("KESTRIKE_N_RESV=3", set("KESTRIKE_N_RESV", "3")),
+            ("KESTRIKE_N_RESV=x", set("KESTRIKE_N_RESV", "x")),
+            ("KESTRIKE_T_PA=0", set("KESTRIKE_T_PA", "0")),
+            ("KESTRIKE_T_PA=y", set("KESTRIKE_T_PA", "y")),
+        ];
+        for (name, given) in &cases {
+            for kind in KINDS {
+                let limits = operator_inputs(given, || kind);
+                let expected = match kind {
+                    Some(Exclusion::SingleReach(_)) => Ok(None),
+                    Some(Exclusion::Reservations) | None => {
+                        Err(operator_reservations(given).unwrap_err())
+                    }
+                };
+                assert_eq!(limits, expected, "{name} on {kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_reach_run_keeps_both_baseline_rules_over_the_registrants_and_the_report_deadline() {
+        let single = || Some(Exclusion::SingleReach(Reach::Instance));
+        for (name, value, refused) in [
+            (
+                "KESTRIKE_N_REG",
+                Some("0"),
+                OperatorInputError::Invalid("KESTRIKE_N_REG"),
+            ),
+            (
+                "KESTRIKE_N_REG",
+                Some("32768"),
+                OperatorInputError::Invalid("KESTRIKE_N_REG"),
+            ),
+            (
+                "KESTRIKE_N_REG",
+                Some("65536"),
+                OperatorInputError::Invalid("KESTRIKE_N_REG"),
+            ),
+            (
+                "KESTRIKE_N_REG",
+                None,
+                OperatorInputError::Missing("KESTRIKE_N_REG"),
+            ),
+            (
+                "KESTRIKE_T_REPORT",
+                Some("0"),
+                OperatorInputError::Invalid("KESTRIKE_T_REPORT"),
+            ),
+            (
+                "KESTRIKE_T_REPORT",
+                Some("x"),
+                OperatorInputError::Invalid("KESTRIKE_T_REPORT"),
+            ),
+            (
+                "KESTRIKE_T_REPORT",
+                None,
+                OperatorInputError::Missing("KESTRIKE_T_REPORT"),
+            ),
+        ] {
+            let given = |field| match (field == name, value) {
+                (true, Some(value)) => Ok(value.to_owned()),
+                (true, None) => Err(OperatorInputError::Missing(field)),
+                (false, _) if field == "KESTRIKE_T_PA" => Err(OperatorInputError::Missing(field)),
+                (false, _) => fixture(field),
+            };
+            assert_eq!(
+                operator_inputs(given, single),
+                Err(refused),
+                "{name}={value:?}"
             );
         }
     }

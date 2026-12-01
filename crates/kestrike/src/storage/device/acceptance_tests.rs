@@ -1182,7 +1182,7 @@ fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
 }
 
 #[test]
-fn no_sealed_verdict_row_of_shared_reach_attaches_so_the_recovery_block_writes_the_atomic_root_alone()
+fn no_sealed_verdict_row_of_shared_reach_attaches_and_the_recovery_block_writes_the_sealed_root_for_single_reach()
  {
     use crate::failover::records::Reach;
     use crate::failover::rollout::{Family, FormatSet};
@@ -1210,5 +1210,5 @@ fn no_sealed_verdict_row_of_shared_reach_attaches_so_the_recovery_block_writes_t
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);
     assert_eq!(versions.reads, (atomic, sealed));
-    assert_eq!(versions.writes, (atomic, atomic));
+    assert_eq!(versions.writes, (atomic, sealed));
 }

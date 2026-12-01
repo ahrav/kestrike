@@ -31,6 +31,7 @@
 
 use std::marker::PhantomData;
 
+use super::acceptance::{Mechanism, Supply, mechanism};
 use crate::bind::DeviceKind;
 use crate::failover::evidence::Pair;
 use crate::failover::records::Reach;
@@ -79,5 +80,24 @@ pub(crate) fn reach_of(kind: DeviceKind, pci: (u16, u16)) -> Reach {
         }
         (DeviceKind::Hdd, (0x1d0f, 0x8061)) => Reach::Attached,
         _ => Reach::Shared,
+    }
+}
+
+/// [`Exclusion`] identifies how a device enforces single ownership ([`Supply::Ownership`]): by NVMe reservations,
+/// or by the driver's claim that only one host reaches the device, with that device's [`Reach`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exclusion {
+    Reservations,
+    SingleReach(Reach),
+}
+
+/// [`exclusion`] returns the [`Supply::Ownership`] mechanism for `kind` and PCI identity `pci`, or `None` when
+/// `kind` names no device kind or the acceptance table holds no such mechanism.
+pub fn exclusion(kind: &str, pci: (u16, u16)) -> Option<Exclusion> {
+    let kind = DeviceKind::parse(kind)?;
+    match mechanism(kind, pci, Supply::Ownership)? {
+        Mechanism::NvmeReservations => Some(Exclusion::Reservations),
+        Mechanism::SingleReach => Some(Exclusion::SingleReach(reach_of(kind, pci))),
+        _ => None,
     }
 }

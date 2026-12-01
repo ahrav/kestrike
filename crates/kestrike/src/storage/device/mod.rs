@@ -184,8 +184,8 @@ pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
 };
-pub use reach::SingleReach;
 pub(crate) use reach::reach_of;
+pub use reach::{Exclusion, SingleReach, exclusion};
 pub(crate) use reservation::KEY_DATA_BYTES;
 #[cfg(test)]
 pub(crate) use reservation::check_report_identity;

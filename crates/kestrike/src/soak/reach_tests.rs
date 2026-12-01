@@ -1,0 +1,567 @@
+//! Soak cases on a simulated disk that one host reaches.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use super::bound::{store_opened, tenure};
+use super::monitor_tests::{SimSoak, fixture};
+use super::store::tests::{remove, state};
+use super::store::{Opened, open};
+use super::{PLANT_UNRENEWED, SMOKE, Soak, SoakConfig, SoakFailure, Witnesses};
+use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
+use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
+use crate::failover::serving::Cause;
+use crate::host::renewal::Renewal;
+use crate::storage::device::sim::{Media, media, sim_attached};
+use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
+use crate::storage::owner_fixture::write_tokens;
+use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, config_for, facts};
+use crate::storage::{EngineBudget, FormatId, MetadataOutcome, Operation, Readiness, Volume};
+
+const CONFIG: SoakConfig = SoakConfig {
+    seed: 0x5EED,
+    keys: std::num::NonZeroU8::new(16).unwrap(),
+    body_cap: 40_000,
+    capacity: 8,
+    pressure: 2,
+    cut_every: 8,
+    ..SMOKE
+};
+
+const WIDE: u64 = 1 << 40;
+
+fn binding(kind: DeviceKind, device: u16) -> NvmeBinding {
+    NvmeBinding {
+        volume: "vol-0a".into(),
+        bdf: "0000:00:1f.0".into(),
+        nsid: 1,
+        sector_size: 4096,
+        capacity: 1 << 30,
+        original_driver: "nvme".into(),
+        original_override: None,
+        kind,
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        pci: (0x1d0f, device),
+    }
+}
+
+fn nvme() -> NvmeBinding {
+    binding(DeviceKind::Nvme, 0xcd01)
+}
+
+#[derive(Debug)]
+struct Run {
+    failure: Option<SoakFailure>,
+    line: String,
+    witnesses: Witnesses,
+    windows: u64,
+    writes: usize,
+    readiness: Readiness,
+    format: Option<FormatId>,
+    label: Option<Label>,
+    /// The shard record's `E` after the close, then the `E` of the run's session.
+    attempts: (u32, u32),
+}
+
+struct Scene<'r, 'c, 's, 'a> {
+    soak: SimSoak<'s, 'a>,
+    records: &'r mut Renewal<'c>,
+    now: Rc<Cell<u64>>,
+}
+
+impl Scene<'_, '_, '_, '_> {
+    fn step(&mut self) {
+        let _ = self.soak.step_with(Some(&mut *self.records));
+    }
+
+    fn until(&mut self, steps: usize, done: impl Fn(&SimSoak<'_, '_>) -> bool) -> bool {
+        for _ in 0..steps {
+            if done(&self.soak) {
+                return true;
+            }
+            self.step();
+        }
+        done(&self.soak)
+    }
+}
+
+fn lifecycle(receipt: &[u8]) -> String {
+    let text = String::from_utf8(receipt.to_vec()).unwrap();
+    text.lines().last().unwrap().to_owned()
+}
+
+fn shard_now(lock: &OwnerLock) -> ShardRecord {
+    super::store::tests::shard_record(lock.state_dir())
+}
+
+fn run_over(
+    lock: &mut OwnerLock,
+    device: &Media,
+    window: u64,
+    drive: impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock),
+) -> Result<Run, String> {
+    let _gated = crate::storage::gated();
+    let Opened {
+        session,
+        mut client,
+        read,
+    } = open(lock, &nvme())?;
+    let taken = read.value().attempts;
+    let (storage, arena) = fixture();
+    let (disk, control) = sim_attached(config_for(7), Rc::clone(device), facts(BUFFER));
+    control.state_single_reach(own(), Reach::Instance);
+    let now = Rc::new(Cell::new(0));
+    let clock = OwnerClock {
+        strategy: Strategy::Honest {
+            offset_us: 0,
+            error_us: 0,
+        },
+        now: Rc::clone(&now),
+    };
+    let mut records = Renewal::new(&mut client);
+    records.enroll(Some(read));
+    let bounds = bounds_with(limits(), window, 0);
+    let authority = tenure(bounds, session, own(), Box::new(clock), Some(&records));
+    let volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        authority,
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control.clone());
+    let mut scene = Scene {
+        soak,
+        records: &mut records,
+        now,
+    };
+    drive(&mut scene, lock);
+    let soak = scene.soak;
+    let (witnesses, windows) = (soak.witnesses(), soak.windows());
+    let (readiness, format) = (soak.readiness(), soak.format_id());
+    let ended = soak.close();
+    let record = shard_now(lock);
+    Ok(Run {
+        failure: ended.failure,
+        line: lifecycle(&ended.receipt),
+        witnesses,
+        windows,
+        writes: control.accepted(Operation::Write),
+        readiness,
+        format,
+        label: record.label,
+        attempts: (record.attempts, taken),
+    })
+}
+
+fn soak_for(steps: usize) -> impl FnOnce(&mut Scene<'_, '_, '_, '_>, &mut OwnerLock) {
+    move |scene, _| {
+        for _ in 0..steps {
+            scene.step();
+            if scene.soak.failure().is_some() {
+                break;
+            }
+        }
+    }
+}
+
+fn scratch(name: &str) -> (std::path::PathBuf, OwnerLock) {
+    let state = state(name);
+    let lock = OwnerLock::acquire(&state).unwrap();
+    (state, lock)
+}
+
+fn code(line: &str, reason: &str) -> bool {
+    line.contains(&format!("\"reason_code\": \"{reason}\""))
+}
+
+#[test]
+fn a_soak_over_a_single_reach_disk_drains_opened_fresh_and_its_next_run_opens_cold() {
+    let (state, mut lock) = scratch("reach-drains");
+    let device = media(MEDIA);
+    let first = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
+    assert_eq!(first.failure, None, "{first:?}");
+    assert!(
+        first.line.contains("\"lifecycle\": \"drained\""),
+        "{first:?}"
+    );
+    assert!(first.line.contains("\"failure\": \"None\""), "{first:?}");
+    assert!(code(&first.line, "opened fresh"), "{first:?}");
+    assert!(first.witnesses.served, "{first:?}");
+    assert!(first.windows >= 8, "the run cut many windows: {first:?}");
+    assert!(first.writes > 2, "fills wrote past the two RESET roots");
+    let id = first.format.expect("the volume's format ID");
+    assert_eq!(
+        first.label,
+        Some(Label {
+            state: LabelState::Committed,
+            id
+        }),
+        "the store holds the label of the roots the run formatted"
+    );
+    assert_eq!(
+        first.attempts.0, first.attempts.1,
+        "both label writes left the tenure the run's own bump committed"
+    );
+    let second = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
+    assert_eq!(second.failure, None, "{second:?}");
+    assert!(code(&second.line, "opened cold"), "{second:?}");
+    assert!(second.line.contains("\"lifecycle\": \"drained\""));
+    assert_eq!(second.format, Some(id), "the roots keep their format ID");
+    assert_eq!(second.label, first.label, "the label stands");
+    assert_eq!(second.attempts.1, first.attempts.1 + 1);
+    drop(lock);
+    remove(&state);
+}
+
+struct Unrenewed;
+impl Unrenewed {
+    fn planted() -> Self {
+        PLANT_UNRENEWED.set(true);
+        Self
+    }
+}
+impl Drop for Unrenewed {
+    fn drop(&mut self) {
+        PLANT_UNRENEWED.set(false);
+    }
+}
+
+/// The planted break: a loop whose step makes no shard-record read opens no window, so the volume stays short of
+/// `Live` and the run ends `NeverServing`.
+#[test]
+fn negative_control_a_loop_that_never_reads_the_shard_record_ends_never_serving() {
+    let (state, mut lock) = scratch("reach-unrenewed");
+    let device = media(MEDIA);
+    let planted = Unrenewed::planted();
+    let run = run_over(&mut lock, &device, WIDE, soak_for(600)).unwrap();
+    drop(planted);
+    assert_eq!(run.failure, Some(SoakFailure::NeverServing), "{run:?}");
+    assert!(run.line.contains("\"failure\": \"Some(NeverServing)\""));
+    assert!(code(&run.line, "MetadataOutcome::Bootstrapping"), "{run:?}");
+    assert_eq!(run.readiness, Readiness::Loading, "{run:?}");
+    assert_eq!(run.writes, 0, "no window admitted a root write");
+    assert_eq!(run.label, None, "no label was enrolled");
+    assert!(!run.witnesses.served);
+    drop(lock);
+    remove(&state);
+}
+
+/// A record window that closed while the last RESET root was in flight keeps the soak from the replay transition,
+/// and the transition follows the first read that opens a window.
+#[test]
+fn a_closed_record_window_keeps_the_soak_from_the_replay_transition_until_a_read_opens_it() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-window");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        let control = scene.soak.device.clone().unwrap();
+        let mut held = None;
+        for _ in 0..400 {
+            scene.step();
+            held = write_tokens(&control).get(1).copied();
+            if let Some(token) = held {
+                control.hold(token);
+                break;
+            }
+        }
+        let held = held.expect("slot B's RESET write");
+        let planted = Unrenewed::planted();
+        scene.now.set(WINDOW);
+        control.release(held);
+        for _ in 0..50 {
+            scene.step();
+        }
+        assert_eq!(scene.soak.metadata_outcome(), MetadataOutcome::Open);
+        assert_eq!(scene.soak.readiness(), Readiness::Loaded, "held short");
+        assert_eq!(scene.soak.failure(), None);
+        drop(planted);
+        scene.step();
+        assert_eq!(scene.soak.readiness(), Readiness::Live);
+        for _ in 0..200 {
+            scene.step();
+        }
+    })
+    .unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(code(&run.line, "opened fresh"), "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+/// The twin on the Report basis: a volume whose gate passed on a Report begins replay with no shard-record read.
+#[test]
+fn a_report_basis_soak_begins_replay_with_no_record_read() {
+    let (storage, arena) = fixture();
+    let (disk, control) = sim_attached(config_for(7), media(MEDIA), facts(BUFFER));
+    let volume = Volume::attach(
+        &storage,
+        &arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        crate::storage::ServingAuthority::fixture(),
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(1 << 24),
+    )
+    .map_err(|(error, _)| error)
+    .expect("attach");
+    let reader = storage.register().unwrap();
+    let mut soak = Soak::new(&storage, volume, reader, CONFIG, Vec::new());
+    soak.device = Some(control);
+    let _planted = Unrenewed::planted();
+    for _ in 0..200 {
+        let _ = soak.step();
+    }
+    assert_eq!(soak.failure(), None);
+    assert_eq!(soak.readiness(), Readiness::Live);
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+    assert!(code(&lifecycle(&ended.receipt), "opened fresh"));
+}
+
+/// A read that names another tenure ends the run withdrawn, with the withdrawal in the receipt.
+#[test]
+fn a_record_read_that_names_another_tenure_ends_the_run_withdrawn() {
+    const WINDOW: u64 = 10_000;
+    let (state, mut lock) = scratch("reach-withdrawn");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, lock| {
+        let live = |soak: &SimSoak<'_, '_>| soak.readiness() == Readiness::Live;
+        assert!(scene.until(400, live), "the first read opens the window");
+        assert_eq!(scene.soak.failure(), None);
+        let successor = open(lock, &nvme()).unwrap();
+        assert_eq!(scene.soak.failure(), None, "no read since the bump");
+        scene.now.set(99);
+        scene.step();
+        assert_eq!(scene.soak.failure(), None, "no read is due inside a period");
+        scene.now.set(100);
+        scene.step();
+        drop(successor);
+    })
+    .unwrap();
+    let withdrawn = SoakFailure::Withdrawn {
+        cause: Cause::Flipped,
+    };
+    assert_eq!(run.failure, Some(withdrawn), "{run:?}");
+    assert!(
+        run.line
+            .contains("\"failure\": \"Some(Withdrawn { cause: Flipped })\""),
+        "{run:?}"
+    );
+    assert_eq!(run.attempts.0, run.attempts.1 + 1, "the successor's bump");
+    drop(lock);
+    remove(&state);
+}
+
+/// The loop reads the shard record at its first turn behind the crossing, and then at the first turn whose serving
+/// clock sample reaches the last send sample plus the report period.
+#[test]
+fn the_loop_reads_the_shard_record_once_a_report_period_of_the_serving_clock() {
+    const WINDOW: u64 = 10_000;
+    const PERIOD: u64 = 100;
+    let (state, mut lock) = scratch("reach-period");
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
+        assert_eq!(scene.records.sent_at(), None);
+        scene.now.set(7);
+        let live = |soak: &SimSoak<'_, '_>| soak.readiness() == Readiness::Live;
+        assert!(scene.until(400, live));
+        assert_eq!(scene.records.sent_at(), Some(7), "one read at the crossing");
+        for (now, sent) in [
+            (7 + PERIOD - 1, 7),
+            (7 + PERIOD, 7 + PERIOD),
+            (7 + 2 * PERIOD - 1, 7 + PERIOD),
+            (7 + 5 * PERIOD, 7 + 5 * PERIOD),
+            (7 + 5 * PERIOD + WINDOW, 7 + 5 * PERIOD + WINDOW),
+        ] {
+            scene.now.set(now);
+            scene.step();
+            scene.step();
+            assert_eq!(scene.records.sent_at(), Some(sent), "at {now}");
+            assert_eq!(scene.soak.failure(), None, "at {now}");
+        }
+    })
+    .unwrap();
+    assert_eq!(run.failure, None, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
+fn refused_with_no_write(lock: &mut OwnerLock, device: &Media, outcome: MetadataOutcome) -> Run {
+    let before = device.borrow().clone();
+    let record = shard_now_or_none(lock);
+    let run = run_over(lock, device, WIDE, soak_for(600)).unwrap();
+    assert_eq!(
+        run.failure,
+        Some(SoakFailure::Metadata { outcome }),
+        "{run:?}"
+    );
+    assert!(
+        code(&run.line, &format!("MetadataOutcome::{outcome:?}")),
+        "{run:?}"
+    );
+    assert_eq!(run.writes, 0, "a refusal writes nothing to the device");
+    assert!(*device.borrow() == before, "the device keeps every byte");
+    assert_eq!(run.label, record.and_then(|record| record.label));
+    assert!(!run.witnesses.served);
+    run
+}
+
+fn shard_now_or_none(lock: &OwnerLock) -> Option<ShardRecord> {
+    let dir = lock.state_dir().join(super::STORE_DIR);
+    dir.join("shard-1").exists().then(|| shard_now(lock))
+}
+
+fn formatted(name: &str) -> (std::path::PathBuf, OwnerLock, Media) {
+    let (state, mut lock) = scratch(name);
+    let device = media(MEDIA);
+    let run = run_over(&mut lock, &device, WIDE, soak_for(300)).unwrap();
+    assert_eq!(run.failure, None, "premise: the device enrolls: {run:?}");
+    (state, lock, device)
+}
+
+#[test]
+fn a_device_with_roots_under_no_label_ends_other_device_with_no_device_write() {
+    let (other_state, other_lock, other) = formatted("reach-other-source");
+    let (state, mut lock) = scratch("reach-other");
+    refused_with_no_write(&mut lock, &other, MetadataOutcome::OtherDevice);
+    assert_eq!(shard_now(&lock).label, None, "no label is enrolled");
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
+
+#[test]
+fn a_device_with_other_roots_under_a_committed_label_ends_other_device_with_no_device_write() {
+    let (other_state, other_lock, other) = formatted("reach-foreign-source");
+    let (state, mut lock, _own) = formatted("reach-foreign");
+    refused_with_no_write(&mut lock, &other, MetadataOutcome::OtherDevice);
+    drop((lock, other_lock));
+    remove(&state);
+    remove(&other_state);
+}
+
+#[test]
+fn a_wiped_device_under_a_kept_soak_store_ends_blank_device_with_no_device_write() {
+    let (state, mut lock, _own) = formatted("reach-blank");
+    let blank = media(MEDIA);
+    refused_with_no_write(&mut lock, &blank, MetadataOutcome::BlankDevice);
+    drop(lock);
+    remove(&state);
+}
+
+fn store_bytes(state: &std::path::Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(state.join(super::STORE_DIR))
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), std::fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// A first create writes the bound kind's reach, and a record of the other reach ends the open with the reach code
+/// ahead of the bump, in both directions.
+#[test]
+fn the_store_s_first_create_sets_the_bound_reach_and_each_mismatch_ends_with_the_reach_code() {
+    let ebs = binding(DeviceKind::Ebs, 0x8061);
+    for (name, first, second, created, code) in [
+        (
+            "reach-shared-store",
+            &ebs,
+            &nvme(),
+            Reach::Shared,
+            "reach=Shared",
+        ),
+        (
+            "reach-single-store",
+            &nvme(),
+            &ebs,
+            Reach::Instance,
+            "reach=Instance",
+        ),
+    ] {
+        let (state, mut lock) = scratch(name);
+        let opened = open(&mut lock, first).unwrap();
+        assert_eq!(opened.read.value().reach, created, "{name}");
+        assert_eq!(opened.read.value().label, None);
+        assert_eq!(opened.read.value().binding, None);
+        drop(opened);
+        let before = store_bytes(&state);
+        let refused = open(&mut lock, second).map(drop).unwrap_err();
+        assert!(
+            refused.contains(&format!("SingleReachCheck::Reach {code}")),
+            "{name}: {refused}"
+        );
+        assert_eq!(store_bytes(&state), before, "{name}: no bump");
+        let again = open(&mut lock, first).unwrap();
+        assert_eq!(again.read.value().attempts, 2, "{name}");
+        drop((again, lock));
+        remove(&state);
+    }
+}
+
+/// The first read of the mappings names a single-reach kind and the read under the lock names `ebs`: the run ends
+/// with the reach refusal ahead of the store's bump, and the unrewritten file opens the store on single reach.
+#[test]
+fn mappings_rewritten_to_ebs_between_the_two_reads_end_with_the_reach_refusal_ahead_of_the_store() {
+    use super::bound::{OperatorInputError, operator_inputs, recorded_exclusion};
+    let mut setup = crate::bind::authority_tests::Setup::new();
+    let path = setup.state.join("mappings");
+    let shared = setup.lock.mappings().unwrap();
+    let recorded = shared.nvme.clone().unwrap();
+    let mut single = shared.clone();
+    single.nvme = Some(NvmeBinding {
+        kind: DeviceKind::Nvme,
+        pci: (0x1d0f, 0xcd01),
+        serial: "AWS1F2E3D4C5B6A7980".into(),
+        ..recorded
+    });
+    let given = |name| match name {
+        "KESTRIKE_N_REG" => Ok("3".to_owned()),
+        "KESTRIKE_T_REPORT" => Ok("10".to_owned()),
+        name => Err(OperatorInputError::Missing(name)),
+    };
+    let host = setup.host().clone();
+    let store = setup.state.join(super::STORE_DIR);
+    single.write(&path).unwrap();
+    assert_eq!(
+        operator_inputs(given, || recorded_exclusion(&path)),
+        Ok(None),
+        "the first read names a single-reach kind"
+    );
+    shared.write(&path).unwrap();
+    let refused = store_opened(&host, &mut setup.lock, false)
+        .map(drop)
+        .unwrap_err();
+    assert!(
+        refused.contains("SingleReachCheck::Reach reach=Shared"),
+        "{refused}"
+    );
+    assert!(!store.exists(), "the refusal precedes the soak store");
+    assert_eq!(
+        operator_inputs(given, || recorded_exclusion(&path)),
+        Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
+        "the same inputs over the ebs file end with the baseline's refusal"
+    );
+    single.write(&path).unwrap();
+    let (nvme, reach, opened) = store_opened(&host, &mut setup.lock, false).unwrap();
+    assert_eq!((nvme.kind, reach), (DeviceKind::Nvme, Reach::Instance));
+    assert_eq!(opened.read.value().reach, Reach::Instance);
+    std::fs::write(&path, b"no mappings file").unwrap();
+    assert_eq!(
+        operator_inputs(given, || recorded_exclusion(&path)),
+        Err(OperatorInputError::Missing("KESTRIKE_N_RESV")),
+        "a file that records no kind ends with the baseline's refusal"
+    );
+}

@@ -1014,12 +1014,7 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
 /// follows the first `ebs` run's.
 #[test]
 fn a_binding_of_a_kind_the_driver_does_not_attach_refuses_before_the_soak_store() {
-    const STATED: &str = "AWS1F2E3D4C5B6A7980";
-    let unattachable = [
-        binding(DeviceKind::Nvme, 0xcd01, STATED),
-        binding(DeviceKind::Hdd, 0xcd02, STATED),
-        binding(DeviceKind::Hdd, 0x8061, "vol0a"),
-    ];
+    let unattachable = [binding(DeviceKind::Hdd, 0x8061, "vol0a")];
     let ebs = binding(DeviceKind::Ebs, 0x8061, "vol0a");
     let state = state("unattachable-kind");
     let mut lock = OwnerLock::acquire(&state).unwrap();

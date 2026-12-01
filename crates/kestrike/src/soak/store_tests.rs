@@ -38,6 +38,18 @@ pub(in crate::soak) fn remove(state: &Path) {
     fs::remove_dir(state).unwrap();
 }
 
+pub(in crate::soak) fn shard_record(state: &Path) -> ShardRecord {
+    let store = LocalStore {
+        dir: state.join(STORE_DIR),
+        owner: owner(),
+    };
+    let item = store
+        .load(&store.path(&Key::Shard(Shard::new(SHARD).unwrap())))
+        .unwrap()
+        .expect("a shard record");
+    ShardRecord::decode(&item.value).unwrap()
+}
+
 fn lock(state: &Path) -> OwnerLock {
     OwnerLock::acquire(state).unwrap()
 }

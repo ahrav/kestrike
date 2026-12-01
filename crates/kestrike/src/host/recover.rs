@@ -870,7 +870,7 @@ impl Publisher<'_> {
 /// the restart's lineage arm ([`Restarted::lineage`]).
 type Taken = (ServingAuthority, Fencing, bool, Option<Read<ShardRecord>>);
 
-fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
+pub(crate) fn enrolled(authority: ServingAuthority, read: &Read<ShardRecord>) -> ServingAuthority {
     let record = read.value();
     let label = match (record.reach, record.label) {
         (Reach::Shared, _) => Labeled::Shared,

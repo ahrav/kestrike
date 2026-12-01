@@ -216,7 +216,7 @@ pub(super) fn configure_binding<'l>(
             binding.kind,
             &expected,
             config,
-            limits,
+            Some(limits),
             Some(own()),
             registration,
         )
@@ -2906,3 +2906,84 @@ const EBS_ATTACH: [Call; 12] = [
     Call::AllocQpair,
     Call::RegisterTimeout,
 ];
+
+/// A mappings file rewritten between a caller's session read and its attach, to another volume or another device
+/// entry at the same address, refuses the mapped attach `Binding` at the admission with no native call; the plain
+/// attach over the rewritten entry admits it and reaches the driver check.
+#[test]
+fn a_mapped_attach_refuses_an_entry_rewritten_after_the_session_before_any_native_call() {
+    use crate::failover::admission::AdmissionError;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.5";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let session = setup.lock.mappings().unwrap().nvme.unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, "nvme");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let mut attach = |mapped: Option<&NvmeBinding>| {
+        SCRIPT.take();
+        let refused = match mapped {
+            Some(mapped) => SpdkDisk::<Scripted>::attach_mapped(
+                &host,
+                &setup.lock,
+                &crate::bind::authority_tests::Placement,
+                &mut registration,
+                CONFIG,
+                (Some(limits), mapped),
+            ),
+            None => SpdkDisk::<Scripted>::attach(
+                &host,
+                &setup.lock,
+                &crate::bind::authority_tests::Placement,
+                &mut registration,
+                CONFIG,
+                limits,
+            ),
+        };
+        (refused.err(), calls(), attached().contains(bdf))
+    };
+    assert_eq!(
+        attach(Some(&session)),
+        (Some(SpdkAttachError::KernelBinding), vec![], false),
+        "premise: the session's entry reaches the driver check"
+    );
+    let rewrites = [
+        (
+            "another volume",
+            NvmeBinding {
+                volume: "vol-0fedcba9876543210".into(),
+                ..session.clone()
+            },
+            AdmissionError::Volume,
+        ),
+        (
+            "another capacity",
+            NvmeBinding {
+                capacity: session.capacity * 2,
+                ..session.clone()
+            },
+            AdmissionError::Binding,
+        ),
+    ];
+    for (name, rewritten, admission) in rewrites {
+        let mut file = setup.lock.mappings().unwrap();
+        file.nvme = Some(rewritten);
+        file.write(&setup.state.join("mappings")).unwrap();
+        assert_eq!(
+            attach(Some(&session)),
+            (Some(SpdkAttachError::Authority(admission)), vec![], false),
+            "{name}"
+        );
+        if name == "another capacity" {
+            assert_eq!(
+                attach(None),
+                (Some(SpdkAttachError::KernelBinding), vec![], false),
+                "control: the plain attach admits the rewritten entry"
+            );
+        }
+    }
+}

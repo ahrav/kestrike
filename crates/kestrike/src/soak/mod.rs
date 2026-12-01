@@ -41,6 +41,8 @@ mod bound_tests;
 mod full_ledger_tests;
 #[cfg(test)]
 mod monitor_tests;
+#[cfg(test)]
+mod reach_tests;
 mod receipt;
 mod store;
 #[cfg(all(test, target_os = "linux"))]
@@ -59,13 +61,19 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
+use crate::entropy::{nonce_from, os_entropy};
+use crate::failover::records::{Label, LabelState};
+use crate::failover::report::StoreClass;
+use crate::host::renewal::Renewal;
 use crate::sim::action::ActionKind as Action;
 use crate::sim::choice::{Candidate, Chooser, Domain, Site};
+use crate::storage::store::StoreError;
 use crate::storage::{
-    BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, InvalidateError,
-    LookupError, MaintainError, MaintainReport, MetadataOutcome, Platform, QuiesceProgress,
-    ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal, RefusalReason, Registration,
-    RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget, WritableFill,
+    BeginError, Decision, Disk, ExtentLease, FillPublishError, FillReserveError, FormatId,
+    InvalidateError, LookupError, MaintainError, MaintainReport, MetadataOutcome, OpenReason,
+    Platform, QuiesceProgress, ReadEvent, ReadOp, ReadRefusal, ReadStatus, ReceiveError, Refusal,
+    RefusalReason, Registration, RemovedMember, Storage, SubmitRefusal, Volume, WorkBudget,
+    WritableFill,
 };
 
 /// The actions the soak draws among, in code order, the order the chooser's candidates require.
@@ -82,6 +90,11 @@ fn candidate(action: Action) -> Candidate {
     let mut bytes = [0u8; 16];
     bytes[0] = action as u8;
     Candidate(bytes)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PLANT_UNRENEWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const ACTOR: u16 = 1;
@@ -153,10 +166,17 @@ pub fn content(n: u8, generation: u32, len: usize) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoakFailure {
     /// A complete read of key `key` returned bytes other than its generation's content.
-    Bytes { key: u8, generation: u32 },
+    Bytes {
+        key: u8,
+        generation: u32,
+    },
     /// A Cancelled terminal; the soak authorizes one through its own
     /// accepted `cancel_read` request on that exact read.
-    Cancelled { run: u64, id: u64, op: ReadOp },
+    Cancelled {
+        run: u64,
+        id: u64,
+        op: ReadOp,
+    },
     /// A live read whose deadline sweep recorded an overdue verdict.
     /// `deadline` is microseconds since the run began.
     Stalled {
@@ -166,30 +186,50 @@ pub enum SoakFailure {
         deadline: u64,
     },
     /// A missing publication whose residency obligation still holds.
-    Missing { key: u8, generation: u32 },
+    Missing {
+        key: u8,
+        generation: u32,
+    },
     /// A read of a published key ended neither complete nor cancelled.
-    Read { key: u8, status: ReadStatus },
+    Read {
+        key: u8,
+        status: ReadStatus,
+    },
     /// The volume refused a read of a published key with `refusal`;
     /// exhausted read operations, exhausted response buffers, a full command
     /// table and a full device queue are the refusals the soak absorbs.
-    Refused { key: u8, refusal: ReadRefusal },
+    Refused {
+        key: u8,
+        refusal: ReadRefusal,
+    },
     /// The storage refused to begin a fill of key `key` with `error`. A
     /// key's attempt in progress and full fill slots are the refusals the
     /// soak retries later; the soak's one thread holds no gate between its
     /// calls, so a contended gate is a poisoned one.
-    Begin { key: u8, error: BeginError },
+    Begin {
+        key: u8,
+        error: BeginError,
+    },
     /// A fill's admission, reservation, receive or publication was refused,
     /// its write failed, or it did not finish within the patience. A full
     /// volume, a full table or pool, the lease limit and a full index are
     /// the refusals the soak retries later.
-    Fill { key: u8 },
+    Fill {
+        key: u8,
+    },
     /// A lookup of a published key failed with `error`. The lease and retain
     /// limits are refusals a later step retries. A Missing lookup is judged
     /// against the publication's residency obligation.
-    Lookup { key: u8, error: LookupError },
+    Lookup {
+        key: u8,
+        error: LookupError,
+    },
     /// An invalidation of a published key failed with `error`; an unpaid
     /// budget is the refusal a later step retries.
-    Invalidate { key: u8, error: InvalidateError },
+    Invalidate {
+        key: u8,
+        error: InvalidateError,
+    },
     /// A coverage advance to the last assigned feed position refused with `error` while the storage was open.
     Coverage {
         error: crate::storage::CoverageError,
@@ -205,7 +245,9 @@ pub enum SoakFailure {
     /// The ledger was full; the run proves nothing past that point.
     Inconclusive,
     /// The volume's bootstrap refused, its format failed, or a metadata write failed for good, with this outcome.
-    Metadata { outcome: MetadataOutcome },
+    Metadata {
+        outcome: MetadataOutcome,
+    },
     /// The volume reached `Readiness::Withheld` while storage admission remained open, ending the soak.
     Withheld,
     /// The serving authority never reached `Serving`, so the volume admitted no fill or read and the run proves
@@ -226,6 +268,14 @@ pub enum SoakFailure {
     Interrupted,
     /// The receipt could not be written.
     Receipt,
+    /// `cause` identifies why the owner withdrew.
+    Withdrawn {
+        cause: crate::failover::serving::Cause,
+    },
+    Records {
+        class: crate::failover::report::StoreClass,
+    },
+    Label,
 }
 
 impl SoakFailure {
@@ -255,7 +305,10 @@ impl SoakFailure {
             | Self::NeverServing
             | Self::Maintenance { .. }
             | Self::Interrupted
-            | Self::Receipt => false,
+            | Self::Receipt
+            | Self::Withdrawn { .. }
+            | Self::Records { .. }
+            | Self::Label => false,
         }
     }
 
@@ -362,6 +415,9 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     cancelled: u64,
     stalled: u64,
     missing: u64,
+    formatted: bool,
+    live: bool,
+    enrolled: bool,
     #[cfg(test)]
     clock: Option<u64>,
     #[cfg(test)]
@@ -428,6 +484,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             cancelled: 0,
             stalled: 0,
             missing: 0,
+            formatted: false,
+            live: false,
+            enrolled: false,
             #[cfg(test)]
             clock: None,
             #[cfg(test)]
@@ -523,6 +582,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// fails as [`SoakFailure::Inconclusive`], since it proves nothing past
     /// that point.
     pub fn step(&mut self) -> Result<(), Inconclusive> {
+        self.step_with(None)
+    }
+
+    pub fn step_with(&mut self, mut records: Option<&mut Renewal<'_>>) -> Result<(), Inconclusive> {
+        if let Some(records) = records.as_deref_mut() {
+            self.enrolled |= records.enrolled().is_some();
+            self.renew(records);
+        }
         let action = self
             .chooser
             .index(ACTION, 0, &WORKLOAD.map(candidate))
@@ -536,7 +603,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             Action::Invalidate => self.invalidate(n),
             _ => self.pressure(n),
         };
-        self.poll();
+        self.poll_with(records);
         self.stepped += 1;
         if outcome.is_err() {
             self.refused += 1;
@@ -823,13 +890,23 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn readiness(&self) -> crate::storage::Readiness {
+        self.volume.readiness()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn format_id(&self) -> Option<FormatId> {
+        self.volume.format_id()
+    }
+
     /// The soak volume's metadata outcome.
     #[cfg(test)]
     pub(crate) fn metadata_outcome(&self) -> MetadataOutcome {
         self.volume.metadata_outcome()
     }
 
-    fn check_metadata(&mut self) {
+    fn check_metadata(&mut self, records: Option<&mut Renewal<'_>>) {
         if self.volume.readiness() == crate::storage::Readiness::Withheld
             && !self.storage.is_closed()
             && !self.volume.is_lost()
@@ -838,13 +915,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         let outcome = match self.volume.metadata_outcome() {
-            MetadataOutcome::Unformatted => self.volume.format().err(),
+            MetadataOutcome::Unformatted => match records {
+                Some(records) if self.enrolled => self.labeled_format(records),
+                None if self.enrolled => None,
+                _ => self.format_from(os_entropy),
+            },
             // The soak subscribes to its storage's own feed from its first position once the RESET path's load completes.
             MetadataOutcome::Open
                 if self.volume.readiness() == crate::storage::Readiness::Loaded =>
             {
-                let feed = self.volume.storage().feed_contract();
-                let _ = self.volume.begin_replay(feed, 0);
+                self.replay(records);
                 None
             }
             MetadataOutcome::Bootstrapping | MetadataOutcome::Open => None,
@@ -855,7 +935,105 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    fn format_from(
+        &mut self,
+        fill: impl FnOnce(&mut [u8; 16]) -> Result<(), crate::entropy::EntropyError>,
+    ) -> Option<MetadataOutcome> {
+        let formatted = self.volume.format_from(fill);
+        self.formatted |= formatted.is_ok();
+        formatted.err()
+    }
+
+    fn labeled_format(&mut self, records: &mut Renewal<'_>) -> Option<MetadataOutcome> {
+        let id = match nonce_from(os_entropy) {
+            Ok(id) => FormatId(id),
+            Err(error) => return self.format_from(|_| Err(error)),
+        };
+        let target = self.volume.tenure().target();
+        if let Err(error) = records.write_label(target, id, LabelState::Pending) {
+            self.fail(SoakFailure::Records {
+                class: StoreClass::from(&error),
+            });
+            return None;
+        }
+        self.format_from(|bytes| {
+            *bytes = id.0;
+            Ok(())
+        })
+    }
+
+    fn replay(&mut self, records: Option<&mut Renewal<'_>>) {
+        if self.volume.window_basis() == Some(crate::storage::Basis::Record) {
+            if !self.volume.record_window_open() {
+                return;
+            }
+            let committed = match records {
+                Some(records) => self.committed(records),
+                None => !self.enrolled,
+            };
+            if !committed {
+                return;
+            }
+        }
+        let feed = self.volume.storage().feed_contract();
+        let _ = self.volume.begin_replay(feed, 0);
+    }
+
+    fn committed(&mut self, records: &mut Renewal<'_>) -> bool {
+        let pending = records
+            .enrolled()
+            .and_then(|read| read.value().label)
+            .filter(|label| label.state == LabelState::Pending);
+        let Some(Label { id, .. }) = pending else {
+            return true;
+        };
+        if self.volume.format_id() != Some(id) {
+            self.fail(SoakFailure::Label);
+            return false;
+        }
+        let target = self.volume.tenure().target();
+        let written = records.write_label(target, id, LabelState::Committed);
+        if let Err(error) = &written {
+            self.fail(SoakFailure::Records {
+                class: StoreClass::from(error),
+            });
+        }
+        written.is_ok()
+    }
+
+    fn renew(&mut self, records: &mut Renewal<'_>) {
+        #[cfg(test)]
+        if PLANT_UNRENEWED.get() {
+            return;
+        }
+        if !records.due(&mut self.volume, 0) {
+            return;
+        }
+        let read = records.read(&mut self.volume, 0);
+        if let Some(cause) = self.volume.authority_withdrawal() {
+            self.fail(SoakFailure::Withdrawn { cause });
+        } else if let Err(error) = read
+            && error != StoreError::Unavailable
+        {
+            self.fail(SoakFailure::Records {
+                class: StoreClass::from(&error),
+            });
+        }
+    }
+
+    fn reason(&self) -> OpenReason {
+        match self.volume.metadata_outcome() {
+            MetadataOutcome::Open if self.live && self.formatted => OpenReason::OpenedFresh,
+            MetadataOutcome::Open if self.live => OpenReason::OpenedCold,
+            outcome => OpenReason::Metadata(outcome),
+        }
+    }
+
     pub fn poll(&mut self) {
+        self.poll_with(None);
+    }
+
+    fn poll_with(&mut self, records: Option<&mut Renewal<'_>>) {
         #[cfg(test)]
         if let Some(device) = &self.device {
             device.tick(64);
@@ -904,7 +1082,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         self.events = events;
-        self.check_metadata();
+        self.check_metadata(records);
+        self.live |= self.volume.readiness() == crate::storage::Readiness::Live;
         // Terminals retire obligations before the same boundary sweeps deadlines.
         self.overdue(now);
     }
@@ -1076,7 +1255,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let table = self.volume.table_report();
         let clock = self.volume.report().clock;
         let line = format!(
-            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}}}}}",
+            "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{\"lifecycle\": \"{lifecycle}\", \"reason_code\": \"{}\", \"session\": {}, \"tenure_session\": {}, \"windows\": {}, \"refused\": {}, \"aborted_fill\": {}, \"unsettled\": {}, \"reads\": {}, \"commands_pending\": {}, \"commands_abandoned\": {}, \"clock_trust\": \"{:?}\", \"absent_expiry\": {}, \"failure\": \"{:?}\", \"witnesses\": \"{:?}\", \"cancelled\": {}, \"stalled\": {}, \"missing\": {}}}}}",
+            self.reason(),
             self.volume.session(),
             self.volume.tenure_session(),
             self.window,
