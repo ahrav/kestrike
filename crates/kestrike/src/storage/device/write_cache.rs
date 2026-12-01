@@ -92,7 +92,7 @@ impl Cache {
     }
 
     pub(super) fn is_idle(&self) -> bool {
-        self.journal.is_empty() && self.step.is_none()
+        self.journal.is_empty() && self.step.is_none() && !self.owes_step()
     }
 
     pub(super) fn is_durable(&self, number: u64) -> bool {

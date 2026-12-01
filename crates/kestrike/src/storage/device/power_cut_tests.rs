@@ -1737,6 +1737,36 @@ fn a_cache_setting_waits_for_a_running_step() {
 }
 
 #[test]
+#[should_panic(expected = "a cache setting with commands or uncovered writes on the device")]
+fn a_cache_setting_waits_for_a_step_that_is_owed_and_has_not_begun() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Early, 10, LEN as usize / 2);
+    run.write(1, block(0));
+    run.control.fault(token(1), Fault::DropCompletion);
+    run.control.set_halted(true);
+    run.control.execute(token(1));
+    assert_eq!(
+        run.control.events(),
+        [
+            Event::Submitted(token(1), Operation::Write),
+            Event::Executed {
+                token: token(1),
+                offset: run.buffers[0].range(LEN).unwrap().offset(),
+                len: LEN as usize,
+            },
+            Event::WrittenBack(token(1)),
+            Event::Lost(token(1)),
+        ],
+        "the halted device holds no command, no journaled write and no running step"
+    );
+    assert_eq!(run.control.outstanding(), 0);
+    run.control.set_cache(CacheSetting {
+        delivery: Delivery::Early,
+        ..REPORTED
+    });
+}
+
+#[test]
 fn a_pick_after_coverage_waits_for_the_scripted_admission() {
     let arena = arena();
     let mut run = Run::new(
