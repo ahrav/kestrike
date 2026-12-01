@@ -243,6 +243,7 @@ pub(crate) struct Server {
     stream: Option<UnixStream>,
     inbox: Vec<u8>,
     outbox: Vec<u8>,
+    sent: usize,
     desk: Desk,
 }
 
@@ -265,6 +266,7 @@ impl Server {
             stream: None,
             inbox: Vec::with_capacity(MAX_REQUEST),
             outbox: Vec::new(),
+            sent: 0,
             desk,
         })
     }
@@ -273,6 +275,7 @@ impl Server {
         self.stream = None;
         self.inbox.clear();
         self.outbox.clear();
+        self.sent = 0;
     }
 
     /// Queues the reply of the operation in flight on the connection that asked it. Where that client left, the write fails and `hang_up` drops the reply.
@@ -285,6 +288,7 @@ impl Server {
         let reply = self.desk.ended(outcome, verified, at_us);
         if self.stream.is_some() {
             self.outbox = reply.into_bytes();
+            self.sent = 0;
         }
     }
 
@@ -301,10 +305,14 @@ impl Server {
         let Some(stream) = self.stream.as_mut() else {
             return;
         };
-        if !self.outbox.is_empty() {
-            match stream.write(&self.outbox) {
+        if self.sent < self.outbox.len() {
+            match stream.write(&self.outbox[self.sent..]) {
                 Ok(0) => return self.hang_up(),
-                Ok(sent) => drop(self.outbox.drain(..sent)),
+                Ok(sent) if self.sent + sent == self.outbox.len() => {
+                    self.outbox.clear();
+                    self.sent = 0;
+                }
+                Ok(sent) => self.sent += sent,
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
                 Err(_) => return self.hang_up(),
@@ -330,7 +338,10 @@ impl Server {
         let reply = (std::str::from_utf8(&line).map_err(|_| "the request's text".to_owned()))
             .and_then(|line| self.desk.request(line, ops));
         match reply {
-            Ok(Some(reply)) => self.outbox = reply.into_bytes(),
+            Ok(Some(reply)) => {
+                self.outbox = reply.into_bytes();
+                self.sent = 0;
+            }
             Ok(None) => {}
             Err(_) => self.hang_up(),
         }
