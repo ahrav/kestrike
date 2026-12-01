@@ -374,7 +374,7 @@ fn used(used: &str, input: &str) -> Value {
     }
 }
 
-const DIFFERENCES: [(&str, &str); 4] = [
+const DIFFERENCES: [(&str, &str); 7] = [
     ("a letter assigned after Unicode 13.0.0", "a\u{b2}\u{a7c1}"),
     (
         "an uppercase letter assigned after Unicode 13.0.0",
@@ -387,6 +387,18 @@ const DIFFERENCES: [(&str, &str); 4] = [
     (
         "a sigma before a mark assigned after Unicode 13.0.0",
         "a\u{3c3}b",
+    ),
+    (
+        "a sigma before a mark that is case-ignorable under Unicode 13.0.0 alone",
+        "a\u{3c2}b",
+    ),
+    (
+        "a sigma before a sign that is case-ignorable under Unicode 13.0.0 alone",
+        "a\u{3c2}b",
+    ),
+    (
+        "a sigma behind a letter that is cased under Unicode 13.0.0 alone",
+        "\u{295}\u{3c3}",
     ),
 ];
 
@@ -501,44 +513,51 @@ fn each_stated_difference_has_its_row() {
 
 fn code_point(value: &Value) -> u32 {
     match value {
-        Value::Integer(code) => code.to_string().parse().unwrap_or(u32::MAX),
+        Value::Integer(code) => code
+            .to_string()
+            .parse()
+            .unwrap_or_else(|why| panic!("{code} is a code point: {why}")),
         other => panic!("a code point is an integer, not {other:?}"),
+    }
+}
+
+fn ranges(recorded: &[Value]) -> Vec<(u32, u32)> {
+    recorded
+        .iter()
+        .map(|range| match range {
+            Value::Array(range) => (code_point(&range[0]), code_point(&range[1])),
+            other => panic!("a range is a pair, not {other:?}"),
+        })
+        .collect()
+}
+
+fn within(ranges: &[(u32, u32)], code: u32) -> bool {
+    let at = ranges.partition_point(|&(_, high)| high < code);
+    ranges.get(at).is_some_and(|&(low, _)| low <= code)
+}
+
+fn lowercasing(member: &str) -> &'static [Value] {
+    let Some(Value::Object(table)) = RECORDED.get("lowercase") else {
+        panic!("the values file records the interpreter's lowercasing");
+    };
+    assert_eq!(text_of(table.get("unicode")), Some("13.0.0"));
+    match table.get(member) {
+        Some(Value::Array(items)) => items,
+        other => panic!("the lowercasing records an array {member}, not {other:?}"),
     }
 }
 
 #[test]
 fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_leaves_unassigned() {
-    let Some(Value::Object(table)) = RECORDED.get("lowercase") else {
-        panic!("the values file records the interpreter's lowercasing");
-    };
-    assert_eq!(text_of(table.get("unicode")), Some("13.0.0"));
-    let (Some(Value::Array(changed)), Some(Value::Array(assigned))) =
-        (table.get("changed"), table.get("assigned"))
-    else {
-        panic!("the lowercasing records its changed and assigned code points");
-    };
     let mut lowered = std::collections::HashMap::new();
-    for entry in changed {
+    for entry in lowercasing("changed") {
         let Value::Array(pair) = entry else {
             panic!("a changed code point is a pair, not {entry:?}");
         };
-        lowered.insert(
-            code_point(&pair[0]),
-            text_of(pair.get(1)).unwrap_or_default(),
-        );
+        let low = text_of(pair.get(1)).unwrap_or_else(|| panic!("{entry:?} holds a text"));
+        lowered.insert(code_point(&pair[0]), low);
     }
-    let ranges: Vec<(u32, u32)> = assigned
-        .iter()
-        .map(|range| match range {
-            Value::Array(range) => (code_point(&range[0]), code_point(&range[1])),
-            other => panic!("an assigned range is a pair, not {other:?}"),
-        })
-        .collect();
-    let is_assigned = |code: u32| {
-        ranges
-            .iter()
-            .any(|&(low, high)| (low..=high).contains(&code))
-    };
+    let assigned = ranges(lowercasing("assigned"));
     let mut differing = Vec::new();
     for character in (0..=0x10_ffff).filter_map(char::from_u32) {
         let code = u32::from(character);
@@ -548,12 +567,36 @@ fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_l
             .map_or_else(|| character.to_string(), |&low| low.to_owned());
         if ours != theirs {
             assert!(
-                !is_assigned(code),
+                !within(&assigned, code),
                 "U+{code:04X} lowercases to {ours:?}, not {theirs:?}"
             );
             differing.push(code);
         }
     }
+    assert_eq!(char::UNICODE_VERSION, (17, 0, 0));
     assert_eq!(differing.len(), 95);
     assert!(differing.contains(&0xa7c0));
+}
+
+#[test]
+fn a_sigma_takes_another_form_than_the_interpreter_s_beside_610_code_points() {
+    let (medial, assigned) = (
+        ranges(lowercasing("medial")),
+        ranges(lowercasing("assigned")),
+    );
+    let mut differing = Vec::new();
+    for character in (0..=0x10_ffff).filter_map(char::from_u32) {
+        let lowered = format!("a\u{3a3}{character}b").to_lowercase();
+        let ours = lowered.chars().nth(1) == Some('\u{3c3}');
+        if ours != within(&medial, u32::from(character)) {
+            differing.push(u32::from(character));
+        }
+    }
+    assert_eq!(char::UNICODE_VERSION, (17, 0, 0));
+    assert_eq!(differing.len(), 610);
+    let assigned: Vec<u32> = differing
+        .into_iter()
+        .filter(|&code| within(&assigned, code))
+        .collect();
+    assert_eq!(assigned, [0x295, 0x1734, 0x1171e]);
 }

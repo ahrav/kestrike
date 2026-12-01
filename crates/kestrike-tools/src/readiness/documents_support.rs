@@ -160,6 +160,19 @@ pub(crate) fn one_apart(one: &str, other: &str) -> bool {
     }
 }
 
+fn shown<'v>(used: &str, result: &'v Value) -> Vec<&'v Value> {
+    match (used, result) {
+        ("visible", Value::Array(lines)) => lines
+            .iter()
+            .map(|line| match line {
+                Value::Array(pair) => &pair[0],
+                other => other,
+            })
+            .collect(),
+        _ => vec![result],
+    }
+}
+
 /// The count of rows that name a pair.
 ///
 /// # Panics
@@ -180,7 +193,12 @@ pub(crate) fn pairs_hold(rows: &[Row<'_>]) -> usize {
             row.input,
             other.input
         );
-        assert_ne!(row.result, other.result, "{:?} and {pair:?}", row.name);
+        assert_ne!(
+            shown(row.used, row.result),
+            shown(row.used, other.result),
+            "{:?} and {pair:?}",
+            row.name
+        );
         paired += 1;
     }
     paired
