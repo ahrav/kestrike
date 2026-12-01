@@ -366,6 +366,22 @@ impl Host {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
+    /// `escaped` preserves valid UTF-8 and encodes each remaining byte as a three-digit octal escape (`\ooo`).
+    pub(crate) fn escaped(bytes: Vec<u8>) -> String {
+        String::from_utf8(bytes).unwrap_or_else(|outside| {
+            let bytes = outside.as_bytes();
+            let mut text = String::with_capacity(bytes.len());
+            for chunk in bytes.utf8_chunks() {
+                text.push_str(chunk.valid());
+                for byte in chunk.invalid() {
+                    text.push('\\');
+                    text.extend([6, 3, 0].map(|shift| char::from(b'0' + (byte >> shift & 7))));
+                }
+            }
+            text
+        })
+    }
+
     /// Opens the regular file at `path` for a bounded read. `O_NONBLOCK` makes the open of a FIFO with no writer
     /// return at once. `regular` checks the type through the descriptor it returns, so replacing `path` after the
     /// open cannot change which file the caller reads.
@@ -454,7 +470,7 @@ impl Host {
             };
             let at = super::identity::unescaped(at)
                 .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-            mounts.push(self.under_root(Path::new(&*at)));
+            mounts.push(self.under_root(&at));
         }
         Ok(mounts)
     }

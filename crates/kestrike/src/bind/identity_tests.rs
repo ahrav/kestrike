@@ -1,8 +1,10 @@
 //! Controller resolution and the in-use checks over a fixture host tree.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -7147,5 +7149,81 @@ fn a_bounded_read_counts_its_bytes_ahead_of_decoding_them() {
     assert_eq!(
         Host::bytes_within(&b"a\xff"[..], 2).unwrap().as_deref(),
         Some(&b"a\xff"[..])
+    );
+}
+
+#[test]
+fn a_mount_at_a_path_outside_utf8_stays_a_row_of_the_table_and_covers_what_lies_under_it() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let rows = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\nproc /proc proc rw 0 0\n\
+                tmpfs /sys/fs/cgroup tmpfs rw 0 0\ntmpfs /sys/fs/caf\u{e9} tmpfs rw 0 0\n";
+    let netdev = |name: &[u8]| {
+        let dir = host.sys.join("class/net").join(OsStr::from_bytes(name));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("address"), "0a:00:00:00:00:07\n").unwrap();
+        dir.join("address")
+    };
+    let (below, beside) = (netdev(b"eth\xff"), netdev(b"eth\xfe"));
+    let judged = [
+        host.sys.join("class/net/ens5/address"),
+        host.sys.join("kernel/uevent_seqnum"),
+        host.proc.join("uptime"),
+        host.sys.join("fs/cgroup/cgroup.procs"),
+        host.sys.join("fs/caf\u{e9}/state"),
+    ];
+    let kernel_s_own = |entry: &Path| {
+        let mounts = host.mount_table().unwrap();
+        match host.shown(&mounts, entry) {
+            Ok(_) => true,
+            Err(error) => {
+                assert_ne!(error.kind(), io::ErrorKind::NotFound);
+                false
+            }
+        }
+    };
+    let verdicts = || {
+        judged
+            .iter()
+            .map(|entry| kernel_s_own(entry))
+            .collect::<Vec<_>>()
+    };
+
+    fixture.file("proc/self/mounts", rows);
+    let plain = verdicts();
+    assert_eq!(plain, [true, true, true, false, false]);
+    assert!(
+        kernel_s_own(&below) && kernel_s_own(&beside),
+        "premise: with no mount over them both entries are the kernel's own"
+    );
+
+    let mut table = rows.as_bytes().to_vec();
+    table.extend_from_slice(b"tmpfs /sys/class/net/eth\xff tmpfs rw 0 0\n");
+    table.extend_from_slice(b"proc /mnt/p\xff proc rw 0 0\n");
+    assert!(std::str::from_utf8(&table).is_err());
+    fs::write(host.proc.join("self/mounts"), &table).unwrap();
+    let mounts = host.mount_table().unwrap();
+    let mut kept = mounts.lines();
+    for row in rows.lines() {
+        assert_eq!(kept.next(), Some(row));
+    }
+    assert_eq!(
+        kept.next(),
+        Some("tmpfs /sys/class/net/eth\\377 tmpfs rw 0 0")
+    );
+    assert_eq!(kept.next(), Some("proc /mnt/p\\377 proc rw 0 0"));
+    assert_eq!(kept.next(), None);
+    assert_eq!(verdicts(), plain);
+    assert!(
+        !kernel_s_own(&below),
+        "the entry below the mount is the mount's own"
+    );
+    assert!(kernel_s_own(&beside));
+    assert_eq!(
+        host.proc_mounts().unwrap(),
+        [
+            fixture.root.join("proc"),
+            fixture.root.join("mnt").join(OsStr::from_bytes(b"p\xff"))
+        ]
     );
 }
