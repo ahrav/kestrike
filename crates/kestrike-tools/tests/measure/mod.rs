@@ -463,24 +463,28 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
     fifo
 }
 
-struct Opens(fs::File);
+struct Opens(fs::File, u32);
 
 /// `opens_in` counts the `IN_OPEN` records in `events`, the bytes of one read of an inotify
 /// queue. It returns `Err` when a record's mask includes `IN_Q_OVERFLOW`: dropped events
 /// invalidate the count. A record is a header of 16 bytes, with the mask at byte 4 and the name's
 /// length at byte 12, followed by the name.
 fn opens_in(events: &[u8]) -> Result<usize, String> {
+    counted(events, libc::IN_OPEN)
+}
+
+fn counted(events: &[u8], wanted: u32) -> Result<usize, String> {
     let word = |at: usize| u32::from_ne_bytes(events[at..at + 4].try_into().expect("four bytes"));
-    let (mut at, mut opens) = (0, 0);
+    let (mut at, mut count) = (0, 0);
     while at + 16 <= events.len() {
         let mask = word(at + 4);
         if mask & libc::IN_Q_OVERFLOW != 0 {
             return Err("the inotify queue overflowed and dropped events".to_owned());
         }
-        opens += usize::from(mask & libc::IN_OPEN != 0);
+        count += usize::from(mask & wanted != 0);
         at += 16 + word(at + 12) as usize;
     }
-    Ok(opens)
+    Ok(count)
 }
 
 fn unavailable(error: &std::io::Error) -> bool {
@@ -509,6 +513,10 @@ fn held(case: &str, watch: std::io::Result<Opens>) -> Option<Opens> {
 
 impl Opens {
     fn watch(path: &Path) -> std::io::Result<Opens> {
+        Opens::of(path, libc::IN_OPEN)
+    }
+
+    fn of(path: &Path, mask: u32) -> std::io::Result<Opens> {
         use std::os::fd::{AsRawFd, FromRawFd};
         let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL byte");
         // SAFETY: the call takes flags alone and returns a new descriptor or -1.
@@ -519,15 +527,15 @@ impl Opens {
         // SAFETY: `queue` is an open descriptor that this function alone holds.
         let queue = unsafe { fs::File::from_raw_fd(queue) };
         // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
-        let watch =
-            unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), mask) };
         match watch < 0 {
             true => Err(std::io::Error::last_os_error()),
-            false => Ok(Opens(queue)),
+            false => Ok(Opens(queue, mask)),
         }
     }
 
-    /// `taken` drains the queue and returns the number of `IN_OPEN` events read.
+    /// `taken` drains the queue and returns the number of events whose masks share at least one
+    /// bit with the watch mask.
     fn taken(&mut self) -> usize {
         use std::io::Read;
         let (mut events, mut opens) = ([0_u8; 4096], 0);
@@ -538,7 +546,8 @@ impl Opens {
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return opens,
                 Err(error) => panic!("the inotify queue is not read: {error}"),
             };
-            opens += opens_in(&events[..length]).unwrap_or_else(|reason| panic!("{reason}"));
+            let counted = counted(&events[..length], self.1);
+            opens += counted.unwrap_or_else(|reason| panic!("{reason}"));
         }
     }
 
@@ -609,7 +618,7 @@ fn admits_first(root: &str) -> bool {
 #[test]
 fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its_arguments() {
     use kestrike_tools::measure::input::{admit, supported};
-    use kestrike_tools::tools::measure_tape::arguments;
+    use kestrike_tools::tools::measure_tape::{Word, arguments};
     use std::ffi::OsString;
     for (os, arch, admitted) in [
         ("linux", "x86_64", true),
@@ -628,7 +637,7 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
     let usage = Err("the word is missing".to_owned());
     assert_eq!(admit("linux", "aarch64", &none, arguments), usage);
     let args = ["tape", "--workload", "w.json", "--seed", "6"].map(OsString::from);
-    let read = Ok((PathBuf::from("w.json"), Some(6)));
+    let read = Ok((Word::Tape(Some(6)), PathBuf::from("w.json")));
     assert_eq!(admit("linux", "x86_64", &args, arguments), read);
     assert_eq!(admit("macos", "x86_64", &args, arguments), target);
     let handle = "let mut err = io::stderr();";
@@ -711,9 +720,10 @@ fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
 fn a_usage_fault_exits_2_with_no_output() {
     let workload = golden("workload.json");
     let workload = workload.to_str().expect("UTF-8");
-    let cases: [&[&str]; 17] = [
+    let cases: [&[&str]; 18] = [
         &[],
-        &["fio-job", "--workload", workload, "--seed", SEED],
+        &["fio", "--workload", workload],
+        &["fio-job"],
         &["tape", "--workload", workload],
         &["tape", "--seed", SEED],
         &[
@@ -775,6 +785,12 @@ fn a_usage_fault_exits_2_with_no_output() {
     ] {
         assert!(text.contains(sentence), "{sentence}: {text}");
     }
+    let run = tool(&["fio", "--workload", workload]);
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(text.contains("unknown word \"fio\""), "{text}");
+    let run = tool(&["fio-job"]);
+    let text = String::from_utf8_lossy(&run.stderr);
+    assert!(text.contains("--workload is missing"), "{text}");
 }
 
 /// `limits` returns `(soft, hard)` in the row's unit; `None` stands for `unlimited`.

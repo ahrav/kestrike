@@ -1,0 +1,126 @@
+//! [`Capped`] is a [`Disk`] that forwards each method to an inner driver and reports a byte limit as its capacity.
+
+use crate::storage::{
+    AttachFacts, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk, DmaRange, Fenced,
+    IO_UNIT, QuiesceStatus, RefusalReason, ReportError, ReservationCommand, ReservationLimits,
+    SubmitRefusal,
+};
+
+#[derive(Debug)]
+pub(crate) struct Capped<D> {
+    disk: D,
+    bytes: u64,
+    stopped: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CapRefusal {
+    Unaligned { bytes: u64 },
+    PastDevice { bytes: u64, capacity: u64 },
+}
+
+impl<D: Disk> Capped<D> {
+    pub(crate) fn new(disk: D, bytes: u64) -> Result<Self, (CapRefusal, D)> {
+        if bytes == 0 || !bytes.is_multiple_of(IO_UNIT as u64) {
+            return Err((CapRefusal::Unaligned { bytes }, disk));
+        }
+        let capacity = disk.geometry().capacity;
+        if bytes > capacity {
+            return Err((CapRefusal::PastDevice { bytes, capacity }, disk));
+        }
+        Ok(Self {
+            disk,
+            bytes,
+            stopped: false,
+        })
+    }
+
+    fn admit(&self, device: DeviceRange) -> Result<(), SubmitRefusal> {
+        if device.end() <= self.bytes {
+            return Ok(());
+        }
+        let reason = if self.stopped {
+            RefusalReason::DeviceGone
+        } else {
+            RefusalReason::InvalidRange
+        };
+        Err(SubmitRefusal { reason, code: None })
+    }
+}
+
+// SAFETY: `Capped<D>` forwards every method to the inner driver, whose contract covers each call; a forwarded read or
+// write ends at or below the reported capacity, which is at most the inner driver's.
+unsafe impl<D: Disk> Disk for Capped<D> {
+    fn geometry(&self) -> DeviceGeometry {
+        DeviceGeometry {
+            capacity: self.bytes,
+            ..self.disk.geometry()
+        }
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        self.admit(device)?;
+        // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
+        unsafe { self.disk.submit_read(token, device, memory) }
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        self.admit(device)?;
+        // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
+        unsafe { self.disk.submit_write(token, device, memory) }
+    }
+
+    fn reservation_limits(&self) -> Option<ReservationLimits> {
+        self.disk.reservation_limits()
+    }
+
+    fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
+        self.disk.single_reach()
+    }
+
+    fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
+        self.disk.check_reservation_report(bytes)
+    }
+
+    unsafe fn submit_reservation(
+        &mut self,
+        token: CommandToken,
+        command: ReservationCommand,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
+        unsafe { self.disk.submit_reservation(token, command, memory) }
+    }
+
+    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.disk.pick_completions(sink);
+    }
+
+    fn admit_medium(&mut self, gate: &Fenced) {
+        self.disk.admit_medium(gate);
+    }
+
+    fn quiesce(&mut self) -> QuiesceStatus {
+        let status = self.disk.quiesce();
+        self.stopped |= status == QuiesceStatus::Stopped;
+        status
+    }
+
+    fn service(&mut self) {
+        self.disk.service();
+    }
+
+    fn attach_facts(&self) -> Option<&AttachFacts> {
+        self.disk.attach_facts()
+    }
+}

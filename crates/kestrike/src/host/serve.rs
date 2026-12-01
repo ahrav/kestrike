@@ -42,6 +42,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::exit::{Exit, Rerun};
 use super::gate::HostGate;
 use super::recover::{Role, Tenure, survey};
+use super::renewal::Renewal;
 use crate::entropy::{EntropyError, os_entropy};
 use crate::failover::poll::Holder;
 use crate::failover::records::{ShardRecord, VolumeRecord};
@@ -53,8 +54,8 @@ use crate::net::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Disk, EngineBudget, MetadataOutcome, PhysicalClock, Platform, RECOVERY_PHASES,
-    Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, Disk, EngineBudget, MetadataOutcome, PhysicalClock, Platform,
+    RECOVERY_PHASES, Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -115,6 +116,9 @@ pub type BringUp<'s, 'a, 'm, P, D, T> =
 /// A tenure whose record names no checkpoint starts cold, and `bring_up` formats its volume when the bootstrap reads
 /// `Unformatted`, both root slots invalid.
 ///
+/// On [`Basis::Record`], `bring_up` uses `records` to read the shard record and returns [`Exit::Fault`] if
+/// `records` is `None`.
+///
 /// The host has no invalidation-feed client. A loaded volume begins replay at position 0 of the storage's own feed
 /// contract and reports it complete at once, so a `Live` warm tenure honors the invalidations its fenced coverage
 /// and its certified suffixes carry.
@@ -135,6 +139,7 @@ pub fn bring_up<'s, 'a, 'm, P, D, T>(
     attachment: Attachment<'s, P>,
     endpoint: Endpoint<'_, 'm, 'a, T>,
     budget: &mut EngineBudget,
+    mut records: Option<&mut Renewal<'_>>,
     mut now_us: impl FnMut() -> u64,
 ) -> BringUp<'s, 'a, 'm, P, D, T>
 where
@@ -145,7 +150,7 @@ where
     let mut owner = start_up(gate, tenure, attachment, endpoint, budget)?;
     let ended = contain(|| {
         loop {
-            match turn_up(gate, &mut owner, &mut now_us) {
+            match turn_up(gate, &mut owner, records.as_deref_mut(), &mut now_us) {
                 Rising::Initializing => {}
                 Rising::Live => break None,
                 Rising::Short(exit) => break Some(exit),
@@ -189,26 +194,72 @@ pub(crate) enum Rising {
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    records: Option<&mut Renewal<'_>>,
     now_us: impl FnOnce() -> u64,
 ) -> Rising {
-    if owner.readiness().initializing() {
+    let waits = owner.window_basis() == Some(Basis::Record)
+        && matches!(owner.readiness(), Readiness::Loaded | Readiness::Replaying);
+    let mut turned = None;
+    let over = |owner: &Owner<'_, 'a, '_, P, D, T>| {
+        owner.window_basis() == Some(Basis::Record)
+            && matches!(owner.authority_state(), State::Withdrawn | State::Closed)
+    };
+    if owner.readiness().initializing() || waits {
         // `Volume::format` accepts only the `Unformatted` phase, so a refused format ends the bootstrap short of
         // `Live` and an accepted one formats once.
         let refused = owner.volume_metadata_outcome() == MetadataOutcome::Unformatted
             && owner.format().is_err();
         if !refused {
-            owner.poll(now_us());
-            if owner.readiness().initializing() {
+            let now = now_us();
+            turned = Some(now);
+            match records {
+                Some(records) => {
+                    let read = records.due(owner, now).then(|| records.read(owner, now));
+                    if let Some(Err(error)) = read
+                        && error != StoreError::Unavailable
+                    {
+                        let class = crate::failover::report::StoreClass::from(&error);
+                        return Rising::Short(Exit::Fault(format!("{class:?}")));
+                    }
+                }
+                None if owner.window_basis() == Some(Basis::Record) => {
+                    return Rising::Short(Exit::Fault(
+                        "renewal: a record-basis tenure with no store handle".to_owned(),
+                    ));
+                }
+                None => {}
+            }
+            owner.poll(now);
+            // The bring-up ends on the turn that observes a withdrawn or closed record-basis authority, even while
+            // the bootstrap is initializing.
+            if owner.readiness().initializing() && !over(owner) {
                 return Rising::Initializing;
             }
         }
     }
-    if owner.readiness() == Readiness::Loaded {
+    let record = owner.window_basis() == Some(Basis::Record);
+    let closed = |owner: &mut Owner<'_, 'a, '_, P, D, T>| {
+        record && !turned.is_some_and(|now| owner.record_window_open(now))
+    };
+    let ended = over(owner);
+    if !ended && owner.readiness() == Readiness::Loaded {
+        // A loaded record-basis owner can reach `Live` only while its record window is open.
+        if closed(owner) {
+            return Rising::Initializing;
+        }
         // A load that restored no binding reaches `Live` here; one that restored bindings reaches `Replaying`.
         let replay = owner.begin_replay(owner.storage().feed_contract(), 0);
         if replay == Ok(Readiness::Replaying) {
+            if closed(owner) {
+                return Rising::Initializing;
+            }
             let _ = owner.complete_replay();
         }
+    } else if !ended && record && owner.readiness() == Readiness::Replaying {
+        if closed(owner) {
+            return Rising::Initializing;
+        }
+        let _ = owner.complete_replay();
     }
     match owner.readiness() {
         Readiness::Live => Rising::Live,
@@ -759,6 +810,9 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
+#[cfg(test)]
+#[path = "serve_record_tests.rs"]
+mod record_tests;
 #[cfg(test)]
 #[path = "serve_tests.rs"]
 pub(super) mod tests;

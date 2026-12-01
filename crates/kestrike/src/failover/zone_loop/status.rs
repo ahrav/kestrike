@@ -287,7 +287,8 @@ pub struct Holds {
     /// Warm-up ends when the settle time since startup has elapsed and the loop has had, from each source, one
     /// call that read it whole: the reports, the instance listing, the volume listing, and for the store a call it
     /// answered every read of (`Observation::answered`), where a shard's record, a lookup or a receipt reread that
-    /// does not decode counts as answered and a census that does not decode does not.
+    /// does not decode, and an absent record of a shard's active, spare or later-generation replacement volume,
+    /// count as answered and a census that does not decode does not.
     pub warm_up: bool,
     /// The lost or unknown hosts the directory has not retired, draining hosts included, outnumber the hosts of its
     /// largest placement partition (`Directory::largest_partition`, which leaves retired hosts out), and the lost or

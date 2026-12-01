@@ -579,6 +579,8 @@ mod row;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_read_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod sequence_replay_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_reserve_abort_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_tests;
@@ -1153,7 +1155,7 @@ pub use device::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, DeviceStatus, Disk,
     DmaRange, HoldError, IO_UNIT, NicHold, PacketLayout, PoolExhausted, PoolKind, PoolSpec,
     QuiesceStatus, RefusalReason, RegistrationHold, ReleaseBlocked, Released, RxPosted, SECTOR,
-    SourceRange, SpanError, SubmitRefusal, ValidDeviceGeometry, ValidatedBufferConfig,
+    SingleReach, SourceRange, SpanError, SubmitRefusal, ValidDeviceGeometry, ValidatedBufferConfig,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
@@ -1307,11 +1309,12 @@ pub(crate) use volume::contain;
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
-    AttachError, ControlRefusal, CpuSet, Fenced, GateRefusal, GateStep, GeometryRefusal, Grant,
-    KeyReadError, MAX_CPUS, MAX_READ_AHEAD, PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS,
-    ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecoveryLimits, RecoveryPhase,
-    RecoveryReport, TickConfig, TickReport, Transition, ValidatedChunk, VerifiedReadInfo, Volume,
-    VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks, WriteProgress,
+    AttachError, Basis, ControlRefusal, CpuSet, Fenced, GateRefusal, GateStep, GeometryRefusal,
+    Grant, KeyReadError, MAX_CPUS, MAX_READ_AHEAD, OpenReason, PhaseReport, RECOVERY_PHASES,
+    RECOVERY_TRANSITIONS, ReadEvent, ReadOp, ReadRefusal, ReadRefused, ReadStatus, RecoveryLimits,
+    RecoveryPhase, RecoveryReport, TickConfig, TickReport, Transition, ValidatedChunk,
+    VerifiedReadInfo, Volume, VolumeConfig, VolumeGeometry, VolumeReport, VolumeWatermarks,
+    WriteProgress,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};

@@ -602,10 +602,11 @@ impl Fleet<'_> {
             .served_retirements
             .push((shard.get(), requests, retired.is_ok()));
         // The retired volume's cached objects are lost to the cache, as a lost volume's are, and the oracles judge
-        // the shard as one whose volume was replaced: by the create's token, and by the whole volume's damage in the
+        // the shard as one whose volume was replaced: by the created volume, and by the whole volume's damage in the
         // shard's history.
         self.volumes.lost.push(shard.get());
-        self.volumes.created.push((shard.get(), token));
+        let spare = spare.as_str().to_owned();
+        self.volumes.created.push((shard.get(), spare));
         self.cells[at].world.events.push(Event::VolumeLost);
     }
 

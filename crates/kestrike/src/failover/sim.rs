@@ -34,7 +34,7 @@ use crate::failover::records::{
     AttachmentEvent, CreationSource, ERA, EventKind, Host, Layout, Lineage, ShardRecord, VolumeId,
     VolumeRecord, VolumeState,
 };
-use crate::failover::retire::{Admitted, Retirement, Role, Target, Trigger};
+use crate::failover::retire::{Admitted, Retirement, Role, Stale, Target, Trigger};
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
@@ -311,6 +311,9 @@ impl World {
 
             ancestry: Default::default(),
             standby: None,
+            reach: crate::failover::records::Reach::Shared,
+            label: None,
+            binding: None,
         };
         world.reconciler.create_shard(record).unwrap();
         world
@@ -733,11 +736,11 @@ impl World {
     /// The source generation of every committed flip that served a host's request before the operator released it,
     /// judged from the store's flip log and shard-record history, outside the reconciler. A flip from generation
     /// `g` replaced the last shard-record version at `g`. It counts as released when a release recorded before the
-    /// flip committed names a flip request matching the replaced record's active volume and tenure `(g, owner, E)`.
-    /// A recovering request also matches at `E + 1`. A spare-role request naming the record's spare counts as a
-    /// spare-removal request. The oracle reports a flip when it finds releases only for spare-removal requests. The
-    /// oracle treats requests in the same tenure that differ only by trigger as sharing a release;
-    /// `World::release` binds the exact request.
+    /// flip committed names a flip request for the replaced record's active volume whose target `(g, owner, E)` is
+    /// the replaced record's tenure. A recovering request also matches a replaced record that holds its `(g, owner)`
+    /// at `E + 1`. A spare-role request naming the record's spare counts as a spare-removal request. The oracle
+    /// reports a flip when it finds releases only for spare-removal requests. The oracle treats requests in the same
+    /// tenure that differ only by trigger as sharing a release; `World::release` binds the exact request.
     /// `fixture_flips` identifies the setup steps of [`World::flip`]; the oracle evaluates the host-request flips of
     /// this single-shard world.
     pub(crate) fn unreleased(&self) -> Vec<u64> {
@@ -1761,6 +1764,85 @@ fn a_fresh_host_parks_while_its_request_waits_for_the_release() {
     assert_eq!(record.active, before.spare.unwrap().0);
     assert!(world.activate(1), "the host on the spare activates");
     assert_eq!(world.unreleased(), Vec::<u64>::new());
+}
+
+/// When a fresh host's bump times out after its commit, the host's recovering request names the target
+/// `(g, owner, E)` the bump read, and the shard record holds that `(g, owner)` at `E + 1`. An ordinary request for
+/// the same volume and target is stale at that record, so the recovering allowance alone keeps the request in
+/// `awaiting` and parks the host. While the host waits, the shard record stays at `E + 1` and the trace holds one
+/// start and no device command. The release then flips the shard to the spare from the record at `E + 1`, and the
+/// flip oracle counts that release for the flip.
+#[test]
+fn a_fresh_host_whose_bump_committed_parks_on_its_recovering_request() {
+    let mut world = World::new(Checks::Listing);
+    world.operator = Operator::Silent;
+    let before = world.shard_record();
+    for _ in 0..4 {
+        world.store.schedule(Arm::Pass);
+    }
+    world.store.schedule(Arm::Timeout { commit: true });
+    assert!(!world.activate(3), "the host parks on its waiting request");
+    let bumped = world.shard_record();
+    assert_eq!(
+        bumped,
+        ShardRecord {
+            attempts: before.attempts + 1,
+            ..before
+        },
+        "the timed-out bump committed"
+    );
+    let request = world.alarms[0].clone();
+    assert_eq!(request.trigger(), &Trigger::Activation);
+    assert_eq!(
+        request.target,
+        Target::of(&before),
+        "the request names the tenure the bump read"
+    );
+    let ordinary = Retirement::new(
+        before.active,
+        Role::Active,
+        request.target,
+        Trigger::Activation,
+    )
+    .unwrap();
+    assert_eq!(
+        ordinary.admit(&bumped),
+        Err(Stale::Target),
+        "an ordinary request at the target is stale at E + 1"
+    );
+    assert_eq!(
+        world.awaiting,
+        core::slice::from_ref(&request),
+        "the recovering request waits on the record at E + 1"
+    );
+    assert_eq!(world.alarms.len(), 1);
+    assert!(!world.activate(2), "a later activation parks as well");
+    assert_eq!(
+        world
+            .trace
+            .borrow()
+            .iter()
+            .filter(|step| **step == "start")
+            .count(),
+        1,
+        "the parked host starts no second attempt"
+    );
+    assert!(!world.trace.borrow().contains(&"host"), "no device command");
+    assert_eq!(world.shard_record(), bumped, "no second bump");
+    assert!(world.activated.is_empty());
+    assert!(
+        world.release(&request),
+        "the release admits the record at E + 1"
+    );
+    let record = world.shard_record();
+    assert_eq!(record.generation.get(), 2);
+    assert_eq!(record.active, before.spare.unwrap().0);
+    assert_eq!(world.retired, vec![before.active]);
+    assert_eq!(
+        world.unreleased(),
+        Vec::<u64>::new(),
+        "the release covers the flip from the record at E + 1"
+    );
 }
 
 /// Under the releasing operator a fresh host's uncommitted bump timeout raises a request that the operator releases

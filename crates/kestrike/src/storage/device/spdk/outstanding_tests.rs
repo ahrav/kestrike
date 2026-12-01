@@ -942,3 +942,8 @@ pub(crate) fn scripted_device_commanded() -> bool {
 pub(crate) fn scripted_attached(address: &str) -> bool {
     super::disk::attached().contains(address)
 }
+
+/// The extended host identifier in the options of the scripted driver's last connect.
+pub(crate) fn scripted_connect_host_id() -> Option<[u8; 16]> {
+    SCRIPT.with_borrow(|script| script.connected.as_ref().map(|(id, _)| *id))
+}
