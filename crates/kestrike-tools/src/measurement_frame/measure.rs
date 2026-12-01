@@ -36,32 +36,45 @@ pub type Derived = [(&'static str, Control); 2];
 /// `measure` returns the comparison section of `campaign` and its derived controls, `aa` and
 /// `calibration-drift`, in the order of [`DERIVED`].
 ///
-/// The caller passes a `campaign` that the campaign's shape check admits and that holds `revision` and
-/// `contrast`; as `seed` the campaign id; as `hosts` the admitted hosts object, whose `admitted` and
-/// `clock` each host's entry gives; and `frame`, `statistics` and `policy` as records that passed their
-/// whole check.
+/// The caller passes a `campaign` that [`check_shape`](super::check_shape) admits and that holds
+/// `revision` and `contrast`; as `seed` the id [`campaign_id`](super::campaign_id) derives from the
+/// records' pins and the campaign's revision and baseline, whatever the campaign's own `campaign`
+/// member holds; as `hosts` the object [`admit_hosts`](super::admit_hosts) returns; and `frame`,
+/// `statistics` and `policy` as records that passed their whole check.
 ///
 /// Block `i` of the `n` blocks of one set, class and posture takes as its seeded order the arms of slots
 /// `4i` to `4i + 3` of [`schedule`] under `seed` and the cell (set, class, posture), with no null block,
 /// `n` blocks and one repeat. A block is usable when its class is one of [`CLASSES`], a class contrast
 /// runs [`COLD`] only in its null set, its `order` is the seeded order, its positions' arms spell its own
 /// `order`, `hosts` admits every host of the block, and each position names a run and an evidence
-/// digest that no other position names and evidence that [`evidence_problem`] accepts. The section
-/// lists each failed check as a reason. A usable block on a host whose `clock` is `untrusted` is
-/// degraded.
+/// digest that no other position names and evidence that [`evidence_problem`] accepts. The evidence
+/// check runs for every position of every block, a position whose run or digest another position names
+/// included, so a file that two positions name is read once for each. A usable block on a host whose
+/// `clock` is `untrusted` is degraded.
 ///
 /// The strata are the pairs of class and posture of [`CLASSES`] among the groups, in sorted order.
 /// Each takes one [`member_bound`] for every key of [`member_keys`]. Its tail is the per-tail level of
 /// [`level`] over the number of declared `comparison_strata`, or over the number of strata where the
-/// statistics declare none or an empty list, and at least 1; then over the count of the field's truthy
-/// `levels`.
+/// statistics declare none or an empty list, and at least 1; then over the length of the field's
+/// `levels` where `levels` is truthy, and over 1 where it is absent or falsy.
+///
+/// The section holds, in this order, `contrast`, `revision`, `baseline` (null where the campaign holds
+/// none), `blocks` (each group's count of blocks, usable or not, under `class/posture/set`),
+/// `calibration`, `bounds` (each stratum's entries by class, posture and key) and `reasons`: the
+/// one-build reason where the baseline equals the revision, each failed check of each block in group
+/// order, then the outcome keys that no contrast reads. The family reason and a stratum's pooled reason
+/// stand in the reasons of each of its entries, ahead of the member's input reasons. Each group's count
+/// enters `blocks` through [`Object::insert`], which compares the key with every member before it, so
+/// building `blocks` takes quadratic time in the number of groups.
 ///
 /// # Errors
 ///
-/// `measure` returns a fault where `campaign` holds no `revision` or no `contrast`, where `seed` or the
-/// set, class or posture of a group holds a lone surrogate, and where a usable block's set is none of
-/// [`SETS`]. It passes on each fault of [`evidence_problem`], [`calibrate`], [`level`], [`member_keys`],
-/// [`outcome_keys`], [`inputs`], [`member_bound`] and [`aa_control`].
+/// `measure` returns a fault where `campaign` holds no `revision` or no `contrast`, where the seed or
+/// the set, class or posture of a group holds a lone surrogate as that group's schedule is built, where
+/// a block without a failed check names a set outside [`SETS`], and where a member it reads is absent
+/// or of a type outside the campaign's shape. It passes on each fault of [`evidence_problem`],
+/// [`calibrate`], [`level`], [`member_keys`], [`outcome_keys`], [`inputs`], [`member_bound`] and
+/// [`aa_control`].
 pub fn measure(
     campaign: &Value,
     seed: &Text,
@@ -282,15 +295,17 @@ pub fn measure(
 }
 
 /// `judge_blocks` appends the failed usability checks of each block to `reasons` in group order and
-/// returns the usable blocks of each class and posture, each beside whether it is degraded. Block `i`
-/// of a group of `n` takes as its seeded order the arms of slots `4i` to `4i + 3` of [`schedule`] under
-/// `seed` and the cell of its set, class and posture, with no null block, `n` blocks and one repeat.
-/// `runs` and `files` count the positions that name each run and each evidence digest.
+/// returns the usable blocks of each class and posture, each beside whether it is degraded. Each block
+/// takes the seeded order [`measure`] states. `runs` and `files` count the positions that name each run
+/// and each evidence digest.
 ///
 /// # Errors
 ///
-/// `judge_blocks` returns a fault where a group holds more than `u32::MAX` blocks or where `seed`, a
-/// set, a class or a posture holds a lone surrogate, and passes on each fault of [`evidence_problem`].
+/// `judge_blocks` returns a fault where a group holds more than `u32::MAX` blocks, where the seed or a
+/// group's set, class or posture holds a lone surrogate as that group's schedule is built, where the
+/// schedule holds other than four slots for each block of its group, where a block without a failed
+/// check names a set outside [`SETS`], and where a member it reads is absent or of a type outside the
+/// campaign's shape. It passes on each fault of [`evidence_problem`] and [`degraded`].
 fn judge_blocks<'a>(
     groups: &Groups<'a>,
     seed: &Text,
@@ -370,7 +385,8 @@ fn judge_blocks<'a>(
                     " is incomplete: its positions are not one run per slot of its order"
                 ));
             }
-            for host in hosts_of(block)? {
+            let names = hosts_of(block)?;
+            for &host in &names {
                 if !admitted(&admissions, host)? {
                     faults.push(text!(name, " ran on ", host, ", which is no admitted host"));
                 }
@@ -410,7 +426,7 @@ fn judge_blocks<'a>(
                     .ok_or_else(|| {
                         fault(text!("the set ", set, " is none of the campaign's sets"))
                     })?;
-                let degraded = degraded(&admissions, block)?;
+                let degraded = degraded(&admissions, &names)?;
                 usable.entry((class, posture)).or_default()[slot].push((block, degraded));
             }
             reasons.extend(faults);
@@ -432,11 +448,16 @@ fn admitted(hosts: &BTreeMap<&Text, &Value>, host: &Text) -> Result<bool, Refusa
     }
 }
 
-/// `degraded` returns true at the first host of `block`, in list order, whose `clock` in `hosts` is
-/// `untrusted`, and false where no host's is.
-fn degraded(hosts: &BTreeMap<&Text, &Value>, block: &Value) -> Result<bool, Refusal> {
+/// `degraded` returns true at the first of `names`, in list order, whose `clock` in `hosts` is
+/// `untrusted`, and false where none is.
+///
+/// # Errors
+///
+/// `degraded` returns a fault where `hosts` holds no entry for a host it reaches, or where that entry
+/// is no object or holds no `clock`.
+fn degraded(hosts: &BTreeMap<&Text, &Value>, names: &[&Text]) -> Result<bool, Refusal> {
     let untrusted = Value::String(Text::from("untrusted"));
-    for host in hosts_of(block)? {
+    for &host in names {
         let entry = hosts
             .get(host)
             .ok_or_else(|| fault(text!("the hosts hold no ", host)))?;
@@ -487,19 +508,13 @@ fn word<'a>(value: &'a Value, of: &str) -> Result<&'a Text, Refusal> {
 /// `partition` splits `key` at its first `/` and returns the text ahead of it and the text behind it;
 /// the second is empty where `key` holds no `/`.
 fn partition(key: &Text) -> (Text, Text) {
-    let codes: Vec<u32> = key.code_points().collect();
-    let at = codes
-        .iter()
-        .position(|&code| code == u32::from('/'))
-        .unwrap_or(codes.len());
-    let rebuilt = |codes: &[u32]| {
-        Text::from_code_points(codes.iter().copied())
-            .expect("each code point is one that `key.code_points` yields")
-    };
-    (
-        rebuilt(&codes[..at]),
-        rebuilt(codes.get(at + 1..).unwrap_or(&[])),
-    )
+    let mut codes = key.code_points();
+    let head = codes.by_ref().take_while(|&code| code != u32::from('/'));
+    let head =
+        Text::from_code_points(head).expect("each code point is one that `key.code_points` yields");
+    let tail = Text::from_code_points(codes)
+        .expect("each code point is one that `key.code_points` yields");
+    (head, tail)
 }
 
 #[cfg(test)]

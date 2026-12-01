@@ -126,6 +126,14 @@ pub(crate) fn outcomes(frame: &Value, x: &Value, cold: bool) -> Value {
     Value::Object(table)
 }
 
+/// `evidence` creates the file `name` in `directory` holding `data`, and returns its reference: the
+/// file's `path` and the SHA-256 of `data`.
+///
+/// # Panics
+///
+/// `evidence` panics where `name` is no single file name, where `directory` already holds `name`, and
+/// where the create or the write fails. It checks `name` alone; `directory` is its caller's to vouch
+/// for.
 pub(crate) fn evidence(directory: &Path, name: &str, data: &[u8]) -> Value {
     assert!(
         single(OsStr::new(name)),
@@ -212,7 +220,14 @@ impl<'a> Comparison<'a> {
     /// slots `4i` to `4i + 3` of [`schedule`] under the seed and the cell (set, class, posture). Each
     /// position takes the next run `run-<k>`, an evidence file of that name holding `k` and a newline,
     /// and [`outcomes`] at `value(set, arm, i, slot)`, with `cold` true when `class` is [`COLD`] or the
-    /// contrast is `"class"`.
+    /// contrast is `"class"`. Each call schedules its own `n` blocks from index 0, so one call adds the
+    /// whole group of its set, class and posture: blocks of one cell split over two calls need not
+    /// stand in the seeded order of the group they form.
+    ///
+    /// # Panics
+    ///
+    /// `blocks` panics where `class` is not [`COLD`] and the part holds no `contrast`, ahead of any
+    /// run it counts or file it writes.
     pub(crate) fn blocks(
         &mut self,
         set: &str,
@@ -229,7 +244,13 @@ impl<'a> Comparison<'a> {
         };
         let plan = schedule(&self.seed, [&cell[0], &cell[1], &cell[2]], counts)
             .expect("the seed and the cell hold no lone surrogate");
-        let cold = class == COLD || self.value.get("contrast") == Some(&word("class"));
+        let cold = class == COLD || {
+            let contrast = self
+                .value
+                .get("contrast")
+                .unwrap_or_else(|| panic!("the campaign part holds a contrast for {class}"));
+            *contrast == word("class")
+        };
         for (i, slots) in plan.as_chunks::<4>().0.iter().enumerate() {
             let order: String = slots.iter().map(|slot| slot.arm.name()).collect();
             let mut positions = Vec::new();
