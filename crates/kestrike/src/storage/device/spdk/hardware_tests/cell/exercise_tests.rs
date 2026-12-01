@@ -1164,6 +1164,19 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
         started(dir, 9, base).is_err(),
         "a wall clock of another type"
     );
+    let mut boottime: Value = serde_json::from_str(&line).unwrap();
+    boottime.as_object_mut().unwrap().remove("boottime_us");
+    cycle.publish("start", 9, &format!("{boottime}\n"));
+    assert!(
+        started(dir, 9, base).is_err(),
+        "a start record with no boot-time clock"
+    );
+    boottime["boottime_us"] = "5".into();
+    cycle.publish("start", 9, &format!("{boottime}\n"));
+    assert!(
+        started(dir, 9, base).is_err(),
+        "a boot-time clock of another type"
+    );
     std::fs::remove_file(dir.join(record_name("start", 9))).unwrap();
     std::fs::write(dir.join("cell-start.9.tmp"), "").unwrap();
     std::fs::write(dir.join("cell-open"), "").unwrap();
