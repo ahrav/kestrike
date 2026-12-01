@@ -788,7 +788,7 @@ pub(crate) fn answering(dir: &Path) -> Result<bool, String> {
     }
 }
 
-fn remote(
+pub(crate) fn remote(
     exercise: &Exercise,
     pattern: &Pattern,
     opening: &Opening,
@@ -798,12 +798,19 @@ fn remote(
         .map(|class| class.metadata.saturating_add(class.body))
         .max()
         .unwrap_or(0);
+    let clock = (
+        clock_us as fn() -> Option<u64>,
+        Duration::from_secs(base.limit_s),
+    );
+    if opening.open == Opened::Refused {
+        return Remote::adopt(&base.state, (&base.run, base.cycle), largest, clock);
+    }
     let session = opening.session.ok_or("the open record names no session")?;
     Remote::connect(
         &base.state,
         (&base.run, base.cycle, session),
         largest,
-        (clock_us, Duration::from_secs(base.limit_s)),
+        clock,
     )
 }
 

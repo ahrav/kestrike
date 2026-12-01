@@ -2,22 +2,24 @@ use std::collections::HashMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 
 use super::binding::{OwnerLock, Record};
-use super::channel::{Call, Replied, Reply, SOCKET};
+use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, custody_exit,
     custody_held, entered, filled, lifecycle, mark_cleared, patterned, peer, prelaunch,
-    prepared_by, refused_cleared, released_by, ruled_by, settle_of, settle_step, settled_by,
-    stated, stopped, took_record, unit_env, within_state,
+    prepared_by, refused_cleared, released_by, remote, ruled_by, settle_of, settle_step,
+    settled_by, stated, stopped, took_record, unit_env, within_state,
 };
 use super::exercise::{Exercise, end_record, open_record, record_name, start_record};
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
 use super::measure::{Device, Standing};
-use super::ops::{Op, Request};
+use super::ops::{Op, Ops, Outcome, Request};
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::pattern::Pattern;
@@ -979,6 +981,47 @@ fn a_refused_open_gives_fill_1_and_check_a_result_where_no_owner_listens() {
         (&result["open"], &result["reason_code"]),
         (&Value::from("refused"), &Value::from("check:open"))
     );
+}
+
+struct Missing;
+
+impl Ops for Missing {
+    fn start(&mut self, _: u64, _: Request) -> Option<Outcome> {
+        Some(Outcome::Miss)
+    }
+
+    fn settle(&mut self, _: &mut Vec<(u64, Outcome)>) {}
+}
+
+#[test]
+fn check_behind_a_refused_open_reads_an_answering_owner_of_the_session_it_names() {
+    let cell = Cell::new(Opened::Refused);
+    let base = &cell.exercise.base;
+    let desk = Desk::new(&base.run, base.cycle, OWN);
+    let mut server = Server::bind(&base.state, desk).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let ended = Arc::clone(&done);
+    let owner = std::thread::spawn(move || {
+        while !ended.load(Ordering::Relaxed) {
+            server.turn(&mut Missing);
+            std::thread::yield_now();
+        }
+    });
+    let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+    let seen = seen("b1", true);
+    let exit = checked(
+        &cell.exercise,
+        &seen,
+        (answering, remote),
+        &mut clock,
+        &mut out,
+    );
+    done.store(true, Ordering::Relaxed);
+    owner.join().unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(exit, 0, "{out}");
+    let result = tagged(&out, "RESULT").unwrap();
+    assert_eq!(&result["open"], &Value::from("refused"));
 }
 
 /// A fill interrupted at its first act still records the weights. On a mismatch, the next fill exits 2 before its first request. After a complete fill, check exits 2 on a mismatch before its first read, with empty output.
