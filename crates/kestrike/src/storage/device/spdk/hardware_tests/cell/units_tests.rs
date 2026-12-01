@@ -1,16 +1,22 @@
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
+use std::time::{Duration, Instant};
 
 use super::exercise::{
     Ended, end_record, end_status, open_record, opening, record_name, start_record, started,
 };
 use super::exercise_tests::base;
+use super::measure::clock_us;
 use super::measure_tests::clock;
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    Live, OWNER_CASE, Stopped, Units, awaited, ended, jobs_words, list_words, live_units, named,
-    queued_units, run_words, stop_exit, stop_words, unit_name,
+    LISTING_BYTES, Live, OWNER_CASE, Ran, Stopped, Systemd, TOOL_PATH, Units, Unlaunched, Waited,
+    Watched, awaited, census, ended, jobs_words, launched, list_words, live_units, named,
+    none_above, queued_units, ran, reaped, run_words, stop_exit, stop_status, stop_timeout_ms,
+    stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -56,7 +62,12 @@ impl Units for Fake {
 fn record(open: Opened) -> OpenRecord {
     OpenRecord {
         open,
-        reason_code: "Open".to_owned(),
+        reason_code: if open == Opened::Refused {
+            "Layout"
+        } else {
+            "Open"
+        }
+        .to_owned(),
         generation: Some(3),
         session: Some((3 << 32) + 2),
         owner_file: open == Opened::Warm,
@@ -192,7 +203,65 @@ fn the_last_starts_clean_end_decides_ahead_of_an_older_open_record() {
         &start_record(&base, 2, "boot", (9, None, None)),
     );
     publish(dir, "end", 2, &end_record(2, Ended::Clean));
+    assert!(
+        stop_exit(dir, &base, false).is_err(),
+        "a clean end with no open"
+    );
+    publish(
+        dir,
+        "open",
+        2,
+        &open_record(&base, 2, &record(Opened::Cold)),
+    );
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
+}
+
+#[test]
+fn stop_credits_a_clean_end_only_behind_the_cycles_own_start_and_open() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let other = super::inputs::Base {
+        run: "other-run".to_owned(),
+        ..base.clone()
+    };
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&other, 1, "boot", (5, None, None)),
+    );
+    publish(
+        dir,
+        "open",
+        1,
+        &open_record(&base, 1, &record(Opened::Cold)),
+    );
+    publish(dir, "end", 1, &end_record(1, Ended::Clean));
+    let foreign = stop_exit(dir, &base, false).unwrap_err();
+    assert!(foreign.contains("another"), "{foreign}");
+    publish(
+        dir,
+        "start",
+        1,
+        &start_record(&base, 1, "boot", (5, None, None)),
+    );
+    assert_eq!(stop_exit(dir, &base, false), Ok(0));
+    for kind in ["open", "end"] {
+        let line = match kind {
+            "open" => open_record(&base, 2, &record(Opened::Cold)),
+            _ => end_record(2, Ended::Clean),
+        };
+        publish(dir, kind, 2, &line);
+        let orphan = stop_exit(dir, &base, false).unwrap_err();
+        assert!(
+            orphan.contains(&format!("cell-{kind}.2 stands above")),
+            "{orphan}"
+        );
+        assert_eq!(none_above(dir, 1), Err(orphan));
+        assert_eq!(none_above(dir, 2), Ok(()));
+        std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+    }
+    assert_eq!(none_above(dir, 1), Ok(()));
 }
 
 #[test]
@@ -418,7 +487,364 @@ other-4-1.service loaded active running other
             "--nocapture",
         ]
     );
-    let cell = module_path!().strip_suffix("::units_tests").unwrap();
     let owner = format!("{}::{OWNER_CASE}", env!("CARGO_CRATE_NAME"));
-    assert_eq!(owner, format!("{cell}::commands::owner"));
+    let case = super::commands::owner;
+    assert_eq!(owner, std::any::type_name_of_val(&case));
+}
+
+#[test]
+fn the_owners_drain_ends_inside_half_the_stop_timeout_which_ends_inside_the_limit() {
+    for limit_s in [1, 2, 3, 4, 5, 7, 59, 60, 61, 3_600, 604_800] {
+        let drain_ms = limit_s * super::exercise::DRAIN_US_PER_LIMIT_S / 1_000;
+        let stop_ms = stop_timeout_ms(limit_s);
+        assert!(drain_ms * 2 <= stop_ms, "limit {limit_s}");
+        assert!(stop_ms < limit_s * 1_000, "limit {limit_s}");
+    }
+    assert_eq!(
+        (
+            60 * super::exercise::DRAIN_US_PER_LIMIT_S,
+            stop_timeout_ms(60)
+        ),
+        (15_000_000, 30_000)
+    );
+}
+
+#[test]
+fn the_census_keeps_a_unit_whose_start_job_runs_between_its_two_readings() {
+    let unit = "made-run-1-4-3";
+    let before = (
+        format!("7 {unit}.service start waiting\n"),
+        format!("{unit}.service loaded inactive dead three\n"),
+    );
+    let after = (
+        String::new(),
+        format!("{unit}.service loaded active running three\n"),
+    );
+    let mut asked = Vec::new();
+    let mut listed = |name: &str, words: &[String]| {
+        let state = if asked.is_empty() { &before } else { &after };
+        asked.push(name.to_owned());
+        Ok(match words[0].as_str() {
+            "list-jobs" => state.0.clone(),
+            _ => state.1.clone(),
+        })
+    };
+    let live = census("made-run-1-4-", &mut listed).unwrap();
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0].unit, unit);
+    assert_eq!(asked, ["systemctl list-jobs", "systemctl list-units"]);
+
+    let mut listed = |_: &str, words: &[String]| {
+        Ok(match words[0].as_str() {
+            "list-jobs" => {
+                format!("7 {unit}.service start waiting\n8 made-run-1-4-1.service stop running\n")
+            }
+            _ => "made-run-1-4-1.service loaded deactivating stop-sigterm one\n".to_owned(),
+        })
+    };
+    let live = census("made-run-1-4-", &mut listed).unwrap();
+    let units: Vec<&str> = live.iter().map(|live| live.unit.as_str()).collect();
+    assert_eq!(units, ["made-run-1-4-1", unit]);
+    let mut refused = |name: &str, _: &[String]| Err(format!("{name}: exit status: 1"));
+    assert!(census("made-run-1-4-", &mut refused).is_err());
+}
+
+#[test]
+fn a_malformed_row_of_the_cycle_keeps_its_unit_live() {
+    let prefix = "made-run-1-4-";
+    let listing = "\
+made-run-1-4-1.service bogus inactive dead one
+made-run-1-4-2.service loaded inactive
+made-run-1-4-3.service inactive dead three
+made-run-1-4-4.service loaded inactive running four
+made-run-1-4-5.service loaded failed dead five
+made-run-1-4-6.service not-found inactive dead six
+made-run-1-4-7.service loaded failed failed seven
+";
+    let units: Vec<String> = (live_units(listing, prefix).into_iter())
+        .map(|live| live.unit)
+        .collect();
+    let expected: Vec<String> = (1..=5).map(|n| format!("{prefix}{n}")).collect();
+    assert_eq!(units, expected);
+    let jobs = "made-run-1-4-3.service start waiting\n";
+    let queued = queued_units(jobs, prefix);
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_eq!(queued[0].unit, "made-run-1-4-3");
+    assert_eq!(queued[0].state.as_deref(), Some("start waiting job"));
+}
+
+#[test]
+fn each_systemd_call_takes_a_fresh_window_of_the_limit() {
+    let units = Systemd::new(60);
+    let before = clock_us().unwrap();
+    let first = units.deadline().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let second = units.deadline().unwrap();
+    assert!(first >= before + 60_000_000, "{first} {before}");
+    assert!(second >= first + 20_000, "{second} {first}");
+    assert!(Systemd::new(u64::MAX).deadline().is_err());
+}
+
+fn shell(script: &str) -> std::process::Command {
+    let mut command = system_tool("sh").unwrap();
+    command.args(["-c", script]);
+    command
+}
+
+fn within(millis: u64) -> u64 {
+    clock_us().unwrap() + millis * 1_000
+}
+
+#[test]
+fn a_failed_wait_is_no_limit_and_only_a_running_child_at_the_limit_is_killed() {
+    let error = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+    let exited = ExitStatus::from_raw(0);
+    for timely in [true, false] {
+        let failed = Waited::Failed(std::io::ErrorKind::NotFound);
+        assert_eq!(waited(error(), timely), failed, "timely {timely}");
+    }
+    assert_eq!(waited(Ok(None), true), Waited::Running);
+    assert_eq!(waited(Ok(None), false), Waited::Unfinished);
+    assert_eq!(waited(Ok(Some(exited)), true), Waited::Exited(exited));
+    assert_eq!(waited(Ok(Some(exited)), false), Waited::Late);
+}
+
+#[test]
+fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
+    let begun = Instant::now();
+    let ran = ran(
+        "sh",
+        shell("sleep 4 & echo listed"),
+        true,
+        (&mut clock_us, within(300)),
+    );
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("stayed open")));
+    assert!(
+        begun.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+#[test]
+fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
+    let env = system_tool("env").unwrap();
+    let (status, text) = ran("env", env, true, (&mut clock_us, within(10_000))).unwrap();
+    assert!(status.success());
+    assert_eq!(text, format!("PATH={TOOL_PATH}\n"));
+    let absent = system_tool("no-such-systemd-tool").unwrap_err();
+    assert!(absent.contains(TOOL_PATH), "{absent}");
+}
+
+#[test]
+fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
+    let limit = || within(10_000);
+    let (status, text) = ran(
+        "sh",
+        shell("echo listed; exit 3"),
+        true,
+        (&mut clock_us, limit()),
+    )
+    .unwrap();
+    assert_eq!((status.code(), text.as_str()), (Some(3), "listed\n"));
+    let (status, text) = ran("sh", shell("echo listed"), false, (&mut clock_us, limit())).unwrap();
+    assert_eq!((status.code(), text.as_str()), (Some(0), ""));
+    let over = format!("head -c {} /dev/zero", LISTING_BYTES + 1);
+    let over = ran("sh", shell(&over), true, (&mut clock_us, limit()));
+    assert!(matches!(over, Err(Ran::Unknown(why)) if why.contains("bytes of output")));
+    let exact = format!("head -c {LISTING_BYTES} /dev/zero");
+    let (_, text) = ran("sh", shell(&exact), true, (&mut clock_us, limit())).unwrap();
+    assert_eq!(text.len(), LISTING_BYTES);
+    let invalid = ran(
+        "sh",
+        shell("printf '\\377'"),
+        true,
+        (&mut clock_us, limit()),
+    );
+    assert!(matches!(invalid, Err(Ran::Unknown(why)) if why.contains("UTF-8")));
+
+    let begun = Instant::now();
+    let unfinished = ran(
+        "sh",
+        shell("exec sleep 4"),
+        false,
+        (&mut clock_us, within(200)),
+    );
+    assert!(
+        matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit"))
+    );
+    assert!(begun.elapsed() < Duration::from_secs(3));
+
+    let scratch = Scratch::new();
+    let touched = scratch.path().join("touched");
+    let script = format!("touch '{}'", touched.display());
+    let passed = clock_us().unwrap();
+    let late = ran("sh", shell(&script), false, (&mut clock_us, passed));
+    assert!(matches!(late, Err(Ran::Unstarted(why)) if why.contains("ahead of its start")));
+    assert!(!touched.exists(), "no child starts past the limit");
+}
+
+#[test]
+fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
+    let unit = "made-run-1-4-1";
+    let status = |code: i32| ExitStatus::from_raw(code * 256);
+    assert_eq!(stop_status(unit, status(0)), Ok(Stopped::Ended));
+    assert_eq!(stop_status(unit, status(5)), Ok(Stopped::Absent));
+    for raw in [status(1), status(4), ExitStatus::from_raw(libc::SIGKILL)] {
+        let refused = stop_status(unit, raw).unwrap_err();
+        assert!(refused.contains(unit), "{refused}");
+    }
+}
+
+#[test]
+fn a_systemd_run_that_never_started_or_was_refused_is_told_apart_from_an_unknown_end() {
+    let missing = std::process::Command::new("/nonexistent/systemd-run");
+    let unstarted = ran(
+        "systemd-run",
+        missing,
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    assert!(matches!(unstarted, Err(Ran::Unstarted(_))), "{unstarted:?}");
+    assert!(matches!(launched(unstarted), Err(Unlaunched::Unstarted(_))));
+    let refused = ran(
+        "sh",
+        shell("exit 1"),
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    let status = ExitStatus::from_raw(256);
+    assert_eq!(launched(refused), Err(Unlaunched::Refused(status)));
+    assert_eq!(
+        Unlaunched::Refused(status).to_string(),
+        "systemd-run: exit status: 1"
+    );
+    let killed = ran(
+        "sh",
+        shell("exec sleep 4"),
+        false,
+        (&mut clock_us, within(200)),
+    );
+    assert!(matches!(launched(killed), Err(Unlaunched::Unknown(_))));
+    let started = ran(
+        "sh",
+        shell("exit 0"),
+        false,
+        (&mut clock_us, within(10_000)),
+    );
+    assert_eq!(launched(started), Ok(()));
+}
+
+#[derive(Default)]
+struct Watch {
+    ran: Vec<&'static str>,
+    exits_after: Option<u32>,
+}
+
+impl Watched for Watch {
+    fn try_wait(&mut self) -> std::io::Result<Option<ExitStatus>> {
+        self.ran.push("try_wait");
+        match &mut self.exits_after {
+            None => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            Some(0) => Ok(Some(ExitStatus::from_raw(0))),
+            Some(left) => {
+                *left -= 1;
+                Ok(None)
+            }
+        }
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.ran.push("kill");
+        Ok(())
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        self.ran.push("wait");
+        Ok(ExitStatus::from_raw(9))
+    }
+}
+
+#[test]
+fn a_failed_wait_in_ran_sends_no_signal_and_a_child_running_at_the_limit_is_killed() {
+    for limit in [u64::MAX, 0] {
+        let mut child = Watch::default();
+        let failed = reaped(&mut child, "systemctl", (&mut clock(), limit));
+        assert_eq!(
+            failed,
+            Err(Ran::Unknown("systemctl: its wait: NotFound".to_owned()))
+        );
+        assert_eq!(child.ran, ["try_wait"], "limit {limit}");
+    }
+    let mut child = Watch {
+        exits_after: Some(2),
+        ..Watch::default()
+    };
+    let exited = reaped(&mut child, "systemctl", (&mut clock(), u64::MAX));
+    assert_eq!(exited, Ok(ExitStatus::from_raw(0)));
+    assert_eq!(child.ran, ["try_wait"; 3]);
+    let mut child = Watch {
+        exits_after: Some(5),
+        ..Watch::default()
+    };
+    let unfinished = reaped(&mut child, "systemctl", (&mut clock(), 3));
+    assert!(matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    assert_eq!(child.ran[child.ran.len() - 2..], ["kill", "wait"]);
+}
+
+#[test]
+fn a_listing_whose_child_runs_past_the_limit_while_a_grandchild_holds_its_pipe_ends_at_the_limit() {
+    let begun = Instant::now();
+    let ran = ran(
+        "sh",
+        shell("sleep 4 & sleep 4"),
+        true,
+        (&mut clock_us, within(300)),
+    );
+    assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("unfinished")));
+    assert!(
+        begun.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        begun.elapsed()
+    );
+}
+
+struct Appearing {
+    listings: u32,
+    live: Vec<String>,
+    stopped: Vec<String>,
+}
+
+impl Units for Appearing {
+    fn active(&mut self, _: &str) -> Result<Vec<Live>, String> {
+        self.listings += 1;
+        if self.listings == 2 {
+            self.live.push("made-run-1-4-2".to_owned());
+        }
+        let live = |unit: &String| Live {
+            unit: unit.clone(),
+            state: Some("active".to_owned()),
+        };
+        Ok(self.live.iter().map(live).collect())
+    }
+
+    fn stop(&mut self, unit: &str) -> Result<Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        self.live.retain(|live| live != unit);
+        Ok(Stopped::Ended)
+    }
+}
+
+#[test]
+fn stop_asks_systemd_to_stop_a_unit_that_appears_in_a_later_census() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut units = Appearing {
+        listings: 0,
+        live: vec!["made-run-1-4-1".to_owned()],
+        stopped: Vec::new(),
+    };
+    assert_eq!(ended(&base, &mut units, (&mut clock(), 1_000)), Ok(true));
+    assert_eq!(units.stopped, ["made-run-1-4-1", "made-run-1-4-2"]);
+    assert!(units.live.is_empty());
 }

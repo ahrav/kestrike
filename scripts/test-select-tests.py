@@ -1247,15 +1247,17 @@ class SelectTests(unittest.TestCase):
         )
 
     def test_the_cell_commands_rows_take_the_class_cell_privileged(self):
-        measure = "storage::device::spdk::hardware_tests::cell::measure::measure"
+        cell_path = "storage::device::spdk::hardware_tests::cell::"
+        measure = f"{cell_path}measure::measure"
+        cases = [measure] + [f"{cell_path}commands::{case}" for case in ("owner", "start", "stop", "fill", "check")]
+        required = {(cfg, "kestrike", case) for case in cases for cfg in ("miri", "ordinary")}
         cell = [row for row in REGISTRY["rows"] if "::hardware_tests::cell::" in row["id"]]
-        self.assertEqual(sorted(((row["cfg"], row["id"].rsplit("::", 1)[-1]) for row in cell), key=lambda pair: (pair[1], pair[0])), [(cfg, case) for case in ("check", "fill", "measure", "owner", "start", "stop") for cfg in ("miri", "ordinary")])
+        self.assertEqual({(row["cfg"], row["target"], row["id"]) for row in cell}, required)
 
         def held(rows):
             cell = [row for row in rows if "::hardware_tests::cell::" in row["id"]]
             listed = {(row["cfg"], row["target"], row["id"]) for row in cell}
-            both = {("miri", "kestrike", measure), ("ordinary", "kestrike", measure)}
-            return both <= listed and {row["class"] for row in cell} == {"cell-privileged"}
+            return required <= listed and {row["class"] for row in cell} == {"cell-privileged"}
 
         rows = REGISTRY["rows"]
         second = [dict(row, id=row["id"].replace("measure::measure", "exercise::stop")) for row in rows if row["id"] == measure]
@@ -1264,6 +1266,8 @@ class SelectTests(unittest.TestCase):
         self.assertTrue(held(rows + second))
         self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("ordinary", measure)]))
         self.assertFalse(held([row for row in rows if (row["cfg"], row["id"]) != ("miri", measure)]))
+        moved = [dict(row, id=row["id"].replace("commands::stop", "units::stop")) for row in rows]
+        self.assertFalse(held(moved))
         self.assertFalse(held(rows + [dict(second[0], **{"class": "hardware-privileged"})]))
         self.assertEqual(self.with_registry(self.registry(lambda rows: None))[0], 0)
 

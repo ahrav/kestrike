@@ -58,12 +58,6 @@ fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
     clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
 }
 
-/// Gives the unit manager's next calls a fresh window and returns its deadline.
-fn renewed<C: FnMut() -> Option<u64>>(units: &mut Systemd<C>, limit_s: u64) -> Result<u64, String> {
-    units.limit_us = window(&mut units.clock, limit_s).ok_or("the clock")?;
-    Ok(units.limit_us)
-}
-
 const ROOTED: &str = "the command runs as root in the host's PID namespace";
 
 pub(crate) fn ruled_by(base: &Base, owner: u32) -> Result<(), String> {
@@ -170,6 +164,7 @@ pub(crate) fn admitted_start(
     let admitted = admit(base, owner, |lock| {
         let last = last_start(&base.state)
             .map_err(|error| format!("the start history: {:?}", error.kind()))?;
+        super::units::none_above(&base.state, last)?;
         next = Some(
             last.checked_add(1)
                 .ok_or("the cycle's starts are past u64")?,
@@ -548,8 +543,8 @@ fn owner_command(var: Var<'_>) -> i32 {
     }
 }
 
-fn idle<C: FnMut() -> Option<u64>>(units: &mut Systemd<C>, base: &Base) -> Result<(), i32> {
-    match renewed(units, base.limit_s).and_then(|_| units.active(&prefix(base))) {
+fn idle(units: &mut Systemd, base: &Base) -> Result<(), i32> {
+    match units.active(&prefix(base)) {
         Ok(live) if live.is_empty() => Ok(()),
         Ok(live) => {
             let live = super::units::named(&live);
@@ -640,10 +635,7 @@ fn start_command(var: Var<'_>) -> i32 {
     let Ok(executable) = std::env::current_exe() else {
         return failed("the test executable's path is unreadable");
     };
-    let mut units = Systemd {
-        clock: clock_us,
-        limit_us: 0,
-    };
+    let mut units = Systemd::new(base.limit_s);
     if let Err(exit) = idle(&mut units, base) {
         return exit;
     }
@@ -693,9 +685,10 @@ fn start_command(var: Var<'_>) -> i32 {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
     let words = run_words(&unit_name(base, ordinal), base.limit_s, &env, &executable);
-    let opened = renewed(&mut units, base.limit_s)
-        .and_then(|_| units.run(&words))
-        .and_then(|()| renewed(&mut units, base.limit_s))
+    let opened = units
+        .run(&words)
+        .map_err(|unlaunched| unlaunched.to_string())
+        .and_then(|()| units.deadline())
         .and_then(|limit| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
     match opened {
         Ok(Some((opening, line))) => {
@@ -708,8 +701,7 @@ fn start_command(var: Var<'_>) -> i32 {
         Ok(None) => eprintln!("cell: the unit ended with no open record"),
         Err(error) => eprintln!("cell: {error}"),
     }
-    let ceased = renewed(&mut units, base.limit_s)
-        .and_then(|_| ceased(&mut units, base, ordinal, &mut clock_us));
+    let ceased = ceased(&mut units, base, ordinal, &mut clock_us);
     if let Err(error) = ceased {
         eprintln!("cell: {error}");
     }
@@ -730,14 +722,9 @@ fn stop_command(var: Var<'_>) -> i32 {
         Err(reason) => return usage(&reason),
     };
     let base = &base;
-    let mut units = Systemd {
-        clock: clock_us,
-        limit_us: 0,
-    };
-    let stopped = renewed(&mut units, base.limit_s).and_then(|_| {
-        stopped(base, &mut units, &mut clock_us, |limit| {
-            released(base, &serial, limit)
-        })
+    let mut units = Systemd::new(base.limit_s);
+    let stopped = stopped(base, &mut units, &mut clock_us, |limit| {
+        released(base, &serial, limit)
     });
     match stopped {
         Ok(exit) => custody_exit(exit, &base.state, boot_id().as_deref(), no_iommu_allowed()),
@@ -1045,7 +1032,7 @@ fn run(command: fn(Var<'_>) -> i32) -> ! {
 
 #[test]
 #[ignore = "needs a cell: root, a bound EBS volume and the KESTRIKE_CELL_* variables of the usage text; start runs it as a unit"]
-fn owner() {
+pub(super) fn owner() {
     run(owner_command);
 }
 
