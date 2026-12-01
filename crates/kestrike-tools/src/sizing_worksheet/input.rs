@@ -1,0 +1,525 @@
+//! [`check_input`] holds one input of the sizing worksheet to the rules of its kind and returns the
+//! refusal of the first rule the input breaks.
+//!
+//! Four rules hold every input: its kind and keys, its unit, its `store` and `persisted` marks and
+//! its class. The rules of its kind follow them. `check_input` evaluates each conjunction from left
+//! to right and stops at its first false part. A value equals another by [`equal`], and a value is
+//! among a list's members by [`same`].
+
+use super::constants::{Constants, anchored, constant};
+use super::malformed;
+use crate::hit_gate::{Refusal, integer, positive};
+use crate::json::{Integer, Object, Value};
+use crate::measurement_frame::{CLASSES, HEADER, Sources, finite, repository_path, text};
+use crate::python::{equal, repr, same, str_of, type_name};
+use crate::text::{Text, text};
+
+/// The count units: an owner's value in one of them is a whole number from 0 to 2^64 − 1. A caller
+/// passes this set as the `counts` of [`check_input`].
+pub const COUNTS: [&str; 14] = [
+    "attachments",
+    "attempts",
+    "entries",
+    "extents",
+    "objects",
+    "ops",
+    "passes",
+    "recoveries",
+    "requests",
+    "shards",
+    "slots",
+    "suffixes",
+    "units",
+    "volumes",
+];
+
+/// The measurement frame's units, the units of [`COUNTS`] and `extents/object`, `mutations/s` and
+/// `requests/s`, in code point order, whatever `counts` a caller passes.
+const UNITS: [&str; 26] = [
+    "attachments",
+    "attempts",
+    "bytes",
+    "bytes/s",
+    "cpu-s",
+    "entries",
+    "extents",
+    "extents/object",
+    "gauge",
+    "lsn",
+    "mutations/s",
+    "objects",
+    "ops",
+    "ops/s",
+    "passes",
+    "ratio",
+    "recoveries",
+    "requests",
+    "requests/s",
+    "s",
+    "shards",
+    "slots",
+    "suffixes",
+    "units",
+    "us",
+    "volumes",
+];
+
+/// Each kind of input, in code point order, with the keys an input of the kind holds beside `kind`
+/// and `unit`.
+const INPUT_KEYS: [(&str, &[&str]); 6] = [
+    ("calibrated", &["term"]),
+    ("envelope", &[]),
+    ("handoff", &["draft", "owner"]),
+    ("measured", &["class", "field", "stratum"]),
+    ("owner", &["owner", "value"]),
+    ("structural", &["path", "symbol", "value"]),
+];
+
+/// The keys an input of any kind may hold.
+const OPTIONAL: [&str; 2] = ["persisted", "store"];
+
+/// The further keys an input of a kind may hold.
+const OPTIONAL_BY_KIND: [(&str, &[&str]); 3] = [
+    ("handoff", &["class"]),
+    ("measured", &["at", "evidence"]),
+    ("owner", &["class", "floor"]),
+];
+
+/// `check_input` returns `Ok(())` when `entry` keeps every rule of its kind, and otherwise the
+/// refusal of the first rule it breaks. `frame` is the frame record's document. The caller supplies
+/// the count units in `counts` and can pass [`COUNTS`].
+///
+/// The structural check calls [`anchored`] and [`constant`] with `sources` and `constants`, so the
+/// caller supplies both for the same root. That check can start Git, Cargo to build the lister, the
+/// lister, and the Python command for a path that ends in `.py`: the call is each child's only
+/// waiter until the call reaps the child, SIGCHLD stays at its default disposition or at a handler
+/// without `SA_NOCLDWAIT`, and SIGPIPE stays ignored until the call returns.
+///
+/// # Errors
+///
+/// A broken rule returns the refusal [`refused`] makes. `check_input` returns a fault for an array
+/// or an object as the input's `kind`, `unit`, `class`, `field`, `term` or a member of `evidence`;
+/// for a frame member a rule reads that is absent or of another type; for a `path` that
+/// [`repository_path`] refuses behind a passed anchor; and for a `symbol` with no word. The refusals
+/// and faults of [`anchored`] and [`constant`] pass through.
+pub fn check_input(
+    name: &Text,
+    entry: &Value,
+    frame: &Value,
+    sources: &mut Sources,
+    constants: &mut Constants,
+    counts: &[&str],
+) -> Result<(), Refusal> {
+    let kinds = INPUT_KEYS.map(|(kind, _)| kind);
+    let members = match entry {
+        Value::Object(members) => Some(members),
+        _ => None,
+    };
+    let kind = match members.and_then(|members| members.get("kind")) {
+        Some(kind) => among(name, "kind", kind, &kinds)?,
+        None => None,
+    };
+    let no_kind = || refused(text!("input ", name, " is no ", listed(&kinds), " input"));
+    let (Some(members), Some(kind)) = (members, kind) else {
+        return no_kind();
+    };
+    let own = keys_of(&INPUT_KEYS, kind);
+    let allowed = |key: &Text| {
+        ["kind", "unit"]
+            .iter()
+            .chain(own)
+            .chain(&OPTIONAL)
+            .chain(keys_of(&OPTIONAL_BY_KIND, kind))
+            .any(|allowed| *key == *allowed)
+    };
+    let held = ["kind", "unit"]
+        .iter()
+        .chain(own)
+        .all(|key| members.get(key).is_some());
+    if !(held && members.iter().all(|(key, _)| allowed(key))) {
+        return no_kind();
+    }
+    let input = Input { name, members };
+    let unit = input.key("unit")?;
+    if among(name, "unit", unit, &UNITS)?.is_none() {
+        return refused(text!(
+            "input ",
+            name,
+            " unit ",
+            repr(unit),
+            " is not one of ",
+            listed(&UNITS)
+        ));
+    }
+    if OPTIONAL.iter().any(|key| {
+        members
+            .get(key)
+            .is_some_and(|mark| *mark != Value::Bool(true))
+    }) {
+        return refused(text!(
+            "input ",
+            name,
+            " marks store or persisted with other than true"
+        ));
+    }
+    if let Some(class) = members.get("class")
+        && among(name, "class", class, &CLASSES.map(|(class, _)| class))?.is_none()
+    {
+        return refused(text!("input ", name, " names no frame class"));
+    }
+    match kind {
+        "structural" => structural(&input, sources, constants),
+        "envelope" => envelope(&input, frame),
+        "measured" => measured(&input, frame),
+        "calibrated" => calibrated(&input, frame),
+        "handoff" => handoff(&input),
+        _ => owner(&input, counts),
+    }
+}
+
+/// `refused` returns the refused-kind error that [`malformed`] makes from `message`.
+fn refused(message: Text) -> Result<(), Refusal> {
+    Err(malformed(&message))
+}
+
+/// `among` returns the member of `set` that `value` spells, or `None` for a value that spells none.
+///
+/// # Errors
+///
+/// `among` returns a fault when `value` is an array or an object.
+fn among(
+    name: &Text,
+    what: &str,
+    value: &Value,
+    set: &[&'static str],
+) -> Result<Option<&'static str>, Refusal> {
+    match value {
+        Value::Array(_) | Value::Object(_) => Err(Refusal::fault(text!(
+            "input ",
+            name,
+            " names its ",
+            what,
+            " by the ",
+            type_name(value),
+            " ",
+            repr(value)
+        ))),
+        Value::String(spelled) => Ok(set.iter().copied().find(|member| *spelled == *member)),
+        _ => Ok(None),
+    }
+}
+
+/// `listed` writes `names` as a list of texts in brackets, as [`repr`] writes an array.
+fn listed(names: &[&str]) -> String {
+    repr(&Value::Array(
+        names
+            .iter()
+            .map(|name| Value::String(Text::from(*name)))
+            .collect(),
+    ))
+}
+
+fn keys_of(table: &[(&str, &'static [&'static str])], kind: &str) -> &'static [&'static str] {
+    table
+        .iter()
+        .find(|(listed, _)| *listed == kind)
+        .map_or(&[], |(_, keys)| keys)
+}
+
+struct Input<'a> {
+    name: &'a Text,
+    members: &'a Object,
+}
+
+impl Input<'_> {
+    /// `key` returns the value stored under `key` in `self.members`.
+    ///
+    /// # Errors
+    ///
+    /// `key` returns a fault where the entry holds no member `key`.
+    fn key(&self, key: &str) -> Result<&Value, Refusal> {
+        self.members
+            .get(key)
+            .ok_or_else(|| Refusal::fault(text!("input ", self.name, " holds no member ", key)))
+    }
+
+    fn text(&self, key: &str) -> Result<bool, Refusal> {
+        Ok(text(self.key(key)?))
+    }
+}
+
+/// `object` returns the object that `container` holds under `key`.
+///
+/// # Errors
+///
+/// `object` returns a fault naming `what` where `container` is no object or holds no object under
+/// `key`.
+fn object<'v>(container: &'v Value, key: &str, what: &str) -> Result<&'v Object, Refusal> {
+    match container {
+        Value::Object(members) => match members.get(key) {
+            Some(Value::Object(found)) => Ok(found),
+            _ => Err(Refusal::fault(text!(what, " holds no object under ", key))),
+        },
+        _ => Err(Refusal::fault(text!(what, " is no object"))),
+    }
+}
+
+/// `term` returns `Some` when `key` is a text naming a frame term other than `null` in `table`.
+fn term<'v>(table: &'v Object, key: &Value) -> Option<&'v Value> {
+    let Value::String(key) = key else {
+        return None;
+    };
+    table.get_text(key).filter(|term| **term != Value::Null)
+}
+
+/// `member` returns the member `key` of the frame's term `term` named `name`.
+///
+/// # Errors
+///
+/// `member` returns a fault where `term` is no object or holds no member `key`.
+fn member<'v>(term: &'v Value, name: &Value, key: &str) -> Result<&'v Value, Refusal> {
+    match term {
+        Value::Object(members) => members.get(key),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        Refusal::fault(text!(
+            "the frame's term ",
+            repr(name),
+            " holds no member ",
+            key
+        ))
+    })
+}
+
+fn structural(
+    input: &Input<'_>,
+    sources: &mut Sources,
+    constants: &mut Constants,
+) -> Result<(), Refusal> {
+    let name = input.name;
+    let value = input.key("value")?;
+    if !(positive(value) && input.text("path")? && input.text("symbol")?) {
+        return refused(text!(
+            "structural input ",
+            name,
+            " has no positive value, path or symbol"
+        ));
+    }
+    let (Value::String(path), Value::String(symbol)) = (input.key("path")?, input.key("symbol")?)
+    else {
+        return Err(Refusal::fault(text!(
+            "structural input ",
+            name,
+            " names its anchor by no texts"
+        )));
+    };
+    if let Some(problem) = anchored(sources, constants, path, symbol)? {
+        return refused(text!("structural input ", name, ": ", problem));
+    }
+    let target = repository_path(sources.root(), path)
+        .map_err(|problem| Refusal::fault(text!("structural input ", name, ": ", problem)))?;
+    let Some(word) = symbol.split().pop() else {
+        return Err(Refusal::fault(text!(
+            "structural input ",
+            name,
+            " names a symbol of no word"
+        )));
+    };
+    let found = constant(
+        sources,
+        constants,
+        &Text::from_os(target.as_os_str()),
+        &word,
+    )?;
+    let declared = found.map(|found| found.to_string());
+    // The decimal digits of a `u128` are an integer of the JSON model.
+    let matched = declared.as_ref().is_some_and(|digits| {
+        let integer = Integer::from_digits(false, digits).expect("a u128 is decimal digits");
+        equal(value, &Value::Integer(integer))
+    });
+    if matched {
+        return Ok(());
+    }
+    refused(text!(
+        "structural input ",
+        name,
+        " records ",
+        str_of(value),
+        ", but ",
+        path,
+        " declares ",
+        word,
+        " as ",
+        declared.as_deref().unwrap_or("no integer constant")
+    ))
+}
+
+fn envelope(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
+    if object(frame, "envelope", "the frame")?
+        .get_text(input.name)
+        .is_some()
+    {
+        return Ok(());
+    }
+    refused(text!(
+        "envelope input ",
+        input.name,
+        " is no key of the frame's envelope"
+    ))
+}
+
+fn measured(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
+    let name = input.name;
+    let (fields, stages) = (
+        object(frame, "fields", "the frame")?,
+        object(frame, "stages", "the frame")?,
+    );
+    let field = input.key("field")?;
+    among(name, "field", field, &[])?;
+    let unit = input.key("unit")?;
+    let found = term(stages, field).or_else(|| term(fields, field));
+    let mut held = false;
+    if let Some(found) = found
+        && equal(member(found, field, "unit")?, unit)
+        && input.text("stratum")?
+    {
+        let comparison = object(frame, "comparison", "the frame")?;
+        let Some(Value::Object(classes)) = comparison.get("row_classes") else {
+            return Err(Refusal::fault(Text::from(
+                "the frame's comparison holds no object under row_classes",
+            )));
+        };
+        let class = input.key("class")?;
+        held = match field {
+            Value::String(field) => match classes.get_text(field) {
+                Some(Value::Array(listed)) => listed.iter().any(|listed| same(listed, class)),
+                Some(_) => {
+                    return Err(Refusal::fault(text!(
+                        "the frame's row classes of ",
+                        field,
+                        " are no list"
+                    )));
+                }
+                None => among(name, "class", class, &CLASSES.map(|(class, _)| class))?.is_some(),
+            },
+            _ => false,
+        };
+    }
+    let Some(found) = found.filter(|_| held) else {
+        return refused(text!(
+            "measured input ",
+            name,
+            " is no frame field of its unit, class and stratum"
+        ));
+    };
+    let Value::Array(field_kinds) = member(found, field, "evidence")? else {
+        return Err(Refusal::fault(text!(
+            "the frame's term ",
+            repr(field),
+            " lists no evidence"
+        )));
+    };
+    let kinds = match input.members.get("evidence") {
+        Some(Value::Array(kinds)) => Some(kinds),
+        Some(_) => None,
+        None => Some(field_kinds),
+    };
+    let admitted = match kinds {
+        Some(kinds) if !kinds.is_empty() => {
+            for kind in kinds.iter().chain(field_kinds) {
+                among(name, "evidence kind", kind, &[])?;
+            }
+            kinds
+                .iter()
+                .all(|kind| field_kinds.iter().any(|listed| same(listed, kind)))
+        }
+        _ => false,
+    };
+    let Some(kinds) = kinds.filter(|_| admitted) else {
+        return refused(text!(
+            "measured input ",
+            name,
+            " admits evidence kinds outside its field's"
+        ));
+    };
+    let at = match input.members.get("at") {
+        None => Some(&Object::new()),
+        Some(Value::Object(at)) => Some(at),
+        Some(_) => None,
+    };
+    let headed = |key: &Text| {
+        let Value::Object(header) = &*HEADER else {
+            return false;
+        };
+        match header.get_text(key) {
+            Some(Value::Array(listed)) => kinds
+                .iter()
+                .all(|kind| listed.iter().any(|listed| same(listed, kind))),
+            _ => false,
+        }
+    };
+    let kept = at.is_some_and(|at| {
+        at.iter()
+            .all(|(_, value)| matches!(value, Value::String(_)))
+            && at.iter().all(|(key, _)| headed(key))
+    });
+    if kept {
+        return Ok(());
+    }
+    refused(text!(
+        "measured input ",
+        name,
+        " holds `at` keys outside the frame header of its evidence kinds"
+    ))
+}
+
+fn calibrated(input: &Input<'_>, frame: &Value) -> Result<(), Refusal> {
+    let calibration = object(frame, "calibration", "the frame")?;
+    let key = input.key("term")?;
+    among(input.name, "term", key, &[])?;
+    if let Some(found) = term(calibration, key)
+        && equal(member(found, key, "unit")?, input.key("unit")?)
+    {
+        return Ok(());
+    }
+    refused(text!(
+        "calibrated input ",
+        input.name,
+        " is no C2 term of its unit"
+    ))
+}
+
+fn handoff(input: &Input<'_>) -> Result<(), Refusal> {
+    if input.text("owner")? && input.text("draft")? {
+        return Ok(());
+    }
+    refused(text!(
+        "handoff input ",
+        input.name,
+        " names no owner or draft"
+    ))
+}
+
+fn owner(input: &Input<'_>, counts: &[&str]) -> Result<(), Refusal> {
+    let value = input.key("value")?;
+    let counted = matches!(input.key("unit")?, Value::String(unit) if counts.iter().any(|count| *unit == *count));
+    let number = if counted {
+        integer(value, None, None)
+    } else {
+        finite(value, true).is_some()
+    };
+    if input.text("owner")? && (*value == Value::Null || number) {
+        return Ok(());
+    }
+    refused(text!(
+        "owner input ",
+        input.name,
+        " names no owner or holds a value that is no finite non-negative number, a whole one in a \
+         count unit"
+    ))
+}
+
+#[cfg(test)]
+#[path = "input_tests.rs"]
+mod tests;

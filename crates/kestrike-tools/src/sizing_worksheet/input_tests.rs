@@ -1,0 +1,561 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use super::{COUNTS, INPUT_KEYS, OPTIONAL, OPTIONAL_BY_KIND, UNITS, check_input};
+use crate::hit_gate::{Kind, Refusal};
+use crate::json::{self, Object, Value};
+use crate::measurement_frame::edits_support::apply;
+use crate::measurement_frame::replay::replay;
+use crate::measurement_frame::test_support::{items, members};
+use crate::measurement_frame::tracked_tree::{repository, sources, starts};
+use crate::measurement_frame::{Sources, UNITS as FRAME_UNITS};
+use crate::paths::tests::Scratch;
+use crate::sizing_worksheet::Constants;
+use crate::text::Text;
+
+/// `checked` returns the document whose first member `recorded` names the commit of 40 hexadecimal
+/// digits, the interpreter's release and the commands that recorded it, and an error otherwise.
+fn checked(document: Value) -> Result<Object, String> {
+    let Value::Object(document) = document else {
+        return Err("the recorded document is no object".to_owned());
+    };
+    let recorded = match document.iter().next() {
+        Some((first, Value::Object(recorded))) if *first == "recorded" => recorded.clone(),
+        _ => Object::new(),
+    };
+    let commit = |value: &Value| {
+        matches!(value, Value::String(commit) if commit.len() == 40
+            && commit.to_str().is_some_and(|commit| commit.bytes().all(|byte| byte.is_ascii_hexdigit())))
+    };
+    let filled = |value: &Value| matches!(value, Value::String(text) if !text.is_empty());
+    let commands = |value: &Value| matches!(value, Value::Array(commands) if !commands.is_empty() && commands.iter().all(filled));
+    for (key, held) in [
+        ("commit", recorded.get("commit").is_some_and(commit)),
+        ("python", recorded.get("python").is_some_and(filled)),
+        ("commands", recorded.get("commands").is_some_and(commands)),
+    ] {
+        if !held {
+            return Err(format!(
+                "the recorded document's first member names no {key}"
+            ));
+        }
+    }
+    Ok(document)
+}
+
+static DOCUMENT: LazyLock<Object> = LazyLock::new(|| {
+    let document = json::parse_unique(include_str!("input_recorded.json"))
+        .expect("the recorded document is JSON");
+    checked(document).unwrap_or_else(|problem| panic!("{problem}"))
+});
+
+fn word(value: &Value) -> &str {
+    match value {
+        Value::String(text) => text.to_str().expect("a recorded text is UTF-8"),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+fn rows() -> impl Iterator<Item = &'static Object> {
+    items(DOCUMENT.get("rows").expect("the document holds its rows"))
+        .iter()
+        .map(members)
+}
+
+fn row(name: &str) -> &'static Object {
+    rows()
+        .find(|row| word(row.get("name").expect("a row is named")) == name)
+        .unwrap_or_else(|| panic!("the recorded rows hold {name}"))
+}
+
+/// `Call` holds the arguments after a row's edits. A row's `rename` overrides the input's `name`,
+/// and a row without `counts` takes [`COUNTS`].
+struct Call {
+    name: Text,
+    entry: Value,
+    frame: Value,
+    counts: Vec<String>,
+}
+
+fn call(row: &Object) -> Call {
+    let input = members(
+        members(
+            DOCUMENT
+                .get("inputs")
+                .expect("the document holds its inputs"),
+        )
+        .get(word(row.get("input").expect("a row names its input")))
+        .expect("the inputs hold the row's input"),
+    );
+    let name = row
+        .get("rename")
+        .unwrap_or_else(|| input.get("name").expect("an input is named"));
+    let mut entry = input
+        .get("entry")
+        .expect("an input holds its entry")
+        .clone();
+    apply(
+        &mut entry,
+        row.get("entry").expect("a row holds its entry's edits"),
+    );
+    let mut frame = DOCUMENT
+        .get("frame")
+        .expect("the document holds the frame")
+        .clone();
+    if let Some(edits) = row.get("frame") {
+        apply(&mut frame, edits);
+    }
+    let counts = match row.get("counts") {
+        Some(counts) => items(counts)
+            .iter()
+            .map(|count| word(count).to_owned())
+            .collect(),
+        None => COUNTS.iter().map(|count| (*count).to_owned()).collect(),
+    };
+    Call {
+        name: Text::from(word(name)),
+        entry,
+        frame,
+        counts,
+    }
+}
+
+/// `Planted` holds the recorded tree in a scratch repository and keeps the replaying lister's
+/// stand-ins in a scratch directory of their own, with the recorded replies under `rust/`.
+struct Planted {
+    _tree: Scratch,
+    _stand_ins: Scratch,
+    root: PathBuf,
+    cargo: PathBuf,
+    log: PathBuf,
+}
+
+fn planted() -> Planted {
+    let files: Vec<(&str, &[u8])> =
+        items(DOCUMENT.get("files").expect("the document holds its files"))
+            .iter()
+            .map(|pair| match items(pair) {
+                [path, text] => (word(path), word(text).as_bytes()),
+                other => panic!("a file is a path and a text, not {other:?}"),
+            })
+            .collect();
+    let tree = repository("input", &files);
+    let root = tree.0.clone();
+    let stand_ins = Scratch::new("input-lister");
+    let cargo = replay(&stand_ins.0);
+    let replies = stand_ins.0.join("rust");
+    for (member, suffix) in [("replies", ""), ("refused", ".refused")] {
+        for (digest, reply) in members(
+            DOCUMENT
+                .get(member)
+                .expect("the document holds its replies"),
+        )
+        .iter()
+        {
+            let digest = digest.to_string();
+            assert!(
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| b"0123456789abcdef".contains(&byte)),
+                "a reply stands under a SHA-256 digest, not {digest:?}"
+            );
+            fs::write(replies.join(format!("{digest}{suffix}")), word(reply))
+                .expect("the reply is written");
+        }
+    }
+    Planted {
+        _tree: tree,
+        _stand_ins: stand_ins,
+        root,
+        cargo,
+        log: replies.join("listed.log"),
+    }
+}
+
+impl Planted {
+    fn sources(&self) -> Sources {
+        sources(&self.root).with_cargo(self.cargo.clone().into())
+    }
+
+    /// `answer` returns the library's answer to `call` in the form the recorder writes the
+    /// script's: `null` for a passed input, and an object naming a refusal's sentence or a fault's.
+    fn answer(&self, sources: &mut Sources, call: &Call) -> Value {
+        let counts: Vec<&str> = call.counts.iter().map(String::as_str).collect();
+        let mut constants = Constants::new();
+        match check_input(
+            &call.name,
+            &call.entry,
+            &call.frame,
+            sources,
+            &mut constants,
+            &counts,
+        ) {
+            Ok(()) => Value::Null,
+            Err(refusal) => self.refusal(&refusal),
+        }
+    }
+
+    fn refusal(&self, refusal: &Refusal) -> Value {
+        let root = Text::from_os(self.root.as_os_str());
+        let shown = Value::String(refusal.sentence().replace(&root, &Text::from("<root>")));
+        let mut answer = Object::new();
+        match refusal.kind() {
+            Kind::Refused => answer.insert("refused", shown),
+            Kind::Fault => answer.insert("fault", shown),
+        }
+        Value::Object(answer)
+    }
+}
+
+/// `expected` returns the recorded `script` answer unless the row supplies `library`. When
+/// `library` is present, `expected` requires a non-empty text in `differs` and asserts that the
+/// JSON dumps of `library` and `script` differ. A `script` that raised requires `library`.
+fn expected(row: &Object) -> &Value {
+    let script = row
+        .get("script")
+        .expect("each row holds the script's answer");
+    match row.get("library") {
+        None => {
+            assert!(
+                !matches!(script, Value::Object(raised) if raised.get("raises").is_some()),
+                "a row whose script raises states the library's fault: {row:?}"
+            );
+            script
+        }
+        Some(library) => {
+            assert!(
+                matches!(row.get("differs"), Some(Value::String(named)) if !named.is_empty()),
+                "a library answer names its difference"
+            );
+            assert_ne!(json::dump(library), json::dump(script), "{row:?}");
+            library
+        }
+    }
+}
+
+/// `cut` returns the JSON dump of `answer` when `upto` is `None` or `answer` is no object, and
+/// otherwise the prefix of its `refused` sentence through the first `upto`.
+fn cut(answer: &Value, upto: Option<&str>) -> String {
+    let (Some(upto), Value::Object(refused)) = (upto, answer) else {
+        return json::dump(answer);
+    };
+    let sentence = word(
+        refused
+            .get("refused")
+            .expect("a row cut through upto is refused"),
+    );
+    let end = sentence
+        .find(upto)
+        .unwrap_or_else(|| panic!("{sentence:?} holds {upto:?}"));
+    sentence[..end + upto.len()].to_owned()
+}
+
+/// `answers` plants the recorded tree and asserts, for each row of `case`, that the library's
+/// answer equals [`expected`] through [`cut`] with the row's `upto`. It returns the count of the
+/// case's rows.
+fn answers(case: &str) -> usize {
+    let planted = planted();
+    let mut sources = planted.sources();
+    let mut count = 0;
+    for row in rows().filter(|row| word(row.get("case").expect("a row names its case")) == case) {
+        let upto = row.get("upto").map(word);
+        let found = planted.answer(&mut sources, &call(row));
+        assert_eq!(cut(&found, upto), cut(expected(row), upto), "{row:?}");
+        count += 1;
+    }
+    assert!(count > 0, "{case} holds a row");
+    count
+}
+
+/// `differences` counts the top-level members in which the entries and the frames of two calls
+/// differ, plus one for a differing name and one for differing count units. Two entries that are
+/// not both objects add one where they differ.
+fn differences(left: &Call, right: &Call) -> usize {
+    let apart = |left: &Value, right: &Value| match (left, right) {
+        (Value::Object(left), Value::Object(right)) => {
+            let keys: Vec<&Text> = left
+                .iter()
+                .chain(right.iter())
+                .map(|(key, _)| key)
+                .collect();
+            let mut seen: Vec<&Text> = Vec::new();
+            keys.into_iter()
+                .filter(|key| {
+                    let fresh = !seen.contains(key);
+                    seen.push(key);
+                    fresh && left.get_text(key) != right.get_text(key)
+                })
+                .count()
+        }
+        (left, right) => usize::from(left != right),
+    };
+    apart(&left.entry, &right.entry)
+        + apart(&left.frame, &right.frame)
+        + usize::from(left.name != right.name)
+        + usize::from(left.counts != right.counts)
+}
+
+/// A control that passes and differs from `row` in one member shows that the row's refusal comes
+/// from that member.
+fn beside(row: &Object) -> &'static Object {
+    let control = self::row(word(row.get("beside").expect("the row names its control")));
+    assert_eq!(
+        expected(control),
+        &Value::Null,
+        "the control passes: {control:?}"
+    );
+    assert_ne!(expected(row), &Value::Null, "the row refuses: {row:?}");
+    assert_eq!(
+        differences(&call(row), &call(control)),
+        1,
+        "{row:?} beside {control:?}"
+    );
+    control
+}
+
+const CASES: [&str; 14] = [
+    "a_frame_without_a_member_a_rule_reads_is_a_fault",
+    "a_looked_up_array_or_object_is_a_fault",
+    "calibrated_rule_refuses_a_term_of_another_unit",
+    "each_kind_passes",
+    "envelope_rule_refuses_a_name_outside_the_envelope",
+    "handoff_rule_refuses_an_empty_owner_or_draft",
+    "measured_rules_refuse_alone_and_in_order",
+    "owner_rule_takes_a_whole_count_or_a_finite_number",
+    "rule_four_refuses_a_class_outside_the_frame",
+    "rule_one_refuses_each_kind_alone",
+    "rule_three_refuses_a_mark_other_than_true",
+    "rule_two_refuses_a_unit_outside_the_set",
+    "structural_rules_refuse_alone_and_in_order",
+    "the_four_common_rules_refuse_in_order",
+];
+
+#[test]
+fn every_recorded_row_belongs_to_a_case_of_this_file() {
+    let mut named: Vec<&str> = rows()
+        .map(|row| word(row.get("case").expect("a row names its case")))
+        .collect();
+    named.sort_unstable();
+    named.dedup();
+    assert_eq!(named, CASES);
+}
+
+#[test]
+fn each_kind_passes() {
+    answers("each_kind_passes");
+}
+
+/// A required key absent, an optional key of another kind, an entry that is no object, and a `kind`
+/// of `true`, `1`, `null` or an unknown text each give the first rule's sentence, which lists the
+/// six kinds in code point order.
+#[test]
+fn rule_one_refuses_each_kind_alone() {
+    answers("rule_one_refuses_each_kind_alone");
+}
+
+/// A unit outside the twenty-six gives the second rule's sentence, which writes the unit as
+/// `repr` writes it: `5`, `2.5`, `True`, `None`, a text in double quotes where it holds a single
+/// quote alone, and a control character escaped.
+#[test]
+fn rule_two_refuses_a_unit_outside_the_set() {
+    answers("rule_two_refuses_a_unit_outside_the_set");
+}
+
+#[test]
+fn rule_three_refuses_a_mark_other_than_true() {
+    answers("rule_three_refuses_a_mark_other_than_true");
+}
+
+#[test]
+fn rule_four_refuses_a_class_outside_the_frame() {
+    answers("rule_four_refuses_a_class_outside_the_frame");
+}
+
+#[test]
+fn the_four_common_rules_refuse_in_order() {
+    answers("the_four_common_rules_refuse_in_order");
+}
+
+#[test]
+fn structural_rules_refuse_alone_and_in_order() {
+    answers("structural_rules_refuse_alone_and_in_order");
+}
+
+#[test]
+fn envelope_rule_refuses_a_name_outside_the_envelope() {
+    answers("envelope_rule_refuses_a_name_outside_the_envelope");
+}
+
+#[test]
+fn measured_rules_refuse_alone_and_in_order() {
+    answers("measured_rules_refuse_alone_and_in_order");
+}
+
+#[test]
+fn calibrated_rule_refuses_a_term_of_another_unit() {
+    answers("calibrated_rule_refuses_a_term_of_another_unit");
+}
+
+#[test]
+fn handoff_rule_refuses_an_empty_owner_or_draft() {
+    answers("handoff_rule_refuses_an_empty_owner_or_draft");
+}
+
+#[test]
+fn owner_rule_takes_a_whole_count_or_a_finite_number() {
+    answers("owner_rule_takes_a_whole_count_or_a_finite_number");
+}
+
+#[test]
+fn a_looked_up_array_or_object_is_a_fault() {
+    answers("a_looked_up_array_or_object_is_a_fault");
+}
+
+#[test]
+fn a_frame_without_a_member_a_rule_reads_is_a_fault() {
+    answers("a_frame_without_a_member_a_rule_reads_is_a_fault");
+}
+
+#[test]
+fn every_row_that_names_a_control_differs_from_it_in_one_member() {
+    let named: Vec<&Object> = rows().filter(|row| row.get("beside").is_some()).collect();
+    for row in &named {
+        beside(row);
+    }
+    assert!(named.len() > 100, "the rows name their controls");
+}
+
+/// Each pair holds a fragment of one rule's refusal and the name of the row that breaks that rule
+/// alone beside a passing control.
+const ALONE: [(&str, &str); 14] = [
+    (
+        " is no ['calibrated', 'envelope', 'handoff', 'measured', 'owner', 'structural'] input",
+        "structural without path",
+    ),
+    (" is not one of ['attachments',", "an unknown unit"),
+    (
+        " marks store or persisted with other than true",
+        "store false",
+    ),
+    (" names no frame class", "an unknown class"),
+    (" has no positive value, path or symbol", "value 0"),
+    (
+        "structural input page: crate/src/lib.rs declares no 'pub const MISSING'",
+        "symbol undeclared",
+    ),
+    (
+        " records 4097, but crate/src/lib.rs declares PAGE as 4096",
+        "value one above",
+    ),
+    (
+        " is no key of the frame's envelope",
+        "an envelope name outside",
+    ),
+    (
+        " is no frame field of its unit, class and stratum",
+        "a class outside the field's row classes",
+    ),
+    (
+        " admits evidence kinds outside its field's",
+        "evidence outside the term's",
+    ),
+    (
+        " holds `at` keys outside the frame header of its evidence kinds",
+        "an at key without the evidence kind",
+    ),
+    (" is no C2 term of its unit", "a term of another unit"),
+    (" names no owner or draft", "a draft empty"),
+    (
+        " names no owner or holds a value that is no finite non-negative number",
+        "a count of -1",
+    ),
+];
+
+#[test]
+fn each_of_the_fourteen_rules_fires_alone_beside_a_control() {
+    let planted = planted();
+    let mut sources = planted.sources();
+    for (sentence, name) in ALONE {
+        let row = row(name);
+        let control = beside(row);
+        let found = planted.answer(&mut sources, &call(row));
+        let Value::Object(refused) = &found else {
+            panic!("{name} is refused, not {found:?}");
+        };
+        let said = word(refused.get("refused").expect("the row is refused"));
+        assert!(said.contains(sentence), "{name}: {said:?}");
+        for (other, _) in ALONE.iter().filter(|(other, _)| *other != sentence) {
+            assert!(!said.contains(other), "{name} breaks one rule: {said:?}");
+        }
+        assert_eq!(
+            planted.answer(&mut sources, &call(control)),
+            Value::Null,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_value_refused_ahead_of_the_anchor_lists_no_source_beside_its_control() {
+    let planted = planted();
+    let mut sources = planted.sources();
+    let row = row("value 0");
+    let control = beside(row);
+    assert_ne!(planted.answer(&mut sources, &call(row)), Value::Null);
+    assert_eq!(
+        starts(&planted.log).len(),
+        0,
+        "the refused value lists no source"
+    );
+    assert_eq!(planted.answer(&mut sources, &call(control)), Value::Null);
+    assert_eq!(
+        starts(&planted.log).len(),
+        1,
+        "the control lists its source once"
+    );
+}
+
+#[test]
+fn the_sets_stand_in_code_point_order_and_the_units_join_the_frame_and_the_counts() {
+    let ordered = |names: &[&str]| names.windows(2).all(|pair| pair[0] < pair[1]);
+    assert!(ordered(&COUNTS) && ordered(&UNITS) && ordered(&OPTIONAL));
+    assert!(ordered(&INPUT_KEYS.map(|(kind, _)| kind)));
+    assert!(INPUT_KEYS.iter().all(|(_, keys)| ordered(keys)));
+    assert!(ordered(&OPTIONAL_BY_KIND.map(|(kind, _)| kind)));
+    assert!(OPTIONAL_BY_KIND.iter().all(|(_, keys)| ordered(keys)));
+    let mut joined: Vec<&str> = FRAME_UNITS
+        .iter()
+        .chain(&COUNTS)
+        .chain(&["extents/object", "mutations/s", "requests/s"])
+        .copied()
+        .collect();
+    joined.sort_unstable();
+    joined.dedup();
+    assert_eq!(joined, UNITS);
+}
+
+#[test]
+fn a_document_without_its_recorder_is_refused_beside_the_recorded_one() {
+    let recorded = json::parse_unique(include_str!("input_recorded.json")).expect("JSON");
+    assert!(checked(recorded.clone()).is_ok());
+    let Value::Object(mut document) = recorded else {
+        panic!("the recorded document is an object");
+    };
+    for key in ["commit", "python", "commands"] {
+        let mut stripped = document.clone();
+        let Some(Value::Object(fields)) = stripped.get_mut("recorded") else {
+            panic!("the document records its recorder");
+        };
+        fields.remove(key);
+        assert_eq!(
+            checked(Value::Object(stripped)),
+            Err(format!(
+                "the recorded document's first member names no {key}"
+            ))
+        );
+    }
+    document.remove("recorded");
+    assert!(checked(Value::Object(document)).is_err());
+}
