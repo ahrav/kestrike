@@ -226,7 +226,16 @@ impl FormatSet {
             Family::HostRecord => Versions::one(record::VERSION),
             Family::Activation => Versions::one(version(crate::storage::activation::VERSION)),
             Family::RecordHeader => Versions::one(crate::storage::RECORD_HEADER_VERSION),
-            Family::RecoveryBlock => Versions::one(version(crate::storage::RECOVERY_BLOCK_VERSION)),
+            Family::RecoveryBlock => Versions {
+                reads: (
+                    version(crate::storage::RECOVERY_BLOCK_VERSION),
+                    version(crate::storage::RECOVERY_SEALED_VERSION),
+                ),
+                writes: (
+                    version(crate::storage::RECOVERY_BLOCK_VERSION),
+                    version(crate::storage::RECOVERY_BLOCK_VERSION),
+                ),
+            },
             Family::Watermark => Versions::one(version(crate::storage::store::WATERMARK_FORMAT)),
             Family::Assignment => Versions::one(assignment::VERSION),
             Family::Frame => Versions::one(version(crate::net::VERSION)),

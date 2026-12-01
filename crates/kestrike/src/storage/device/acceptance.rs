@@ -20,18 +20,18 @@
 //!   reads [`Observation::Undecodable`] with its [`IdentifyMalformed`], and
 //!   S4 reads nothing at attach.
 //! - The verdict is the judgment of the one mechanism [`mechanism`] gives
-//!   the kind for the supply, subject to the floor when the supply is S2
+//!   the kind for the supply, subject to the sealed rule when the supply is S2
 //!   and the kind is `nvme` or `hdd`. A kind with none reads
 //!   [`SupplyRefusal::NoMechanism`]; a mechanism that refuses reads its
 //!   refusal; an accepting mechanism reads its [`Mechanism`] code. The
 //!   table selects a mechanism for each kind and supply, and the verdict
-//!   rules apply the S2 floor.
-//! - The S2 floor: on `nvme` and `hdd`, S2 requires a derived unit of at
-//!   least [`UNIT_BYTES`] bytes, the metadata layout's transfer unit and
-//!   the smallest unit it tiles. For a smaller derived unit, S2 records
-//!   [`SupplyRefusal::NoMechanism`], so the driver's attach ends at the
-//!   record. On `ebs` the record accepts every derived unit, and the
-//!   volume's attach refuses a unit below the layout's transfer unit.
+//!   rules apply the sealed rule.
+//! - The sealed rule: on `nvme` and `hdd`, an accepted S2 whose derived unit
+//!   is below [`UNIT_BYTES`] bytes, the metadata layout's transfer unit,
+//!   reads [`Mechanism::Sealed`], for which
+//!   [`DeviceAcceptance::block_write`] returns `Sealed`. On `ebs` S2 reads
+//!   its table mechanism for every derived unit, and the volume's attach
+//!   refuses a unit below the layout's transfer unit.
 //! - On a kind whose S1 or S2 has a mechanism, both slots take their
 //!   verdicts from one call of [`PersistenceProfile::derive`] over the facts
 //!   the volume later reads.
@@ -41,7 +41,7 @@
 
 use std::fmt;
 
-use super::identify::{AttachFacts, IdentifyFacts, IdentifyMalformed};
+use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use crate::bind::{DeviceKind, format_pci};
 use crate::storage::recovery::UNIT_BYTES;
@@ -80,27 +80,27 @@ pub enum Mechanism {
     /// S2: the atomic unit the Identify data reports, as the persistence
     /// profile derives it.
     IdentifyAtomicUnit,
+    /// S2 on `nvme` and `hdd` whose derived unit is below [`UNIT_BYTES`]
+    /// bytes; [`DeviceAcceptance::block_write`] returns [`BlockWrite::Sealed`]
+    /// for this verdict.
+    Sealed,
     /// S3: NVMe reservations under extended host identifiers.
     NvmeReservations,
+    /// S3: exactly one host can reach the device.
+    SingleReach,
     /// S4: the control plane's listing of the volume.
     ControlPlaneListing,
 }
 
-impl Mechanism {
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::CompletionWithoutVolatileCache => "completion-without-volatile-cache",
-            Self::IdentifyAtomicUnit => "identify-atomic-unit",
-            Self::NvmeReservations => "nvme-reservations",
-            Self::ControlPlaneListing => "control-plane-listing",
-        }
-    }
+const REACH_FACTS: &str =
+    "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
 
+impl Mechanism {
     pub const fn supply(self) -> Supply {
         match self {
             Self::CompletionWithoutVolatileCache => Supply::Durable,
-            Self::IdentifyAtomicUnit => Supply::Atomic,
-            Self::NvmeReservations => Supply::Ownership,
+            Self::IdentifyAtomicUnit | Self::Sealed => Supply::Atomic,
+            Self::NvmeReservations | Self::SingleReach => Supply::Ownership,
             Self::ControlPlaneListing => Supply::Loss,
         }
     }
@@ -111,9 +111,9 @@ impl Mechanism {
                 Self::CompletionWithoutVolatileCache,
                 Some(refusal @ DeriveRefusal::Ineligible(_)),
             )
-            | (Self::IdentifyAtomicUnit, Some(refusal)) => Some(refusal),
-            (Self::CompletionWithoutVolatileCache | Self::IdentifyAtomicUnit, _)
-            | (Self::NvmeReservations | Self::ControlPlaneListing, _) => None,
+            | (Self::IdentifyAtomicUnit | Self::Sealed, Some(refusal)) => Some(refusal),
+            (Self::CompletionWithoutVolatileCache | Self::IdentifyAtomicUnit | Self::Sealed, _)
+            | (Self::NvmeReservations | Self::SingleReach | Self::ControlPlaneListing, _) => None,
         };
         match refused {
             Some(refusal) => SupplyVerdict::Refused(SupplyRefusal::Derive(refusal)),
@@ -125,9 +125,7 @@ impl Mechanism {
 /// Why a supply is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupplyRefusal {
-    /// [`mechanism`] returns `None` for the kind and supply, or, on `nvme`
-    /// and `hdd`, S2's derived unit is below 4,096 bytes, the metadata
-    /// layout's transfer unit.
+    /// [`mechanism`] returns `None` for the kind and supply.
     NoMechanism,
     /// The persistence profile's derivation refused.
     Derive(DeriveRefusal),
@@ -143,11 +141,8 @@ pub enum SupplyVerdict {
 impl fmt::Display for SupplyVerdict {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Accepted(mechanism) => f.write_str(mechanism.code()),
-            Self::Refused(SupplyRefusal::NoMechanism) => f.write_str("no-mechanism"),
-            Self::Refused(SupplyRefusal::Derive(refusal)) => {
-                write!(f, "derive refusal={refusal}")
-            }
+            Self::Accepted(mechanism) => write!(f, "Mechanism::{mechanism:?}"),
+            Self::Refused(refusal) => crate::storage::OpenReason::Supply(*refusal).fmt(f),
         }
     }
 }
@@ -251,7 +246,7 @@ impl AcceptedIdentity {
 }
 
 /// Each kind's mechanism for S1 to S4, indexed by [`Supply::index`].
-const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
+fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
     match kind {
         DeviceKind::Ebs => [
             Some(Mechanism::CompletionWithoutVolatileCache),
@@ -262,14 +257,59 @@ const fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
         DeviceKind::Nvme | DeviceKind::Hdd => [
             Some(Mechanism::CompletionWithoutVolatileCache),
             Some(Mechanism::IdentifyAtomicUnit),
-            None,
-            None,
+            Some(Mechanism::SingleReach),
+            (assumed(kind)).then_some(Mechanism::ControlPlaneListing),
         ],
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ASSUMED: std::cell::Cell<Option<DeviceKind>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn assumed(kind: DeviceKind) -> bool {
+    ASSUMED.get() == Some(kind)
+}
+
+#[cfg(not(test))]
+const fn assumed(_: DeviceKind) -> bool {
+    false
+}
+
+/// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
+    Assumed(ASSUMED.replace(Some(kind)), std::marker::PhantomData)
+}
+
+/// `Assumed` restores the selection its thread held before the call, on drop. The guard stays on that thread.
+#[cfg(test)]
+pub(crate) struct Assumed(Option<DeviceKind>, std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl Drop for Assumed {
+    fn drop(&mut self) {
+        ASSUMED.set(self.0);
+    }
+}
+
+/// If [`Assumed`] implements `Send`, two `AmbiguousIfSend` implementations apply and the lookup becomes ambiguous.
+#[cfg(test)]
+const _: () = {
+    trait AmbiguousIfSend<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+    let _ = <Assumed as AmbiguousIfSend<_>>::item;
+};
+
 /// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
-/// record's S2 verdict also applies the S2 floor.
+/// record's S2 verdict reads [`Mechanism::Sealed`] in its place for a derived
+/// unit below [`UNIT_BYTES`] bytes.
 pub(super) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
 }
@@ -278,14 +318,15 @@ pub(super) fn attaches_row(row: [Option<Mechanism>; 4]) -> bool {
     row.iter().all(Option::is_some)
 }
 
-/// The smallest derived unit in bytes that S2's mechanism accepts on `kind`:
-/// [`UNIT_BYTES`] on `nvme` and `hdd`, the smallest unit the metadata layout
-/// tiles. On `ebs` S2 accepts every derived unit, and the volume's attach
-/// reports a metadata layout refusal for units below [`UNIT_BYTES`].
-const fn atomic_floor(kind: DeviceKind) -> Option<u64> {
+/// The S2 mechanism of `kind` for a derived unit below [`UNIT_BYTES`] bytes,
+/// in place of the table's: [`Mechanism::Sealed`] on `nvme` and `hdd`, and
+/// `None` on `ebs`, whose S2 keeps the table's mechanism for every unit and
+/// whose volume attach reports a metadata layout refusal for units below
+/// [`UNIT_BYTES`].
+const fn below_unit(kind: DeviceKind) -> Option<Mechanism> {
     match kind {
         DeviceKind::Ebs => None,
-        DeviceKind::Nvme | DeviceKind::Hdd => Some(UNIT_BYTES),
+        DeviceKind::Nvme | DeviceKind::Hdd => Some(Mechanism::Sealed),
     }
 }
 
@@ -330,6 +371,20 @@ impl DeviceAcceptance {
         Self::judged(kind, mechanisms(kind), identity, facts, share_fits)
     }
 
+    /// `form_over` replaces `facts.block_write` with the returned record's [`block_write`](Self::block_write) value.
+    pub(crate) fn form_over(
+        kind: DeviceKind,
+        address: String,
+        model: String,
+        pci: (u16, u16),
+        mut facts: AttachFacts,
+        share_fits: bool,
+    ) -> (AttachFacts, Self) {
+        let acceptance = Self::form(kind, address, model, pci, &facts, share_fits);
+        facts.block_write = acceptance.block_write();
+        (facts, acceptance)
+    }
+
     /// Tests supply `row` to select the mechanism for each supply.
     ///
     /// # Panics
@@ -364,18 +419,22 @@ impl DeviceAcceptance {
     ) -> Self {
         let derived = PersistenceProfile::derive(facts);
         let unit = (derived.as_ref().ok()).map(|profile| (profile.unit(), profile.unit_source()));
-        let below_floor = derived.as_ref().is_ok_and(|profile| {
+        let small = derived.as_ref().ok().and_then(|profile| {
             let unit_bytes = profile
                 .unit()
                 .saturating_mul(u64::from(profile.sector_size()));
-            atomic_floor(kind).is_some_and(|floor| unit_bytes < floor)
+            below_unit(kind).filter(|_| unit_bytes < UNIT_BYTES)
         });
         let refusal = derived.err();
         let verdict = |supply: Supply| {
-            let mechanism = row[supply.index()]
-                .filter(|&mechanism| !(below_floor && mechanism == Mechanism::IdentifyAtomicUnit));
+            let assumed = assumed(kind) && supply != Supply::Ownership;
+            let mechanism = row[supply.index()].map(|mechanism| match (mechanism, small) {
+                (Mechanism::IdentifyAtomicUnit, Some(sealed)) => sealed,
+                (mechanism, _) => mechanism,
+            });
             match mechanism {
                 None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
+                Some(mechanism) if assumed => SupplyVerdict::Accepted(mechanism),
                 Some(mechanism) => mechanism.judge(refusal),
             }
         };
@@ -448,9 +507,16 @@ impl DeviceAcceptance {
         ]
     }
 
-    /// Whether some slot reads [`SupplyRefusal::NoMechanism`]: the kind has
-    /// no mechanism for the supply, or S2's derived unit is below the kind's
-    /// floor.
+    /// `block_write` returns `Sealed` when the S2 verdict accepts
+    /// [`Mechanism::Sealed`] and `Atomic` for every other verdict.
+    pub fn block_write(&self) -> BlockWrite {
+        match self.atomic.verdict {
+            SupplyVerdict::Accepted(Mechanism::Sealed) => BlockWrite::Sealed,
+            _ => BlockWrite::Atomic,
+        }
+    }
+
+    /// Whether some slot reads [`SupplyRefusal::NoMechanism`].
     pub fn unsupplied(&self) -> bool {
         self.verdicts()
             .iter()
@@ -523,7 +589,12 @@ impl fmt::Display for AcceptanceReport<'_> {
         };
         slot(f, "S1", record.durable.verdict, &record.durable.reading)?;
         slot(f, "S2", record.atomic.verdict, &record.atomic.reading)?;
-        slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        if record.ownership.verdict == SupplyVerdict::Accepted(Mechanism::SingleReach) {
+            let (verdict, reading) = (record.ownership.verdict, &record.ownership.reading);
+            writeln!(f, "S3 {verdict} {reading} {REACH_FACTS}")?;
+        } else {
+            slot(f, "S3", record.ownership.verdict, &record.ownership.reading)?;
+        }
         slot(f, "S4", record.loss.verdict, &record.loss.reading)?;
         let verdict = if record.accepted() {
             "accepted"

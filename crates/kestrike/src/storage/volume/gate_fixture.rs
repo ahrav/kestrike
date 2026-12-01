@@ -278,6 +278,10 @@ pub(crate) struct Registry {
     /// Medium admissions the volume granted, each with the reservation commands logged when it came and whether a
     /// medium command had already been submitted.
     pub(crate) admissions: Vec<(usize, bool)>,
+    pub(crate) admission_panics: bool,
+    /// If `reach_at_report` is set, `pick_completions` consumes it on the next Report dequeue and calls
+    /// `control.state_single_reach(pair)`.
+    pub(crate) reach_at_report: Option<(super::super::device::sim::SimControl, Pair)>,
     /// Medium commands submitted, every admitted or refused read and write.
     pub(crate) medium: usize,
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
@@ -334,6 +338,8 @@ impl Default for Registry {
             fail_after: None,
             services: 0,
             admissions: Vec::new(),
+            admission_panics: false,
+            reach_at_report: None,
             medium: 0,
             report_check: None,
         }
@@ -497,7 +503,7 @@ impl Registry {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`.
+// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11), and `admit_medium` records the call and forwards none to that device, so medium commands stay refused while a scripted statement stands.
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
         self.inner.geometry()
@@ -530,10 +536,15 @@ unsafe impl Disk for Reserving {
         let logged = registry.log.len();
         let after_medium = registry.medium > 0;
         registry.admissions.push((logged, after_medium));
+        assert!(!registry.admission_panics, "the scripted admission panics");
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         Some(self.limits)
+    }
+
+    fn single_reach(&self) -> Option<super::super::device::SingleReach<'_>> {
+        self.inner.single_reach()
     }
 
     fn check_reservation_report(
@@ -597,6 +608,11 @@ unsafe impl Disk for Reserving {
                 let Some((token, command, memory)) = self.pending.pop_front() else {
                     break;
                 };
+                if matches!(command, ReservationCommand::Report { .. })
+                    && let Some((control, pair)) = registry.reach_at_report.take()
+                {
+                    control.state_single_reach(pair);
+                }
                 let status = match registry.fail_after {
                     Some((0, status)) => {
                         registry.fail_after = None;
