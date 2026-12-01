@@ -1294,11 +1294,12 @@ fn a_lone_loss_latches_no_hold_and_a_correlated_hold_named_for_its_shard_is_unex
     assert_eq!(named.judged().settles, Verdict::Pass);
 }
 
-/// A run with no store window and no control-plane window leaves its unserved shards to F5: the recovery judgment
-/// reads none of them there, under either of its two rules. The brief impairment's run on root 1 holds no window
-/// and ends with every shard served. On a copy with s3 ended unserved under `VolumeImpaired`, the blocker its log
-/// entered last and whose impairment healed, the recovery judgment reads `None`, F5 fails by the rule's text at
-/// s3, and so does the credit of the copy judged again.
+/// A run of a scenario other than the drawn cycles, with no store window and no control-plane window, leaves its
+/// unserved shards to F5: the recovery judgment reads none of them there, under either of its two rules. A
+/// drawn-cycles run with no window is read by both rules (`oracles::degraded`). The brief impairment's run on root 1
+/// holds no window and ends with every shard served. On a copy with s3 ended unserved under `VolumeImpaired`, the
+/// blocker its log entered last and whose impairment healed, the recovery judgment reads `None`, F5 fails by the
+/// rule's text at s3, and so does the credit of the copy judged again.
 #[test]
 fn a_run_with_no_window_leaves_an_unserved_shard_under_a_healed_impairment_to_f5() {
     let brief = passing(&Config::impaired_brief(1));

@@ -2234,7 +2234,8 @@ fn window_verdict(
 /// Then, in every run, shard rows other than the shape's shards, or in a run whose reconcilers run settled rows
 /// other than one a shard row, by [`SHARD_ROWS`] ([`unlisted`]): a cell's judgment that read fewer rows than the
 /// shape's shards fails here.
-/// Then, in a run with a control-plane or store window: a row of a store window's fault span or first recovery
+/// Then, in a run with a control-plane or store window and in every drawn-cycles run, whatever its root drew: a row
+/// of a store window's fault span or first recovery
 /// window with more stopped requests than reads and writes, by [`UNCOUNTED`] ([`overstopped`]), which runs behind
 /// the cells' judgments, so a cell fails such a row of its owner processes by its own bound; a control-plane window
 /// of a zone its script fires no outage for, by [`UNSCRIPTED`], or one that fired in another round than its
@@ -2255,12 +2256,14 @@ fn window_verdict(
 /// ([`in_force`]), by [`UNEXCUSED`], the first such shard in the report's order ([`unserved`]). The request bound is
 /// one request per intended operation of each tick, read from the reconciler's own counts at its `Faulted` reach.
 /// `None` covers a run whose judgments all hold and a run that is neither a restart, a takeover nor a successive cell
-/// and has no window; `hosts::expected` tells the two apart by the scenario's witnesses. A drawn-cycles run with no
-/// window is still read against its root's drawn rounds by the two [`UNSCRIPTED`] judgments ([`unscripted_plane`],
-/// [`unscripted_window`]), and a run with no window that logs ticks against [`STRAY_TICK`] and [`TICKED_TWICE`],
-/// behind them. The
-/// unserved shards of a run with no window are read by neither [`UNRECOVERED`] nor [`UNEXCUSED`] here: F5 judges
-/// them, by the same reading of the two blockers ([`settled`]).
+/// nor a drawn-cycles run and has no window; `hosts::expected` tells the two apart by the scenario's witnesses. A
+/// drawn-cycles run whose rounds opened no window gives the judgments of the windows nothing to read, and every
+/// other judgment of that list reads it as it reads a run that drew a window: the two [`UNSCRIPTED`] judgments
+/// against its root's drawn rounds ([`unscripted_plane`], [`unscripted_window`]), [`UNPLANNED`] over its ticks and
+/// its outcome rows, the two tick rules, and [`UNRECOVERED`] and [`UNEXCUSED`] over its unserved shards. A run of
+/// another scenario with no window that logs ticks is read against [`STRAY_TICK`] and [`TICKED_TWICE`] alone: its
+/// ticks' steps are not read by [`UNPLANNED`], and its unserved shards are read by neither [`UNRECOVERED`] nor
+/// [`UNEXCUSED`] here. F5 judges those shards, by the same reading of the two blockers ([`settled`]).
 pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
     if let Some(failed) = ranged(report).or_else(|| unclosed(report)) {
         return Some(failed);
@@ -2273,15 +2276,11 @@ pub(crate) fn degraded(report: &super::Report) -> Option<Verdict> {
         return Some(failed);
     }
     let log = &report.degraded;
-    if log.planes.is_empty() && log.windows.is_empty() {
-        // A drawn-cycles report that holds no window is still read against its root's drawn rounds, and a report
-        // that logs ticks against the stray-tick rule and the one-tick rule.
-        let drawn = report.config.scenario == super::hosts::Scenario::Cycles;
-        let unscripted = || unscripted_plane(report).or_else(|| unscripted_window(report));
-        let failed = drawn.then(unscripted).flatten();
-        return failed
-            .or_else(|| stray_tick(report))
-            .or_else(|| twice_ticked(report));
+    // A drawn-cycles report is read by every judgment below, whatever its root drew. A report of another scenario
+    // that holds no window is read against the stray-tick rule and the one-tick rule alone.
+    let drawn = report.config.scenario == super::hosts::Scenario::Cycles;
+    if !drawn && log.planes.is_empty() && log.windows.is_empty() {
+        return stray_tick(report).or_else(|| twice_ticked(report));
     }
     if let Some(failed) = overstopped(report) {
         return Some(failed);

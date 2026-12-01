@@ -3605,6 +3605,99 @@ fn volume_cycles(root: u64) -> Config {
     }
 }
 
+/// A drawn-cycles run is read by the unplanned rule and by the recovery judgment whatever its root drew. Root 1 of
+/// the `large` layout draws its sixteen rounds from a set this case names for itself, which holds no kind that opens
+/// a store or control-plane window: the eleven of `Kinds::ELEVEN` less the reconciler's and the serving duties'
+/// store outage and latency and the control-plane outage, with the link drop, the timed impairment, the released
+/// volume loss, the reconciler crash and the restart with an unknown bump reply. The report holds no window, logs
+/// ticks whose steps their outcome rows bear out, ends with every shard served and earns credit. Each altered copy
+/// keeps the verdicts the run stored, so the dependency-fault judgment alone fails it, and the copy's credit is
+/// that failure: a reservation that no outcome row bears out, added to the first tick whose plan holds a step,
+/// fails the unplanned rule at that tick; s2 ended unserved with no blocker fails the recovery rule; and s2 ended
+/// unserved under `VolumeImpaired`, with no impairment of its volume in the volume log, fails the unexcused rule.
+#[test]
+fn a_drawn_cycles_run_that_opens_no_window_is_read_by_the_unplanned_rule_and_the_recovery_judgment()
+{
+    const SHARD: u32 = 2;
+    let unplanned = "a reconciler tick's steps are not the outcome rows of its reconciler and round in plan order, a tick that did not actuate holds a step or a row, an outcome row stands outside a tick, or the reconcilers' log counts other reservations or census releases than its outcome rows that advanced";
+    let unrecovered =
+        "a shard did not serve with an enrolled standby when a dependency-fault run ended";
+    let unexcused = "a shard ended unserved under a volume blocker whose fault was not in force at the run's end";
+    let texts = [
+        (unplanned, oracles::UNPLANNED),
+        (unrecovered, oracles::UNRECOVERED),
+        (unexcused, oracles::UNEXCUSED),
+    ];
+    for (text, rule) in texts {
+        assert_eq!(text, rule);
+    }
+    let drawn = {
+        use super::cycles::{Kind, Kinds};
+        Kinds::ELEVEN
+            .without(Kind::ReconcilerOutage)
+            .without(Kind::ReconcilerLatency)
+            .without(Kind::DutyOutage)
+            .without(Kind::DutyLatency)
+            .without(Kind::PlaneOutage)
+            .with(Kind::LinkDrop)
+            .with(Kind::VolumeImpair)
+            .with(Kind::VolumeLoss)
+            .with(Kind::ReconcilerCrash)
+            .with(Kind::RestartUnknown)
+    };
+    let config = Config {
+        drawn,
+        ..Config::large(1)
+    };
+    let report = run(&config).expect("a run inside the limits");
+    let log = &report.degraded;
+    assert!(log.planes.is_empty() && log.windows.is_empty());
+    assert_eq!(oracles::degraded(&report), None);
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    assert_eq!(unserved(&report), []);
+    let judged = |altered: &Report| (oracles::degraded(altered), altered.credit());
+    let fails = |rule: &'static str, at: String| {
+        let failed = Verdict::Fail(rule, at);
+        (Some(failed.clone()), failed)
+    };
+
+    let stepping = tick_at(&report, |tick| tick.actuated && !tick.steps.is_empty());
+    let tick = &log.ticks[stepping];
+    let mut stepped = report.clone();
+    let steps = &mut stepped.degraded.ticks[stepping].steps;
+    steps.push((Kind::Reserve, tick.shards[0]));
+    let unborne = format!(
+        "{}: steps {steps:?}, outcomes {:?}",
+        place(&report, stepping),
+        tick.steps
+    );
+
+    let row = SHARD as usize - 1;
+    let settled = report.evidence.settled[row];
+    assert_eq!(
+        (settled.shard.get(), settled.served, settled.blocker),
+        (SHARD, true, None)
+    );
+    let spans = report.volumes.impaired.iter();
+    assert_eq!(spans.filter(|&&(of, ..)| of == SHARD).count(), 0);
+    let ended = |blocker: Option<Blocker>| {
+        let mut ended = report.clone();
+        let settled = &mut ended.evidence.settled[row];
+        (settled.served, settled.blocker) = (false, blocker);
+        ended
+    };
+    let altered = [stepped, ended(None), ended(Some(Blocker::VolumeImpaired))];
+
+    assert_eq!(
+        altered.each_ref().map(judged),
+        [
+            fails(unplanned, unborne),
+            fails(unrecovered, format!("shard {SHARD}")),
+            fails(unexcused, format!("shard {SHARD} VolumeImpaired")),
+        ]
+    );
+}
+
 /// A run whose reconcilers run holds one settled row for each shard row, in the rows' order, so the recovery
 /// judgment reads every shard. A store-outage report whose third shard ends unserved with no blocker fails the
 /// recovery judgment; the same report with that shard's settled row cut, with no settled row, and with the row
