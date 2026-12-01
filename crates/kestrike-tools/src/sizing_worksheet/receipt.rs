@@ -99,11 +99,21 @@ fn quantile<'e>(name: &Text, entry: &'e Value) -> Result<Option<&'e Text>, Refus
     let Value::Object(entry) = entry else {
         return Ok(None);
     };
-    if entry.len() != ENTRY_KEYS.len() || ENTRY_KEYS.iter().any(|key| entry.get(key).is_none()) {
+    let [
+        Some(statistic),
+        Some(cell),
+        Some(value),
+        Some(samples),
+        Some(censored),
+        Some(_),
+    ] = ENTRY_KEYS.map(|key| entry.get(key))
+    else {
+        return Ok(None);
+    };
+    if entry.len() != ENTRY_KEYS.len() {
         return Ok(None);
     }
-    let member = |key: &str| entry.get(key).unwrap_or(&NULL);
-    let statistic = match member("statistic") {
+    let statistic = match statistic {
         Value::String(statistic) if QUANTILES.iter().any(|(named, _)| *statistic == *named) => {
             statistic
         }
@@ -116,23 +126,24 @@ fn quantile<'e>(name: &Text, entry: &'e Value) -> Result<Option<&'e Text>, Refus
         }
         _ => return Ok(None),
     };
-    let held = matches!(member("cell"), Value::String(_))
-        && positive(member("value"))
-        && match member("samples") {
+    let held = matches!(cell, Value::String(_))
+        && positive(value)
+        && match samples {
             samples @ Value::Integer(count) => {
-                integer(samples, Some(&ONE), None) && integer(member("censored"), None, Some(count))
+                integer(samples, Some(&ONE), None) && integer(censored, None, Some(count))
             }
             _ => false,
         };
     Ok(held.then_some(statistic))
 }
 
-/// `receipt_shape` is whether each member of `receipt` that an admission reads holds its type: cells
-/// that are objects with a verdict of [`VERDICT_NAMES`] and, where present, a list of text reasons, an
-/// object header and a text evidence kind; exactly the columns of [`EVIDENCE`], each an object with a
-/// `label` that is null or a text; hosts that are objects; a sizing hand-off with a list of cells; a
-/// list of text reasons; a ranking with a list of text `withheld` reasons; and a text campaign. A text
-/// here holds at least one code point.
+/// `receipt_shape` returns `true` when `receipt` has: `cells`, an object whose values are objects with
+/// a verdict of [`VERDICT_NAMES`] and, where present, a list of text `reasons`, an object `header` and
+/// a text `evidence`; `columns`, an object of exactly the keys of [`EVIDENCE`], each an object with a
+/// `label` that is null or a text; `hosts`, an object whose values are objects; `sizing`, an object
+/// with a list `cells`; `reasons`, a list of texts; `ranking`, an object with a list of text `withheld`
+/// reasons; and a text `campaign`. Empty `cells` and `hosts` objects pass. A text here holds at least
+/// one code point. [`receipt_problem`] tests the receipt's other members.
 #[must_use]
 pub fn receipt_shape(receipt: &Object) -> bool {
     matches!(receipt.get("cells"), Some(Value::Object(cells)) if cells.iter().all(|(_, cell)| cell_shape(cell)))
@@ -188,8 +199,8 @@ fn column_shape(column: &Value) -> bool {
 ///
 /// # Errors
 ///
-/// `receipt_problem` propagates read faults from [`evidence_problem`] and the fault of [`pin`] for a
-/// record without a `version`.
+/// `receipt_problem` propagates read faults from [`evidence_problem`], ahead of every other test, and
+/// the fault of [`pin`] for a record without a `version`, behind the envelope test.
 pub fn receipt_problem(
     reference: &Value,
     records: &Records,
@@ -201,7 +212,9 @@ pub fn receipt_problem(
         Ok(data) => data,
         Err(problem) => return Ok(Err(problem)),
     };
-    let receipt = match parse(&data, &what) {
+    let parsed = parse(&data, &what);
+    drop(data);
+    let receipt = match parsed {
         Ok(Value::Object(receipt)) => receipt,
         Ok(_) => return Ok(Err(envelope_problem())),
         Err(refusal) => return Ok(Err(refusal.sentence().clone())),
@@ -273,7 +286,7 @@ fn strings(items: &[Value]) -> Option<Vec<&Text>> {
     items
         .iter()
         .map(|item| match item {
-            Value::String(text) if !text.is_empty() => Some(text),
+            Value::String(text) if is_text(item) => Some(text),
             _ => None,
         })
         .collect()
@@ -292,9 +305,10 @@ fn strings(items: &[Value]) -> Option<Vec<&Text>> {
 ///
 /// # Errors
 ///
-/// `calibration_problem` returns a fault where the receipt's `comparison` is no object, where
-/// `statistics` is no object or lacks `drift_band`, and where a range end meets a band that [`less`]
-/// orders against no double: a text, an array or an object.
+/// `calibration_problem` returns a fault ahead of every test where the receipt's `comparison` is no
+/// object; behind the shape and reasons tests where `statistics` is no object or lacks `drift_band`;
+/// and at the first term whose range reaches a band that [`less`] orders against no double: a text,
+/// an array or an object.
 #[must_use = "a calibration fails only where the caller acts on the returned sentence"]
 pub fn calibration_problem(receipt: &Object, statistics: &Value) -> Result<Option<Text>, Refusal> {
     let Some(Value::Object(comparison)) = receipt.get("comparison") else {
@@ -302,18 +316,14 @@ pub fn calibration_problem(receipt: &Object, statistics: &Value) -> Result<Optio
             "the receipt's comparison is no object",
         )));
     };
-    let (reasons, terms) = match comparison.get("calibration") {
-        Some(Value::Object(calibration)) => {
-            match (calibration.get("reasons"), calibration.get("terms")) {
-                (Some(Value::Array(reasons)), Some(Value::Object(terms))) => match strings(reasons)
-                {
-                    Some(reasons) => (reasons, terms),
-                    None => return Ok(Some(shapeless())),
-                },
-                _ => return Ok(Some(shapeless())),
-            }
-        }
-        _ => return Ok(Some(shapeless())),
+    let (reasons, terms) = if let Some(Value::Object(calibration)) = comparison.get("calibration")
+        && let (Some(Value::Array(reasons)), Some(Value::Object(terms))) =
+            (calibration.get("reasons"), calibration.get("terms"))
+        && let Some(reasons) = strings(reasons)
+    {
+        (reasons, terms)
+    } else {
+        return Ok(Some(shapeless()));
     };
     if !reasons.is_empty() {
         return Ok(Some(text!(
@@ -344,27 +354,33 @@ pub fn calibration_problem(receipt: &Object, statistics: &Value) -> Result<Optio
             Value::Object(term) => [term.get("start"), term.get("end")],
             _ => [None, None],
         };
-        let (low, high) = match term_drift(name, pair) {
-            Ok(entry) => range(&entry),
+        let entry = match term_drift(name, pair) {
+            Ok(entry) => entry,
             Err(problem) => return Ok(Some(problem)),
         };
+        let Some(Value::Array(ends)) = entry.get("range") else {
+            unreachable!("term_drift writes range into each entry it returns");
+        };
+        let [low, high] = ends.as_slice() else {
+            unreachable!("term_drift writes range as two ends");
+        };
         if above(low, band)? {
-            drifted.push(name);
+            drifted.push(Value::String(name.clone()));
         } else if above(high, band)? {
-            spanned.push(name);
+            spanned.push(Value::String(name.clone()));
         }
     }
     Ok(if !drifted.is_empty() {
         Some(text!(
             "calibration terms ",
-            names(&drifted),
+            repr(&Value::Array(drifted)),
             " drift past the band ",
             str_of(band)
         ))
     } else if !spanned.is_empty() {
         Some(text!(
             "the uncertainty of calibration terms ",
-            names(&spanned),
+            repr(&Value::Array(spanned)),
             " spans the drift band ",
             str_of(band)
         ))
@@ -377,33 +393,14 @@ fn shapeless() -> Text {
     Text::from("the receipt's calibration holds no list of reasons and table of terms")
 }
 
-fn range(entry: &Object) -> (f64, f64) {
-    match entry.get("range") {
-        Some(Value::Array(ends)) => match ends.as_slice() {
-            [Value::Float(low), Value::Float(high)] => (*low, *high),
-            _ => unreachable!("term_drift writes range as two doubles"),
-        },
-        _ => unreachable!("term_drift writes range into each entry it returns"),
-    }
-}
-
-fn above(end: f64, band: &Value) -> Result<bool, Refusal> {
-    less(band, &Value::Float(end)).ok_or_else(|| {
+fn above(end: &Value, band: &Value) -> Result<bool, Refusal> {
+    less(band, end).ok_or_else(|| {
         Refusal::fault(text!(
             "the drift band ",
             repr(band),
             " has no order with a drift"
         ))
     })
-}
-
-fn names(terms: &[&Text]) -> String {
-    repr(&Value::Array(
-        terms
-            .iter()
-            .map(|name| Value::String((*name).clone()))
-            .collect(),
-    ))
 }
 
 #[cfg(test)]

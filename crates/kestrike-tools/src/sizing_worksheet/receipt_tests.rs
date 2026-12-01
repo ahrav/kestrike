@@ -9,9 +9,10 @@ use std::fs;
 use std::sync::LazyLock;
 
 use super::{calibration_problem, check_values, receipt_problem, receipt_shape};
-use crate::hit_gate::{Kind, Refusal};
+use crate::hit_gate::{DIGEST, Kind, Refusal};
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::{canonical, load};
+use crate::measurement_frame::test_support::Opens;
+use crate::measurement_frame::{COMMIT, RecordKind, load};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -61,19 +62,6 @@ fn recorded(key: &str) -> &'static Text {
     text(member(object(member(&RECORDED, "recorded")), key))
 }
 
-fn hex(field: &str, value: &Text, length: usize) -> Result<(), String> {
-    let value = value.to_string();
-    if value.len() == length
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        Ok(())
-    } else {
-        Err(field.to_owned())
-    }
-}
-
 fn provenance(document: &Object) -> Result<(), String> {
     let Some((key, Value::Object(recorded))) = document.iter().next() else {
         return Err("a first member that is an object".to_owned());
@@ -93,12 +81,12 @@ fn provenance(document: &Object) -> Result<(), String> {
             _ => return Err(field.to_owned()),
         }
     }
-    hex("commit", text(member(recorded, "commit")), 40)?;
-    hex(
-        "frame_judge_sha256",
-        text(member(recorded, "frame_judge_sha256")),
-        64,
-    )?;
+    if !COMMIT.fullmatch(text(member(recorded, "commit"))) {
+        return Err("commit".to_owned());
+    }
+    if !DIGEST.fullmatch(text(member(recorded, "frame_judge_sha256"))) {
+        return Err("frame_judge_sha256".to_owned());
+    }
     match recorded.get("libc") {
         Some(Value::Array(release))
             if release.len() == 2
@@ -158,6 +146,10 @@ fn edited(base: &Value, ops: Option<&Value>) -> Value {
             panic!("an edit names a path, not {op:?}");
         };
         let Some((last, steps)) = path.split_last() else {
+            assert!(
+                *verb == "set" && op.len() == 3,
+                "an edit of the whole document is a set of one value, not {op:?}"
+            );
             document = op[2].clone();
             continue;
         };
@@ -222,9 +214,7 @@ fn refused(refusal: &Refusal) -> Value {
         Kind::Refused => "refused",
         Kind::Fault => "fault",
     };
-    let mut outcome = Object::new();
-    outcome.insert(key, Value::String(refusal.sentence().clone()));
-    Value::Object(outcome)
+    outcome(key, Value::String(refusal.sentence().clone()))
 }
 
 fn outcome(key: &str, value: Value) -> Value {
@@ -233,12 +223,12 @@ fn outcome(key: &str, value: Value) -> Value {
     Value::Object(outcome)
 }
 
-fn inputs() -> &'static Object {
-    object(member(&RECORDED, "inputs"))
-}
-
 fn base(key: &str) -> &'static Value {
     member(&RECORDED, key)
+}
+
+fn record_edits<'a>(row: &'a Object, kind: &str) -> Option<&'a Value> {
+    edit(row, "records").and_then(|records| object(records).get(kind))
 }
 
 /// `arrangement` joins the inputs a row's function reads into one value, so two rows compare member
@@ -261,8 +251,7 @@ fn arrangement(row: &Object) -> Value {
     let mut parts = Object::new();
     match function.as_str() {
         "check_values" => {
-            let inputs = Value::Object(inputs().clone());
-            parts.insert("inputs", edited(&inputs, edit(row, "inputs")));
+            parts.insert("inputs", edited(base("inputs"), edit(row, "inputs")));
             parts.insert("values", edited(base("values"), edit(row, "values")));
         }
         "receipt_problem" => {
@@ -291,11 +280,10 @@ fn arrangement(row: &Object) -> Value {
             }
             let mut records = Object::new();
             for kind in KINDS {
-                let written =
-                    match edit(row, "records").and_then(|records| object(records).get(kind)) {
-                        Some(ops) => edited(&record(kind), Some(ops)),
-                        None => member(texts, kind).clone(),
-                    };
+                let written = match record_edits(row, kind) {
+                    Some(ops) => edited(&record(kind), Some(ops)),
+                    None => member(texts, kind).clone(),
+                };
                 records.insert(kind, written);
             }
             parts.insert("records", Value::Object(records));
@@ -316,23 +304,29 @@ fn arrangement(row: &Object) -> Value {
 
 /// `differences` counts the places where `one` and `other` differ: a member of one object that the
 /// other lacks, or a pair of values other than two objects or two lists of one length whose JSON texts
-/// differ.
+/// differ. One member that each object alone holds, with the same value under its two names, is one
+/// place: a rename.
 fn differences(one: &Value, other: &Value) -> usize {
     match (one, other) {
         (Value::Object(one), Value::Object(other)) => {
             let within: usize = one
                 .iter()
-                .map(|(key, value)| {
-                    other
-                        .get_text(key)
-                        .map_or(1, |found| differences(value, found))
+                .filter_map(|(key, value)| {
+                    other.get_text(key).map(|found| differences(value, found))
                 })
                 .sum();
+            let alone = |from: &Object, to: &Object| -> Vec<String> {
+                from.iter()
+                    .filter(|(key, _)| to.get_text(key).is_none())
+                    .map(|(_, value)| json::text(value))
+                    .collect()
+            };
+            let (removed, added) = (alone(one, other), alone(other, one));
             within
-                + other
-                    .iter()
-                    .filter(|(key, _)| one.get_text(key).is_none())
-                    .count()
+                + match (removed.as_slice(), added.as_slice()) {
+                    ([removed], [added]) if removed == added => 1,
+                    _ => removed.len() + added.len(),
+                }
         }
         (Value::Array(one), Value::Array(other)) if one.len() == other.len() => one
             .iter()
@@ -373,34 +367,70 @@ fn receipt_bytes(receipt: &Value) -> Vec<u8> {
     }
 }
 
-fn run_receipt_problem(row: &Object, frame_judge_sha256: &Text, manifest_sha256: &Text) -> Value {
-    let parts = arrangement(row);
-    let parts = object(&parts);
+/// `run_receipt_problem` writes the record files and the receipt of `parts` into a fresh scratch
+/// directory, checks that each written record's digest is the one `load` returns and that the receipt's
+/// bytes are the ones the script read, and watches the directory's opens while `receipt_problem` runs.
+fn run_receipt_problem(
+    row: &Object,
+    parts: &Object,
+    frame_judge_sha256: &Text,
+    manifest_sha256: &Text,
+) -> Value {
+    let case = member(row, "case");
     let scratch = Scratch::new("sizing-receipt");
     let records = scratch.0.join("records");
     fs::create_dir(&records).expect("the records directory is made");
+    let mut written_sha256 = Object::new();
     for (kind, written) in object(member(parts, "records")).iter() {
-        let written = match written {
-            Value::String(recorded) => recorded.to_string(),
-            edited => json::line(edited) + "\n",
+        let written = match (record_edits(row, &kind.to_string()), written) {
+            (None, Value::String(recorded)) => recorded.to_string(),
+            (None, other) => panic!("an unedited record is its recorded text, not {other:?}"),
+            (Some(_), edited) => json::line(edited) + "\n",
         };
+        written_sha256.insert(kind.clone(), string(&hexdigest(written.as_bytes())));
         fs::write(records.join(format!("{kind}.json")), written).expect("a record is written");
     }
     let (held, _) = load(&records).expect("the recorded records load");
+    for kind in RecordKind::ALL {
+        assert_eq!(
+            held.get(kind).sha256(),
+            text(member(&written_sha256, kind.name())).to_string(),
+            "{case:?} loads the {} record it wrote",
+            kind.name()
+        );
+    }
     let data = receipt_bytes(member(parts, "receipt"));
     let sha256 = Text::from(hexdigest(&data).as_str());
     let script = object(member(row, "script"));
     assert_eq!(
         sha256,
         *text(member(script, "bytes_sha256")),
-        "{:?} writes the bytes the script read",
-        member(row, "case")
+        "{case:?} writes the bytes the script read"
     );
     fs::write(scratch.0.join("receipt.json"), &data).expect("the receipt is written");
-    let directory = Text::from(scratch.0.to_str().expect("a scratch path of scalar values"));
+    let directory = Text::from_os(scratch.0.as_os_str());
+    assert_eq!(
+        directory.repr(),
+        format!("'{directory}'"),
+        "the scratch path {directory} is quoted as written; run under a TMPDIR without quotes or escapes"
+    );
     let reference = placed(member(parts, "reference"), &directory, &sha256);
-    match receipt_problem(&reference, &held, frame_judge_sha256, manifest_sha256) {
-        Ok(Ok(receipt)) => outcome("receipt", string(&canonical(&Value::Object(receipt)))),
+    let mut opens = Opens::of(&scratch.0);
+    let result = receipt_problem(&reference, &held, frame_judge_sha256, manifest_sha256);
+    let receipt_opens = opens
+        .opened()
+        .iter()
+        .filter(|name| *name == "receipt.json")
+        .count();
+    assert!(receipt_opens <= 1, "{case:?} opens the receipt once");
+    match result {
+        Ok(Ok(receipt)) => {
+            assert_eq!(receipt_opens, 1, "{case:?} reads the receipt it returns");
+            outcome(
+                "receipt",
+                string(&hexdigest(json::text(&Value::Object(receipt)).as_bytes())),
+            )
+        }
         Ok(Err(problem)) => outcome(
             "problem",
             Value::String(problem.replace(&directory, &Text::from("{dir}"))),
@@ -412,10 +442,7 @@ fn run_receipt_problem(row: &Object, frame_judge_sha256: &Text, manifest_sha256:
 fn run(row: &Object) -> Value {
     let parts = arrangement(row);
     let parts = object(&parts);
-    let receipt = || match member(parts, "receipt") {
-        Value::Object(receipt) => receipt,
-        other => panic!("a receipt that is an object, not {other:?}"),
-    };
+    let receipt = || object(member(parts, "receipt"));
     match text(member(row, "function")).to_string().as_str() {
         "check_values" => {
             let inputs = object(member(parts, "inputs"));
@@ -426,6 +453,7 @@ fn run(row: &Object) -> Value {
         }
         "receipt_problem" => run_receipt_problem(
             row,
+            parts,
             recorded("frame_judge_sha256"),
             text(base("manifest_sha256")),
         ),
@@ -584,11 +612,32 @@ fn each_line_of_each_function_fires_beside_a_passing_control() {
             &[498, 499, 500, 501, 502, 504, 505, 506, 507],
         ),
     ];
+    let sentences: [(&str, u32, &str); 5] = [
+        ("receipt_problem", 512, "raised"),
+        ("receipt_problem", 512, "problem"),
+        (
+            "calibration_problem",
+            554,
+            " lacks a positive start or end value",
+        ),
+        (
+            "calibration_problem",
+            554,
+            "'s start uncertainty reaches zero",
+        ),
+        ("calibration_problem", 554, "'s drift is no finite number"),
+    ];
     let all = rows();
-    let covered = |function: &str, line: u32| {
+    let covered = |function: &str, line: u32, opening: Option<&str>| {
         all.iter().any(|row| {
+            let script = script_outcome(row);
             *text(member(row, "function")) == function
                 && row.get("line").is_some_and(|at| index(at) == line as usize)
+                && opening.is_none_or(|opening| {
+                    script.get(opening).is_some()
+                        || matches!(script.get("problem"), Some(Value::String(sentence))
+                            if sentence.to_string().contains(opening))
+                })
                 && row.get("control").is_some_and(|control| {
                     all.iter().any(|other| {
                         *text(member(other, "function")) == function
@@ -600,14 +649,37 @@ fn each_line_of_each_function_fires_beside_a_passing_control() {
     };
     for (function, lines) in lines {
         for line in lines {
-            assert!(covered(function, *line), "{function} line {line}");
+            assert!(covered(function, *line, None), "{function} line {line}");
         }
+    }
+    for (function, line, opening) in sentences {
+        assert!(
+            covered(function, line, Some(opening)),
+            "{function} line {line}, {opening:?}"
+        );
     }
 }
 
+/// `escaped` rewrites a non-ASCII code point of `sentence` as its lowercase `\u` escape where `script`
+/// holds that escape and not the code point.
+fn escaped(sentence: &Text, script: &Text) -> String {
+    let script = script.to_string();
+    sentence
+        .to_string()
+        .chars()
+        .map(|point| {
+            let escape = format!("\\u{:04x}", u32::from(point));
+            if !point.is_ascii() && !script.contains(point) && script.contains(&escape) {
+                escape
+            } else {
+                point.to_string()
+            }
+        })
+        .collect()
+}
+
 /// A row's `library` outcome differs from its `script` outcome and holds `fault` exactly where the
-/// script raises. Any other difference requires its marker in `library.problem`, and where
-/// `script.problem` is a text, both sentences match through the marker.
+/// script raises.
 #[test]
 fn each_library_outcome_is_a_difference_from_the_script() {
     for row in rows() {
@@ -631,9 +703,28 @@ fn each_library_outcome_is_a_difference_from_the_script() {
         );
         let cut = match marker.as_str() {
             "fault" => continue,
+            "depth" => {
+                assert!(library.get("receipt").is_some(), "{case:?}");
+                let sentence = text(member(&script, "problem")).to_string();
+                assert!(
+                    sentence.starts_with(
+                        "comparison receipt is not JSON: maximum recursion depth exceeded"
+                    ),
+                    "{case:?}"
+                );
+                continue;
+            }
             "parse" => " is not JSON: ",
             "read" => " is unreadable: ",
-            "repr" => "calibration terms ['",
+            "repr" => {
+                let script = text(member(&script, "problem"));
+                assert_eq!(
+                    escaped(text(member(library, "problem")), script),
+                    script.to_string(),
+                    "{case:?}"
+                );
+                continue;
+            }
             other => panic!("{case:?} names a stated difference, not {other}"),
         };
         let head = |sentence: &Text| {
@@ -641,17 +732,21 @@ fn each_library_outcome_is_a_difference_from_the_script() {
             let at = sentence.find(cut)?;
             Some(sentence[..at + cut.len()].to_owned())
         };
-        let tail = |sentence: &Text| {
-            let sentence = sentence.to_string();
-            sentence.rfind("']").map(|at| sentence[at..].to_owned())
-        };
         let library_sentence = text(member(library, "problem"));
         let held = head(library_sentence);
         assert!(held.is_some(), "{case:?} holds {cut:?}");
-        if let Some(Value::String(sentence)) = script.get("problem") {
-            assert_eq!(head(sentence), held, "{case:?} differs behind {cut:?}");
-            if marker == "repr" {
-                assert_eq!(tail(sentence), tail(library_sentence), "{case:?}");
+        match script.get("problem") {
+            Some(Value::String(sentence)) => {
+                assert_eq!(head(sentence), held, "{case:?} differs behind {cut:?}");
+            }
+            _ => {
+                assert_eq!(marker, "parse", "{case:?} names the script's sentence");
+                let parts = arrangement(row);
+                let bytes = receipt_bytes(member(object(&parts), "receipt"));
+                assert!(
+                    std::str::from_utf8(&bytes).is_err(),
+                    "{case:?} reads bytes that are no UTF-8"
+                );
             }
         }
     }
@@ -668,6 +763,10 @@ fn the_caller_s_digests_decide_the_judge_and_manifest_test() {
             .find(|row| *text(member(row, "case")) == case)
             .unwrap_or_else(|| panic!("a row {case}"))
     };
+    let run_under = |row: &Object, judge: &Text, manifest: &Text| {
+        let parts = arrangement(row);
+        run_receipt_problem(row, object(&parts), judge, manifest)
+    };
     let committed = find("the committed receipt");
     let other = expected(find("a judge digest of another judge"));
     let (judge, manifest) = (
@@ -675,10 +774,19 @@ fn the_caller_s_digests_decide_the_judge_and_manifest_test() {
         text(base("manifest_sha256")),
     );
     let zeros = Text::from("0".repeat(64).as_str());
-    assert_eq!(
-        run_receipt_problem(committed, judge, manifest),
-        expected(committed)
-    );
-    assert_eq!(run_receipt_problem(committed, &zeros, manifest), other);
-    assert_eq!(run_receipt_problem(committed, judge, &zeros), other);
+    let ones = Text::from("1".repeat(64).as_str());
+    assert_eq!(run_under(committed, judge, manifest), expected(committed));
+    assert_eq!(run_under(committed, &zeros, manifest), other);
+    assert_eq!(run_under(committed, judge, &zeros), other);
+    for (case, judge, manifest) in [
+        ("a judge digest of another judge", &zeros, manifest),
+        ("a manifest digest of another manifest", judge, &ones),
+    ] {
+        let passed = run_under(find(case), judge, manifest);
+        assert!(
+            object(&passed).get("receipt").is_some(),
+            "{case:?} passes under its own digest: {passed:?}"
+        );
+        assert_ne!(passed, expected(committed), "{case:?}");
+    }
 }
