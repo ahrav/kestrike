@@ -51,13 +51,14 @@ Both words refuse a span above 2^63 - 1 bytes, the largest size fio reads, and a
 2,147,418,112 bytes. measure-judge fio refuses a timed job whose job_runtime is below its seconds
 less 1 ms or whose side's runtime is 0, above its job_runtime plus 1 ms or below its job_runtime by
 more than 1 percent of its seconds, a job with a side that
-reports a short transfer or whose undriven side reports a request, a prefill whose requests do not
+reports a short or dropped transfer or whose undriven side reports a request, a prefill whose requests do not
 give the span in 1 MiB blocks, a job whose driven side moved no request where it is timed or reports a count of
 latency samples other than its requests, a rate job whose side holds no bandwidth sample, a job whose sampled side lacks one
 of the three percentiles or holds them out of order, and a timed side whose bytes do not fit its
 requests: requests times the
-block for a section of one block size, and a multiple of 4,096 bytes from requests times the least
-block to requests times the largest for a split.
+block for a section of one block size, and for a split a total from requests times the least
+block to requests times the largest that is a multiple of the least block where every size is one,
+and of 4,096 bytes otherwise. A side of one latency sample holds one value in its three percentiles.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
 windows in which a byte completed.

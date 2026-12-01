@@ -368,7 +368,7 @@ impl fmt::Display for Refusal {
                     "job {job}: job_runtime is below its configured seconds less 1 ms"
                 )
             }
-            Refusal::Partial(job) => write!(f, "job {job}: short_ios is above 0"),
+            Refusal::Partial(job) => write!(f, "job {job}: short_ios or drop_ios is above 0"),
             Refusal::Overrun(job) => write!(f, "job {job}: runtime is above job_runtime plus 1 ms"),
             Refusal::Sync(job) => write!(
                 f,
@@ -548,7 +548,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     for job in &expected {
         for word in ["read", "write", "trim"] {
             let (members, path) = side(job.name, word)?;
-            if integer(members, "short_ios", &path)? != 0 {
+            let partial =
+                integer(members, "short_ios", &path)? + integer(members, "drop_ios", &path)?;
+            if partial != 0 {
                 return Err(Refusal::Partial(job.name));
             }
             let moved =
@@ -572,18 +574,20 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     let sizes = split(workload);
     let least = sizes.iter().map(|share| share.0).min().unwrap_or(BLOCK);
     let largest = sizes.iter().map(|share| share.0).max().unwrap_or(BLOCK);
-    let whole_passes = span % least == 0 && sizes.iter().all(|share| share.0 % least == 0);
+    let aligned = sizes.iter().all(|share| share.0 % least == 0);
+    let whole_passes = span % least == 0 && aligned;
     for job in &expected {
         let option = |key: &str| job.options.iter().find(|(name, _)| *name == key);
         let number = |key: &str| option(key).and_then(|(_, value)| value.parse::<u128>().ok());
         let (members, path) = side(job.name, driven(job))?;
         let requests = integer(members, "total_ios", &path)?;
         let bytes = integer(members, "io_bytes", &path)?;
-        let (low, high) = match number("bs") {
-            Some(block) => (block, block),
-            None => (least, largest),
+        let (low, high, unit) = match number("bs") {
+            Some(block) => (block, block, block),
+            None if aligned => (least, largest, least),
+            None => (least, largest, BLOCK),
         };
-        if bytes < requests * low || bytes > requests * high || bytes % BLOCK != 0 {
+        if bytes < requests * low || bytes > requests * high || bytes % unit != 0 {
             return Err(Refusal::Counts(job.name, bytes, requests));
         }
         let Some(seconds) = number("runtime") else {
@@ -666,7 +670,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
                 None => return Err(absent),
             }
         }
-        if nanos.windows(2).any(|pair| pair[0] > pair[1]) {
+        let samples = integer(latency, "N", &path)?;
+        let falls = nanos.windows(2).any(|pair| pair[0] > pair[1]);
+        if falls || (samples == 1 && nanos.first() != nanos.last()) {
             return Err(Refusal::Order(job));
         }
         let printed = &nanos[nanos.len() - measures.len()..];

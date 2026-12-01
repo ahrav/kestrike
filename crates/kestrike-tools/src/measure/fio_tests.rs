@@ -1310,22 +1310,22 @@ fn a_rated_section_may_pass_its_rate_by_one_request_of_its_largest_block_and_no_
     assert_eq!(large.as_deref(), Some("1"));
     let paced = output_of(&workload);
     let paced = moved(&paced, "read-large", "read", 2, 16_384);
-    let paced = moved(&paced, "write", "write", 1, 8192);
+    let paced = moved(&paced, "write", "write", 2, 12_288);
     let paced = moved(&paced, "read-rate", "read", 1001, 1001 * 8192);
     let paced = moved(&paced, "write-rate", "write", 628, 628 * 8192);
     let judged = |requests: u128, bytes: u128| {
         let output = moved(&paced, "read", "read", requests, bytes);
         judge(&workload, output.as_bytes())
     };
-    assert!(judged(1, 8192).is_ok(), "one request of 8192 bytes");
+    assert!(judged(2, 12_288).is_ok(), "two requests of 12,288 bytes");
     let both = judged(3, 20_480);
     assert!(both.is_ok(), "a slack of two largest blocks: {both:?}");
     assert_eq!(
         judged(3, 24_576),
         Err(Refusal::OverRate("read", 24551, 6144, "bytes"))
     );
-    let one = moved(&paced, "read", "read", 1, 8192);
-    let three = moved(&one, "read-large", "read", 3, 24_576);
+    let two = moved(&paced, "read", "read", 2, 12_288);
+    let three = moved(&two, "read-large", "read", 3, 24_576);
     assert_eq!(
         judge(&workload, three.as_bytes()),
         Err(Refusal::OverRate("read-large", 2, 1, "requests"))
@@ -1509,10 +1509,6 @@ fn a_side_that_reports_a_short_transfer_is_refused_in_every_job() {
             assert_eq!(refused(&short), Refusal::Partial(job), "{job} {side}");
         }
     }
-    assert_eq!(
-        Refusal::Partial("read").to_string(),
-        "job read: short_ios is above 0"
-    );
 }
 
 #[test]
@@ -1718,11 +1714,10 @@ fn a_flushed_run_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
             false => assert_eq!(judged, Err(Refusal::Sync("write-rate")), "{syncs} syncs"),
         }
     }
-    let span = 1u128 << 30;
     for (writes, bytes, low, high) in [
-        (3000u128, span - 245_760, 2999u128, 3000u128),
-        (3000, span - 245_760 + 4096, 2999, 3001),
-        (6000, 2 * span, 5999, 6002),
+        (3000u128, 4368 * 245_760, 2999u128, 3000u128),
+        (3000, 4369 * 245_760, 2999, 3001),
+        (6000, 8738 * 245_760, 5999, 6002),
     ] {
         let edge = moved(RESTARTED, "write-rate", "write", writes, bytes);
         for (syncs, held) in [
@@ -1964,4 +1959,75 @@ fn a_byte_rated_split_takes_two_of_its_largest_blocks_of_slack_on_both_sides() {
         judge(&workload, under.as_bytes()),
         Err(Refusal::UnderRate("read", 20_480, 34_407, "bytes"))
     );
+}
+
+#[test]
+fn a_split_of_multiples_of_its_least_block_moves_whole_least_blocks() {
+    let workload = weights("8192, 16384", "1, 1");
+    assert_eq!(fit(&workload), Ok(()));
+    let mut output = output_of(&workload);
+    for (job, side, requests, bytes) in [
+        ("read", "read", 6u128, 73_728u128),
+        ("read-large", "read", 4, 65_536),
+        ("write", "write", 2, 24_576),
+        ("read-rate", "read", 1001, 1001 * 8192),
+        ("write-rate", "write", 628, 628 * 8192),
+    ] {
+        output = moved(&output, job, side, requests, bytes);
+    }
+    let judged = judge(&workload, output.as_bytes());
+    assert!(judged.is_ok(), "{judged:?}");
+    let between = moved(&output, "read", "read", 6, 77_824);
+    assert_eq!(
+        judge(&workload, between.as_bytes()),
+        Err(Refusal::Counts("read", 77_824, 6)),
+        "a total between two multiples of 8,192 bytes"
+    );
+    let one = moved(&output, "write", "write", 1, 12_288);
+    assert_eq!(
+        judge(&workload, one.as_bytes()),
+        Err(Refusal::Counts("write", 12_288, 1)),
+        "one request of neither size"
+    );
+}
+
+#[test]
+fn a_side_that_reports_a_dropped_request_is_refused_in_every_job() {
+    let names = [
+        "prefill",
+        "read",
+        "read-large",
+        "write",
+        "read-rate",
+        "write-rate",
+    ];
+    for job in names {
+        for side in ["read", "write", "trim"] {
+            let dropped = member(OUTPUT, job, side, "drop_ios", 1);
+            assert_ne!(dropped, OUTPUT);
+            assert_eq!(refused(&dropped), Refusal::Partial(job), "{job} {side}");
+        }
+    }
+    assert_eq!(
+        Refusal::Partial("read").to_string(),
+        "job read: short_ios or drop_ios is above 0"
+    );
+}
+
+#[test]
+fn the_percentiles_of_one_latency_sample_are_one_value() {
+    let one = moved(OUTPUT, "write", "write", 1, 1 << 20);
+    assert_eq!(refused(&one), Refusal::Order("write"));
+    let mut level = one.clone();
+    for key in ["50.000000", "90.000000"] {
+        level = percentile(
+            &level,
+            "write",
+            "write",
+            key,
+            &format!("\"{key}\" : 3883008"),
+        );
+    }
+    let judged = judge(&made(), level.as_bytes());
+    assert!(judged.is_ok(), "{judged:?}");
 }
