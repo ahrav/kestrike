@@ -140,6 +140,46 @@ fn a_store_write_of_a_settled_zone_fails_the_fixpoint_rule_and_the_quiet_sibling
     );
 }
 
+/// Control: the slot move of `Config::slot_moved` leaves the profile's plant due. The move commits inside loop 0's
+/// first designation after the loss, ahead of the round on which every shard reads settled, so each settled plant
+/// falls due after it: the census write and the create request are each made once, counted by the loop actuation's
+/// fold, and fail LOOP-FIXPOINT by its rule text in a run whose slot moved.
+#[test]
+fn a_settled_write_and_a_settled_call_after_a_moved_slot_fail_the_fixpoint_rule() {
+    let fixpoint = "a settled zone's loop made a store write or a mutating call";
+    let written = planted(Config::slot_moved(1), Plant::SettledWrite, 0);
+    assert!(written.recon.slot_moved.is_some(), "the slot moved");
+    let writes = written.recon.after_settle.map(|(writes, _)| writes);
+    assert_eq!(writes, Some(1), "the plant's census write");
+    assert_eq!(hosts::expected(&written).rule(), Some(fixpoint));
+    let called = planted(Config::slot_moved(1), Plant::SettledCall, 0);
+    assert!(called.recon.slot_moved.is_some(), "the slot moved");
+    assert_eq!(called.recon.after_settle, Some((0, 1)), "the plant's call");
+    assert_eq!(hosts::expected(&called).rule(), Some(fixpoint));
+}
+
+/// Control: the slot move of `Config::slot_moved` leaves the loss-evidence plant due. The plant waits until the
+/// takeover of its lost host's shard has swept, which falls after the move's commit inside loop 0's first designation
+/// after the loss. The zone double then lists s0's volume in state `error` with no volume lost by the injector, the
+/// production replacement makes one volume with one create call and flips s0 to it, and fleet oracle F2 fails by its
+/// host-loss rule at shard 1, which the summary line's credit names, in a run whose slot moved.
+#[test]
+fn a_host_loss_reported_as_volume_loss_after_a_moved_slot_fails_host_loss_keeps_volume() {
+    let rule = "a host loss changed a shard's generation or provisioned a volume";
+    let report = planted(Config::slot_moved(1), Plant::LossEvidence, 0);
+    assert!(report.recon.slot_moved.is_some(), "the slot moved");
+    let volumes = &report.volumes;
+    assert!(volumes.lost.is_empty(), "the injector lost no volume");
+    let replaced = (volumes.calls, volumes.made, volumes.flipped);
+    assert_eq!(replaced, (1, 1, 1), "the plant's replacement");
+    let failed = Verdict::Fail(rule, "shard 1".to_owned());
+    assert_eq!(report.verdicts.keeps_volume, failed);
+    let credit = format!("credit FAIL [{rule}] at shard 1");
+    assert!(report.summary().contains(&credit), "{}", report.summary());
+    let provisioned = Verdict::Fail(hosts::PROVISIONED, "1 create calls".to_owned());
+    assert_eq!(hosts::expected(&report), provisioned);
+}
+
 /// Control: every reconciler actor down once the fixpoint count started counts no tick, so the settle run ends with
 /// its fixpoint witness unrun.
 #[test]
