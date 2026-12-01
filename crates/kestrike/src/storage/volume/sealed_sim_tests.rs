@@ -484,6 +484,11 @@ pub(super) fn cold_on(
             tick(&mut volume, &control);
         }
     }
+    assert_eq!(
+        volume.report().metadata_refused,
+        0,
+        "the device refuses no command the bootstrap stages"
+    );
     (
         outcome,
         super::bootstrap_tests::writes(&control).len(),
