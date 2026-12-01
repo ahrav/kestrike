@@ -4,9 +4,11 @@ use crate::hit_gate::Refusal;
 use crate::text::{Text, text};
 
 mod admit;
+mod constants;
 mod expression;
 
 pub use admit::{Admitted, Context, MAX_AT_DEPTH, admit};
+pub use constants::{Constants, constant, declared};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 
 #[must_use = "the worksheet is refused only where the caller returns the refusal"]
