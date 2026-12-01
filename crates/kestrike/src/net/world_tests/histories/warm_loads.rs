@@ -185,8 +185,8 @@ pub(super) const BODY: u64 = 1000;
 
 pub(super) const ADMITTED: &str = "the volume admits the warm layout";
 const KEY_1: &str = "key 1 has a resident slot";
-const KEY_2: &str = "key 2 published";
-const KEY_3: &str = "key 3 published";
+pub(super) const KEY_2: &str = "key 2 published";
+pub(super) const KEY_3: &str = "key 3 published";
 pub(super) const PASS_STARTED: &str = "a capture pass started";
 pub(super) const PASS_PUBLISHED: &str = "the capture pass published";
 pub(super) const SUFFIX_OPENED: &str = "the tenure's suffix opened";
@@ -266,7 +266,7 @@ pub(super) struct Warm {
     /// coverage pages.
     pub(super) records: Shared,
     /// The shard record as last read, which the relaunch step takes to bump.
-    read: Option<Read<ShardRecord>>,
+    pub(super) read: Option<Read<ShardRecord>>,
     /// The ownership target the shard record names.
     own: Own,
     /// The records layout the tenure publishes and records under.

@@ -487,10 +487,6 @@ enum Geometry {
     /// colliding hasher under `plan.collide`, so a warm load routes each
     /// restored key by the successor's fingerprint of it.
     Warm,
-    /// [`Geometry::Warm`]'s storage over simulated devices whose facts
-    /// report `BlockWrite::Sealed` for one block, from
-    /// [`OneBlock`](crate::storage::volume_fixture::OneBlock).
-    SealedWarm,
     /// An object with [`SEQUENCED_METADATA`] metadata bytes and one body
     /// byte spans two extents.
     Sequenced,
@@ -502,12 +498,19 @@ enum Geometry {
     /// [`Geometry::Fixture`]'s storage with three fill records, which give
     /// the scene six receive-write buffers.
     ThreeFills,
+    /// [`Geometry::Warm`]'s storage over simulated devices whose facts
+    /// report `BlockWrite::Sealed` for one block, from
+    /// [`OneBlock`](crate::storage::volume_fixture::OneBlock).
+    SealedWarm,
 }
 
 /// The metadata cap of [`Geometry::Sequenced`]: one extent's payload.
 const SEQUENCED_METADATA: usize = crate::storage::EXTENT_PAYLOAD as usize;
 
 impl Geometry {
+    fn warm_attach(self) -> bool {
+        matches!(self, Self::Warm | Self::SealedWarm)
+    }
     /// The storage's units and slots, and its record chunk length.
     fn shape(self) -> (crate::storage::owner_fixture::Shape, u32) {
         use crate::storage::owner_fixture::{CHUNK_LEN, FIXTURE, Shape};

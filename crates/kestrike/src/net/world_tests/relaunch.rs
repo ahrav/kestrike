@@ -174,11 +174,8 @@ impl Mixed<'_, '_, '_> {
         coverage: Option<&Coverage>,
     ) -> MetadataOutcome {
         assert!(
-            matches!(
-                self.plan.geometry,
-                super::Geometry::Warm | super::Geometry::SealedWarm
-            ),
-            "a warm relaunch runs under a plan declared with warm(..)"
+            self.plan.geometry.warm_attach(),
+            "a warm relaunch runs under a Warm or SealedWarm geometry"
         );
         self.relaunch_from(now, Some((named, None, coverage)), |_| ());
         self.scene.owner.volume_metadata_outcome()
@@ -206,11 +203,8 @@ impl Mixed<'_, '_, '_> {
         between: impl FnOnce(&Media) -> R,
     ) -> (MetadataOutcome, R) {
         assert!(
-            matches!(
-                self.plan.geometry,
-                super::Geometry::Warm | super::Geometry::SealedWarm
-            ),
-            "a warm relaunch runs under a plan declared with warm(..)"
+            self.plan.geometry.warm_attach(),
+            "a warm relaunch runs under a Warm or SealedWarm geometry"
         );
         let mut ran = None;
         self.relaunch_from(now, Some((named, Some(clock), None)), |media| {
@@ -343,7 +337,7 @@ impl Mixed<'_, '_, '_> {
     /// Unless [`relaunchable`](Self::relaunchable) holds, so no command
     /// the closed incarnation's device accepted changes the media after
     /// the copy, which holds the bytes that landed; and unless the plan's
-    /// geometry is `Geometry::Warm`.
+    /// geometry is `Geometry::Warm` or `Geometry::SealedWarm`.
     pub(super) fn probe_warm<R>(
         &self,
         named: Named<'_>,
@@ -354,11 +348,8 @@ impl Mixed<'_, '_, '_> {
             "a probe follows a close whose device queue emptied"
         );
         assert!(
-            matches!(
-                self.plan.geometry,
-                super::Geometry::Warm | super::Geometry::SealedWarm
-            ),
-            "a warm probe runs under a plan declared with warm(..)"
+            self.plan.geometry.warm_attach(),
+            "a warm probe runs under a Warm or SealedWarm geometry"
         );
         let media = self.scene.control.shared_media().borrow().clone();
         let media = Rc::new(RefCell::new(media));
