@@ -784,11 +784,46 @@ pub(crate) fn guarded(
     }
 }
 
+/// `found` records each distinct canonical parent directory visited while resolving `path`, including symlink targets.
+fn holders(path: &Path, links: usize, found: &mut Vec<PathBuf>) -> io::Result<()> {
+    let levels: Vec<&Path> = path.ancestors().collect();
+    for level in levels.into_iter().rev() {
+        let Some(parent) = level.parent() else {
+            continue;
+        };
+        let parent = match parent.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => parent,
+        };
+        let holder = fs::canonicalize(parent)?;
+        if !found.contains(&holder) {
+            found.push(holder.clone());
+        }
+        let linked = match fs::symlink_metadata(level) {
+            Ok(meta) => meta.file_type().is_symlink(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && level == path => false,
+            Err(error) => return Err(error),
+        };
+        if linked {
+            let fewer = links.checked_sub(1);
+            let fewer = fewer.ok_or_else(|| io::Error::from_raw_os_error(libc::ELOOP))?;
+            holders(&holder.join(fs::read_link(level)?), fewer, found)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn persisted(dir: &Path) -> io::Result<()> {
-    (dir.ancestors().skip(1)).try_for_each(|above| match above.as_os_str().is_empty() {
-        true => File::open(".")?.sync_all(),
-        false => File::open(above)?.sync_all(),
-    })
+    persisted_by(dir, &mut |holder| File::open(holder)?.sync_all())
+}
+
+pub(crate) fn persisted_by(
+    dir: &Path,
+    sync: &mut dyn FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut found = Vec::new();
+    holders(dir, 40, &mut found)?;
+    found.iter().try_for_each(|holder| sync(holder))
 }
 
 pub(crate) fn pinned(inputs: &mut Inputs) -> Result<(File, String), String> {

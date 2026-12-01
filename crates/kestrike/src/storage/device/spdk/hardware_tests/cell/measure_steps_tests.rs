@@ -11,8 +11,9 @@ use super::inputs::Inputs;
 use super::measure::{
     Device, Stopped, admit, admitted, admitted_by, advanced, attribute_within, awaited, checked,
     claimed, cleared, concluded, custody_begun, custody_ended, device as probed, finished, load_of,
-    mark, marked, node_entry, node_serial, outside_run, persisted, pinned, placed, published,
-    read_label, redrawn, retired, sealed, sealed_by, settled, staged, stale_step, unchanged,
+    mark, marked, node_entry, node_serial, outside_run, persisted, persisted_by, pinned, placed,
+    published, read_label, redrawn, retired, sealed, sealed_by, settled, staged, stale_step,
+    unchanged,
 };
 use super::measure_tests::{clock, inputs, provenance, released, stand_in, whole};
 use super::owner::Refused;
@@ -1249,4 +1250,40 @@ fn a_name_installed_ahead_of_a_failed_directory_sync_is_removed_again() {
     let begun = with_one_failed_directory_sync(|| custody_begun(dir, "b1", true));
     assert!(begun.unwrap_err().starts_with("cell-unstopped: "));
     assert!(!dir.join("cell-unstopped").exists());
+}
+
+#[test]
+fn the_directories_behind_a_linked_state_path_are_synced_and_a_failed_sync_is_returned() {
+    let scratch = Scratch::new();
+    let root = std::fs::canonicalize(scratch.path()).unwrap();
+    let target = root.join("var/lib/cell-data");
+    std::fs::create_dir_all(target.join("run")).unwrap();
+    std::fs::create_dir_all(root.join("srv")).unwrap();
+    std::fs::create_dir_all(root.join("mid")).unwrap();
+    symlink(&target, root.join("mid/hop")).unwrap();
+    symlink("../mid/hop", root.join("srv/cells")).unwrap();
+    let state = root.join("srv/cells/run");
+    let mut synced: Vec<PathBuf> = Vec::new();
+    let mut record = |holder: &Path| {
+        synced.push(holder.to_owned());
+        Ok(())
+    };
+    assert!(persisted_by(&state, &mut record).is_ok());
+    for holder in ["srv", "mid", "var", "var/lib", "var/lib/cell-data", ""] {
+        let holder = root.join(holder);
+        let holder = std::fs::canonicalize(holder).unwrap();
+        assert!(synced.contains(&holder), "{}", holder.display());
+    }
+    let unique: std::collections::HashSet<&PathBuf> = synced.iter().collect();
+    assert_eq!(unique.len(), synced.len());
+    let parent = root.join("var/lib");
+    let mut failing = |holder: &Path| match holder == parent {
+        true => Err(io::Error::from_raw_os_error(libc::EIO)),
+        false => Ok(()),
+    };
+    let failed = persisted_by(&state, &mut failing).unwrap_err();
+    assert_eq!(failed.raw_os_error(), Some(libc::EIO));
+    symlink("again", root.join("again")).unwrap();
+    let looped = persisted_by(&root.join("again/state"), &mut |_| Ok(()));
+    assert!(looped.is_err());
 }
