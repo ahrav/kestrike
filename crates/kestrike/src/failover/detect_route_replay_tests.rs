@@ -1,8 +1,11 @@
 //! Detector timestamps are shifted by 20 so evidence stamps precede nominations. Probers a and b map to partitions
 //! and classes 1 and 2. Placement is caller evidence. A route frame's model epoch `a` is the activated epoch `2a`.
-//! A probe step is the model's alone: no Rust core runs for it, and a nomination builds its votes from the
-//! recorded evidence flags. Every other detect step runs the cores and compares the result and, after each step,
-//! the peer's stored suspicion kind, window health flag and declared count, capped at the model's 3.
+//! A detect trace takes `init` at its first state and at no later one, with the result `Alive`, the reading of a
+//! fresh peer. No Rust core runs for a probe step: its result follows the reading the driver holds, the last
+//! window's, or `Alive` before the first window and after a retrack, and is `Dead` for a dead reading and
+//! `NotSuspect` for any other. A nomination builds its votes from the recorded evidence flags. Every other detect
+//! step runs the cores. The driver compares each step's result with the recorded one and, after each step, the
+//! peer's stored suspicion kind, window health flag and declared count, capped at the model's 3.
 
 use super::{arbiter::*, detect::*, identity::Exhid, route::*};
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration, Tenure};
@@ -233,19 +236,23 @@ fn replay_detect(json: &str) -> Result<usize, String> {
             declared_action(&trace, i, "detect")?;
         }
         let ev = field(state, "detect", "ev");
+        // The model takes `init` once, as its first state.
+        if (i == 0) != (text(ev, "act") == "init") {
+            return Err(format!("action {i}: init"));
+        }
         let now = n(state, "coreCase::detect::now");
-        let mut result = text(ev, "res").to_string();
-        match text(ev, "act") {
-            "init" => {}
+        // Every arm yields the result the driver derives, which the comparison below sets against the recorded one.
+        let result: String = match text(ev, "act") {
+            "init" => "Alive".into(),
             "beat" => {
                 let before = peer;
                 peer.heartbeat(n(ev, "seq"), n(ev, "progress"), b(ev, "healthy"));
-                result = if peer == before {
+                (if peer == before {
                     "Duplicate"
                 } else {
                     "Heartbeat"
-                }
-                .into();
+                })
+                .into()
             }
             "window" => {
                 liveness = peer
@@ -262,7 +269,7 @@ fn replay_detect(json: &str) -> Result<usize, String> {
                         return Err(format!("suspicion at {i}"));
                     }
                 }
-                result = match liveness {
+                match liveness {
                     Liveness::Alive => "Alive",
                     Liveness::Unknown => "Unknown",
                     Liveness::Dead(s) => match s.failure {
@@ -271,16 +278,14 @@ fn replay_detect(json: &str) -> Result<usize, String> {
                         Failure::Declared => "Declared",
                     },
                 }
-                .into();
+                .into()
             }
-            "probe" => {
-                result = if matches!(liveness, Liveness::Dead(_)) {
-                    "Dead"
-                } else {
-                    "NotSuspect"
-                }
-                .into();
-            }
+            "probe" => (if matches!(liveness, Liveness::Dead(_)) {
+                "Dead"
+            } else {
+                "NotSuspect"
+            })
+            .into(),
             "nominate" => {
                 let evidence = &ev["evidence"];
                 let mut suspicion = match liveness {
@@ -352,23 +357,23 @@ fn replay_detect(json: &str) -> Result<usize, String> {
                 if !b(evidence, "dwellValid") {
                     bounds.h = 3;
                 }
-                result = match nominate(&bounds, &nomination) {
+                match nominate(&bounds, &nomination) {
                     Ok(_) => {
                         nominated = true;
                         "Nominate".into()
                     }
                     Err(d) => decline_name(d),
-                };
+                }
             }
             "retrack" => {
                 let p = field(state, "detect", "peer");
                 peer.retrack(ObservationGeneration(n(p, "generation")), now + 20)
                     .unwrap();
                 liveness = Liveness::Alive;
-                result = "Retracked".into();
+                "Retracked".into()
             }
             action => return Err(format!("unknown action {action}")),
-        }
+        };
         if result != text(ev, "res") {
             return Err(format!("result at {i}: {result} != {}", text(ev, "res")));
         }
