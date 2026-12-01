@@ -458,18 +458,6 @@ fn the_rows_file_names_the_context_file_its_digest_and_its_commit() {
     assert!(admitted_rows(&other, CONTEXT).is_err());
 }
 
-#[test]
-fn partition_cuts_at_the_first_separator() {
-    let cut = |text: &str, separator| {
-        let (head, tail) = partition(&Text::from(text), separator);
-        (head.to_string(), tail.to_string())
-    };
-    assert_eq!(cut("drill:run:9", ':'), ("drill".into(), "run:9".into()));
-    assert_eq!(cut("drill", ':'), ("drill".into(), String::new()));
-    assert_eq!(cut(":", ':'), (String::new(), String::new()));
-    assert_eq!(cut("é:ü/x", '/'), ("é:ü".into(), "x".into()));
-}
-
 fn rows_with(key: &str) -> Vec<&'static Value> {
     rows()
         .iter()

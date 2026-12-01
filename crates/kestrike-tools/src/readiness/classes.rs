@@ -16,17 +16,6 @@ use crate::measurement_frame::{EVIDENCE, texts};
 use crate::python;
 use crate::text::{Text, is_space, text};
 
-/// The text before the first `separator` and the text after it; the whole text and an empty text
-/// where `text` holds no `separator`.
-pub(crate) fn partition(text: &Text, separator: char) -> (Text, Text) {
-    let separator = u32::from(separator);
-    let mut codes = text.code_points();
-    let head = Text::from_code_points(codes.by_ref().take_while(|&code| code != separator));
-    let tail = Text::from_code_points(codes);
-    let whole = "the code points of a text are code points";
-    (head.expect(whole), tail.expect(whole))
-}
-
 fn fault(what: impl crate::text::Piece) -> Refusal {
     Refusal::fault(text!(what))
 }
@@ -213,7 +202,7 @@ pub fn gameday_kind(package: &Text, ctx: &Context) -> Result<Option<Value>, Refu
 /// holds white space, and one whose source the acceptance record names or whose item is an id the
 /// acceptance record cites.
 pub fn one_home(name: &Text, cite: &Text, ctx: &Context) -> Result<Text, Refusal> {
-    let (source, item) = partition(cite, ':');
+    let (source, item) = cite.partition(b':');
     need(
         !white(&source) && !white(&item),
         || {
@@ -299,7 +288,7 @@ pub fn check_citation(
     ctx: &Context,
 ) -> Result<Text, Refusal> {
     let source = one_home(name, cite, ctx)?;
-    let (_, item) = partition(cite, ':');
+    let (_, item) = cite.partition(b':');
     need(
         source != DELEGATE,
         || {
