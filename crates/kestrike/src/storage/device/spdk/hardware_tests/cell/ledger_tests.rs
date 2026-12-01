@@ -300,3 +300,62 @@ fn an_append_that_fits_the_cap_exactly_lands_and_one_byte_over_is_refused() {
     assert_eq!(exact.append(Op::Fill, 3, 1, SESSION).unwrap(), line);
     assert_eq!(std::fs::read(&path).unwrap().len() as u64, row);
 }
+
+#[test]
+fn the_states_a_killed_create_leaves_read_as_no_ledger_or_as_its_whole_header() {
+    let _live = Live::enter();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let line = format!("{}\n", serde_json::to_string(&header()).unwrap());
+    let staged = dir.join(format!("{LEDGER}.1.2.staged"));
+    std::fs::write(&staged, &line).unwrap();
+    assert!(
+        Book::open(dir, &header()).unwrap().is_none(),
+        "the staged name alone"
+    );
+    std::fs::hard_link(&staged, dir.join(LEDGER)).unwrap();
+    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
+    assert!(ledger.lines.is_empty(), "both names hold one whole header");
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+}
+
+#[test]
+fn an_open_refuses_a_directory_an_oversized_file_and_bytes_of_no_utf8_and_leaves_each() {
+    let _live = Live::enter();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    std::fs::create_dir(&path).unwrap();
+    assert!(Book::open(dir, &header()).is_err(), "a directory");
+    std::fs::remove_dir(&path).unwrap();
+    let big = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    big.set_len(MAX_LEDGER + 1).unwrap();
+    drop(big);
+    let refused = Book::open(dir, &header()).err().unwrap();
+    assert!(refused.contains("size"), "{refused}");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_LEDGER + 1);
+    let mut bytes = format!("{}\n", serde_json::to_string(&header()).unwrap()).into_bytes();
+    bytes.extend_from_slice(b"{\"seq\":0,\xff}\n");
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(Book::open(dir, &header()).is_err(), "a byte of no UTF-8");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
+fn a_second_open_leaves_a_torn_tail_the_first_writer_holds() {
+    let _live = Live::enter();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let torn = format!("{}\n{{\"seq\":0", serde_json::to_string(&header()).unwrap());
+    std::fs::write(&path, &torn).unwrap();
+    let holder = OpenOptions::new().read(true).open(&path).unwrap();
+    holder.try_lock().unwrap();
+    let refused = Book::open(dir, &header()).err().unwrap();
+    assert!(refused.contains("another writer"), "{refused}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);
+}
