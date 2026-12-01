@@ -49,9 +49,11 @@ use crate::bind::{AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, O
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::identity::Exhid;
+use crate::failover::records::Reach;
 use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Readiness, RegistrationId, Unregistered,
 };
+use crate::storage::device::reach_of;
 
 /// The canary's token, outside the command table's token space.
 #[cfg(test)]
@@ -419,7 +421,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             lock,
             registration,
             config,
-            (authority.pair(), Some(&authority.record.binding().volume)),
+            (
+                authority.pair(),
+                Some((&authority.record.binding().volume, authority.reach)),
+            ),
             reservation_limits,
         )?;
         disk.install_authority(authority);
@@ -454,15 +459,17 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
+        let reach =
+            (mappings.nvme.as_ref()).map_or(Reach::Shared, |nvme| reach_of(nvme.kind, nvme.pci));
         let mut disk = Self::connect_locked(
             host,
             lock,
             registration,
             config,
-            (record.pair(), Some(&record.binding().volume)),
+            (record.pair(), Some((&record.binding().volume, reach))),
             reservation_limits,
         )?;
-        disk.install_authority(AttachAuthority { record });
+        disk.install_authority(AttachAuthority { record, reach });
         Ok(disk)
     }
 
@@ -486,15 +493,16 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         Self::connect_locked(host, lock, registration, config, (own, None), limits)
     }
 
-    /// Connects the controller the locked mappings file records under `own`. With `admitted`, the volume an attach
-    /// checked its record against, a file that now records another volume refuses `Binding` before the device lock
-    /// and the connect, so the check and the connect agree on one mapping.
+    /// `connect_locked` connects the controller that the locked mappings file records under `own`. With `admitted`,
+    /// the caller supplies the volume it checked against the record and the reach it derived from the mapping. If the
+    /// mapped volume or reach differs from the admitted value, `connect_locked` returns `AdmissionError::Binding`
+    /// before taking the device lock or connecting, so the check and the connect agree on one mapping.
     fn connect_locked(
         host: &Host,
         lock: &'l OwnerLock,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (own, admitted): (Pair, Option<&str>),
+        (own, admitted): (Pair, Option<(&str, Reach)>),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
@@ -507,7 +515,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             .map_err(|_| SpdkAttachError::Stale)?;
         let binding =
             (mappings.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if admitted.is_some_and(|volume| volume != binding.volume) {
+        if admitted.is_some_and(|(volume, reach)| {
+            volume != binding.volume || reach != reach_of(binding.kind, binding.pci)
+        }) {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let expected = recorded_identity(binding).map_err(SpdkAttachError::Identity)?;

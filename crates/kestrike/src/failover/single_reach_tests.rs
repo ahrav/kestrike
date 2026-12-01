@@ -357,7 +357,10 @@ fn assert_partial_fence(store: &Shared, refused: &Refused, seeded: u64) {
     let target = refused
         .recovery
         .expect("a coverage refusal names its session");
-    let read = target.attempts.checked_sub(1).expect("the stopped attempt bumped");
+    let read = target
+        .attempts
+        .checked_sub(1)
+        .expect("the stopped attempt bumped");
     let stopped = crate::storage::session_at(target.generation.get(), read).get();
     assert_eq!(
         page_fence(store, 0),

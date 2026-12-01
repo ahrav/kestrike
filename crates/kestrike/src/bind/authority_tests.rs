@@ -347,34 +347,69 @@ pub(crate) fn marker_files(setup: &Setup) -> usize {
         .count()
 }
 
+/// `OwnerLock` derives admission reach from the device kind and PCI identity in the locked mappings file. An instance
+/// storage row passes the deletion check for `None` and `Some(true)`. Attached and shared rows, including crossed
+/// instance storage pairs, require `delete_on_termination == Some(false)`. For `None` or `Some(true)`,
+/// `prepare_fresh_verified` returns `FreshError::Admission(AdmissionError::DeleteOnTermination)` before any record
+/// step and the compare-and-swap.
 #[test]
 fn the_owner_lock_admits_an_instance_storage_device_under_every_deletion_observation() {
+    use super::DeviceKind::{Ebs, Hdd, Nvme};
     let rows = [
-        (super::DeviceKind::Nvme, (0x1d0f, 0xcd01), None, true),
-        (super::DeviceKind::Hdd, (0x1d0f, 0xcd02), Some(true), true),
-        (super::DeviceKind::Ebs, (0x1d0f, 0x8061), None, false),
-        (super::DeviceKind::Hdd, (0x1d0f, 0x8061), Some(true), false),
-        (super::DeviceKind::Hdd, (0x1d0f, 0x8061), Some(false), true),
+        (Nvme, (0x1d0f, 0xcd01), None, true),
+        (Hdd, (0x1d0f, 0xcd02), Some(true), true),
+        (Ebs, (0x1d0f, 0x8061), None, false),
+        (Hdd, (0x1d0f, 0x8061), Some(true), false),
+        (Hdd, (0x1d0f, 0x8061), Some(false), true),
+        (Nvme, (0x1d0f, 0xcd02), None, false),
+        (Nvme, (0x1d0f, 0xcd02), Some(true), false),
+        (Hdd, (0x1d0f, 0xcd01), None, false),
+        (Hdd, (0x1d0f, 0xcd01), Some(true), false),
     ];
     for (kind, pci, deletion, admitted) in rows {
-        let setup = Setup::new();
+        let mut setup = Setup::new();
         let mut written = mappings_tests::sample(None);
         let nvme = written.nvme.as_mut().unwrap();
         (nvme.kind, nvme.pci) = (kind, pci);
         written.write(&setup.state.join("mappings")).unwrap();
-        let assignment = Assignment {
+        let assignment = verified(&Assignment {
             delete_on_termination: deletion,
             ..sample()
-        };
+        });
         let prepared = setup
             .lock
-            .prepare_verified(setup.host(), &Placement, verified(&assignment))
+            .prepare_verified(setup.host(), &Placement, assignment.clone())
             .map(drop);
         let expected = match admitted {
             true => Ok(()),
             false => Err(AdmissionError::DeleteOnTermination),
         };
-        assert_eq!(prepared, expected, "{kind:?} {pci:?} {deletion:?}");
+        assert_eq!(prepared, expected, "{kind:?} {pci:x?} {deletion:?}");
+        if admitted {
+            continue;
+        }
+        let before = fs::read(setup.state.join("authority")).unwrap();
+        let mut fresh = None;
+        let steps = reached(|| {
+            fresh = Some(setup.lock.prepare_fresh_verified(
+                &setup.host.host,
+                &Placement,
+                &assignment,
+                0,
+                crate::failover::identity::Key::attachment(assignment.fields().incarnation),
+                || -> Result<(), ()> { panic!("compare-and-swap after a deletion refusal") },
+            ));
+        });
+        assert_eq!(
+            fresh.unwrap(),
+            Err(FreshError::Admission(AdmissionError::DeleteOnTermination)),
+            "{kind:?} {pci:x?} {deletion:?}"
+        );
+        assert!(
+            steps.is_empty(),
+            "{kind:?} {pci:x?} {deletion:?}: {steps:?}"
+        );
+        assert_eq!(fs::read(setup.state.join("authority")).unwrap(), before);
     }
 }
 
@@ -408,6 +443,10 @@ pub(crate) fn fresh_records(setup: &Setup) -> super::authority::FreshRecords<'_>
 /// fresh owner's first pair, beside the assignment its issuer signs for entry 0, which carries incarnation 1, so a
 /// connect admits the record.
 pub(crate) fn owner_setup() -> Setup {
+    owner_setup_observing(Some(false))
+}
+
+pub(crate) fn owner_setup_observing(delete_on_termination: Option<bool>) -> Setup {
     let setup = Setup::seeded(&crate::failover::fresh::tests::local_record());
     let path = setup.state.join("assignment");
     fs::remove_file(&path).unwrap();
@@ -416,6 +455,7 @@ pub(crate) fn owner_setup() -> Setup {
             .pair()
             .key
             .incarnation(),
+        delete_on_termination,
         ..sample()
     };
     private(&path, &assignment.sign(&HOST_KEY).unwrap());

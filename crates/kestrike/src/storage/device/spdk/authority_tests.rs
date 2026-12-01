@@ -47,7 +47,10 @@ fn authority() -> AttachAuthority {
     };
     let pair = own();
     let record = LocalRecord::fresh(binding, pair.key, || Some(pair.exhid.bytes())).unwrap();
-    AttachAuthority { record }
+    AttachAuthority {
+        record,
+        reach: crate::failover::records::Reach::Shared,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

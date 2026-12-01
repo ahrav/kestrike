@@ -1,6 +1,7 @@
 //! Kani proof of the tenure writers' next-record functions in `flip`, the functions the store client calls:
-//! [`flipped`](super::flip::flipped), [`bumped`](super::flip::bumped), [`taken_over`](super::flip::taken_over),
-//! [`transferred`](super::flip::transferred) and [`designated`](super::flip::designated).
+//! [`flipped`](super::flip::flipped), [`bumped`](super::flip::bumped), [`bound`](super::flip::bound),
+//! [`taken_over`](super::flip::taken_over), [`transferred`](super::flip::transferred) and
+//! [`designated`](super::flip::designated).
 //!
 //! - The step of `NoEpochReuse`: each writer's next record either keeps `(g, E)` and the owner and changes only the
 //!   standby, which is the designation, or raises `(g, E)` in lexicographic order, which is every other writer. One

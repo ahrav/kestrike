@@ -386,24 +386,29 @@ mod tests {
     #[test]
     fn a_bound_bump_commits_the_binding_on_its_read_version_alone() {
         use crate::failover::attachments::InstanceId;
-        use crate::failover::records::{Execution, Reach};
+        use crate::failover::records::{CodecError, Execution, Reach, Record};
+        use crate::storage::store::{Outcome, Store, Write};
+        use crate::storage::store_tests::other_namespace;
         let binding = TenureBinding {
             instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
             execution: Execution::new(*b"incarnat"),
         };
+        let successor = TenureBinding {
+            instance: InstanceId::new("i-0fedcba9876543210").unwrap(),
+            execution: Execution::new(*b"restart2"),
+        };
         let shared = seeded();
         let mut writer = client(&shared);
-        let read = writer
-            .read::<ShardRecord>(Key::Shard(record().shard))
-            .unwrap();
-        let commits = shared.0.borrow().commit_count(&Key::Shard(record().shard));
-        assert!(matches!(
-            writer.bump_bound(&read, binding),
-            Err(StoreError::Codec(_))
-        ));
+        let key = Key::Shard(record().shard);
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        let requests = shared.0.borrow().requests(&key);
         assert_eq!(
-            shared.0.borrow().commit_count(&Key::Shard(record().shard)),
-            commits,
+            writer.bump_bound(&read, binding).map(drop),
+            Err(StoreError::Codec(CodecError::Field))
+        );
+        assert_eq!(
+            shared.0.borrow().requests(&key),
+            requests,
             "a Shared record refuses before any request"
         );
         let single = ShardRecord {
@@ -413,27 +418,64 @@ mod tests {
             ..record()
         };
         let store = crate::storage::store::sim::Shared::new();
+        let stored = |store: &Shared| {
+            let item = store.0.borrow().current(&key).cloned().unwrap();
+            (item.version, ShardRecord::decode(&item.value).unwrap())
+        };
         client(&store).create_shard(single).unwrap();
         let mut writer = client(&store);
-        let read = writer
-            .read::<ShardRecord>(Key::Shard(single.shard))
-            .unwrap();
+        let read = writer.read::<ShardRecord>(key).unwrap();
         let mut other = client(&store);
-        let stale = other.read::<ShardRecord>(Key::Shard(single.shard)).unwrap();
+        let stale = other.read::<ShardRecord>(key).unwrap();
+        let commits = store.0.borrow().commit_count(&key);
         let bumped = writer.bump_bound(&read, binding).unwrap();
         assert_eq!(bumped.attempt(), 2);
-        assert_eq!(
-            *bumped.committed().value(),
-            ShardRecord {
-                attempts: 3,
-                binding: Some(binding),
-                ..single
-            }
-        );
+        let first = ShardRecord {
+            attempts: 3,
+            binding: Some(binding),
+            ..single
+        };
+        assert_eq!(*bumped.committed().value(), first);
+        assert_eq!(store.0.borrow().commit_count(&key), commits + 1);
+        let committed = (read.version().next().unwrap(), first);
+        assert_eq!(stored(&store), committed);
         assert_eq!(
             other.bump_bound(&stale, binding).map(drop),
             Err(StoreError::Refused(Refusal::Condition)),
             "a bound bump on another read version commits nothing"
+        );
+        assert_eq!(stored(&store), committed);
+        let mut held = client(&store);
+        let before = held.read::<ShardRecord>(key).unwrap();
+        let item = store.0.borrow().current(&key).cloned().unwrap();
+        let rewrite = Write::Exact {
+            expect: item.version,
+            value: item.value,
+        };
+        let moved = item.version.next().unwrap();
+        assert_eq!(
+            store.clone().write(&key, &rewrite),
+            Outcome::Committed(moved)
+        );
+        assert_eq!(
+            held.bump_bound(&before, successor).map(drop),
+            Err(StoreError::Refused(Refusal::Condition)),
+            "a version that moved with (g, owner, E) kept refuses"
+        );
+        assert_eq!(stored(&store), (moved, first));
+        let again = held.read::<ShardRecord>(key).unwrap();
+        held.bump_bound(&again, successor).unwrap();
+        assert_eq!(
+            stored(&store),
+            (
+                moved.next().unwrap(),
+                ShardRecord {
+                    attempts: 4,
+                    binding: Some(successor),
+                    ..single
+                }
+            ),
+            "a bound bump replaces an earlier tenure's binding"
         );
         let exhausted = ShardRecord {
             attempts: ATTEMPTS_MAX,
@@ -443,6 +485,27 @@ mod tests {
             bound(&exhausted, binding),
             Err(TenureRefusal::AttemptsExhausted)
         );
+        let store = crate::storage::store::sim::Shared::new();
+        client(&store).create_shard(exhausted).unwrap();
+        let mut writer = client(&store);
+        let read = writer.read::<ShardRecord>(key).unwrap();
+        let requests = store.0.borrow().requests(&key);
+        assert_eq!(
+            writer.bump_bound(&read, binding).map(drop),
+            Err(StoreError::AttemptsExhausted)
+        );
+        assert_eq!(store.0.borrow().requests(&key), requests);
+        store.0.borrow_mut().namespace = other_namespace();
+        assert_eq!(
+            writer.read::<ShardRecord>(key).map(drop),
+            Err(StoreError::Namespace)
+        );
+        let requests = store.0.borrow().requests(&key);
+        assert_eq!(
+            writer.bump_bound(&read, binding).map(drop),
+            Err(StoreError::Withdrawn)
+        );
+        assert_eq!(store.0.borrow().requests(&key), requests);
     }
 
     /// Every distinct ordering of `events` in which each reconciler's first event, its read, precedes its second.
