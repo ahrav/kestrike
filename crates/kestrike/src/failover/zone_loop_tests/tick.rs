@@ -1119,7 +1119,8 @@ fn a_held_census_slot_under_a_later_state_reads_by_its_exposure() {
 
 /// Every store read of a tick can answer while a shard stays unread: a listed shard with a census slot and no shard
 /// record reads silent, its standby unknown and one store-unavailable blocker beside a store flag that reads true. Its
-/// twin with no census slot reads fresh and needs no standby.
+/// twin with no census slot reads fresh and needs no standby: the part's standby counts hold shard 1's enrollment and
+/// nothing else.
 #[test]
 fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
     let part = |slot: bool| {
@@ -1179,6 +1180,6 @@ fn a_census_slot_with_no_record_reads_unread_beside_a_whole_store_read() {
     assert_eq!(row.state, ShardState::Initial);
     assert!(initial.flags.store);
     assert_eq!(initial.blockers.iter().sum::<u32>(), 0);
-    assert_eq!(initial.standby[4], 0);
+    assert_eq!(initial.standby, [0, 1, 0, 0, 0]);
     assert_eq!(class(&initial, Class::Fresh), 1);
 }

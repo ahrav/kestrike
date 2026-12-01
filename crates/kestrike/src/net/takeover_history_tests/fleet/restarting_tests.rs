@@ -4086,8 +4086,10 @@ fn a_maximal_attempt_count_fails_its_rule_without_overflow() {
 }
 
 /// The takeover outage's retry cadence reads its endpoints at the top of the round range: the cell's run, its
-/// incarnations and its sweeps moved so that its window heals at `u64::MAX`, still reads
-/// `takeover-refused-in-store-outage` reached, with no arithmetic overflow.
+/// episodes' firing rounds, its incarnations and its sweeps moved so that its window heals at `u64::MAX`, still
+/// reads `takeover-refused-in-store-outage` reached, with no arithmetic overflow. The crash of H0 is the first
+/// episode, and a sweep row counts from the round its recovery ended in, that recovery's rounds after the crash
+/// (`oracles::sweep_start`).
 #[test]
 fn the_takeover_retry_cadence_holds_at_the_last_rounds_a_report_can_hold() {
     use super::restarting::Takeover;
@@ -4100,6 +4102,8 @@ fn the_takeover_retry_cadence_holds_at_the_last_rounds_a_report_can_hold() {
         panic!("a healed window");
     };
     *round += shift;
+    let fired = report.hosts.fired.iter_mut().flatten();
+    fired.for_each(|fired| *fired = fired.saturating_add(shift));
     let incarnations = report.degraded.restarts.incarnations.iter_mut();
     incarnations.for_each(|of| of.round = of.round.saturating_add(shift));
     for (_, from, to) in &mut report.hosts.sweeps {
