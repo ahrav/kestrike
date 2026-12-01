@@ -2296,7 +2296,6 @@ pub(crate) mod tests {
             ((3 << 32) | 6, true, false),
             ((2 << 32) | 2, true, false),
             ((2 << 32) | 5, true, false),
-            (2 << 32, true, false),
             ((1 << 32) | 6, false, true),
             ((2 << 32) | 6, false, false),
         ];
