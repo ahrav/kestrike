@@ -1940,8 +1940,6 @@ impl Fleet<'_> {
         if dead && let Some(taken) = taken {
             self.crashed(r, taken);
         }
-        let round = self.round - self.host_start;
-        self.recon.held_by(r, &status, round);
         self.retire_lost();
         let warm = !status.holds.warm_up;
         let booted = if self.covers(zone) {
@@ -2335,7 +2333,8 @@ impl Fleet<'_> {
 
     /// The slot-moved case: inside the census read of loop 0's first designation after the loss, a simulated second
     /// writer moves that shard's census slot to another running host of the zone, at the read version and with the
-    /// slot's target unchanged. The witness is set once that write committed, and the run reads planted from then on.
+    /// slot's target unchanged. The witness is set once that write committed, and the run's report reads planted from
+    /// it ([`super::Report::planted`]).
     pub(super) fn move_slot(&mut self, r: usize, survey: &Survey) {
         let due = self.config.scenario == Scenario::SlotMoved && r == 0;
         if !due || self.log.host_losses == 0 || self.recon.slot_moved.is_some() {
@@ -2394,8 +2393,10 @@ impl Fleet<'_> {
         effects.after = Some(Key::Shard(shard));
     }
 
-    /// Clears loop 0's read hook after its actuation, takes the slot-moved witness and marks the run planted if that
-    /// hook's write committed, and returns reconciler 1's loop from the race, which actuated its survey of the round.
+    /// Clears loop 0's read hook after its actuation, takes the slot-moved witness if that hook's write committed, and
+    /// returns reconciler 1's loop from the race, which actuated its survey of the round. The witness enters the log
+    /// alone, where the report reads the move, and the fleet's `planted` flag stays with the profile's one-shot
+    /// plants: it gates them, and one may fall due after the move.
     pub(super) fn raced_back(&mut self) {
         if self.reconcilers.is_empty() {
             return;
@@ -2406,7 +2407,6 @@ impl Fleet<'_> {
         drop(effects);
         if let Some(moved) = self.moved.borrow_mut().take() {
             self.recon.slot_moved = Some(moved);
-            self.planted = true;
         }
         let Some((other, survey, outcomes)) = self.raced.borrow_mut().take() else {
             let lost = unfired && self.config.scenario == Scenario::Racing;
@@ -2420,12 +2420,13 @@ impl Fleet<'_> {
     }
 
     /// Logs reconciler `r`'s actuation of `survey`: `outcomes` are its steps' results and `detaches` the detach
-    /// requests its zone double logged during that actuation. Each outcome enters [`ReconLog::outcomes`] as one row
-    /// under the round and the reconciler's actor. A `Detach` step enters the reclaim log only with its
-    /// request among `detaches`, and an `End` or `ReleaseAttach` step only with a committed write of the actor's
-    /// incarnation that moved the host's entry to `Ended` or `Gone` on the volume `survey` read active for the shard,
-    /// which is the volume those steps write, whatever the step's verdict and whatever volume the shard record names
-    /// after the actuation.
+    /// requests its zone double logged during that actuation. The survey's status enters the log under `r`: its cap
+    /// warning as `r`'s latest and its zone host hold in `r`'s count, at the round of the actuation. Each outcome
+    /// enters [`ReconLog::outcomes`] as one row under the round and the reconciler's actor. A `Detach` step enters the
+    /// reclaim log only with its request among `detaches`, and an `End` or `ReleaseAttach` step only with a committed
+    /// write of the actor's incarnation that moved the host's entry to `Ended` or `Gone` on the volume `survey` read
+    /// active for the shard, which is the volume those steps write, whatever the step's verdict and whatever volume the
+    /// shard record names after the actuation.
     fn logged(
         &mut self,
         r: usize,
@@ -2455,6 +2456,7 @@ impl Fleet<'_> {
             }
         }
         self.recon.cap_below_by(r, status);
+        self.recon.held_by(r, status, round);
         let (ended, gone) = {
             let mut effects = self.reconcilers[r].effects.borrow_mut();
             (

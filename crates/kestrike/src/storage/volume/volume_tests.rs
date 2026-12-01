@@ -1473,7 +1473,7 @@ fn attach_refuses_each_invalid_input_distinctly_and_attaches_once() {
             depth: 2
         })
     );
-    let far = storage_reading_ahead_by(2, MAX_READ_AHEAD + 1);
+    let far = storage_changed(2, |volume| volume.read_ahead = MAX_READ_AHEAD + 1).expect("valid");
     assert_eq!(
         refuse(&far, DEPTH, TICK),
         Some(AttachError::ReadAheadOutOfRange {
