@@ -472,7 +472,9 @@ differing replay, failing seed or unchecked seed of any listed suspect,
 whatever its place in the list, the reason names the first such panic in
 `suspects.jsonl`. A panic inside an
 inline test module of a production file stands at a production path and
-catches, and a check of a history, an oracle or the harness that fires as a
+catches, as does one in a file compiled for tests alone whose name is no
+test name, such as `crates/kestrike/src/storage/owner_fixture.rs`, and a
+check of a history, an oracle or the harness that fires as a
 panic in a test-named source catches nothing.
 The sweep lists the first eight suspects of a key and counts the rest. When
 a profile's status counts more suspects than the list holds under a `replay

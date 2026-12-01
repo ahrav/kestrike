@@ -126,7 +126,9 @@ A plant's result, in this order:
   ends `_tests`, or where the file is `tests.rs` or ends `_tests.rs`, and the
   whole path counts, a directory above the checkout included. So a panic
   inside an inline test module of a production file stands at a production
-  path and catches, and a check of a history, an oracle or the harness that
+  path and catches, as does one in a file compiled for tests alone whose name
+  is no test name, such as `crates/kestrike/src/storage/owner_fixture.rs`,
+  and a check of a history, an oracle or the harness that
   fires as a panic in a test-named source catches nothing, and with no other
   catch its plant reads `no verdict`. A `violation` catches whatever its key holds. A catch
   outranks every cause of no verdict

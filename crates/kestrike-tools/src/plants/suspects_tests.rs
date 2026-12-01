@@ -47,6 +47,11 @@ const ROWS: &[(&str, &str, bool)] = &[
     ),
     (
         "panic",
+        "panic: crates/kestrike/src/storage/owner_fixture.rs:482:10",
+        false,
+    ),
+    (
+        "panic",
         "panic: /home/tests/checkout/crates/kestrike/src/net/put.rs:130:39",
         true,
     ),
