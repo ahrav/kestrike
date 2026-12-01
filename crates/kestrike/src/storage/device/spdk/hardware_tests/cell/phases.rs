@@ -9,7 +9,7 @@ use super::owner::{
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
-use super::timed::{Bounds, Mode, Row, forward, run};
+use super::timed::{Bounds, Ends, Mode, Row, forward, run};
 
 const SECOND_US: u64 = 1_000_000;
 
@@ -227,6 +227,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             cut,
             phase: span.phase,
             filling: span.filling,
+            ends: Ends::AtPoll,
         };
         let samples = &mut self.samples;
         let ran = run(

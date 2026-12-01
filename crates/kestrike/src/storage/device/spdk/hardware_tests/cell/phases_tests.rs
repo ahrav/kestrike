@@ -1464,6 +1464,25 @@ fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
 }
 
 #[test]
+fn the_runner_stamps_a_get_with_the_reading_between_the_poll_and_the_settling() {
+    let mut plan = plan();
+    plan.shape.concurrency = 1;
+    let watch = watched(&plan, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(watch.ran.cut, None);
+    let (_, _, phases) = form(watch.ran.samples.text());
+    let saturation = &phases[2];
+    assert!(saturation.rows.len() > 8);
+    for row in &saturation.rows {
+        assert_eq!((row.op.as_str(), row.outcome.as_str()), ("get", "hit"));
+        let readings = reading_of(&watch, row.end_us) - reading_of(&watch, row.start_us);
+        assert!(
+            readings >= 2 && readings.is_multiple_of(2),
+            "{row:?}: {readings}"
+        );
+    }
+}
+
+#[test]
 fn command_us_is_the_reading_just_ahead_of_the_open_s_first_attach() {
     for (plan, tape) in [(plan(), TAPE), (planned(200_000), WARM_TAPE)] {
         let watch = watched(&plan, tape, &Scratch::new(), Faults::default());
