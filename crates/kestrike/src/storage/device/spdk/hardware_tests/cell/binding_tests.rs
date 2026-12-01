@@ -18,7 +18,7 @@ use super::tools::sha256_of;
 const SERIAL: &str = "vol0123456789abcdef0";
 const OTHER_SERIAL: &str = "vol0123456789abcdef1";
 const OTHER_BDF: &str = "0000:00:1e.0";
-const EBS: (&str, &str) = ("Amazon Elastic Block Store", "0x8061");
+pub(crate) const EBS: (&str, &str) = ("Amazon Elastic Block Store", "0x8061");
 const INSTANCE_STORAGE: (&str, &str) = ("Amazon EC2 NVMe Instance Storage", "0xcd01");
 
 fn written(path: PathBuf, text: &str) {
@@ -26,7 +26,13 @@ fn written(path: PathBuf, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-fn planted(host: &Host, name: &str, bdf: &str, serial: &str, (model, device): (&str, &str)) {
+pub(crate) fn planted(
+    host: &Host,
+    name: &str,
+    bdf: &str,
+    serial: &str,
+    (model, device): (&str, &str),
+) {
     let pci = host.sys().join("bus/pci/devices").join(bdf);
     written(pci.join("vendor"), "0x1d0f\n");
     written(pci.join("device"), &format!("{device}\n"));

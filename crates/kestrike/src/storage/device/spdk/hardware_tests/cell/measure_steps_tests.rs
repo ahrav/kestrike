@@ -1467,3 +1467,45 @@ fn a_state_path_with_a_parent_step_is_refused_with_nothing_created() {
     let entries = std::fs::read_dir(scratch.path()).unwrap().count();
     assert_eq!(entries, 1);
 }
+
+#[test]
+fn a_stale_record_is_removed_by_the_named_controllers_driver_and_serial_alone() {
+    use super::binding::{BOOT, Check};
+    use super::binding_tests::{EBS, planted};
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let mappings = Record::sample();
+    let (recorded, _) = mappings.standing(Check::Boot).unwrap();
+    let serial = recorded.serial().to_owned();
+    let host = made_host(scratch.path(), mappings.pair().0, BOOT);
+    assert_ne!(mappings.pair().1, BOOT);
+    let renumbered = "0000:00:1e.0";
+    assert_ne!(recorded.bdf(), renumbered);
+    planted(&host, "nvme1", renumbered, &serial, EBS);
+    let driver = host.sys().join("bus/pci/devices").join(renumbered);
+    let driver = driver.join("driver");
+    for name in ["nvme", "vfio-pci"] {
+        std::fs::create_dir_all(host.sys().join("bus/pci/drivers").join(name)).unwrap();
+    }
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let step = |driver_name: Option<&str>, record: &Record| {
+        let _ = std::fs::remove_file(&driver);
+        if let Some(name) = driver_name {
+            symlink(format!("../../../../bus/pci/drivers/{name}"), &driver).unwrap();
+        }
+        record.write(&state);
+        probed(&inputs, &host, &lock).map(|device| (device.step, device.bound))
+    };
+    let stale = Some(recorded.clone());
+    let removed = step(Some("nvme"), &mappings);
+    assert_eq!(removed, Ok((Binding::RemoveThenBind, stale.clone())));
+    let unbound = step(None, &mappings);
+    assert_eq!(unbound, Ok((Binding::Refuse, stale.clone())));
+    let taken = step(Some("vfio-pci"), &mappings);
+    assert_eq!(taken, Ok((Binding::Refuse, stale)));
+    let other = mappings.swapped("vol0123456789abcdef1", renumbered);
+    let unrelated = step(Some("nvme"), &other).unwrap();
+    assert_eq!(unrelated.0, Binding::Refuse);
+}

@@ -185,8 +185,8 @@ pub(crate) fn reusable(lock: &OwnerLock, host: &Host, manifest: &Manifest) -> Re
     (host.0.check_wc(&manifest.wc)).map_err(|error| format!("{error:?}"))
 }
 
-pub(crate) fn stale_step(requested_on_kernel: bool, recorded_on_kernel: bool) -> Binding {
-    super::record::binding(Some(false), requested_on_kernel && recorded_on_kernel)
+pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Binding {
+    super::record::binding(Some(false), requested_on_kernel && same_volume)
 }
 
 pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {

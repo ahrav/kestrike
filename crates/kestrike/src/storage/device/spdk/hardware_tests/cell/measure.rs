@@ -266,8 +266,6 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
             boot,
         });
     }
-    let on_kernel = |bdf: &str| host.on_kernel(bdf);
-    let recorded_on_kernel = (held.as_ref()).is_none_or(|(nvme, _)| on_kernel(nvme.bdf()));
     let sysfs = host
         .sys()
         .join("block")
@@ -279,9 +277,9 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
     if controller.namespace() != namespace {
         return Err(format!("the serial resolves to {}", controller.namespace()));
     }
-    let step = match held {
+    let step = match &held {
         None => Binding::Bind,
-        Some(_) => stale_step(on_kernel(controller.bdf()), recorded_on_kernel),
+        Some((nvme, _)) => stale_step(host.on_kernel(controller.bdf()), nvme.serial() == serial),
     };
     Ok(Device {
         serial,
