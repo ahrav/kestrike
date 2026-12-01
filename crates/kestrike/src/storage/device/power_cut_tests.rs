@@ -488,7 +488,7 @@ impl<'a> Run<'a> {
             };
             !self.writes.iter().any(overlaps)
         };
-        let seeded = seeded();
+        let seeded = &self.base;
         let known: HashSet<&[u8]> = (self.writes.iter())
             .flat_map(|write| write.bytes.chunks(SECTOR))
             .chain(seeded.chunks(SECTOR))
@@ -1248,14 +1248,16 @@ fn a_cut_undoes_a_journaled_write_over_older_damage() {
         .map(|byte| byte ^ DAMAGE_XOR)
         .collect();
     let mut restored = 0;
+    let mut journaled = [0; 3];
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
         run.control.damage(0, u64::from(LEN));
         run.base = run.control.device(0, CAPACITY as usize);
         run.write(1, block(0));
         run.control.post(token(1));
-        let media = run.cut(seed).media;
-        restored += (media[..LEN as usize].chunks(SECTOR))
+        let outcome = run.cut(seed);
+        sum(&mut journaled, outcome.journaled);
+        restored += (outcome.media[..LEN as usize].chunks(SECTOR))
             .zip(damaged.chunks(SECTOR))
             .filter(|(sector, old)| sector == old)
             .count();
@@ -1263,6 +1265,10 @@ fn a_cut_undoes_a_journaled_write_over_older_damage() {
     assert!(
         restored > 0,
         "older damage leaves the newer write volatile, and an old landing restores the damaged bytes"
+    );
+    assert_eq!(
+        journaled[0], restored,
+        "the run counts a sector that holds the damaged bytes again as old: {journaled:?}"
     );
 }
 
