@@ -12,7 +12,7 @@ use super::exercise::{
 };
 use super::inputs::Base;
 use super::ledger::{Book, Header, LEDGER, Ledger};
-use super::ops::{Local, Op, Ops, Request};
+use super::ops::{Local, Op, Ops, Outcome, Request};
 use super::owner::{Opened, Shape, Storages, clean_stop, open, stop};
 use super::owner_tests::Scratch;
 use super::pattern::{DEFAULT_KEYS, Fate};
@@ -1523,4 +1523,60 @@ fn the_owners_drain_lasts_the_commands_limit_on_the_injected_clock() {
         ));
         assert_eq!(turns, 0);
     }
+}
+
+fn read(ops: &mut impl Ops, key: u64, class: usize) -> (Outcome, usize) {
+    let request = Request {
+        op: Op::Get,
+        key,
+        version: 0,
+        class,
+    };
+    let before = crate::instrument::allocated_bytes();
+    let mut ended = Vec::with_capacity(4);
+    let outcome = match ops.start(1, request) {
+        Some(outcome) => outcome,
+        None => loop {
+            ops.step(&mut ended);
+            if let Some((_, outcome)) = ended.pop() {
+                break outcome;
+            }
+        },
+    };
+    (outcome, crate::instrument::allocated_bytes() - before)
+}
+
+#[test]
+fn a_local_without_keep_hits_keeps_no_bytes_of_a_hit_and_allocates_nothing_for_the_slot() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let pattern = pattern();
+    let key = (0..KEYS)
+        .find(|&key| pattern.fate(key) == Fate::Once && pattern.class(key) == 1)
+        .unwrap();
+    let class = &classes()[1];
+    let length = class.metadata + class.body;
+    let (dir, shape) = (cycle.dir(), shape());
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, dir, &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    assert!(!ops.keep_hits, "Local::new leaves keep_hits false");
+    let (outcome, allocated) = read(&mut ops, key, 1);
+    assert_eq!(outcome, Outcome::Hit);
+    assert!(ops.verified.is_none(), "no bytes of the hit are kept");
+    assert!(
+        allocated < length,
+        "{allocated} bytes for a {length}-byte read"
+    );
+
+    ops.keep_hits = true;
+    let (outcome, allocated) = read(&mut ops, key, 1);
+    assert_eq!(outcome, Outcome::Hit);
+    let kept = ops.verified.take().unwrap();
+    assert_eq!(kept.bytes, pattern.content(key, kept.version));
+    assert!(allocated >= length, "{allocated} bytes with the slot kept");
+    drop(ops);
+    clean_stop(&mut rig, tenure).unwrap();
 }
