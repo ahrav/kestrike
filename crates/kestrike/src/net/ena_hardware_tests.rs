@@ -738,8 +738,8 @@ fn the_outstanding_stop_schedule_holds_sources_over_the_mock_port() {
 
 /// The owner serves three bodies, one of them many frames, to the client over
 /// its ENA port until the serving time passes, completing every GET with no
-/// failed frame or unsendable datagram, each datagram from the source port
-/// its request slot selects, then closes, drains, shuts down and tears down
+/// failed frame or unsendable datagram, each datagram from a source port the
+/// report counts, then closes, drains, shuts down and tears down
 /// in order. A SIGTERM ends the serving early: the test then proves the
 /// close, the drain and the teardown, skips the GET count, and prints a line
 /// that starts `close requested by SIGTERM`, which the hardware lane reads as
@@ -831,7 +831,7 @@ fn the_owner_serves() {
     );
     assert!(
         sent.sources.iter().sum::<u64>() >= sent.sent,
-        "every datagram left from the source port its request slot selects"
+        "the report counts a source port for every datagram that left"
     );
     let port = burst.into_port();
     eprintln!(
@@ -1112,7 +1112,7 @@ fn the_client_fetches() {
     assert_eq!(burst.link(), Link::Up);
     assert!(
         sent.sources.iter().sum::<u64>() >= sent.sent,
-        "every datagram left from the source port its request slot selects"
+        "the report counts a source port for every datagram that left"
     );
     assert_eq!(sent.recoveries, u64::from(post_reset_bound.is_some()));
     let port = burst.into_port();

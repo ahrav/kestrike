@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 6 |
+| Revision | 7 |
 | Status | DRAFT |
 | Outcome | Every condition of activation that no code enforces is confirmed and recorded before the change that opens the production gate, or that gives an ungated pairing write a caller outside the zone loop's actuation (step 8), ships; or the gate stays closed and no such caller ships. |
 | Applies to / excludes | The change that gives `HostGate`, `StandbyGate` and `OperatorRelease` a production constructor, ships an owner process and its supervisor, and lets the reconciler service actuate; and a change that gives an ungated pairing write a caller outside the zone loop's actuation, an operator's retire command among them. The ungated pairing writes are the four that take no gate and pair a volume with a shard on their caller's word: `Reconciler::retire`, `Reconciler::retire_spare`, `Reconciler::add_spare` and `Reconciler::create_shard` (step 8). Excludes the readiness gates of `verification/readiness/failover.json`, which `scripts/readiness.py` judges. |
@@ -162,8 +162,8 @@ and approvals.
   acquisition that parked at `E = 0` with a retirement request reads `entries.flip` false and class `fresh`, so
   neither `retirement-requested` nor `shard-blocked` fires on it ([RB-retirement](RB-retirement.md)). A fresh
   acquisition that refuses with no retirement request and reruns at `E = 0` reads class `fresh`, kind `fresh`,
-  outcome `refused` and `next` `stop` or `restart` on each attempt, so neither `shard-blocked` nor
-  `recovery-stuck` fires on it
+  outcome `refused` and `next` `stop` on each attempt (a fresh refusal reads `next` `restart` only beside a
+  record whose `E` is above 0), so neither `shard-blocked` nor `recovery-stuck` fires on it
   ([RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request)). An owner
   that stalls while its health bit reads true keeps `entries.served` flat on fresh reports, which no alarm row
   watches ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)); its monitor needs

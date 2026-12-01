@@ -467,6 +467,13 @@ pub(crate) fn after<'a, R: Rig<'a>>(
     retained
 }
 
+/// A harness outside the volume module can supply a [`WarmSource`] built from its own `ShardRecord` for attachment;
+/// the volume module controls access to `ServingAuthority::warm`.
+pub(crate) fn warmed(mut authority: ServingAuthority, source: WarmSource) -> ServingAuthority {
+    authority.warm = Some(Box::new(source));
+    authority
+}
+
 /// The pool's residuals against the cycle's account, with `installed` the entries the warm load installed, and its
 /// retirement counts.
 fn inventory(

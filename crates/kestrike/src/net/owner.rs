@@ -1457,15 +1457,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 config.serve.slots,
                 &mut staged,
             )?;
-            let mut serve = ServeCore::new(
+            let serve = ServeCore::new(
                 config.serve,
                 &requests,
                 config.batch,
                 0,
                 shape.read_windows,
+                shape.read_ahead,
                 &mut staged,
             )?;
-            serve.read_ahead(shape.read_ahead);
             let limits = PutLimits {
                 linger_us: config.serve.linger_us,
                 max_wait_us: config.serve.max_wait_us,
@@ -1603,6 +1603,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 slots,
                 config.batch,
                 shape.read_windows,
+                shape.read_ahead,
             )?,
             put: PutCore::<'m>::charge(&config.put, (peers, slots), fragments)?,
         })
@@ -1992,6 +1993,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             for peer in 0..self.peers {
                 self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
             }
+            // The first observation past a `Basis::Record` crossing anchors a bound view to the session's active
+            // volume, so a status or an ownership reply built before the next view names that volume alone.
+            if self.authority_seen.0 == crate::failover::serving::State::PreBoundary
+                && self.volume.window_basis() == Some(crate::storage::Basis::Record)
+            {
+                let active = self.volume.tenure().active();
+                self.ownership_view.rebind(active);
+            }
             self.authority_seen = seen;
             if let Some(exit) = self.exit.as_mut().filter(|_| withdrawn) {
                 exit.withdrawn();
@@ -2012,6 +2021,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// that returned no value, a store timeout or an unavailable store, and is no evidence. An observation in which
     /// both reads returned a value sets the owner's serving judgment, a returned read that contradicts the view clears
     /// it whatever the other read returned, and a deposition a returned read shows withdraws the tenure. A caller passes a record the store refused for its contents to the authority as a withdrawal cause.
+    /// On [`Basis::Record`](crate::storage::Basis::Record) the view judges the record against the session's active
+    /// volume. If `own` differs from that volume, the observed cause takes precedence over the fallback
+    /// [`Cause::ActivationRecord`](crate::failover::serving::Cause::ActivationRecord), which leaves the flip request
+    /// state unchanged.
     pub fn observe_shard_view(
         &mut self,
         own: crate::failover::records::VolumeId,
@@ -2024,10 +2037,19 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) {
         let session = self.volume.tenure();
-        if let Some(cause) = self
+        let (own, misbound) = match self.volume.window_basis() {
+            Some(crate::storage::Basis::Record) => {
+                let active = session.active();
+                self.ownership_view.anchor(active);
+                (active, own != active)
+            }
+            _ => (own, false),
+        };
+        let observed = self
             .ownership_view
-            .observe(session, own, shard, volume, owner, now_us)
-        {
+            .observe(session, own, shard, volume, owner, now_us);
+        let unnamed = misbound.then_some(crate::failover::serving::Cause::ActivationRecord);
+        if let Some(cause) = observed.or(unnamed) {
             self.authority_event(crate::failover::serving::Event::Withdraw(cause), now_us);
         }
         if let Some(exit) = self.exit.as_mut() {
@@ -2272,6 +2294,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         outcome
     }
 
+    pub(crate) fn authority_renewal(
+        &mut self,
+        naming: crate::storage::store::Naming,
+        now_us: u64,
+    ) -> crate::failover::serving::Outcome {
+        let outcome = self.volume.authority_renewal(naming);
+        self.observe_authority(now_us);
+        outcome
+    }
+
     /// Unwinding skips the turn's normal completion, so [`observe_unwind`](Self::observe_unwind) calls this
     /// before the next gap reads `last_turn`.
     fn end_turn_sources(&mut self) {
@@ -2335,6 +2367,33 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// The serving machine's state, read without a clock sample.
     pub fn authority_state(&self) -> crate::failover::serving::State {
         self.volume.authority_state()
+    }
+
+    pub(crate) fn window_basis(&self) -> Option<crate::storage::Basis> {
+        self.volume.window_basis()
+    }
+
+    pub(crate) fn report_period(&self) -> u64 {
+        self.volume.report_period()
+    }
+
+    /// `serving_now` samples the volume's serving clock for deadline checks, observes the authority at turn time
+    /// `now_us`, and returns the sample.
+    pub(crate) fn serving_now(&mut self, now_us: u64) -> u64 {
+        let now = self.volume.serving_now();
+        self.observe_authority(now_us);
+        now
+    }
+
+    pub(crate) fn record_window_open(&mut self, now_us: u64) -> bool {
+        let open = self.volume.record_window_open();
+        self.observe_authority(now_us);
+        open
+    }
+
+    #[cfg(test)]
+    pub(crate) fn serving_window(&self) -> (Option<u64>, Option<u64>, Option<u64>) {
+        self.volume.serving_window()
     }
 
     /// Whether a withdrawal cause named a later tenure of the shard (`Machine::has_successor`), in any state and
@@ -3752,6 +3811,27 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             )
             .is_ok()
     }
+    fn claim<'v>(
+        view: &'v super::owner_view::OwnerView,
+        volume: &mut Volume<'s, 'a, P, D>,
+        token: crate::failover::serving::Token,
+    ) -> super::ownership::OwnershipBody<'v> {
+        let (report, admitted) = volume.authority_claim(token);
+        view.body(token, report, admitted)
+    }
+    /// With a serving token, returns the validity bits and report age in microseconds that an ownership reply would
+    /// carry at call time. Otherwise returns `None`.
+    #[cfg(test)]
+    pub(crate) fn ownership_claim(&mut self) -> Option<(u8, u64)> {
+        let token = self.volume.serving_token()?;
+        let body = Self::claim(&self.ownership_view, &mut self.volume, token);
+        Some((body.validity.bits(), body.report_age_us))
+    }
+    #[cfg(test)]
+    pub(crate) fn claimed_report(&mut self) -> Option<crate::storage::AuthorityReport> {
+        let token = self.volume.serving_token()?;
+        Some(self.volume.authority_claim(token).0)
+    }
     fn queue_ownership(&mut self, at: usize, reply: OwnershipReply) {
         debug_assert!(self.ownership[at].is_none());
         self.ownership[at] = Some(reply);
@@ -3804,13 +3884,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Err(_) => return Some(0),
             };
         }
-        let mut body = self.ownership_view.body(
-            token,
-            self.volume.authority_report(),
-            self.volume
-                .admit_authority(crate::failover::serving::Operation::Read, Some(token))
-                .is_ok(),
-        );
+        let mut body = Self::claim(&self.ownership_view, &mut self.volume, token);
         body.tenure = binding.or(body.tenure);
         if binding.is_some() && !self.admits_reply(token) {
             return Some(0);
