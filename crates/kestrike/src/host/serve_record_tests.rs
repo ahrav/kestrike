@@ -1363,6 +1363,15 @@ fn a_first_live_view_of_a_record_naming_the_latched_volume_withdraws_the_tenure(
             (owner.authority_state(), owner.authority_withdrawal()),
             (State::Withdrawn, Some(Cause::Flipped)),
         );
+        assert_eq!(
+            owner.authority_flip(),
+            None,
+            "a record of another volume requests no flip"
+        );
+        assert!(
+            !owner.record_window_open(world.now()),
+            "the withdrawal closes admission"
+        );
     });
 }
 
