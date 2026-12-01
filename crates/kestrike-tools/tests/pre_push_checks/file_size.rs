@@ -14,7 +14,10 @@ const TOO_LARGE: &str = "scan-weakened-tests: step summary: File too large (os e
 const REPORT: &str =
     "reports assertions-removed:crates/plain.rs assert lines: 1 removed -> 0 added\n";
 
-fn started(command: &mut Command, disposition: libc::sighandler_t, soft: Option<u64>) {
+/// The child starts with `SIGXFSZ` unblocked, its disposition set to `disposition`, and its core
+/// limit set to 0. `Some(soft)` sets the soft file size limit to `soft` bytes and preserves the
+/// inherited hard limit, which must be at least `soft`.
+pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, soft: Option<u64>) {
     // SAFETY: the hook calls `signal`, `sigemptyset`, `sigaddset` and `sigprocmask`, which are
     // async-signal-safe, and `getrlimit` and `setrlimit`, each a single system call in the C library
     // that takes no lock and allocates nothing. It reads values it captured and writes its own locals.
