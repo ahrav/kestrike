@@ -165,10 +165,9 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
             &mut |sample| samples.take(sample),
         );
         drop(ops);
-        let ended = ran.and_then(|end_us| samples.end(end_us));
-        let ended = match (ended, samples.rows()) {
-            (Err(cut), written) => Err(unwritten(cut, written)),
-            (Ok(()), written) => written,
+        let ended = match ran {
+            Ok(end_us) => samples.end(end_us),
+            Err(cut) => Err(unwritten(cut, samples.rows())),
         };
         self.live(tenure, ended).map(|(tenure, ())| tenure)
     }
