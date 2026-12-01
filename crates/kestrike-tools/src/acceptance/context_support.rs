@@ -1,0 +1,159 @@
+//! The recorded context and acceptance record that the acceptance cases read, recorded once at the
+//! commit its `recorded` member names and compiled into the test executable. `recorded` shares the
+//! parsed object; `members`, `record` and `context` return owned values, so each case edits its own
+//! copy.
+
+use std::sync::LazyLock;
+
+use super::{Context, ROWS};
+use crate::json::{self, Object, Value};
+use crate::measurement_frame::{CLASSES, Record, RecordKind, Records};
+use crate::recovery_packages::KINDS;
+use crate::text::Text;
+
+/// The name a values file gives the recorded context.
+pub(crate) const FILE: &str = "context_recorded.json";
+
+/// The members of the recorded context that a [`Context`] holds, beside its three tables.
+pub(crate) const MEMBERS: [&str; 10] = [
+    "document",
+    "manifest_sha256",
+    "records",
+    "open",
+    "catalog",
+    "quint",
+    "catalog_sha256",
+    "quint_sha256",
+    "sizing",
+    "sizing_sha256",
+];
+
+const NAMES: [&str; 3] = [CLASSES[0].0, CLASSES[1].0, CLASSES[2].0];
+
+static RECORDED: LazyLock<Object> = LazyLock::new(|| {
+    match json::parse_unique(include_str!("context_recorded.json"))
+        .expect("the recorded context is JSON")
+    {
+        Value::Object(document) => document,
+        other => panic!("the recorded context is an object, not {other:?}"),
+    }
+});
+
+pub(crate) fn recorded() -> &'static Object {
+    &RECORDED
+}
+
+fn member(object: &Object, key: &str) -> Value {
+    object
+        .get(key)
+        .unwrap_or_else(|| panic!("the recorded context holds {key}"))
+        .clone()
+}
+
+pub(crate) fn members() -> Value {
+    let mut members = Object::new();
+    for key in MEMBERS {
+        members.insert(key, member(&RECORDED, key));
+    }
+    Value::Object(members)
+}
+
+pub(crate) fn record() -> Object {
+    match member(&RECORDED, "record") {
+        Value::Object(record) => record,
+        other => panic!("the recorded record is an object, not {other:?}"),
+    }
+}
+
+pub(crate) fn context() -> Context {
+    context_of(&members())
+}
+
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.to_str().expect("a recorded text is UTF-8").to_owned(),
+        other => panic!("a text, not {other:?}"),
+    }
+}
+
+/// The context of `members`, an object of the [`MEMBERS`] that may differ from the recorded ones.
+/// Each record is the document and the digest that `members` holds under its kind, so an edit of a
+/// document keeps the digest beside it.
+pub(crate) fn context_of(members: &Value) -> Context {
+    let Value::Object(members) = members else {
+        panic!("the context members are an object, not {members:?}");
+    };
+    let records = member(members, "records");
+    let record = |kind: RecordKind| match &records {
+        Value::Object(records) => match member(records, kind.name()) {
+            Value::Array(pair) => match pair.as_slice() {
+                [document, sha256] => Record::of(document.clone(), text(sha256)),
+                _ => panic!("the {} record is a document and a digest", kind.name()),
+            },
+            other => panic!("the {} record is an array, not {other:?}", kind.name()),
+        },
+        other => panic!("the records are an object, not {other:?}"),
+    };
+    let open = match member(members, "open") {
+        Value::Array(items) => items.iter().map(|item| Text::from(text(item))).collect(),
+        other => panic!("the open items are an array, not {other:?}"),
+    };
+    let catalog = match member(members, "catalog") {
+        Value::Object(catalog) => catalog,
+        other => panic!("the catalog is an object, not {other:?}"),
+    };
+    Context {
+        document: member(members, "document"),
+        manifest_sha256: text(&member(members, "manifest_sha256")),
+        records: Records::of(RecordKind::ALL.map(record)),
+        open,
+        catalog,
+        quint: member(members, "quint"),
+        catalog_sha256: text(&member(members, "catalog_sha256")),
+        quint_sha256: text(&member(members, "quint_sha256")),
+        sizing: text(&member(members, "sizing")).into_bytes(),
+        sizing_sha256: text(&member(members, "sizing_sha256")),
+        classes: &NAMES,
+        rows: ROWS,
+        kinds: &KINDS,
+    }
+}
+
+/// `keeping_digest` returns `records` with `edit` applied to the document of `kind`, beside the
+/// digest `records` holds for it.
+pub(crate) fn keeping_digest(
+    records: &Records,
+    kind: RecordKind,
+    edit: impl FnOnce(&mut Value),
+) -> Records {
+    let mut edit = Some(edit);
+    Records::of(RecordKind::ALL.map(|at| {
+        let held = records.get(at);
+        let mut document = held.document().clone();
+        if at == kind {
+            (edit.take().expect("one kind takes the edit"))(&mut document);
+        }
+        Record::of(document, held.sha256().to_owned())
+    }))
+}
+
+/// `names_context` asserts that the `recorded` member of a values file names [`FILE`] and the
+/// commit the recorded context names.
+pub(crate) fn names_context(values: &Object) {
+    let commit = match RECORDED.get("recorded") {
+        Some(Value::Object(recorded)) => member(recorded, "commit"),
+        other => panic!("the recorded context names its recording, not {other:?}"),
+    };
+    let named = match values.get("recorded") {
+        Some(Value::Object(recorded)) => member(recorded, "context"),
+        other => panic!("the values file names its recording, not {other:?}"),
+    };
+    let mut expected = Object::new();
+    expected.insert("file", Value::String(Text::from(FILE)));
+    expected.insert("commit", commit);
+    assert_eq!(
+        named,
+        Value::Object(expected),
+        "the context the values file names"
+    );
+}
