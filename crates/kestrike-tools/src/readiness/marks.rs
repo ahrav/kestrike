@@ -59,13 +59,15 @@ pub fn unlinked(text: &str) -> Cow<'_, str> {
 
 /// `line` with its first match of an `<a id="...">` or `<a name="...">` tag closed by `</a>` removed,
 /// the match taking up to three spaces and the quote and list markers, each with up to three spaces
-/// behind it, that stand ahead of the tag.
+/// behind it, that stand ahead of the tag. The value holds one character or more, none of them `"`,
+/// `&`, U+0000, `<` or `>`, and spaces and tabs may stand between the open tag and `</a>`.
 pub fn unled(line: &str) -> Cow<'_, str> {
     LED.replacen(line, 1, "")
 }
 
 /// Whether every `<` of `text` stands in a leading closed `<a id="...">` or `<a name="...">` tag or in
-/// a leading `<!--` to `-->` comment whose body holds no line feed.
+/// a leading `<!--` to `-->` comment whose body holds no line feed. The comment ends at its first
+/// `-->`.
 pub fn tagged(text: &str) -> bool {
     TAGGED.is_match(text)
 }

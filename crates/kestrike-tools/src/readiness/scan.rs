@@ -59,24 +59,24 @@ pub fn visible(content: &str) -> Vec<(usize, &str)> {
             comment = !line.contains("-->");
             continue;
         }
-        let marker = FENCE.captures(line);
+        let marker = FENCE.captures(line).map(|found| {
+            let (_, [run, rest]) = found.extract();
+            (run, rest)
+        });
         if let Some(open) = fence {
-            if let Some(marker) = &marker {
-                let (run, rest) = (&marker[1], &marker[2]);
-                if run.as_bytes()[0] == open.as_bytes()[0]
-                    && run.len() >= open.len()
-                    && rest.trim_matches([' ', '\t']).is_empty()
-                {
-                    fence = None;
-                }
+            if let Some((run, rest)) = marker
+                && run.as_bytes()[0] == open.as_bytes()[0]
+                && run.len() >= open.len()
+                && rest.trim_matches([' ', '\t']).is_empty()
+            {
+                fence = None;
             }
             continue;
         }
-        if let Some(marker) = marker
-            && let Some(run) = marker.get(1)
-            && !(run.as_str().starts_with('`') && marker[2].contains('`'))
+        if let Some((run, rest)) = marker
+            && !(run.starts_with('`') && rest.contains('`'))
         {
-            fence = Some(run.as_str());
+            fence = Some(run);
             continue;
         }
         if let Some(opener) = COMMENT.find(line)
@@ -93,12 +93,14 @@ pub fn visible(content: &str) -> Vec<(usize, &str)> {
 /// `(number, anchor, level)` for each anchor the visible lines of `content` define, in line order.
 ///
 /// A line led by a whole `<a id="...">` or `<a name="...">` open tag, behind quote and list markers,
-/// defines its id or name at level 0. A line [`heading`] reads defines the heading's slug at its level:
-/// the text behind the run of `#`, stripped, without a closing run of `#` that stands first or behind a
-/// space or a tab and stripped again, each link replaced by its text, lowercased, with every character
-/// other than a word character, `-` and a space removed and each space read as `-`. A slug already
-/// given to an earlier heading takes the suffix `-N`, `N` counted for its base until the result is new.
-/// Anchors of level 0 stand outside that count.
+/// defines its id or name at level 0; an id or name that is empty or holds `&` or U+0000 defines
+/// nothing. A line [`heading`] reads defines the heading's slug at its level: the text behind the run
+/// of `#`, stripped of Unicode white space and U+001C to U+001F, without a closing run of `#` that
+/// stands first or behind a space or a tab and stripped again, each link replaced by its text,
+/// lowercased, with every character other than a letter, a number, `_`, `-` and a space removed (a
+/// decimal digit Unicode assigned after 13.0 removed as well) and each space read as `-`. A slug
+/// already given to an earlier heading takes the suffix `-N`, `N` counted for its base until the
+/// result is new. Anchors of level 0 stand outside that count.
 pub fn marks(content: &str) -> Vec<(usize, String, u8)> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut found = Vec::new();
@@ -121,7 +123,8 @@ pub fn anchors(content: &str) -> BTreeSet<String> {
 }
 
 /// The end of the run of `#` that opens an ATX heading on `line`, with the run's length as the level: a
-/// run of one to six `#` behind at most three spaces, followed by a space, a tab or the line's end.
+/// run of one to six `#` behind at most three spaces, followed by a space, a tab, the line's end, or one
+/// line feed that ends `line`. The returned end stands before that space, tab or line feed.
 pub fn heading(line: &str) -> Option<(usize, u8)> {
     let run = HEADING.captures(line)?.get(1)?;
     Some((run.end(), u8::try_from(run.len()).ok()?))
