@@ -388,6 +388,13 @@ fn a_refused_tools_image_ends_the_run_ahead_of_the_bind_with_exit_1_and_no_measu
         .ok()
         .map(|tools| tools.sha256());
     assert_eq!(kept, held.as_ref().ok().map(|tools| tools.sha256()));
+    let source = include_str!("measure.rs");
+    let command = &source[source.find("fn command(").unwrap()..];
+    let at = |call: &str| command.find(call).unwrap();
+    let image = at("runnable(&tools, device.step)?");
+    assert!(
+        image < at("approved(&manifest, device.step)?") && image < at("bind(&device, manifest,")
+    );
 
     let unbound = handed_back(Standing::None, || panic!("a release with no bind"));
     let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };

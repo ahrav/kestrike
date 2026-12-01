@@ -796,6 +796,24 @@ fn a_refused_release_leaves_the_record_in_place_the_handoff_removed_and_the_owne
     assert_eq!(left, (true, before.1.clone()));
     assert_eq!(devices, overrides(UNRESTORED, UNRESTORED));
 
+    let foreign = Bound::on("nvme");
+    let kept = foreign.state.join(HANDOFF).join("kept");
+    let entered = move |step: RecordStep| {
+        if step == RecordStep::Rename {
+            std::fs::write(&kept, "").unwrap();
+        }
+    };
+    let binder = foreign.binder();
+    let release = || freed(|| binder.release(SERIAL, None));
+    let unwritten = vec![(RecordStep::Rename, denied)];
+    let (released, _) = scripted(unwritten, Box::new(entered), release);
+    let standing =
+        "release: the handoff directory: PermissionDenied, and its removal: DirectoryNotEmpty";
+    assert_eq!(released, Err(standing.to_owned()));
+    assert_eq!(foreign.record(), before.0);
+    assert_eq!(listing(&foreign.state.join(HANDOFF)), names(&["kept"]));
+    assert_eq!(foreign.overrides(), overrides(UNRESTORED, UNRESTORED));
+
     let (refused, left, devices) = failing(vec![(RecordStep::Unlink, denied)]);
     assert!(
         refused.starts_with("release: mappings failed: "),
@@ -981,5 +999,35 @@ fn a_bind_that_moved_the_controller_is_released_by_the_record_it_wrote_and_not_t
     assert_eq!(by_serial, Ok("released".to_owned()));
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
     assert_eq!(bound.record(), None);
+    drop(locked(&bound.state));
+}
+
+#[test]
+fn a_release_refuses_a_record_with_an_eni_and_removes_a_fifo_a_cut_run_left_at_the_handoff_copy() {
+    let _quiet = spawn_quiet();
+    let bound = Bound::on("nvme");
+    let binder = bound.binder();
+    bound.mappings.with_eni().write(&bound.state);
+    let before = (bound.record(), listing(&bound.state));
+    let refused = freed(|| binder.release(SERIAL, None));
+    let refusal = "release: the mappings file: mappings";
+    assert_eq!(refused, Err(refusal.to_owned()));
+    assert_eq!((bound.record(), listing(&bound.state)), before);
+    assert_eq!(bound.overrides(), overrides(UNRESTORED, UNRESTORED));
+
+    bound.mappings.write(&bound.state);
+    let handoff = bound.state.join(HANDOFF);
+    std::fs::create_dir(&handoff).unwrap();
+    let name = mappings_path(&handoff)
+        .into_os_string()
+        .into_encoded_bytes();
+    let name = std::ffi::CString::new(name).unwrap();
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let released = freed(|| binder.release(SERIAL, None));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    assert_eq!(bound.record(), None);
+    assert!(!handoff.exists());
     drop(locked(&bound.state));
 }

@@ -232,18 +232,21 @@ fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
 }
 
 /// `handed` writes `record` as the one mappings file of a fresh handoff directory inside the state directory `lock` holds, and returns that directory.
-///
-/// Every handoff directory is made and removed inside one tenure of the state directory's owner lock, so a directory that stands at the start of a tenure is one a killed run left, and `handed` removes it first.
-fn handed(lock: &OwnerLock, record: &Mappings) -> io::Result<PathBuf> {
+fn handed(lock: &OwnerLock, record: &Mappings) -> Result<PathBuf, String> {
+    let kind = |error: io::Error| format!("{:?}", error.kind());
     let dir = lock.0.state_dir().join(HANDOFF);
-    handoff_cleared(&dir)?;
-    DirBuilder::new().mode(0o700).create(&dir)?;
-    match record.write(&bind::mappings_path(&dir)) {
-        Ok(()) => Ok(dir),
-        Err(error) => {
-            let _ = handoff_cleared(&dir);
-            Err(error)
-        }
+    handoff_cleared(&dir).map_err(kind)?;
+    (DirBuilder::new().mode(0o700).create(&dir)).map_err(kind)?;
+    let Err(unwritten) = record.write(&bind::mappings_path(&dir)) else {
+        return Ok(dir);
+    };
+    match handoff_cleared(&dir) {
+        Ok(()) => Err(kind(unwritten)),
+        Err(left) => Err(format!(
+            "{}, and its removal: {}",
+            kind(unwritten),
+            kind(left)
+        )),
     }
 }
 
@@ -375,7 +378,7 @@ impl Binder {
         let (record, admitted) = admitted_record(&lock, (&instance, &boot), serial, whole)
             .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
         let dir = handed(&lock, &record)
-            .map_err(|error| format!("release: the handoff directory: {:?}", error.kind()))?;
+            .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let copy = bind::mappings_path(&dir);
         let released = self.product_at(dir.clone()).release(&[]);
         // The product's release unlinks its record behind the restore of every recorded device, so a copy that is gone marks them restored.
