@@ -544,3 +544,102 @@ fn the_sealed_opener_reads_a_block_of_another_framing_as_the_atomic_opener_does(
         Ok((FORMAT, 9, 0))
     );
 }
+
+fn headed(head: &[u8], rest: &[u8]) -> Vec<u8> {
+    let mut bytes = rest.to_vec();
+    bytes[..SECTOR].copy_from_slice(&head[..SECTOR]);
+    bytes
+}
+
+fn headed_root() -> (Root, Vec<u8>) {
+    const OLD: u64 = u64::MAX - 1;
+    let donor = |high: u32| Root {
+        history: u64::from(high) << 32 | 1,
+        incarnation: 1,
+        ..reset(OLD)
+    };
+    let rest = root_block(
+        SEALED,
+        &Root {
+            history: 1,
+            incarnation: 1,
+            ..reset(OLD + 1)
+        },
+    );
+    let landing = |high: u32| headed(&root_block(SEALED, &donor(high)), &rest);
+    let target = computed(&landing(0));
+    let high = forced(|high| stored(&root_block(SEALED, &donor(high))), target);
+    let torn = landing(high);
+    assert_eq!(stored(&torn), computed(&torn), "the mix keeps the crc");
+    assert_eq!(tags(&torn), [(OLD + 1, 0); 7]);
+    (donor(0), torn)
+}
+
+fn headed_block() -> Vec<u8> {
+    let rest = |high: u32| packed_sectored(1, &inserts(2, u64::from(high) << 32 | 2))[0].to_vec();
+    let head = packed_sectored(9, &inserts(5, 2))[0].to_vec();
+    let landing = |high: u32| headed(&head, &rest(high));
+    let high = forced(|high| chunk(&landing(high)).1, chunk(&head).0);
+    let torn = landing(high);
+    assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
+    assert_eq!(tags(&torn), [(SESSION, 1); 7]);
+    torn
+}
+
+fn headed_unit() -> (Vec<u8>, Vec<u8>) {
+    let rest = |high: u32| {
+        let mut entries = single(13, 2);
+        entries[6].version = u64::from(high) << 32 | 2;
+        slot(5, &entries, SEALED)[1].to_vec()
+    };
+    let new = slot(6, &single(13, 3), SEALED);
+    let landing = |high: u32| headed(&new[1][..], &rest(high));
+    let high = forced(|high| chunk(&landing(high)).1, chunk(&new[1][..]).0);
+    let torn = landing(high);
+    assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
+    let tag = tags(&torn)[0];
+    assert_eq!(tags(&torn), [tag; 7]);
+    assert_ne!(tag, tags(&new[1][..])[0]);
+    (new[0].to_vec(), torn)
+}
+
+fn unit_damage(first: &[u8], unit: &[u8]) -> Option<UnitDamage> {
+    let mut fed = Fed::of_sectored(2, 6);
+    fed.land(0, first);
+    fed.land(1, unit);
+    fed.finish().damage.map(|damage| damage.first)
+}
+
+#[test]
+fn a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_takes_its_tear_row()
+{
+    let (_, root) = headed_root();
+    assert_eq!(read_root(SEALED, &root), Err(Undecodable::Invalid));
+    assert_eq!(
+        read_block(SEALED, 9, &headed_block()),
+        Err(BlockHole::Chunk)
+    );
+    let (first, unit) = headed_unit();
+    assert_eq!(
+        unit_damage(&first, &unit),
+        Some(UnitDamage::Chunk { unit: 1 })
+    );
+}
+
+#[test]
+fn a_reader_that_skips_the_sector_identity_reads_each_landing_under_its_header_donor() {
+    let _planted = super::sealed_tests::skips_identity();
+    let (donor, root) = headed_root();
+    assert_eq!(read_root(SEALED, &root), Ok((FORMAT, donor)));
+    let block = read_block(SEALED, 9, &headed_block());
+    assert!(!matches!(
+        block,
+        Err(BlockHole::Chunk | BlockHole::Header(_))
+    ));
+    let (first, unit) = headed_unit();
+    let damage = unit_damage(&first, &unit);
+    assert!(!matches!(
+        damage,
+        Some(UnitDamage::Chunk { .. } | UnitDamage::Header { .. })
+    ));
+}
