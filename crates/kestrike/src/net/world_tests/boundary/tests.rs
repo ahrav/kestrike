@@ -351,7 +351,16 @@ fn a_shared_fingerprint_is_counted_once_and_answers_missing() {
 #[test]
 fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
     assert_eq!(collision_turn(&[0, 0, 0, 1, 1, 1]), Some(3));
-    for counts in [&[0, 0, 0, 1, 0, 1][..], &[0, 1, 2], &[1, 1], &[0, 0], &[]] {
+    assert_eq!(collision_turn(&[0, 1]), Some(1));
+    for counts in [
+        &[0, 0, 0, 1, 0, 1][..],
+        &[0, 2, 0, 1],
+        &[0, 1, 2, 1],
+        &[0, 1, 2],
+        &[1, 1],
+        &[0, 0],
+        &[],
+    ] {
         assert_eq!(collision_turn(counts), None, "{counts:?}");
     }
 }
