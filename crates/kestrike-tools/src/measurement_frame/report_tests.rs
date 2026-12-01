@@ -49,7 +49,9 @@ fn quoted(path: &Value) -> String {
     let path = string(path);
     assert!(
         path.bytes()
-            .all(|byte| byte.is_ascii_graphic() && byte != b'\'' && byte != b'\\'),
+            .all(|byte| (byte == b' ' || byte.is_ascii_graphic())
+                && byte != b'\''
+                && byte != b'\\'),
         "Python writes {path:?} between single quotes as it stands"
     );
     format!("'{path}'")
