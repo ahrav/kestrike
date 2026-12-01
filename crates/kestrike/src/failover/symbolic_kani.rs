@@ -123,7 +123,7 @@ pub(super) mod values {
         }
     }
 
-    pub(crate) fn binding() -> TenureBinding {
+    fn binding() -> TenureBinding {
         TenureBinding {
             instance: InstanceId::new("i-0123456789abcdef0").unwrap(),
             execution: Execution::new(kani::any()),
