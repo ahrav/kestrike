@@ -21,32 +21,38 @@ use crate::text::{Text, text};
 
 /// The judges of the acceptance receipt over the documents of one context.
 ///
-/// The caller keeps the conditions each owning judge states. [`mf::report`] and [`sw::evaluate`]
-/// start children: the root of `sources` is an absolute, resolved path, the caller is each child's
-/// only waiter until it is reaped, `SIGCHLD` stays at its default disposition or at a handler
-/// without `SA_NOCLDWAIT`, and `SIGPIPE` stays ignored until the call returns. `sources` and
-/// `constants` serve every call and belong to one checkout's root, and `constants` is fresh or bound
-/// to that root. Each `Ok` value nests within [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels;
-/// [`Judges::comparison`] holds the report's receipt one level below its result.
+/// The caller keeps the conditions each owning judge states, [`LaneAdapter::lane`]'s among them.
+/// [`mf::report`] and [`sw::evaluate`] start children: the root of `sources` is an absolute,
+/// resolved path, the caller is each child's only waiter until it is reaped, `SIGCHLD` stays at its
+/// default disposition or at a handler without `SA_NOCLDWAIT`, and `SIGPIPE` stays ignored until
+/// the call returns. `sources` and `constants` serve every call and belong to one checkout's root,
+/// and `constants` is fresh or bound to that root. Each `Ok` value nests within
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels; [`Judges::comparison`] holds the report's
+/// receipt one level below its result.
 pub struct ExistingJudges<'j> {
     ctx: &'j Context,
     log: &'j Value,
     sources: &'j mut Sources,
-    lane: &'j Lane<'j>,
+    profile_lane: &'j Lane<'j>,
     adapter: LaneAdapter,
-    packages_sha256: Text,
-    frame_sha256: Text,
-    sizing_sha256: Text,
+    digests: Digests,
     constants: &'j mut Constants,
     counts: &'j [&'j str],
 }
 
+/// The digests of the recovery packages', the measurement frame's and the sizing worksheet's
+/// judges, which their receipts and output write as given.
+#[derive(Clone, Debug)]
+pub struct Digests {
+    pub packages: Text,
+    pub frame: Text,
+    pub sizing: Text,
+}
+
 impl<'j> ExistingJudges<'j> {
-    /// `new` holds the judges over `ctx` and the revision log `log`. `lane` judges a profile's lane
-    /// for the packages' judge and the frame's report. `packages_sha256`, `frame_sha256` and
-    /// `sizing_sha256` are the digests of the three owning judges, which their receipts write as
-    /// given. `new` sets the adapter's `pinned` to the context's `catalog_sha256` and
-    /// `quint_sha256`, in that order.
+    /// `new` holds the judges over `ctx` and the revision log `log`. `profile_lane` judges a
+    /// profile's lane for the packages' judge and the frame's report. `new` sets the adapter's
+    /// `pinned` to the context's `catalog_sha256` and `quint_sha256`, in that order.
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is one input that an owning judge takes"
@@ -55,11 +61,9 @@ impl<'j> ExistingJudges<'j> {
         ctx: &'j Context,
         log: &'j Value,
         sources: &'j mut Sources,
-        lane: &'j Lane<'j>,
+        profile_lane: &'j Lane<'j>,
         mut adapter: LaneAdapter,
-        packages_sha256: Text,
-        frame_sha256: Text,
-        sizing_sha256: Text,
+        digests: Digests,
         constants: &'j mut Constants,
         counts: &'j [&'j str],
     ) -> Self {
@@ -71,11 +75,9 @@ impl<'j> ExistingJudges<'j> {
             ctx,
             log,
             sources,
-            lane,
+            profile_lane,
             adapter,
-            packages_sha256,
-            frame_sha256,
-            sizing_sha256,
+            digests,
             constants,
             counts,
         }
@@ -104,9 +106,9 @@ impl Judges for ExistingJudges<'_> {
             &self.ctx.document,
             &Text::from(self.ctx.manifest_sha256.as_str()),
             &campaign,
-            self.lane,
+            self.profile_lane,
             Some(&Text::from(hexdigest(&data))),
-            &self.packages_sha256,
+            &self.digests.packages,
         )
     }
 
@@ -117,8 +119,8 @@ impl Judges for ExistingJudges<'_> {
             ctx,
             log,
             sources,
-            lane,
-            frame_sha256,
+            profile_lane,
+            digests,
             ..
         } = self;
         compared(path, |campaign, campaign_sha256| {
@@ -136,8 +138,8 @@ impl Judges for ExistingJudges<'_> {
                 &ctx.document,
                 &Text::from(ctx.manifest_sha256.as_str()),
                 &ObligationIds::of(&ids)?,
-                *lane,
-                frame_sha256,
+                *profile_lane,
+                &digests.frame,
             )
         })
     }
@@ -157,8 +159,8 @@ impl Judges for ExistingJudges<'_> {
             &Text::from(hexdigest(&raw)),
             &Text::from(self.ctx.manifest_sha256.as_str()),
             sw::Judges {
-                frame: &self.frame_sha256,
-                worksheet: &self.sizing_sha256,
+                frame: &self.digests.frame,
+                worksheet: &self.digests.sizing,
             },
             self.sources,
             self.constants,

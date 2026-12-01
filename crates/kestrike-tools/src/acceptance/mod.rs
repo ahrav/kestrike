@@ -21,7 +21,7 @@ pub use check::{
 pub use class::{Evidence, RETAINS, judge_class, member_row, quantitative_gaps};
 pub use context::{RECORD, context};
 pub use judge::{ENVELOPE, INPUT_KEYS, Judges, check_inputs, identities, judge};
-pub use judges::ExistingJudges;
+pub use judges::{Digests, ExistingJudges};
 pub use lane::{LANE_TIMEOUT, LaneAdapter, QUINT, lane_pins};
 pub use record::{
     CLASS_KEYS, COLUMNS, Context, FAMILIES, ISSUES, JOBS, JUDGES, ROWS, SOURCE_KEYS, STORE,
