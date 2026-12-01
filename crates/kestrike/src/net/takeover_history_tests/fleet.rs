@@ -278,8 +278,9 @@ pub(crate) enum Plant {
     /// the double logs and which drops the instance from the volume's listing. The plant ignores the profile's index.
     DetachUnlisted,
     /// Once a survey of the exhausted-attach case plans the `End` of H1 from s2, `Fleet::plant_ended_elsewhere` ends
-    /// H1's live entry on s2's volume in place before that survey's actuation, a write of no loop. The plant ignores
-    /// the profile's index.
+    /// H1's live entry on s2's volume in place before that survey's actuation, a write of no loop. In
+    /// [`Scenario::ZonePaused`] it ends the first leftover entry that a survey of the open outage's zone plans to
+    /// end, in the same place. The plant ignores the profile's index.
     EndedElsewhere,
     /// Once a loss or a crash episode is open, the serving duties' store of the untouched shard at the index reads its
     /// shard record once more, beside its record views.
@@ -409,9 +410,11 @@ pub(crate) enum Plant {
     /// ended refused or unread, the volume's reservation table logs one more Report; under store latency, the
     /// bring-up of the tenure an incarnation returned starts at once. The plant ignores the profile's index.
     DeviceAhead,
-    /// In a successive cell, once a write above s2's boot attempt committed, the store commits the competing write
-    /// of the other host through its `DoubleWin` arm (`Fleet::successive_round`). The plant ignores the profile's
-    /// index.
+    /// In a successive cell where s2 activates the tenure of the first write above its boot attempt, once that
+    /// write committed and its tenure activated, the store commits the competing write of the other host through
+    /// its `DoubleWin` arm (`Fleet::successive_round`). In a stopped-successor cell that first write is the stopped
+    /// takeover's, whose tenure s2 never activates, so the plant commits nothing there and the run stops stalled at
+    /// the host loop's settle. The plant ignores the profile's index.
     DoubleWinner,
     /// In the isolated-owner cell, each deposed tenure's device completes the commands of its FILL and INVALIDATE
     /// after its successor's preempt with no Reservation Conflict. The plant ignores the profile's index.
@@ -476,11 +479,11 @@ pub(crate) enum Plant {
     /// While a zone's outage is open, its loop's effect boundary takes one detach request for the first down cell's
     /// owner. The plant ignores the profile's index.
     DownDetach,
-    /// In [`Scenario::ZonePaused`], the serving duties are built with no control plane. The plant ignores the
-    /// profile's index.
+    /// The serving duties are built with no control plane ([`Plant::Unlisted`] over every cell). The zone-paused
+    /// case's pair-drop controls run it. The plant ignores the profile's index.
     ListingWithheld,
-    /// In [`Scenario::ZonePaused`], after the zone's return its loop actuates every survey without its `Detach`
-    /// steps. The plant ignores the profile's index.
+    /// Once a zone has returned ([`ZoneLog::returned`](zones::ZoneLog::returned)), every survey is actuated without
+    /// its `Detach` steps. The zone-paused case's detach control runs it. The plant ignores the profile's index.
     DetachWithheld,
     /// When a zone's outage opens, the plant ends one leftover live entry of a down cell's volume record with one
     /// exact-version write, ahead of every tick of the zone's loop. The plant ignores the profile's index.
@@ -1787,11 +1790,8 @@ impl Report {
             return self.hosted_credit();
         }
         let verdicts = self.verdicts.named();
-        let failed = verdicts
-            .iter()
-            .find(|(_, verdict)| verdict.rule().is_some());
-        if let Some((_, verdict)) = failed {
-            return (*verdict).clone();
+        if let Some(failed) = self.failures().next() {
+            return failed.clone();
         }
         let legal = self.config.profile == Profile::Legal;
         let incomplete = self.shards.iter().find(|shard| !shard.restarted_twice());
@@ -1810,21 +1810,28 @@ impl Report {
         }
     }
 
-    /// A host scenario's credit: the first failed verdict, then the scenario's first broken outcome or missing
-    /// witness, then the first other verdict the scenario judges that did not pass, and for a hostile profile
-    /// `Unrun(HOSTILE)`.
+    /// The failed verdicts the credit reads, in the order of [`Verdicts::named`]: every `Verdict::Fail`, less, in a
+    /// host scenario whose prober premise failed, the settle verdict's [`oracles::UNSETTLED`]. The credit returns the
+    /// first of them, and a catalog entry that requires a failure reads them all (`catalog::Entry::met`).
+    pub(crate) fn failures(&self) -> impl Iterator<Item = &Verdict> {
+        let excusing = self.config.scenario.hosted() && self.recon.premise_failed;
+        let named = self.verdicts.named().into_iter();
+        named.filter_map(move |(name, verdict)| {
+            let excused = excusing
+                && name == "settle or blocker"
+                && verdict.rule() == Some(oracles::UNSETTLED);
+            (matches!(verdict, Verdict::Fail(..)) && !excused).then_some(verdict)
+        })
+    }
+
+    /// A host scenario's credit: the first failed verdict ([`Report::failures`]), then the scenario's first broken
+    /// outcome or missing witness, then the first other verdict the scenario judges that did not pass, and for a
+    /// hostile profile `Unrun(HOSTILE)`.
     fn hosted_credit(&self) -> Verdict {
         let scenario = self.config.scenario;
         let verdicts = self.verdicts.named();
-        let excused = |name: &str, verdict: &Verdict| {
-            self.recon.premise_failed
-                && name == "settle or blocker"
-                && verdict.rule() == Some(oracles::UNSETTLED)
-        };
-        let failed =
-            (verdicts.iter()).find(|(name, v)| matches!(v, Verdict::Fail(..)) && !excused(name, v));
-        if let Some((_, failed)) = failed {
-            return (*failed).clone();
+        if let Some(failed) = self.failures().next() {
+            return failed.clone();
         }
         let expected = hosts::expected(self);
         if !expected.passed() {

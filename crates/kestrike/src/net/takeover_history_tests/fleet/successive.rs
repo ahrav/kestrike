@@ -185,15 +185,18 @@ impl Fleet<'_> {
     }
 
     /// After refusal of the takeover registered under `own` for cell `at`, `successive_stopped` reads the state the
-    /// stopped successor's next incarnation finds. Under the `InterruptedActivation` plant, it records an activation
-    /// of the tenure the stopped takeover would have returned.
-    pub(super) fn successive_stopped(&mut self, at: usize, member: usize, own: Pair) {
+    /// stopped successor's next incarnation finds, once the cell's device failure was armed. `from` is the count of
+    /// commands the volume's reservation table had logged when that takeover's period started, so the commands read
+    /// are that attempt's own. Every such refusal is read, whatever its cell and member: a reading beside the armed
+    /// takeover's stays in the log, where the stopped-commands rule fails it. Under the `InterruptedActivation`
+    /// plant, it records an activation of the tenure the stopped takeover would have returned.
+    pub(super) fn successive_stopped(&mut self, at: usize, member: usize, own: Pair, from: usize) {
         if !matches!(self.successive(), Some(Cell::Interrupted { .. })) {
             return;
         }
-        let Some(from) = self.degraded.successive.armed else {
+        if self.degraded.successive.armed.is_none() {
             return;
-        };
+        }
         let record = self.record_now(at);
         let table = std::rc::Rc::clone(&self.cells[at].world.reservation);
         let (holder, registered) = {
@@ -469,19 +472,24 @@ fn deposed(
 impl Fleet<'_> {
     /// Whether the `DoubleWinner` plant of a successive cell has yet to commit its competing write. The host loop's
     /// settle waits for it, so a run whose last GET ends with the winner's sweep still takes the round the plant
-    /// needs.
+    /// needs. In a stopped-successor cell the plant commits nothing ([`Fleet::successive_round`]), so the settle
+    /// stays open until the host loop's horizon stops the run as stalled.
     pub(super) fn double_win_due(&self) -> bool {
         self.successive().is_some() && self.config.planted(Plant::DoubleWinner) && !self.planted
     }
 
-    /// The `DoubleWinner` plant of a successive cell, once each round: once a write above s2's boot attempt
-    /// committed and the winner's tenure activated, with the script's faults settled, no recovery and no bring-up of
-    /// s2 running, no GET in flight and none still due, the store commits the competing write of the other host
-    /// through its `DoubleWin` arm. That write names the
+    /// The `DoubleWinner` plant of a successive cell, once each round. The winning write is the first version of
+    /// s2's record above its boot attempt. Once s2 activated that write's tenure, with the script's faults settled,
+    /// no recovery and no bring-up of s2 running, no GET in flight and none still due, the store commits the
+    /// competing write of the other host through its `DoubleWin` arm. That write names the
     /// other host owner one attempt above the version the winning write replaced, and the arm applies it at the
     /// next version whatever its condition. The other host is s2's standby when the winner is the boot owner, and
     /// the boot owner otherwise. The winner's tenure then reads itself deposed with no GET waiting on it, so the
     /// fleet's teardown ends it and the run settles.
+    ///
+    /// The plant commits only in a cell where s2 activates the first write's tenure. In a stopped-successor cell
+    /// that write is the stopped takeover's, and s2's one later activation is the tenure of the next incarnation's
+    /// bump, so the plant commits nothing there.
     pub(super) fn successive_round(&mut self) {
         use crate::failover::records::Record;
         use crate::storage::store::{Key, Store, Write};

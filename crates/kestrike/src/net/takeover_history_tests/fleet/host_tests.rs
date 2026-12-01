@@ -10923,6 +10923,71 @@ fn a_takeover_witness_the_host_loop_still_holds_keeps_the_cycle_boundary_unsampl
     assert!(fleet.rested(), "an empty inbox");
 }
 
+/// A drawn-cycles boundary samples no tenure that named its exit and waits for its teardown (`Fleet::ending`). On the
+/// `large` fleet at its first boundary round, cell 0's tenure names `Rerun(Withdrawn)` with one GET to its shard in
+/// flight, so the turn that would tear it down waits for the GET: the host loop's queues are empty, and the boundary
+/// stays unsampled. The turns that settle the GET tear the tenure down and queue its process's next incarnation,
+/// which holds the boundary as a queued rerun does. Once that incarnation has served, the boundary is sampled.
+#[test]
+fn a_tenure_that_waits_for_its_teardown_keeps_the_cycle_boundary_unsampled() {
+    use super::cycles::FIRST_ROUND;
+    let config = Config::large(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let fleet = seeded.expect("a recorded topology");
+    let _inline = Inline::set();
+    let mut sampled = Vec::new();
+    let _ = fleet.play_script_with(draws, |fleet, live, slots| {
+        while fleet.round - fleet.host_start + 1 < FIRST_ROUND {
+            fleet.turn(live);
+        }
+        let serving = live[0].as_mut().expect("cell 0's boot tenure");
+        serving.duty_exit = Some(crate::host::Exit::Rerun(crate::host::Rerun::Withdrawn));
+        fleet.send(live, 0, 2, Purpose::Neighbour);
+        assert_eq!(fleet.flights.len(), 1, "the GET is in flight");
+        assert!(fleet.rested(), "the host loop's queues are empty");
+        assert!(fleet.ending(live), "the tenure waits for its teardown");
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        assert_eq!(sampled, [0], "a tenure that waits for its teardown");
+        // The GET settles, and the turn after it tears the tenure down and queues the rerun.
+        for _ in 0..hosts::TAIL_ROUNDS {
+            if live[0].is_none() {
+                break;
+            }
+            fleet.turn(live);
+        }
+        assert!(live[0].is_none(), "the turn tore the tenure down");
+        assert!(fleet.flights.is_empty() && !fleet.ending(live));
+        assert!(!fleet.rested(), "the queued rerun");
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        assert_eq!(sampled, [0, 0], "a queued rerun");
+        // The rerun takes its turn and its bring-up rises, as the host loop runs them.
+        let (member, tenure, ended) = fleet.reruns.remove(&0).expect("the queued rerun");
+        fleet.rerun(live, slots, (0, member, tenure, ended))?;
+        for _ in 0..WAIT_ROUNDS {
+            fleet.step_rises(live)?;
+            if fleet.rises.is_empty() {
+                break;
+            }
+            fleet.turn(live);
+        }
+        assert!(live[0].is_some(), "the next incarnation serves");
+        assert!(fleet.rested() && !fleet.ending(live));
+        fleet.boundary(live)?;
+        sampled.push(fleet.cycles.sampled);
+        // The run ends here: its report would judge boundaries the test sampled out of turn.
+        Err(Stopped::Stalled(Stall {
+            identity: String::new(),
+            shard: None,
+            waited: "the test's end",
+            round: fleet.round,
+        }))
+    });
+    assert_eq!(sampled, [0, 0, 1]);
+}
+
 /// A drawn-cycles boundary samples the fleet at rest (`Fleet::rested`), and a crashed reconciler that is due its
 /// restart keeps it from rest: the next round's episode waits for the boundary, and a drawn crash drops a loop only
 /// on a running reconciler. On the `large` fleet with its hosts started, a crash of reconciler 0 holds the boundary

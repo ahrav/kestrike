@@ -540,10 +540,12 @@ impl Scenario {
 
     /// Refuses a shape the scenario's script cannot run: a reconciler scenario needs one zone outside the `az` and
     /// `large` layouts, the two-reconciler scenario two reconcilers, and a script that names hosts or cells by index
-    /// the layout it indexes, `tiny` for an enrollment crash cell and a replacement crash cell, `az` for a zone script,
-    /// `trio` for the two scripts that lose its largest partition, `large` for the drawn cycles and `small` for every
-    /// other host or reconciler script. A crash-table scenario, of enrollment or of replacement, needs one reconciler:
-    /// `Fleet::aim` arms a cell only for reconciler 0.
+    /// the layout it indexes, `tiny` for an enrollment crash cell that is not fresh and a replacement crash cell, `az`
+    /// for a zone script, `trio` for the two scripts that lose its largest partition, `large` for the drawn cycles
+    /// and `small` for every other host or reconciler script, a fresh enrollment crash cell among them. A crash-table
+    /// scenario, of enrollment or of replacement, needs one reconciler: `Fleet::aim` arms a cell only for
+    /// reconciler 0. The drawn cycles need one or two reconcilers, since a drawn reconciler fault names one of its
+    /// zone's reconcilers.
     /// A hosted scenario needs at most `DETECT_HOSTS` hosts a zone, the placement bound `watch_bounds` gives each
     /// host's detector.
     pub(crate) fn admits(self, shape: &super::Shape) -> Result<(), super::bounds::Refused> {
@@ -671,7 +673,9 @@ impl Scenario {
     }
 
     /// Whether the scenario's loss leaves a need the loop reserves a census slot for, which F4's reservation witness
-    /// reads. In the other scenarios the boot census already lists every named standby.
+    /// reads. The third-host cell is one: the loop names s2's third standby after boot, on a slot it reserves once H5
+    /// took s2 over. In a scenario outside the list the witness is not required: where the loop names no standby
+    /// after boot, the boot census already lists every named standby.
     pub(crate) fn reserves(self) -> bool {
         matches!(
             self,
@@ -691,6 +695,7 @@ impl Scenario {
                 | Self::StoreOutage
                 | Self::StoreLatency
                 | Self::EnrollOutage
+                | Self::Successive(super::successive::Cell::ThirdHost)
         )
     }
 
@@ -1708,8 +1713,7 @@ pub(crate) const PARKED_STATUS: &str = "a parked process published a status";
 fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
     use super::Verdict;
     let zones = &report.zones;
-    let requests: u32 = zones.down_requests.iter().sum();
-    if zones.down_writes + zones.down_calls + requests as usize > 0 {
+    if zones.down_writes > 0 || zones.down_calls > 0 || zones.down_requests != [0; 3] {
         let at = format!(
             "{} writes, {} provider calls, {:?} requests",
             zones.down_writes, zones.down_calls, zones.down_requests
@@ -4994,7 +4998,7 @@ impl<'c> Fleet<'c> {
                 let mut plane = crate::failover::fresh::tests::plane();
                 let mut refusals = crate::failover::fresh::Refusals::default();
                 let sources = (&mut local, &mut plane, &mut refusals);
-                self.successive_stopped(at, member, pair);
+                self.successive_stopped(at, member, pair, from);
                 let start = self.restart_start((at, member), false);
                 // The next incarnation opens its own store client over the host's durable watermark log: a takeover
                 // read that withdrew the ending incarnation's client withdraws none of the next one's.

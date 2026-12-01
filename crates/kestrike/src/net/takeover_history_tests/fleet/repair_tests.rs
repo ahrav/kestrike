@@ -772,6 +772,16 @@ fn a_foreign_registrant_raises_retirement_requested_with_no_flip_and_no_create_o
     let other = entry.credited(&owned_twice, &Ok(owned_twice.clone()));
     let credit = format!("FAIL [{}] at shard 1", oracles::TWO_OWNERS);
     assert_eq!(other, Err(credit));
+    // A copy that fails a second rule behind the flip request keeps the flip request as its credit and does not
+    // meet the entry, and the entry's credit of the copy names the second failure.
+    let mut unserved = report.clone();
+    unserved.verdicts.retained = Verdict::Fail(oracles::UNSERVED, "shard 1".into());
+    assert_eq!(unserved.credit().rule(), Some(oracles::FLIP_REQUEST));
+    assert!(hosts::expected(&unserved).passed());
+    assert!(!entry.met(&unserved));
+    let second = entry.credited(&unserved, &Ok(unserved.clone()));
+    let failure = format!("FAIL [{}] at shard 1", oracles::UNSERVED);
+    assert_eq!(second, Err(failure));
     // s0's serving tenure ends `Retire` through its teardown, with its owner's parts returned, and its process parks
     // with that exit; the parked process publishes the status that carries the flip request.
     let (shard, tenure, exit, _) = report.duties.exits.first().expect("s0's exit").clone();

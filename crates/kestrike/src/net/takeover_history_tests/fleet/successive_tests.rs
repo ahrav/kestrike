@@ -827,6 +827,58 @@ pub(super) fn stopped_on(root: u64, preempted: bool) {
     );
 }
 
+/// The state a stopped takeover's next incarnation finds holds the reservation commands of that takeover's own
+/// attempt: `Fleet::successive_stopped` reads the volume's command log from the offset its caller took when the
+/// attempt's period started. On a seeded fleet of a stopped-successor cell, a refusal before the device failure is
+/// armed reads nothing; the armed takeover's reading holds the commands logged since its offset; a second refusal
+/// of s2's successor reads the commands since its own, later offset; and a refusal of another cell's takeover reads
+/// that cell's table from that cell's offset. Each reading stays in the log, where the stopped-commands rule accepts
+/// exactly one.
+#[test]
+fn a_stopped_takeover_s_found_state_holds_the_commands_of_its_own_attempt() {
+    use crate::storage::ReservationCommand;
+    let config = Config::successive(1, Cell::Interrupted { preempted: false });
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    let (at, member) = (hosts::TAKEN, hosts::TAKER);
+    let (own, _) = fleet.cells[at].local_of(member).expect("s2's standby");
+    let table = std::rc::Rc::clone(&fleet.cells[at].world.reservation);
+    let logged = |reports: u64| {
+        let mut table = table.borrow_mut();
+        for not_before in 0..reports {
+            table.log.push(ReservationCommand::Report { not_before });
+            table.issuers.push(own);
+        }
+        table.log.len()
+    };
+    fleet.successive_stopped(at, member, own, 0);
+    assert_eq!(fleet.degraded.successive.found, []);
+    let armed = logged(1);
+    fleet.successive_arm(at, member);
+    assert_eq!(fleet.degraded.successive.armed, Some(armed));
+    let second = logged(2);
+    fleet.successive_stopped(at, member, own, armed);
+    logged(1);
+    fleet.successive_stopped(at, member, own, second);
+    let commands = |fleet: &Fleet<'_>| -> Vec<(u32, Vec<&'static str>)> {
+        let found = fleet.degraded.successive.found.iter();
+        found
+            .map(|found| (found.shard, found.commands.clone()))
+            .collect()
+    };
+    assert_eq!(
+        commands(&fleet),
+        [(SHARD, vec!["report", "report"]), (SHARD, vec!["report"])]
+    );
+    // Another cell's table is shorter than the armed offset, which is an offset of s2's table alone.
+    let other = fleet.cells[0].placement.standby;
+    let (pair, _) = fleet.cells[0].local_of(other).expect("s0's standby");
+    let from = fleet.cells[0].world.reservation.borrow().log.len();
+    assert!(from < armed);
+    fleet.successive_stopped(0, other, pair, from);
+    assert_eq!(commands(&fleet)[2..], [(1, Vec::new())]);
+}
+
 #[test]
 fn a_third_host_recovers_the_volume_warm_after_its_first_two_owners_are_lost() {
     third_host_on(1);
@@ -849,6 +901,31 @@ pub(super) fn third_host_on(root: u64) {
     let mut changes = owners.clone();
     changes.dedup();
     assert_eq!(changes, [H0, H5, third]);
+    // The loop named the third host standby of s2 after boot, on a census slot it reserved, so the cell's credit
+    // reads F4 with its reservation and coverage witnesses: a copy of the report with no reservation counted, and
+    // one whose census never covered the zone's named standbys, each judged again, earns no credit.
+    let named = report.recon.designations.iter();
+    let named: Vec<u64> = (named.filter(|named| named.shard == SHARD))
+        .map(|named| named.host)
+        .collect();
+    assert!(named.contains(&third), "{named:?}");
+    assert!(report.config.scenario.judges("census cap"));
+    assert_eq!(report.verdicts.census, Some(Verdict::Pass));
+    let rejudged = |alter: &dyn Fn(&mut Report)| {
+        let mut report = report.clone();
+        alter(&mut report);
+        report.verdicts = report.judged();
+        report.credit()
+    };
+    assert_eq!(rejudged(&|_| {}), Verdict::Pass);
+    assert_eq!(
+        rejudged(&|report| report.recon.reservations = 0),
+        Verdict::Unrun(oracles::NO_RESERVATION)
+    );
+    assert_eq!(
+        rejudged(&|report| report.recon.covered.clear()),
+        Verdict::Unrun(oracles::NO_COVERAGE)
+    );
 }
 
 #[test]
