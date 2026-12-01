@@ -352,6 +352,74 @@ fn each_operation_of_a_remote_waits_its_own_span_from_its_start() {
     assert_eq!(peer.join().unwrap().len(), 2);
 }
 
+/// A reply of the request's own id after the deadline leaves the call timed out, and `Remote` rejects the later call locally.
+#[test]
+fn a_reply_of_its_own_id_past_the_limit_ends_the_remote() {
+    let scratch = Scratch::new();
+    let (clock, shift) = shifted();
+    let past = 2 * u64::try_from(LIMIT.as_micros()).unwrap();
+    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
+    let peer = answering(scratch.path(), vec![acked.clone(), acked], move |at| {
+        if at == 1 {
+            shift[0].fetch_add(past, Ordering::Relaxed);
+            std::thread::sleep(SLOW);
+        }
+    });
+    let mut remote = Remote::connect(scratch.path(), ("run", 4, 9), 8, (clock, LIMIT)).unwrap();
+    let late = remote.call(asked(Op::Fill, 1, 1));
+    assert!(
+        late.as_ref().is_err_and(|error| error.contains("limit")),
+        "{late:?}"
+    );
+    std::thread::sleep(SLOW);
+    let later = remote.call(asked(Op::Fill, 2, 1));
+    assert!(
+        later.as_ref().is_err_and(|error| error.contains("earlier")),
+        "{later:?}"
+    );
+    drop(remote);
+    assert_eq!(peer.join().unwrap().len(), 2);
+}
+
+/// The owner pauses reads after the probe, so the oversized request fills the socket buffers. When the send times out mid-line, `Remote` rejects the next call locally.
+#[test]
+fn a_send_that_ends_part_written_ends_the_remote() {
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut probe = String::new();
+        reader.read_line(&mut probe).unwrap();
+        let session = answered_ahead_of_any_op(probe.trim_end()).unwrap();
+        (&stream).write_all(session.as_bytes()).unwrap();
+        let _ = held.recv();
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut reader, &mut rest).unwrap();
+        rest
+    });
+    let run = "r".repeat(4 << 20);
+    let span = Duration::from_millis(300);
+    let mut remote = Remote::connect(scratch.path(), (&run, 4, 9), 8, (clock_us, span)).unwrap();
+    let line = request_line(0, &run, 4, asked(Op::Fill, 1, 1));
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), Some(Outcome::Error));
+    let later = remote.call(asked(Op::Fill, 2, 1));
+    assert!(
+        later.as_ref().is_err_and(|error| error.contains("earlier")),
+        "{later:?}"
+    );
+    drop(remote);
+    drop(hold);
+    let rest = peer.join().unwrap();
+    assert!(
+        !rest.is_empty() && rest.len() < line.len(),
+        "{}",
+        rest.len()
+    );
+    assert!(line.as_bytes().starts_with(&rest));
+}
+
 #[test]
 fn a_connect_to_a_full_backlog_ends_at_its_limit() {
     let scratch = Scratch::new();
