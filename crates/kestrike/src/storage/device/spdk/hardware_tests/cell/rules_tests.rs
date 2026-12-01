@@ -481,11 +481,16 @@ fn rule_6_judges_the_former_by_the_takeover_boundary_and_fails_without_one() {
     );
     assert_eq!(case(&ahead), Ok(()));
 
-    for (last_seq, what) in [
-        (KEYS - 2, "one fill behind the mark"),
-        (KEYS - 1, "one invalidation behind the mark"),
+    let fills = ledger_of(lines(
+        &acts[..KEYS as usize],
+        &[session(3, 2); KEYS as usize],
+    ));
+    for (theirs, last_seq, what) in [
+        (&fills, KEYS - 2, "one fill behind the mark"),
+        (&former, KEYS - 1, "one invalidation behind the mark"),
     ] {
         let moved = Scene {
+            peer: Some((&peer, theirs)),
             boundary: Some(Boundary {
                 last_seq: Some(last_seq),
                 replies: &[],
@@ -1562,7 +1567,18 @@ fn a_peer_ledger_with_an_invalidation_off_the_pattern_is_refused() {
     ));
     let second = ledger_of(vec![line(0, Op::Fill, 0), line(1, Op::Invalidate, 0)]);
     let leading = ledger_of(vec![line(0, Op::Invalidate, 0)]);
-    for (theirs, admitted) in [(&whole, true), (&second, false), (&leading, false)] {
+    let invalidated = KEYS as usize + 1;
+    assert_eq!(acts[invalidated - 1].op, Op::Invalidate);
+    let legal = ledger_of(lines(
+        &acts[..invalidated],
+        &[session(3, 2); KEYS as usize + 1],
+    ));
+    for (theirs, admitted) in [
+        (&whole, true),
+        (&legal, true),
+        (&second, false),
+        (&leading, false),
+    ] {
         let scene = Scene {
             pattern: &pattern,
             ledger: &first,
