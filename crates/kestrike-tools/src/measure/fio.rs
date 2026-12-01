@@ -20,6 +20,9 @@ const _: () = assert!(RATE_MAX as u128 * BLOCK_MAX <= SPAN_MAX);
 const QUANTILES: [&str; 3] = ["50.000000", "90.000000", "99.000000"];
 const UNALIGNED_NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 const RELEASE: &str = "fio-3.32";
+const TABLE_MAX: u128 = 4_194_304;
+const MEAN_SCALE: u128 = 1_000_000;
+const MEAN_DECIMALS: usize = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -94,7 +97,8 @@ fn percents(groups: &[Group]) -> Vec<u128> {
 /// `BLOCK_MAX` or above 1/`SPAN_PARTS` of the span, a split for which the span's end can force
 /// the size of more than 1 in 100 writes of a pass, a split of more than `SPLIT_MAX` entries, a
 /// sole write size that leaves a remainder of the span, a miss share of 0, or a large class of
-/// weight 0.
+/// weight 0. `fit` also refuses a split whose table of fewest terms holds more than `TABLE_MAX`
+/// entries, which bounds the work and the memory of the judge's check of a byte total.
 pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     let span = u128::from(workload.volume_gib()) << 30;
     if span > SPAN_MAX {
@@ -156,6 +160,18 @@ pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     if kept.iter().all(|share| share.0 == first) && span % first != 0 {
         return Err(Refusal::Unfit(format!(
             "sizes: writes of {first} bytes leave a remainder of the span of {span} bytes"
+        )));
+    }
+    let spread = spread(&kept);
+    if let [.., second, widest] = spread.terms[..]
+        && spread.entries() > TABLE_MAX
+    {
+        return Err(Refusal::Unfit(format!(
+            "sizes: the largest size of the split stands {widest} steps of {} bytes above the \
+             least and the second largest {second} steps, so the check of a byte total takes a \
+             table of {} entries, above {TABLE_MAX}",
+            spread.step,
+            spread.entries()
         )));
     }
     if workload.miss_share().numerator() == 0 {
@@ -335,6 +351,12 @@ pub enum Refusal {
     Error(&'static str),
     Options(&'static str),
     Percentile(&'static str, &'static str),
+    /// `Longest` records the job, the side, `max`, `N`, the `mean` text and `min` when the side's
+    /// `lat_ns.max` exceeds the bound that its other three figures give.
+    Longest(&'static str, &'static str, u128, u128, String, u128),
+    /// `Table` records the job and the entry count of a table of fewest terms whose reservation
+    /// failed.
+    Table(&'static str, u128),
 }
 
 impl fmt::Display for Refusal {
@@ -410,6 +432,16 @@ impl fmt::Display for Refusal {
             Refusal::Error(job) => write!(f, "job {job}: error is not 0"),
             Refusal::Options(job) => write!(f, "job {job}: its options are not the job file's"),
             Refusal::Percentile(job, key) => write!(f, "job {job}: lat_ns lacks percentile {key}"),
+            Refusal::Longest(job, side, max, count, mean, min) => write!(
+                f,
+                "job {job}: {side}.lat_ns.max of {max} is above what its N of {count}, its mean \
+                 of {mean} and its min of {min} allow"
+            ),
+            Refusal::Table(job, entries) => write!(
+                f,
+                "job {job}: no memory for the {entries} entries that the check of its byte \
+                 total takes"
+            ),
         }
     }
 }
@@ -464,6 +496,108 @@ fn gcd(a: u128, b: u128) -> u128 {
     }
 }
 
+/// A split's sizes as distances from the least size.
+struct Spread {
+    least: u128,
+    largest: u128,
+    /// The greatest common divisor of the sizes' distances from `least`; 0 for one size.
+    step: u128,
+    /// The positive distances in units of `step`, each once, in rising order.
+    terms: Vec<u128>,
+}
+
+fn spread(split: &[(u128, u128)]) -> Spread {
+    let least = split.iter().map(|share| share.0).min().unwrap_or(BLOCK);
+    let largest = split.iter().map(|share| share.0).max().unwrap_or(BLOCK);
+    let step = split
+        .iter()
+        .fold(0, |step, share| gcd(step, share.0 - least));
+    let above = split.iter().filter(|share| share.0 > least);
+    let mut terms: Vec<u128> = above.map(|share| (share.0 - least) / step).collect();
+    terms.sort_unstable();
+    terms.dedup();
+    Spread {
+        least,
+        largest,
+        step,
+        terms,
+    }
+}
+
+impl Spread {
+    /// `reach` is `(D - 1) * second` for the largest term `D` and the second largest term
+    /// `second`; it is 0 for fewer than two terms. Among any `D` terms below `D` some run sums to
+    /// a multiple of `D`, which fewer terms of `D` replace. A sum of fewest terms therefore holds
+    /// at most `D - 1` terms below `D`, and every such sum above `reach` holds `D`.
+    fn reach(&self) -> u128 {
+        match self.terms[..] {
+            [.., second, widest] => (widest - 1) * second,
+            _ => 0,
+        }
+    }
+
+    fn entries(&self) -> u128 {
+        self.reach() + 1
+    }
+
+    /// `gives` reports whether `bytes` is a sum of exactly `requests` sizes of the split.
+    /// `requests * least` accounts for `requests` requests of the least size, and each request
+    /// of a larger size adds one term times `step`. An `Err` holds the entry count of a table
+    /// whose reservation failed.
+    fn gives(&self, requests: u128, bytes: u128) -> Result<bool, u128> {
+        let spare = match bytes.checked_sub(requests * self.least) {
+            Some(spare) if bytes <= requests * self.largest => spare,
+            _ => return Ok(false),
+        };
+        if self.step == 0 || spare % self.step != 0 {
+            return Ok(spare == 0);
+        }
+        if self.terms.len() < 2 {
+            return Ok(true);
+        }
+        let fewest = self.fewest(spare / self.step)?;
+        Ok(fewest.is_some_and(|count| count <= requests))
+    }
+
+    /// `fewest` returns the least count of `terms` that sum to `sum`, with `None` for an
+    /// unreachable sum. An `Err` holds the entry count of a table whose reservation failed.
+    fn fewest(&self, sum: u128) -> Result<Option<u128>, u128> {
+        let Some(&widest) = self.terms.last() else {
+            return Ok((sum == 0).then_some(0));
+        };
+        let taken = sum.saturating_sub(self.reach()).div_ceil(widest);
+        let rest = sum - taken * widest;
+        let table = table(&self.terms, rest)?;
+        Ok(table.last().and_then(|&count| match count {
+            UNREACHED => None,
+            count => Some(taken + u128::from(count)),
+        }))
+    }
+}
+
+const UNREACHED: u32 = u32::MAX;
+
+/// `table` returns, for each sum from 0 to `last`, the least count of `terms` that sum to it,
+/// with `UNREACHED` for an unreachable sum. The terms are positive and in rising order. An `Err`
+/// holds the entry count of a reservation that the vector's capacity check or the allocator fails.
+fn table(terms: &[u128], last: u128) -> Result<Vec<u32>, u128> {
+    let entries = last.saturating_add(1);
+    let room = usize::try_from(entries).map_err(|_| entries)?;
+    let mut counts: Vec<u32> = Vec::new();
+    counts.try_reserve_exact(room).map_err(|_| entries)?;
+    let terms: Vec<usize> = terms
+        .iter()
+        .filter_map(|&term| usize::try_from(term).ok())
+        .collect();
+    counts.push(0);
+    for sum in 1..room {
+        let within = terms.iter().take_while(|&&term| term <= sum);
+        let fewest = within.map(|term| counts[sum - term]).min();
+        counts.push(fewest.unwrap_or(UNREACHED).saturating_add(1));
+    }
+    Ok(counts)
+}
+
 /// `most` is the largest count of units that `runtime` milliseconds hold at `rate` units a second
 /// plus 1 percent and `slack` units. The slack accounts for fio pacing whole requests. A bound
 /// past `u128::MAX` gives `None`, which is above every count.
@@ -471,6 +605,37 @@ fn most(slack: u128, rate: u128, runtime: u128) -> Option<u128> {
     let bound = rate.checked_mul(101)?.checked_mul(runtime)?;
     let bound = bound.checked_add(slack.checked_mul(100_000)?)?;
     Some(bound / 100_000)
+}
+
+/// `mean` reads `lat_ns.mean` in the form fio prints, digits, a point and `MEAN_DECIMALS` digits,
+/// and returns its text with its value times `MEAN_SCALE`. The value is `None` above `u128::MAX`.
+fn mean<'v>(latency: &'v Members, path: &str) -> Result<(&'v str, Option<u128>), Refusal> {
+    let shape = || Refusal::Shape(format!("{path}.mean"));
+    let Value::Decimal(text) = get(latency, "mean", path)? else {
+        return Err(shape());
+    };
+    let (whole, fraction) = text.split_once('.').ok_or_else(shape)?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) || fraction.len() != MEAN_DECIMALS {
+        return Err(shape());
+    }
+    let scaled = whole.parse::<u128>().ok().and_then(|whole| {
+        let fraction = fraction.parse::<u128>().ok()?;
+        whole.checked_mul(MEAN_SCALE)?.checked_add(fraction)
+    });
+    Ok((text, scaled))
+}
+
+fn allowed(max: u128, count: u128, mean: Option<u128>, min: u128) -> bool {
+    let Some(others) = count.checked_sub(1) else {
+        return max == 0;
+    };
+    let within = || {
+        let most = count.checked_mul(mean?.checked_add(MEAN_SCALE)?)?;
+        let held = max.checked_add(others.checked_mul(min)?)?;
+        Some(held.checked_mul(MEAN_SCALE)? <= most)
+    };
+    within().unwrap_or(false)
 }
 
 pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
@@ -571,8 +736,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
                     return Err(Refusal::Partial(job.name, word, key));
                 }
             }
-            let moved =
-                integer(members, "total_ios", &path)? + integer(members, "io_bytes", &path)?;
+            let (latency, at) = child(members, "lat_ns", &path)?;
+            let moved = integer(members, "total_ios", &path)?
+                + integer(members, "io_bytes", &path)?
+                + integer(latency, "N", &at)?;
             if word != driven(job) && moved != 0 {
                 return Err(Refusal::Idle(job.name));
             }
@@ -592,29 +759,23 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         return Err(Refusal::Prefill(bytes));
     }
     let sizes = split(workload);
-    let least = sizes.iter().map(|share| share.0).min().unwrap_or(BLOCK);
-    let largest = sizes.iter().map(|share| share.0).max().unwrap_or(BLOCK);
+    let spread = spread(&sizes);
+    let (least, largest) = (spread.least, spread.largest);
     let aligned = sizes.iter().all(|share| share.0 % least == 0);
     let whole_passes = span % least == 0 && aligned;
-    let step = sizes
-        .iter()
-        .fold(0, |step, share| gcd(step, share.0 - least));
     for job in &expected {
         let option = |key: &str| job.options.iter().find(|(name, _)| *name == key);
         let number = |key: &str| option(key).and_then(|(_, value)| value.parse::<u128>().ok());
         let (members, path) = side(job.name, driven(job))?;
         let requests = integer(members, "total_ios", &path)?;
         let bytes = integer(members, "io_bytes", &path)?;
-        let (low, high, step) = match number("bs") {
-            Some(block) => (block, block, 0),
-            None => (least, largest, step),
+        let fits = match number("bs") {
+            Some(block) => bytes == requests * block,
+            None => spread
+                .gives(requests, bytes)
+                .map_err(|entries| Refusal::Table(job.name, entries))?,
         };
-        let spare = bytes.checked_sub(requests * low);
-        let stepped = spare.is_some_and(|spare| match step {
-            0 => spare == 0,
-            step => spare % step == 0,
-        });
-        if !stepped || bytes > requests * high {
+        if !fits {
             return Err(Refusal::Counts(job.name, bytes, requests));
         }
         let Some(seconds) = number("runtime") else {
@@ -632,10 +793,24 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if runtime > total + 1 {
             return Err(Refusal::Overrun(job.name));
         }
-        let longest = |word: &str| -> Result<u128, Refusal> {
+        let longest = |word: &'static str| -> Result<u128, Refusal> {
             let (members, path) = side(job.name, word)?;
             let (latency, path) = child(members, "lat_ns", &path)?;
-            integer(latency, "max", &path)
+            let max = integer(latency, "max", &path)?;
+            let count = integer(latency, "N", &path)?;
+            let min = integer(latency, "min", &path)?;
+            let (text, mean) = mean(latency, &path)?;
+            match allowed(max, count, mean, min) {
+                true => Ok(max),
+                false => Err(Refusal::Longest(
+                    job.name,
+                    word,
+                    max,
+                    count,
+                    text.to_owned(),
+                    min,
+                )),
+            }
         };
         let mut grace = longest(driven(job))? + seconds * 10_000_000;
         if option("fsync").is_some() {

@@ -35,7 +35,10 @@ In a job with a size split a block of L bytes starts only at an offset up to spa
 that take a smaller size of the split. fio-job and measure-judge fio refuse a split block above
 1/1024 of the span, a split whose sequential writes could hold more than 1 in 100 of a size the
 span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
-2,147,418,112 bytes.
+2,147,418,112 bytes. They refuse a split of three or more sizes whose table for the check of a byte
+total would hold more than 4,194,304 entries. The table holds (D - 1) * E + 1 entries, where D and
+E are the largest and the second largest distance of a size from the least size, counted in steps
+of the greatest common divisor of those distances. Every split of two sizes is taken.
 The rules of measure-judge fio were measured on fio 3.32, and an output of another release is
 refused. measure-judge fio refuses, each by one rule:
 - a rated section that moved more than its rate plus 1 percent and its slack over its job_runtime,
@@ -47,10 +50,13 @@ refused. measure-judge fio refuses, each by one rule:
 - a timed job whose job_runtime is below its seconds less 1 ms, or above them by more than its
   driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
   seconds;
+- a timed job whose driven side, or whose sync under raw_flush, reports a lat_ns.max above N times
+  the mean less N - 1 times the min of the same lat_ns, plus 1 ns a sample for the rounding of the
+  mean, or above 0 where N is 0. lat_ns.mean is read in the six decimals that fio prints;
 - a timed side whose runtime is 0, above its job_runtime plus 1 ms, or below its job_runtime by
   more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
-  request, a sync or a sync latency sample where it holds no fsync among them;
+  request or a latency sample, a sync or a sync latency sample where it holds no fsync among them;
 - a prefill whose requests do not give the span in 1 MiB blocks;
 - a timed job whose driven side moved no request, and a job whose side reports a count of latency
   samples other than its requests;
@@ -58,10 +64,9 @@ refused. measure-judge fio refuses, each by one rule:
 - a job whose sampled side lacks one of the three percentiles or holds them out of order; a side
   of one latency sample holds one value in its three percentiles;
 - a timed side whose bytes do not fit its requests: requests times the block for a section of one
-  block size, and for a split a total from requests times the least block to requests times the
-  largest that lies whole steps above its low end, a step being the greatest common divisor of the
-  sizes' distances from the least. In a section whose split holds several block sizes, a
-  completion of 0 bytes is not told from fio's totals;
+  block size, and for a split a total other than a sum of exactly as many of the split's sizes as
+  the side has requests. In a section whose split holds several block sizes, a completion of 0
+  bytes is not told from fio's totals;
 - under raw_flush, a write job that reports a count of syncs outside its count of writes less one
   up to that count, or a count of sync latency samples other than its syncs. Where a pass of the
   writes can end short of the span's end (a size of the split is no multiple of its least size, or
@@ -93,8 +98,9 @@ the arguments, with standard output empty. Exit 3 where a write of the lines or 
 standard output returns an error; standard output may then hold part of the lines.
 These statuses hold for the faults the tool detects. A signal's default action ends the run with no
 exit status of the tool's, which a caller reads as a failure: a write past a file size limit raises
-SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservation of
-an input file's buffer is the one allocation whose refusal the tool detects, as exit 1.
+SIGXFSZ, and an allocation the allocator refuses ends the process by a signal. The reservations of
+an input file's buffer and of the table for a split's byte total are the allocations whose refusal
+the tool detects, as exit 1.
 Where the restart span holds no recovered hit, first-recovered-hit reads restart_span_s on its line,
 and standard error says so.";
 

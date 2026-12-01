@@ -531,7 +531,16 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a count of latency samples other than its requests",
             "lacks one of the three percentiles or holds them out of order",
             "a side of one latency sample holds one value in its three percentiles",
-            "lies whole steps above its low end, a step being the greatest common divisor",
+            "for a split a total other than a sum of exactly as many of the split's sizes as the \
+             side has requests",
+            "a split of three or more sizes whose table for the check of a byte total would hold \
+             more than 4,194,304 entries",
+            "The table holds (D - 1) * E + 1 entries",
+            "Every split of two sizes is taken.",
+            "reports a lat_ns.max above N times the mean less N - 1 times the min of the same lat_ns",
+            "plus 1 ns a sample for the rounding of the mean, or above 0 where N is 0",
+            "lat_ns.mean is read in the six decimals that fio prints",
+            "whose undriven side reports a request or a latency sample",
             "a completion of 0 bytes is not told from fio's totals",
             "were measured on fio 3.32, and an output of another release is refused",
             "a sync or a sync latency sample where it holds no fsync",
@@ -558,6 +567,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         "Exit 3 where a write of the lines or the duplication of standard output returns an error",
         "These statuses hold for the faults the tool detects.",
         "an allocation the allocator refuses ends the process by a signal",
+        "The reservations of an input file's buffer and of the table for a split's byte total are \
+         the allocations whose refusal the tool detects, as exit 1.",
         "first-recovered-hit reads restart_span_s on its line",
     ] {
         assert!(flat.contains(sentence), "{sentence}: {text}");
