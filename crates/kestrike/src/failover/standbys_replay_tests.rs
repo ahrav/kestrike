@@ -1373,8 +1373,9 @@ impl Replay<'_> {
             log: Rc::clone(&log),
             keep: self.driver == Driver::EndStaysEnded,
         }));
+        let tenure = self.shard_record(s)?;
         let witness = reconciler
-            .detachable(volume, host(h))
+            .detachable(&tenure, volume, host(h))
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
@@ -1390,6 +1391,7 @@ impl Replay<'_> {
             reconciler
                 .release_attach(
                     &StandbyGate::qualified(),
+                    &tenure,
                     &witness,
                     &listings,
                     Settle {
