@@ -1427,7 +1427,9 @@ fn single_reach_check_superseded_when_another_tenure_moves_the_record() {
 #[test]
 fn single_reach_check_named_when_a_checkpoint_appears() {
     let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
-    let writer = store.clone();
+    let fenced = fences(&store);
+    let raced = std::rc::Rc::new(Cell::new(0));
+    let (writer, seen) = (store.clone(), std::rc::Rc::clone(&raced));
     let mut script = fresh_script().on("mint", move || {
         let mut other = client(&writer);
         let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -1437,10 +1439,22 @@ fn single_reach_check_named_when_a_checkpoint_appears() {
             ..*read.value()
         };
         other.replace(&read, named).unwrap();
+        seen.set(shard_version(&writer));
     });
     let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
     assert_eq!(refused.check, SingleReachCheck::Named);
     assert_eq!(shard_now(&store).attempts, 1);
+    assert!(shard_now(&store).checkpoint.is_some());
+    assert_eq!(
+        shard_version(&store),
+        raced.get(),
+        "the raced write is the shard's last commit"
+    );
+    assert_eq!(
+        fences(&store),
+        fenced,
+        "every coverage page keeps its fence"
+    );
 }
 
 /// `BeforeShardWrite` runs callback `2` before forwarding the shard-record write selected by the one-based count in
@@ -1492,6 +1506,7 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         other.replace(&read, same).unwrap();
     });
     let before = shard_version(&store);
+    let fenced = fences(&store);
     let requests = |store: &Shared| store.0.borrow().requests(&Key::Shard(shard()));
     let at_publish = std::rc::Rc::new(Cell::new((0, 0)));
     let seen = std::rc::Rc::clone(&at_publish);
@@ -1539,6 +1554,11 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
         requests(&store) - requested,
         4,
         "behind the publication's read and write stand the final confirming write and one reread"
+    );
+    assert_eq!(
+        fences(&store),
+        fenced,
+        "every coverage page keeps its fence"
     );
 }
 
