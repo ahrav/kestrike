@@ -911,9 +911,11 @@ fn a_full_table_without_the_own_pair_holds_before_the_bump() {
 /// and ends in a refusal before the bump, with no command after Report #1 and no write. Every row admitted, the
 /// predecessor's recorded holder beside registrations under ended attaches' keys, refuses `Lineage::Full` with no
 /// flip; the own pair holding beside admitted rows refuses `Unobserved` with no flip; nobody holding among admitted
-/// rows refuses `Unheld` with no flip; an unknown registrant beside the recorded
-/// holder and an unrecorded holder refuse `ForeignHolder`, and an own-host row under another key and a count two
-/// above the bound refuse `Excess`, each with its flip.
+/// rows, under a type-2 reservation or none, refuses `Unheld` with no flip; an unknown registrant beside the recorded
+/// holder and an unrecorded holder refuse `ForeignHolder`, an unknown registrant beside the own pair holding or
+/// beside nobody holding under a type-2 reservation refuses `ForeignRegistrant`, an unknown registrant under no
+/// type-2 reservation refuses `ReservationType`, and an own-host row under another key and a count two above the
+/// bound refuse `Excess`, each with its flip.
 #[test]
 fn a_table_one_above_the_bound_holds_only_over_admitted_rows() {
     let unknown = Pair {
@@ -922,7 +924,7 @@ fn a_table_one_above_the_bound_holds_only_over_admitted_rows() {
     };
     let at = Target::of(&shard_record(5));
     type Row = (&'static str, u8, fn(&mut Card, Pair), Check, Option<Target>);
-    let rows: [Row; 7] = [
+    let rows: [Row; 11] = [
         (
             "every row admitted",
             n_reg(),
@@ -955,10 +957,61 @@ fn a_table_one_above_the_bound_holds_only_over_admitted_rows() {
             None,
         ),
         (
+            "no type-2 reservation over admitted rows",
+            n_reg(),
+            |card, _| {
+                card.rtype = 0;
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false)
+            },
+            Check::Unheld,
+            None,
+        ),
+        (
             "an unknown registrant",
             n_reg(),
             |card, unknown| card.entries.last_mut().unwrap().pair = unknown,
             Check::NotHolding(NotSole::ForeignHolder),
+            Some(at),
+        ),
+        (
+            "the own pair holding beside an unknown registrant",
+            n_reg(),
+            |card, unknown| {
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false);
+                card.entries[1].pair = unknown;
+                let last = card.entries.last_mut().unwrap();
+                (last.pair, last.holder) = (own(), true);
+            },
+            Check::NotHolding(NotSole::ForeignRegistrant),
+            Some(at),
+        ),
+        (
+            "nobody holding beside an unknown registrant",
+            n_reg(),
+            |card, unknown| {
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false);
+                card.entries.last_mut().unwrap().pair = unknown;
+            },
+            Check::NotHolding(NotSole::ForeignRegistrant),
+            Some(at),
+        ),
+        (
+            "no type-2 reservation beside an unknown registrant",
+            n_reg(),
+            |card, unknown| {
+                card.rtype = 0;
+                card.entries
+                    .iter_mut()
+                    .for_each(|entry| entry.holder = false);
+                card.entries.last_mut().unwrap().pair = unknown;
+            },
+            Check::NotHolding(NotSole::ReservationType),
             Some(at),
         ),
         (
