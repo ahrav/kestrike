@@ -595,8 +595,9 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     let Some(source) = WarmSource::new(&record, layout, authority.session(), &fenced(&[])) else {
         return Ok(Err("Unnamed".to_owned()));
     };
+    let authority = warmed(authority, source);
     attach()?;
-    let mut volume = rig.try_attach(storage, warmed(authority, source))?;
+    let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(EVENTS);
     let loaded = waited::<R, _>(|| {
         if volume.readiness().initializing() {
