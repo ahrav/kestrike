@@ -126,7 +126,7 @@ fn successor(scratch: &Scratch, peer_run: &str, ledger_run: &str) -> Exercise {
         open: Opened::Warm,
         reason_code: "Open".to_owned(),
         generation: Some(3),
-        session: Some(7),
+        session: Some((3 << 32) + 2),
         owner_file: true,
         fallback: false,
         unproven: false,
@@ -177,7 +177,7 @@ fn fill_refuses_a_foreign_or_written_ledger_as_input() {
     let foreign = Header::new("other-run", 4, 7, 12);
     assert!(blank(scratch.path(), &foreign).is_err());
     let (_, mut book) = Book::open(scratch.path(), &own).unwrap().unwrap();
-    book.append(Op::Fill, 1, 1, 7).unwrap();
+    book.append(Op::Fill, 1, 1, (3 << 32) + 2).unwrap();
     drop(book);
     assert!(blank(scratch.path(), &own).is_err_and(|why| why.contains("holds acts")));
 }

@@ -1,0 +1,253 @@
+use std::fs::{OpenOptions, TryLockError};
+use std::io;
+
+use super::ledger::{Book, Header, LEDGER, Ledger, MAX_LEDGER, lock_refusal, read_capped};
+use super::ops::Op;
+use super::owner_tests::Scratch;
+use super::rules_tests::SEED;
+use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+
+const SESSION: u64 = (3 << 32) + 2;
+
+fn header() -> Header {
+    Header::new("made-run-1", 4, SEED, 12)
+}
+
+fn steps_of<T>(
+    outcomes: Vec<(RecordStep, Scripted)>,
+    run: impl FnOnce() -> T,
+) -> (T, Vec<RecordStep>) {
+    SCRIPT.set(Some(Script {
+        outcomes,
+        reached: vec![],
+        observe: Box::new(|_| {}),
+    }));
+    let result = run();
+    let script = SCRIPT.take().unwrap();
+    (
+        result,
+        script.reached.into_iter().map(|(step, _)| step).collect(),
+    )
+}
+
+#[test]
+fn a_ledger_with_no_line_feed_is_refused_and_left_as_it_stands() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let own = serde_json::to_string(&header()).unwrap();
+    let foreign = serde_json::to_string(&Header::new("made-run-2", 4, SEED, 12)).unwrap();
+    for standing in [String::new(), own[..9].to_owned(), own, foreign] {
+        std::fs::write(&path, &standing).unwrap();
+        let refused = Book::open(dir, &header()).err().unwrap();
+        assert!(refused.contains("no header line"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), standing);
+    }
+}
+
+#[test]
+fn a_create_publishes_its_whole_header_under_the_name_alone() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let (book, steps) = steps_of(vec![], || Book::create(dir, &header()).unwrap());
+    assert_eq!(
+        steps,
+        [RecordStep::DirectoryOpen, RecordStep::DirectorySync]
+    );
+    let names: Vec<_> = (std::fs::read_dir(dir).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, [LEDGER]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(LEDGER)).unwrap(),
+        "{\"form\":1,\"run\":\"made-run-1\",\"cycle\":4,\"seed\":11,\"keys\":12}\n"
+    );
+    let refused = Book::open(dir, &header()).err().unwrap();
+    assert_eq!(refused, "the ledger has another writer");
+    drop(book);
+    let refused = Book::create(dir, &header()).err().unwrap();
+    assert!(refused.contains("AlreadyExists"), "{refused}");
+    let names = std::fs::read_dir(dir).unwrap().count();
+    assert_eq!(names, 1, "a refused create leaves no staged name");
+}
+
+#[test]
+fn an_open_syncs_the_directory_before_it_returns_a_book() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    drop(Book::create(dir, &header()).unwrap());
+    let (opened, steps) = steps_of(vec![], || Book::open(dir, &header()));
+    assert!(opened.unwrap().is_some());
+    assert_eq!(
+        steps,
+        [RecordStep::DirectoryOpen, RecordStep::DirectorySync]
+    );
+    let scripted = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (opened, _) = steps_of(scripted, || Book::open(dir, &header()));
+    assert!(opened.err().unwrap().contains("the ledger:"));
+}
+
+#[test]
+fn a_create_whose_directory_sync_fails_is_an_error_and_a_retry_reads_its_one_header() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let scripted = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (created, _) = steps_of(scripted, || Book::create(dir, &header()));
+    assert!(created.err().unwrap().contains("the ledger:"));
+    let published = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(published, serde_json::to_string(&header()).unwrap() + "\n");
+    assert!(
+        Book::create(dir, &header()).is_err(),
+        "the retry finds the name taken"
+    );
+    let (opened, steps) = steps_of(vec![], || Book::open(dir, &header()));
+    let (ledger, mut book) = opened.unwrap().unwrap();
+    assert_eq!(
+        steps,
+        [RecordStep::DirectoryOpen, RecordStep::DirectorySync]
+    );
+    assert!(ledger.lines.is_empty());
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    drop(book);
+    let lines = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        lines.lines().filter(|row| row.contains("\"form\"")).count(),
+        1
+    );
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
+fn a_second_book_is_refused_while_one_holds_the_ledger() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let mut first = Book::create(dir, &header()).unwrap();
+    first.append(Op::Fill, 3, 1, SESSION).unwrap();
+    let acknowledged = std::fs::read(&path).unwrap();
+    for _ in 0..2 {
+        let refused = Book::open(dir, &header()).err().unwrap();
+        assert_eq!(refused, "the ledger has another writer");
+        assert_eq!(std::fs::read(&path).unwrap(), acknowledged);
+    }
+    assert_eq!(first.append(Op::Invalidate, 3, 1, SESSION).unwrap().seq, 1);
+    drop(first);
+    let (ledger, _held) = Book::open(dir, &header()).unwrap().unwrap();
+    let seqs: Vec<_> = ledger
+        .lines
+        .iter()
+        .map(|line| (line.seq, line.op))
+        .collect();
+    assert_eq!(seqs, [(0, Op::Fill), (1, Op::Invalidate)]);
+    assert_eq!(
+        Book::open(dir, &header()).err().unwrap(),
+        "the ledger has another writer"
+    );
+    let failed = lock_refusal(TryLockError::Error(io::ErrorKind::Unsupported.into()));
+    assert_eq!(failed, "the ledger's lock: Unsupported");
+}
+
+#[test]
+fn an_append_past_the_size_cap_is_refused_ahead_of_any_write() {
+    let scratch = Scratch::new();
+    let path = scratch.path().join(LEDGER);
+    let file = || {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap()
+    };
+    let mut book = Book::unlocked(file(), 12, MAX_LEDGER - 10);
+    let refused = book.append(Op::Fill, 3, 1, SESSION).unwrap_err();
+    assert!(refused.contains("past its size"), "{refused}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+    let mut book = Book::unlocked(file(), 12, MAX_LEDGER - 100);
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+    assert!(
+        book.append(Op::Fill, 3, 1, SESSION)
+            .unwrap_err()
+            .contains("past its size")
+    );
+    let five: &[u8] = b"01234";
+    assert_eq!(read_capped(five, 5).unwrap(), five);
+    let past = read_capped(five, 4).unwrap_err();
+    assert_eq!(past.kind(), io::ErrorKind::FileTooLarge);
+}
+
+#[test]
+fn an_open_refuses_an_expected_header_of_another_form_ahead_of_the_file() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let foreign = Header {
+        form: 2,
+        ..header()
+    };
+    assert!(Book::open(dir, &foreign).is_err(), "an absent ledger too");
+    drop(Book::create(dir, &header()).unwrap());
+    let path = dir.join(LEDGER);
+    let torn = format!("{}{{\"seq\"", std::fs::read_to_string(&path).unwrap());
+    std::fs::write(&path, &torn).unwrap();
+    assert!(Book::open(dir, &foreign).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), torn);
+}
+
+#[test]
+fn an_append_behind_a_cut_tail_writes_its_exact_line_after_the_whole_lines() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(dir, &header()).unwrap();
+    book.append(Op::Fill, 3, 1, SESSION).unwrap();
+    drop(book);
+    let whole = std::fs::read(&path).unwrap();
+    let mut torn = whole.clone();
+    torn.extend_from_slice(b"{\"seq\":1,\xff\xfe");
+    std::fs::write(&path, &torn).unwrap();
+    let (ledger, mut book) = Book::open(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
+    assert_eq!(std::fs::read(&path).unwrap(), whole);
+    assert_eq!(
+        book.append(Op::Invalidate, 11, 2, SESSION + 2).unwrap().seq,
+        1
+    );
+    drop(book);
+    let line =
+        "{\"seq\":1,\"op\":\"invalidate\",\"key\":11,\"version\":2,\"session\":12884901892}\n";
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        [whole, line.as_bytes().to_vec()].concat()
+    );
+}
+
+#[test]
+fn the_ledger_refuses_rows_of_another_shape_and_sessions_no_activation_issues() {
+    let head = serde_json::to_string(&header()).unwrap() + "\n";
+    let row = "{\"seq\":0,\"op\":\"fill\",\"key\":3,\"version\":1,\"session\":12884901890}";
+    assert_eq!(
+        Ledger::parse(&format!("{head}{row}\n"), None)
+            .unwrap()
+            .lines
+            .len(),
+        1
+    );
+    for refused in [
+        format!("[1,\"made-run-1\",4,{SEED},12]\n"),
+        format!("{head}[0,\"fill\",3,1,12884901890]\n"),
+        format!("{head}{}\n", row.replace("12884901890", "0")),
+        format!("{head}{}\n", row.replace("12884901890", "77")),
+        format!(
+            "{head}{}\n",
+            row.replace("12884901890", "18446744069414584322")
+        ),
+    ] {
+        assert!(Ledger::parse(&refused, None).is_err(), "{refused}");
+    }
+    let scratch = Scratch::new();
+    let mut book = Book::create(scratch.path(), &header()).unwrap();
+    for session in [0, 77, (u64::from(u32::MAX) << 32) + 2, SESSION + 1] {
+        assert!(book.append(Op::Fill, 3, 1, session).is_err(), "{session}");
+    }
+    assert_eq!(book.append(Op::Fill, 3, 1, SESSION).unwrap().seq, 0);
+}

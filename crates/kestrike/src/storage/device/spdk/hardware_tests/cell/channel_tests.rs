@@ -1,12 +1,16 @@
+use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::channel::{Call, Remote, Replied, SOCKET, parse_reply};
+use super::channel::{Call, Desk, Remote, Replied, SOCKET, Server, parse_reply, request_line};
 use super::exercise::serve;
 use super::exercise_tests::{base, shape};
 use super::measure::clock_us;
-use super::ops::{Op, Request};
-use super::owner::{Opened, Storages, open};
+use super::ops::{Op, Ops, Outcome, Request, Verified};
+use super::owner::{FORM, Opened, Storages, open};
 use super::owner_tests::Scratch;
 use super::rules_tests::{SEED, pattern};
 use super::sim::Sim;
@@ -47,16 +51,12 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
         let _done = Done(ended);
         let limit = clock_us().unwrap() + LIMIT_US;
         let largest = 200_256;
-        let connect = |cycle: u64, session: u64| loop {
+        let connect = |cycle: u64, session: u64| {
             let ids = (ids.run.as_str(), cycle, session);
-            match Remote::connect(&there, ids, largest, (clock_us, limit)) {
-                Ok(remote) => break remote,
-                Err(_) if clock_us().unwrap() < limit => std::thread::yield_now(),
-                Err(error) => panic!("{error}"),
-            }
+            Remote::connect(&there, ids, largest, (clock_us, limit))
         };
         let key = 5;
-        let mut remote = connect(ids.cycle, session);
+        let mut remote = connect(ids.cycle, session).unwrap();
         let acked = remote.call(asked(Op::Fill, key, 1)).unwrap();
         assert_eq!((acked.session, acked.replied), (session, Replied::Acked));
         let before = clock_us().unwrap();
@@ -70,6 +70,18 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
         };
         assert_eq!((version, bytes), (1, pattern().content(key, 1)));
         assert!(before <= at_us && at_us <= clock_us().unwrap());
+        let large = (0..pattern().keys)
+            .find(|&key| pattern().class(key) == 1)
+            .unwrap();
+        assert_eq!(
+            remote.call(asked(Op::Fill, large, 1)).unwrap().replied,
+            Replied::Acked
+        );
+        let Replied::Hit { bytes, .. } = remote.call(asked(Op::Get, large, 0)).unwrap().replied
+        else {
+            panic!("the filled large key misses");
+        };
+        assert_eq!(bytes, pattern().content(large, 1));
         let acked = remote.call(asked(Op::Invalidate, key, 1)).unwrap();
         assert_eq!(acked.replied, Replied::Acked);
         assert_eq!(
@@ -77,16 +89,10 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
             Replied::Miss
         );
         drop(remote);
-        let mut foreign = connect(ids.cycle + 1, session);
-        assert_eq!(
-            foreign.call(asked(Op::Get, key, 0)).unwrap().replied,
-            Replied::Foreign
-        );
-        drop(foreign);
-        let mut stale = connect(ids.cycle, session + 1);
-        let refused = stale.call(asked(Op::Get, key, 0)).unwrap_err();
+        let refused = connect(ids.cycle + 1, session).err().unwrap();
+        assert!(refused.contains("another run"), "{refused}");
+        let refused = connect(ids.cycle, session + 1).err().unwrap();
         assert!(refused.contains("session"), "{refused}");
-        drop(stale);
         use std::io::{Read, Write};
         let mut raw = std::os::unix::net::UnixStream::connect(there.join(SOCKET)).unwrap();
         raw.set_read_timeout(Some(std::time::Duration::from_secs(30)))
@@ -97,7 +103,7 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
             0,
             "a malformed line ends the connection"
         );
-        let mut again = connect(ids.cycle, session);
+        let mut again = connect(ids.cycle, session).unwrap();
         assert_eq!(
             again.call(asked(Op::Get, key, 0)).unwrap().replied,
             Replied::Miss
@@ -110,10 +116,10 @@ fn a_client_thread_fills_reads_and_invalidates_over_the_socket() {
         (&base.run, base.cycle),
         tenure.unwrap(),
         || done.load(Ordering::Relaxed),
-        clock_us,
+        (clock_us, 60),
     );
-    client.join().unwrap();
     assert_eq!(served.unwrap().session, session);
+    client.join().unwrap();
     assert!(!dir.join(SOCKET).exists());
     assert!(state::read(&dir, state::OWNER).unwrap().is_some());
 }
@@ -138,7 +144,7 @@ fn a_reply_of_another_id_form_or_shape_is_refused() {
     assert!(parse_reply(hit, 4).is_err());
     for other in [
         hit.replace("\"form\":1", "\"form\":2"),
-        hit.replace("0aff", "0aF"),
+        hit.replace("0aff", "0af"),
         hit.replace("0aff", "0AFF"),
         hit.replace("\"hit\"", "\"miss\""),
         hit.replace("\"hit\"", "\"served\""),
@@ -148,4 +154,357 @@ fn a_reply_of_another_id_form_or_shape_is_refused() {
     ] {
         assert!(parse_reply(&other, 3).is_err(), "{other}");
     }
+}
+
+fn told(id: u64, session: u64, outcome: &str) -> String {
+    format!(r#"{{"form":{FORM},"id":{id},"session":{session},"outcome":"{outcome}"}}"#)
+}
+
+fn peer(dir: &Path, replies: Vec<Vec<u8>>) -> std::thread::JoinHandle<Vec<Vec<String>>> {
+    let listener = UnixListener::bind(dir.join(SOCKET)).unwrap();
+    std::thread::spawn(move || {
+        let mut heard = Vec::new();
+        for reply in replies {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut lines = vec![String::new(), String::new()];
+            let _ = reader.read_line(&mut lines[0]);
+            let session = format!("{}\n", told(u64::MAX, 9, "acked"));
+            let _ = (&stream).write_all(session.as_bytes());
+            if reader.read_line(&mut lines[1]).unwrap() > 0 {
+                let _ = (&stream).write_all(&reply);
+                lines.extend(reader.lines().map_while(Result::ok));
+            }
+            heard.push(lines);
+        }
+        heard
+    })
+}
+
+fn remote(dir: &Path, limit_us: u64) -> Remote<fn() -> Option<u64>> {
+    let limit_us = clock_us().unwrap() + limit_us;
+    Remote::connect(dir, ("run", 4, 9), 8, (clock_us as fn() -> _, limit_us)).unwrap()
+}
+
+fn ticking(step: u64) -> impl FnMut() -> Option<u64> {
+    let mut now = 0;
+    move || {
+        now += step;
+        Some(now)
+    }
+}
+
+#[test]
+fn a_foreign_reply_is_an_identity_error_through_ops_and_call() {
+    let scratch = Scratch::new();
+    let foreign = format!("{}\n", told(0, 9, "foreign")).into_bytes();
+    let peer = peer(scratch.path(), vec![foreign.clone(), foreign]);
+    let mut stepped = remote(scratch.path(), LIMIT_US);
+    assert_eq!(stepped.start(0, asked(Op::Get, 1, 0)), None);
+    let mut ended = Vec::new();
+    stepped.step(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Error)]);
+    drop(stepped);
+    let called = remote(scratch.path(), LIMIT_US).call(asked(Op::Get, 1, 0));
+    assert!(
+        called
+            .as_ref()
+            .is_err_and(|error| error.contains("another run")),
+        "{called:?}"
+    );
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_second_start_before_its_step_sends_nothing_and_keeps_the_first() {
+    let scratch = Scratch::new();
+    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
+    let peer = peer(scratch.path(), vec![acked]);
+    let mut remote = remote(scratch.path(), LIMIT_US);
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    assert_eq!(remote.start(1, asked(Op::Fill, 2, 1)), Some(Outcome::Error));
+    assert!(remote.call(asked(Op::Fill, 3, 1)).is_err());
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Acked)]);
+    drop(remote);
+    let heard = peer.join().unwrap();
+    assert_eq!(heard[0].len(), 2, "{heard:?}");
+}
+
+#[test]
+fn a_reply_past_its_bound_or_of_two_lines_is_refused_where_it_ends_in_a_line_feed() {
+    let scratch = Scratch::new();
+    let acked = told(0, 9, "acked");
+    let padded = format!("{acked}{}\n", " ".repeat(2048)).into_bytes();
+    let twice = format!("{acked}\n{acked}\n").into_bytes();
+    let peer = peer(scratch.path(), vec![padded, twice]);
+    let long = remote(scratch.path(), LIMIT_US).call(asked(Op::Get, 1, 0));
+    assert!(
+        long.as_ref().is_err_and(|error| error.contains("bound")),
+        "{long:?}"
+    );
+    let two = remote(scratch.path(), LIMIT_US).call(asked(Op::Get, 1, 0));
+    assert!(
+        two.as_ref().is_err_and(|error| error.contains("one line")),
+        "{two:?}"
+    );
+    peer.join().unwrap();
+}
+
+#[test]
+fn each_wait_of_a_remote_ends_at_its_limit() {
+    let scratch = Scratch::new();
+    let absent = Remote::connect(scratch.path(), ("run", 4, 9), 8, (ticking(1), 1));
+    assert!(absent.is_err());
+    let silent = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let called = Remote::connect(scratch.path(), ("run", 4, 9), 8, (ticking(10), 1_000)).err();
+    assert!(
+        called.as_ref().is_some_and(|error| error.contains("limit")),
+        "{called:?}"
+    );
+    drop(silent);
+}
+
+#[test]
+fn each_call_of_a_remote_may_wait_as_long_as_its_connect() {
+    let scratch = Scratch::new();
+    let acked = format!("{}\n", told(0, 9, "acked")).into_bytes();
+    let peer = peer(scratch.path(), vec![acked]);
+    let now = std::rc::Rc::new(std::cell::Cell::new(clock_us().unwrap()));
+    let read = std::rc::Rc::clone(&now);
+    let clock = move || Some(read.get().max(clock_us()?));
+    let limit = now.get() + LIMIT_US;
+    let mut remote = Remote::connect(scratch.path(), ("run", 4, 9), 8, (clock, limit)).unwrap();
+    now.set(limit + 1);
+    let called = remote.call(asked(Op::Fill, 1, 1));
+    assert_eq!(called.map(|reply| reply.replied), Ok(Replied::Acked));
+    drop(remote);
+    peer.join().unwrap();
+}
+
+#[test]
+fn a_connect_to_a_full_backlog_ends_at_its_limit() {
+    let scratch = Scratch::new();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    // SAFETY: `listener` keeps the socket descriptor open throughout the `listen` call.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let _queued = UnixStream::connect(scratch.path().join(SOCKET)).unwrap();
+    let dir = scratch.path().to_owned();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let connected = Remote::connect(&dir, ("run", 4, 9), 8, (ticking(10), 1_000));
+        let _ = tell.send(connected.err());
+    });
+    let error = told.recv_timeout(std::time::Duration::from_secs(30));
+    assert!(
+        error
+            .as_ref()
+            .is_ok_and(|error| error.as_ref().is_some_and(|error| error.contains("limit"))),
+        "{error:?}"
+    );
+    drop(listener);
+}
+
+struct Held(Option<Outcome>, Vec<u64>);
+
+impl Ops for Held {
+    fn start(&mut self, id: u64, _: Request) -> Option<Outcome> {
+        self.1.push(id);
+        self.0
+    }
+
+    fn step(&mut self, _: &mut Vec<(u64, Outcome)>) {}
+}
+
+fn filled() -> Request {
+    Request {
+        op: Op::Fill,
+        key: 5,
+        version: 6,
+        class: 1,
+    }
+}
+
+#[test]
+fn the_request_and_reply_lines_keep_their_bytes() {
+    let line =
+        r#"{"form":1,"id":3,"run":"run","cycle":4,"op":"fill","key":5,"version":6,"class":1}"#;
+    assert_eq!(request_line(3, "run", 4, filled()), format!("{line}\n"));
+    let mut desk = Desk::new("run", 4, 9);
+    let acked = desk.request(line, &mut Held(Some(Outcome::Acked), Vec::new()));
+    let told = r#"{"form":1,"id":3,"session":9,"outcome":"acked","version":null,"at_us":null,"bytes":null}"#;
+    assert_eq!(acked, Ok(Some(format!("{told}\n"))));
+    assert_eq!(parse_reply(told, 3).unwrap().replied, Replied::Acked);
+    let read = line.replace("\"fill\"", "\"read\"");
+    assert_eq!(desk.request(&read, &mut Held(None, Vec::new())), Ok(None));
+    let verified = Verified {
+        version: 6,
+        bytes: vec![0x01, 0xab],
+    };
+    let hit =
+        r#"{"form":1,"id":3,"session":9,"outcome":"hit","version":6,"at_us":7,"bytes":"01ab"}"#;
+    assert_eq!(
+        desk.ended(Outcome::Hit, Some(verified), Some(7)),
+        format!("{hit}\n")
+    );
+}
+
+#[test]
+fn a_read_that_ended_complete_under_its_key_answers_hit_and_any_other_answers_error() {
+    let mut desk = Desk::new("run", 4, 9);
+    let read = request_line(3, "run", 4, asked(Op::Get, 1, 0));
+    let mut held = Held(None, Vec::new());
+    let verified = Verified {
+        version: 2,
+        bytes: vec![1, 2],
+    };
+    assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
+    let mismatched = desk.ended(Outcome::Error, Some(verified), Some(7));
+    let hit = Replied::Hit {
+        version: 2,
+        bytes: vec![1, 2],
+        at_us: 7,
+    };
+    assert_eq!(parse_reply(mismatched.trim_end(), 3).unwrap().replied, hit);
+    assert_eq!(desk.request(read.trim_end(), &mut held), Ok(None));
+    let unverified = desk.ended(Outcome::Hit, None, Some(7));
+    assert_eq!(
+        parse_reply(unverified.trim_end(), 3).unwrap().replied,
+        Replied::Error
+    );
+}
+
+#[test]
+fn the_owner_answers_another_run_or_cycle_foreign_and_refuses_another_form_or_op() {
+    let mut desk = Desk::new("run", 4, 9);
+    let mut held = Held(Some(Outcome::Acked), Vec::new());
+    for line in [
+        request_line(3, "other", 4, filled()),
+        request_line(3, "run", 5, filled()),
+    ] {
+        let told = desk.request(line.trim_end(), &mut held).unwrap().unwrap();
+        assert_eq!(
+            parse_reply(told.trim_end(), 3).unwrap().replied,
+            Replied::Foreign
+        );
+    }
+    let line = request_line(3, "run", 4, filled());
+    assert!(
+        desk.request(&line.replace("\"form\":1", "\"form\":2"), &mut held)
+            .is_err()
+    );
+    assert!(
+        desk.request(&line.replace("\"fill\"", "\"served\""), &mut held)
+            .is_err()
+    );
+    assert!(held.1.is_empty());
+    let mut busy = Held(None, Vec::new());
+    assert_eq!(desk.request(line.trim_end(), &mut busy), Ok(None));
+    assert!(desk.request(line.trim_end(), &mut busy).is_err());
+    assert_eq!(busy.1, [3]);
+}
+
+#[test]
+fn bind_replaces_a_stale_socket_and_keeps_any_other_entry() {
+    let scratch = Scratch::new();
+    drop(UnixListener::bind(scratch.path().join(SOCKET)).unwrap());
+    let server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    drop(server);
+    std::fs::write(scratch.path().join(SOCKET), b"kept").unwrap();
+    let refused = Server::bind(scratch.path(), Desk::new("run", 4, 9)).err();
+    assert_eq!(
+        refused.map(|error| error.kind()),
+        Some(std::io::ErrorKind::AlreadyExists)
+    );
+    assert_eq!(std::fs::read(scratch.path().join(SOCKET)).unwrap(), b"kept");
+}
+
+fn turns(server: &mut Server, ops: &mut Held) {
+    for _ in 0..64 {
+        server.turn(ops);
+    }
+}
+
+fn client(dir: &Path) -> UnixStream {
+    let stream = UnixStream::connect(dir.join(SOCKET)).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .unwrap();
+    stream
+}
+
+#[test]
+fn a_request_of_its_bound_is_served_and_one_past_it_ends_the_connection() {
+    let scratch = Scratch::new();
+    let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let mut held = Held(Some(Outcome::Acked), Vec::new());
+    let line = request_line(3, "run", 4, filled());
+    let padded = format!("{:1024}\n", line.trim_end());
+    let mut fits = client(scratch.path());
+    fits.write_all(padded.as_bytes()).unwrap();
+    turns(&mut server, &mut held);
+    let mut reply = String::new();
+    BufReader::new(&fits).read_line(&mut reply).unwrap();
+    assert_eq!(
+        parse_reply(reply.trim_end(), 3).unwrap().replied,
+        Replied::Acked
+    );
+    drop(fits);
+    turns(&mut server, &mut held);
+    let mut over = client(scratch.path());
+    over.write_all(&[b' '; 1025]).unwrap();
+    turns(&mut server, &mut held);
+    assert_eq!(std::io::Read::read(&mut over, &mut [0u8; 8]).unwrap(), 0);
+}
+
+#[test]
+fn a_reply_for_a_client_that_left_reaches_only_that_client() {
+    let scratch = Scratch::new();
+    let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let mut held = Held(None, Vec::new());
+    let mut left = client(scratch.path());
+    left.write_all(request_line(3, "run", 4, filled()).as_bytes())
+        .unwrap();
+    turns(&mut server, &mut held);
+    drop(left);
+    let mut next = client(scratch.path());
+    next.write_all(request_line(4, "run", 4, filled()).as_bytes())
+        .unwrap();
+    server.ended(Outcome::Acked, None, None);
+    turns(&mut server, &mut held);
+    server.ended(Outcome::Acked, None, None);
+    turns(&mut server, &mut held);
+    let mut reply = String::new();
+    BufReader::new(&next).read_line(&mut reply).unwrap();
+    assert_eq!(
+        parse_reply(reply.trim_end(), 4).unwrap().replied,
+        Replied::Acked
+    );
+    assert_eq!(held.1, [3, 4]);
+}
+
+#[test]
+fn a_client_of_another_session_starts_no_operation() {
+    let scratch = Scratch::new();
+    let mut server = Server::bind(scratch.path(), Desk::new("run", 4, 9)).unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let ended = Arc::clone(&done);
+    let owner = std::thread::spawn(move || {
+        let mut held = Held(Some(Outcome::Acked), Vec::new());
+        while !ended.load(Ordering::Relaxed) {
+            server.turn(&mut held);
+            std::thread::yield_now();
+        }
+        held.1
+    });
+    let limit = clock_us().unwrap() + LIMIT_US;
+    let stale = Remote::connect(scratch.path(), ("run", 4, 8), 8, (clock_us, limit))
+        .and_then(|mut remote| remote.call(filled()));
+    done.store(true, Ordering::Relaxed);
+    assert!(
+        stale.as_ref().is_err_and(|error| error.contains("session")),
+        "{stale:?}"
+    );
+    assert_eq!(owner.join().unwrap(), Vec::<u64>::new());
 }

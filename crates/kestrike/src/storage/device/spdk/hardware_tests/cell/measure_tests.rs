@@ -65,6 +65,8 @@ pub(crate) fn clock() -> impl FnMut() -> Option<u64> {
     }
 }
 
+const ROOM: u64 = 1 << 20;
+
 fn digest() -> String {
     Tape::parse(TAPE).unwrap().header.workload_sha256
 }
@@ -258,7 +260,7 @@ fn a_workload_file_gives_its_plan_and_a_malformed_one_is_refused() {
     }
 }
 
-/// The tape step passes the generator its words, publishes its output in the state directory, and refuses a tape of another digest, kind or seed, an exit other than 0 and a generator still running at the limit, leaving no staged file.
+/// The tape step passes the generator its words and refuses a tape of another digest, kind or seed, an exit other than 0 and a generator still running at the limit, leaving no file of its own in the state directory.
 #[test]
 fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     let scratch = Scratch::new();
@@ -266,7 +268,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
     let digest = digest();
-    let tape = taped(&inputs, ("made", &digest), (&mut clock(), u64::MAX)).unwrap();
+    let tape = taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX)).unwrap();
     assert_eq!(tape, Tape::parse(TAPE).unwrap());
     let words = std::fs::read_to_string(scratch.path().join("words")).unwrap();
     let expected = format!(
@@ -274,22 +276,18 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         inputs.workload.display()
     );
     assert_eq!(words, expected);
-    assert_eq!(
-        state::read(scratch.path(), "cell-tape").unwrap().as_deref(),
-        Some(TAPE)
-    );
 
     let other = "0".repeat(64);
-    assert!(taped(&inputs, ("made", &other), (&mut clock(), u64::MAX)).is_err());
-    assert!(taped(&inputs, ("ebs", &digest), (&mut clock(), u64::MAX)).is_err());
+    assert!(taped(&inputs, ("made", &other), ROOM, (&mut clock(), u64::MAX)).is_err());
+    assert!(taped(&inputs, ("ebs", &digest), ROOM, (&mut clock(), u64::MAX)).is_err());
     inputs.seed = 5;
-    assert!(taped(&inputs, ("made", &digest), (&mut clock(), u64::MAX)).is_err());
+    assert!(taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX)).is_err());
     inputs.seed = 6;
     stand_in(
         &inputs,
         &format!("cat {}/golden; exit 1", scratch.path().display()),
     );
-    let refused = taped(&inputs, ("made", &digest), (&mut clock(), u64::MAX));
+    let refused = taped(&inputs, ("made", &digest), ROOM, (&mut clock(), u64::MAX));
     assert_eq!(refused, Err("measure-tape exited 1".to_owned()));
     let pid = scratch.path().join("pid");
     stand_in(
@@ -302,7 +300,7 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
         let written = std::fs::read_to_string(&pid).is_ok_and(|text| text.ends_with('\n'));
         Some(if written || polls > 20_000 { 20 } else { 0 })
     };
-    let unfinished = taped(&inputs, ("made", &digest), (&mut started, 20)).unwrap_err();
+    let unfinished = taped(&inputs, ("made", &digest), ROOM, (&mut started, 20)).unwrap_err();
     assert!(
         unfinished.contains("unfinished at the limit"),
         "{unfinished}"
@@ -310,12 +308,12 @@ fn a_tape_of_another_workload_kind_or_seed_is_refused() {
     let child = std::fs::read_to_string(&pid).unwrap();
     let entry = Path::new("/proc").join(child.trim());
     assert!(child.trim().parse::<u32>().is_ok() && !entry.exists());
-    let left: Vec<_> = std::fs::read_dir(scratch.path())
+    let mut left: Vec<_> = std::fs::read_dir(scratch.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with('.'))
         .collect();
-    assert!(left.is_empty(), "{left:?}");
+    left.sort();
+    assert_eq!(left, ["golden", "pid", "script", "words"]);
 }
 
 #[test]
@@ -410,6 +408,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         samples.display()
     );
     assert_eq!(words, format!("{handed}\n"));
+    assert_eq!(state::read(scratch.path(), "cell-measures").unwrap(), None);
 
     let mut candidate = inputs.clone();
     candidate.class = "candidate".to_owned();
@@ -606,6 +605,16 @@ fn the_mappings_file_and_the_identity_record_decide_the_bind() {
 
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path()).base();
+    let whole = super::inputs::Base {
+        run: "made-run-1".to_owned(),
+        cycle: 0,
+        device: "/dev/nvme1n1".into(),
+        bytes: 1 << 30,
+        state: scratch.path().to_path_buf(),
+        limit_s: 600,
+        wc_manifest: "/etc/kestrike/wc.json".into(),
+    };
+    assert_eq!(inputs, whole);
     let line = identity(&inputs, "vol0abc", "nvme1n1");
     assert_eq!(
         line,
@@ -845,4 +854,92 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let unbound = Err("bind: Posture".to_owned());
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
     assert!(end.record["io"].is_null());
+}
+
+#[test]
+fn the_record_names_the_four_storage_constants_the_storage_is_built_with() {
+    let storage = plan().shape.storage().unwrap();
+    let io = io_shape(&storage).unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let attached = Provenance {
+        io: Some(io),
+        ..provenance()
+    };
+    let label = Ok("ok".to_owned());
+    let end = ended(
+        (&inputs, "made"),
+        Ok(&ran),
+        label,
+        || Ok(Vec::new()),
+        attached,
+    );
+    let named = &end.record["io"];
+    assert_eq!(named["read_commands"], storage.read_commands);
+    assert_eq!(named["read_ahead"], storage.read_ahead);
+    assert_eq!(
+        named["buffer_bytes"],
+        crate::storage::volume_fixture::BUFFER
+    );
+    let keys = ["read_commands", "read_ahead", "buffer_bytes", "table_depth"];
+    let four: Vec<u64> = keys
+        .iter()
+        .map(|key| named[*key].as_u64().unwrap())
+        .collect();
+    assert_eq!(four, [4, 0, 16384, 8]);
+    assert_eq!(
+        (&end.record["authority"], &end.record["coverage"]),
+        (&"fixture".into(), &"harness".into())
+    );
+}
+
+#[test]
+fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
+    let storage = plan().shape.storage().unwrap();
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let ran = whole(&scratch);
+    let long = "\u{e9}".repeat(40_000);
+    let noted = Provenance {
+        io: io_shape(&storage).ok(),
+        limit_reached: true,
+        unstopped: true,
+        teardown: Some(long.clone()),
+        ..provenance()
+    };
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let refused = Err(long.clone());
+    let end = ended(
+        (&inputs, "made"),
+        Err(long.clone()),
+        refused,
+        unstarted,
+        noted,
+    );
+    let line = format!("RECORD {}", end.record);
+    assert!(line.len() <= 4096, "{}", line.len());
+    for key in ["cut", "teardown", "release"] {
+        let text = end.record[key].as_str().unwrap();
+        assert!(
+            long.starts_with(text) && (255..=256).contains(&text.len()),
+            "{key}"
+        );
+    }
+    let judged = Provenance {
+        io: io_shape(&storage).ok(),
+        ..provenance()
+    };
+    let judge = || Err(long.clone());
+    let end = ended((&inputs, "made"), Ok(&ran), Ok(long.clone()), judge, judged);
+    let line = format!("RECORD {}", end.record);
+    assert!(line.len() <= 4096, "{}", line.len());
+    for key in ["kernel_read", "judge"] {
+        let text = end.record[key].as_str().unwrap();
+        assert!(
+            long.starts_with(text) && (255..=256).contains(&text.len()),
+            "{key}"
+        );
+    }
+    assert_eq!(end.record["opens"].as_array().unwrap().len(), 3);
 }

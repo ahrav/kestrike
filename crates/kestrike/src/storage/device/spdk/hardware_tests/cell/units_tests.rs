@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::exercise::{end_record, open_record, record_name, start_record};
+use super::exercise::{Ended, end_record, open_record, record_name, start_record};
 use super::exercise_tests::base;
 use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
@@ -49,7 +49,7 @@ fn record(open: Opened) -> OpenRecord {
         open,
         reason_code: "Open".to_owned(),
         generation: Some(3),
-        session: Some(77),
+        session: Some((3 << 32) + 2),
         owner_file: false,
         fallback: false,
         unproven: false,
@@ -82,10 +82,10 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
     for ended_now in [true, false, false] {
         assert_eq!(stop_exit(dir, &base, ended_now), Ok(1), "a killed owner");
     }
-    publish(dir, "end", 1, &end_record(1, 1));
+    publish(dir, "end", 1, &end_record(1, Ended::Failed));
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
     assert_eq!(stop_exit(dir, &base, true), Ok(1));
-    publish(dir, "end", 1, &end_record(1, 0));
+    publish(dir, "end", 1, &end_record(1, Ended::Clean));
     assert_eq!(stop_exit(dir, &base, true), Ok(0));
     assert_eq!(stop_exit(dir, &base, false), Ok(0));
     publish(
@@ -105,9 +105,9 @@ fn stop_exits_0_only_behind_a_clean_stop_on_record() {
         2,
         &open_record(&base, 2, &record(Opened::Refused)),
     );
-    publish(dir, "end", 2, &end_record(2, 1));
+    publish(dir, "end", 2, &end_record(2, Ended::Failed));
     assert_eq!(stop_exit(dir, &base, false), Ok(1));
-    publish(dir, "end", 2, &end_record(3, 0));
+    publish(dir, "end", 2, &end_record(3, Ended::Clean));
     assert!(
         stop_exit(dir, &base, false).is_err(),
         "an end record of another ordinal"

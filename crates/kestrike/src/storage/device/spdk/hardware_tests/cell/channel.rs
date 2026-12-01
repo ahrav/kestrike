@@ -1,3 +1,7 @@
+//! The owner's socket channel: one JSON line per request and per reply between the exercise commands and the serving owner.
+//!
+//! The owner serves one connection and one operation at a time; while an operation is in flight it reads no further request. Every reply names the owner's session and the request's id, and the client accepts a reply of its own id and session alone.
+
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -73,23 +77,30 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-pub(crate) fn request_line(id: u64, run: &str, cycle: u64, request: Request) -> String {
+/// `Remote::connect` checks the owner's session using the `acked` reply to `SESSION`. A session mismatch fails the connection before the client can issue a volume request.
+const SESSION: &str = "session";
+
+fn asked_line(id: u64, (run, cycle): (&str, u64), op: &str, request: Request) -> String {
     let asked = Asked {
         form: FORM,
         id,
         run: run.to_owned(),
         cycle,
-        op: match request.op {
-            Op::Fill => "fill",
-            Op::Invalidate => "invalidate",
-            Op::Get => "read",
-        }
-        .to_owned(),
+        op: op.to_owned(),
         key: request.key,
         version: request.version,
         class: request.class as u64,
     };
     format!("{}\n", serde_json::to_string(&asked).unwrap_or_default())
+}
+
+pub(crate) fn request_line(id: u64, run: &str, cycle: u64, request: Request) -> String {
+    let op = match request.op {
+        Op::Fill => "fill",
+        Op::Invalidate => "invalidate",
+        Op::Get => "read",
+    };
+    asked_line(id, (run, cycle), op, request)
 }
 
 pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
@@ -119,6 +130,7 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
     })
 }
 
+/// `Desk` checks each request's form, run, and cycle before starting the requested operation.
 pub(crate) struct Desk {
     run: String,
     cycle: u64,
@@ -175,6 +187,7 @@ impl Desk {
             return Ok(Some(self.told(asked.id, "foreign", None)));
         }
         let op = match asked.op.as_str() {
+            SESSION => return Ok(Some(self.told(asked.id, "acked", None))),
             "fill" => Op::Fill,
             "invalidate" => Op::Invalidate,
             "read" => Op::Get,
@@ -192,6 +205,7 @@ impl Desk {
             .map(|outcome| self.ended(outcome, None, None)))
     }
 
+    /// A read that ends `Complete` under the requested key returns `hit` when `verified` and `at_us` are present, whether Local judged the read `Hit` or `Error`. `verified` supplies the version and bytes; the check compares the returned bytes with the pattern. All other reads return `error`.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -215,11 +229,11 @@ pub(crate) struct Server {
     stream: Option<UnixStream>,
     inbox: Vec<u8>,
     outbox: Vec<u8>,
-    orphaned: bool,
     desk: Desk,
 }
 
 impl Server {
+    /// Binds `owner.sock` in `dir` at mode 0600. The caller holds the state directory's owner lock from before the bind until the server drops, so a socket entry found at the name is a dead owner's and is replaced; any other entry fails with `AlreadyExists`.
     pub(crate) fn bind(dir: &Path, desk: Desk) -> std::io::Result<Self> {
         let path = dir.join(SOCKET);
         match std::fs::symlink_metadata(&path) {
@@ -237,18 +251,17 @@ impl Server {
             stream: None,
             inbox: Vec::with_capacity(MAX_REQUEST),
             outbox: Vec::new(),
-            orphaned: false,
             desk,
         })
     }
 
     fn hang_up(&mut self) {
-        self.orphaned = self.desk.busy();
         self.stream = None;
         self.inbox.clear();
         self.outbox.clear();
     }
 
+    /// Queues the reply of the operation in flight on the connection that asked it. Where that client left, the write fails and `hang_up` drops the reply.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -256,7 +269,7 @@ impl Server {
         at_us: Option<u64>,
     ) {
         let reply = self.desk.ended(outcome, verified, at_us);
-        if !std::mem::take(&mut self.orphaned) && self.stream.is_some() {
+        if self.stream.is_some() {
             self.outbox = reply.into_bytes();
         }
     }
@@ -316,16 +329,66 @@ impl Drop for Server {
     }
 }
 
+fn broken(error: std::io::Error) -> String {
+    format!("the channel: {:?}", error.kind())
+}
+
+/// Returns the time left before `end_us`, capped at [`WAIT`]. It returns an error when `clock()` yields `None` or `now >= end_us`.
+fn left(clock: &mut impl FnMut() -> Option<u64>, end_us: u64) -> Result<Duration, String> {
+    let now = clock().ok_or("the clock is unreadable")?;
+    match end_us.checked_sub(now) {
+        Some(left) if left > 0 => Ok(WAIT.min(Duration::from_micros(left))),
+        _ => Err("the owner did not answer inside the limit".to_owned()),
+    }
+}
+
+/// Connects a nonblocking socket to `path` and returns it blocking. A full backlog returns `WouldBlock` at once, so the caller's loop bounds the wait for it.
+fn dial(path: &Path) -> std::io::Result<UnixStream> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let name = path.as_os_str().as_bytes();
+    // SAFETY: `sockaddr_un` holds integers and byte arrays alone, for which all-zero bytes are a valid value.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if name.len() >= address.sun_path.len() {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (slot, &byte) in address.sun_path.iter_mut().zip(name) {
+        *slot = byte as libc::c_char;
+    }
+    let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+    // SAFETY: `socket` takes integers alone, and its result is checked before use.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `socket` returned a fresh open `fd`. `OwnedFd::from_raw_fd` takes sole ownership.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    let length = std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t;
+    // SAFETY: `address` is a valid `sockaddr_un` that outlives the call, and `length` is its size.
+    if unsafe { libc::connect(fd, (&raw const address).cast(), length) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let stream = UnixStream::from(socket);
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
+/// The client side of the owner's socket, with one operation pending at a time.
+///
+/// `connect` retries until `limit_us` on `clock`, in microseconds, and keeps the time it was given as `span_us`. Each later operation may wait `span_us`, counted from that operation's start, across its send and its reply. A reply is accepted as one line within `2 * largest + 1024` bytes, of the request's id and of the expected session; a reply that names another run or cycle is an identity error.
 pub(crate) struct Remote<C: FnMut() -> Option<u64>> {
     stream: UnixStream,
     run: String,
     cycle: u64,
     session: u64,
     next: u64,
-    sent: Option<u64>,
+    pending: Option<u64>,
     max_reply: usize,
+    block: Vec<u8>,
     clock: C,
-    limit_us: u64,
+    span_us: u64,
+    end_us: u64,
     reply: Option<Result<Reply, String>>,
 }
 
@@ -336,45 +399,59 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
         largest: usize,
         (clock, limit_us): (C, u64),
     ) -> Result<Self, String> {
-        let failed = |error: std::io::Error| format!("the owner's socket: {:?}", error.kind());
         let mut clock = clock;
+        let span_us = limit_us.saturating_sub(clock().ok_or("the clock is unreadable")?);
+        let path = dir.join(SOCKET);
         let stream = loop {
-            match UnixStream::connect(dir.join(SOCKET)) {
+            let wait = left(&mut clock, limit_us)?;
+            match dial(&path) {
                 Ok(stream) => break stream,
                 Err(error)
                     if matches!(
                         error.kind(),
-                        ErrorKind::NotFound | ErrorKind::ConnectionRefused
-                    ) && clock().is_some_and(|now| now < limit_us) =>
+                        ErrorKind::NotFound
+                            | ErrorKind::ConnectionRefused
+                            | ErrorKind::WouldBlock
+                            | ErrorKind::Interrupted
+                    ) =>
                 {
-                    std::thread::sleep(WAIT)
+                    std::thread::sleep(wait)
                 }
-                Err(error) => return Err(failed(error)),
+                Err(error) => return Err(format!("the owner's socket: {:?}", error.kind())),
             }
         };
-        stream.set_read_timeout(Some(WAIT)).map_err(failed)?;
-        stream.set_write_timeout(Some(WAIT)).map_err(failed)?;
-        Ok(Self {
+        let mut remote = Self {
             stream,
             run: run.to_owned(),
             cycle,
             session,
             next: 0,
-            sent: None,
+            pending: None,
             max_reply: largest.saturating_mul(2).saturating_add(MAX_REQUEST),
+            block: vec![0u8; 65536],
             clock,
-            limit_us,
+            span_us,
+            end_us: limit_us,
             reply: None,
-        })
-    }
-
-    fn inside(&mut self) -> bool {
-        (self.clock)().is_some_and(|now| now < self.limit_us)
+        };
+        let probe = Request {
+            op: Op::Get,
+            key: 0,
+            version: 0,
+            class: 0,
+        };
+        remote.sent(asked_line(u64::MAX, (run, cycle), SESSION, probe).as_bytes())?;
+        match remote.received(u64::MAX)?.replied {
+            Replied::Acked => Ok(remote),
+            other => Err(format!("the owner answered {other:?} to the session check")),
+        }
     }
 
     fn sent(&mut self, line: &[u8]) -> Result<(), String> {
         let mut at = 0;
         while at < line.len() {
+            let wait = left(&mut self.clock, self.end_us)?;
+            self.stream.set_write_timeout(Some(wait)).map_err(broken)?;
             match self.stream.write(&line[at..]) {
                 Ok(0) => return Err("the channel ended".to_owned()),
                 Ok(sent) => at += sent,
@@ -382,37 +459,51 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
                     if matches!(
                         error.kind(),
                         ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) && self.inside() => {}
-                Err(error) => return Err(format!("the channel: {:?}", error.kind())),
+                    ) => {}
+                Err(error) => return Err(broken(error)),
             }
         }
         Ok(())
     }
 
     fn received(&mut self, id: u64) -> Result<Reply, String> {
-        let (mut line, mut block) = (Vec::new(), vec![0u8; 65536]);
+        let mut line = Vec::new();
         loop {
-            match self.stream.read(&mut block) {
+            let wait = left(&mut self.clock, self.end_us)?;
+            self.stream.set_read_timeout(Some(wait)).map_err(broken)?;
+            let read = match self.stream.read(&mut self.block) {
                 Ok(0) => return Err("the channel ended".to_owned()),
-                Ok(read) => line.extend_from_slice(&block[..read]),
+                Ok(read) => read,
                 Err(error)
                     if matches!(
                         error.kind(),
                         ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) && self.inside() => {}
-                Err(error) => return Err(format!("the channel: {:?}", error.kind())),
+                    ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(broken(error)),
+            };
+            let fresh = &self.block[..read];
+            let end = fresh.iter().position(|&byte| byte == b'\n');
+            line.extend_from_slice(fresh);
+            if line.len() > self.max_reply.saturating_add(1) {
+                return Err("the reply is longer than its bound".to_owned());
             }
-            if line.last() == Some(&b'\n') {
-                break;
-            }
-            if line.len() > self.max_reply || line.contains(&b'\n') {
-                return Err("the reply is longer than one line of its bound".to_owned());
+            match end {
+                Some(at) if at + 1 == read => break,
+                Some(_) => return Err("the reply holds more than one line".to_owned()),
+                None => {}
             }
         }
-        let text = std::str::from_utf8(&line[..line.len() - 1]).map_err(|_| "the reply's text")?;
+        line.pop();
+        let text = std::str::from_utf8(&line).map_err(|_| "the reply's text")?;
         let reply = parse_reply(text, id)?;
         if reply.session != self.session {
             return Err(format!("the reply is of session {}", reply.session));
+        }
+        if reply.replied == Replied::Foreign {
+            return Err("the owner is of another run or cycle".to_owned());
         }
         Ok(reply)
     }
@@ -420,10 +511,18 @@ impl<C: FnMut() -> Option<u64>> Remote<C> {
 
 impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        if self.pending.is_some() {
+            return Some(Outcome::Error);
+        }
         let line = request_line(id, &self.run, self.cycle, request);
-        match self.sent(line.as_bytes()) {
+        let begun = (self.clock)().ok_or("the clock is unreadable".to_owned());
+        let sent = begun.and_then(|now| {
+            self.end_us = now.saturating_add(self.span_us);
+            self.sent(line.as_bytes())
+        });
+        match sent {
             Ok(()) => {
-                self.sent = Some(id);
+                self.pending = Some(id);
                 None
             }
             Err(error) => {
@@ -434,7 +533,7 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
     }
 
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        let Some(id) = self.sent.take() else {
+        let Some(id) = self.pending.take() else {
             return;
         };
         let reply = self.received(id);
@@ -443,8 +542,8 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
                 Replied::Acked => Outcome::Acked,
                 Replied::Hit { .. } => Outcome::Hit,
                 Replied::Miss => Outcome::Miss,
-                Replied::Refused | Replied::Foreign => Outcome::Refused,
-                Replied::Error => Outcome::Error,
+                Replied::Refused => Outcome::Refused,
+                Replied::Error | Replied::Foreign => Outcome::Error,
             },
             Err(_) => Outcome::Error,
         };
@@ -455,6 +554,9 @@ impl<C: FnMut() -> Option<u64>> Ops for Remote<C> {
 
 impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if self.pending.is_some() {
+            return Err("an operation is pending on the channel".to_owned());
+        }
         let mut ended = Vec::with_capacity(1);
         if self.start(self.next, request).is_none() {
             self.step(&mut ended);

@@ -1,9 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use super::channel::{Call, Desk, Replied, Server};
+use super::channel::{Call, Desk, Replied, SOCKET, Server};
 use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
@@ -11,8 +10,9 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, admitted, filled, follows};
+use super::rules::{Answer, Case, Event, Opening, admitted, follows};
 use super::state;
+use crate::bind::{Mappings, MappingsError, mappings_path};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
@@ -21,7 +21,9 @@ no shipped binary serves here. Run each ignored case as root in the host's PID n
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
-holds each answer to the seven rules and prints RESULT and CLOCK.
+holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
+check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
+the ledger and reads those keys again, so a later check reads the ledger an earlier one extended.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
   KESTRIKE_CELL_CYCLE        the cycle, a whole number
@@ -41,8 +43,11 @@ Optional:
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 start exits 0 for a warm or cold open, 1 for a refused open or a unit that ended with no open record, 2 for
-this text or a unit of the cycle still active. fill exits 0 at the pattern's end and 1 where the owner
-refuses or the channel ends. stop exits 0 where a clean stop is on record for the last start and 1 otherwise.
+this text or a unit of the cycle still active. fill exits 0 at the pattern's end, and 1 where the ledger
+already holds an act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), the owner
+refuses or the channel ends. stop exits 0 where the last start's end record notes a clean stop, or where no
+start of the cycle left an open record and no unit of the cycle was live, each with the device released
+before the limit; stop exits 1 otherwise.
 check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,19 +64,29 @@ impl Exercise {
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
         let reader = Reader(var);
         let base = reader.base()?;
+        if std::os::unix::net::SocketAddr::from_pathname(base.state.join(SOCKET)).is_err() {
+            return Err(Reader::name("STATE"));
+        }
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
         let keys = match reader.set("KEYS") {
             Some(_) => reader.number("KEYS")?,
             None => DEFAULT_KEYS,
         };
         let event = Event::parse(reader.set("EVENT").as_deref()).ok_or(Reader::name("EVENT"))?;
-        let peer = match (event, reader.set("PEER_OPEN"), reader.set("PEER_LEDGER")) {
-            (Event::Successor, Some(_), Some(_)) => {
+        let successor = event == Event::Successor;
+        let peer = match (
+            successor,
+            reader.set("PEER_OPEN"),
+            reader.set("PEER_LEDGER"),
+        ) {
+            (true, Some(_), Some(_)) => {
                 Some((reader.path("PEER_OPEN")?, reader.path("PEER_LEDGER")?))
             }
-            (Event::Successor, _, _) => return Err(Reader::name("PEER_OPEN")),
-            (_, None, None) => None,
-            _ => return Err(Reader::name("PEER_OPEN")),
+            (false, None, None) => None,
+            (true, None, _) | (false, Some(_), _) => return Err(Reader::name("PEER_OPEN")),
+            (true, Some(_), None) | (false, None, Some(_)) => {
+                return Err(Reader::name("PEER_LEDGER"));
+            }
         };
         Ok(Self {
             base,
@@ -88,7 +103,8 @@ impl Exercise {
     }
 
     pub(crate) fn loaded(&self) -> Result<(Pattern, Shape), String> {
-        let bytes = std::fs::read(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
+        let bytes =
+            super::measure::regular(&self.workload).map_err(|_| Reader::name("WORKLOAD"))?;
         let workload = Workload::parse(&bytes)
             .map_err(|error| format!("{}: {error}", Reader::name("WORKLOAD")))?;
         let classes = workload.classes().ok_or(Reader::name("WORKLOAD"))?;
@@ -107,6 +123,8 @@ impl Exercise {
     }
 }
 
+/// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
+/// in `dir`, if present, names the same NVMe serial.
 pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     let text = state::read(dir, super::record::IDENTITY)
         .map_err(|error| format!("the identity record: {:?}", error.kind()))?
@@ -119,6 +137,16 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     if super::record::identity(base, serial, namespace) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
+    match Mappings::read_regular(&mappings_path(dir)) {
+        Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("the mappings record: {error:?}")),
+        Ok(mappings)
+            if mappings
+                .nvme
+                .as_ref()
+                .is_some_and(|nvme| nvme.serial == serial) => {}
+        Ok(_) => return Err("the mappings record names another device".to_owned()),
+    }
     Ok(serial.to_owned())
 }
 
@@ -126,18 +154,35 @@ pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {
     format!("cell-{kind}.{ordinal}")
 }
 
-pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
-    let mut last = 0;
+/// `ordinals` returns ordinals from canonical `cell-<kind>.<ordinal>` names in `dir` in directory iteration order,
+/// and returns `InvalidData` for a directory, symlink, or special file with a canonical name.
+fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
+    let prefix = format!("cell-{kind}.");
+    let mut ordinals = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name();
+        let entry = entry?;
+        let name = entry.file_name();
         let ordinal = (name.to_str())
-            .and_then(|name| name.strip_prefix("cell-start."))
+            .and_then(|name| name.strip_prefix(&prefix))
             .filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
             .and_then(|digits| digits.parse::<u64>().ok())
-            .filter(|ordinal| name.to_str() == Some(&format!("cell-start.{ordinal}")));
-        last = last.max(ordinal.unwrap_or(0));
+            .filter(|&ordinal| name.to_str() == Some(&record_name(kind, ordinal)));
+        let Some(ordinal) = ordinal else {
+            continue;
+        };
+        if !entry.file_type()?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is no regular file", record_name(kind, ordinal)),
+            ));
+        }
+        ordinals.push(ordinal);
     }
-    Ok(last)
+    Ok(ordinals)
+}
+
+pub(crate) fn last_start(dir: &Path) -> std::io::Result<u64> {
+    Ok(ordinals(dir, "start")?.into_iter().max().unwrap_or(0))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,7 +219,17 @@ pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> Str
     format!("{value}\n")
 }
 
-pub(crate) fn end_record(ordinal: u64, status: i32) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ended {
+    Clean,
+    Failed,
+}
+
+pub(crate) fn end_record(ordinal: u64, ended: Ended) -> String {
+    let status = match ended {
+        Ended::Clean => 0,
+        Ended::Failed => 1,
+    };
     format!(
         "{}\n",
         json!({"form": FORM, "ordinal": ordinal, "status": status})
@@ -231,6 +286,10 @@ pub(crate) fn opening(
 
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
     let value = held(dir, "start", ordinal, Some(base))?.ok_or("no start record stands")?;
+    let reading = |key: &str| value.get(key).is_some_and(|v| v.is_null() || v.is_u64());
+    if !reading("boottime_us") || !reading("wall_us") {
+        return Err("the start record's clocks".to_owned());
+    }
     Ok(Started {
         boot_id: (value["boot_id"].as_str())
             .ok_or("the start record's boot id")?
@@ -239,11 +298,20 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
     })
 }
 
+/// Monotonic readings share a time base only within the same boot.
+pub(crate) fn start_reading(started: &Started, boot: Option<&str>) -> Option<u64> {
+    (boot == Some(started.boot_id.as_str())).then_some(started.monotonic_us)
+}
+
 pub(crate) fn clean(dir: &Path, ordinal: u64, open: &Opening, base: &Base) -> Result<bool, String> {
     if open.owner_file {
         return Ok(true);
     }
-    for before in (1..ordinal).rev() {
+    let mut before =
+        ordinals(dir, "open").map_err(|error| format!("the open records: {:?}", error.kind()))?;
+    before.retain(|&before| before < ordinal);
+    before.sort_unstable_by(|a, b| b.cmp(a));
+    for before in before {
         let tenure =
             opening(dir, before, base)?.is_some_and(|(open, _)| open.open != Opened::Refused);
         if tenure {
@@ -260,7 +328,7 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
     (run, cycle): (&str, u64),
     mut tenure: Tenure<'_, 'a, R::Disk>,
     mut requested: impl FnMut() -> bool,
-    mut clock: impl FnMut() -> Option<u64>,
+    (mut clock, limit_s): (impl FnMut() -> Option<u64>, u64),
 ) -> Result<OwnerFile, Cut> {
     let desk = Desk::new(run, cycle, tenure.volume.session());
     let mut server = match Server::bind(dir, desk) {
@@ -270,26 +338,32 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
             return Err(Cut::new(format!("socket {:?}", error.kind())));
         }
     };
-    let drained = match Local::new(rig, dir, &mut tenure, seed, &shape.classes) {
-        None => false,
+    let drained = match Local::new(rig, &mut tenure, seed, &shape.classes) {
+        None => {
+            drop(server);
+            let _ = stop(rig, tenure);
+            return Err(Cut::new("reader"));
+        }
         Some(mut ops) => {
+            ops.keep_hits = true;
             let mut ended = Vec::with_capacity(1);
-            let mut turn = |ops: &mut Local<'_, '_, 'a, R>, server: &mut Server| {
+            let mut turn = |ops: &mut Local<'_, '_, 'a, R>,
+                            server: &mut Server,
+                            clock: &mut dyn FnMut() -> Option<u64>| {
                 ops.step(&mut ended);
                 for (_, outcome) in ended.drain(..) {
                     server.ended(outcome, ops.verified.take(), clock());
                 }
             };
             while !requested() {
-                turn(&mut ops, &mut server);
+                turn(&mut ops, &mut server, &mut clock);
                 server.turn(&mut ops);
             }
-            let (started, mut polls) = (Instant::now(), 0);
-            while ops.in_flight() > 0 && R::PATIENCE.allows(polls, started.elapsed()) {
-                turn(&mut ops, &mut server);
-                polls += 1;
-            }
-            ops.in_flight() == 0
+            let in_flight = |ops: &Local<'_, '_, 'a, R>| ops.in_flight();
+            let drain = |ops: &mut Local<'_, '_, 'a, R>, clock: &mut dyn FnMut() -> Option<u64>| {
+                turn(ops, &mut server, clock);
+            };
+            settled(&mut ops, in_flight, drain, &mut clock, limit_s)
         }
     };
     drop(server);
@@ -297,7 +371,29 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         let _ = stop(rig, tenure);
         return Err(Cut::new("an operation stayed in flight"));
     }
-    clean_stop(rig, dir, shape, tenure)
+    clean_stop(rig, tenure)
+}
+
+/// `settled` returns `true` whenever it observes `in_flight(state) == 0`. The deadline is the first `clock` reading
+/// plus `limit_s` seconds, in microseconds. While work remains, `settled` returns `false` if either required clock
+/// reading is missing, the conversion or addition overflows, or the pre-turn reading reaches or exceeds the deadline.
+pub(crate) fn settled<T>(
+    state: &mut T,
+    in_flight: impl Fn(&T) -> usize,
+    mut turn: impl FnMut(&mut T, &mut dyn FnMut() -> Option<u64>),
+    clock: &mut dyn FnMut() -> Option<u64>,
+    limit_s: u64,
+) -> bool {
+    let limit = (limit_s.checked_mul(1_000_000))
+        .zip(clock())
+        .and_then(|(window, now)| now.checked_add(window));
+    while in_flight(state) > 0 {
+        if !limit.zip(clock()).is_some_and(|(limit, now)| now < limit) {
+            return false;
+        }
+        turn(state, clock);
+    }
+    true
 }
 
 fn asked(pattern: &Pattern, op: Op, key: u64, version: u64) -> Request {
@@ -352,37 +448,40 @@ pub(crate) fn check(
         return Err("the ledger's lines are not the pattern's".to_owned());
     }
     let admitted = admitted(open, scene.clean, scene.event);
-    let mut answers = Vec::new();
+    let keys = usize::try_from(pattern.keys).map_err(|_| "the pattern's keys")?;
+    let mut fills = vec![None::<u64>; keys];
+    for line in &ledger.lines {
+        let slot = (fills.get_mut(line.key as usize)).ok_or("the ledger's keys")?;
+        *slot = (line.op == Op::Fill).then_some(line.version);
+    }
+    let mut answers = Vec::with_capacity(keys);
     let (mut first_us, mut last_us) = (None::<u64>, None);
     if open.open != Opened::Refused {
         let call = call.ok_or("no owner answers")?;
-        let mut read = |call: &mut dyn Call, key: u64, ledger: &Ledger| -> Result<Answer, String> {
+        let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
             let answer = match call.call(asked(pattern, Op::Get, key, 0))?.replied {
                 Replied::Hit {
                     version,
                     bytes,
                     at_us,
-                } => Answer::Hit {
-                    version,
-                    bytes,
-                    at_us,
-                },
+                } => Answer::hit(pattern, key, version, &bytes, at_us),
                 Replied::Miss => Answer::Miss,
                 Replied::Foreign => return Err("the owner is of another run or cycle".to_owned()),
-                _ => Answer::Other,
+                Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
+                Replied::Refused | Replied::Error => Answer::Other,
             };
-            if let (Answer::Hit { at_us, .. }, Some(_)) = (&answer, filled(ledger, key)) {
+            if let (Answer::Hit { at_us, .. }, Some(_)) = (&answer, fills[key as usize]) {
                 first_us = Some(first_us.map_or(*at_us, |first| first.min(*at_us)));
                 last_us = clock();
             }
             Ok(answer)
         };
         for key in 0..pattern.keys {
-            answers.push(read(call, key, &ledger)?);
+            answers.push(read(call, key)?);
         }
         let missed: Vec<(u64, u64)> = (0..pattern.keys)
             .filter(|&key| admitted && answers[key as usize] == Answer::Miss)
-            .filter_map(|key| Some((key, filled(&ledger, key)?)))
+            .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
         for &(key, version) in &missed {
             let reply = call.call(asked(pattern, Op::Fill, key, version))?;
@@ -396,7 +495,7 @@ pub(crate) fn check(
             ledger.lines.push(line);
         }
         for &(key, _) in &missed {
-            answers[key as usize] = read(call, key, &ledger)?;
+            answers[key as usize] = read(call, key)?;
         }
     }
     let case = Case {
@@ -408,8 +507,10 @@ pub(crate) fn check(
         event: scene.event,
         peer: scene.peer,
     };
-    let failed = case.verdict();
+    let failed = case.verdict()?;
     let timed = open.open == Opened::Warm || admitted;
+    let refilled = (fills.iter().zip(&answers))
+        .all(|(fill, answer)| fill.is_none() || matches!(answer, Answer::Hit { .. }));
     let since = |at: Option<u64>| {
         at.zip(scene.start_us.filter(|_| timed))
             .and_then(|(at, start)| at.checked_sub(start))
@@ -420,6 +521,6 @@ pub(crate) fn check(
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
         "format_version": crate::storage::recovery::BLOCK_VERSION,
         "first_hit_ms": since(first_us).map(|us| us / 1_000),
-        "refill_s": since(last_us.filter(|_| admitted)).map(|us| us as f64 / 1e6),
+        "refill_s": since(last_us.filter(|_| admitted && refilled)).map(|us| us as f64 / 1e6),
     }))
 }

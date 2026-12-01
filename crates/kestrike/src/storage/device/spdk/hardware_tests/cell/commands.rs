@@ -5,7 +5,7 @@ use super::super::AbortOnUnwind;
 use super::channel::{Call, Remote};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, unbound};
 use super::exercise::{
-    Exercise, Scene, USAGE, clean, end_record, end_status, last_start, open_record, opening,
+    Ended, Exercise, Scene, USAGE, clean, end_record, end_status, last_start, open_record, opening,
     record_name, serial_held, serve, start_record, started,
 };
 use super::inputs::{Base, Reader};
@@ -14,7 +14,7 @@ use super::measure::{
     Device, NODE_POLL, admit, bind, clock_us, device, kernel_read, manifest, persisted, release,
     state_rule, tagged,
 };
-use super::owner::{OpenRecord, Opened, Shape, Storages, open};
+use super::owner::{OpenRecord, Opened, Refused, Shape, Storages, open};
 use super::pattern::Pattern;
 use super::record::Released;
 use super::rules::Opening;
@@ -140,11 +140,11 @@ fn held(base: &Base, host: &Host) -> Result<(Device, crate::bind::OwnerLock), St
 fn settled(base: &Base, serial: &str, binder: &Binder<SysfsKernel>, limit_us: u64) -> Released {
     let standing = std::fs::symlink_metadata(mappings_path(&base.state));
     match standing {
-        Ok(_) => release(serial, binder, limit_us),
+        Ok(_) => release(serial, None, binder, limit_us),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut now = clock_us;
             let read = super::measure::awaited(
-                || kernel_read(&binder.host, serial),
+                || kernel_read(&binder.host, serial, None),
                 &mut now,
                 limit_us,
                 || std::thread::sleep(NODE_POLL),
@@ -181,19 +181,28 @@ fn refusal(code: &str) -> OpenRecord {
     }
 }
 
+/// The binding the owner attaches: the mappings file's volume of this boot whose serial is the held one, read under the owner lock.
+fn binding_of(dir: &Path, serial: &str) -> Result<crate::bind::NvmeBinding, Refused> {
+    let lock = crate::bind::OwnerLock::acquire(dir).map_err(|_| Refused::new("lock"))?;
+    let (instance, boot) = Host::system()
+        .instance_and_boot()
+        .ok_or_else(|| Refused::new("host"))?;
+    super::device::admitted_volume(&lock, (&instance, &boot), serial, None)
+}
+
 fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let noted = |record: &OpenRecord| {
         let line = open_record(base, ordinal, record);
         state::publish(dir, &record_name("open", ordinal), line.as_bytes()).is_ok()
     };
-    let (mut lock, env) = match bound(dir, serial) {
+    let (mut lock, env) = match binding_of(dir, serial).and_then(|binding| bound(dir, &binding)) {
         Ok(bound) => bound,
         Err(refused) => {
             noted(&refusal(&refused.code));
             let released = window(&mut clock_us, base.limit_s)
                 .ok_or_else(|| "the clock".to_owned())
-                .and_then(|limit| release(serial, &binder(base), limit));
+                .and_then(|limit| release(serial, None, &binder(base), limit));
             if let Err(error) = released {
                 eprintln!("cell: {error}");
             }
@@ -233,7 +242,7 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
             (&base.run, base.cycle),
             tenure,
             Serving::requested,
-            clock_us,
+            (clock_us, base.limit_s),
         )
         .map_err(|cut| eprintln!("cell: {}", cut.what))
         .is_ok(),
@@ -275,8 +284,12 @@ fn owner_command(var: Var<'_>) -> i32 {
         Err(reason) => return usage(&reason),
     };
     let serving = Serving::start(Duration::MAX);
-    let status = i32::from(!tenure(&exercise, ordinal, &serial, &shape));
-    let line = end_record(ordinal, status);
+    let ended = match tenure(&exercise, ordinal, &serial, &shape) {
+        true => Ended::Clean,
+        false => Ended::Failed,
+    };
+    let status = i32::from(ended == Ended::Failed);
+    let line = end_record(ordinal, ended);
     let dir = &exercise.base.state;
     let published = state::publish(dir, &record_name("end", ordinal), line.as_bytes());
     drop(serving);
@@ -338,7 +351,11 @@ fn start_command(var: Var<'_>) -> i32 {
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
         return failed(&format!("the start record: {:?}", error.kind()));
     }
-    if let Err((error, _)) = bind(&device, &manifest, &binder(base), lock) {
+    let Some(limit) = window(&mut clock_us, base.limit_s) else {
+        return failed("the clock");
+    };
+    let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
+    if let Err((error, _)) = bind(&device, &manifest, &binder(base), lock, clock, base) {
         return failed(&error);
     }
     let mut env = unit_env(var, ordinal);

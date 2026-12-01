@@ -59,10 +59,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     }
 
     fn halt(&mut self, tenure: Tenure<'_, 'a, R::Disk>, cut: Cut) -> Cut {
-        match stop(self.rig, tenure) {
-            Ok(()) => cut,
-            Err(stop) => Cut::new(format!("{}; stop {}", cut.what, stop.what)),
-        }
+        cut.behind(stop(self.rig, tenure))
     }
 
     fn live<'s, T>(
@@ -132,8 +129,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         let shape = &self.plan.shape;
         let seed = self.tape.header.seed;
-        let Some(mut ops) = Local::new(self.rig, self.dir, &mut tenure, seed, &shape.classes)
-        else {
+        let Some(mut ops) = Local::new(self.rig, &mut tenure, seed, &shape.classes) else {
             return Err(self.halt(tenure, Cut::new("reader")));
         };
         let limit_us = self.plan.limit_us;
@@ -210,7 +206,7 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (tenure, until_us) = self.live(tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Cycle { until_us };
         let tenure = self.timed(tenure, &tape.saturation, cycle, Span::default(), samples)?;
-        clean_stop(self.rig, self.dir, &plan.shape, tenure)?;
+        clean_stop(self.rig, tenure)?;
         drop(storages);
 
         let begin_us = self.now()?;
