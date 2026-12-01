@@ -3,7 +3,7 @@
 //! Each `LazyLock` compiles its pattern on first access, and every function accepts any `&str`.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -61,6 +61,9 @@ static BARE: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static INSET: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"[^`]`{3}|[^~]~{3}"));
+static ADDRESS: LazyLock<Regex> =
+    LazyLock::new(|| classes::compiled(r"(?i)(?:://|www\.)[^ \t\n\x0b\x0c\r]*\z"));
+static FOOTNOTE: LazyLock<Regex> = LazyLock::new(|| classes::compiled(r"\[\^[^\]]*\z"));
 
 /// `text` with every match of [`UNSHOWN`] removed.
 pub fn unlinked(text: &str) -> Cow<'_, str> {
@@ -157,19 +160,61 @@ pub fn spans(line: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// `line` with each span [`spans`] gives removed.
-pub fn unspanned(line: &str) -> Cow<'_, str> {
-    let spans = spans(line);
-    if spans.is_empty() {
-        return Cow::Borrowed(line);
-    }
-    let (mut kept, mut from) = (String::with_capacity(line.len()), 0);
-    for span in spans {
-        kept.push_str(&line[from..span.start]);
+/// The parts of `line` outside the spans [`spans`] gives, in order, so there is one part more than
+/// there are spans.
+fn outside(line: &str) -> Vec<&str> {
+    let (mut parts, mut from) = (Vec::new(), 0);
+    for span in spans(line) {
+        parts.push(&line[from..span.start]);
         from = span.end;
     }
-    kept.push_str(&line[from..]);
-    Cow::Owned(kept)
+    parts.push(&line[from..]);
+    parts
+}
+
+/// For each `(number, line)` of `shown`, the line's parts outside [`spans`] joined, or `None` where
+/// the line's code spans cannot be told; a later pair of a number replaces the earlier entry.
+///
+/// A run of lines ends ahead of a line whose number does not follow the previous number by one, and
+/// at a line of spaces and tabs alone, which starts the next run. Once a run is unread, each of its
+/// later lines maps to `None` as well. A line makes its run unread where its joined parts hold a
+/// backtick, where it holds a span behind a line of the run whose last part [`bare`] rejects, where
+/// [`bare`] rejects a part before a span, or where such a part ends inside a web address (`://` or
+/// `www.` in any case, followed by no space, tab, line feed, vertical tab, form feed or carriage
+/// return) or inside a footnote's label (`[^` followed by no `]`).
+pub fn unspanned<'a>(
+    shown: impl IntoIterator<Item = (usize, &'a str)>,
+) -> BTreeMap<usize, Option<Cow<'a, str>>> {
+    let mut rest = BTreeMap::new();
+    let (mut last, mut loose, mut plain): (Option<usize>, bool, bool) = (None, false, true);
+    for (at, line) in shown {
+        if last.and_then(|last| last.checked_add(1)) != Some(at)
+            || line.trim_matches([' ', '\t']).is_empty()
+        {
+            (loose, plain) = (false, true);
+        }
+        last = Some(at);
+        let parts = if line.contains('`') {
+            outside(line)
+        } else {
+            vec![line]
+        };
+        let (ahead, behind) = parts.split_at(parts.len() - 1);
+        let text = if ahead.is_empty() {
+            Cow::Borrowed(line)
+        } else {
+            Cow::Owned(parts.concat())
+        };
+        loose = loose
+            || text.contains('`')
+            || !ahead.is_empty() && !plain
+            || ahead
+                .iter()
+                .any(|part| !bare(part) || ADDRESS.is_match(part) || FOOTNOTE.is_match(part));
+        plain = plain && behind.iter().all(|part| bare(part));
+        rest.insert(at, (!loose).then_some(text));
+    }
+    rest
 }
 
 #[cfg(test)]
