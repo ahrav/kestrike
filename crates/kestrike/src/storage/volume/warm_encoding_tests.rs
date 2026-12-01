@@ -56,6 +56,10 @@ fn other(write: BlockWrite) -> BlockWrite {
 }
 
 fn recovered(area: BlockWrite, tail: Tail) -> Seen {
+    recovered_as(area, tail, false)
+}
+
+fn recovered_as(area: BlockWrite, tail: Tail, certified: bool) -> Seen {
     let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
     let a = tenure_a_with(COUNT, content);
     let records = shard_store(a.named, false);
@@ -72,7 +76,7 @@ fn recovered(area: BlockWrite, tail: Tail) -> Seen {
         Tail::Other => other(area),
         Tail::Own | Tail::Neither => area,
     };
-    let appended = append_suffix_as(&records, (0, write), &[removal_of(entry)], false);
+    let appended = append_suffix_as(&records, (0, write), &[removal_of(entry)], certified);
     assert!(
         appended.unreserved.is_none(),
         "premise: the suffix reserves"
@@ -187,5 +191,18 @@ fn a_warm_load_over_a_tail_block_of_neither_encoding_keeps_the_rule_for_a_tail_h
         let seen = recovered(area, Tail::Neither);
         assert_eq!(seen.warm, MetadataOutcome::Open, "{area:?}: {seen:?}");
         assert_eq!(seen.removed, Some(Ok(())), "{area:?}: {seen:?}");
+    }
+}
+
+#[test]
+fn a_block_of_the_other_encoding_below_the_certified_end_keeps_the_stale_write_refusal() {
+    for area in [BlockWrite::Sealed, BlockWrite::Atomic] {
+        let seen = recovered_as(area, Tail::Other, true);
+        assert_eq!(
+            seen.warm,
+            MetadataOutcome::Unloadable(LoadRefusal::StaleWrite),
+            "{area:?}: {seen:?}"
+        );
+        assert_eq!(seen.removed, None, "{area:?}: {seen:?}");
     }
 }

@@ -412,10 +412,19 @@ fn each_encoding_refuses_the_other_and_a_sealed_area_reads_an_atomic_root_by_its
 
     let entries = single(13, 3);
     let (plain, tagged) = (
-        slot(6, &entries, BlockWrite::Atomic),
-        slot(6, &entries, SEALED),
+        slot(5, &entries, BlockWrite::Atomic),
+        slot(5, &entries, SEALED),
     );
-    let mut fed = Fed::of_sectored(2, 6);
+    let (mut own, mut own_sealed) = (Fed::new(2, 4), Fed::of_sectored(2, 5));
+    for at in 0..2 {
+        own.land(at, &plain[at][..]);
+        own_sealed.land(at, &tagged[at][..]);
+    }
+    for slot in [own.finish(), own_sealed.finish()] {
+        assert_eq!(slot.damage, None, "each image loads under its own reader");
+        assert_eq!(slot.load(), GuardedLoad::Warm(entries.clone()));
+    }
+    let mut fed = Fed::of_sectored(2, 5);
     let mut other = Fed::new(2, 4);
     for at in 0..2 {
         fed.land(at, &plain[at][..]);
@@ -722,4 +731,51 @@ fn the_committed_sealed_root_slot_and_delta_blocks_decode_to_their_literal_value
         }
     }
     assert_eq!(records, fixture_records());
+}
+
+#[test]
+fn a_sealed_unit_with_a_nonzero_byte_behind_its_last_row_reads_unit_content_and_adds_no_row() {
+    use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
+    use super::checkpoint_tests::SESSION as CAPTURED;
+    let entries = single(UNIT_ENTRIES as usize + 1, 3);
+    let mut units = slot(5, &entries, SEALED);
+    assert_eq!(units.len(), 3, "unit 0, a full unit and a unit of one row");
+    let read = |units: &[Box<[u8; UNIT_LEN]>]| {
+        let mut fed = Fed::of_sectored(3, 5);
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let slot = fed.finish();
+        (slot.damage.clone().map(|damage| damage.first), slot.load())
+    };
+    assert_eq!(read(&units), (None, GuardedLoad::Warm(entries.clone())));
+    let behind = HEADER + 8 + 88;
+    assert!(behind + 8 <= SECTOR, "the byte lies in sector 0");
+    assert_eq!(units[2][behind..behind + 8], [0; 8]);
+    units[2][behind + 7] = 1;
+    let identity = RecordIdentity {
+        key: units[2][16..48].try_into().unwrap(),
+        allocation: 5 << 32 | 2,
+        session: CAPTURED,
+        version: 5,
+    };
+    let (_, layout) = super::checkpoint::layout();
+    let crc = Crc32c::detect();
+    encode_header(
+        crc,
+        &layout,
+        &identity,
+        ExtentPosition::FIRST,
+        &mut units[2][..],
+    )
+    .unwrap();
+    assert_eq!(chunk(&units[2][..]).0, chunk(&units[2][..]).1);
+    let kept = entries[..UNIT_ENTRIES as usize].to_vec();
+    assert_eq!(
+        read(&units),
+        (
+            Some(UnitDamage::Content { unit: 2 }),
+            GuardedLoad::Warm(kept)
+        )
+    );
 }
