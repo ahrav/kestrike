@@ -195,7 +195,7 @@ fn every_row_returns_its_recorded_defects_or_a_fault_where_the_script_raised() {
             _ => panic!("{row:?} gives {result:?}"),
         }
     }
-    assert_eq!((returned, raised), (214, 74));
+    assert_eq!((returned, raised), (215, 74));
 }
 
 #[test]
