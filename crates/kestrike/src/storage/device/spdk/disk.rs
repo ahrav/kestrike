@@ -1558,6 +1558,11 @@ impl<N: Native> SpdkDisk<'_, N> {
 // qpair, and attach refuses a second driver on one controller; a submit that
 // unwinds after SPDK queued its command leaves it to the same disable proof,
 // and staging keeps its token, so later picks and quiesce run unchanged.
+// For the single-reach item of the `Disk` contract, I11: `single_reach`
+// returns `Some` only from the driver that owns the qpair, while its
+// record's S3 slot reads `SingleReach`, it holds the device lock and the
+// controller reads enabled and ready with CSTS.CFS and the failure flag
+// clear, and only for `own`, the pair `admit_medium` opens for.
 unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {

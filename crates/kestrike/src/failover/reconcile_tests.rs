@@ -619,6 +619,7 @@ fn provision_creates_one_provisioning_record() {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
+        shard: None,
     };
     assert_eq!(
         reconciler.provision(id, layout()).unwrap().value(),
@@ -895,6 +896,7 @@ fn a_compacted_or_registered_volume_is_not_unused() {
                 fence: 0,
                 pairs: Vec::new(),
                 events: vec![attach_event],
+                shard: None,
             },
         )
         .unwrap();
@@ -1128,6 +1130,7 @@ fn a_below_floor_spare_is_refused_at_attach_replay_and_flip() {
             era: ERA,
             instance: None,
         }],
+        shard: None,
     };
     let mut other = client(&store);
     other.create(Key::Volume(id), below.clone()).unwrap();
@@ -3249,6 +3252,79 @@ fn a_stored_format_2_volume_takes_a_format_3_successor() {
         assert_eq!(reread.value(), &successor, "{what}");
         assert_eq!(reread.value().events[2].kind, EventKind::Detach, "{what}");
     }
+}
+
+/// A volume record that another writer names a shard for stays that shard's through this build's writers. A stored
+/// format-2 record takes the successor that names shard 7 and is stored in format 4; the reconciler's attach record
+/// and the owner's enrollment then rewrite it with the shard kept, in format 4; and a successor that names another
+/// shard, or none, refuses with `Successor(Shard)` before any request and leaves the stored record as it was.
+#[test]
+fn a_stored_volume_that_names_a_shard_keeps_it_through_this_build_s_writers() {
+    use crate::failover::records::SuccessorRule;
+    let active = record().active;
+    let store = Shared::new();
+    provisioner(&store).create_shard(empty()).unwrap();
+    reconciler(&store).provision(active, layout()).unwrap();
+    assert_eq!(
+        (
+            stored_format(&store, active),
+            stored_volume(&store, active).shard
+        ),
+        (2, None),
+        "provisioned"
+    );
+    let mut other = client(&store);
+    let read = other.read::<VolumeRecord>(Key::Volume(active)).unwrap();
+    let naming = VolumeRecord {
+        shard: Some(sid()),
+        ..read.value().clone()
+    };
+    assert_eq!(other.replace(&read, naming).map(drop), Ok(()));
+    let named = |what: &str| {
+        let item = store.0.borrow().current(&Key::Volume(active)).cloned();
+        let decoded = VolumeRecord::decode(&item.unwrap().value);
+        assert_eq!(
+            (
+                stored_format(&store, active),
+                decoded.map(|held| held.shard)
+            ),
+            (4, Ok(Some(sid()))),
+            "{what}"
+        );
+    };
+    named("named by another writer");
+    let recorded = reconciler(&store).record_attach(active, host(OWNER), ERA);
+    assert_eq!(recorded.map(drop), Ok(()));
+    named("attach recorded");
+    let own = crate::failover::evidence_tests::pair(1, 1, 1);
+    edit_volume(&store, active, |held| {
+        held.enroll(host(OWNER), own, &wide()).unwrap().unwrap()
+    });
+    named("owner enrolled");
+    assert_eq!(
+        stored_volume(&store, active).enrolled(host(OWNER)),
+        Some(own)
+    );
+    let held = stored_volume(&store, active);
+    let before = commits(&store, Key::Volume(active));
+    let (mut writer, requests) = counting(&store);
+    let read = writer.read::<VolumeRecord>(Key::Volume(active)).unwrap();
+    assert_eq!(read.value(), &held);
+    let other = crate::net::ownership::Shard::new(sid().get() + 1);
+    for (what, shard) in [("another shard", other), ("no shard", None)] {
+        let next = VolumeRecord {
+            shard,
+            ..held.clone()
+        };
+        assert_eq!(
+            writer.replace(&read, next).map(drop),
+            Err(StoreError::Successor(SuccessorRule::Shard)),
+            "{what}"
+        );
+    }
+    assert_eq!(requests.seen(), (1, 0), "the one read and no write");
+    assert_eq!(commits(&store, Key::Volume(active)), before);
+    assert_eq!(stored_volume(&store, active), held);
 }
 
 /// A retry of a recorded standby attach applies STANDBY-TENURE and `serving` before it returns the witness: after a
