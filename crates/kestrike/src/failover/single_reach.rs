@@ -13,6 +13,13 @@
 //!   bump and the live statement at `E = 1`
 //!   (`tests::each_pair_of_reach_and_statement_ends_with_the_sequences_code`,
 //!   `tests::a_restart_over_a_device_that_maps_another_single_reach_refuses_before_its_bump`).
+//! - ReachBeforeConnect: each sequence hands the shard record's reach to the device seam's start, which ends with
+//!   `SingleReachCheck::Attach` before the device lock and the connect when the mapped device's reach differs
+//!   (`storage::device::spdk::reach_tests::a_single_reach_restart_over_a_device_remapped_between_runs_refuses_before_the_device_lock`).
+//! - AdmitBeforeBump: the fresh sequence checks the seam's build and evaluates attach admission before its bump.
+//!   Attach admission uses only reads of the mappings and the assignment. On refusal, the fresh sequence returns the
+//!   attach's code at `E = 0`
+//!   (`tests::an_admission_refused_ahead_of_the_fresh_bump_leaves_e_at_zero_and_a_later_restart_takes_no_tenure`).
 //! - FenceBeforeFill: each sequence returns success only after every coverage page holds a fence of its session
 //!   (`tests::the_restart_crash_table_reaches_fb_again_from_the_e_it_reads`).
 //! - EndsWithItsCode: a refusal ends the incarnation with its code; the next start runs the fresh sequence at `E = 0`
@@ -46,6 +53,7 @@ use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
 };
 use crate::failover::retire::{Role, Target, Trigger};
+use crate::host::Acquired;
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
@@ -79,7 +87,9 @@ pub enum Start {
 pub trait Device {
     fn built(&self) -> Statement;
 
-    fn start(&mut self) -> Result<(), Start>;
+    fn admit(&mut self) -> Result<(), Start>;
+
+    fn start(&mut self, reach: Reach) -> Result<(), Start>;
 
     fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed>;
 
@@ -155,7 +165,7 @@ impl Restart<'_> {
         client: &mut Client<S, L>,
         local: &impl LocalSource,
         device: &mut impl Device,
-    ) -> Result<(Restarted, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Restarted>, Option<Label>), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
         let (record, volume) = (*shard.value(), volume.into_value());
         let read = Target::of(&record);
@@ -194,7 +204,7 @@ impl Restart<'_> {
             self.intervals,
         )
         .map_err(|refused| bumped(SingleReachCheck::Coverage(refused)))?;
-        Ok((restarted, committed.value().label))
+        Ok((Acquired::new(restarted), committed.value().label))
     }
 }
 
@@ -279,7 +289,7 @@ fn connect(device: &mut impl Device, own: Pair, reach: Reach) -> Result<(), Sing
     if built != Statement::SingleReach {
         return Err(SingleReachCheck::Statement(built));
     }
-    device.start().map_err(SingleReachCheck::from)?;
+    device.start(reach).map_err(SingleReachCheck::from)?;
     let ready = device.ready(own);
     #[cfg(test)]
     let ready = match tests::planted(tests::Plant::AcceptsUnready) {
@@ -331,7 +341,7 @@ impl Fresh {
         client: &mut Client<S, L>,
         local: &mut impl LocalRecords,
         device: &mut impl Device,
-    ) -> Result<(Activated, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
         let (shard, volume) = records(client, self.shard, &self.holder, self.reach)?;
         let record = *shard.value();
         let read = Target::of(&record);
@@ -388,7 +398,7 @@ impl Fresh {
         device: &mut impl Device,
         (shard, enrolled): (&Read<ShardRecord>, &Read<VolumeRecord>),
         own: Pair,
-    ) -> Result<(Activated, Option<Label>), Refused> {
+    ) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
         let read = Target::of(shard.value());
         let built = device.built();
         if built != Statement::SingleReach {
@@ -397,6 +407,10 @@ impl Fresh {
                 recovery: Some(read),
             });
         }
+        device.admit().map_err(|start| Refused {
+            check: start.into(),
+            recovery: Some(read),
+        })?;
         #[cfg(test)]
         if tests::planted(tests::Plant::ConnectBeforeBump) {
             let _ = connect(device, own, shard.value().reach);
@@ -432,7 +446,7 @@ impl Fresh {
             ended: volume.ended_attach_pairs().copied().collect(),
             attach: volume.pinned_attach(self.holder.host, own),
         };
-        Ok((activated, confirmed.value().label))
+        Ok((Acquired::new(activated), confirmed.value().label))
     }
 
     fn confirm<S: Store, L: WatermarkLog>(

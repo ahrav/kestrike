@@ -62,6 +62,7 @@ pub(crate) struct Script {
     pub(crate) stop: Option<&'static str>,
     pub(crate) gone_after_ready: bool,
     pub(crate) hook: RefCell<Option<Hook>>,
+    pub(crate) admission: Option<SpdkAttachError>,
 }
 
 impl Script {
@@ -75,6 +76,7 @@ impl Script {
             stop: None,
             gone_after_ready: false,
             hook: RefCell::new(None),
+            admission: None,
         }
     }
 
@@ -107,7 +109,13 @@ impl Device for Script {
         self.built
     }
 
-    fn start(&mut self) -> Result<(), Start> {
+    fn admit(&mut self) -> Result<(), Start> {
+        self.admission
+            .clone()
+            .map_or(Ok(()), |error| Err(Start::Attach(error)))
+    }
+
+    fn start(&mut self, _: Reach) -> Result<(), Start> {
         match self.call("start") {
             true => Ok(()),
             false => Err(Start::Driver(Driver::LiveQueues)),
@@ -235,7 +243,10 @@ fn shard_version(store: &Shared) -> usize {
     store.0.borrow().commit_count(&Key::Shard(shard()))
 }
 
-fn restarted(store: &Shared, script: &mut Script) -> Result<(Restarted, Option<Label>), Refused> {
+fn restarted(
+    store: &Shared,
+    script: &mut Script,
+) -> Result<(Acquired<Restarted>, Option<Label>), Refused> {
     restart_for(restart_holder(), instance()).run(
         &mut client(store),
         &restart_fixture::sample(),
@@ -247,7 +258,7 @@ fn activated(
     store: &Shared,
     local: &mut Locals,
     script: &mut Script,
-) -> Result<(Activated, Option<Label>), Refused> {
+) -> Result<(Acquired<Activated>, Option<Label>), Refused> {
     fresh_for(instance()).run(&mut client(store), local, script)
 }
 
@@ -1003,6 +1014,36 @@ fn a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_
 }
 
 #[test]
+fn an_admission_refused_ahead_of_the_fresh_bump_leaves_e_at_zero_and_a_later_restart_takes_no_tenure()
+ {
+    let record = single(fresh_fixture::shard_record(0), instance());
+    let store = fresh_store(record);
+    let refusal = SpdkAttachError::Authority(AdmissionError::Binding);
+    for _ in 0..2 {
+        let before = shard_version(&store);
+        let mut script = fresh_script();
+        script.admission = Some(refusal.clone());
+        let refused = activated(&store, &mut Locals::default(), &mut script)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(refused.check, SingleReachCheck::Attach(refusal.clone()));
+        assert_eq!(refused.recovery, Some(Target::of(&record)));
+        assert_eq!(script.calls(), Vec::<&str>::new(), "no device call");
+        assert_eq!(shard_now(&store).attempts, 0, "no bump");
+        assert_eq!(shard_version(&store), before, "no shard write");
+    }
+    let mut script = restart_script();
+    let refused = restart_for(restart_holder(), instance())
+        .run(&mut client(&store), &restart_fixture::sample(), &mut script)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(refused.check, SingleReachCheck::Fresh, "no tenure at E = 0");
+    assert_eq!(script.calls(), Vec::<&str>::new());
+    activated(&store, &mut Locals::default(), &mut fresh_script())
+        .expect("an admitted attach activates");
+}
+
+#[test]
 fn single_reach_check_local_on_an_absent_local_record() {
     let record = single(restart_fixture::shard_record(3), instance());
     let store = restart_store(record);
@@ -1166,8 +1207,12 @@ impl Device for Moved<'_> {
         self.0.built()
     }
 
-    fn start(&mut self) -> Result<(), Start> {
-        self.0.start()
+    fn admit(&mut self) -> Result<(), Start> {
+        self.0.admit()
+    }
+
+    fn start(&mut self, reach: Reach) -> Result<(), Start> {
+        self.0.start(reach)
     }
 
     fn ready(&mut self, own: Pair) -> Result<(Statement, Option<Reach>), Failed> {

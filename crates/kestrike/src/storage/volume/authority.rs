@@ -466,11 +466,6 @@ impl ServingAuthority {
         self.warm.take()
     }
 
-    #[cfg(test)]
-    pub(crate) fn take_pending_fence(&mut self) -> Option<super::fence::Fenced> {
-        self.pending_fence.take()
-    }
-
     /// The warm source a restart or takeover named, until the attach takes it.
     #[cfg(test)]
     pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
