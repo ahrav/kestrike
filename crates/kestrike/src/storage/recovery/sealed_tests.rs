@@ -176,7 +176,13 @@ pub(crate) fn slot_images() -> [(u32, Units, Vec<CaptureEntry>); 2] {
     let encode_slot = |capture, entries: &[CaptureEntry]| {
         let members = (entries, Counted::of(entries));
         let crc = (crc, BlockWrite::Sealed);
-        encode_counted(crc, slot_checkpoint(capture), members, u32::MAX, &mut Vec::new())
+        encode_counted(
+            crc,
+            slot_checkpoint(capture),
+            members,
+            u32::MAX,
+            &mut Vec::new(),
+        )
     };
     let old = encode_slot(5, &old_entries).unwrap();
     let new = encode_slot(6, &new_entries).unwrap();
@@ -420,6 +426,10 @@ impl Planted {
 /// Arms [`Plant::FoldCapped`] on the calling thread until the returned guard drops.
 pub(crate) fn fold_capped() -> Planted {
     Planted::arm(Plant::FoldCapped)
+}
+
+pub(crate) fn skips_identity() -> Planted {
+    Planted::arm(Plant::SkipsIdentity)
 }
 
 impl Drop for Planted {

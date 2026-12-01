@@ -8,7 +8,7 @@ use super::bootstrap_tests::{
     FORMAT, LAYOUT, arena as root_arena, attach, over, submitted, tick, writes,
 };
 use super::sealed_older_root_tests::older_root;
-use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed, wide_root};
+use super::sealed_sim_tests::{CANDIDATES, ROUNDS, constructed, constructed_as, wide_root};
 use super::volume_tests::storage as plain;
 
 const OLDER: u16 = 0x8003;
@@ -31,6 +31,8 @@ fn folds(unit: u32) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum SlotA {
     Own,
+    Plain,
+    Disagree,
     Wide { unit: u32, older: bool },
     Torn { unit: u32 },
     NoMagic,
@@ -40,6 +42,7 @@ enum SlotA {
 impl SlotA {
     fn all() -> Vec<Self> {
         let mut all = vec![Self::Own, Self::NoMagic, Self::Unreadable];
+        all.extend([Self::Plain, Self::Disagree]);
         all.push(Self::Torn { unit: 4096 });
         for unit in UNITS {
             all.push(Self::Torn { unit });
@@ -53,15 +56,19 @@ impl SlotA {
 enum SlotB {
     Absent,
     Own,
+    Plain,
+    Disagree,
     Torn,
     TornLonger,
     Unreadable,
 }
 
 impl SlotB {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::Absent,
         Self::Own,
+        Self::Plain,
+        Self::Disagree,
         Self::Torn,
         Self::TornLonger,
         Self::Unreadable,
@@ -151,14 +158,21 @@ fn possible() -> (Vec<State>, BTreeMap<&'static str, usize>) {
     (states, dropped)
 }
 
+fn disagree(block: &mut [u8]) {
+    block[2048..2056].copy_from_slice(&4u64.to_le_bytes());
+}
+
 fn planted(state: State) -> (Media, Vec<u64>) {
     let store = media(MEDIA);
     let mut unreadable = Vec::new();
     let records =
         |unit: u32| move |block: &mut [u8]| block[12..16].copy_from_slice(&unit.to_le_bytes());
     let torn = |block: &mut [u8]| block[3000] ^= 1;
+    let plain = BlockWrite::Atomic;
     match state.a {
         SlotA::Own => constructed(&store, Slot::A, |_| {}, false),
+        SlotA::Plain => constructed_as(plain, &store, Slot::A, |_| {}, false),
+        SlotA::Disagree => constructed(&store, Slot::A, disagree, true),
         SlotA::Wide { unit, older } => {
             let whole = match unit <= 16_384 {
                 true => wide_root(unit, older, Slot::A),
@@ -174,6 +188,8 @@ fn planted(state: State) -> (Media, Vec<u64>) {
     match state.b {
         SlotB::Absent => {}
         SlotB::Own => constructed(&store, Slot::B, |_| {}, false),
+        SlotB::Plain => constructed_as(plain, &store, Slot::B, |_| {}, false),
+        SlotB::Disagree => constructed(&store, Slot::B, disagree, true),
         SlotB::Torn => constructed(&store, Slot::B, torn, false),
         SlotB::TornLonger => constructed(&store, Slot::B, records(12_288), false),
         SlotB::Unreadable => unreadable.push(4096),
@@ -321,7 +337,8 @@ fn oracle(state: State) -> Ending {
     if state.b == SlotB::Unreadable {
         return unreadable(Slot::B);
     }
-    let own = state.a == SlotA::Own || state.b == SlotB::Own;
+    let own = matches!(state.a, SlotA::Own | SlotA::Plain)
+        || matches!(state.b, SlotB::Own | SlotB::Plain);
     for at in CANDIDATES {
         match read(at) {
             Read::NoRoot => {}
@@ -399,6 +416,26 @@ fn named() -> Vec<(&'static str, State, MetadataOutcome)> {
             "the device's own root beside a whole root of a longer layout",
             state(SlotA::NoMagic, SlotB::Own, at(Offset::Layout)),
             MetadataOutcome::FormatMismatch,
+        ),
+        (
+            "a root whose sector identities disagree beside the device's own root",
+            state(SlotA::Disagree, SlotB::Own, NONE),
+            MetadataOutcome::Open,
+        ),
+        (
+            "a root at byte 4096 whose sector identities disagree beside the device's own root",
+            state(SlotA::Own, SlotB::Disagree, NONE),
+            MetadataOutcome::Open,
+        ),
+        (
+            "two roots whose sector identities disagree",
+            state(SlotA::Disagree, SlotB::Disagree, NONE),
+            MetadataOutcome::Unformatted,
+        ),
+        (
+            "a root of the atomic encoding beside a root whose sector identities disagree",
+            state(SlotA::Disagree, SlotB::Plain, NONE),
+            MetadataOutcome::Open,
         ),
         (
             "a blank device",
@@ -521,8 +558,8 @@ fn every_state_of_the_sealed_cold_probe_ends_as_the_cold_root_decision_rules() {
     );
 }
 
-const STATES: usize = 4903;
-const DROPPED: usize = 10722;
+const STATES: usize = 7675;
+const DROPPED: usize = 15950;
 
 #[test]
 fn the_zero_write_assertion_fails_when_the_wider_read_is_capped_at_this_builds_root_unit() {
@@ -550,4 +587,25 @@ fn the_zero_write_assertion_fails_when_the_wider_read_is_capped_at_this_builds_r
         failed.iter().any(|failure| failure.contains("unit: 32768")),
         "the assertion fails over the whole root of 32,768 bytes when the read is capped"
     );
+}
+
+#[test]
+fn a_probe_that_skips_the_sector_identity_opens_over_a_root_whose_sector_identities_disagree() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let states = [
+        (SlotA::Disagree, SlotB::Absent),
+        (SlotA::NoMagic, SlotB::Disagree),
+    ];
+    for (a, b) in states {
+        let state = State { a, b, wide: NONE };
+        let (kept, unchanged) = ended(state);
+        assert_eq!(kept, oracle(state));
+        assert_eq!(
+            (kept.outcome, unchanged),
+            (MetadataOutcome::Unformatted, false)
+        );
+        let _planted = super::super::recovery::sealed_tests::skips_identity();
+        let (opened, _) = ended(state);
+        assert_eq!((opened.outcome, opened.writes), (MetadataOutcome::Open, 2));
+    }
 }

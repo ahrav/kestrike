@@ -401,7 +401,7 @@ pub(super) fn constructed(store: &Media, slot: Slot, edit: impl Fn(&mut [u8]), w
     constructed_as(BlockWrite::Sealed, store, slot, edit, whole);
 }
 
-fn constructed_as(
+pub(super) fn constructed_as(
     write: BlockWrite,
     store: &Media,
     slot: Slot,
