@@ -7,12 +7,13 @@ The harness is five things:
 1. this directory, `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`;
 2. the line `mod cell;` in `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`;
 3. the test function `warmed` in `crates/kestrike/src/storage/volume/warm_cycle_tests.rs`;
-4. the three files `cell/phases_tests.rs` includes from `crates/kestrike-tools/tests/measure/`:
-   `tape.jsonl`, `samples.jsonl` and `workload.json`;
+4. the two files `cell/phases_tests.rs` includes from `crates/kestrike-tools/tests/measure/`:
+   `tape.jsonl` and `samples.jsonl`;
 5. `cell/binding_start.rs` copied over `cell/binding.rs`.
 
-`cell/binding.rs` is the one file of the executor that names the bind module's record, controller and request
-types. `cell/binding_start.rs` holds the same items against the bind module of the start commit. No `mod` line
+`cell/binding.rs` is the one file of the executor that names an item of the crate's `bind` module: the owner
+lock, the host's roots, the mappings record, the controller, the bind request, the manifest and the binder.
+`cell/binding_start.rs` holds the same items against the bind module of the start commit. No `mod` line
 names it, so the tree of this commit compiles `cell/binding.rs` and leaves `cell/binding_start.rs` as text.
 
 ## Commands
@@ -27,7 +28,7 @@ measure=crates/kestrike-tools/tests/measure
 tree=../kestrike-start
 
 git worktree add --detach "$tree" "$start"
-git archive "$head" "$cell" "$measure/tape.jsonl" "$measure/samples.jsonl" "$measure/workload.json" \
+git archive "$head" "$cell" "$measure/tape.jsonl" "$measure/samples.jsonl" \
   | tar -x -C "$tree"
 git diff "$start" "$head" -- \
   crates/kestrike/src/storage/device/spdk/hardware_tests.rs \
@@ -40,6 +41,8 @@ CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test -p kestrike --lib --no-run
 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test -p kestrike --lib -- storage::device::spdk::hardware_tests::cell::
+CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
+  cargo test -p kestrike --lib -- storage::device::spdk::hardware_tests::cell:: --ignored --list
 
 cargo test -p kestrike --lib --release --no-run
 cargo test -p kestrike --lib --release -- storage::device::spdk::hardware_tests::cell::
@@ -59,5 +62,6 @@ cargo test -p kestrike --lib --release -- storage::device::spdk::hardware_tests:
 - Each `--no-run` build prints the path of the test executable. The measured run is that executable's ignored
   case `storage::device::spdk::hardware_tests::cell::measure::measure`; the executable's SHA-256 identifies the
   build in a run's record.
-- The `cell::` cases pass in both builds of the start checkout. The cases of `cell/binding_tests.rs` and
-  `cell/device_tests.rs` name the binding file's own items, so the same text runs over either form.
+- The `cell::` cases pass in both builds of the start checkout, and the listing of the ignored cases names
+  `measure::measure` alone. The test files of `cell/` name the binding file's own items, so the same text
+  runs over either form.
