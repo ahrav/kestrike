@@ -11,18 +11,21 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::Sources;
+pub(crate) use super::edits_support::name;
 use super::edits_support::{apply, string};
 use super::patterns::VARIANT;
-use super::records::{RecordKind, Records, canonical, fixed};
+use super::records::{RecordKind, Records, canonical};
 use super::records_support::{build, committed, object};
 use super::sources_support::{Replayed, replayed};
 use super::test_support::{items, members};
 use super::tracked_tree::{environ, tracked_tree};
+pub(super) use super::vocabulary::string as text_value;
 use super::vocabulary::{FAMILY, FIXED, READERS};
 use crate::environ::remove;
 use crate::hit_gate::test_support::top;
 use crate::hit_gate::{Form, Kind, MANIFEST, Refusal, read_document};
 use crate::json::{self, Integer, Object, Value};
+use crate::paths::plain;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -165,10 +168,6 @@ pub(crate) fn integer(value: u64) -> Value {
     Value::Integer(Integer::from(value))
 }
 
-pub(crate) fn text_value(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
 /// `scored` increments the statistics version, sets `familywise_alpha.status` and `power.status` to
 /// `accepted`, `horizon.blocks` to 12, `drift_band` to 0.1 and `comparison_strata` to `strata`. In
 /// the policy it increments the version, sets `smallest_effect` to 10.0 for each `FAMILY` member
@@ -230,7 +229,7 @@ fn made(directory: &Path) {
         .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
 }
 
-fn written(path: &Path, bytes: &[u8]) {
+pub(crate) fn written(path: &Path, bytes: &[u8]) {
     made(path.parent().expect("a file has a directory"));
     OpenOptions::new()
         .write(true)
@@ -243,7 +242,7 @@ fn written(path: &Path, bytes: &[u8]) {
 
 /// `anchors` collects the `path` and `symbol` of each source in `fields`, `stages` and
 /// `calibration` that names both, grouped by path in the order the paths first appear.
-fn anchors(frame: &Value) -> Vec<(String, Vec<String>)> {
+pub(crate) fn anchors(frame: &Value) -> Vec<(String, Vec<String>)> {
     let mut found: Vec<(String, Vec<String>)> = Vec::new();
     let words = |value: Option<&Value>| match value {
         Some(Value::String(text)) => text.to_str().map(str::to_owned),
@@ -301,13 +300,24 @@ impl Tree {
     /// matching `VARIANT` as `variant`. `new` then writes `files` and has Git track every file of
     /// the tree.
     pub(crate) fn new(frame: &Value, rows: &[(&str, &str)], files: &[(&str, &[u8])]) -> Self {
+        let anchored = anchors(frame);
+        for path in anchored
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .chain(files.iter().map(|(path, _)| *path))
+        {
+            assert!(
+                !path.is_empty() && plain(Path::new(path)).is_ok(),
+                "{path:?} names a file below the tree"
+            );
+        }
         let scratch = Scratch::new("frame");
         let root = scratch.0.join("tree");
         made(&root);
         let stand_ins = replayed(&scratch.0);
         let mut manifests = BTreeSet::new();
         let mut replied = Vec::new();
-        for (path, symbols) in anchors(frame) {
+        for (path, symbols) in anchored {
             let mut content = format!("{path}\n");
             for symbol in &symbols {
                 content.push_str(symbol);
@@ -398,15 +408,10 @@ impl Tree {
     }
 }
 
-pub(crate) fn name(row: &Value) -> String {
-    string(members(row).get("name").expect("a row has a name")).to_string()
-}
-
 /// `expected` writes the row's recorded refusal with `{qualification}` as [`canonical`] of
-/// `qualification`. When the resulting sentence contains `{found}`, `expected` asserts that the
-/// fixed digest of the row's edited record in `records` is the row's recorded `found`, then
-/// replaces `{found}` and `{fixed}` with that digest and that kind's digest in [`FIXED`].
-pub(crate) fn expected(row: &Value, records: &Records, qualification: &Value) -> String {
+/// `qualification`. If the resulting sentence contains `{found}`, `expected` replaces `{found}` with
+/// the row's `found` and then replaces `{fixed}` with the digest in [`FIXED`].
+pub(crate) fn expected(row: &Value, qualification: &Value) -> String {
     let members = members(row);
     let recorded = string(members.get("refusal").expect("a row records its refusal")).to_string();
     let mut sentence = recorded.replace("{qualification}", &canonical(qualification));
@@ -415,13 +420,10 @@ pub(crate) fn expected(row: &Value, records: &Records, qualification: &Value) ->
             .into_iter()
             .find(|kind| members.get(kind.name()).is_some())
             .expect("the row edits a record");
-        let found = fixed(kind, records.get(kind).document()).expect("the edited record is fixed");
-        let script = string(members.get("found").expect("the row records its digest")).to_string();
-        assert_eq!(found, script, "{}: the fixed digest", name(row));
-        let pinned = FIXED[kind as usize].1;
+        let found = string(members.get("found").expect("the row records its digest")).to_string();
         sentence = sentence
             .replace("{found}", &found)
-            .replace("{fixed}", pinned);
+            .replace("{fixed}", FIXED[kind as usize].1);
     }
     sentence
 }

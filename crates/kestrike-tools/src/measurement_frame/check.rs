@@ -11,6 +11,10 @@ use crate::text::Text;
 /// `check` runs [`check_log`], [`check_frame`], [`check_statistics`] and [`check_policy`] in that
 /// order and returns the open items of the frame, the statistics and the policy, in that order.
 ///
+/// `records` and `log` are what [`load`](super::load) returns and `prior` is the earlier log. The
+/// caller must supply a `qualification` that passed the hit gate's check and a `sources` whose root
+/// is an absolute, resolved path, as [`check_frame`] requires.
+///
 /// # Errors
 ///
 /// `check` returns the first refusal or fault of the four checks.

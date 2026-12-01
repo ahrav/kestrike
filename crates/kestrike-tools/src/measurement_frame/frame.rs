@@ -9,7 +9,7 @@ use super::values::{VALUES, digest, malformed, text};
 use super::vocabulary::{
     ARRIVAL_KEYS, CLASSES, COLD, CONTROLS, ENVELOPE_KEYS, EVIDENCE, FAMILY, FIELD_KEYS, FIXED,
     FLOOR_EXAMPLE, FLOORS, FRAME_KEYS, HEADER, IDENTITY, PARENTS, PROPERTIES, READERS, RETAINED,
-    RETIRED, RULES, STAGES, TIMING, UNITS, WARM,
+    RETIRED, RULES, STAGES, TIMING, UNITS, WARM, string,
 };
 use crate::hit_gate::{QUANTILES, Refusal, integer};
 use crate::json::{self, Integer, Object, Value};
@@ -103,10 +103,6 @@ fn in_order<'a>(object: &Object, keys: impl ExactSizeIterator<Item = &'a str>) -
     object.len() == keys.len() && object.iter().zip(keys).all(|((key, _), name)| *key == name)
 }
 
-fn string(text: &str) -> Value {
-    Value::String(Text::from(text))
-}
-
 fn strings(texts: &[&str]) -> Value {
     Value::Array(texts.iter().map(|text| string(text)).collect())
 }
@@ -121,6 +117,10 @@ fn listed(texts: impl IntoIterator<Item = Text>) -> String {
 /// checks the unit, estimand, and evidence kinds, refuses a timing unit paired with simulation
 /// evidence, requires one source for each kind and checks each source in document order with
 /// [`source_problem`].
+///
+/// The check of a source can start the lister and the Python command of `sources`, on the
+/// conditions [`resolve`](super::resolve) states. The root of `sources` must be an absolute,
+/// resolved path, as [`repository_path`] requires.
 ///
 /// # Errors
 ///
@@ -218,7 +218,7 @@ fn kinds(evidence: &Value) -> Option<Vec<&Text>> {
     let Value::Array(members) = evidence else {
         return None;
     };
-    let mut kinds: Vec<&Text> = Vec::with_capacity(members.len());
+    let mut kinds: Vec<&Text> = Vec::with_capacity(members.len().min(EVIDENCE.len()));
     for member in members {
         let Value::String(kind) = member else {
             return None;
@@ -232,8 +232,14 @@ fn kinds(evidence: &Value) -> Option<Vec<&Text>> {
 }
 
 /// `check_frame` checks the frame's conditions in order, [`check_term`] over each field, stage and
-/// calibration term and [`check_comparison`] over the comparison among them, and returns the open
-/// items: one for each null of the envelope in its order, then one for the population.
+/// calibration term, and [`check_comparison`] over the fields with the stages laid over them, a
+/// stage of a field's name at the field's place. It returns the open items: one for each null of
+/// the envelope in its order, then one for the population.
+///
+/// The caller must supply a `qualification` that passed the hit gate's check. The frame pins its
+/// digest and compares its `recovery` counts. `check_frame` reads the population manifest the frame
+/// names and can start the children of [`check_term`], whose precondition on the root of `sources`
+/// it shares.
 ///
 /// # Errors
 ///
@@ -352,7 +358,17 @@ pub fn check_frame(
         _ => check_population(sources, manifest, workload)?,
     }
     let fields = check_terms(sources, frame)?;
-    check_tables(document, frame, fields, qualification)?;
+    check_tables(frame, fields, qualification)?;
+    let found = fixed(RecordKind::Frame, document)?;
+    let pinned = FIXED[RecordKind::Frame as usize].1;
+    need(found == pinned, || {
+        text!(
+            "the frame changes content this script fixes: it hashes to ",
+            found,
+            ", not ",
+            pinned
+        )
+    })?;
     let mut items: Vec<Text> = envelope
         .iter()
         .filter(|(_, value)| matches!(value, Value::Null))
@@ -371,7 +387,6 @@ fn parented(parent: &Value) -> bool {
         return false;
     };
     parent.len() == PARENTS.len() + 1
-        && PARENTS.iter().all(|(key, _)| parent.get(key).is_some())
         && text(at(parent, "digest"))
         && PARENTS.iter().all(|(key, issue)| {
             object(at(parent, key)).is_some_and(|pin| {
@@ -464,8 +479,7 @@ fn check_terms<'a>(sources: &mut Sources, frame: &'a Object) -> Result<&'a Objec
         .copied()
         .filter(|name| fields.get(name).is_none())
         .collect();
-    missing.sort_unstable();
-    missing.dedup();
+    missing = sorted(&missing);
     need(missing.is_empty(), || {
         text!(
             "fields lack ",
@@ -562,21 +576,14 @@ fn controlled(controls: &Value) -> bool {
         return false;
     };
     controls.len() == CONTROLS.len()
-        && controls
-            .iter()
-            .all(|(_, control)| object(control).is_some_and(|control| text(at(control, "meaning"))))
         && CONTROLS.iter().all(|(name, expected)| {
-            object(at(controls, name))
-                .is_some_and(|control| equal(at(control, "expected"), &string(expected)))
+            object(at(controls, name)).is_some_and(|control| {
+                equal(at(control, "expected"), &string(expected)) && text(at(control, "meaning"))
+            })
         })
 }
 
-fn check_tables(
-    document: &Value,
-    frame: &Object,
-    fields: &Object,
-    qualification: &Value,
-) -> Result<(), Refusal> {
+fn check_tables(frame: &Object, fields: &Object, qualification: &Value) -> Result<(), Refusal> {
     let floors = object(at(frame, "floors")).filter(|floors| {
         keys_are(floors, &["edge", "example", "quantile", "quantiles"])
             && object(&FLOORS).is_some_and(|counts| {
@@ -639,16 +646,6 @@ fn check_tables(
     let expected = Value::Object(expected);
     need(equal(at(frame, "hit_gate"), &expected), || {
         text!("the frame pins another hit gate than ", repr(&expected))
-    })?;
-    let found = fixed(RecordKind::Frame, document)?;
-    let pinned = FIXED[RecordKind::Frame as usize].1;
-    need(found == pinned, || {
-        text!(
-            "the frame changes content this script fixes: it hashes to ",
-            found,
-            ", not ",
-            pinned
-        )
     })
 }
 
