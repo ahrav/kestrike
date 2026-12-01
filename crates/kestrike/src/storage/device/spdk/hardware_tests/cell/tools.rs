@@ -18,6 +18,7 @@ pub(crate) const TAPE: &str = "cell-tape";
 pub(crate) const MEASURES: &str = "cell-measures";
 const POLL: Duration = Duration::from_millis(5);
 pub(crate) const MEASURES_BYTES: u64 = 1 << 16;
+const TAPE_LINE: usize = 4096;
 
 pub(crate) type Clock<'c> = (&'c mut dyn FnMut() -> Option<u64>, u64);
 
@@ -133,6 +134,13 @@ pub(crate) fn taped(
     let (code, text) = tool(inputs, &words, (TAPE, budget), clock)?;
     if code != 0 {
         return Err(format!("measure-tape exited {code}"));
+    }
+    let wide = |(_, line): &(usize, &str)| line.len() > TAPE_LINE;
+    if let Some((at, line)) = text.split('\n').enumerate().find(wide) {
+        let (at, width) = (at + 1, line.len());
+        return Err(format!(
+            "the tape: line {at} holds {width} bytes, above {TAPE_LINE}"
+        ));
     }
     let tape = Tape::parse(&text)?;
     let header = &tape.header;

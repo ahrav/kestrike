@@ -61,6 +61,30 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     assert_eq!(run(short), Err(over));
 }
 
+#[test]
+fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let digest = Tape::parse(TAPE).unwrap().header.workload_sha256;
+    let mut lines = TAPE.splitn(3, '\n');
+    let (header, section, rows) = (
+        lines.next().unwrap(),
+        lines.next().unwrap(),
+        lines.next().unwrap(),
+    );
+    let golden = scratch.path().join("golden");
+    stand_in(&inputs, &format!("cat {}", golden.display()));
+    let run = |width: usize| {
+        let wide = format!("[{}]", "0".repeat(width - 2));
+        std::fs::write(&golden, format!("{header}\n{section}\n{wide}\n{rows}")).unwrap();
+        let room = (TAPE.len() + width + 1) as u64;
+        taped(&inputs, ("made", &digest), room, (&mut clock(), u64::MAX))
+    };
+    assert_eq!(run(4096), Err("line 3: a row".to_owned()));
+    let above = "the tape: line 3 holds 4097 bytes, above 4096";
+    assert_eq!(run(4097), Err(above.to_owned()));
+}
+
 fn line(target: &str, value: &str, low: &str, high: &str) -> String {
     format!(
         "MEASURE {{\"target\": \"{target}\", \"value\": {value}, \"low\": {low}, \"high\": {high}}}"
