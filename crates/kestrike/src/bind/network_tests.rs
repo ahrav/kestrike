@@ -830,7 +830,12 @@ fn the_guest_campaign_requires_each_namespace_tool() {
     }
     use std::os::unix::fs::PermissionsExt;
     let tools = ["ip", "unshare", "mount", "umount"];
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "guest-tools", 0o700);
+    let base = std::env::var_os("HOME")
+        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .join(".tmp/kestrike-network-tests");
+    // SAFETY: `libc::geteuid` permits calls from any thread at any time.
+    super::binder::prepare_state_dir(&base, unsafe { libc::geteuid() }).unwrap();
+    let dir = fs::canonicalize(crate::scratch::own_dir(&base, "guest-tools", 0o700)).unwrap();
     for missing in tools {
         for tool in tools {
             let path = dir.join(tool);
