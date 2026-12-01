@@ -444,6 +444,14 @@ fn each_encoding_refuses_the_other_and_a_sealed_area_reads_an_atomic_root_by_its
 }
 
 fn replayed(write: BlockWrite, block: &[u8]) -> (Vec<CaptureEntry>, Vec<Hole>, Vec<Hole>) {
+    let (live, report) = replay_report(write, block);
+    (live, report.tails, report.damage)
+}
+
+fn replay_report(
+    write: BlockWrite,
+    block: &[u8],
+) -> (Vec<CaptureEntry>, super::delta_replay::SuffixReport) {
     use crate::failover::records::{FIRST_SLOT_UNIT, Layout as Prefix, Suffix};
     let prefix = Prefix {
         units: FIRST_SLOT_UNIT + (1 << 20),
@@ -469,7 +477,45 @@ fn replayed(write: BlockWrite, block: &[u8]) -> (Vec<CaptureEntry>, Vec<Hole>, V
         },
     )
     .unwrap();
-    (live, report.tails, report.damage)
+    (live, report)
+}
+
+fn crossed(write: BlockWrite, block: &[u8]) -> Vec<u64> {
+    replay_report(write, block).1.other
+}
+
+#[test]
+fn a_replay_names_the_lsn_of_a_block_of_the_other_encoding_only_when_its_header_crc_stamps_and_lsn_hold()
+ {
+    let records = inserts(5, 2);
+    let plain = packed(9, &records)[0].to_vec();
+    let tagged = packed_sectored(9, &records)[0].to_vec();
+    assert_eq!(crossed(SEALED, &plain), [9]);
+    assert_eq!(crossed(BlockWrite::Atomic, &tagged), [9]);
+    let none = Vec::<u64>::new();
+    let (_, _, torn) = delta_images();
+    assert_eq!(chunk(&torn).0, chunk(&torn).1, "the mix keeps the crc");
+    assert_eq!(crossed(BlockWrite::Atomic, &torn), none, "stamps");
+    let flipped = |block: &[u8]| {
+        let mut block = block.to_vec();
+        block[HEADER + 100] ^= 1;
+        block
+    };
+    assert_eq!(crossed(SEALED, &flipped(&plain)), none, "atomic chunk");
+    let flipped_tagged = flipped(&tagged);
+    assert_eq!(
+        crossed(BlockWrite::Atomic, &flipped_tagged),
+        none,
+        "sealed chunk"
+    );
+    let earlier = packed(8, &records)[0].to_vec();
+    assert_eq!(crossed(SEALED, &earlier), none, "atomic lsn");
+    let earlier_tagged = packed_sectored(8, &records)[0].to_vec();
+    assert_eq!(
+        crossed(BlockWrite::Atomic, &earlier_tagged),
+        none,
+        "sealed lsn"
+    );
 }
 
 fn inserted(records: &[Record]) -> Vec<CaptureEntry> {
