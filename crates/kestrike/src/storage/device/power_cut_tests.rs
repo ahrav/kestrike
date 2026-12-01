@@ -384,7 +384,7 @@ impl<'a> Run<'a> {
     fn pick(&mut self) {
         let covered = self.coverage(false);
         for completion in pick(&mut self.disk, 16).0 {
-            let len = (self.writes.iter())
+            let len = (self.writes[self.epoch..].iter())
                 .find(|write| write.token == completion.token)
                 .map_or(LEN, |write| write.range.byte_len());
             let class = completion.status.classify(len);
@@ -3145,6 +3145,33 @@ fn a_script_on_a_token_used_again_behind_a_rebase_attaches_to_the_latest_write()
     image[..LEN as usize].copy_from_slice(&pattern(1));
     image[LEN as usize..LEN as usize + 4 * SECTOR].copy_from_slice(&pattern(1)[..4 * SECTOR]);
     assert!(run.control.device(0, CAPACITY as usize) == image);
+}
+
+#[test]
+fn a_pick_of_a_token_used_again_behind_a_rebase_classifies_by_the_latest_write_s_length() {
+    let arena = arena();
+    let mut run = kernel(&arena, Kind::Early);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.control.tick(0);
+    run.pick();
+    assert_eq!(run.statuses, [Classification::Success]);
+    run.assert_gate();
+    run.rebase();
+    run.write(1, DeviceRange::new(0, 4096).unwrap());
+    run.control.post(token(1));
+    run.pick();
+    assert_eq!(
+        run.statuses,
+        [Classification::Success; 2],
+        "a kernel count of 4096 is the whole length of the write submitted behind the rebase"
+    );
+    assert_eq!(
+        run.early,
+        tokens(&[1]),
+        "the early setting delivers that success before a flush step covers it\n{}",
+        run.control.describe()
+    );
 }
 
 #[test]
