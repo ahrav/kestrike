@@ -3,9 +3,11 @@
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};
 
+mod constants;
 mod expression;
 mod receipt;
 
+pub use constants::{Constants, constant, declared};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 pub use receipt::{calibration_problem, check_values, receipt_problem, receipt_shape};
 
