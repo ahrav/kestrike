@@ -14,7 +14,7 @@ use crate::python::hexdigest;
 use crate::sizing_worksheet::COUNTS;
 use crate::sizing_worksheet::check_support::{self, word};
 use crate::sizing_worksheet::evaluate_support::{
-    Run, index_of, number, provenance, recorded, records, self_test_text, worksheet,
+    Run, index_of, number, provenance, recorded, records, self_test_text, worksheet_of,
 };
 use crate::text::Text;
 
@@ -294,7 +294,7 @@ fn recorded_fill(group: &str, name: &str) -> f64 {
 
 static FILLED: LazyLock<Records> = LazyLock::new(|| held_at(Some(0.05)));
 
-static SHEET: LazyLock<Value> = LazyLock::new(|| worksheet(&FILLED));
+static SHEET: LazyLock<Value> = LazyLock::new(|| worksheet_of(&RECORDING, &FILLED));
 
 fn held_at(band: Option<f64>) -> Records {
     let member = band.map_or_else(|| "committed".to_owned(), crate::python::repr_float);
@@ -323,7 +323,7 @@ fn filled() -> Records {
 }
 
 fn without_handoff(held: &Records) -> Value {
-    let mut sheet = worksheet(held);
+    let mut sheet = worksheet_of(&RECORDING, held);
     let committed = check_support::worksheet();
     for (name, _) in recorded_fills("handoff").iter() {
         let entry = at(&committed, &["inputs", &name.to_string()]).clone();
@@ -333,7 +333,7 @@ fn without_handoff(held: &Records) -> Value {
 }
 
 fn with_quantile(held: &Records, quantile: Value) -> Value {
-    let mut sheet = worksheet(held);
+    let mut sheet = worksheet_of(&RECORDING, held);
     let scenarios = object_mut(&mut sheet, &["scenarios"]);
     let names: Vec<String> = scenarios.iter().map(|(name, _)| name.to_string()).collect();
     for name in names {
@@ -772,14 +772,14 @@ carried! {
             );
         }
         let committed = held_at(None);
-        let out = passed(case, &worksheet(&committed), &committed);
+        let out = passed(case, &worksheet_of(&RECORDING, &committed), &committed);
         assert_eq!(
             at(row(&out, TAKEOVER, "volume_read"), &["missing"]),
             &texts(&[
                 "volume_bandwidth: the statistics version declares no drift band, so no calibration is stable"
             ])
         );
-        let out = passed(case, &worksheet(&committed), &committed);
+        let out = passed(case, &worksheet_of(&RECORDING, &committed), &committed);
         assert_eq!(
             at(detection(&out), &["missing"]),
             &texts(&["detection: the receipt was judged under other records than the committed ones"])
@@ -810,7 +810,7 @@ carried! {
         let calibrated = recorded_fill("calibrated", "volume_bandwidth");
         assert_eq!(end_phase(case, "value"), calibrated * 1.01);
         assert_eq!(end_phase(case, "uncertainty"), uncertainty * 3.0);
-        let out = passed(case, &worksheet(&banded), &banded);
+        let out = passed(case, &worksheet_of(&RECORDING, &banded), &banded);
         let start = floor("volume_bandwidth");
         let end = recorded_fill("calibrated", "volume_bandwidth") * 1.01
             - 3.0 * recorded_fill("uncertainty", "volume_bandwidth");
@@ -820,19 +820,19 @@ carried! {
         almost(value(&out), read / start, "the start phase's floor");
         let calibrated = recorded_fill("calibrated", "volume_bandwidth");
         assert_eq!(end_phase(case, "value"), calibrated * 0.99);
-        let out = passed(case, &worksheet(&banded), &banded);
+        let out = passed(case, &worksheet_of(&RECORDING, &banded), &banded);
         let end = recorded_fill("calibrated", "volume_bandwidth") * 0.99
             - 3.0 * recorded_fill("uncertainty", "volume_bandwidth");
         almost(value(&out), read / end, "the end phase's floor");
         let wide = held_at(Some(2.0));
         assert_eq!(case.edit(), Some("whole"));
-        let out = passed(case, &worksheet(&wide), &wide);
+        let out = passed(case, &worksheet_of(&RECORDING, &wide), &wide);
         assert_eq!(
             at(row(&out, TAKEOVER, "volume_read"), &["status"]),
             &text("conditional")
         );
         assert_eq!(case.edit(), Some("gone"));
-        let out = passed(case, &worksheet(&wide), &wide);
+        let out = passed(case, &worksheet_of(&RECORDING, &wide), &wide);
         assert_eq!(
             at(row(&out, TAKEOVER, "volume_read"), &["missing"]),
             &texts(&["volume_bandwidth's calibrated floor 0.0 is not positive"])
@@ -989,7 +989,7 @@ carried! {
                 if value.to_string() == format!("1{}", "0".repeat(400))),
             "{huge:?}"
         );
-        let refusal = refused(case.evaluate(&worksheet(&held), &held));
+        let refusal = refused(case.evaluate(&worksheet_of(&RECORDING, &held), &held));
         assert!(
             refusal
                 .sentence()
@@ -1039,7 +1039,7 @@ carried! {
         let keys: Vec<String> = case.document().iter().map(|(key, _)| key.to_string()).collect();
         assert_eq!(keys, ["receipt", "values", "probability"]);
         // The replay holds this refusal's sentence to the recorded one.
-        refused(case.evaluate(&worksheet(&held), &held));
+        refused(case.evaluate(&worksheet_of(&RECORDING, &held), &held));
     }
 }
 
