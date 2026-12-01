@@ -54,7 +54,9 @@ stop ended the unit now and the last start's end record reads status 0; it found
 reads status 0; or no start of the cycle left an open record and stop ended no unit now. On a host with no
 IOMMU, stop exits 1 while a custody mark of this boot stands, which a start writes ahead of its owner's attach
 and a proven stop removes. stop exits 1 otherwise.
-check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.";
+check exits 0 where it printed RESULT and 1 where no owner answers an open that is not refused.
+RESULT's first_hit_ms and refill_s are null where check runs under another boot than the start or outside the
+host's time namespace.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
@@ -333,11 +335,16 @@ pub(crate) fn start_reading(started: &Started, boot: Option<&str>, host_time: bo
 
 /// `in_host_time` reports whether this process reads the host's clocks. Each time namespace offsets
 /// `CLOCK_MONOTONIC` by its own amount under one boot id, and the kernel gives the initial time namespace's
-/// `ns/time` file under `proc` the fixed inode `PROC_TIME_INIT_INO`.
+/// `ns/time` file under `proc` the fixed inode `PROC_TIME_INIT_INO`. A kernel with no `ns/time` file has no time
+/// namespaces, so every process there reads the host's clocks.
 pub(crate) fn in_host_time(proc: &Path) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     const PROC_TIME_INIT_INO: u64 = 0xEFFF_FFFA;
-    Ok(std::fs::metadata(proc.join("self/ns/time"))?.ino() == PROC_TIME_INIT_INO)
+    match std::fs::metadata(proc.join("self/ns/time")) {
+        Ok(meta) => Ok(meta.ino() == PROC_TIME_INIT_INO),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
 }
 
 /// `clean` reads whether the tenure before `ordinal` ended in a clean stop: the judged open's owner-file note, or

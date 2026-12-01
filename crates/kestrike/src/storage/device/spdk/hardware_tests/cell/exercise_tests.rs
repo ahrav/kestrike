@@ -790,7 +790,9 @@ fn admitted_times(boot: Option<&str>, host_time: bool) -> Value {
     let mut rig = rig(&arena);
     dropped_then_admitted(&cycle, &mut rig);
     let pattern = pattern();
+    cycle.clock.set(10_000_000);
     let (_, value) = cycle.tenure(&mut rig, End::Clean, |call| {
+        cycle.clock.set(12_250_000);
         let dir = cycle.dir();
         let last = last_start(dir).unwrap();
         let (noted, _) = opening(dir, last, &cycle.base).unwrap().unwrap();
@@ -817,8 +819,19 @@ fn admitted_times(boot: Option<&str>, host_time: bool) -> Value {
 #[test]
 fn a_start_of_another_boot_or_a_reader_outside_the_hosts_time_namespace_gives_null_times() {
     let value = admitted_times(Some(BOOT), true);
-    assert!(value["first_hit_ms"].is_u64(), "{value}");
-    assert!(value["refill_s"].is_f64(), "{value}");
+    let pattern = pattern();
+    let refilled = (0..KEYS)
+        .filter(|&key| pattern.fate(key) != Fate::Invalidated)
+        .count() as u64;
+    let (first, last) = (refilled + 1, 2 * refilled);
+    assert_eq!(
+        (value["first_hit_ms"].as_u64(), value["refill_s"].as_f64()),
+        (
+            Some(2250 + first),
+            Some((2_750_000 + 1_000 * last) as f64 / 1e6)
+        ),
+        "{value}"
+    );
     for (boot, host_time) in [(Some("boot-b"), true), (None, true), (Some(BOOT), false)] {
         let value = admitted_times(boot, host_time);
         assert!(
@@ -832,9 +845,13 @@ fn a_start_of_another_boot_or_a_reader_outside_the_hosts_time_namespace_gives_nu
 fn the_host_time_namespace_is_known_by_its_fixed_inode() {
     let scratch = Scratch::new();
     std::fs::create_dir_all(scratch.path().join("self/ns")).unwrap();
+    assert!(
+        in_host_time(scratch.path()).unwrap(),
+        "a kernel with no time namespaces"
+    );
     std::fs::write(scratch.path().join("self/ns/time"), "").unwrap();
     assert!(!in_host_time(scratch.path()).unwrap());
-    assert!(in_host_time(Path::new("/proc")).is_ok());
+    assert!(in_host_time(Path::new("/proc")).unwrap());
 }
 #[test]
 fn serial_held_refuses_a_mappings_record_of_another_serial() {
@@ -984,6 +1001,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "appends each acknowledged refill to the ledger and reads those keys again",
+        "under another boot than the start or outside the host's time namespace",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
