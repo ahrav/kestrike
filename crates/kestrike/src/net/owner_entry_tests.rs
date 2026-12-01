@@ -11,7 +11,6 @@ use crate::failover::report::{
     RecoveryStatus, StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
 };
 use crate::failover::serving::{Cause, Event};
-use crate::storage::checkpoint::SuffixDue;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Alarm, Client, Key};
 use crate::storage::store_tests::{client, seeded};
@@ -91,10 +90,7 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 abandoned: Some(1),
             },
             quarantine: Gauge::known(1, 3),
-            suffix_due: Some(SuffixDue {
-                handoff: false,
-                publication: true,
-            }),
+            publication_due: Some(true),
             roll_due: Some(true),
             roll_active: Some(false),
         };
@@ -222,9 +218,9 @@ fn the_driver_part_fills_its_fields_and_a_missing_part_reads_unavailable() {
                 },
             ),
             (
-                "suffix_due",
+                "publication_due",
                 Observed {
-                    suffix_due: None,
+                    publication_due: None,
                     ..observed
                 },
                 VolumeEntry {
@@ -339,27 +335,23 @@ fn the_flip_bit_reads_a_retirement_trigger_and_stays_clear_for_a_planned_exit() 
     }
 }
 
-/// `roll_due` and `roll_active` read the driver's flags and `publication_due` the suffix signal's publication bit.
-/// `roll_due` with no suffix handoff signal (a tenure with no free checkpoint slot, or a stage refused for placement)
-/// reads set, a handoff signal with `roll_due` clear reads clear, and with both flags clear the entry reads both
-/// clear. The rows where the handoff signal and `roll_due` differ reject a builder that takes `roll_due` from the
-/// signal, and the rows where the handoff and publication bits differ reject one that reads the handoff bit as
-/// `publication_due`.
+/// `roll_due`, `roll_active` and `publication_due` each read the driver's flag of that name, and the builder derives
+/// none of them: the driver's part carries no suffix signal, so `roll_due` reads set with no handoff signal (a
+/// tenure with no free checkpoint slot, or a stage refused for placement) and `publication_due` reads set with no
+/// sampled publication bit (a tenure whose suffix reservation was refused). Each row sets one flag alone, or none,
+/// so a builder that fills one field from another flag fails the row where the two differ.
 #[test]
 fn the_roll_flags_come_from_the_driver_alone() {
     scene(&[], |mut scene| {
         let now = viewed(&mut scene, active());
-        for (handoff, publication, due, active) in [
-            (false, true, true, false),
-            (true, false, false, false),
-            (false, false, false, true),
-            (false, false, false, false),
+        for (publication, due, active) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (false, false, false),
         ] {
             let observed = Observed {
-                suffix_due: Some(SuffixDue {
-                    handoff,
-                    publication,
-                }),
+                publication_due: Some(publication),
                 roll_due: Some(due),
                 roll_active: Some(active),
                 ..Observed::UNAVAILABLE
@@ -368,7 +360,6 @@ fn the_roll_flags_come_from_the_driver_alone() {
             assert_eq!(
                 (entry.roll_due, entry.roll_active, entry.publication_due),
                 (Some(due), Some(active), Some(publication)),
-                "handoff {handoff}"
             );
         }
     });

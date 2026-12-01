@@ -51,7 +51,7 @@ use super::binder::{BindRequest, Binder, EniRequest, VFIO, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS};
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, Journal, Live, VOLUME,
-    host_at,
+    host_at, status_quiet,
 };
 use super::kind::DeviceRequest;
 use super::mappings::Mappings;
@@ -957,15 +957,16 @@ fn committed_traces_replay() {
 #[test]
 #[ignore = "generated binder traces; the quint lane runs it with Quint on PATH"]
 fn generated_traces_replay() {
-    let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o777);
+    let out = crate::scratch::own_dir(&std::env::temp_dir(), "binder-replay", 0o700);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let status = std::process::Command::new("python3")
-        .arg(root.join("quint/binder_check.py"))
-        .args(["--quint", "quint"])
-        .arg("--output")
-        .arg(&out)
-        .status()
-        .unwrap();
+    let status = status_quiet(
+        std::process::Command::new("python3")
+            .arg(root.join("quint/binder_check.py"))
+            .args(["--quint", "quint"])
+            .arg("--output")
+            .arg(&out),
+    )
+    .unwrap();
     assert!(status.success(), "trace generation completed");
     let generated = FIXTURES.map(|(name, committed)| {
         let generated = fs::read_to_string(out.join(format!("{name}.itf.json"))).unwrap();

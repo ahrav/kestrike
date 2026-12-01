@@ -5,6 +5,7 @@ mod bound;
 mod calibration;
 mod campaign;
 mod cell;
+mod check;
 pub(crate) mod child;
 mod columns;
 mod comparison;
@@ -12,6 +13,9 @@ mod declarations;
 #[cfg(test)]
 pub(crate) mod edits_support;
 mod floors;
+mod frame;
+#[cfg(test)]
+pub(crate) mod frame_support;
 mod gates;
 mod level;
 mod lister;
@@ -47,6 +51,7 @@ pub(crate) mod test_support;
 #[cfg(test)]
 pub(crate) mod tracked_tree;
 mod values;
+mod verdict;
 mod vocabulary;
 
 pub use crate::hit_gate::{Kind, Refusal};
@@ -58,10 +63,12 @@ pub use bound::{
 pub use calibration::{RESERVATION, calibrate};
 pub use campaign::{admit_hosts, campaign_id, check_shape, is_revision, registration};
 pub use cell::{Summarized, judge_cell, platform_problem};
+pub use check::check;
 pub use columns::{columns, frame_gaps, hardware_gaps, identity_values};
 pub use comparison::check_comparison;
 pub use declarations::python_declarations;
 pub use floors::floor_kind;
+pub use frame::{TERM_KEYS, check_frame, check_term};
 pub use gates::parent_gates;
 pub use level::{level, wilson};
 pub use lister::{Declaration, rust_declarations};
@@ -87,6 +94,7 @@ pub use statistics::check_statistics;
 pub use values::{
     VALUES, ValueTest, Values, digest, fraction, is_pin, is_ref, malformed, text, texts,
 };
+pub use verdict::{DECLARED, authority_gaps, bound_verdict, cited, improvement, reader_verdicts};
 pub use vocabulary::{
     ARRIVAL_KEYS, CAMPAIGN_KEYS, CLASSES, COLD, COLUMNS, COMPARISON_KEYS, CONTRASTS, CONTROLS,
     DERIVED, ENVELOPE, ENVELOPE_KEYS, EVIDENCE, F, FAMILY, FIELD_KEYS, FIXED, FLOOR_EXAMPLE,

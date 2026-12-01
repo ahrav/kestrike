@@ -14,6 +14,7 @@ pub const RATE_MAX: u64 = 1_000_000;
 pub const DURATION_MAX_S: u64 = 86_400;
 pub const SEED_LIMIT: u64 = 1 << 24;
 pub const SHARE_DIGITS_MAX: usize = 9;
+pub const KIND_MAX_BYTES: usize = 32;
 pub const WEIGHT_SUM_MAX: u64 = 1 << 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub enum Problem {
     NotAClass,
     Distribution(String),
     Share,
+    Kind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +69,10 @@ impl fmt::Display for Refusal {
             Problem::NotAClass => write!(f, "is none of sizes.object_bytes"),
             Problem::Distribution(name) => write!(f, "names {name:?}; the generator holds uniform"),
             Problem::Share => write!(f, "is not a decimal from 0 to below 1 in 0 to 9 digits"),
+            Problem::Kind => write!(
+                f,
+                "is not 1 to {KIND_MAX_BYTES} bytes of lower-case ASCII letters, digits and hyphens"
+            ),
         }
     }
 }
@@ -139,7 +145,13 @@ impl Workload {
         };
         let [kind, inputs, sizes, rates, durations, seeds] =
             root.members(["kind", "inputs", "sizes", "rates", "durations", "seeds"])?;
-        let kind = kind.nonempty()?.to_owned();
+        let kind_text = kind.text()?;
+        let named = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+        if kind_text.is_empty() || kind_text.len() > KIND_MAX_BYTES || !kind_text.bytes().all(named)
+        {
+            return Err(kind.refuse(Problem::Kind));
+        }
+        let kind = kind_text.to_owned();
 
         let mut read_inputs: Vec<Input> = Vec::new();
         let mut paths = HashSet::new();
