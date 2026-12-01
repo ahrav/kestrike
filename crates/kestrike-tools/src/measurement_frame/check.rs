@@ -13,7 +13,12 @@ use crate::text::Text;
 ///
 /// `records` and `log` are what [`load`](super::load) returns and `prior` is the earlier log. The
 /// caller must supply a `qualification` that passed the hit gate's check and a `sources` whose root
-/// is an absolute, resolved path, as [`check_frame`] requires.
+/// is an absolute, resolved path, as [`check_frame`] requires. `log`, `qualification` and `prior`
+/// must satisfy the JSON reader's nesting limit of [`crate::json::MAX_DEPTH`] levels.
+///
+/// [`check_frame`] reads the population manifest the frame names. The check of a term's source can
+/// start Git, the lister's build, the lister and the Python command of `sources`, on the conditions
+/// [`resolve`](super::resolve) states.
 ///
 /// # Errors
 ///

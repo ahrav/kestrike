@@ -61,12 +61,6 @@ fn member<'a>(value: &'a Value, path: &[Value]) -> &'a Value {
         (Value::Object(object), Value::String(key)) => object
             .get_text(key)
             .unwrap_or_else(|| panic!("the object holds {key:?}")),
-        (Value::Array(array), Value::Integer(at)) => {
-            &array[at
-                .to_string()
-                .parse::<usize>()
-                .expect("an index inside the array")]
-        }
         (value, key) => panic!("{key:?} names no member of {value:?}"),
     })
 }
@@ -115,9 +109,8 @@ pub(crate) fn edited(document: &mut Value, edits: &Value) {
     }
 }
 
-/// `records` builds the records of `row`, each of its members `frame`, `statistics` and `policy`
-/// editing that record by [`edited`], relogged unless the row sets `relog` to false; its member
-/// `log` then edits the log by [`edited`].
+/// `records` builds the relogged records of `row`, each of its members `frame`, `statistics` and
+/// `policy` editing that record by [`edited`]; its member `log` then edits the log by [`edited`].
 pub(crate) fn records(row: &Value) -> (Records, Value) {
     let row = members(row);
     let edit = |name: &str| {
@@ -125,12 +118,11 @@ pub(crate) fn records(row: &Value) -> (Records, Value) {
             .map(|edits| move |document: &mut Value| edited(document, edits))
     };
     let (frame, statistics, policy) = (edit("frame"), edit("statistics"), edit("policy"));
-    let relog = !matches!(row.get("relog"), Some(Value::Bool(false)));
     let (records, mut log) = build(
         frame.as_ref().map(|edit| edit as &dyn Fn(&mut Value)),
         statistics.as_ref().map(|edit| edit as &dyn Fn(&mut Value)),
         policy.as_ref().map(|edit| edit as &dyn Fn(&mut Value)),
-        relog,
+        true,
     );
     if let Some(edits) = row.get("log") {
         edited(&mut log, edits);
@@ -166,6 +158,23 @@ pub(crate) fn float(value: f64) -> Value {
 
 pub(crate) fn integer(value: u64) -> Value {
     Value::Integer(Integer::from(value))
+}
+
+pub(crate) const POPULATION: &str = "verification/measurement/policy.json";
+pub(crate) const POPULATION_BYTES: &[u8] = b"the case's population\n";
+
+/// `producer_at` returns an edit that sets the hardware source of `held_capacity` to a producer at
+/// `path` that declares `symbol`.
+pub(crate) fn producer_at(path: &str, symbol: &str) -> impl Fn(&mut Value) {
+    let (path, symbol) = (path.to_owned(), symbol.to_owned());
+    move |frame: &mut Value| {
+        let mut source = Object::new();
+        source.insert("kind", text_value("producer"));
+        source.insert("path", text_value(&path));
+        source.insert("symbol", text_value(&symbol));
+        at_path(frame, &["fields", "held_capacity", "sources"])
+            .insert("hardware", Value::Object(source));
+    }
 }
 
 /// `scored` increments the statistics version, sets `familywise_alpha.status` and `power.status` to
@@ -294,13 +303,18 @@ fn declared_as(symbol: &str) -> &'static str {
 
 impl Tree {
     /// `new` writes, below the directory `tree` of a fresh scratch directory, one file at each
-    /// path that an anchor of `frame` names, whose text holds the path and the anchors' symbols, and
-    /// a `Cargo.toml` beside each Rust file. The replies of the replaying stand-ins to that text
-    /// declare each symbol and append the matching `rows`; only Rust replies label symbols
-    /// matching `VARIANT` as `variant`. `new` then writes `files` and has Git track every file of
-    /// the tree.
+    /// path that an anchor of `frame` or a member of `rows` names, whose text holds the path and the
+    /// anchors' symbols, and a `Cargo.toml` beside each Rust file. The replies of the replaying
+    /// stand-ins to that text declare each symbol and append the matching `rows`; only Rust replies
+    /// label symbols matching `VARIANT` as `variant`. `new` then writes `files` and has Git track
+    /// every file of the tree.
     pub(crate) fn new(frame: &Value, rows: &[(&str, &str)], files: &[(&str, &[u8])]) -> Self {
-        let anchored = anchors(frame);
+        let mut anchored = anchors(frame);
+        for (path, _) in rows {
+            if !anchored.iter().any(|(known, _)| known == path) {
+                anchored.push(((*path).to_owned(), Vec::new()));
+            }
+        }
         for path in anchored
             .iter()
             .map(|(path, _)| path.as_str())
@@ -409,17 +423,20 @@ impl Tree {
 }
 
 /// `expected` writes the row's recorded refusal with `{qualification}` as [`canonical`] of
-/// `qualification`. If the resulting sentence contains `{found}`, `expected` replaces `{found}` with
-/// the row's `found` and then replaces `{fixed}` with the digest in [`FIXED`].
+/// `qualification`. A sentence that contains `{found}` takes the row's `found` there and the
+/// [`FIXED`] digest of the one record the row edits at `{fixed}`.
 pub(crate) fn expected(row: &Value, qualification: &Value) -> String {
     let members = members(row);
     let recorded = string(members.get("refusal").expect("a row records its refusal")).to_string();
     let mut sentence = recorded.replace("{qualification}", &canonical(qualification));
     if sentence.contains("{found}") {
-        let kind = RecordKind::ALL
+        let kinds: Vec<RecordKind> = RecordKind::ALL
             .into_iter()
-            .find(|kind| members.get(kind.name()).is_some())
-            .expect("the row edits a record");
+            .filter(|kind| members.get(kind.name()).is_some())
+            .collect();
+        let [kind] = kinds[..] else {
+            panic!("{}: a row with a found digest edits one record", name(row));
+        };
         let found = string(members.get("found").expect("the row records its digest")).to_string();
         sentence = sentence
             .replace("{found}", &found)

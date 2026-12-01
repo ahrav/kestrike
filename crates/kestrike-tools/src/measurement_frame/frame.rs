@@ -118,9 +118,10 @@ fn listed(texts: impl IntoIterator<Item = Text>) -> String {
 /// evidence, requires one source for each kind and checks each source in document order with
 /// [`source_problem`].
 ///
-/// The check of a source can start the lister and the Python command of `sources`, on the
-/// conditions [`resolve`](super::resolve) states. The root of `sources` must be an absolute,
-/// resolved path, as [`repository_path`] requires.
+/// The check of a source can start Git, the lister's build, the lister and the Python command of
+/// `sources`, on the conditions [`resolve`](super::resolve) states. The root of `sources` must be
+/// an absolute, resolved path, as [`repository_path`] requires, and `term` must satisfy the JSON
+/// reader's nesting limit of [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
@@ -239,7 +240,8 @@ fn kinds(evidence: &Value) -> Option<Vec<&Text>> {
 /// The caller must supply a `qualification` that passed the hit gate's check. The frame pins its
 /// digest and compares its `recovery` counts. `check_frame` reads the population manifest the frame
 /// names and can start the children of [`check_term`], whose precondition on the root of `sources`
-/// it shares.
+/// it shares. `document` and `qualification` must satisfy the JSON reader's nesting limit of
+/// [`json::MAX_DEPTH`] levels.
 ///
 /// # Errors
 ///
@@ -357,8 +359,19 @@ pub fn check_frame(
         )?,
         _ => check_population(sources, manifest, workload)?,
     }
+    need(
+        arrived(at(frame, "arrival")),
+        said("the arrival section is off its keys, terminal outcomes or censoring rule"),
+    )?;
     let fields = check_terms(sources, frame)?;
-    check_tables(frame, fields, qualification)?;
+    check_tables(frame, fields)?;
+    let mut expected = Object::new();
+    expected.insert("judge", string(JUDGE));
+    expected.insert("qualification_sha256", string(&canonical(qualification)));
+    let expected = Value::Object(expected);
+    need(equal(at(frame, "hit_gate"), &expected), || {
+        text!("the frame pins another hit gate than ", repr(&expected))
+    })?;
     let found = fixed(RecordKind::Frame, document)?;
     let pinned = FIXED[RecordKind::Frame as usize].1;
     need(found == pinned, || {
@@ -453,9 +466,9 @@ fn check_population(sources: &Sources, manifest: &Value, workload: &Value) -> Re
     )
 }
 
-fn check_terms<'a>(sources: &mut Sources, frame: &'a Object) -> Result<&'a Object, Refusal> {
+fn arrived(arrival: &Value) -> bool {
     let censoring = object(&RULES).map_or(&Value::Null, |rules| at(rules, "censoring"));
-    let arrival = object(at(frame, "arrival")).is_some_and(|arrival| {
+    object(arrival).is_some_and(|arrival| {
         keys_are(arrival, &ARRIVAL_KEYS)
             && equal(
                 at(arrival, "terminal"),
@@ -465,11 +478,10 @@ fn check_terms<'a>(sources: &mut Sources, frame: &'a Object) -> Result<&'a Objec
             && arrival
                 .iter()
                 .all(|(key, value)| *key == "terminal" || *key == "censoring" || text(value))
-    });
-    need(
-        arrival,
-        said("the arrival section is off its keys, terminal outcomes or censoring rule"),
-    )?;
+    })
+}
+
+fn check_terms<'a>(sources: &mut Sources, frame: &'a Object) -> Result<&'a Object, Refusal> {
     let Some(fields) = object(at(frame, "fields")) else {
         return Err(malformed(&Text::from("the fields are no object")));
     };
@@ -574,18 +586,28 @@ fn quantiles() -> Value {
 }
 
 fn controlled(controls: &Value) -> bool {
-    let Some(controls) = object(controls) else {
+    let rows: Option<Vec<(&Text, &Object)>> = object(controls).and_then(|controls| {
+        controls
+            .iter()
+            .map(|(name, control)| object(control).map(|control| (name, control)))
+            .collect()
+    });
+    let Some(rows) = rows.filter(|rows| rows.len() == CONTROLS.len()) else {
         return false;
     };
-    controls.len() == CONTROLS.len()
-        && CONTROLS.iter().all(|(name, expected)| {
-            object(at(controls, name)).is_some_and(|control| {
-                equal(at(control, "expected"), &string(expected)) && text(at(control, "meaning"))
-            })
-        })
+    let mut found = Object::new();
+    for (name, control) in &rows {
+        found.insert((*name).clone(), at(control, "expected").clone());
+    }
+    let mut expected = Object::new();
+    for (name, outcome) in CONTROLS {
+        expected.insert(name, string(outcome));
+    }
+    equal(&Value::Object(found), &Value::Object(expected))
+        && rows.iter().all(|(_, control)| text(at(control, "meaning")))
 }
 
-fn check_tables(frame: &Object, fields: &Object, qualification: &Value) -> Result<(), Refusal> {
+fn check_tables(frame: &Object, fields: &Object) -> Result<(), Refusal> {
     let floors = object(at(frame, "floors")).filter(|floors| {
         keys_are(floors, &["edge", "example", "quantile", "quantiles"])
             && object(&FLOORS).is_some_and(|counts| {
@@ -641,13 +663,6 @@ fn check_tables(frame: &Object, fields: &Object, qualification: &Value) -> Resul
         object(at(frame, "properties")).is_some_and(|properties| keys_are(properties, &PROPERTIES));
     need(properties, || {
         text!("the property map is not ", PROPERTIES_WRITTEN)
-    })?;
-    let mut expected = Object::new();
-    expected.insert("judge", string(JUDGE));
-    expected.insert("qualification_sha256", string(&canonical(qualification)));
-    let expected = Value::Object(expected);
-    need(equal(at(frame, "hit_gate"), &expected), || {
-        text!("the frame pins another hit gate than ", repr(&expected))
     })
 }
 

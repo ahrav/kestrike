@@ -8,8 +8,8 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::Sources;
 use crate::measurement_frame::frame_support::{
-    Tree, anchors, at_path, expected, integer, name, next_version, qualification, records, refused,
-    rows, scored, searched, text_value, written,
+    POPULATION, POPULATION_BYTES, Tree, anchors, at_path, expected, integer, name, next_version,
+    producer_at, qualification, records, refused, rows, scored, searched, text_value, written,
 };
 use crate::measurement_frame::records::{Record, RecordKind, Records, canonical, pin};
 use crate::measurement_frame::records_support::{build, committed, object};
@@ -30,7 +30,10 @@ const PLANTED: [(&str, &[u8]); 5] = [
         "crates/kestrike/src/net/world_tests/boundary.rs",
         b"fn profile() {}\n",
     ),
-    ("scripts/test-hit-gate.py", b"def filled():\n    pass\n"),
+    (
+        "scripts/test-hit-gate.py",
+        b"def filled(sample=None):\n    return sample\n",
+    ),
     (
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
         b"pub struct TenureA;\n",
@@ -52,26 +55,23 @@ fn planted() -> Tree {
 }
 
 fn checked(
-    tree: &Tree,
+    sources: &mut Sources,
     built: &(Records, Value),
     qualification: &Value,
 ) -> Result<Vec<Text>, Refusal> {
-    check(&mut tree.sources(), &built.0, &built.1, qualification, None)
+    check(sources, &built.0, &built.1, qualification, None)
 }
 
-fn composed(tree: &Tree, built: &(Records, Value), qualification: &Value) -> Vec<String> {
-    let mut items = check_frame(
-        &mut tree.sources(),
-        built.0.get(RecordKind::Frame).document(),
-        qualification,
-    )
-    .expect("the frame checks");
-    items.extend(
-        check_statistics(built.0.get(RecordKind::Statistics).document())
-            .expect("the statistics check"),
-    );
-    items.extend(check_policy(&built.0).expect("the policy checks"));
-    items.iter().map(Text::to_string).collect()
+fn without(items: &[String], removed: &[&str]) -> Vec<String> {
+    for item in removed {
+        let count = items.iter().filter(|found| found == item).count();
+        assert_eq!(count, 1, "{item:?} stands once in {items:?}");
+    }
+    items
+        .iter()
+        .filter(|item| !removed.contains(&item.as_str()))
+        .cloned()
+        .collect()
 }
 
 fn open(found: Result<Vec<Text>, Refusal>, name: &str) -> Vec<String> {
@@ -85,15 +85,6 @@ fn open(found: Result<Vec<Text>, Refusal>, name: &str) -> Vec<String> {
 fn set(document: &mut Value, path: &[&str], value: Value) {
     let (last, parents) = path.split_last().expect("a path names a member");
     at_path(document, parents).insert(*last, value);
-}
-
-fn version(kind: RecordKind) -> String {
-    str_of(
-        members(committed().0.get(kind).document())
-            .get("version")
-            .expect("a version"),
-    )
-    .to_string()
 }
 
 fn whole(sources: &mut Sources, row: &Value, qualification: &Value) -> String {
@@ -110,11 +101,12 @@ fn whole(sources: &mut Sources, row: &Value, qualification: &Value) -> String {
 fn the_committed_records_check_and_list_their_null_inputs_and_provisional_choices() {
     let (records, log) = committed();
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let qualification = qualification();
-    let found = check(&mut tree.sources(), records, log, &qualification, None)
+    let found = check(&mut sources, records, log, &qualification, None)
         .unwrap_or_else(|refusal| panic!("the committed records check: {refusal}"));
     let frame = records.get(RecordKind::Frame).document();
-    let mut expected = check_frame(&mut tree.sources(), frame, &qualification)
+    let mut expected = check_frame(&mut sources, frame, &qualification)
         .unwrap_or_else(|refusal| panic!("the committed frame checks: {refusal}"));
     let envelope = members(members(frame).get("envelope").expect("an envelope"));
     let mut nulls: Vec<Text> = envelope
@@ -122,15 +114,13 @@ fn the_committed_records_check_and_list_their_null_inputs_and_provisional_choice
         .filter(|(_, value)| matches!(value, Value::Null))
         .map(|(key, _)| text!("the envelope declares no ", key))
         .collect();
-    nulls.push(Text::from(
-        match members(members(frame).get("population").expect("a population")).get("manifest") {
-            Some(Value::Null) => "the frame names no frozen population manifest",
-            _ => {
-                "no check here validates the population manifest's contents against its manifest \
-                 fields"
-            }
-        },
-    ));
+    let manifest = members(members(frame).get("population").expect("a population")).get("manifest");
+    assert!(
+        matches!(manifest, Some(Value::Null)),
+        "the committed frame names a population manifest {manifest:?}, and the tree holds no file \
+         for it"
+    );
+    nulls.push(Text::from("the frame names no frozen population manifest"));
     assert_eq!(expected, nulls);
     let statistics = check_statistics(records.get(RecordKind::Statistics).document())
         .expect("the committed statistics check");
@@ -141,30 +131,46 @@ fn the_committed_records_check_and_list_their_null_inputs_and_provisional_choice
     assert_eq!(found, expected);
 }
 
+fn unit_of(name: &str) -> Value {
+    members(
+        members(
+            members(committed().0.get(RecordKind::Frame).document())
+                .get("fields")
+                .expect("fields"),
+        )
+        .get(name)
+        .expect("the field"),
+    )
+    .get("unit")
+    .expect("a unit")
+    .clone()
+}
+
 #[test]
 fn a_policy_version_that_declares_a_normalization_and_its_unit_checks() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let qualification = qualification();
+    let undeclared = |policy: &mut Value, name: &str| {
+        set(policy, &["outcomes", name, "normalization"], Value::Null);
+        set(policy, &["outcomes", name, "unit"], unit_of(name));
+    };
     let control = |policy: &mut Value| {
         next_version(policy);
-        set(policy, &["outcomes", "rto", "normalization"], Value::Null);
+        undeclared(policy, "first_safe_hit");
+        undeclared(policy, "rto");
     };
     let baseline = open(
         checked(
-            &tree,
+            &mut sources,
             &build(None, None, Some(&control), true),
             &qualification,
         ),
         "a null normalization",
     );
-    assert!(baseline.contains(&"rto declares no normalization".to_owned()));
     let revise = |policy: &mut Value| {
         next_version(policy);
-        set(
-            policy,
-            &["outcomes", "first_safe_hit", "normalization"],
-            Value::Null,
-        );
+        undeclared(policy, "first_safe_hit");
         set(
             policy,
             &["outcomes", "rto", "normalization"],
@@ -174,42 +180,33 @@ fn a_policy_version_that_declares_a_normalization_and_its_unit_checks() {
     };
     let declared = build(None, None, Some(&revise), true);
     let found = open(
-        checked(&tree, &declared, &qualification),
+        checked(&mut sources, &declared, &qualification),
         "a declared normalization",
     );
-    assert!(!found.contains(&"rto declares no normalization".to_owned()));
     assert!(found.contains(&"first_safe_hit declares no normalization".to_owned()));
-    assert_eq!(found, composed(&tree, &declared, &qualification));
+    assert_eq!(
+        found,
+        without(&baseline, &["rto declares no normalization"])
+    );
     let rename = |policy: &mut Value| {
         next_version(policy);
+        set(policy, &["outcomes", "rto", "normalization"], Value::Null);
         set(policy, &["outcomes", "rto", "unit"], text_value("ms"));
     };
     let sentence = refused(
         checked(
-            &tree,
+            &mut sources,
             &build(None, None, Some(&rename), true),
             &qualification,
         ),
         "a renamed unit",
     );
-    let unit = members(
-        members(
-            members(committed().0.get(RecordKind::Frame).document())
-                .get("fields")
-                .expect("fields"),
-        )
-        .get("rto")
-        .expect("rto"),
-    )
-    .get("unit")
-    .expect("a unit")
-    .clone();
     assert_eq!(
         sentence,
         format!(
             "malformed measurement records: outcome rto's unit 'ms' is not its field's {}, yet \
              it names no normalization",
-            repr(&unit)
+            repr(&unit_of("rto"))
         )
     );
 }
@@ -217,6 +214,7 @@ fn a_policy_version_that_declares_a_normalization_and_its_unit_checks() {
 #[test]
 fn each_null_edge_threshold_is_an_open_item() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let revise = |policy: &mut Value| {
         next_version(policy);
         for quantile in ["p50", "p90", "p99"] {
@@ -224,10 +222,11 @@ fn each_null_edge_threshold_is_an_open_item() {
         }
         set(policy, &["request_tail_edge_ms", "p999"], Value::Float(4.0));
         set(policy, &["h", "edge", "p50"], text_value("p90_ms"));
+        set(policy, &["h", "edge", "p999"], text_value("p99_ms"));
     };
     let found = open(
         checked(
-            &tree,
+            &mut sources,
             &build(None, None, Some(&revise), true),
             &qualification(),
         ),
@@ -252,6 +251,33 @@ fn accept(statistics: &mut Value) {
     );
 }
 
+fn provisional(statistics: &mut Value) {
+    set(
+        statistics,
+        &["familywise_alpha", "value"],
+        Value::Float(0.05),
+    );
+    for name in ["familywise_alpha", "power"] {
+        set(statistics, &[name, "status"], text_value("provisional"));
+    }
+}
+
+fn provisional_then(edit: impl Fn(&mut Value)) -> impl Fn(&mut Value) {
+    move |statistics: &mut Value| {
+        provisional(statistics);
+        edit(statistics);
+    }
+}
+
+fn version_of(records: &Records, kind: RecordKind) -> String {
+    str_of(
+        members(records.get(kind).document())
+            .get("version")
+            .expect("a version"),
+    )
+    .to_string()
+}
+
 fn logged(log: &Value, kind: RecordKind, entry: Value) -> Value {
     let mut log = log.clone();
     let Value::Array(entries) = object(&mut log)
@@ -267,43 +293,53 @@ fn logged(log: &Value, kind: RecordKind, entry: Value) -> Value {
 #[test]
 fn accepting_the_provisional_alpha_takes_a_new_logged_version() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let qualification = qualification();
-    let (_, committed_log) = committed();
-    let unlogged_records = build(None, Some(&accept), None, false);
-    let unlogged = refused(
-        checked(&tree, &unlogged_records, &qualification),
+    let (base, base_log) = build(None, Some(&provisional), None, true);
+    let baseline = open(
+        check(&mut sources, &base, &base_log, &qualification, None),
+        "a provisional alpha",
+    );
+    let alpha = baseline
+        .iter()
+        .find(|item| item.starts_with("familywise_alpha"))
+        .cloned()
+        .expect("the provisional alpha is an open item");
+    let (unlogged, _) = build(None, Some(&provisional_then(accept)), None, false);
+    let sentence = refused(
+        check(&mut sources, &unlogged, &base_log, &qualification, None),
         "an unlogged acceptance",
     );
     let before = format!(
         "malformed measurement records: statistics version {} with SHA-256 ",
-        version(RecordKind::Statistics)
+        version_of(&base, RecordKind::Statistics)
     );
-    assert!(unlogged.starts_with(&before), "{unlogged}");
+    assert!(sentence.starts_with(&before), "{sentence}");
     assert!(
-        unlogged[before.len()..].contains(" is not its last logged"),
-        "{unlogged}"
+        sentence[before.len()..].contains(" is not its last logged"),
+        "{sentence}"
     );
     assert_eq!(
-        unlogged,
+        sentence,
         format!(
             "{before}{} is not its last logged revision",
-            unlogged_records.0.get(RecordKind::Statistics).sha256()
+            unlogged.get(RecordKind::Statistics).sha256()
         )
     );
-    let revise = |statistics: &mut Value| {
+    let revise = provisional_then(|statistics: &mut Value| {
         accept(statistics);
         next_version(statistics);
-    };
+    });
     let (records, _) = build(None, Some(&revise), None, true);
     let statistics_pin = pin(&records, RecordKind::Statistics).expect("a pin");
-    let log = logged(committed_log, RecordKind::Statistics, statistics_pin);
+    let log = logged(&base_log, RecordKind::Statistics, statistics_pin);
     let sentence = refused(
-        check(&mut tree.sources(), &records, &log, &qualification, None),
+        check(&mut sources, &records, &log, &qualification, None),
         "a policy behind the statistics",
     );
     let before = format!(
         "malformed measurement records: policy version {} with SHA-256 ",
-        version(RecordKind::Policy)
+        version_of(&base, RecordKind::Policy)
     );
     assert!(sentence.starts_with(&before), "{sentence}");
     assert!(
@@ -318,53 +354,23 @@ fn accepting_the_provisional_alpha_takes_a_new_logged_version() {
         )
     );
     let (records, _) = build(None, Some(&revise), Some(&next_version), true);
-    let mut log = committed_log.clone();
+    let mut log = base_log.clone();
     for kind in [RecordKind::Statistics, RecordKind::Policy] {
         log = logged(&log, kind, pin(&records, kind).expect("a pin"));
     }
     let found = open(
         check(
-            &mut tree.sources(),
+            &mut sources,
             &records,
             &log,
             &qualification,
-            Some(committed_log),
+            Some(&base_log),
         ),
         "an accepted alpha",
     );
-    let provisional = |statistics: &mut Value| {
-        set(
-            statistics,
-            &["familywise_alpha", "value"],
-            Value::Float(0.05),
-        );
-        set(
-            statistics,
-            &["familywise_alpha", "status"],
-            text_value("provisional"),
-        );
-    };
-    let baseline = open(
-        checked(
-            &tree,
-            &build(None, Some(&provisional), None, true),
-            &qualification,
-        ),
-        "a provisional alpha",
-    );
-    assert!(
-        baseline
-            .iter()
-            .any(|item| item.starts_with("familywise_alpha"))
-    );
-    assert!(
-        !found
-            .iter()
-            .any(|item| item.starts_with("familywise_alpha"))
-    );
     let power = str_of(
         members(
-            members(committed().0.get(RecordKind::Statistics).document())
+            members(records.get(RecordKind::Statistics).document())
                 .get("power")
                 .expect("power"),
         )
@@ -374,27 +380,28 @@ fn accepting_the_provisional_alpha_takes_a_new_logged_version() {
     assert!(found.contains(&format!(
         "power {power} is provisional, so every result is discovery, not powered confirmation"
     )));
-    let accepted = (records, log);
-    assert_eq!(found, composed(&tree, &accepted, &qualification));
+    assert_eq!(found, without(&baseline, &[alpha.as_str()]));
 }
 
 #[test]
 fn a_log_that_rewrites_an_earlier_entry_is_refused_against_the_base_log() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let qualification = qualification();
     let (records, log) = committed();
-    let built = build(None, Some(&accept), None, true);
+    let (_, base_log) = build(None, Some(&provisional), None, true);
+    let built = build(None, Some(&provisional_then(accept)), None, true);
     open(
-        checked(&tree, &built, &qualification),
+        checked(&mut sources, &built, &qualification),
         "a relogged acceptance",
     );
     let sentence = refused(
         check(
-            &mut tree.sources(),
+            &mut sources,
             &built.0,
             &built.1,
             &qualification,
-            Some(log),
+            Some(&base_log),
         ),
         "a rewritten entry",
     );
@@ -409,7 +416,7 @@ fn a_log_that_rewrites_an_earlier_entry_is_refused_against_the_base_log() {
     }
     open(
         check(
-            &mut tree.sources(),
+            &mut sources,
             records,
             log,
             &qualification,
@@ -430,30 +437,46 @@ fn each_malformed_record_is_refused_by_its_own_rule() {
         let sentence = whole(&mut sources, row, &qualification);
         searched(row, &sentence);
     }
-    let prefixed = |frame: &mut Value| {
-        let mut source = Object::new();
-        source.insert("kind", text_value("producer"));
-        source.insert("path", text_value(JUDGE));
-        source.insert("symbol", text_value(PREFIXED));
-        set(
-            frame,
-            &["fields", "held_capacity", "sources", "hardware"],
-            Value::Object(source),
-        );
-    };
+    let prefixed = producer_at(JUDGE, PREFIXED);
     open(
         checked(
-            &tree,
+            &mut sources,
             &build(Some(&prefixed), None, None, true),
             &qualification,
         ),
         "the declaration the prefix begins",
     );
+    for line in ["311", "320"] {
+        let row = rows
+            .iter()
+            .find(|row| str_of(members(row).get("line").expect("a line")) == line)
+            .expect("a row of the gated declaration");
+        let edit = &items(&items(members(row).get("frame").expect("a frame edit"))[0])[2];
+        let mut source = members(edit).clone();
+        source.insert("kind", text_value("campaign"));
+        source.insert("computation", text_value("a scratch computation"));
+        let campaign = move |frame: &mut Value| {
+            set(
+                frame,
+                &["fields", "held_capacity", "sources", "hardware"],
+                Value::Object(source.clone()),
+            );
+        };
+        open(
+            checked(
+                &mut sources,
+                &build(Some(&campaign), None, None, true),
+                &qualification,
+            ),
+            &format!("a campaign on the gated declaration of {}", name(row)),
+        );
+    }
 }
 
 #[test]
 fn the_envelope_must_match_the_qualifications_recovery_counts() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let mut qualification = qualification();
     set(&mut qualification, &["recovery", "n_max"], integer(1 << 25));
     let pinned = canonical(&qualification);
@@ -466,7 +489,11 @@ fn the_envelope_must_match_the_qualifications_recovery_counts() {
         );
     };
     let sentence = refused(
-        checked(&tree, &build(Some(&edit), None, None, true), &qualification),
+        checked(
+            &mut sources,
+            &build(Some(&edit), None, None, true),
+            &qualification,
+        ),
         "another n_max",
     );
     let e_max = str_of(
@@ -506,6 +533,7 @@ fn sha256_of(entry: &Object) -> String {
 #[test]
 fn the_log_and_records_refuse_loose_types() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let qualification = qualification();
     let (records, log) = committed();
     let mut integer_digest = log.clone();
@@ -515,13 +543,7 @@ fn the_log_and_records_refuse_loose_types() {
     first.insert("sha256", Value::Integer(digits));
     object(&mut integer_digest).insert("policy", Value::Array(vec![Value::Object(first)]));
     let sentence = refused(
-        check(
-            &mut tree.sources(),
-            records,
-            &integer_digest,
-            &qualification,
-            None,
-        ),
+        check(&mut sources, records, &integer_digest, &qualification, None),
         "an integer digest",
     );
     assert_eq!(
@@ -537,13 +559,7 @@ fn the_log_and_records_refuse_loose_types() {
     );
     object(&mut true_version).insert("frame", Value::Array(vec![Value::Object(first)]));
     let sentence = refused(
-        check(
-            &mut tree.sources(),
-            records,
-            &true_version,
-            &qualification,
-            None,
-        ),
+        check(&mut sources, records, &true_version, &qualification, None),
         "a version of true",
     );
     assert_eq!(
@@ -560,7 +576,7 @@ fn the_log_and_records_refuse_loose_types() {
             Record::of(document, record.sha256().to_owned())
         }));
         let sentence = refused(
-            check(&mut tree.sources(), &edited, log, &qualification, None),
+            check(&mut sources, &edited, log, &qualification, None),
             kind.name(),
         );
         let before = format!(
@@ -576,6 +592,7 @@ fn the_log_and_records_refuse_loose_types() {
 #[test]
 fn a_policy_pin_off_either_record_is_refused() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let qualification = qualification();
     let (_, log) = committed();
     for kind in [RecordKind::Frame, RecordKind::Statistics] {
@@ -594,13 +611,7 @@ fn a_policy_pin_off_either_record_is_refused() {
         *entries.last_mut().expect("a policy entry") =
             pin(&records, RecordKind::Policy).expect("a pin");
         let sentence = refused(
-            check(
-                &mut tree.sources(),
-                &records,
-                &relogged,
-                &qualification,
-                None,
-            ),
+            check(&mut sources, &records, &relogged, &qualification, None),
             kind.name(),
         );
         let committed_pin = pin(&committed().0, kind).expect("a pin");
@@ -615,9 +626,6 @@ fn a_policy_pin_off_either_record_is_refused() {
         );
     }
 }
-
-const POPULATION: &str = "verification/measurement/policy.json";
-const POPULATION_BYTES: &[u8] = b"the case's population\n";
 
 fn manifested(path: &str, sha256: &str, workload: &str) -> impl Fn(&mut Value) {
     let (path, sha256, workload) = (path.to_owned(), sha256.to_owned(), workload.to_owned());
@@ -642,12 +650,13 @@ fn unmanifested(frame: &mut Value) {
 #[test]
 fn a_population_manifest_resolves_to_the_envelopes_workload_digest() {
     let tree = Tree::committed(&[], &[(POPULATION, POPULATION_BYTES)]);
+    let mut sources = tree.sources();
     let qualification = qualification();
     let sha = hexdigest(POPULATION_BYTES);
     let (zeros, ones) = ("0".repeat(64), "1".repeat(64));
     let baseline = open(
         checked(
-            &tree,
+            &mut sources,
             &build(Some(&unmanifested), None, None, true),
             &qualification,
         ),
@@ -663,7 +672,7 @@ fn a_population_manifest_resolves_to_the_envelopes_workload_digest() {
     let matching = manifested(POPULATION, &sha, &sha);
     let found = open(
         checked(
-            &tree,
+            &mut sources,
             &build(Some(&matching), None, None, true),
             &qualification,
         ),
@@ -701,7 +710,11 @@ fn a_population_manifest_resolves_to_the_envelopes_workload_digest() {
         ),
     ] {
         let sentence = refused(
-            checked(&tree, &build(Some(&edit), None, None, true), &qualification),
+            checked(
+                &mut sources,
+                &build(Some(&edit), None, None, true),
+                &qualification,
+            ),
             name,
         );
         assert_eq!(
@@ -710,11 +723,29 @@ fn a_population_manifest_resolves_to_the_envelopes_workload_digest() {
             "{name}"
         );
     }
+    let unworked = |frame: &mut Value| {
+        matching(frame);
+        set(frame, &["envelope", "workload_sha256"], Value::Null);
+    };
+    let sentence = refused(
+        checked(
+            &mut sources,
+            &build(Some(&unworked), None, None, true),
+            &qualification,
+        ),
+        "a null workload digest",
+    );
+    assert_eq!(
+        sentence,
+        "malformed measurement records: the population manifest's digest is not the envelope's \
+         workload_sha256"
+    );
 }
 
 #[test]
 fn a_population_manifest_outside_the_repository_is_refused() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let qualification = qualification();
     let outside = tree
         .root()
@@ -732,7 +763,11 @@ fn a_population_manifest_outside_the_repository_is_refused() {
     ] {
         let edit = manifested(&path, &sha, &sha);
         let sentence = refused(
-            checked(&tree, &build(Some(&edit), None, None, true), &qualification),
+            checked(
+                &mut sources,
+                &build(Some(&edit), None, None, true),
+                &qualification,
+            ),
             &path,
         );
         let before = "malformed measurement records: the population manifest ";
@@ -751,11 +786,12 @@ fn a_population_manifest_outside_the_repository_is_refused() {
 #[test]
 fn an_absent_population_manifest_is_refused_with_its_reason() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let sha = "0".repeat(64);
     let edit = manifested("population/absent.json", &sha, &sha);
     let sentence = refused(
         checked(
-            &tree,
+            &mut sources,
             &build(Some(&edit), None, None, true),
             &qualification(),
         ),
@@ -770,10 +806,11 @@ fn an_absent_population_manifest_is_refused_with_its_reason() {
 #[test]
 fn the_population_item_takes_its_form_from_the_manifest() {
     let tree = Tree::committed(&[], &[(POPULATION, POPULATION_BYTES)]);
+    let mut sources = tree.sources();
     let qualification = qualification();
-    let frame_items = |built: &(Records, Value)| {
+    let mut frame_items = |built: &(Records, Value)| {
         let found = check_frame(
-            &mut tree.sources(),
+            &mut sources,
             built.0.get(RecordKind::Frame).document(),
             &qualification,
         );
@@ -810,10 +847,10 @@ fn the_comparison_definition_is_refused_off_its_rules() {
 #[test]
 fn the_policy_owner_inputs_take_their_shapes_and_list_as_open_items() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let qualification = qualification();
     let rows = rows("owner_inputs");
     assert_eq!(rows.len(), 2);
-    let mut sources = tree.sources();
     for row in rows {
         let sentence = whole(&mut sources, row, &qualification);
         searched(row, &sentence);
@@ -827,7 +864,7 @@ fn the_policy_owner_inputs_take_their_shapes_and_list_as_open_items() {
     };
     let baseline = open(
         checked(
-            &tree,
+            &mut sources,
             &build(None, None, Some(&unowned), true),
             &qualification,
         ),
@@ -836,13 +873,27 @@ fn the_policy_owner_inputs_take_their_shapes_and_list_as_open_items() {
     for word in ["foreground reservation", "campaign authority"] {
         assert!(baseline.iter().any(|item| item.contains(word)), "{word}");
     }
-    let scored = scored(None, &["warm-takeover/idle"]);
+    let scored_records = scored(None, &["warm-takeover/idle"]);
     let found = open(
-        checked(&tree, &scored, &qualification),
+        checked(&mut sources, &scored_records, &qualification),
         "the scored records",
     );
     assert!(!found.iter().any(owned), "{found:?}");
-    assert_eq!(found, composed(&tree, &scored, &qualification));
+    let control = open(
+        checked(
+            &mut sources,
+            &scored(Some(&unowned), &["warm-takeover/idle"]),
+            &qualification,
+        ),
+        "the scored records without owner inputs",
+    );
+    let notices: Vec<&str> = control
+        .iter()
+        .filter(|item| owned(item))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(notices.len(), 2, "{control:?}");
+    assert_eq!(found, without(&control, &notices));
 }
 
 #[test]
@@ -853,10 +904,13 @@ fn the_four_checks_refuse_in_their_order() {
     let rows = rows("order");
     assert_eq!(rows.len(), 8);
     assert_eq!(name(&rows[0]), "the log alone");
+    assert_eq!(name(&rows[1]), "the frame alone");
     assert_eq!(name(&rows[2]), "the statistics alone");
     let replies = tree.unread();
     assert!(!replies.is_empty());
     whole(&mut sources, &rows[0], &qualification);
+    assert_eq!(tree.unread(), replies);
+    whole(&mut sources, &rows[1], &qualification);
     assert_eq!(tree.unread(), replies);
     whole(&mut sources, &rows[2], &qualification);
     assert_eq!(tree.unread(), Vec::<String>::new());
@@ -871,7 +925,7 @@ fn the_earlier_of_two_failing_conditions_words_the_refusal() {
     let mut sources = tree.sources();
     let qualification = qualification();
     let rows = rows("precedence");
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 13);
     for row in rows {
         whole(&mut sources, row, &qualification);
     }
@@ -885,7 +939,7 @@ fn each_condition_of_a_term_and_of_the_frame_refuses_alone() {
     let rows = rows("conditions");
     assert_eq!(rows.len(), 40);
     open(
-        checked(&tree, committed(), &qualification),
+        checked(&mut sources, committed(), &qualification),
         "the committed records",
     );
     for row in rows {
@@ -896,16 +950,17 @@ fn each_condition_of_a_term_and_of_the_frame_refuses_alone() {
 #[test]
 fn a_qualification_without_a_recovery_object_is_a_fault() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let mut without = qualification();
     object(&mut without).remove("recovery");
     let mut listed = qualification();
     set(&mut listed, &["recovery"], Value::Array(Vec::new()));
     for (name, qualification) in [
-        ("no recovery", without),
+        ("no recovery", without.clone()),
         ("a recovery that is a list", listed),
         ("a qualification that is null", Value::Null),
     ] {
-        let found = checked(&tree, committed(), &qualification);
+        let found = checked(&mut sources, committed(), &qualification);
         let refusal = found.expect_err(name);
         assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
         assert_eq!(
@@ -913,88 +968,72 @@ fn a_qualification_without_a_recovery_object_is_a_fault() {
             "the qualification holds no object under recovery"
         );
     }
-}
-
-/// `unique_anchor` returns the section, term, evidence kind, path and symbol of the first source in
-/// check order whose path and symbol no other source names, at a path that anchors another symbol.
-fn unique_anchor(frame: &Value) -> (String, Text, Text, String, String) {
-    let anchored = anchors(frame);
-    let mut named = Vec::new();
-    for section in ["fields", "stages", "calibration"] {
-        for (term, body) in members(members(frame).get(section).expect("a section")).iter() {
-            for (kind, source) in members(members(body).get("sources").expect("sources")).iter() {
-                let Value::Object(source) = source else {
-                    continue;
-                };
-                if let (Some(Value::String(path)), Some(Value::String(symbol))) =
-                    (source.get("path"), source.get("symbol"))
-                {
-                    let pair = (path.to_string(), symbol.to_string());
-                    named.push((section.to_owned(), term.clone(), kind.clone(), pair));
-                }
-            }
-        }
-    }
-    let (section, term, kind, (path, symbol)) = named
-        .iter()
-        .find(|(_, _, _, pair)| {
-            named
-                .iter()
-                .filter(|(_, _, _, other)| other == pair)
-                .count()
-                == 1
-                && anchored
-                    .iter()
-                    .any(|(at, symbols)| *at == pair.0 && symbols.len() > 1)
-        })
-        .cloned()
-        .expect("a source of a unique path and symbol at a path of several symbols");
-    (section, term, kind, path, symbol)
+    let off_type = |frame: &mut Value| set(frame, &["envelope", "iops"], text_value("fast"));
+    let refusal = checked(
+        &mut sources,
+        &build(Some(&off_type), None, None, true),
+        &without,
+    )
+    .expect_err("an off-type envelope value behind no recovery");
+    assert_eq!(refusal.kind(), Kind::Fault, "{refusal}");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        "the qualification holds no object under recovery"
+    );
 }
 
 #[test]
 fn the_committed_records_pass_on_the_trees_declarations_alone() {
     let qualification = qualification();
     let frame = committed().0.get(RecordKind::Frame).document();
-    let (section, term, kind, path, symbol) = unique_anchor(frame);
-    let mut unanchored = frame.clone();
-    let (term_name, kind_name) = (term.to_string(), kind.to_string());
-    set(
-        &mut unanchored,
-        &[&section, &term_name, "sources", &kind_name],
-        text_value("unanchored"),
-    );
-    let tree = Tree::new(&unanchored, &[], &[]);
-    let sentence = refused(
-        checked(&tree, committed(), &qualification),
-        "an unanchored tree",
-    );
-    assert_eq!(
-        sentence,
-        format!(
-            "malformed measurement records: {term} {kind} source: {path} declares no {} outside \
-             docstrings and test items",
-            Text::from(symbol.as_str()).repr()
-        )
-    );
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let paths = anchors(frame).len();
     assert!(paths > 0);
     assert_eq!(tree.unread().len(), paths);
     open(
-        checked(&tree, committed(), &qualification),
+        checked(&mut sources, committed(), &qualification),
         "the committed tree",
     );
     assert_eq!(tree.unread(), Vec::<String>::new());
+    let planted = producer_at(REPORT, "pub struct PlantedProbe");
+    let unplanted = producer_at(REPORT, "pub struct UnplantedProbe");
+    let mut probed = frame.clone();
+    planted(&mut probed);
+    let tree = Tree::new(&probed, &[], &[]);
+    let mut sources = tree.sources();
+    open(
+        checked(
+            &mut sources,
+            &build(Some(&planted), None, None, true),
+            &qualification,
+        ),
+        "the planted probe",
+    );
+    let sentence = refused(
+        checked(
+            &mut sources,
+            &build(Some(&unplanted), None, None, true),
+            &qualification,
+        ),
+        "a probe the tree does not declare",
+    );
+    assert_eq!(
+        sentence,
+        format!(
+            "malformed measurement records: held_capacity hardware source: {REPORT} declares no \
+             'pub struct UnplantedProbe' outside docstrings and test items"
+        )
+    );
 }
 
 #[test]
 fn each_part_of_a_compound_condition_refuses_alone() {
-    let tree = Tree::committed(&[], &[]);
+    let tree = Tree::committed(&[], &[(POPULATION, POPULATION_BYTES)]);
     let mut sources = tree.sources();
     let qualification = qualification();
     let rows = rows("parts");
-    assert_eq!(rows.len(), 64);
+    assert_eq!(rows.len(), 76);
     for row in rows {
         whole(&mut sources, row, &qualification);
     }
@@ -1006,7 +1045,7 @@ fn keys_compared_as_a_set_pass_in_another_order() {
     let mut sources = tree.sources();
     let qualification = qualification();
     let baseline = open(
-        checked(&tree, committed(), &qualification),
+        checked(&mut sources, committed(), &qualification),
         "the committed records",
     );
     let rows = rows("reordered");
@@ -1052,64 +1091,107 @@ fn enveloped(n_max: Value, pinned: &str) -> (Records, Value) {
 #[test]
 fn the_pair_of_n_max_and_e_max_compares_as_python_compares_two_tuples() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let e_max = integer(1 << 28);
     let differ = "malformed measurement records: the envelope's n_max and e_max differ from the \
                   qualification's ";
     let (qualification, pinned) = recovered(Some(Value::Null), Some(integer(1 << 27)));
     let sentence = refused(
-        checked(&tree, &enveloped(Value::Null, &pinned), &qualification),
+        checked(
+            &mut sources,
+            &enveloped(Value::Null, &pinned),
+            &qualification,
+        ),
         "another e_max",
     );
     assert_eq!(sentence, format!("{differ}None and 134217728"));
     let (qualification, pinned) = recovered(Some(Value::Null), None);
     let sentence = refused(
-        checked(&tree, &enveloped(Value::Null, &pinned), &qualification),
+        checked(
+            &mut sources,
+            &enveloped(Value::Null, &pinned),
+            &qualification,
+        ),
         "an absent e_max",
     );
     assert_eq!(sentence, format!("{differ}None and None"));
     let (qualification, pinned) = recovered(Some(text_value("x")), Some(text_value("y")));
     let sentence = refused(
-        checked(&tree, &enveloped(Value::Null, &pinned), &qualification),
+        checked(
+            &mut sources,
+            &enveloped(Value::Null, &pinned),
+            &qualification,
+        ),
         "two texts",
     );
     assert_eq!(sentence, format!("{differ}x and y"));
     let (qualification, pinned) = recovered(None, Some(e_max.clone()));
     let sentence = refused(
-        checked(&tree, &enveloped(integer(1 << 24), &pinned), &qualification),
+        checked(
+            &mut sources,
+            &enveloped(integer(1 << 24), &pinned),
+            &qualification,
+        ),
         "an absent n_max",
     );
     assert_eq!(sentence, format!("{differ}None and 268435456"));
     let (qualification, pinned) = recovered(Some(Value::Float(16_777_216.0)), Some(e_max.clone()));
     let found = open(
-        checked(&tree, &enveloped(integer(1 << 24), &pinned), &qualification),
+        checked(
+            &mut sources,
+            &enveloped(integer(1 << 24), &pinned),
+            &qualification,
+        ),
         "an integer against its float",
     );
     let unset = "the envelope declares no n_max".to_owned();
     let (qualification, pinned) = recovered(Some(Value::Null), Some(e_max.clone()));
     let baseline = open(
-        checked(&tree, &enveloped(Value::Null, &pinned), &qualification),
+        checked(
+            &mut sources,
+            &enveloped(Value::Null, &pinned),
+            &qualification,
+        ),
         "a null n_max on both sides",
     );
     assert!(baseline.contains(&unset));
     let (qualification, pinned) = recovered(Some(Value::Null), Some(Value::Float(268_435_456.0)));
     let floated = open(
-        checked(&tree, &enveloped(Value::Null, &pinned), &qualification),
+        checked(
+            &mut sources,
+            &enveloped(Value::Null, &pinned),
+            &qualification,
+        ),
         "an integer e_max against its float",
     );
     assert_eq!(floated, baseline);
     let (qualification, pinned) = recovered(None, Some(e_max.clone()));
     let absent = open(
-        checked(&tree, &enveloped(Value::Null, &pinned), &qualification),
+        checked(
+            &mut sources,
+            &enveloped(Value::Null, &pinned),
+            &qualification,
+        ),
         "an absent n_max against a null",
     );
     assert_eq!(absent, baseline);
     let wanted: Vec<String> = baseline.into_iter().filter(|item| *item != unset).collect();
     assert_eq!(found, wanted);
+    let (qualification, pinned) = recovered(Some(integer(1 << 24)), Some(e_max.clone()));
+    let sentence = refused(
+        checked(
+            &mut sources,
+            &enveloped(Value::Null, &pinned),
+            &qualification,
+        ),
+        "a null n_max against an integer",
+    );
+    assert_eq!(sentence, format!("{differ}16777216 and 268435456"));
     let off_type = "malformed measurement records: envelope values ['n_max'] are off their types";
     let (qualification, pinned) = recovered(Some(integer(1 << 24)), Some(e_max.clone()));
     let sentence = refused(
         checked(
-            &tree,
+            &mut sources,
             &enveloped(Value::Float(16_777_216.0), &pinned),
             &qualification,
         ),
@@ -1119,7 +1201,7 @@ fn the_pair_of_n_max_and_e_max_compares_as_python_compares_two_tuples() {
     let (qualification, pinned) = recovered(Some(Value::Float(f64::NAN)), Some(e_max));
     let sentence = refused(
         checked(
-            &tree,
+            &mut sources,
             &enveloped(Value::Float(f64::NAN), &pinned),
             &qualification,
         ),
@@ -1131,28 +1213,28 @@ fn the_pair_of_n_max_and_e_max_compares_as_python_compares_two_tuples() {
 #[test]
 fn a_refusal_ahead_of_the_recovery_read_stands_before_the_fault() {
     let tree = Tree::committed(&[], &[]);
+    let mut sources = tree.sources();
     let edit = |frame: &mut Value| set(frame, &["envelope", "e_max"], integer(1 << 27));
+    let replies = tree.unread();
+    assert!(!replies.is_empty());
     let sentence = refused(
-        checked(&tree, &build(Some(&edit), None, None, true), &Value::Null),
+        checked(
+            &mut sources,
+            &build(Some(&edit), None, None, true),
+            &Value::Null,
+        ),
         "an e_max off ahead of a null qualification",
     );
     assert_eq!(
         sentence,
         "malformed measurement records: e_max 134217728 is not 2^28 extent rows"
     );
+    assert_eq!(tree.unread(), replies);
 }
 
 fn anchored_at(path: &str) -> Value {
     let mut frame = committed().0.get(RecordKind::Frame).document().clone();
-    let mut source = Object::new();
-    source.insert("kind", text_value("producer"));
-    source.insert("path", text_value(path));
-    source.insert("symbol", text_value("pub held_units"));
-    set(
-        &mut frame,
-        &["fields", "held_capacity", "sources", "hardware"],
-        Value::Object(source),
-    );
+    producer_at(path, "pub held_units")(&mut frame);
     frame
 }
 
