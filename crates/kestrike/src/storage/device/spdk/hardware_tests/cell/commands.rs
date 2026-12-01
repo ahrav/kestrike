@@ -197,7 +197,6 @@ pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>, no_iommu: 
     }
 }
 
-/// The owner removes the custody mark behind a proven stop, on a host with no IOMMU, where `start` wrote it.
 fn custody_cleared(dir: &Path) {
     if !no_iommu_allowed() {
         return;
