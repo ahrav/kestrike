@@ -2,10 +2,10 @@
 //! of at most [`READ_LIMIT`] bytes, with at most [`TREE_ENTRIES`] entries and directories at most
 //! [`TREE_DEPTH`] levels below the root, and refuses any other root or tree with one sentence.
 //!
-//! The walk reads each listing and each status by path, every status without following a link. It lists
-//! one directory at a time, takes at most one entry past the budget left and drops the listing before it
-//! reads the status of any entry. Because the walk resolves paths by name, the caller keeps the tree
-//! unchanged from the walk's start to the end of the caller's own reads.
+//! The walk reads each listing and each status by path, every status without following a link at the
+//! path's last component. It lists one directory at a time, takes at most one entry past the budget left
+//! and drops the listing before it reads the status of any entry. Because the walk resolves paths by
+//! name, the caller keeps the tree unchanged from the walk's start to the end of the caller's own reads.
 
 use std::ffi::OsString;
 use std::fs;
@@ -35,6 +35,17 @@ type Names<'l> = Box<dyn Iterator<Item = io::Result<OsString>> + 'l>;
 /// by its path below the root, joined by `/` and written by [`Text::repr`], and gives a failed call by
 /// the system's text of the error.
 ///
+/// The walk normalizes `root` with [`Form::Path`]: empty and `.` components and a trailing slash drop
+/// before the walk checks the root's status, so the walk rejects a symlink root even with `/` or `/.`
+/// behind it, and an empty root names `.`, the working directory. The path lookup resolves a link in a
+/// component before the root's last one; the walk checks the root's last component and every entry
+/// below it without following a link.
+///
+/// The caller keeps every other writer out of the tree from the call to the end of the caller's own
+/// reads, because the walk looks up each entry by name and judges the entry as it then stands. The walk
+/// bounds the count of entries, the depth and the size of each regular file; the caller bounds the
+/// bytes of the whole tree and the time a listing takes.
+///
 /// # Errors
 ///
 /// `plain_tree` returns [`Refusal::fault`] `<what> names a path that holds a NUL byte` before any read
@@ -46,7 +57,15 @@ type Names<'l> = Box<dyn Iterator<Item = io::Result<OsString>> + 'l>;
 /// <TREE_DEPTH> levels`, before that directory is listed; `<what> holds <name>, a symbolic link or
 /// special file`; and `<what> holds <name>, which exceeds <READ_LIMIT> bytes`.
 pub fn plain_tree(root: &Path, what: &Text) -> Result<(), Refusal> {
-    walk(root, what, TREE_ENTRIES, TREE_DEPTH, &system)
+    bounded(root, what, &system)
+}
+
+fn bounded<'l>(
+    root: &Path,
+    what: &Text,
+    listing: &dyn Fn(&Path) -> io::Result<Names<'l>>,
+) -> Result<(), Refusal> {
+    walk(root, what, TREE_ENTRIES, TREE_DEPTH, listing)
 }
 
 fn system<'l>(directory: &Path) -> io::Result<Names<'l>> {
@@ -70,33 +89,29 @@ fn walk<'l>(
             " names a path that holds a NUL byte"
         )));
     }
+    let refused = |tail: Text| Refusal::refused(text!(what, tail));
     let root = spelled(root, Form::Path);
     match fs::symlink_metadata(&root) {
         Ok(status) if status.is_dir() => {}
-        Ok(_) => {
-            return Err(Refusal::refused(text!(
-                what,
-                " is a symbolic link or no directory"
-            )));
-        }
-        Err(error) => {
-            return Err(Refusal::refused(text!(
-                what,
-                " cannot be read: ",
-                strerror(&error)
-            )));
-        }
+        Ok(_) => return Err(refused(text!(" is a symbolic link or no directory"))),
+        Err(error) => return Err(refused(text!(" cannot be read: ", strerror(&error)))),
     }
-    let mut pending = vec![(root, PathBuf::new(), 0_u64)];
+    let mut pending = vec![(PathBuf::new(), 0_u64)];
     let mut entries = 0_u64;
-    while let Some((directory, below, depth)) = pending.pop() {
+    while let Some((below, depth)) = pending.pop() {
+        let directory = if below.as_os_str().is_empty() {
+            root.clone()
+        } else if root.as_os_str() == "." {
+            below.clone()
+        } else {
+            root.join(&below)
+        };
         let most =
             usize::try_from(budget.saturating_sub(entries).saturating_add(1)).unwrap_or(usize::MAX);
         let names = listing(&directory)
             .and_then(|names| names.take(most).collect::<io::Result<Vec<_>>>())
             .map_err(|error| {
-                Refusal::refused(text!(
-                    what,
+                refused(text!(
                     " holds a directory that cannot be listed: ",
                     strerror(&error)
                 ))
@@ -104,49 +119,32 @@ fn walk<'l>(
         for name in names {
             entries = entries.saturating_add(1);
             if entries > budget {
-                return Err(Refusal::refused(text!(
-                    what,
+                return Err(refused(text!(
                     " holds more than ",
                     budget.to_string(),
                     " entries"
                 )));
             }
-            let path = directory.join(&name);
-            let named = || Text::from_os(below.join(&name).as_os_str()).repr();
-            let status = fs::symlink_metadata(&path).map_err(|error| {
-                Refusal::refused(text!(
-                    what,
-                    " holds ",
-                    named(),
-                    ", whose type cannot be read: ",
-                    strerror(&error)
-                ))
-            })?;
+            let held = |tail: Text| {
+                let named = Text::from_os(below.join(&name).as_os_str()).repr();
+                refused(text!(" holds ", named, tail))
+            };
+            let status = fs::symlink_metadata(directory.join(&name))
+                .map_err(|error| held(text!(", whose type cannot be read: ", strerror(&error))))?;
             if status.is_dir() {
                 let level = depth.saturating_add(1);
                 if level > deepest {
-                    return Err(Refusal::refused(text!(
-                        what,
-                        " holds ",
-                        named(),
+                    return Err(held(text!(
                         ", deeper than ",
                         deepest.to_string(),
                         " levels"
                     )));
                 }
-                pending.push((path, below.join(&name), level));
+                pending.push((below.join(&name), level));
             } else if !status.is_file() {
-                return Err(Refusal::refused(text!(
-                    what,
-                    " holds ",
-                    named(),
-                    ", a symbolic link or special file"
-                )));
+                return Err(held(text!(", a symbolic link or special file")));
             } else if status.len() > READ_LIMIT {
-                return Err(Refusal::refused(text!(
-                    what,
-                    " holds ",
-                    named(),
+                return Err(held(text!(
                     ", which exceeds ",
                     READ_LIMIT.to_string(),
                     " bytes"
