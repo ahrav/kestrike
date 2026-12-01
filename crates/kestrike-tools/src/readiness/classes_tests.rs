@@ -317,8 +317,17 @@ fn control(site: &Value) -> &'static Value {
     )
 }
 
-fn inputs_of(row: &Value) -> [Option<&Value>; 5] {
-    ["record", "files", "acceptance", "packages", "gamedays"].map(|key| member(row, key))
+fn inputs_of(row: &Value) -> [Option<&Value>; 7] {
+    [
+        "record",
+        "files",
+        "acceptance",
+        "packages",
+        "gamedays",
+        "fis",
+        "catalog",
+    ]
+    .map(|key| member(row, key))
 }
 
 #[test]
@@ -481,9 +490,23 @@ fn of_two_rules_broken_the_one_the_script_checks_first_refuses() {
 #[test]
 fn a_list_in_a_sentence_keeps_the_order_the_script_writes() {
     let rows = rows_with("listed");
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 7);
     for row in rows {
-        checked(row).expect_err("a row of two listed names refuses");
+        let refusal = checked(row).expect_err("a row of two listed names refuses");
+        assert!(
+            refusal.sentence().to_string().contains("', '"),
+            "{}",
+            name(row)
+        );
+    }
+}
+
+#[test]
+fn the_sources_and_the_kinds_of_a_row_are_walked_in_document_order() {
+    let rows = rows_with("walked");
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        checked(row).expect_err("the first malformed member refuses");
     }
 }
 
