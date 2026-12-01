@@ -1,0 +1,88 @@
+Check that each action of an enrolled TLA+ model names its code site or a declared abstraction.
+
+Usage:
+  model-links check [--root DIR]
+
+The registry is `verification/models/links.json` under the tree root. `DIR` names the root; without
+it the root is the checkout the tool runs from. The root is resolved with each link followed and a
+missing part kept as written. The registry's `models` list enrolls each model by repository path with
+the row kinds it enrolls; `action` is the one kind. Its `rows` list maps one item of one enrolled
+model per row, keyed by `model`, `kind` and `name`. A row holds either `anchors`, a non-empty list of
+`{path, quote, digest?}`, or `abstraction`, the stated reason the action has no code site, and a
+`note` with the reviewer's reasoning.
+
+`check` refuses, with exit 2 and one line per breach naming the row or the action:
+- an enrolled model whose path is other than `tla/<file>`, the directory `tla/check.py` reads its
+  models from, or that resolves outside the tree root, and a model that defines no `Next`;
+- an action set that differs from the union of `Case.coverage` over the cases of `tla/check.py`
+  whose `target` is the model and that are expected to complete. The action set is every name the
+  model defines at column 0 with `==`, read by the runner's `definitions`, that the body of `Next`
+  names once comments, string literals and the bound part of each `\E` or `\A` quantifier are
+  removed, `Next` itself excluded. A bound runs from the quantifier through the first `:` outside
+  `()`, `[]`, `{}` and `<<>>`, and a bound that reaches the end of `Next` first is refused;
+- a disjunct of that body, a piece between two disjunction operators (`\/`, `\lor` or `∨`), that
+  holds more than brackets and either names no definition or takes a step of its own with a prime
+  or `UNCHANGED`. A `\/` inside a guard also splits, so such a guard belongs in a named definition.
+  A disjunct that names a definition and takes no step of its own passes whatever its branches, so
+  a definition named only as a guard enters the action set; the TLC lane's coverage rule
+  (`uncovered` in `tla/check.py`) then fails its completing cases, which report no step of that
+  name;
+- an action without a row, a row for a name that is no action, a model that is not enrolled or a
+  kind the model does not enroll, two rows for one name, and a row with both or neither of an anchor
+  list and an abstraction text;
+- an anchor whose path is other than a tree-relative path spelled without `.`, `..` or empty parts,
+  or is no file of the tree, or whose quote occurs other than once in it. A path ending in `.rs` is
+  a Rust file, read as rustc reads it, with each CRLF as LF, and counted with its comments blanked by
+  `code_text` of `scripts/judge-verus.py`, so a quote that occurs only in a comment is absent and a
+  doc comment that repeats a header is not a second place. An occurrence in a Rust file that lies
+  wholly inside one string or character literal, after the literal's first character, is not
+  counted either (`masked_literals` of the same judge blanks that text), so a quote found only in a
+  message string is absent and a string that repeats a header is not a second place. An occurrence
+  that holds a literal's first character, as a quoted whole literal does, or any code beside a
+  literal is counted;
+- a digest on an anchor whose path names no `.rs` file;
+- a digest on a quote that is followed by no item body of its own. A digested quote ends before its
+  item's body `{`: its own braces balance, as a match-arm pattern's do, and it closes no brace or
+  bracket it did not open, and ends with no closed block. Bracket depth counts `(` and `[` from the
+  quote's first character. The check refuses a breach of those rules; a `;` or `}` at bracket depth
+  zero, a second match-arm `=>`, or a `)` or `]` the quote did not open between the quote and the
+  first `{` after it; a first `{` inside brackets; no `{` at all; braces that never balance; and a
+  span whose closing brace is followed by `=>`, as a braced pattern or guard is, or by `else`, `.` or
+  `?`, which continue the expression;
+- a digest other than the item digest, printed beside the row and the anchor. The item is the
+  comment-blanked text from the quote's first character through the brace that closes the first `{`
+  after the quote, with braces inside string and character literals skipped (`masked_literals` of
+  the same judge) and each run of white space collapsed to one space. Its digest is the SHA-256 of
+  that text's UTF-8 bytes. A move of the item inside its file, an edit inside a comment and a change
+  to the white space between tokens already apart keep the digest. White space or a comment between
+  two tokens that touched, and a formatter re-wrap that adds or removes a token such as a trailing
+  comma, change it. White space inside the quoted text is matched exactly, so a re-wrap there makes
+  the quote absent, and runs of white space inside string literals collapse as well. Text before the
+  quote, such as an attribute or an earlier match arm's guard, and the bodies of the functions the
+  item calls lie outside the digest. The span rule reads text, not Rust syntax: angle brackets are
+  not counted, so a brace in a const generic argument before the body opens the span early; an
+  expression that continues after a block with an operator such as `as` or `+` ends the span at that
+  block; and an enum variant quote followed by a struct variant spans into it.
+
+These end the check with exit 2 and one line: a root that cannot be resolved; a registry that cannot
+be read or does not match this shape; a registry that does not enroll `tla/Lifecycle.tla` for action
+rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
+comment that never closes; a failed load of the runner or the judge; a runner or judge whose
+functions raise or exit; a `python3` that cannot be started or fails; and a start with SIGCHLD
+ignored. Model and anchor paths must resolve inside the tree root. The registry, `tla/check.py` and
+`scripts/judge-verus.py` are trusted inputs, read and executed at their fixed paths under the root
+by one `python3 -I -B` child found on `PATH`, and the judge loads `scripts/judge-rc11.py` beside
+its own resolved file. The check uses no network, evidence directory or clock.
+
+A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
+check goes to standard error behind `model-links: `. A write to either stream that fails ends the
+tool with exit 120. At SIGINT, SIGTERM or SIGHUP the tool stops the child before its next request,
+reaps it, prints no line and exits 128 plus the signal's number.
+
+A pass shows that at the checked tree every action of every enrolled model has one row, every quote
+names one place, every digest equals the one recorded in its row and each action set equals the
+runner's coverage. That is a reviewed mapping only when the person who recorded each digest read
+the item and the row. A digest can be pasted without reading the item, and no check enforces the
+reading. Whether a pairing is right and whether a model matches or refines the code stay outside the
+check, which validates no trace. No performance threshold applies beyond the time limit of the job
+that runs the check.

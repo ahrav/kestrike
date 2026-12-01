@@ -450,7 +450,10 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
         kestrike_tools::hook::ORDER
             .iter()
             .all(|other| other.tools_target
-                == matches!(other.check, Check::HostStop | Check::Gameday))
+                == matches!(
+                    other.check,
+                    Check::HostStop | Check::Gameday | Check::LinksSelfTest
+                ))
     );
     let own = [
         "crates/kestrike-tools/src/host_stop/launch.rs",

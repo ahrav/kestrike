@@ -79,15 +79,18 @@ block device.
   [the pre-push checks](docs/agents/ci.md#pre-push-checks).
 - Before pushing a change to `verification/models/links.json`, a model it
   enrolls, a file one of its rows names, `tla/check.py`,
-  `scripts/judge-verus.py`, `scripts/judge-rc11.py`, `scripts/model-links.py`
-  or `scripts/test-model-links.py`, run `python3 scripts/model-links.py check`.
-  After a change to a script in that list, also run
-  `python3 scripts/test-model-links.py`. The pre-push hook runs both on the
-  pushed commits; in a clone without the hook, run them yourself. When the
-  check reports a changed item, read the item and the row, update the row when
-  the pairing changed, and only then record the digest it prints. Before you
-  cite a pass as evidence, read the header of `scripts/model-links.py`, which
-  states what a pass shows and what it leaves unchecked.
+  `scripts/judge-verus.py` or `scripts/judge-rc11.py`, run
+  `bash scripts/tool.sh model-links check`. After a change to the links module
+  under `crates/kestrike-tools/src/links/`, its unit cases, the tool root
+  `crates/kestrike-tools/src/tools/model_links/` or the cases under
+  `crates/kestrike-tools/tests/links/` and `crates/kestrike-tools/tests/model_links/`,
+  run `cargo test -p kestrike-tools --lib --test tools -- links:: model_links::`.
+  The pre-push hook runs both on the pushed tips that need them; in a clone
+  without the hook, run them yourself. When the check reports a changed item,
+  read the item and the row, update the row when the pairing changed, and only
+  then record the digest it prints. Before you cite a pass as evidence, read
+  `bash scripts/tool.sh model-links -h`, which states what a pass shows and what
+  it leaves unchecked.
 - Before pushing a change to the game-day judge's Rust modules under
   `crates/kestrike-tools/src/gameday/`, its tool root, its cases, a file under
   `scripts/gameday-fixtures/` or another file they read

@@ -1284,3 +1284,134 @@ fn the_places_of_a_quote_overlap_reach_the_last_code_point_and_stop_at_a_longer_
     );
     assert_eq!(super::anchor::places(&code, &masked, &points("\"ok")), [4]);
 }
+
+/// The judge of the cases under the host's interpreter: it requires the runner to have finished loading,
+/// marks its own load beside its file, reads a cited file with a strict UTF-8 reader and returns that
+/// text unchanged from both `code_text` and `masked_literals`.
+const HOST_JUDGE: &str = "import sys\n\
+     if not getattr(sys.modules['model_links_runner'], 'LOADED', False):\n\
+     \x20   raise RuntimeError('the runner is not loaded')\n\
+     open(__file__ + '.ran', 'w').close()\n\
+     def source_text(path):\n\
+     \x20   with open(path, encoding='utf-8') as file:\n\
+     \x20       return file.read()\n\
+     def code_text(text, cited):\n\
+     \x20   return text\n\
+     def masked_literals(code):\n\
+     \x20   return code\n";
+
+/// `definitions` raises `RuntimeError` for `raise`; otherwise it returns entries for `Next` and `A`, with
+/// the body of `Next` naming `A`. The runner sets `LOADED` as its last statement.
+const HOST_RUNNER: &str = "import re\n\
+     IDENTIFIER = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')\n\
+     def definitions(text):\n\
+     \x20   if text == 'raise':\n\
+     \x20       raise RuntimeError('the request as it stands')\n\
+     \x20   return {'Next': (0, 0, 'A'), 'A': (0, 0, '')}\n\
+     LOADED = True\n";
+
+/// A root whose question runs under the host's `python3`: `bin`, the whole `PATH`, holds a `python3`
+/// that changes into `here` and becomes `/usr/bin/python3`, and `root` holds the runner and the judge the
+/// case writes. `Host::new` panics unless `/usr/bin/python3` is a file.
+struct Host {
+    scratch: Scratch,
+    env: Environ,
+}
+
+impl Host {
+    fn new(label: &str, runner: &str) -> Self {
+        assert!(
+            std::path::Path::new("/usr/bin/python3").is_file(),
+            "the case runs the question under /usr/bin/python3, which this host lacks"
+        );
+        let scratch = Scratch::new(label);
+        for dir in ["bin", "here", "root", "root/tla", "root/scripts"] {
+            fs::create_dir(scratch.0.join(dir)).expect("a directory of the case is made");
+        }
+        let here = scratch.0.join("here");
+        let here = here.to_str().expect("the scratch path is text");
+        assert!(!here.contains('\''), "{here} is quoted whole");
+        crate::fixtures::tests::script(
+            &scratch.0.join("bin/python3"),
+            &format!("#!/bin/sh\ncd '{here}' && exec /usr/bin/python3 \"$@\"\n"),
+        );
+        fs::write(scratch.0.join("root/tla/check.py"), runner).expect("the runner is written");
+        fs::write(scratch.0.join("root/scripts/judge-verus.py"), HOST_JUDGE)
+            .expect("the judge is written");
+        let env = vec![("PATH".into(), single_path(&scratch.0.join("bin")))];
+        Self { scratch, env }
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.scratch.0.join("root")
+    }
+
+    fn start(&self) -> Result<Started, Failure> {
+        start(&self.root(), &self.env, null())
+    }
+}
+
+/// Under `/usr/bin/python3`, one session loads the judge behind the whole runner, answers a request
+/// whose runner call raises as a failed step and goes on, reads a file whose name holds a byte outside
+/// UTF-8, and returns a read failure for invalid UTF-8 in a file's contents.
+#[test]
+fn the_host_s_python_runs_the_question_through_one_session() {
+    let host = Host::new("links-host-session", HOST_RUNNER);
+    let Ok(Started::Loaded(mut links)) = host.start() else {
+        panic!("the question loads the runner and then the judge");
+    };
+    assert_eq!(
+        links.definitions(&text("raise")),
+        Ok(Err(raised("RuntimeError", "the request as it stands")))
+    );
+    assert_eq!(
+        links.definitions(&text("Next == A")),
+        Ok(Ok(Definitions {
+            names: texts(&["Next", "A"]),
+            next: Some(text("A")),
+        }))
+    );
+    let named = host.root().join(OsStr::from_bytes(b"a\xff.rs"));
+    fs::write(&named, "fn a() {}\n").expect("the file is written");
+    assert_eq!(
+        links.file(&text("a.rs"), &named),
+        Ok(Ok(Source {
+            code: text("fn a() {}\n"),
+            masked: text("fn a() {}\n"),
+        }))
+    );
+    let undecoded = host.root().join("b.rs");
+    fs::write(&undecoded, b"fn b() { \xff }\n").expect("the file is written");
+    let read = links.file(&text("b.rs"), &undecoded);
+    assert!(
+        matches!(read, Ok(Err((Half::Read, Failed::Exception { .. })))),
+        "{read:?}"
+    );
+    assert_eq!(links.close(), Ok(()));
+}
+
+/// Under `/usr/bin/python3`, a start whose runner raises at its load answers with the runner's file and
+/// message. The judge runs only after the runner loads successfully.
+#[test]
+fn the_host_s_python_runs_no_judge_behind_a_runner_that_raises_at_its_load() {
+    let host = Host::new("links-host-loaded", HOST_RUNNER);
+    let Ok(Started::Loaded(links)) = host.start() else {
+        panic!("the question loads the runner and then the judge");
+    };
+    assert_eq!(links.close(), Ok(()));
+    assert!(host.root().join("scripts/judge-verus.py.ran").exists());
+    let host = Host::new(
+        "links-host-refused",
+        "raise RuntimeError('the runner as it stands')\n",
+    );
+    match host.start() {
+        Ok(Started::Refused { file, error }) => {
+            assert_eq!(
+                (file, error),
+                ("tla/check.py", text("the runner as it stands"))
+            );
+        }
+        other => panic!("the start answers with the runner's load: {other:?}"),
+    }
+    assert!(!host.root().join("scripts/judge-verus.py.ran").exists());
+}

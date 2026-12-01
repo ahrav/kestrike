@@ -6,6 +6,7 @@ use kestrike_tools::hook::Check;
 
 use super::guard::contract;
 use super::lines::{assert_plan, fixture, plan_row};
+use super::push::LINKS_REGISTRY;
 use super::repository::{Repository, STUB, ZERO, child, id};
 
 const SELECTION: [Check; 2] = [Check::SelectTests, Check::Admit];
@@ -130,22 +131,21 @@ fn a_rust_path_holding_a_line_feed_runs_selection_checks() {
     );
 }
 
-/// `links` commits a registry that enrolls `tla/M.tla` and cites `crates/cited.rs`, with the check and its
-/// self-test as stubs, and returns the commit.
+/// `links` commits [`LINKS_REGISTRY`], its model `tla/Lifecycle.tla`, its cited file `crates/cited.rs`,
+/// the control model `tla/Other.tla` and the stub runner `tla/check.py`, then returns the commit.
 fn links(repository: &Repository) -> String {
-    let registry = r#"{"models": [{"path": "tla/M.tla", "kinds": ["action"]}], "rows": [{"model": "tla/M.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "crates/cited.rs", "quote": "fn a("}]}, {"model": "tla/M.tla", "kind": "action", "name": "B", "note": "n", "abstraction": "no code site"}]}"#;
     repository.commit(&[
-        ("verification/models/links.json", registry),
-        ("tla/M.tla", "m\n"),
+        ("verification/models/links.json", LINKS_REGISTRY),
+        ("tla/Lifecycle.tla", "Next == A\n"),
         ("tla/Other.tla", "o\n"),
         ("crates/cited.rs", "fn a() {}\n"),
-        ("scripts/model-links.py", STUB),
-        ("scripts/test-model-links.py", STUB),
+        ("tla/check.py", STUB),
     ])
 }
 
-/// A model, a cited file and the registry run the links check, a script it loads also its self-test, and
-/// a path the registry does not name runs neither.
+/// A model, a cited file and the registry select `Links`, and a change to `tla/Other.tla` yields an
+/// empty plan. A change to `tla/check.py` selects `SelectTests`, `Admit` and `Links`, and a change under
+/// the links module selects `LinksSelfTest` alone.
 #[test]
 fn each_links_input_runs_its_checks() {
     if child().is_some() {
@@ -158,11 +158,12 @@ fn each_links_input_runs_its_checks() {
         "verification/models/links.json",
         "crates/cited.rs",
         "tla/Other.tla",
-        "scripts/model-links.py",
-        "tla/M.tla",
+        "tla/check.py",
+        "tla/Lifecycle.tla",
+        "crates/kestrike-tools/src/links/check.rs",
     ] {
         repository.git(&["checkout", "-q", "--detach", &base]);
-        let text = std::fs::read_to_string(repository.top.join(path)).expect("the file reads");
+        let text = std::fs::read_to_string(repository.top.join(path)).unwrap_or_default();
         lines.push(repository.commit(&[(path, &format!("{text}\n"))]));
     }
     let pushed: Vec<(&str, &str)> = lines
@@ -170,7 +171,7 @@ fn each_links_input_runs_its_checks() {
         .map(|tip| (tip.as_str(), base.as_str()))
         .collect();
     let check = [Check::Links];
-    let both = [Check::Links, Check::LinksSelfTest];
+    let loaded = [Check::SelectTests, Check::Admit, Check::Links];
     assert_plan(
         &repository,
         &id(module_path!(), "each_links_input_runs_its_checks"),
@@ -178,33 +179,29 @@ fn each_links_input_runs_its_checks() {
         &[
             (&lines[0], &check),
             (&lines[1], &check),
-            (&lines[3], &both),
+            (&lines[3], &loaded),
             (&lines[4], &check),
+            (&lines[5], &[Check::LinksSelfTest]),
         ],
     );
 }
 
-/// A push that removes the registry from a tip that keeps the check runs the check, and so does one that
-/// moves the registry unchanged, since the changed paths are read without rename pairing; one that removes
-/// the check too runs nothing.
+/// Removing the registry selects `Links`. Removing it with the links module selects `Links` and
+/// `LinksSelfTest`. Moving the registry unchanged selects `Links`, because the planner reads the source
+/// and the destination as separate changed paths.
 #[test]
 fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_keeps_it() {
     if child().is_some() {
         return plan_row();
     }
     let (repository, _) = fixture("links-removed");
-    let base = links(&repository);
+    links(&repository);
+    let module = "crates/kestrike-tools/src/links/mod.rs";
+    let base = repository.commit(&[(module, "")]);
     repository.git(&["rm", "-q", "--", "verification/models/links.json"]);
     let kept = repository.commit(&[]);
     repository.git(&["checkout", "-q", "--detach", &base]);
-    repository.git(&[
-        "rm",
-        "-q",
-        "--",
-        "verification/models/links.json",
-        "scripts/model-links.py",
-        "scripts/test-model-links.py",
-    ]);
+    repository.git(&["rm", "-q", "--", "verification/models/links.json", module]);
     let gone = repository.commit(&[]);
     repository.git(&["checkout", "-q", "--detach", &base]);
     repository.git(&["config", "diff.renames", "true"]);
@@ -221,12 +218,17 @@ fn a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_kee
             "a_push_that_removes_the_links_registry_runs_the_links_check_of_a_tip_that_keeps_it",
         ),
         &[(&kept, &base), (&gone, &base), (&renamed, &base)],
-        &[(&kept, &[Check::Links]), (&renamed, &[Check::Links])],
+        &[
+            (&kept, &[Check::Links]),
+            (&gone, &[Check::Links, Check::LinksSelfTest]),
+            (&renamed, &[Check::Links]),
+        ],
     );
 }
 
-/// With no comparison base, a tip runs every check, the links checks beside its registry, and each check
-/// whose file it holds, the replay only beside the contract.
+/// With no comparison base, the planner always selects `SelectTests`, `Admit` and `Reconcile`. It
+/// selects `Links` when the tip holds the links registry, and each check whose file the tip holds, the
+/// replay only beside the contract.
 #[test]
 fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
     if child().is_some() {
@@ -256,13 +258,7 @@ fn a_new_branch_without_origin_main_runs_the_contract_checks_its_tip_holds() {
         Check::HostStop,
     ]);
     let unledgered_checks = with(&[Check::Judges, Check::Gameday, Check::HostStop]);
-    let linked_checks = with(&[
-        Check::Links,
-        Check::LinksSelfTest,
-        Check::Contract,
-        Check::Replay,
-        Check::Judges,
-    ]);
+    let linked_checks = with(&[Check::Links, Check::Contract, Check::Replay, Check::Judges]);
     assert_plan(
         &repository,
         &id(
@@ -496,8 +492,8 @@ fn one_commit_pushed_to_two_refs_runs_the_union_of_their_disjoint_checks() {
     }
 }
 
-/// A links registry that is not JSON runs the links check and its self-test at a tip with no comparison
-/// base, and the links check on any change of a line with one.
+/// A links registry that is not JSON runs the links check at a tip with no comparison base, and the
+/// links check on any change of a line with one.
 #[test]
 fn an_unreadable_links_registry_runs_the_links_check() {
     if child().is_some() {
@@ -512,7 +508,6 @@ fn an_unreadable_links_registry_runs_the_links_check() {
         Check::Admit,
         Check::Reconcile,
         Check::Links,
-        Check::LinksSelfTest,
     ];
     assert_plan(
         &repository,
@@ -522,5 +517,49 @@ fn an_unreadable_links_registry_runs_the_links_check() {
         ),
         &[(&head, &broken), (&broken, ZERO)],
         &[(&head, &[Check::Links]), (&broken, &every)],
+    );
+}
+
+/// With no comparison base, `Links` follows the registry or the links tool at the tip and
+/// `LinksSelfTest` follows the links tool's test module. The fixture's base selects only `SelectTests`,
+/// `Admit` and `Reconcile`.
+#[test]
+fn a_new_branch_without_origin_main_runs_each_links_row_by_the_file_its_tip_holds() {
+    if child().is_some() {
+        return plan_row();
+    }
+    let (repository, base) = fixture("no-base-links");
+    let cases = ("crates/kestrike-tools/tests/model_links/mod.rs", "");
+    let tool = repository.commit(&[("crates/kestrike-tools/src/tools/model_links/mod.rs", "")]);
+    repository.git(&["checkout", "-q", "--detach", &base]);
+    let tested = repository.commit(&[cases]);
+    repository.git(&["checkout", "-q", "--detach", &base]);
+    let registry = links(&repository);
+    let both = repository.commit(&[cases]);
+    repository.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    let every = [Check::SelectTests, Check::Admit, Check::Reconcile];
+    let with = |more: &[Check]| every.iter().chain(more).copied().collect::<Vec<_>>();
+    let (linked, unit) = (with(&[Check::Links]), with(&[Check::LinksSelfTest]));
+    let full = with(&[Check::Links, Check::LinksSelfTest]);
+    assert_plan(
+        &repository,
+        &id(
+            module_path!(),
+            "a_new_branch_without_origin_main_runs_each_links_row_by_the_file_its_tip_holds",
+        ),
+        &[
+            (&base, ZERO),
+            (&tool, ZERO),
+            (&tested, ZERO),
+            (&registry, ZERO),
+            (&both, ZERO),
+        ],
+        &[
+            (&base, &every),
+            (&tool, &linked),
+            (&tested, &unit),
+            (&registry, &linked),
+            (&both, &full),
+        ],
     );
 }

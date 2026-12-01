@@ -1,0 +1,144 @@
+//! The tool's entry: the command word `check` and its option `--root`.
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::path::{Path, PathBuf};
+
+use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Word, any};
+use crate::links::{Outcome, check};
+use crate::paths::resolve;
+use crate::process::{INTERRUPT, install_handlers, refuse_ignored_sigchld};
+
+const USAGE: &str = "usage: model-links [-h] {check} ...";
+const CHECK_USAGE: &str = "usage: model-links check [-h] [--root ROOT]";
+const PREFIX: &str = "model-links: ";
+const PASS: &str =
+    "model-links: verification/models/links.json maps every action of its enrolled models\n";
+
+/// `run` returns this status where the help cannot be written, and `written` where a write or a flush
+/// fails while no signal is recorded.
+const UNWRITTEN: u8 = 120;
+
+const HELP: Opt = Opt {
+    names: &["-h", "--help"],
+    kind: Kind::Help,
+};
+const CHECK: [Opt; 2] = [
+    HELP,
+    Opt {
+        names: &["--root"],
+        kind: Kind::Value {
+            required: false,
+            check: any,
+        },
+    },
+];
+
+/// `run` reads the command word and `--root` from `args`, then checks the root `--root` names, or `top`
+/// where it names none. A refusal of the arguments returns the reader's code.
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
+    let help = format!(
+        "{USAGE}\n\n{}\npositional arguments:\n  {{check}}\n    check     check the registry against \
+         the models, the runner and the code\n\noptional arguments:\n  -h, --help  show this help \
+         message and exit\n",
+        include_str!("help.md")
+    );
+    let check_help = format!(
+        "{CHECK_USAGE}\n\noptional arguments:\n  -h, --help   show this help message and exit\n  \
+         --root ROOT\n"
+    );
+    let words = [Word {
+        word: "check",
+        reader: Reader::new(
+            "model-links check",
+            CHECK_USAGE,
+            &check_help,
+            Prefixes::Select,
+            &CHECK,
+        ),
+    }];
+    let commands = Commands::new(super::NAME, USAGE, &help, &words);
+    match commands.parse(args) {
+        Parsed::Help(text) => {
+            let mut out = io::stdout().lock();
+            match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+                Ok(()) => 0,
+                Err(_) => UNWRITTEN,
+            }
+        }
+        Parsed::Refused { code, text } => {
+            let _ = io::stderr().write_all(text.as_bytes());
+            code
+        }
+        Parsed::Run((_, values)) => {
+            let root = values
+                .get("--root")
+                .map_or_else(|| top.to_owned(), PathBuf::from);
+            checked(&root)
+        }
+    }
+}
+
+/// `checked` installs the handlers ahead of the check, whose probe reads [`INTERRUPT`]. A signal recorded
+/// by the time `check` returns gives its status in place of the outcome's lines.
+fn checked(root: &Path) -> u8 {
+    if let Err(error) = install_handlers() {
+        return refused(&format!("the signal handlers cannot be installed: {error}"));
+    }
+    if let Err(reason) = refuse_ignored_sigchld() {
+        return refused(&reason);
+    }
+    let root = match resolve(root) {
+        Ok(root) => root,
+        Err(error) => return refused(&format!("the root cannot be resolved: {error}")),
+    };
+    let errors = match io::stderr().as_fd().try_clone_to_owned() {
+        Ok(errors) => errors,
+        Err(error) => return refused(&format!("standard error cannot be copied: {error}")),
+    };
+    let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+    let outcome = check(&root, &env, errors, &mut || INTERRUPT.recorded().is_some());
+    let lines = match (INTERRUPT.recorded(), outcome) {
+        (Some(signal), _) => return signalled(signal),
+        (None, Outcome::Refused(lines)) if lines.is_empty() => {
+            return written(&mut io::stdout().lock(), &[PASS.to_owned()], 0);
+        }
+        (None, Outcome::Refused(lines)) => lines,
+        (None, Outcome::Ended(line)) => vec![line],
+        (None, Outcome::Stopped) => return refused("the check stopped with no signal recorded"),
+    };
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| format!("{PREFIX}{line}\n"))
+        .collect();
+    written(&mut io::stderr().lock(), &lines, 2)
+}
+
+fn refused(line: &str) -> u8 {
+    written(&mut io::stderr().lock(), &[format!("{PREFIX}{line}\n")], 2)
+}
+
+/// `written` writes `lines` in order and returns `code`. Before each line and after the last, a recorded
+/// signal returns its status; a write or a flush that fails returns that status or [`UNWRITTEN`].
+fn written(stream: &mut impl Write, lines: &[String], code: u8) -> u8 {
+    for line in lines {
+        if let Some(signal) = INTERRUPT.recorded() {
+            return signalled(signal);
+        }
+        if stream
+            .write_all(line.as_bytes())
+            .and_then(|()| stream.flush())
+            .is_err()
+        {
+            return INTERRUPT.recorded().map_or(UNWRITTEN, signalled);
+        }
+    }
+    INTERRUPT.recorded().map_or(code, signalled)
+}
+
+/// `signalled` is 128 plus `signal`, which fits a `u8` for SIGINT, SIGTERM and SIGHUP, the signals the
+/// handlers record.
+fn signalled(signal: i32) -> u8 {
+    u8::try_from(signal.saturating_add(128)).unwrap_or(u8::MAX)
+}

@@ -1,0 +1,162 @@
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use super::{BINARY, PASS, command, text};
+use crate::links::support::{ALL, Tree};
+use crate::pre_push_checks::push::subreaper;
+use crate::process_support::{Pinned, Stat, records};
+
+const LIMIT: Duration = Duration::from_secs(10);
+
+fn waited(done: impl Fn() -> bool) -> bool {
+    let begun = Instant::now();
+    while !done() {
+        if begun.elapsed() > LIMIT {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
+fn fifo(tree: &Tree) -> Vec<String> {
+    tree.write_answers();
+    let path = tree.scratch.0.join("answers");
+    let answers = fs::read_to_string(&path).expect("the answers read");
+    fs::remove_file(&path).expect("the answers file is removed");
+    let named = std::ffi::CString::new(path.as_os_str().as_bytes()).expect("a path");
+    // SAFETY: `mkfifo` reads the NUL-terminated `named`, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    answers.split_inclusive('\n').map(str::to_owned).collect()
+}
+
+/// A write-only open of a FIFO without `O_NONBLOCK` blocks until a reader opens it, so `writer` opens
+/// with `O_NONBLOCK` and retries on `ENXIO` until a reader opens the FIFO or [`LIMIT`] expires.
+fn writer(path: &Path) -> File {
+    let begun = Instant::now();
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => return file,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                assert!(begun.elapsed() < LIMIT, "the stand-in opens its answers");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("{}: {error}", path.display()),
+        }
+    }
+}
+
+/// The tool is single-threaded while it waits for the first answer, so the SIGTERM the case sends
+/// before that answer is written runs the tool's handler before the tool reads the answer: the tool
+/// then sends no second request, reaps the stand-in and exits 143 with both streams empty. The control
+/// arm sends no signal and the check passes.
+#[test]
+fn a_sigterm_while_the_stand_in_holds_its_first_answer_exits_143_and_reaps_the_child() {
+    subreaper();
+    for signalled in [false, true] {
+        let mut tree = Tree::new("tool-sigterm");
+        tree.models("runner", &ALL);
+        let answers = fifo(&tree);
+        let root = tree.root.clone().into_os_string();
+        let child = command(
+            &tree,
+            &tree.scratch.0,
+            &["check".as_ref(), "--root".as_ref(), &root],
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the binary starts");
+        let tool = Pinned::child(&child);
+        let mut held = writer(&tree.scratch.0.join("answers"));
+        held.write_all(answers[0].as_bytes())
+            .expect("the load's answer is written");
+        assert!(
+            waited(|| tree.requests().len() == 1),
+            "the first request is read"
+        );
+        let pid = fs::read_to_string(tree.scratch.0.join("pid")).expect("the stand-in's id reads");
+        let pid: libc::pid_t = pid.trim().parse().expect("a process id");
+        let stand_in = Pinned::carrying(pid, "LINKS_CASE", tree.scratch.0.as_os_str())
+            .expect("the stand-in is pinned");
+        let own = records(&tree.scratch.0.join("stat")).expect("the stand-in's record reads");
+        let group = Stat::read(tool.pid)
+            .expect("the tool's record reads")
+            .expect("the tool stands")
+            .group;
+        assert_eq!(
+            (own[0].parent, own[0].group),
+            (tool.pid, group),
+            "the stand-in is the tool's child in the tool's group"
+        );
+        let rest = if signalled {
+            assert_eq!(tool.signal(libc::SIGTERM).ok(), Some(true));
+            &answers[1..2]
+        } else {
+            &answers[1..]
+        };
+        for line in rest {
+            held.write_all(line.as_bytes())
+                .expect("an answer is written");
+        }
+        drop(held);
+        let output = child.wait_with_output().expect("the tool is reaped");
+        if signalled {
+            assert_eq!(output.status.code(), Some(143), "{}", text(&output.stderr));
+            assert_eq!((text(&output.stdout), text(&output.stderr)), ("", ""));
+            assert_eq!(tree.requests().len(), 1, "no request follows the signal");
+            assert!(
+                tree.ended_at_input_end(),
+                "the stand-in read the end of its input"
+            );
+            assert!(stand_in.reaped(), "the tool reaped the stand-in");
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+            assert_eq!(text(&output.stdout), PASS);
+            tree.asked();
+        }
+    }
+}
+
+#[test]
+fn a_start_with_sigchld_ignored_is_refused_before_the_child_starts() {
+    for (disposition, ignored) in [
+        ("--default-signal=CHLD", false),
+        ("--ignore-signal=CHLD", true),
+    ] {
+        let mut tree = Tree::new("tool-sigchld");
+        tree.models("runner", &ALL);
+        tree.write_answers();
+        let output = Command::new("/usr/bin/env")
+            .arg(disposition)
+            .arg(BINARY)
+            .arg(&tree.scratch.0)
+            .args(["model-links", "check", "--root"])
+            .arg(&tree.root)
+            .env_clear()
+            .envs(tree.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::null())
+            .output()
+            .expect("env starts");
+        if ignored {
+            assert_eq!(output.status.code(), Some(2));
+            assert_eq!(
+                text(&output.stderr),
+                "model-links: SIGCHLD is ignored, so the child's exit cannot be read\n"
+            );
+            assert!(!tree.started(), "no child starts");
+        } else {
+            assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+            assert!(tree.started(), "the child starts");
+        }
+    }
+}
