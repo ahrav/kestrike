@@ -122,7 +122,8 @@ pub enum SpdkAttachError {
     DeviceLock(std::io::ErrorKind),
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
-    /// `IdentityPart` identifies the field where the record or live controller differs from the recorded identity.
+    /// `IdentityPart` identifies the field where the record or live controller differs from the recorded identity,
+    /// or, for `Namespace`, a recorded namespace that was unavailable or changed on the second read.
     Identity(IdentityPart),
     Limits(LimitsError),
     /// The live geometry differs from the recorded geometry.
@@ -345,8 +346,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// persisted, writing nothing and refusing an absent, invalid or differently
     /// bound record, before connecting; then checks Identify and geometry, forms
     /// the [`DeviceAcceptance`] record, confirms by Get Features that the
-    /// controller holds the record's host ID, and reads the namespace again,
-    /// refusing one that changed, before allocating the qpair.
+    /// controller holds the record's host ID, and reads the namespace again
+    /// from SPDK's cache, refusing one whose cached state changed, before
+    /// allocating the qpair.
     ///
     /// A present record does not by itself authorize a connect. After a fresh
     /// first acquisition, the caller attaches only after its `E`
@@ -502,7 +504,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // the options `connect_options` filled keeps `opts` a valid, fully sized structure for the connect.
         let ctrlr = unsafe {
             N::connect_options(&mut opts, own.exhid.bytes());
-            // SPDK skips the Changed Namespace List read on a Namespace Attribute Changed notice when this byte is 1.
+            // `disable_read_changed_ns_list_log_page` at 1 makes SPDK's handler of a Namespace Attribute Changed notice
+            // skip its Get Log Page of the Changed Namespace List, whose late completion the pinned release copies into
+            // a list it freed; the handler still reads the active list and the namespaces again. The option holds for
+            // the life of every connection this function makes. The list stays unread, so the notice stays uncleared,
+            // and the NVMe base specification (2.0c, section 5.2) has the controller report the notice at most once on
+            // the connection.
             opts.disable_read_changed_ns_list_log_page = 1;
             NonNull::new(N::connect(&trid, &opts))
         };
@@ -510,7 +517,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             attached().remove(&binding.bdf);
             return Err(SpdkAttachError::Connect);
         };
-        // SAFETY: the controller is connected, no qpair or callback is registered on it yet, its address is marked attached, and `lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
+        // SAFETY: the controller is connected with `disable_read_changed_ns_list_log_page` at 1, no qpair or callback is registered on it yet, its address is marked attached, and `lock` is borrowed for `'l`, so no bind or release runs while the driver lives.
         let mut disk = unsafe {
             Self::configured(
                 ctrlr,
@@ -558,6 +565,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// confirmation by Get Features shows the controller holds that ID. The
     /// caller must keep `ctrlr` exclusive through the call: active-list
     /// walks, namespace lookups and polls of `ctrlr` run on this thread alone.
+    /// When `N` is [`Spdk`], `ctrlr` was connected with
+    /// `disable_read_changed_ns_list_log_page` at 1, as [`confirm_host_id`]
+    /// requires.
     pub(super) unsafe fn configured(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
@@ -638,9 +648,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
 
     /// `IdentifyRaw::capture` copies controller data from the same Identify structure that `identity_matches`
     /// reads, and the acceptance record uses that copy. A record that holds [`SupplyRefusal::NoMechanism`](super::super::SupplyRefusal::NoMechanism) ends the
-    /// configuration. After the confirmation succeeds, [`namespace_unchanged`] reads the namespace again. The qpair
-    /// is allocated on that read's handle and default qpair options, sized by the limits of the first read's facts,
-    /// which the second read's facts equal.
+    /// configuration. After the confirmation succeeds, [`namespace_unchanged`] reads the namespace again from SPDK's
+    /// cache. The driver submits I/O through the namespace handle from the second lookup, and allocates the qpair on
+    /// `ctrlr` using the second read's default qpair options and the first read's limits; the two reads' facts are
+    /// equal.
     ///
     /// # Safety
     ///
@@ -650,7 +661,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// [`confirm_host_id`], whose success alone shows the controller holds
     /// `exhid`. The caller must keep `ctrlr` exclusive through the call:
     /// active-list walks, namespace lookups and polls of `ctrlr` run on this
-    /// thread alone.
+    /// thread alone. When `N` is [`Spdk`], `ctrlr` was connected with
+    /// `disable_read_changed_ns_list_log_page` at 1, as [`confirm_host_id`]
+    /// requires.
     unsafe fn configure(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
@@ -667,7 +680,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             let data = N::controller_data(ctrlr.as_ptr());
             let identity = data.as_ref().ok_or(Identity(IdentityPart::Controller))?;
             let pci = N::pci_ids(ctrlr.as_ptr());
-            let ns = listed_namespace::<N>(ctrlr, expected.nsid)
+            let ns = active_namespace_handle::<N>(ctrlr, expected.nsid)
                 .ok_or(Identity(IdentityPart::Namespace))?;
             identity_matches(&identity.sn, &identity.mn, pci, expected).map_err(Identity)?;
             let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), expected.nsid);
@@ -678,9 +691,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
-        let mut qopts = sys::spdk_nvme_io_qpair_opts::default();
+        let mut defaults = sys::spdk_nvme_io_qpair_opts::default();
         // SAFETY: The active-list walk found `expected.nsid` on `ctrlr`, and `ns` points to that namespace. Only this thread polls `ctrlr`.
-        let facts = unsafe { N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut qopts) };
+        let facts = unsafe { N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut defaults) };
         let limits = facts
             .limits(config.queue_depth)
             .map_err(SpdkAttachError::Limits)?;
@@ -723,7 +736,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }
         // SAFETY: the caller's contract; with no qpair or timeout callback registered, `admin_done`, which writes only
         // `request`, is the only application callback its admin polls run, and it leaves the controller connected.
-        // `namespace_unchanged` then reads any namespace change those polls served.
+        // `namespace_unchanged` reads SPDK's cache after the confirmation polls process pending notices.
         unsafe {
             confirm_host_id::<N>(
                 ctrlr,
@@ -734,14 +747,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         }?;
         // SAFETY: `configure`'s contract keeps `ctrlr` exclusive to this thread, and `confirm_host_id` returned `Ok`
         // after admin polls that each succeeded, so the controller is still connected.
-        let ns = unsafe {
-            namespace_unchanged::<N>(
-                ctrlr,
-                expected.nsid,
-                attach_facts.identify.raw(),
-                facts,
-                &mut qopts,
-            )
+        let (ns, mut qopts) = unsafe {
+            namespace_unchanged::<N>(ctrlr, expected.nsid, attach_facts.identify.raw(), facts)
         }?;
         qopts.io_queue_size = limits.io_queue_size;
         qopts.io_queue_requests = qopts.io_queue_requests.max(limits.io_queue_requests);
@@ -1733,6 +1740,9 @@ const EXTENDED_HOST_ID: u32 = 1;
 /// `ctrlr` is connected and polled only on this thread, and no other application-submitted admin command is
 /// outstanding, so `admin_done` is the only callback during these polls that writes application memory.
 /// No callback SPDK runs inside these polls fails, resets or disconnects `ctrlr`.
+/// When `N` is [`Spdk`], `ctrlr` was connected with `disable_read_changed_ns_list_log_page` at 1. When these polls
+/// process a Namespace Attribute Changed notice, SPDK skips the Changed Namespace List read, whose late completion
+/// the pinned SPDK copies into a freed list.
 /// `request` points to a live, unsubmitted `AdminRequest<16>` that stays allocated until its callback ran or the
 /// controller detached; the callback runs inside the submit, an admin poll or a detach on this thread.
 unsafe fn confirm_host_id<N: Native>(
@@ -1783,10 +1793,10 @@ unsafe fn confirm_host_id<N: Native>(
     }
 }
 
-/// Returns the handle for `nsid` on `ctrlr` if the namespace still matches the accepted values: `nsid` is a member
-/// of the active list, and a fresh Identify capture and facts read equal `accepted_raw` and `accepted_facts`. Changes
-/// to other namespace IDs leave the result as it is. The facts read writes the controller's default I/O qpair
-/// options into `opts`, so the caller sizes `opts` after this call.
+/// Returns the handle for `nsid` on `ctrlr` and the controller's default I/O qpair options if SPDK's cached copy of
+/// the namespace still matches the accepted values: `nsid` is on SPDK's active namespace list, and a fresh
+/// Identify capture of the cached page and a facts read equal `accepted_raw` and `accepted_facts`. Changes to other
+/// namespace IDs leave the result unchanged. Both reads use SPDK's cached values.
 ///
 /// # Errors
 ///
@@ -1802,22 +1812,22 @@ unsafe fn namespace_unchanged<N: Native>(
     nsid: u32,
     accepted_raw: &IdentifyRaw,
     accepted_facts: NamespaceFacts,
-    opts: &mut sys::spdk_nvme_io_qpair_opts,
-) -> Result<NonNull<sys::spdk_nvme_ns>, SpdkAttachError> {
+) -> Result<(NonNull<sys::spdk_nvme_ns>, sys::spdk_nvme_io_qpair_opts), SpdkAttachError> {
     let changed = || SpdkAttachError::Identity(IdentityPart::Namespace);
+    let mut opts = sys::spdk_nvme_io_qpair_opts::default();
     // SAFETY: the caller keeps `ctrlr` attached and exclusive to this thread, and no native call in this block polls
     // a queue, so its controller data and namespace stay live and unwritten for these reads.
     unsafe {
         let data = N::controller_data(ctrlr.as_ptr());
         let identity = data.as_ref().ok_or_else(changed)?;
-        let ns = listed_namespace::<N>(ctrlr, nsid).ok_or_else(changed)?;
+        let ns = active_namespace_handle::<N>(ctrlr, nsid).ok_or_else(changed)?;
         let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), nsid);
         if raw.as_ref() != Some(accepted_raw)
-            || N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), opts) != accepted_facts
+            || N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut opts) != accepted_facts
         {
             return Err(changed());
         }
-        Ok(ns)
+        Ok((ns, opts))
     }
 }
 
@@ -1827,7 +1837,7 @@ unsafe fn namespace_unchanged<N: Native>(
 ///
 /// `ctrlr` is connected, and the caller keeps it exclusive from the walk through the lookup: the walk reads the
 /// namespace tree, and the lookup can insert a node for an in-range ID.
-unsafe fn listed_namespace<N: Native>(
+unsafe fn active_namespace_handle<N: Native>(
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     nsid: u32,
 ) -> Option<NonNull<sys::spdk_nvme_ns>> {

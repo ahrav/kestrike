@@ -192,6 +192,8 @@ pub(super) struct Script {
     /// list and the read's late completion writes into the freed list.
     pub(super) list_held: bool,
     pub(super) notices: Notices,
+    /// The `io_queue_requests` default that each facts read writes into the qpair options.
+    pub(super) default_requests: u32,
     /// The `io_queue_size`, `io_queue_requests` and `delay_cmd_submit` options of the last qpair allocation.
     pub(super) allocated: Option<(u32, u32, bool)>,
 }
@@ -209,7 +211,10 @@ pub(super) struct Notices {
 fn serve_notice(change: impl FnOnce(&mut Script)) {
     SCRIPT.with_borrow_mut(|script| {
         script.notices.served += 1;
-        if script.connected_list_option == Some(0) {
+        let option = script
+            .connected_list_option
+            .expect("a notice is served on a recorded connect");
+        if option == 0 {
             script.notices.list_reads += 1;
             if script.list_held {
                 script.notices.freed_writes += 1;
@@ -219,10 +224,12 @@ fn serve_notice(change: impl FnOnce(&mut Script)) {
     });
 }
 
+pub(super) fn notice(change: impl FnOnce(&mut Script) + 'static) -> Box<dyn FnOnce()> {
+    Box::new(move || serve_notice(change))
+}
+
 pub(super) fn notice_at_next_admin_poll(change: impl FnOnce(&mut Script) + 'static) {
-    SCRIPT.with_borrow_mut(|script| {
-        script.polling = Some(Box::new(move || serve_notice(change)));
-    });
+    SCRIPT.with_borrow_mut(|script| script.polling = Some(notice(change)));
 }
 
 thread_local! {
@@ -578,13 +585,14 @@ unsafe impl Native for Scripted {
         opts: &mut sys::spdk_nvme_io_qpair_opts,
     ) -> NamespaceFacts {
         record(Call::NamespaceFacts, ctrlr.addr());
-        let facts = SCRIPT.with_borrow_mut(|script| {
+        let (facts, requests) = SCRIPT.with_borrow_mut(|script| {
             let facts = script.facts.expect("scripted namespace facts");
             script.attached_sector = Some(usize::try_from(facts.sector_size).unwrap());
-            facts
+            (facts, script.default_requests)
         });
         *opts = sys::spdk_nvme_io_qpair_opts::default();
         opts.io_queue_size = facts.max_queue_size;
+        opts.io_queue_requests = requests;
         facts
     }
 

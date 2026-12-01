@@ -12,9 +12,9 @@ use super::super::identify::AttachFacts;
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, own, script_controller};
 use super::checks::IdentityPart;
-use super::disk::{SpdkAttachError, SpdkDisk, attached};
+use super::disk::{HostIdFailure, SpdkAttachError, SpdkDisk, attached};
 use super::disk_tests::{
-    Call, Notices, SCRIPT, Script, Scripted, calls, facts, notice_at_next_admin_poll,
+    Call, Notices, SCRIPT, Script, Scripted, calls, facts, notice, notice_at_next_admin_poll,
 };
 use super::limits::NamespaceFacts;
 use super::native::Native;
@@ -153,17 +153,26 @@ fn a_connect_with_the_option_clear_reads_the_list_and_a_held_read_writes_into_th
     );
 }
 
-/// When `change` is `Some`, the script holds list reads and the next admin poll serves the notice that applies
-/// `change`. The call log ends before `stop`.
-fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>) -> Accepted {
+/// The `io_queue_requests` default a notice sets, distinct from the 4096 the noticed attaches start with.
+const NOTICED_REQUESTS: u32 = 8192;
+
+/// With `Some(change)`, the script holds list reads. At the next admin poll, the notice applies `change` before
+/// setting `default_requests` to [`NOTICED_REQUESTS`].
+fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, default_requests: u32) -> Accepted {
     let setup = recorded(DeviceKind::Ebs, bdf);
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().nsid = 2;
     mappings.write(&setup.state.join("mappings")).unwrap();
-    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![2]));
+    SCRIPT.with_borrow_mut(|script| {
+        script.active = Some(vec![2]);
+        script.default_requests = default_requests;
+    });
     if let Some(change) = change {
         SCRIPT.with_borrow_mut(|script| script.list_held = true);
-        notice_at_next_admin_poll(change);
+        notice_at_next_admin_poll(move |script| {
+            change(script);
+            script.default_requests = NOTICED_REQUESTS;
+        });
     }
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -218,11 +227,13 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
  {
     let bdf = "0000:cd:02.0";
     let limits = facts().limits(CONFIG.queue_depth).unwrap();
-    let sized = Some((limits.io_queue_size, limits.io_queue_requests, true));
-    let quiet = accepted_ebs(bdf, None);
+    let sized = |requests| Some((limits.io_queue_size, requests, true));
+    assert!(limits.io_queue_requests < 4096);
+    let quiet = accepted_ebs(bdf, None, 0);
     assert_eq!(quiet.notices, Notices::default());
-    assert_eq!(quiet.allocated, sized);
+    assert_eq!(quiet.allocated, sized(limits.io_queue_requests));
     assert!(quiet.kept_second);
+    assert_eq!(accepted_ebs(bdf, None, 4096).allocated, sized(4096));
     let second_read = |walk: usize| {
         let mut calls = vec![Call::GetFeature, Call::Admin, Call::ControllerData];
         calls.extend(std::iter::repeat_n(Call::ActiveNamespace, walk));
@@ -249,7 +260,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         ),
     ];
     for ((name, change), walk) in changes {
-        let noticed = accepted_ebs(bdf, Some(change));
+        let noticed = accepted_ebs(bdf, Some(change), 4096);
         assert_eq!(noticed.option, Some(1), "{name}");
         assert_eq!(
             noticed.notices,
@@ -262,7 +273,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         );
         assert_eq!(noticed.facts, quiet.facts, "{name}");
         assert_eq!(noticed.record, quiet.record, "{name}");
-        assert_eq!(noticed.allocated, sized, "{name}");
+        assert_eq!(noticed.allocated, sized(NOTICED_REQUESTS), "{name}");
         assert!(noticed.kept_second, "{name}");
         let first = quiet.log.len() - second_read(1).len();
         assert_eq!(noticed.log[..first], quiet.log[..first], "{name}");
@@ -272,7 +283,7 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
 
 #[test]
 fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qpair() {
-    let changes: [Change; 8] = [
+    let changes: [Change; 10] = [
         ("the ID leaves the active list", |script| {
             script.active = Some(vec![2]);
         }),
@@ -312,10 +323,16 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
         ("the Native contract's null namespace data", |script| {
             script.namespace_data = None;
         }),
+        ("the maximum transfer alone halves", |script| {
+            script.facts.as_mut().unwrap().max_transfer /= 2;
+        }),
+        ("the boundary alone changes", |script| {
+            script.facts.as_mut().unwrap().boundary = 64 << 10;
+        }),
     ];
     let mut wrong = Vec::new();
     for (index, (name, change)) in changes.into_iter().enumerate() {
-        let bdf = format!("0000:cd:03.{index}");
+        let bdf = format!("0000:cd:{:02x}.{}", 3 + index / 8, index % 8);
         let setup = recorded(DeviceKind::Ebs, &bdf);
         SCRIPT.with_borrow_mut(|script| script.list_held = true);
         notice_at_next_admin_poll(change);
@@ -351,4 +368,96 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
+}
+
+type Arm = (&'static str, fn(fn(&mut Script)), (SpdkAttachError, usize));
+
+#[test]
+fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wait() {
+    let changed: fn(&mut Script) = |script| {
+        script.namespace_data.as_mut().unwrap().nguid[0] ^= 1;
+    };
+    let arms: [Arm; 3] = [
+        (
+            "the first poll serves the change and the second completes",
+            |change| {
+                SCRIPT.with_borrow_mut(|script| script.feature_held = true);
+                notice_at_next_admin_poll(move |script| {
+                    change(script);
+                    script.feature_held = false;
+                });
+            },
+            (SpdkAttachError::Identity(IdentityPart::Namespace), 2),
+        ),
+        (
+            "the completing second poll serves the change",
+            |change| {
+                SCRIPT.with_borrow_mut(|script| {
+                    script.feature_held = true;
+                    script.polling = Some(Box::new(move || {
+                        SCRIPT.with_borrow_mut(|script| {
+                            script.feature_held = false;
+                            script.polling = Some(notice(change));
+                        });
+                    }));
+                });
+            },
+            (SpdkAttachError::Identity(IdentityPart::Namespace), 2),
+        ),
+        (
+            "a failed poll serves the change",
+            |change| {
+                SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+                notice_at_next_admin_poll(change);
+            },
+            (
+                SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Poll(-libc::ENXIO)),
+                1,
+            ),
+        ),
+    ];
+    for (index, (name, arm, (expected, polls))) in arms.into_iter().enumerate() {
+        let bdf = format!("0000:cd:05.{index}");
+        let setup = recorded(DeviceKind::Ebs, &bdf);
+        SCRIPT.with_borrow_mut(|script| script.list_held = true);
+        arm(changed);
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let refused = attach(&setup, &mut registration).err();
+        let (log, notices) = SCRIPT.with_borrow(|script| (calls(), script.notices));
+        let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
+        let last_admin = log.iter().rposition(|&call| call == Call::Admin);
+        assert_eq!(refused, Some(expected), "{name}: {log:?}");
+        assert_eq!(count(Call::Admin), polls, "{name}: {log:?}");
+        assert_eq!(count(Call::ControllerData), polls, "{name}: {log:?}");
+        if polls == 2 {
+            assert_eq!(
+                last_admin.map(|at| log[at + 1]),
+                Some(Call::ControllerData),
+                "{name}: {log:?}"
+            );
+        }
+        assert!(!log.contains(&Call::AllocQpair), "{name}");
+        assert_eq!(log.last(), Some(&Call::Detach), "{name}");
+        assert_eq!(
+            notices,
+            Notices {
+                served: 1,
+                list_reads: 0,
+                freed_writes: 0,
+            },
+            "{name}"
+        );
+        assert!(free(&setup, &bdf), "{name}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "a notice is served on a recorded connect")]
+fn the_double_refuses_a_notice_served_with_no_recorded_connect() {
+    SCRIPT.take();
+    script_controller(SERIAL, 9);
+    notice_at_next_admin_poll(|_| {});
+    // SAFETY: `Scripted::process_admin_completions` treats the dangling handle as opaque.
+    unsafe { Scripted::process_admin_completions(NonNull::dangling().as_ptr()) };
 }
