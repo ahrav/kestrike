@@ -439,6 +439,9 @@ impl Fresh {
         if record.checkpoint.is_some() {
             return Err(SingleReachCheck::Named);
         }
+        if !record.ancestry.as_slice().is_empty() {
+            return Err(SingleReachCheck::SuffixOnly);
+        }
         client
             .replace(&read, record)
             .map_err(SingleReachCheck::Confirm)

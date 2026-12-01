@@ -1218,6 +1218,55 @@ fn a_confirm_reread_that_does_not_succeed_the_bump_refuses_superseded() {
     assert_eq!(shard_now(&store).attempts, 1, "the tenure's fields stay");
 }
 
+#[test]
+fn a_confirm_reread_that_names_a_suffix_and_no_checkpoint_refuses_suffix_only() {
+    let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+    let writer = store.clone();
+    let mut script = fresh_script().on("mint", move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let session = crate::net::ownership::session_of(read.value().generation.get() as u32, 2);
+        let suffixed = ShardRecord {
+            ancestry: crate::failover::records::Ancestry::new(&[
+                crate::failover::records::Suffix {
+                    session,
+                    start: 0,
+                    certified: 3,
+                    end: 3,
+                },
+            ])
+            .unwrap(),
+            ..*read.value()
+        };
+        other.replace(&read, suffixed).unwrap();
+    });
+    let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
+    assert_eq!(refused.check, SingleReachCheck::SuffixOnly);
+    let raced = shard_version(&store);
+    assert_eq!(shard_now(&store).attempts, 1);
+    assert!(!shard_now(&store).ancestry.as_slice().is_empty());
+    assert_eq!(
+        shard_version(&store),
+        raced,
+        "no confirming write after the raced one"
+    );
+    let session = crate::storage::session_at(shard_now(&store).generation.get(), 1);
+    assert!(
+        !fenced_under(&store, &session),
+        "no coverage page is fenced"
+    );
+    let control = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+    let writer = control.clone();
+    let mut script = fresh_script().on("mint", move || {
+        let mut other = client(&writer);
+        let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let same = *read.value();
+        other.replace(&read, same).unwrap();
+    });
+    activated(&control, &mut Locals::default(), &mut script)
+        .expect("a same-value rewrite confirms");
+}
+
 fn named_checkpoint() -> crate::failover::records::NamedCheckpoint {
     crate::failover::records::NamedCheckpoint {
         slot: 1,
