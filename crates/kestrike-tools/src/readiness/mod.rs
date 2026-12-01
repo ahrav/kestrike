@@ -6,6 +6,7 @@ mod constants;
 mod decode;
 #[cfg(test)]
 pub(crate) mod documents_support;
+mod effect;
 mod marks;
 mod reads;
 mod record;
@@ -23,6 +24,10 @@ pub use classes::{
 };
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
+pub use effect::{
+    EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
+    readings, routed, shown, stated_effect, unlived,
+};
 pub use marks::{
     CLOSED, DESTINATION, UNSHOWN, bare, inset, spans, tagged, unled, unlinked, unspanned,
 };
