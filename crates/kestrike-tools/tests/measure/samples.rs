@@ -543,7 +543,6 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
     (&[(r#","run":"made-run-1""#, "")], "line 1: the keys are"),
     (&[(r#""seed":6"#, r#""seed":5"#)], "line 1: the seed is the tape's, 6"),
     (&[(r#""seed":6,"#, r#""seed":6,"seed":6,"#)], r#"line 1: byte 33: the key "seed" repeats"#),
-    (&[(r#""7343a8"#, r#""8343a8"#)], "line 1: workload_sha256 is the digest"),
     (&[(r#""kind":"made""#, r#""kind":"other""#)], "line 1: the kind is the workload's"),
     (&[(r#""run":"made-run-1""#, r#""run":7"#)], "line 1: run is Integer(7), no string"),
     (&[(r#"{"phase":"steady","begin"#, r#"{"phase":"saturation","begin"#)], "line 12: opens saturation where steady is next"),
@@ -609,6 +608,16 @@ const FAULTS: &[(&[(&str, &str)], &str)] = &[
 #[test]
 fn each_fault_planted_in_the_golden_samples_file_fails_its_own_check() {
     let golden = golden_text("samples.jsonl");
+    let digest = hexdigest(&read(&super::golden("workload.json")));
+    assert_eq!(golden.matches(&digest).count(), 1);
+    let flipped = |digit: &str| if digit == "0" { "1" } else { "0" };
+    let first = format!("{}{}", flipped(&digest[..1]), &digest[1..]);
+    let last = format!("{}{}", &digest[..63], flipped(&digest[63..]));
+    for other in [first, last] {
+        assert_eq!(other.len(), 64);
+        let fault = "line 1: workload_sha256 is the digest of the workload file".to_owned();
+        assert_eq!(checked(&golden.replacen(&digest, &other, 1)), Err(fault));
+    }
     for (edits, expected) in FAULTS {
         let mut text = golden.clone();
         for (from, to) in *edits {

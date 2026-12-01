@@ -311,6 +311,10 @@ pub(super) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
     mechanisms(kind)[supply.index()]
 }
 
+pub(super) fn attaches_row(row: [Option<Mechanism>; 4]) -> bool {
+    row.iter().all(Option::is_some)
+}
+
 /// The smallest derived unit in bytes that S2's mechanism accepts on `kind`:
 /// [`UNIT_BYTES`] on `nvme` and `hdd`, the smallest unit the metadata layout
 /// tiles. On `ebs` S2 accepts every derived unit, and the volume's attach
@@ -323,7 +327,7 @@ const fn atomic_floor(kind: DeviceKind) -> Option<u64> {
 }
 
 pub(crate) fn attaches_kind(kind: DeviceKind) -> bool {
-    mechanisms(kind).iter().all(Option::is_some)
+    attaches_row(mechanisms(kind))
 }
 
 fn observe<T>(

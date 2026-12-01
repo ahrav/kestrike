@@ -3167,7 +3167,7 @@ fn detour_tree(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         .join(".tmp/kestrike-binder-tests");
     // SAFETY: reads the effective user ID.
     prepare_state_dir(&base, unsafe { libc::geteuid() }).unwrap();
-    let scratch = fs::canonicalize(crate::scratch::own_dir(&base, tag, 0o777)).unwrap();
+    let scratch = fs::canonicalize(crate::scratch::own_dir(&base, tag, 0o700)).unwrap();
     let shared = scratch.join("shared");
     fs::create_dir(&shared).unwrap();
     fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
