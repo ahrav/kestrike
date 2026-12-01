@@ -203,46 +203,46 @@ fn the_ebs_step_prints_every_supply_accepted_then_stops_and_detaches_the_driver(
 }
 
 #[test]
-fn the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism() {
+fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
     child(
-        "the_nvme_and_each_hdd_step_print_every_supply_without_a_mechanism",
+        "the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse",
         || {
             let instance_model = "model=\"Amazon EC2 NVMe Instance Storage\"";
             let cases = [
                 (
                     1,
-                    "kind=nvme serial=AWS1F2E3D4C5B6A7980",
+                    "kind=nvme serial=AWS1F2E3D4C5B6A79801",
                     format!("{instance_model} pci=1d0f:cd01 sector_size=512"),
-                    "volatile_write_cache=false",
-                    "awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+                    "completion-without-volatile-cache volatile_write_cache=false",
+                    "no-mechanism sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
                     "extended_host_id=false reservations=false",
                 ),
                 (
                     2,
-                    "kind=hdd serial=AWS1F2E3D4C5B6A7980",
+                    "kind=hdd serial=AWS1F2E3D4C5B6A79802",
                     format!("{instance_model} pci=1d0f:cd02 sector_size=512"),
-                    "volatile_write_cache=true",
-                    "awupf=0 nawupf=0 namespace_atomics=false unit=none",
+                    "derive refusal=ineligible-volatile-write-cache volatile_write_cache=true",
+                    "derive refusal=ineligible-volatile-write-cache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
                     "extended_host_id=false reservations=false",
                 ),
                 (
                     3,
                     "kind=hdd serial=vol0123456789abcdef0",
                     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512".to_owned(),
-                    "volatile_write_cache=false",
-                    "awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-                    "extended_host_id=true reservations=true",
+                    "completion-without-volatile-cache volatile_write_cache=false",
+                    "identify-atomic-unit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+                    "extended_host_id=false reservations=false",
                 ),
             ];
-            for (row, kind, model, cache, atomics, ownership) in cases {
+            for (row, kind, model, durable, atomic, ownership) in cases {
                 let bdf = format!("0000:5c:1b.{row}");
                 let (out, ran, _) = printing(row, Live::Recorded, &bdf);
                 let expected = [
                     format!("{INSTANCE} address={bdf} {kind} nsid=1"),
                     format!("{model} capacity=68719476736"),
                     PAIR.to_owned(),
-                    format!("S1 no-mechanism {cache}"),
-                    format!("S2 no-mechanism sector_size=512 {atomics}"),
+                    format!("S1 {durable}"),
+                    format!("S2 {atomic}"),
                     format!("S3 no-mechanism {ownership} share_fits=true"),
                     "S4 no-mechanism reading=nothing-at-attach".to_owned(),
                     "verdict=refused".to_owned(),

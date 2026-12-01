@@ -189,6 +189,11 @@ def header(effect=b"| Highest effect and overlays | REVERSIBLE |\n", names=None)
     return b"| Row | Content |\n| --- | --- |\n" + b"".join(rows[:at]) + effect + b"".join(rows[at:])
 
 
+# A runbook whose header states a mild effect over plain text, with the anchors of two slugs: the rung rule holds
+# an entry of it only for what the alarm catalog asks.
+MILD_BODY = b"# Hold\n\n" + header() + b'\n<a id="rb-hold-device"></a>\n<a id="rb-hold-store"></a>\n'
+
+
 def rested(*parts):
     """The digest an entry records over runbook bytes and the README sections it links: the SHA-256 of the parts'
     SHA-256 digests."""
@@ -1272,7 +1277,9 @@ class Runbooks(unittest.TestCase):
         # raw HTML block runs to its closing tag or to the next empty line, at the head of a line or behind a list
         # marker (a lone tag opens one after an empty line); a list item's fence opens on its marker line and
         # closes where the item ends; a comment that opens after text hides what follows it from the scan alone.
-        # The scan's headings are then not the page's, so no anchor of the README resolves.
+        # The page also shows what stands behind the `-->` that ends a comment block as raw HTML, on a line the
+        # scan leaves out, so a tag there carries an anchor the scan does not count.
+        # The scan's headings and anchors are then not the page's, so no anchor of the README resolves.
         for block in ("<pre>\n### Hidden\n</pre>\n", "<div>\n### Hidden\n</div>\n", "</div>\n### Hidden\n\n",
                       '\n<a id="note">\n### Hidden\n</a>\n', '\n<a id="note" title="a>b">\n### Hidden\n</a>\n',
                       "\n<A id='note'>\n### Hidden\n</A>\n", "<details open>\n### Hidden\n</details>\n",
@@ -1280,20 +1287,28 @@ class Runbooks(unittest.TestCase):
                       "<!DOCTYPE html\n### Hidden\n>\n", "- <pre>\n  ### Hidden\n  </pre>\n",
                       "1. <div>\n   ### Hidden\n\n", "- ```\n  ### Hidden\n  ```\n", "- ~~~\n  ### Hidden\n  ~~~\n",
                       "- Step:\n  ```\n  code\n\nA paragraph.\n\n```\n### Hidden\n```\n",
-                      "A note. <!--\n### Hidden\n-->\n", "A note, written `<!--`.\n### Hidden\n-->\n"):
+                      "A note. <!--\n### Hidden\n-->\n", "A note, written `<!--`.\n### Hidden\n-->\n",
+                      '<!--\nnote\n--> <a id="note"></a>\n', '<!--\nnote\n--> <h2 id="note">Spoof</h2>\n',
+                      # A comment opener or a run of three backticks or tildes off the first column is outside
+                      # the form inside a fenced block and a code span too.
+                      "```\necho '<!--'\n```\n", "~~~\necho '```'\n~~~\n", "Write `` ``` `` to open one.\n",
+                      "Write ``~~~`` to open one.\n"):
             with self.subTest(block):
                 self.assertFalse(rd.sectioned(plain.format(block)))
                 unresolved(plain.format(block), "README.md#editing-the-directory-file",
                            "editing-the-directory-file", form)
         # A fence and a comment at the first column are blocks the scan reads as the page does, whatever they
-        # hold; a closed anchor that leads its line opens no block; and a code span shows a tag as text. The
-        # digest then covers the linked section alone.
+        # hold, a tag ahead of a comment's `-->` and `-->` with a tag behind it on a fenced line included; text
+        # without `<` behind the `-->` that ends a comment block shows no anchor; a closed anchor that leads its
+        # line opens no block; and a code span shows a tag as text. The digest then covers the linked section
+        # alone.
         body = self.body + b"Edit it as [the README](README.md#editing-the-directory-file) states.\n"
         (self.root / RUNBOOK).write_bytes(body)
         for block in ("```sh\n### Hidden\n<shard> # x\n```\n", "~~~~\n### Hidden\n~~~~\n",
                       "<!--\n### Hidden\n<b>\n-->\n", '\n<a id="more"></a>\n#### More\n\n',
                       '\n- <a name="more" ></a> A note.\n\n',
-                      "Read `shard#<shard>` and ``a ` <b>`` of it.\n", "<!-- a note -->\n"):
+                      "Read `shard#<shard>` and ``a ` <b>`` of it.\n", "<!-- a note -->\n",
+                      "<!--\nnote <b>\n<i> --> the end\n", "```\na --> <b>\n```\n"):
             with self.subTest(block):
                 shared = plain.format(block)
                 readme.write_text(shared)
@@ -1373,6 +1388,43 @@ class Runbooks(unittest.TestCase):
                 with self.subTest(link=link, text=text):
                     unresolved(shared, link, link.partition("#")[2], "the README no longer holds",
                                "the README does not hold", text)
+        # Each form of destination ends its fragment where the page does. A bare one runs to a blank or to the
+        # parenthesis that closes its inline link, so `>` is a character of it; one in angle brackets runs to
+        # `>`, so a parenthesis and a blank are characters of it; and a backslash keeps the parenthesis or the
+        # `>` behind it in the fragment. The fragment is looked up whole, in an inline link, in a definition and
+        # in a mention the scan reads as no link (a destination behind a blank, a definition's destination on
+        # the line below).
+        inline, spaced = "Edit it as [the README]({}) states.\n", "Edit it as [the README]( {} ) states.\n"
+        defined = "Edit it as [the README][edit] states.\n\n[edit]: {}\n"
+        below = "Edit it as [the README][edit] states.\n\n[edit]:\n  {}\n"
+        for link, anchor, texts in (("README.md#does>x", "does>x", (inline, defined, spaced, below)),
+                                    ("<README.md#does)x>", "does)x", (inline, defined, below)),
+                                    ("<README.md#does x>", "does x", (inline, defined, below)),
+                                    ("README.md#does\\)x", "does)x", (inline, defined, spaced, below)),
+                                    ("<README.md#does\\>x>", "does>x", (inline, defined, below))):
+            for text in texts:
+                with self.subTest(link=link, text=text):
+                    unresolved(shared, link, anchor, "the README no longer holds", "the README does not hold", text)
+        # The same forms around the anchor alone resolve to its section, so each closer still ends a fragment. A
+        # mention the scan reads as no link cites the whole README beside the anchor, and so does a destination
+        # in angle brackets that no `>` closes on its line, which is no link on the page.
+        section, whole = b"## Does\n\nStep one.\n", shared.encode()
+        for link, text, cited in (("README.md#does", inline, section), ("README.md#does", defined, section),
+                                  ("README.md#does", spaced, whole), ("README.md#does", below, whole),
+                                  ("<README.md#does>", inline, section), ("<README.md#does>", defined, section),
+                                  ("<README.md#does>", below, whole),
+                                  ("<README.md#does> 'The rules'", defined, section),
+                                  ("<README.md#does> 'The rules'", below, whole),
+                                  ("README.md#does 'The rules'", inline, section),
+                                  ("README.md#does 'The rules'", defined, section),
+                                  ("<README.md#does\n>", inline, whole)):
+            with self.subTest(link=link, text=text):
+                body = self.body + text.format(link).encode()
+                (self.root / RUNBOOK).write_bytes(body)
+                readme.write_text(shared)
+                verified = entry(**{**rehearsed(body), "verified_sha256": rested(body, cited)})
+                self.assertEqual(self.check(verified)["runbooks"], {SLUG: "VERIFIED"})
+                self.assertEqual(rd.entry_digest(RUNBOOK, self.root), rested(body, cited))
         # The committed README stays in that form, so each committed runbook is bound to the sections it links.
         committed = (ROOT / rd.RUNBOOKS / "README.md").read_text(encoding="utf-8")
         section = rd.cited_sections({"editing-the-directory-file"}, committed)[0][0]
@@ -1578,6 +1630,38 @@ class Runbooks(unittest.TestCase):
         with self.assertRaises(rd.Refusal) as caught:
             rd.entry_digest(RUNBOOK, self.root)
         self.assertIn(cites + f"['{dynamo} (line 7)']", str(caught.exception))
+        # An index that is no regular file at its path is refused as `check` refuses it, whatever the README
+        # cites: a link to an index `check` would admit, a link to nothing and a directory are no empty index.
+        # Only an index that nothing stands at reads as empty, and then the README's citations lack their anchors.
+        index, unlinked = self.root / rd.RUNBOOKS / "index.json", "# Runbooks\n\n## Parameters\n\nNone.\n"
+        (self.root / "elsewhere.json").write_bytes(indexed([], [top, store]))
+
+        def planted(plant):
+            """Put what `plant` makes in place of whatever stands at the index's path."""
+            if index.is_symlink() or index.is_file():
+                index.unlink()
+            elif index.is_dir():
+                index.rmdir()
+            plant()
+
+        for label, plant in (("a link to an index", lambda: index.symlink_to(self.root / "elsewhere.json")),
+                             ("a link to nothing", lambda: index.symlink_to(self.root / "gone.json")),
+                             ("a directory", index.mkdir)):
+            for cited in (text, unlinked):
+                with self.subTest(label, cited=cited):
+                    planted(plant)
+                    readme.write_text(cited)
+                    with self.assertRaises(rd.Refusal) as caught:
+                        rd.entry_digest(RUNBOOK, self.root)
+                    self.assertIn(f"optional pinned file {rd.RUNBOOKS}index.json is no regular file in its own "
+                                  "spelling", str(caught.exception))
+        planted(lambda: None)
+        readme.write_text(unlinked)
+        self.assertEqual(rd.entry_digest(RUNBOOK, self.root), rested(body, unlinked.encode()))
+        readme.write_text(text)
+        with self.assertRaises(rd.Refusal) as caught:
+            rd.entry_digest(RUNBOOK, self.root)
+        self.assertIn(cites + f"['{dynamo} (line 7)', 'scripts/hit-gate.py (line 3)']", str(caught.exception))
 
     def test_an_explicit_anchor_behind_a_marker_labels_the_heading_below_it(self):
         # An anchor directly above a heading names that heading's section, at the head of its line or behind a
@@ -2034,6 +2118,18 @@ class Runbooks(unittest.TestCase):
                              title + header() + rest + b"\n<!--\n" + rows + b"-->\n"):
                     self.assertEqual(rung_reasons(body), [risky])
                     self.assertEqual(rung_reasons(body, rungs=["tabletop", "game-day"]), [])
+        # A paragraph runs on behind a quote marker and behind a closed anchor that leads its line, so the page
+        # shows the words of the class side by side, and a mild header over them is held by the step.
+        for text in (b"> Step 1: Effect is HIGH\n> BLAST RADIUS.\n",
+                     b'Step 1: Effect is HIGH\n<a id="step-1"></a>BLAST RADIUS.\n',
+                     b'> Step 1: Effect is HIGH\n> <a id="step-1"></a>BLAST\n>RADIUS.\n',
+                     # The markers of a nested quote, and those of a quote inside a list item behind its blanks.
+                     b"> > Step 1: Effect is HIGH\n> > BLAST\n>> RADIUS.\n",
+                     b"- > Step 1: Effect is HIGH\n  > BLAST\n\t>RADIUS.\n"):
+            with self.subTest(text):
+                body = title + header() + rest + b"\n" + text
+                self.assertEqual(rung_reasons(body), [risky])
+                self.assertEqual(rung_reasons(body, rungs=["tabletop", "game-day"]), [])
         # A file whose header table states no mild effect in that form reads as the riskiest: a file with no row;
         # a row outside the table under the title; a row the page hides, shows as code or quotes; a table that is
         # not the README's; a value that is no plain mild class; a row whose name the page shows as the effect's.
@@ -2079,13 +2175,14 @@ class Runbooks(unittest.TestCase):
             with self.subTest(value):
                 self.assertEqual(rung_reasons(title + valued(value) + rest), [risky])
         # A mild effect also asks that the page show the file's text as the scan reads it: outside code spans and
-        # fenced blocks at the first column, no tag and no comment but an anchor that leads its line, and no link
-        # but `[text](destination)` with a destination free of spaces, quotes, parentheses and backslashes. Under
-        # other markup the page can show a class that the text spells another way.
-        marked = lead + ("its text, holding what this check does not read in full (an HTML tag or comment outside "
-                         "a code span, a fence off the first column, a link other than `[text](destination)` with "
-                         "a plain destination, or a character outside ASCII), asks of it before the first writable "
-                         "wave")
+        # fenced blocks, no tag but an anchor that leads its line, and no link but `[text](destination)` with a
+        # destination free of spaces, quotes, parentheses, angle brackets and backslashes; and on every line,
+        # inside a code span or a fenced block too, no comment opener and no run of three backticks or tildes
+        # off the first column. Under other markup the page can show a class that the text spells another way.
+        marked = lead + ("its text, holding what this check does not read in full (an HTML tag outside a code "
+                         "span, a comment opener anywhere, a run of three backticks or tildes off the first column "
+                         "of a line, a link other than `[text](destination)` with a plain destination, or a "
+                         "character outside ASCII), asks of it before the first writable wave")
         for text in (b"- **Effect:** IRRE[](https://x/foo(and(bar)))VERSIBLE\n", b"Read <b>this</b> first.\n",
                      b'- **Effect:** IRRE[VERS](https://example.com "a title")IBLE\n',
                      b"- **Effect:** IRRE[VERS](https://example.com/a_(b))IBLE\n",
@@ -2111,7 +2208,13 @@ class Runbooks(unittest.TestCase):
                      b"Run `ls\n<b>` now.\n", b"Run \\`<b>\\` now.\n", b'<a id="x" class="y"></a>\n',
                      b'Read <a id="x"></a> this.\n', b"~~~\n<!--\n~~~\n",
                      b"Then [the site](https://example.com/a?b=c&d=e) opens.\n",
-                     b"Then [the site](https://example.com/a%20b) opens.\n"):
+                     b"Then [the site](https://example.com/a%20b) opens.\n",
+                     # An angle bracket is no character of a plain destination.
+                     b"See [the note](a>b.md).\n", b"See [the note](a<b.md).\n",
+                     # A comment opener is held inside a code span, as inside the fenced block above, and a run
+                     # of three backticks or tildes off the first column inside either and in a sentence.
+                     b"Write `<!--` first.\n", b"Run ```ls``` now.\n", b"Strike ~~~this~~~ out.\n",
+                     b"~~~\nprintf '```'\n~~~\n"):
             with self.subTest(text):
                 body = title + header() + rest + b"\n" + text
                 self.assertEqual(rung_reasons(body), [marked])
@@ -2120,7 +2223,11 @@ class Runbooks(unittest.TestCase):
                      b"~~~\n[a][b] ![c](d)\n~~~\n", b'<a id="more"></a>\n### More\n', b'-  <a name="more"></a> More.\n',
                      b"See [the note](other.md#part) and [RB-x](./RB-x.md).\n",
                      b"Then [the site](https://example.com/a/b?c=d#e) and a &amp; b &lt; c.\n",
-                     b"- [ ] A box, a note[^1] and a ] bracket [here].\n", b"Wait! Then go.\n"):
+                     b"- [ ] A box, a note[^1] and a ] bracket [here].\n", b"Wait! Then go.\n",
+                     # A quote marker joins words and no two letters of one.
+                     b"IRRE>VERSIBLE and HIGH-BLA>ST-RADIUS name no class.\n",
+                     # A `>` inside a line is text the page shows, alone or as the head of an arrow.
+                     b"HIGH > BLAST RADIUS and high -> blast > radius name no class.\n"):
             with self.subTest(text):
                 self.assertEqual(rung_reasons(title + header() + rest + b"\n" + text), [])
         # Each character begins at most one form of markup, so a long run of it after the letters of a class name
@@ -2130,6 +2237,12 @@ class Runbooks(unittest.TestCase):
             with self.subTest(run[:12]):
                 self.assertEqual(rd.stated_effect((title + header() + rest).decode() + f"hi{run}x and i{run}x\n"),
                                  effect)
+        # Between two words a line's quote markers and a closed anchor begin no other form either, and a `>`
+        # inside a line ends the scan.
+        for run, effect in (("> " * 4000, "mild"), ('<a id="a"></a>' * 2000, "marked"), ("<a " * 2000, "marked"),
+                            ("\n> " * 4000, "mild"), ("\n" + " >" * 4000, "mild"), ("\n" + " " * 8000, "mild")):
+            with self.subTest(run[:12]):
+                self.assertEqual(rd.stated_effect((title + header() + rest).decode() + f"high{run}x\n"), effect)
         lifted = edited(lambda r: r["gates"]["runbooks"].update(lifted=True))
         (self.root / RUNBOOK).write_bytes(bare)
         ticket = alarm_catalog(("hold-device", "ticket", SLUG))
@@ -2502,9 +2615,17 @@ class Runbooks(unittest.TestCase):
         self.refuse("names alarms ['a1', 'a2'], but the alarm catalog rows that link it are ['a1']",
                     entry(alarms=["a1", "a2"]), alarms=alarms)
         self.refuse("names alarms [], but the alarm catalog rows that link it are ['a1']", entry(), alarms=alarms)
-        unnamed = self.check(entry(), alarms=alarm_catalog(("a1", "ticket", "RB-other")))
-        self.assertEqual(unnamed["runbooks"], {SLUG: "DRAFT"})
-        self.assertEqual(unnamed["alarm_cross_check"], "checked: 1 alarm rows against 1 index entries")
+        # An entry no row names holds no alarms, of either kind: a procedure and an investigation guide are each
+        # admitted with none and refused with the alarm of a row that names another runbook.
+        guide, other = "docs/runbooks/failover/RB-route-device.md", alarm_catalog(("a1", "ticket", "RB-other"))
+        (self.root / guide).write_bytes(self.body)
+        for unlinked in (entry(), entry(file=guide, kind="investigation")):
+            with self.subTest(unlinked["kind"]):
+                unnamed = self.check(unlinked, alarms=other)
+                self.assertEqual(unnamed["runbooks"], {SLUG: "DRAFT"})
+                self.assertEqual(unnamed["alarm_cross_check"], "checked: 1 alarm rows against 1 index entries")
+                self.refuse("names alarms ['a1'], but the alarm catalog rows that link it are []",
+                            {**unlinked, "alarms": ["a1"]}, alarms=other)
 
     def test_a_verified_entry_needs_a_met_tabletop_rehearsal_with_its_paths(self):
         for changes, rehearsal, message in (
@@ -2773,7 +2894,8 @@ class Runbooks(unittest.TestCase):
                                    (b"```\nsed -n 1,5p ./scripts/hit-gate.py:12\n```\n", gate_py, reader),
                                    (b"See scripts/hit&#45;gate.py and scripts%2Fhit-gate.py.\n", gate_py, reader),
                                    (b"See scripts/hit\\-gate.py.\n", gate_py, reader),
-                                   (b"See scripts/hit-\x01gate.py and `scripts/hit-\x7fgate.py`.\n", gate_py, reader),
+                                   (b"See scripts/hit-\x01gate.py.\n", gate_py, reader),
+                                   (b"See `scripts/hit-\x7fgate.py`.\n", gate_py, reader),
                                    (b"```\ncat scripts/hit-gate\x1f.py\n```\n", gate_py, reader),
                                    (b"See scripts/hit-*gate*.py and `x`.\n", gate_py, reader),
                                    (b"See scripts/hit-[gate](https://example.com).py.\n", gate_py, reader),
@@ -2852,6 +2974,15 @@ class Runbooks(unittest.TestCase):
                      b"See scripts/hit-gate.[p](x(a)b)y.\n", b"See scripts/hit-gate.[p](<x y>)y.\n",
                      b"See scripts/hit-gate.p<!--\n-->y.\n", b"See scripts/hit-gate<!--\nnote\n-->.py.\n",
                      b"See scripts/hit-gate.p<!--\n--><!--\n-->y.\n", b"See scripts/hit-gate.p<!--\n--><b></b>y.\n",
+                     # A comment or a tag over a line end carries its line on through the text behind it and
+                     # through every comment and tag that opens there, each tag read to its first `>` or with
+                     # its quoted values whole, whichever reads it.
+                     b"See scripts/hit-gate.<!--\n-->p<!--\n-->y.\n",
+                     b'See scripts/hit-gate.<span\n title="x">p</span><span\n title="y">y</span>.\n',
+                     b"See scripts/hit-gate.<!--\n-->p<b></b><!--\n-->y.\n",
+                     b'See scripts/hit-gate.p<!--\n--><b title="a>b"></b>y.\n',
+                     b"See scripts/hit-gate.p<!--\n--><b title=don't></b>y. It's > 5.\n",
+                     b'See scripts/hit-gate.<!--\n-->p<b title="a<b"></b><!--\n-->y.\n',
                      b'See scripts/hit-gate.p<span title=">\n"></span>y.\n',
                      b"See scripts/hit-gate.p<span title=don't\n></span>y.\n",
                      b"See scripts/hit-gate.<span\n>py</span>.\n", b"See scripts/hit-<b\n>gate</b>.py.\n",
@@ -2889,6 +3020,8 @@ class Runbooks(unittest.TestCase):
                               (b"See [r].\n\n> [r]: ../../../scripts/hit-gates.py\n", "scripts/hit-gates.py"),
                               (b"See [r].\n\n- [r]: hit-gate.py\n", here + "hit-gate.py"),
                               (b"See [the\nreader](hit-gate.py).\n", here + "hit-gate.py"),
+                              # A code span in the label leaves the head of the definition as written.
+                              (b"See [`r`].\n\n[`r`]: ../../../scripts/hit-gates.py\n", "scripts/hit-gates.py"),
                               # A definition's destination is every character up to the first blank, and its
                               # path is decoded: an escape, a query and a tail that names a real file hide nothing.
                               (b"Read [r] and then [r].\n\n[r]: missing%2Ers\n", here + "missing.rs"),
@@ -2896,7 +3029,20 @@ class Runbooks(unittest.TestCase):
                               (b"Read [r].\n\n[r]: ../../../missing/scripts/hit%2Dgate.py\n",
                                "missing/scripts/hit-gate.py"),
                               (b"Read [r].\n\n[r]: ../../../scripts/hit%2Dgates.py#L1&2 'The reader'\n",
-                               "scripts/hit-gates.py")):
+                               "scripts/hit-gates.py"),
+                              # The page decodes a character reference and drops a backslash ahead of a
+                              # punctuation mark before it resolves the destination, so neither hides the
+                              # path, its query or its fragment.
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit&#45;gates.py\n", "scripts/hit-gates.py"),
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit&#x2D;gates.py\n", "scripts/hit-gates.py"),
+                              (b"Read [r].\n\n[r]: missing.py&#63;x=1\n", here + "missing.py"),
+                              (b"Read [r].\n\n[r]: missing&period;py\n", here + "missing.py"),
+                              (b"Read [r].\n\n[r]: ../../../missing/scripts/hit&#45;gate.py\n",
+                               "missing/scripts/hit-gate.py"),
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit-gates.py\\#L10\n", "scripts/hit-gates.py"),
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit\\-gates\\.py\n", "scripts/hit-gates.py"),
+                              # The backslash a character reference spells escapes nothing and stays in the path.
+                              (b"Read [r].\n\n[r]: ../../../scripts/hit-gate&#92;.py\n", "scripts/hit-gate\\\\.py")):
             with self.subTest(text):
                 for actions in ((one,), (one, reader)):
                     self.refuse(f"runbook {SLUG} links the source files ['{missing}'], which git does not track",
@@ -2908,12 +3054,30 @@ class Runbooks(unittest.TestCase):
                      b"Write `[r]: ../../../scripts/hit-gates.py` and ``[the reader](hit-gates.py)``.\n",
                      b"See [the cases](../../../scripts/test-readiness.py) and [the guide](../../agents/ci.md).\n",
                      b"See [the reader][r].\n\n[r]: https://example.com/blob/main/scripts/hit-gates.py\n",
-                     b"See [the cases][r].\n\n[r]: ../../../scripts/test-readiness.py\n"):
+                     b"See [the cases][r].\n\n[r]: ../../../scripts/test-readiness.py\n",
+                     # Each mark of a destination is decoded once: an escaped `&` opens no character reference,
+                     # so the `#` behind it starts the fragment and the path ends in no `.py`.
+                     b"Read [r].\n\n[r]: ../../../scripts/hit\\&#45;gates.py\n"):
             with self.subTest(text):
                 self.assertEqual(self.check(cited(text))["runbooks"], {SLUG: "DRAFT"})
-        # A destination on the line after the one that opens its link is one this check does not read.
+        # A destination on the line after the one that opens its link is one this check does not read, whatever
+        # stands ahead of the `]:` that ends the line above. Nor is a line that holds `]:` outside a code span
+        # where no definition in the one form the check reads opens it (quote and list markers, at most one
+        # ordinal, a label without `]`): the page can end a label there that opens on the line above, holds an
+        # escaped bracket or stands behind a marker after an ordinal, and a dead link would then read as text,
+        # the tail of its path as a citation of a tracked file or of none. The rule reads the line's form alone,
+        # so it holds a sentence with `]:` too.
         for text in (b"See [the reader](\n../../../scripts/hit-gates.py).\n", b"See [r].\n\n[r]:\n  hit-gate.py\n",
-                     b"See [r].\n\n\n[r]: <missing%2Ers>\n"):
+                     b"See [r].\n\n\n[r]: <missing%2Ers>\n",
+                     b"See [the\nreader].\n\n[the\nreader]: ../../../scripts/hit-gates.py\n",
+                     b"See [a\\]b].\n\n[a\\]b]: ../../../scripts/hit-gates.py\n",
+                     b"See [r].\n\n1. > [r]: ../../../scripts/hit-gates.py\n",
+                     b"See [r].\n\n1. - [r]: ../../../scripts/hit-gates.py\n",
+                     b"See [r].\n\n1. 1. [r]: ../../../scripts/hit-gates.py\n",
+                     b"See [r].\n\n1. > [r]: ../../../missing/scripts/hit-gate.py\n",
+                     b"Step [2]: run scripts/hit-gate.py.\n",
+                     b"See [r].\n\n1. > [r]:\n  ../../../scripts/hit-gates.py\n",
+                     b"See [the\nreader].\n\n[the\nreader]:\n  ../../../missing/scripts/hit-gate.py\n"):
             with self.subTest(text):
                 for actions in ((one,), (one, reader)):
                     self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
@@ -2922,7 +3086,8 @@ class Runbooks(unittest.TestCase):
         # A link to a production source cites the file at its destination and asks for that file's anchor.
         for text in (b"See [the reader](../../../scripts/hit-gate.py#L10:20).\n",
                      b"See [the reader][r].\n\n[r]: ../../../scripts/hit-gate.py\n",
-                     b"See [the reader][r].\n\n[r]: ../../../scripts/hit%2Dgate.py?x=1&y=2\n"):
+                     b"See [the reader][r].\n\n[r]: ../../../scripts/hit%2Dgate.py?x=1&y=2\n",
+                     b"See [the reader][r].\n\n[r]: ../../../scripts/hit&#45;gate.py\\#L10\n"):
             with self.subTest(text):
                 self.refuse(loose(gate_py), cited(text))
                 self.assertEqual(self.check(cited(text, one, reader))["runbooks"], {SLUG: "DRAFT"})
@@ -2930,11 +3095,14 @@ class Runbooks(unittest.TestCase):
         self.refuse(loose(gate_py), cited(fenced))
         self.assertEqual(self.check(cited(fenced, one, reader))["runbooks"], {SLUG: "DRAFT"})
         # Only a fenced line is code. The page shows what follows the end of a comment block on its line, so in
-        # a text that holds a comment every line keeps to plain text, the fenced ones too.
+        # a text that holds a comment every line keeps to plain text, the fenced ones too. So does every line
+        # of a text that holds a run of three backticks or tildes off the first column, in a sentence or inside
+        # a fenced block, where the scan's fenced blocks may not be the page's.
         self.refuse(loose(gate_py), cited(b"<pre>\n```\n</pre>\nSee scripts/hit-*gate*.py.\n"))
         for text, line in ((b"```\nls\n```\n<!--\nnote\n--> See scripts/hit-<b>gate</b>.py.\n", 6),
                            (b"<pre>\n```\n</pre>\nSee scripts/hit-<b>gate</b>.py.\n", 4),
-                           (b"<!-- note -->\n" + fenced, 3)):
+                           (b"<!-- note -->\n" + fenced, 3), (b"Run ```ls``` now.\n" + fenced, 3),
+                           (b"```\nprintf '~~~'; sed -n 1,5p scripts/hit-gate.py > <out>\n```\n", 2)):
             with self.subTest(text):
                 for actions in ((one,), (one, reader)):
                     self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
@@ -6519,10 +6687,13 @@ class Runbooks(unittest.TestCase):
         # For duties with no capture policy a due publication sets `roll_due`, and ROLL-START starts no roll for
         # them, so the publication stays due: the row sends such an owner to no roll's conditions. An owner with a
         # capture policy and a roll cap publishes in its roll unless a placement condition suppressed that Publish.
+        # The row also reads the suffix backlog and the ancestry gauge, which tell a refused suffix reservation's
+        # closed log from an open one and the reservation's two causes apart.
         _, _, _, read, procedure = self.guide_row("RB-route-recovery.md", "publication-stuck")
         with self.subTest("the reads of the row"):
-            self.assertEqual(read, "`entries.publication_due`, `entries.checkpoint_age_us`, `entries.roll_due`, "
-                                   "`entries.roll_active`, `entries.captures.refused`")
+            self.assertEqual(read, "`entries.publication_due`, `entries.suffix.blocks`, `entries.pressure.ancestry`, "
+                                   "`entries.checkpoint_age_us`, `entries.roll_due`, `entries.roll_active`, "
+                                   "`entries.captures.refused`")
         due = procedure.partition("`entries.roll_due` true:")[2].partition("Both false:")[0]
         anchor = "step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake"
         for mark in ("the tenure also stands at a bound, which the deploy guide's `handoff-due` row reads "
@@ -7386,20 +7557,26 @@ class RouteGuides(unittest.TestCase):
         with self.subTest("Procedure, the count while the sealed read is blocked"):
             self.assertIn("record the alarm record in its place and escalate with it", cells[4])
 
-    def test_the_committed_recovery_guide_names_no_row_that_reports_a_chain_that_stays_at_its_cap(self):
-        # `publication-stuck` reads the suffix log's own signal, which a log that is not open never raises, and an
-        # owner whose suffix open was refused at the chain's cap holds a closed log. So no row reports a chain that
-        # does not shorten: the row names the fields to compare across reports, and its escalation.
+    def test_the_committed_recovery_guide_says_which_row_reports_a_chain_that_stays_at_its_cap(self):
+        # A full chain refuses the next tenure's suffix reservation. A tenure with a capture policy then holds a
+        # closed log and owes the Publish that reopens it, which its entry reports, so `publication-stuck` follows it;
+        # an owner with no capture policy stops and this row alone reports it; and an open log raises the field from
+        # its own capacity, so no row follows a full chain under it. The row names the fields to compare across
+        # reports, and its escalation.
         cells = decision_cells(committed(f"{rd.RUNBOOKS}RB-route-recovery.md"), "chain-at-cap")
         assert cells is not None
-        with self.subTest("Procedure, no row follows a chain that does not shorten"):
+        with self.subTest("Procedure, no promise that `publication-stuck` follows every chain that does not shorten"):
             self.assertNotIn("`publication-stuck` if it does not", cells[4])
         for mark in ("`publication_due` in `storage/recovery/suffix.rs`", "`settle` in `host/duties.rs`",
-                     "`{escalation_owner}`"):
+                     "`{escalation_owner}`",
+                     "`publication-stuck` fires when the state lasts six reports",
+                     "this row alone reports it",
+                     "no row reports a chain that stays at its cap under an open log"):
             with self.subTest("Procedure", mark=mark):
                 self.assertIn(mark, cells[4])
-        with self.subTest("Read first, the fields that show whether a publication can run"):
-            self.assertIn("`entries.checkpoint_age_us`", cells[3])
+        for field in ("`entries.checkpoint_age_us`", "`entries.publication_due`", "`entries.suffix.blocks`"):
+            with self.subTest("Read first, whether a publication is owed and can run", field=field):
+                self.assertIn(field, cells[3])
 
     def test_the_committed_device_guide_routes_a_lost_volume_that_stands_behind_a_retirement_request(self):
         # The status counts each read shard's active volume by its health whatever the row's state, and the plan
@@ -9225,11 +9402,11 @@ def with_index(record, ctx, *entries):
 
 
 def all_lifted(root):
-    """`passing()` with every gate lifted: a pinned alarm catalog whose one row links a VERIFIED runbook under
-    `root`."""
+    """`passing()` with every gate lifted: a pinned alarm catalog whose one paging row links a VERIFIED runbook
+    under `root`, MILD_BODY, so that row is the one cause the rung rule has to hold its entry."""
     record, ctx, inputs, results = passing()
     (root / RUNBOOK).parent.mkdir(parents=True, exist_ok=True)
-    body = b'# Hold\n<a id="rb-hold-device"></a>\n<a id="rb-hold-store"></a>\n'
+    body = MILD_BODY
     (root / RUNBOOK).write_bytes(body)
     slug = SLUG
     catalog = json.dumps({"rows": [{"id": "hold-device", "severity": "page", "runbook": slug,
@@ -9428,6 +9605,8 @@ class Judge(unittest.TestCase):
             graded = judged(record, ctx, inputs, results)["items"]["runbook-coverage"]
             self.assertEqual(graded["grade"], "UNVERIFIED")
             self.assertIn("without the isolated-live or game-day rung", graded["reason"])
+            # The runbook's header states a mild effect over plain text, so the paging row alone holds the entry.
+            self.assertIn("which paging alarm hold-device asks of it", graded["reason"])
             index["entries"][0]["rungs"] = ["tabletop", "isolated-live"]
             with_index(record, ctx, *index["entries"])
             self.assertEqual(judged(record, ctx, inputs, results)["items"]["runbook-coverage"]["grade"], "VERIFIED")
@@ -9437,7 +9616,7 @@ class Judge(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="readiness-judge-") as temp:
             root = Path(temp)
             (root / RUNBOOK).parent.mkdir(parents=True)
-            body = b"# Hold\n\n" + header() + b'\n<a id="rb-hold-device"></a>\n<a id="rb-hold-store"></a>\n'
+            body = MILD_BODY
             (root / RUNBOOK).write_bytes(body)
             slug = SLUG
             (root / "docs/runbooks/failover/other.md").write_bytes(b"# Another procedure\n")

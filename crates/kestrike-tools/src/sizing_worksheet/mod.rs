@@ -6,12 +6,19 @@ use crate::text::{Text, text};
 mod constants;
 mod expression;
 mod input;
+mod receipt;
 
 pub use constants::{Constants, constant, declared};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
 pub use input::{COUNTS, check_input};
+pub use receipt::{calibration_problem, check_values, receipt_problem, receipt_shape};
 
 #[must_use = "the worksheet is refused only where the caller returns the refusal"]
 pub(crate) fn malformed(message: &Text) -> Refusal {
     Refusal::refused(text!("malformed sizing worksheet: ", message))
+}
+
+#[must_use = "the inputs file is refused only where the caller returns the refusal"]
+pub(crate) fn malformed_inputs(message: &Text) -> Refusal {
+    Refusal::refused(text!("malformed inputs file: ", message))
 }
