@@ -1523,42 +1523,69 @@ fn a_checkpoint_published_during_the_final_confirming_write_refuses_named() {
 /// The write another client commits on the shard record after the fresh bump.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Raced {
+    Same,
     Checkpoint,
     Suffix,
     Tenure,
+    Binding,
+    Pages,
+    PageCap,
 }
 
 fn races(writer: Shared, raced: Raced) -> impl FnOnce() + 'static {
+    use crate::storage::store::{Outcome, Write};
     move || {
         let mut other = client(&writer);
         let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let held = *read.value();
         let next = match raced {
+            Raced::Same => held,
             Raced::Checkpoint => ShardRecord {
                 checkpoint: Some(named_checkpoint()),
                 cut: 5,
-                ..*read.value()
+                ..held
             },
             Raced::Suffix => ShardRecord {
                 ancestry: crate::failover::records::Ancestry::new(&[
                     crate::failover::records::Suffix {
-                        session: crate::net::ownership::session_of(
-                            read.value().generation.get() as u32,
-                            2,
-                        ),
+                        session: crate::net::ownership::session_of(held.generation.get() as u32, 2),
                         start: 0,
                         certified: 3,
                         end: 3,
                     },
                 ])
                 .unwrap(),
-                ..*read.value()
+                ..held
             },
             Raced::Tenure => {
                 other.bump(&read).unwrap();
                 return;
             }
+            Raced::Binding => ShardRecord {
+                binding: Some(TenureBinding {
+                    instance: fresh_fixture::holder().instance,
+                    execution: Execution::new(*b"another!"),
+                }),
+                ..held
+            },
+            Raced::Pages => ShardRecord {
+                pages: held.pages.checked_add(1).unwrap(),
+                ..held
+            },
+            Raced::PageCap => ShardRecord {
+                page_cap: held.page_cap.checked_add(1).unwrap(),
+                ..held
+            },
         };
-        other.replace(&read, next).unwrap();
+        let write = Write::Exact {
+            expect: read.version(),
+            value: next.encode(),
+        };
+        let mut raw = writer.clone();
+        assert!(matches!(
+            raw.write(&Key::Shard(shard()), &write),
+            Outcome::Committed(_)
+        ));
     }
 }
 
@@ -1610,7 +1637,7 @@ fn a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_re
             let (exit, refusal) = crate::host::recover::single_exit(&refused, Role::Fresh);
             match raced {
                 Raced::Tenure => assert_eq!(exit, Exit::Deposed, "{at}"),
-                Raced::Checkpoint | Raced::Suffix => assert_eq!(
+                _ => assert_eq!(
                     exit,
                     Exit::Refused(crate::host::Refusal::SingleReach(check.clone())),
                     "{at}: the incarnation parks"
@@ -1620,6 +1647,99 @@ fn a_record_raced_behind_a_confirming_write_whose_reply_is_lost_ends_with_the_re
             status.start(RecoveryKind::Fresh, 0);
             status.refuse(refusal.expect("the refusal's class"));
             assert_eq!(status.recovery(0).next, Some(RecoveryNext::Stop), "{at}");
+        }
+    }
+}
+
+#[test]
+fn the_reread_tells_a_same_value_rewrite_a_successor_a_moved_tenure_and_same_tenure_damage_apart() {
+    use crate::failover::records::SuccessorRule;
+    use crate::host::{Exit, Role};
+    let damaged = |rule| SingleReachCheck::Reread(StoreError::Successor(rule));
+    let lost = SingleReachCheck::Confirm(StoreError::Refused(Refusal::Condition));
+    for (raced, first, last) in [
+        (Raced::Same, None, Some(lost.clone())),
+        (
+            Raced::Checkpoint,
+            Some(SingleReachCheck::Named),
+            Some(SingleReachCheck::Named),
+        ),
+        (
+            Raced::Tenure,
+            Some(SingleReachCheck::Superseded),
+            Some(SingleReachCheck::Superseded),
+        ),
+        (
+            Raced::Binding,
+            Some(SingleReachCheck::Superseded),
+            Some(SingleReachCheck::Superseded),
+        ),
+        (
+            Raced::Pages,
+            Some(damaged(SuccessorRule::Pages)),
+            Some(damaged(SuccessorRule::Pages)),
+        ),
+        (
+            Raced::PageCap,
+            Some(damaged(SuccessorRule::PageCap)),
+            Some(damaged(SuccessorRule::PageCap)),
+        ),
+    ] {
+        for (write, expected) in [(2, &first), (3, &last)] {
+            let at = format!("{raced:?} before shard write {write}");
+            let store = fresh_store(single(fresh_fixture::shard_record(0), instance()));
+            let pages = shard_now(&store).pages.get();
+            let fences = |store: &Shared| {
+                (0..pages)
+                    .map(|page| page_fence(store, page))
+                    .collect::<Vec<_>>()
+            };
+            let fenced = fences(&store);
+            let mut script = match write {
+                2 => fresh_script(),
+                _ => fresh_script().on("mint", rewrites_the_same_value(store.clone())),
+            };
+            let hook: Box<dyn FnOnce()> = Box::new(races(store.clone(), raced));
+            let mut racing = Client::open(
+                BeforeShardWrite(store.clone(), write, Some(hook), false),
+                crate::storage::store::sim::MemLog::default(),
+            )
+            .unwrap();
+            let result = fresh_for(instance())
+                .run(&mut racing, &mut Locals::default(), &mut script)
+                .map(drop);
+            let Some(check) = expected else {
+                result.unwrap_or_else(|refused| panic!("{at}: {refused:?}"));
+                continue;
+            };
+            let refused = result.expect_err(&at);
+            assert_eq!(&refused.check, check, "{at}");
+            assert_eq!(fences(&store), fenced, "{at}: no page fenced");
+            let exit = crate::host::recover::single_exit(&refused, Role::Fresh).0;
+            let parked = Exit::Refused(crate::host::Refusal::SingleReach(check.clone()));
+            match check {
+                SingleReachCheck::Superseded => assert_eq!(exit, Exit::Deposed, "{at}"),
+                SingleReachCheck::Confirm(_) => {
+                    assert_eq!(exit, Exit::Rerun(crate::host::Rerun::Unactivated), "{at}");
+                }
+                _ => assert_eq!(exit, parked, "{at}"),
+            }
+            if let SingleReachCheck::Reread(_) = check {
+                let refusal = crate::failover::report::RecoveryRefusal::of_single_reach(
+                    &refused,
+                    crate::failover::report::RecoveryNext::Stop,
+                );
+                let confirm = crate::failover::report::RecoveryRefusal::of_single_reach(
+                    &Refused {
+                        check: SingleReachCheck::Confirm(StoreError::Successor(
+                            SuccessorRule::Pages,
+                        )),
+                        recovery: refused.recovery,
+                    },
+                    crate::failover::report::RecoveryNext::Stop,
+                );
+                assert_eq!(refusal, confirm, "{at}: the confirm label");
+            }
         }
     }
 }

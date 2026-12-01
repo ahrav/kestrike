@@ -61,7 +61,7 @@ use crate::failover::fresh::{Activated, LocalRecords};
 use crate::failover::poll::{Contradiction, Holder, contradiction};
 use crate::failover::records::{
     CreationSource, EXECUTION, Enrollment, Execution, Label, Layout, Lineage, Reach, Record,
-    ShardRecord, TenureBinding, VolumeRecord,
+    ShardRecord, SuccessorRule, TenureBinding, VolumeRecord,
 };
 use crate::failover::restart::{
     self, Driver, FENCE_ROUNDS, Failed, Local, LocalSource, Restarted, bump_target, exhausted,
@@ -518,9 +518,17 @@ impl Fresh {
             .read::<ShardRecord>(Key::Shard(self.shard))
             .map_err(SingleReachCheck::Reread)?;
         let record = *read.value();
-        let succeeds = record == *bumped.value() || record.succeeds(bumped.value()).is_ok();
-        if Target::of(&record) != own || record.active != self.holder.volume || !succeeds {
+        if Target::of(&record) != own || record.active != self.holder.volume {
             return Err(SingleReachCheck::Superseded);
+        }
+        if record != *bumped.value() {
+            match record.succeeds(bumped.value()) {
+                Ok(()) => {}
+                Err(SuccessorRule::Tenure) => return Err(SingleReachCheck::Superseded),
+                Err(rule) => {
+                    return Err(SingleReachCheck::Reread(StoreError::Successor(rule)));
+                }
+            }
         }
         if record.checkpoint.is_some() {
             return Err(SingleReachCheck::Named);
