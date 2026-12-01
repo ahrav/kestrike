@@ -1020,6 +1020,35 @@ fn a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_
     );
 }
 
+/// The session `(g, 2)` is one a record at `E = 3` can have captured under, so the unit count alone decides each row.
+#[test]
+fn a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect() {
+    use crate::net::ownership::session_of;
+    let base = single(restart_fixture::shard_record(3), instance());
+    let generation = base.generation.get() as u32;
+    let named = |units| ShardRecord {
+        checkpoint: Some(crate::failover::records::NamedCheckpoint {
+            session: session_of(generation, 2),
+            units,
+            ..named_checkpoint()
+        }),
+        cut: 5,
+        ..base
+    };
+    let check = refused_before_device(named(0), restart_fixture::volume_record());
+    assert_eq!(check, SingleReachCheck::Named, "zero units");
+    let store = restart_store(named(1));
+    let mut script = restart_script();
+    let (restarted, _) =
+        restarted(&store, &mut script).expect("one unit under the same session reaches FB");
+    assert_eq!(script.calls(), ["start", "ready", "mint"]);
+    assert_eq!(shard_now(&store).attempts, 4, "the bump ran");
+    assert!(
+        restarted.warm().is_some(),
+        "the checkpoint is the warm source"
+    );
+}
+
 #[test]
 fn an_admission_refused_ahead_of_the_fresh_bump_leaves_e_at_zero_and_a_later_restart_takes_no_tenure()
  {

@@ -34,8 +34,10 @@
 //!   restart role the record names at `E = 1`, since a restart would take the refused checkpoint as its warm source
 //!   (`host::recover_reach_tests::a_checkpoint_named_behind_the_fresh_bump_parks_where_a_restart_would_load_it_warm`).
 //! - PossibleCheckpoint: the restart refuses `SingleReachCheck::Named` before its connect when the record names a
-//!   checkpoint whose session belongs to another generation or whose epoch is zero, odd, or greater than `2E`
-//!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`).
+//!   checkpoint whose session belongs to another generation, whose epoch is zero, odd, or greater than `2E`, or
+//!   whose unit count is zero
+//!   (`tests::a_restart_over_a_checkpoint_no_session_of_its_record_captured_refuses_before_its_connect`,
+//!   `tests::a_restart_over_a_named_checkpoint_of_zero_units_refuses_before_its_connect`).
 
 use sha2::{Digest, Sha256};
 
@@ -215,12 +217,13 @@ fn binding(holder: &Holder, execution: Execution) -> TenureBinding {
     }
 }
 
-/// A checkpoint the record names is possible when its capturing session is of the record's generation with an even
-/// epoch in `2..=2E`. A record that names no checkpoint passes.
+/// A checkpoint the record names is possible when it holds at least one unit and its capturing session is of the
+/// record's generation with an even epoch in `2..=2E`. A record that names no checkpoint passes.
 fn possible(record: &ShardRecord) -> bool {
     record.checkpoint.is_none_or(|named| {
         let epoch = u64::from(named.session as u32);
-        named.session >> 32 == record.generation.get()
+        named.units >= 1
+            && named.session >> 32 == record.generation.get()
             && epoch % 2 == 0
             && (2..=2 * u64::from(record.attempts)).contains(&epoch)
     })
