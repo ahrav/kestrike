@@ -75,7 +75,7 @@ pub(crate) struct Request {
     pub(crate) class: usize,
 }
 
-/// `start` begins an operation or returns its outcome at once. If `start` returns `None`, `step` on the same instance reports completion under the id passed to `start`.
+/// If `start` returns `None`, the same instance reports completion through `settle` with the original `id`. Implementations perform device work in `poll`.
 pub(crate) trait Ops {
     /// Callers can prepare a fill body before timing `start`.
     fn prepare(&mut self, _request: Request) {}
@@ -84,12 +84,12 @@ pub(crate) trait Ops {
 
     fn poll(&mut self) {}
 
-    /// Reports each operation that ended. The default calls `step`, for an implementation that keeps `poll` empty.
-    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.step(ended);
-    }
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>);
 
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>);
+    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.poll();
+        self.settle(ended);
+    }
 }
 
 pub(crate) fn key_bytes(key: u64) -> [u8; 32] {
@@ -510,10 +510,5 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             debug_assert!(self.settling.is_empty() || self.marks.retired);
             ended.extend(self.settling.drain(..).map(|id| (id, Outcome::Acked)));
         }
-    }
-
-    fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        self.poll();
-        self.settle(ended);
     }
 }
