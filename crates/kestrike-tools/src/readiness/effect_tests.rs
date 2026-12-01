@@ -6,8 +6,8 @@ use std::sync::LazyLock;
 
 use super::{
     BLANK, Effect, HEADER, HEADER_ROW, HEADER_ROWS, INLINE, MARKUP, MILD_ROW, ODD, OTHER, RISKY,
-    UNCLOSED, folded, holds_name, live_rungs, plain, plainly, read_lines, readings, routed, shown,
-    stated_effect, unlived, unmarked,
+    UNCLOSED, UNSTATED_NEED, folded, holds_name, live_rungs, plain, plainly, read_lines, readings,
+    routed, shown, stated_effect, unlived, unmarked,
 };
 use crate::hit_gate::{Kind, Refusal};
 use crate::json::{Integer, Object, Value};
@@ -206,11 +206,49 @@ fn listed_in(name: &str) -> &'static [Value] {
 }
 
 fn arrangement(name: &str) -> &'static Object {
-    listed_in("arrangements")
+    let mut found = listed_in("arrangements")
         .iter()
         .map(object)
-        .find(|arrangement| texted(member(arrangement, "name")) == name)
-        .unwrap_or_else(|| panic!("the arrangement {name} is recorded"))
+        .filter(|arrangement| texted(member(arrangement, "name")) == name);
+    let first = found
+        .next()
+        .unwrap_or_else(|| panic!("the arrangement {name} is recorded"));
+    assert!(
+        found.next().is_none(),
+        "the arrangement {name} is recorded once"
+    );
+    first
+}
+
+fn unique(arrangements: &[Value]) -> usize {
+    let names: BTreeSet<&str> = arrangements
+        .iter()
+        .map(|arrangement| texted(member(object(arrangement), "name")))
+        .collect();
+    assert_eq!(
+        names.len(),
+        arrangements.len(),
+        "each arrangement's name is its own"
+    );
+    names.len()
+}
+
+const CARRIED: [&str; 6] = [
+    "test_a_paging_runbook_verified_at_the_tabletop_alone_holds_the_runbooks_gate",
+    "test_a_runbook_with_an_irreversible_or_high_blast_radius_step_needs_a_live_rung",
+    "test_a_mild_effect_is_read_from_the_header_table_alone_and_a_risky_one_on_any_line",
+    "test_every_committed_runbook_states_its_effect_in_the_header_table_under_its_title",
+    "test_a_procedure_a_paging_row_reaches_through_its_guide_needs_a_live_rung",
+    "test_the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_row_links",
+];
+
+fn each_carried(records: &[Value]) -> usize {
+    for record in records.iter().map(object) {
+        let case = texted(member(record, "case"));
+        assert!(CARRIED.contains(&case), "{case} is a carried case");
+        assert!(counted(member(record, "calls")).is_some(), "{record:?}");
+    }
+    records.len()
 }
 
 fn counted(count: &Value) -> Option<usize> {
@@ -223,6 +261,7 @@ fn counted(count: &Value) -> Option<usize> {
 /// `carried` checks each recorded arrangement whose case is `case` and returns the count of those
 /// arrangements with the sum of their `calls` members, each a positive integer.
 fn carried(case: &str) -> (usize, usize) {
+    assert!(CARRIED.contains(&case), "{case} is a carried case");
     let calls: Vec<&Object> = listed_in("carried")
         .iter()
         .map(object)
@@ -243,6 +282,23 @@ fn carried(case: &str) -> (usize, usize) {
             .unwrap_or_else(|| panic!("{case} holds positive counts that sum within usize"))
     });
     (calls.len(), made)
+}
+
+#[test]
+fn each_carried_record_names_a_carried_case_and_a_positive_count() {
+    assert_eq!(each_carried(listed_in("carried")), 427);
+    let known = listed_in("carried")[0].clone();
+    let altered = |name: &str, value: Value| {
+        let mut record = object(&known).clone();
+        record.insert(Text::from(name), value);
+        let mut records = listed_in("carried").to_vec();
+        records.push(Value::Object(record));
+        std::panic::catch_unwind(|| each_carried(&records)).is_err()
+    };
+    assert!(!altered("calls", Value::Integer(1_u64.into())));
+    assert!(altered("case", text("test_another_case")));
+    assert!(altered("calls", Value::Integer(0_u64.into())));
+    assert!(altered("calls", Value::Null));
 }
 
 #[test]
@@ -307,7 +363,7 @@ fn each_form_compiles() {
 #[test]
 fn each_row_gives_the_script_s_recorded_result() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(rows.len(), 226);
+    assert_eq!(rows.len(), 243);
     for row in rows {
         holds(
             used(row.used, row.input),
@@ -320,7 +376,7 @@ fn each_row_gives_the_script_s_recorded_result() {
 #[test]
 fn each_paired_row_differs_from_its_pair_in_one_character() {
     let rows = documents_support::rows(&RECORDED);
-    assert_eq!(documents_support::pairs_hold(&rows), 93);
+    assert_eq!(documents_support::pairs_hold(&rows), 101);
 }
 
 #[test]
@@ -354,7 +410,7 @@ const NUMBERED: &str = "an entry whose id is a number";
 
 #[test]
 fn each_arrangement_gives_the_script_s_recorded_result() {
-    assert_eq!(listed_in("arrangements").len(), 45);
+    assert_eq!(unique(listed_in("arrangements")), 45);
     for arrangement in listed_in("arrangements").iter().map(object) {
         let name = texted(member(arrangement, "name"));
         if name == NUMBERED {
@@ -368,13 +424,32 @@ fn each_arrangement_gives_the_script_s_recorded_result() {
     }
 }
 
+#[test]
+fn a_copied_arrangement_name_is_refused() {
+    let mut copied = listed_in("arrangements").to_vec();
+    let numbered = Value::Object(arrangement(NUMBERED).clone());
+    copied[0] = numbered;
+    assert_eq!(copied.len(), 45);
+    assert!(std::panic::catch_unwind(|| unique(&copied)).is_err());
+}
+
+fn numbered(recorded: &Value) -> bool {
+    let mut need = Object::new();
+    need.insert(Text::from("1"), text(UNSTATED_NEED));
+    recorded == &Value::Object(need)
+}
+
 /// An entry whose `id` is a number is a fault of [`live_rungs`], whose needs are keyed by text, where
 /// the recorded result keys the entry's need by that number.
 #[test]
 fn an_entry_whose_id_is_no_text_is_a_fault() {
     let arrangement = arrangement(NUMBERED);
     let recorded = member(arrangement, "result");
-    assert!(!raised(recorded), "{recorded:?}");
+    assert!(numbered(recorded), "{recorded:?}");
+    assert!(!numbered(&Value::Null));
+    let mut raised = Object::new();
+    raised.insert(Text::from("raises"), Value::Null);
+    assert!(!numbered(&Value::Object(raised)));
     let found = arranged("live_rungs", object(member(arrangement, "arrangement")));
     assert_eq!(found.map_err(|refusal| refusal.kind()), Err(Kind::Fault));
 }
@@ -444,12 +519,27 @@ fn every_committed_runbook_states_its_effect_in_the_header_table_under_its_title
         *counts.entry(texted(found)).or_default() += 1;
     }
     assert_eq!(array(member(committed, "unstated")), []);
-    for (name, count) in object(member(committed, "counts")).iter() {
-        let expected = match count {
+    counts_hold(object(member(committed, "counts")), &counts);
+    let mut emptied = counts.clone();
+    emptied.clear();
+    let empty = Object::new();
+    assert!(std::panic::catch_unwind(|| counts_hold(&empty, &counts)).is_err());
+    assert!(
+        std::panic::catch_unwind(|| counts_hold(object(member(committed, "counts")), &emptied))
+            .is_err()
+    );
+}
+
+/// `counts_hold` panics unless `recorded` holds the three members `mild`, `risky` and `marked` alone,
+/// each an integer equal to its entry in `counts`, or to zero where `counts` holds no entry for it.
+fn counts_hold(recorded: &Object, counts: &BTreeMap<&str, usize>) {
+    const EFFECTS: [&str; 3] = ["mild", "risky", "marked"];
+    assert_eq!(recorded.len(), EFFECTS.len(), "{recorded:?}");
+    for name in EFFECTS {
+        let expected = match member(recorded, name) {
             Value::Integer(count) => count.to_string(),
             other => panic!("{other:?} is a count"),
         };
-        let name = name.to_str().unwrap_or_default();
         let found = counts.get(name).copied().unwrap_or_default();
         assert_eq!(found.to_string(), expected, "{name}");
     }
@@ -470,6 +560,7 @@ fn the_committed_guides_route_each_paging_alarm_to_the_procedures_its_decision_r
         .map(|entry| Text::from(texted(member(entry, "file"))))
         .collect();
     let mut pairs = Vec::new();
+    assert_eq!(listed_in("catalog").len(), 63);
     for row in listed_in("catalog").iter().map(object) {
         let guide = by_id[texted(member(row, "runbook"))];
         if texted(member(row, "severity")) != "page"
@@ -516,7 +607,9 @@ fn an_empty_name_is_held_ahead_of_leading_dots_and_a_blank_alone() {
 
 #[test]
 fn the_removal_by_line_gives_the_whole_form_s_result() {
-    const PARTS: [&str; 9] = ["<!--", "-->", "<", ">", "-", "x", "*", "\r", "\n"];
+    const PARTS: [&str; 12] = [
+        "<!--", "-->", "<", ">", "-", "x", "*", "_", "~", "`", "\r", "\n",
+    ];
     let mut texts = vec![String::new()];
     let mut from = 0;
     for _ in 0..5 {
@@ -556,6 +649,30 @@ fn each_decoding_function_returns_the_fault_of_unescape() {
     let risky = arrangement("a risky guide whose text holds a long reference");
     let found = arranged("live_rungs", object(member(risky, "arrangement")));
     assert_eq!(found.err(), fault);
+    let unnamed = arrangement("a text no entry names holds a long reference");
+    let found = arranged("live_rungs", object(member(unnamed, "arrangement")));
+    assert_eq!(found.err(), fault);
+    let split = format!("a&#{}65*0;", "0".repeat(4298));
+    assert!(super::decoded(&split, false).is_ok());
+    let joined = unescape(&split.replace('*', "")).err();
+    assert!(joined.is_some());
+    assert_eq!(readings(&split).err(), joined);
+    let shortened = format!("&#{}. <a id=\"x\"></a>", "0".repeat(4301));
+    assert_eq!(read_lines(&shortened).err(), unescape(&shortened).err());
+    let wide = |opener: &str| {
+        format!(
+            "| `volume-impaired` | page | x | {opener}x hold-device.md &#{}65`{}. <a id=\"x\"></a>` ;\n",
+            "0".repeat(4298),
+            "0".repeat(9)
+        )
+    };
+    let (_, _, plain) = read_lines(&wide("[")).unwrap_or_else(|why| panic!("{why}"));
+    assert!(plain);
+    let whole = unescape(&format!("&#{}. ", "0".repeat(4309))).err();
+    assert!(whole.is_some());
+    assert_eq!(routed(&wide("["), &alarm, &files()).err(), whole);
+    let held = routed(&wide("("), &alarm, &files());
+    assert_eq!(held, Ok(BTreeSet::from([files()[0].clone()])));
 }
 
 #[test]
