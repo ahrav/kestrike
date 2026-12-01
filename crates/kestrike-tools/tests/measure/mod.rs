@@ -385,6 +385,65 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
     fifo
 }
 
+struct Opens(fs::File);
+
+impl Opens {
+    fn watch(path: &Path) -> Opens {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL byte");
+        // SAFETY: the call takes flags alone and returns a new descriptor or -1.
+        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(queue >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `queue` is an open descriptor that this function alone holds.
+        let queue = unsafe { fs::File::from_raw_fd(queue) };
+        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
+        let watch =
+            unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        assert!(watch >= 0, "{}", std::io::Error::last_os_error());
+        Opens(queue)
+    }
+
+    /// `taken` drains the queue and returns the number of `IN_OPEN` events read. An event is a
+    /// header of 16 bytes, with the mask at byte 4 and the name's length at byte 12, followed by
+    /// the name.
+    fn taken(&mut self) -> usize {
+        use std::io::Read;
+        let word = |bytes: &[u8]| u32::from_ne_bytes(bytes.try_into().expect("four bytes"));
+        let (mut events, mut opens) = ([0_u8; 4096], 0);
+        loop {
+            let length = match self.0.read(&mut events) {
+                Ok(0) => return opens,
+                Ok(length) => length,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return opens,
+                Err(error) => panic!("the inotify queue is not read: {error}"),
+            };
+            let mut at = 0;
+            while at + 16 <= length {
+                opens += usize::from(word(&events[at + 4..at + 8]) & libc::IN_OPEN != 0);
+                at += 16 + word(&events[at + 12..at + 16]) as usize;
+            }
+        }
+    }
+
+    fn control(&mut self, path: &Path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut reader = fs::OpenOptions::new();
+        let reader = reader.read(true).custom_flags(libc::O_NONBLOCK).open(path);
+        reader.expect("the control opens the path");
+        assert_eq!(self.taken(), 1, "the watch counts the control's open");
+    }
+}
+
+fn admits_first(root: &str) -> bool {
+    let squeezed: String = root.chars().filter(|c| !c.is_whitespace()).collect();
+    let opening = "pubfnrun(_top:&Path,args:&[OsString])->u8{letmuterr=io::stderr();let";
+    let call = "matchinput::admit(std::env::consts::OS,std::env::consts::ARCH,args,arguments,){";
+    let first = squeezed
+        .split_once(opening)
+        .and_then(|(_, body)| body.split_once('='));
+    first.is_some_and(|(binding, value)| !binding.contains([';', '{']) && value.starts_with(call))
+}
+
 #[test]
 fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its_arguments() {
     use kestrike_tools::measure::input::{admit, supported};
@@ -410,19 +469,16 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
     let read = Ok((PathBuf::from("w.json"), Some(6)));
     assert_eq!(admit("linux", "x86_64", &args, arguments), read);
     assert_eq!(admit("macos", "x86_64", &args, arguments), target);
-    let call = "matchinput::admit(std::env::consts::OS,std::env::consts::ARCH,args,arguments";
+    let handle = "let mut err = io::stderr();";
+    let read = "let read = arguments(args);";
     for root in ROOTS {
         let text = fs::read_to_string(package().join("src/tools").join(root)).expect("UTF-8");
-        let run = text
-            .split_once("pub fn run(")
-            .expect("the root defines run")
-            .1;
-        let squeezed: String = run.chars().filter(|c| !c.is_whitespace()).collect();
-        let first = squeezed
-            .split_once("=io::stderr();let")
-            .and_then(|(_, rest)| rest.split_once('='))
-            .map(|(_, rest)| rest);
-        assert!(first.is_some_and(|rest| rest.starts_with(call)), "{root}");
+        assert!(admits_first(&text), "{root}");
+        assert_eq!(text.matches(handle).count(), 1, "{root}");
+        let ahead = text.replacen(handle, &format!("{read}\n    {handle}"), 1);
+        assert!(!admits_first(&ahead), "{root}: a read ahead of the handle");
+        let between = text.replacen(handle, &format!("{handle}\n    {read}"), 1);
+        assert!(!admits_first(&between), "{root}: a read ahead of admit");
     }
 }
 
@@ -504,37 +560,24 @@ fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
     assert!(text.contains("the path names no regular file"), "{text}");
 }
 
-/// Opening the FIFO for reading releases the blocked writer.
 #[test]
 fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::Duration;
     let scratch = scratch();
     let fifo = fifo(&scratch, "waited.fifo");
-    let (sender, receiver) = mpsc::channel();
-    let path = fifo.clone();
-    let writer = std::thread::spawn(move || {
-        let opened = fs::OpenOptions::new().write(true).open(&path);
-        let _ = sender.send(opened.is_ok());
-    });
-    std::thread::sleep(Duration::from_millis(100));
-    let run = tape_of(&fifo, SEED);
-    let released = receiver.recv_timeout(Duration::from_millis(500));
-    let mut reader = fs::OpenOptions::new();
-    let reader = reader.read(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
-    writer.join().expect("the writer ends");
-    drop(reader);
+    let mut opens = Opens::watch(&fifo);
+    let limit = std::time::Duration::from_secs(30);
+    let started = || crate::restart::bounded(tape_command(&fifo, SEED), limit);
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(started));
+    let opened = opens.taken();
+    let control = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| opens.control(&fifo)));
     fs::remove_file(&fifo).expect("the fifo is removed");
     fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    let run = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    control.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     assert_eq!(run.status.code(), Some(1));
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("the path names no regular file"), "{text}");
-    assert_eq!(
-        released,
-        Err(RecvTimeoutError::Timeout),
-        "the run opened the fifo"
-    );
+    assert_eq!(opened, 0, "the run opened the fifo");
 }
 
 #[test]
