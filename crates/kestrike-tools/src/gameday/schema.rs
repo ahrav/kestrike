@@ -250,7 +250,7 @@ pub fn encodable(text: &Text) -> bool {
 
 /// `calendar` holds for a string `YYYY-MM-DD` of ASCII digits that names a day of the proleptic
 /// Gregorian calendar from year 1 to 9999.
-fn calendar(value: &Value) -> bool {
+pub(crate) fn calendar(value: &Value) -> bool {
     if !matches(&DATE, value) {
         return false;
     }
