@@ -357,11 +357,32 @@ fn a_refused_workload_path_prints_escaped_on_one_line() {
     assert!(text.contains("absent\\nname.json"), "{text}");
 }
 
-#[test]
-fn a_write_to_a_pipe_with_no_reader_exits_3() {
+fn unread_pipe() -> std::io::PipeWriter {
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
     let (reader, writer) = std::io::pipe().expect("the pipe is made");
     drop(reader);
-    let run = tape_to(Stdio::from(writer));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let mut state = libc::pollfd {
+            fd: writer.as_raw_fd(),
+            events: 0,
+            revents: 0,
+        };
+        // SAFETY: `state` is one `pollfd` that outlives the call, and the count is 1.
+        let polled = unsafe { libc::poll(&mut state, 1, 0) };
+        assert!(polled >= 0, "{}", std::io::Error::last_os_error());
+        if state.revents & libc::POLLERR != 0 {
+            return writer;
+        }
+        assert!(Instant::now() < deadline, "a reader of the pipe stays open");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_write_to_a_pipe_with_no_reader_exits_3() {
+    let run = tape_to(Stdio::from(unread_pipe()));
     assert_eq!(run.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&run.stderr).contains("not written whole"));
 }
@@ -383,6 +404,65 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
     fifo
+}
+
+struct Opens(fs::File);
+
+impl Opens {
+    fn watch(path: &Path) -> Opens {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL byte");
+        // SAFETY: the call takes flags alone and returns a new descriptor or -1.
+        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(queue >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `queue` is an open descriptor that this function alone holds.
+        let queue = unsafe { fs::File::from_raw_fd(queue) };
+        // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
+        let watch =
+            unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        assert!(watch >= 0, "{}", std::io::Error::last_os_error());
+        Opens(queue)
+    }
+
+    /// `taken` drains the queue and returns the number of `IN_OPEN` events read. An event is a
+    /// header of 16 bytes, with the mask at byte 4 and the name's length at byte 12, followed by
+    /// the name.
+    fn taken(&mut self) -> usize {
+        use std::io::Read;
+        let word = |bytes: &[u8]| u32::from_ne_bytes(bytes.try_into().expect("four bytes"));
+        let (mut events, mut opens) = ([0_u8; 4096], 0);
+        loop {
+            let length = match self.0.read(&mut events) {
+                Ok(0) => return opens,
+                Ok(length) => length,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return opens,
+                Err(error) => panic!("the inotify queue is not read: {error}"),
+            };
+            let mut at = 0;
+            while at + 16 <= length {
+                opens += usize::from(word(&events[at + 4..at + 8]) & libc::IN_OPEN != 0);
+                at += 16 + word(&events[at + 12..at + 16]) as usize;
+            }
+        }
+    }
+
+    fn control(&mut self, path: &Path) {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut reader = fs::OpenOptions::new();
+        let reader = reader.read(true).custom_flags(libc::O_NONBLOCK).open(path);
+        reader.expect("the control opens the path");
+        assert_eq!(self.taken(), 1, "the watch counts the control's open");
+    }
+}
+
+fn admits_first(root: &str) -> bool {
+    let squeezed: String = root.chars().filter(|c| !c.is_whitespace()).collect();
+    let opening = "pubfnrun(_top:&Path,args:&[OsString])->u8{letmuterr=io::stderr();let";
+    let call = "matchinput::admit(std::env::consts::OS,std::env::consts::ARCH,args,arguments,){";
+    let first = squeezed
+        .split_once(opening)
+        .and_then(|(_, body)| body.split_once('='));
+    first.is_some_and(|(binding, value)| !binding.contains([';', '{']) && value.starts_with(call))
 }
 
 #[test]
@@ -410,19 +490,16 @@ fn the_root_refuses_a_target_other_than_linux_on_x86_64_and_aarch64_ahead_of_its
     let read = Ok((Word::Tape(Some(6)), PathBuf::from("w.json")));
     assert_eq!(admit("linux", "x86_64", &args, arguments), read);
     assert_eq!(admit("macos", "x86_64", &args, arguments), target);
-    let call = "matchinput::admit(std::env::consts::OS,std::env::consts::ARCH,args,arguments";
+    let handle = "let mut err = io::stderr();";
+    let read = "let read = arguments(args);";
     for root in ROOTS {
         let text = fs::read_to_string(package().join("src/tools").join(root)).expect("UTF-8");
-        let run = text
-            .split_once("pub fn run(")
-            .expect("the root defines run")
-            .1;
-        let squeezed: String = run.chars().filter(|c| !c.is_whitespace()).collect();
-        let first = squeezed
-            .split_once("=io::stderr();let")
-            .and_then(|(_, rest)| rest.split_once('='))
-            .map(|(_, rest)| rest);
-        assert!(first.is_some_and(|rest| rest.starts_with(call)), "{root}");
+        assert!(admits_first(&text), "{root}");
+        assert_eq!(text.matches(handle).count(), 1, "{root}");
+        let ahead = text.replacen(handle, &format!("{read}\n    {handle}"), 1);
+        assert!(!admits_first(&ahead), "{root}: a read ahead of the handle");
+        let between = text.replacen(handle, &format!("{handle}\n    {read}"), 1);
+        assert!(!admits_first(&between), "{root}: a read ahead of admit");
     }
 }
 
@@ -504,37 +581,24 @@ fn a_workload_path_that_names_a_fifo_with_no_writer_exits_1_at_once() {
     assert!(text.contains("the path names no regular file"), "{text}");
 }
 
-/// Opening the FIFO for reading releases the blocked writer.
 #[test]
 fn a_fifo_at_the_workload_path_is_refused_with_no_open_of_it() {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::Duration;
     let scratch = scratch();
     let fifo = fifo(&scratch, "waited.fifo");
-    let (sender, receiver) = mpsc::channel();
-    let path = fifo.clone();
-    let writer = std::thread::spawn(move || {
-        let opened = fs::OpenOptions::new().write(true).open(&path);
-        let _ = sender.send(opened.is_ok());
-    });
-    std::thread::sleep(Duration::from_millis(100));
-    let run = tape_of(&fifo, SEED);
-    let released = receiver.recv_timeout(Duration::from_millis(500));
-    let mut reader = fs::OpenOptions::new();
-    let reader = reader.read(true).custom_flags(libc::O_NONBLOCK).open(&fifo);
-    writer.join().expect("the writer ends");
-    drop(reader);
+    let mut opens = Opens::watch(&fifo);
+    let limit = std::time::Duration::from_secs(30);
+    let started = || crate::restart::bounded(tape_command(&fifo, SEED), limit);
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(started));
+    let opened = opens.taken();
+    let control = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| opens.control(&fifo)));
     fs::remove_file(&fifo).expect("the fifo is removed");
     fs::remove_dir(&scratch).expect("the scratch directory is removed");
+    let run = ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    control.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     assert_eq!(run.status.code(), Some(1));
     let text = String::from_utf8_lossy(&run.stderr);
     assert!(text.contains("the path names no regular file"), "{text}");
-    assert_eq!(
-        released,
-        Err(RecvTimeoutError::Timeout),
-        "the run opened the fifo"
-    );
+    assert_eq!(opened, 0, "the run opened the fifo");
 }
 
 #[test]
@@ -1133,6 +1197,67 @@ fn the_sealed_files_name_nothing_outside_the_module_and_std() {
     }
 }
 
+fn impls_outside(package: &Path, sealed: &[String], types: &[String]) -> Result<usize, String> {
+    let mut files = 0;
+    for path in walked(&package.join("src"))? {
+        let name = walked_name(package, &path)?;
+        if !name.ends_with(".rs") || sealed.contains(&name) {
+            continue;
+        }
+        let text = String::from_utf8(read(&path)).expect("UTF-8");
+        if types.iter().any(|name| text.contains(name.as_str())) {
+            impls::outside(&text, types).map_err(|refusal| format!("{name}: {refusal}"))?;
+        }
+        files += 1;
+    }
+    Ok(files)
+}
+
+#[test]
+fn outside_returns_ok_for_four_forms_of_an_impl_of_a_sealed_type() {
+    let types = vec!["Workload".to_owned()];
+    let refused = |line: usize, name: &str| Err(format!("line {line}: an impl of {name}"));
+    let late = "type W = Later;\ntype Later = Workload;\nimpl W {}\n";
+    assert_eq!(impls::outside(late, &types), Ok(()));
+    let early = "type Later = Workload;\ntype W = Later;\nimpl W {}\n";
+    assert_eq!(impls::outside(early, &types), refused(3, "W"));
+    let import = "use crate::measure::workload::Workload;\n";
+    let nested = format!("{import}mod fixture {{ pub struct Workload; }}\nimpl Workload {{}}\n");
+    assert_eq!(impls::outside(&nested, &types), Ok(()));
+    let plain = format!("{import}impl Workload {{}}\n");
+    assert_eq!(impls::outside(&plain, &types), refused(2, "Workload"));
+    let marker = "trait Marker<const N: usize> {}\n";
+    let sealed_type = "crate::measure::workload::Workload";
+    let braced = format!("{marker}impl Marker<{{ 1 }}> for {sealed_type} {{}}\n");
+    assert_eq!(impls::outside(&braced, &types), Ok(()));
+    let bare = format!("{marker}impl Marker<1> for {sealed_type} {{}}\n");
+    assert_eq!(impls::outside(&bare, &types), refused(2, "Workload"));
+    let dir = scratch();
+    let src = dir.join("src");
+    fs::create_dir(&src).expect("the directory is made");
+    let made = |name: &str| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(src.join(name))
+            .expect("the file is made");
+        std::io::Write::write_all(&mut file, b"impl Workload {}\n").expect("the file is written");
+    };
+    made("elsewhere.inc");
+    let unread = impls_outside(&dir, &[], &types);
+    made("plain.rs");
+    let read = impls_outside(&dir, &[], &types);
+    for name in ["elsewhere.inc", "plain.rs"] {
+        fs::remove_file(src.join(name)).expect("the file is removed");
+    }
+    for path in [&src, &dir] {
+        fs::remove_dir(path).expect("the directory is removed");
+    }
+    assert_eq!(unread, Ok(0));
+    let refusal = "crates/kestrike-tools/src/plain.rs: line 1: an impl of Workload";
+    assert_eq!(read, Err(refusal.to_owned()));
+}
+
 #[test]
 fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
     let top = package().join("../..");
@@ -1143,19 +1268,11 @@ fn no_source_file_outside_the_sealed_set_holds_an_impl_of_a_sealed_type() {
         types.extend(impls::declared(&text, &["struct", "enum"]).expect("the file lexes"));
     }
     assert!(types.iter().any(|name| name == "Workload"), "{types:?}");
-    let mut files = 0;
-    for path in walked(&package().join("src")).unwrap_or_else(|reason| panic!("{reason}")) {
-        let name = walked_name(&package(), &path).unwrap_or_else(|reason| panic!("{reason}"));
-        if !name.ends_with(".rs") || sealed.contains(&name) {
-            continue;
-        }
-        let text = String::from_utf8(read(&path)).expect("UTF-8");
-        if types.iter().any(|name| text.contains(name.as_str())) {
-            assert_eq!(impls::outside(&text, &types), Ok(()), "{name}");
-        }
-        files += 1;
-    }
-    assert!(files > sealed.len(), "{files} files read");
+    let files = impls_outside(&package(), &sealed, &types);
+    assert!(
+        files.as_ref().is_ok_and(|files| *files > sealed.len()),
+        "{files:?}"
+    );
     let json = String::from_utf8(read(&package().join("src/json.rs"))).expect("UTF-8");
     let line = json.lines().count() + 1;
     for (planted, at, name) in [

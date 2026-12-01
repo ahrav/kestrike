@@ -654,11 +654,23 @@ fn a_left_out_note_escapes_control_characters_of_the_kind() {
 
 #[test]
 fn a_verdict_writes_its_lines_under_the_kind_it_judged() {
-    let verdict = made().verdict().expect("judged");
+    let text = String::from_utf8(WORKLOAD.to_vec()).expect("UTF-8");
+    let kind = r#""kind": "made""#;
+    assert_eq!(text.matches(kind).count(), 1);
+    let text = text.replacen(kind, r#""kind": "other""#, 1);
+    let other = Workload::read(text.as_bytes()).expect("the workload of another kind reads");
+    let mut made = made();
+    made.header = format!(
+        r#"{{"form":1,"kind":"other","seed":6,"workload_sha256":"{}","run":"r"}}"#,
+        other.sha256()
+    );
+    let samples = Samples::read(made.text().as_bytes()).expect("the made samples read");
+    let verdict = judge(&other, &samples).expect("judged");
     let text = verdict.text();
-    assert_eq!(text.lines().count(), verdict.lines().len());
-    for (written, line) in text.lines().zip(verdict.lines()) {
-        assert_eq!(written, line.render("made"));
+    assert_eq!(text.lines().count(), MEASURES.len());
+    for (written, name) in text.lines().zip(MEASURES) {
+        let target = format!(r#"MEASURE {{"target": "other.{name}", "value": "#);
+        assert!(written.starts_with(&target), "{written}");
     }
 }
 
@@ -715,7 +727,12 @@ fn each_restart_measure_keeps_its_value_at_its_cap_beside_excluded_rows() {
     assert_eq!(more.within(2), rows("first-recovered-hit", 3));
     made.rows(3)
         .push(row(7_000_100, 7_600_000, "fill", 7, LARGE, "acked"));
-    assert!(made.within(2).is_ok());
+    let verdict = made.within(2).expect("each restart measure at its cap");
+    assert_eq!(line_of(&verdict, "origin-load"), (2, 2, 2));
+    assert_eq!(
+        line_of(&verdict, "first-recovered-hit"),
+        (299_950, 299_950, 299_950)
+    );
     made.rows(3)
         .push(row(7_000_100, 7_700_000, "fill", 1, LARGE, "refused"));
     assert_eq!(made.within(2), rows("origin-load", 3));
@@ -795,6 +812,17 @@ fn first_recovered_hit_takes_the_earliest_fill_of_a_key_and_reads_completion_at_
         &verdict,
         "first-recovered-hit: phase restart holds no recovered hit within 3 s of command_us"
     ));
+    let fallback = "first-recovered-hit: phase restart holds no recovered hit";
+    *made.rows(3) = vec![row(7_000_100, 10_000_050, "get", 6, LARGE, "hit")];
+    let at_the_cutoff = made.verdict().expect("judged");
+    assert!(!noted(&at_the_cutoff, fallback));
+    assert_eq!(
+        line_of(&at_the_cutoff, "first-recovered-hit"),
+        (3_000_000, 3_000_000, 3_000_000)
+    );
+    *made.rows(3) = vec![row(7_000_100, 10_000_051, "get", 6, LARGE, "hit")];
+    let past_the_cutoff = made.verdict().expect("judged");
+    assert!(noted(&past_the_cutoff, fallback));
 }
 
 #[test]
