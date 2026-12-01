@@ -14,7 +14,9 @@ use crate::storage::store::Tracked;
 pub(in crate::soak) fn state(name: &str) -> PathBuf {
     // The state directory check refuses a parent writable by others, as a shared temporary directory is.
     let base = std::env::var_os("HOME")
-        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
         .join(".tmp/kestrike-soak-store-tests");
     let owner = fs::metadata("/proc/self").unwrap().uid();
     crate::bind::prepare_state_dir(&base, owner).unwrap();

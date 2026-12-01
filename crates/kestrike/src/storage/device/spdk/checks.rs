@@ -4,7 +4,7 @@
 use super::super::acceptance::AcceptedIdentity;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
-use crate::bind::{IDENTITIES, NvmeBinding, SerialRule, is_serial, serial_of};
+use crate::bind::{IDENTITIES, NvmeBinding, SerialRule, format_pci, is_serial, serial_of};
 
 /// Attach checks the live controller against the identity recorded for its address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +28,26 @@ pub enum IdentityPart {
     Model { read: Option<String> },
     /// `read: Some` holds a PCI pair that differs from the recorded pair; `read: None` means SPDK reported no pair.
     Pci { read: Option<(u16, u16)> },
+}
+
+impl std::fmt::Display for IdentityPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = |f: &mut std::fmt::Formatter<'_>, part, read: &Option<String>| match read {
+            Some(read) => write!(f, "part={part} read={read:?}"),
+            None => write!(f, "part={part} read=unreadable"),
+        };
+        match self {
+            Self::Record => f.write_str("part=record"),
+            Self::Row => f.write_str("part=row"),
+            Self::SerialRule => f.write_str("part=serial-rule"),
+            Self::Controller => f.write_str("part=controller"),
+            Self::Namespace => f.write_str("part=namespace"),
+            Self::Serial { read } => text(f, "serial", read),
+            Self::Model { read } => text(f, "model", read),
+            Self::Pci { read: Some(pci) } => write!(f, "part=pci read={}", format_pci(*pci)),
+            Self::Pci { read: None } => f.write_str("part=pci read=unreadable"),
+        }
+    }
 }
 
 /// Validates `binding` against [`IDENTITIES`] and takes the model from the
