@@ -1613,13 +1613,17 @@ fn a_fallback_s_attach_past_the_limit_and_an_opening_line_past_the_samples_limit
 #[test]
 fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_that_refusal() {
     let plan = planned(200_000);
-    let run = |budget: usize| {
+    let runs = Cell::new(0u32);
+    let run_with = |budget: usize, refused_stop: Option<u32>| {
+        runs.set(runs.get() + 1);
         let engine = Faults {
             budget: Some(budget),
+            refused_stop,
             ..Faults::default()
         };
         watched(&plan, WARM_TAPE, &Scratch::new(), engine)
     };
+    let run = |budget: usize| run_with(budget, None);
     let (mut short, mut whole) = (0usize, 1usize << 28);
     let fits = run(whole);
     assert_eq!(fits.ran.cut, None);
@@ -1631,6 +1635,11 @@ fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_tha
         }
     }
     let cut = run(short);
+    assert_eq!(
+        runs.get(),
+        30,
+        "one whole run, 28 halvings of 2^28, the cut run"
+    );
     let text = cut.ran.samples.text();
     assert_eq!(
         cut.ran.cut.as_deref(),
@@ -1667,6 +1676,15 @@ fn a_restart_whose_warm_attach_is_refused_for_its_envelope_cuts_the_run_with_tha
         cut.starts + 1,
         "the rig stops the refused attach's driver"
     );
+
+    let unstopped = run_with(short, Some(cut.stops));
+    assert_eq!(
+        unstopped.ran.cut.as_deref(),
+        Some("open refused Envelope; stop stop-driver")
+    );
+    let last = unstopped.ran.opens.last().unwrap();
+    assert_eq!(last.stop.as_deref(), Some("stop-driver"));
+    assert_eq!(unstopped.ran.samples.text(), text);
 }
 
 #[test]

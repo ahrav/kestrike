@@ -109,14 +109,20 @@ impl<'a, R: CellRig<'a>, C: FnMut() -> Option<u64>> Runner<'_, 'a, R, C> {
         let (record, tenure) = open(self.rig, dir, shape, storages, &mut gate);
         let refused = format!("open {} {}", record.open.word(), record.reason_code);
         let cut = record.cut.clone();
+        let stopped = match &record.stop {
+            Some(stop) if record.unproven => Err(Cut::unproven(stop.as_str())),
+            Some(stop) => Err(Cut::new(stop.as_str())),
+            None => Ok(()),
+        };
         self.opens.push(record);
         match (tenure, cut, command) {
             (Some(tenure), None, Some(command_us)) => Ok((tenure, command_us)),
-            (Some(tenure), cut, _) => {
-                Err(self.halt(tenure, cut.unwrap_or_else(|| Cut::new("clock"))))
+            (Some(tenure), Some(cut), _) => Err(self.halt(tenure, cut)),
+            (Some(tenure), None, None) => {
+                Err(self.halt(tenure, Cut::new("open: no attach reading")))
             }
-            (None, Some(cut), _) => Err(cut),
-            (None, None, _) => Err(Cut::new(refused)),
+            (None, Some(cut), _) => Err(cut.behind(stopped)),
+            (None, None, _) => Err(Cut::new(refused).behind(stopped)),
         }
     }
 
