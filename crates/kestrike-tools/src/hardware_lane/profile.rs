@@ -4,15 +4,17 @@
 //!
 //! The judgment reads a decoded value by Python's rules: `==` compares integers, floats and booleans by
 //! value, a member of a container compares by [`same`], and a set or a key keeps the first of its equal
-//! members. Where Python raises on a value, the judgment returns a [`Text`] fault that names the member
+//! members. Where Python raises on a value that [`judge_profile`] reads, the judgment returns a [`Text`]
+//! fault that names the member
 //! read and, for a value of the wrong kind, the kind found there; the faults of the rules it calls pass
 //! through whole.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use super::defects::recorded_defects;
 use super::order::{judge_order, unmatched_acknowledgements};
-use super::record::{member, recorded_row, shaped, stray_untracked};
+use super::record::{keyed, member, recorded_row, shaped, stray_untracked};
 use super::shape::{self, Fault, kind};
 use crate::json::{self, Integer, Object, Value};
 use crate::python::{equal, repr, same, str_of, truthy};
@@ -26,9 +28,6 @@ pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
     Value::Object(envelope)
 });
 
-/// The value of an absent member.
-static NULL: Value = Value::Null;
-
 /// The recorded cases of a section that holds no `cases`.
 static NO_CASES: Value = Value::Array(Vec::new());
 
@@ -41,7 +40,7 @@ static KILLED: LazyLock<Value> =
 type ByRole<'a> = Vec<(&'a Value, Vec<&'a Object>)>;
 
 fn got<'a>(object: &'a Object, key: &str) -> &'a Value {
-    object.get(key).unwrap_or(&NULL)
+    keyed(Some(object), key)
 }
 
 fn is_text(value: &Value, text: &Text) -> bool {
@@ -55,18 +54,20 @@ fn pairs(items: &[(&Value, &Value)]) -> Text {
         if at > 0 {
             written.push_str(", ");
         }
-        written.push_str(&text!("(", repr(first), ", ", repr(second), ")").to_string());
+        written.push_text(&text!("(", repr(first), ", ", repr(second), ")"));
     }
     written.push_str("]");
     written
 }
 
-/// The items of `value`, each of which must be an object: the fault at `holder` names a value without
-/// items, and the fault at `item` names an item that is no object.
-fn objects<'a>(value: &'a Value, holder: &str, item: &str) -> Result<Vec<&'a Object>, Text> {
-    shape::items(value)
-        .map_err(|fault| shaped(holder, &fault))?
-        .map(|entry| entry.object().map_err(|fault| shaped(item, &fault)))
+fn recorded_cases(section: &Object) -> Result<Vec<&Object>, Text> {
+    shape::items(section.get("cases").unwrap_or(&NO_CASES))
+        .map_err(|fault| shaped("the receipt's `cases`", &fault))?
+        .map(|entry| {
+            entry
+                .object()
+                .map_err(|fault| shaped("a recorded case", &fault))
+        })
         .collect()
 }
 
@@ -80,6 +81,8 @@ fn grouped<'a>(
     reasons: &mut Vec<Text>,
 ) -> Result<ByRole<'a>, Text> {
     let mut by_role: ByRole<'a> = Vec::new();
+    let mut named: BTreeMap<&'a Text, usize> = BTreeMap::new();
+    let mut unnamed: Vec<usize> = Vec::new();
     for receipt in receipts {
         let receipt = shape::object(receipt).map_err(|fault| shaped("a receipt", &fault))?;
         let section = if equal(got(receipt, "envelope"), &ENVELOPE) {
@@ -103,18 +106,36 @@ fn grouped<'a>(
         if matches!(role, Value::Array(_) | Value::Object(_)) {
             return Err(shaped("a section's `role`", &Fault::Hashed(kind(role))));
         }
-        match by_role.iter_mut().find(|(key, _)| same(key, role)) {
-            Some((_, sections)) => sections.push(section),
-            None => by_role.push((role, vec![section])),
-        }
+        let slot = match role {
+            Value::String(name) => *named.entry(name).or_insert_with(|| {
+                by_role.push((role, Vec::new()));
+                by_role.len() - 1
+            }),
+            other => {
+                let found = unnamed
+                    .iter()
+                    .copied()
+                    .find(|&slot| same(by_role[slot].0, other));
+                found.unwrap_or_else(|| {
+                    by_role.push((role, Vec::new()));
+                    unnamed.push(by_role.len() - 1);
+                    by_role.len() - 1
+                })
+            }
+        };
+        by_role[slot].1.push(section);
     }
     Ok(by_role)
 }
 
 /// For role `name` and its single `section`, `judged_role` appends to `reasons`: one reason for an absent
-/// or unequal `manifest_sha256`, then the first that holds of an uncredited section, recorded cases other
-/// than the declared ones, a modified tree, stray untracked files and the first defect of
-/// [`recorded_defects`]. `judged_role` checks that each recorded case is an object before it selects that
+/// or unequal `manifest_sha256`, then the first that holds of: a `credited` other than `true` or a
+/// `first_failure` other than null; recorded cases whose ids and counts differ from the declared ones,
+/// or a recorded case whose `listed`, `ignored` and count differ; a `dirty` other than `false`; stray
+/// untracked files; and the first defect of [`recorded_defects`]. The count of every recorded case is
+/// its `listed` where the declaration holds `kill`, with any value, and every recorded case holds a
+/// truthy `killed` and an `exit` equal to -9; otherwise the count is its `executed`.
+/// `judged_role` checks that each recorded case is an object before it selects that
 /// reason, so a recorded case of the wrong shape is a fault whichever reason holds.
 fn judged_role(
     platforms: &Value,
@@ -139,21 +160,18 @@ fn judged_role(
     }
     let declared = shape::object(declared).map_err(|fault| shaped("a declared role", &fault))?;
     let mut expected = Vec::new();
-    for case in objects(
-        member(declared, "a declared role", "cases")?,
-        "a declared role's `cases`",
-        "a declared case",
-    )? {
+    let cases = shape::items(member(declared, "a declared role", "cases")?)
+        .map_err(|fault| shaped("a declared role's `cases`", &fault))?;
+    for case in cases {
+        let case = case
+            .object()
+            .map_err(|fault| shaped("a declared case", &fault))?;
         expected.push((
             member(case, "a declared case", "id")?,
             member(case, "a declared case", "expected")?,
         ));
     }
-    let recorded = objects(
-        section.get("cases").unwrap_or(&NO_CASES),
-        "the receipt's `cases`",
-        "a recorded case",
-    )?;
+    let recorded = recorded_cases(section)?;
     let killed = declared.get("kill").is_some()
         && recorded
             .iter()
@@ -171,7 +189,7 @@ fn judged_role(
         && ran
             .iter()
             .zip(&expected)
-            .all(|((id, ran), (wanted, count))| same(id, wanted) && same(ran, count));
+            .all(|((id, counted), (wanted, declared))| same(id, wanted) && same(counted, declared));
     let first_failure = got(section, "first_failure");
     if !matches!(section.get("credited"), Some(Value::Bool(true)))
         || !matches!(first_failure, Value::Null)
@@ -213,15 +231,11 @@ fn judged_role(
     Ok(())
 }
 
-fn distinct_by<'a, T: PartialEq>(sections: &[&'a Object], read: impl Fn(&'a Object) -> T) -> usize {
-    let mut seen: Vec<T> = Vec::new();
-    for section in sections {
-        let value = read(section);
-        if !seen.contains(&value) {
-            seen.push(value);
-        }
-    }
-    seen.len()
+fn differ<'a, T: PartialEq>(sections: &[&'a Object], read: impl Fn(&'a Object) -> T) -> bool {
+    let mut values = sections.iter().map(|section| read(section));
+    values
+        .next()
+        .is_some_and(|first| values.any(|value| value != first))
 }
 
 /// `shares_one_evidence` holds where every recorded case of `sections` holds an `evidence` object
@@ -229,23 +243,27 @@ fn distinct_by<'a, T: PartialEq>(sections: &[&'a Object], read: impl Fn(&'a Obje
 fn shares_one_evidence(sections: &[&Object]) -> Result<bool, Text> {
     let mut digests = Vec::new();
     for section in sections {
-        for case in objects(
-            section.get("cases").unwrap_or(&NO_CASES),
-            "the receipt's `cases`",
-            "a recorded case",
-        )? {
+        for case in recorded_cases(section)? {
             digests.push(match case.get("evidence") {
                 Some(Value::Object(evidence)) => evidence.get("sha256"),
                 _ => None,
             });
         }
     }
-    let shared = shape::distinct(digests.iter().copied())
-        .map_err(|fault| shaped("a recorded case's evidence `sha256`", &fault))?;
-    Ok(shared == 1
-        && !digests
+    for digest in digests.iter().flatten() {
+        if matches!(digest, Value::Array(_) | Value::Object(_)) {
+            return Err(shaped(
+                "a recorded case's evidence `sha256`",
+                &Fault::Hashed(kind(digest)),
+            ));
+        }
+    }
+    Ok(match digests.split_first() {
+        Some((Some(first), rest)) if !matches!(first, Value::Null) => rest
             .iter()
-            .any(|digest| matches!(digest, None | Some(Value::Null))))
+            .all(|digest| digest.is_some_and(|digest| same(first, digest))),
+        _ => false,
+    })
 }
 
 /// `other_revisions` returns the reason for `sections` whose distinct `revision` values, an absent one
@@ -276,22 +294,33 @@ fn other_revisions(sections: &[&Object], revision: &Text) -> Option<Text> {
 /// `platforms` and `manifest_sha256`. An empty list means the profile earns credit. Supplying `revision`
 /// requires the sections of the roles with one receipt, where any stands, to record that revision alone.
 ///
+/// The caller passes `platforms` and `profile` from one manifest that [`super::check_manifest`]
+/// accepts, each value nested at most [`json::MAX_DEPTH`] deep, and as `manifest_sha256` the SHA-256
+/// of the bytes that manifest was parsed from. `judge_profile` compares each section's recorded
+/// `manifest_sha256` with the caller-supplied digest.
+///
 /// The reasons come in this order: one for each receipt outside the profile, in `receipts` order; one for
 /// each undeclared role named by a section, in the order the roles first appear; for each declared role
 /// in profile order, either its receipt count (if other than one) or that role's own reasons; the
 /// reasons of [`judge_order`] over the sections of the roles with one receipt, in the order the roles
-/// first appear; then one each where those sections do not share one evidence digest under a truthy
-/// `evidence`, one platform row, one `episode`, one `revision`, the caller's revision, one toolchain,
-/// one dependency list and one build environment; then the reasons of [`unmatched_acknowledgements`].
+/// first appear; then, over those sections, declared or not: under a truthy `evidence`, one reason if
+/// there are no recorded cases or any recorded case lacks a non-null evidence digest equal to the
+/// others'; one reason each for more than one platform row, `episode` and `revision`; one where
+/// `revision` is supplied and any section's recorded value differs from `revision`; one each for more
+/// than one toolchain and build environment, compared with object keys sorted, and for more than one
+/// dependency list, compared with object keys in document order; then the reasons of
+/// [`unmatched_acknowledgements`].
 ///
 /// # Errors
 ///
 /// `judge_profile` returns `Err(Text)` for a non-object receipt; a non-object `hardware` in a receipt
-/// whose `envelope` equals [`ENVELOPE`]; a section's `role` that is an array or an object; a non-object
+/// whose `envelope` equals [`ENVELOPE`]; a `role` that is an array or an object in a section whose
+/// receipt holds that envelope and the profile's name; a non-object
 /// profile, or `roles` absent or no object; for a declared role with one receipt, a non-object
 /// declaration, `cases` absent or of a kind with no items, a non-object declared case or one without
-/// `id` or `expected`, and recorded `cases` of a kind with no items or containing a non-object; under a
-/// truthy `evidence`, an evidence digest that is an array or an object; an `episode` or a `revision`
+/// `id` or `expected`, and recorded `cases` of a kind with no items or containing a non-object; in the
+/// section of a role with one receipt, declared or not: under a truthy `evidence`, an evidence digest
+/// that is an array or an object, and an `episode` or a `revision`
 /// that is an array or an object; and each fault of [`stray_untracked`], [`recorded_defects`],
 /// [`judge_order`] and [`unmatched_acknowledgements`].
 pub fn judge_profile(
@@ -346,7 +375,7 @@ pub fn judge_profile(
             " evidence file"
         ));
     }
-    if distinct_by(&sections, recorded_row) > 1 {
+    if differ(&sections, recorded_row) {
         reasons.push(Text::from("the roles ran under different platform rows"));
     }
     for field in ["episode", "revision"] {
@@ -361,16 +390,16 @@ pub fn judge_profile(
     {
         reasons.extend(other_revisions(&sections, revision));
     }
-    let line_of = |key: &'static str, write: fn(&Value) -> String| {
-        distinct_by(&sections, move |section| write(got(section, key)))
+    let lines_differ = |key: &'static str, write: fn(&Value) -> String| {
+        differ(&sections, move |section| write(got(section, key)))
     };
-    if line_of("toolchain", json::line_sorted) > 1 {
+    if lines_differ("toolchain", json::line_sorted) {
         reasons.push(Text::from("the roles ran under different toolchains"));
     }
-    if line_of("dependencies", json::line) > 1 {
+    if lines_differ("dependencies", json::line) {
         reasons.push(Text::from("the roles built different dependencies"));
     }
-    if line_of("build_environment", json::line_sorted) > 1 {
+    if lines_differ("build_environment", json::line_sorted) {
         reasons.push(Text::from(
             "the roles built under different build environments",
         ));
