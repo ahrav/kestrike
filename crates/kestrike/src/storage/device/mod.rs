@@ -144,15 +144,15 @@ mod table_tests;
 mod table_unaligned_tests;
 mod torn_write;
 
-#[cfg(test)]
-pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
     AcceptanceReport, AcceptedIdentity, AtomicReading, CacheReading, DeviceAcceptance, LossReading,
-    Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal, SupplySlot,
-    SupplyVerdict,
+    LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
+    SupplySlot, SupplyVerdict,
 };
+#[cfg(test)]
+pub(crate) use acceptance::{Assumed, assume_supplies};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };

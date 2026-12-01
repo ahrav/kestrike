@@ -1009,8 +1009,6 @@ fn a_binding_of_another_ebs_volume_refuses_at_the_store_and_leaves_its_files() {
     assert_eq!((first, second), (2, 4));
 }
 
-/// The driver attaches an `ebs` binding alone, so the attach of an `nvme` or
-/// `hdd` binding always refuses. A soak over one refuses before its session:
 /// a state directory without a soak store gains none, and a store an `ebs`
 /// run left keeps every byte, so the next `ebs` run takes the session that
 /// follows the first `ebs` run's.

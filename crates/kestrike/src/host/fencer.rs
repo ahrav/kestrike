@@ -209,7 +209,7 @@ impl<'a, P: Platform, D: Disk, C: FnOnce() -> Connected<D>> Fencer<'a, P, D, C> 
         (connect, admit): (C, Admit<'a>),
         arena: &'a BufferArena<P>,
     ) -> Result<Self, SingleReachCheck> {
-        match mechanism(mapped.kind, Supply::Ownership) {
+        match mechanism(mapped.kind, mapped.pci, Supply::Ownership) {
             Some(Mechanism::SingleReach) => {}
             Some(Mechanism::NvmeReservations) => {
                 return Err(SingleReachCheck::Statement(Statement::Limits));

@@ -213,7 +213,8 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
     for (row, kind, other_serial) in rows {
         for (index, end) in ends.into_iter().enumerate() {
             let local = kind != DeviceKind::Ebs;
-            if !local && end == ConnectEnd::Unsupplied {
+            let attached = kind == DeviceKind::Hdd && other_serial.starts_with("vol");
+            if !attached && end == ConnectEnd::Unsupplied {
                 continue;
             }
             let bdf = format!("0000:5e:0{row}.{index}");
@@ -222,7 +223,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
                 ConnectEnd::Attached | ConnectEnd::Unsupplied => Live::Recorded,
             };
             let setup = recorded_attach(row, live, &bdf);
-            let _assumed = (local && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
+            let _assumed = (attached && end == ConnectEnd::Attached).then(|| assume_supplies(kind));
             let (env, arena) = (Environment::detached(), registration_tests::new_arena());
             let mut registration = registration_tests::ready(&env, &arena);
             let result = if local {
@@ -268,7 +269,7 @@ fn the_connect_carries_a_zero_host_identifier_on_nvme_and_hdd_and_the_persisted_
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
-    assert_eq!(connects, 11, "every case reached its connect");
+    assert_eq!(connects, 9, "every case reached its connect");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

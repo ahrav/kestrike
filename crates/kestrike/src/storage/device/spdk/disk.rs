@@ -358,12 +358,12 @@ impl<N: Native> Drop for SpdkDisk<'_, N> {
     }
 }
 
-fn reserves(kind: DeviceKind) -> bool {
-    mechanism(kind, Supply::Ownership) == Some(Mechanism::NvmeReservations)
+fn reserves(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    mechanism(kind, pci, Supply::Ownership) == Some(Mechanism::NvmeReservations)
 }
 
-fn sent(kind: DeviceKind, own: Option<Pair>) -> Option<Exhid> {
-    own.filter(|_| reserves(kind)).map(|own| own.exhid)
+fn sent(kind: DeviceKind, pci: (u16, u16), own: Option<Pair>) -> Option<Exhid> {
+    own.filter(|_| reserves(kind, pci)).map(|own| own.exhid)
 }
 
 /// `Custody` holds the device lock between the native connect and the driver's [`hold`](SpdkDisk::hold). Its drop,
@@ -629,7 +629,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             return Err(SpdkAttachError::AlreadyAttached);
         }
         let mut opts = sys::spdk_nvme_ctrlr_opts::default();
-        let sent = sent(binding.kind, own);
+        let sent = sent(binding.kind, binding.pci, own);
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
@@ -732,7 +732,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 expected,
                 config,
                 reservation_limits,
-                sent(kind, own),
+                sent(kind, expected.pci, own),
                 request,
             )
         } {
@@ -764,7 +764,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             qpair: configured.qpair,
             slots: Some(configured.slots),
             limits: configured.limits,
-            reservation_limits: reserves(kind).then_some(reservation_limits),
+            reservation_limits: reserves(kind, expected.pci).then_some(reservation_limits),
             own,
             state: State::Running,
             registered: None,
@@ -831,7 +831,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             (ns, raw)
         };
         let raw = raw.ok_or(SpdkAttachError::Capture)?;
-        let reserves = reserves(kind);
+        let reserves = reserves(kind, expected.pci);
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }

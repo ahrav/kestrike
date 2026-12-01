@@ -1,5 +1,5 @@
 use super::acceptance::{
-    AtomicReading, CacheReading, DeviceAcceptance, LossReading, Mechanism, Observation,
+    AtomicReading, CacheReading, DeviceAcceptance, LossReading, LossState, Mechanism, Observation,
     OwnershipReading, Supply, SupplyRefusal, SupplyVerdict, attaches_kind, attaches_row, mechanism,
 };
 use std::mem::offset_of;
@@ -12,6 +12,25 @@ use crate::bind::kind_guard_tests::{test_source, workspace};
 use crate::oracle::guard_tests::tokens;
 
 const KINDS: [DeviceKind; 3] = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
+
+const EBS_PCI: (u16, u16) = (0x1d0f, 0x8061);
+const CD01: (u16, u16) = (0x1d0f, 0xcd01);
+const CD02: (u16, u16) = (0x1d0f, 0xcd02);
+
+const IDENTITIES: [(DeviceKind, (u16, u16)); 4] = [
+    (DeviceKind::Ebs, EBS_PCI),
+    (DeviceKind::Nvme, CD01),
+    (DeviceKind::Hdd, CD02),
+    (DeviceKind::Hdd, EBS_PCI),
+];
+
+const fn pci(kind: DeviceKind) -> (u16, u16) {
+    match kind {
+        DeviceKind::Ebs => EBS_PCI,
+        DeviceKind::Nvme => CD01,
+        DeviceKind::Hdd => CD02,
+    }
+}
 
 const SUPPLIES: [Supply; 4] = [
     Supply::Durable,
@@ -35,11 +54,20 @@ const ACCEPTED: [SupplyVerdict; 4] = [
 ];
 
 fn record(kind: DeviceKind, facts: &AttachFacts, share_fits: bool) -> DeviceAcceptance {
+    record_at(kind, pci(kind), facts, share_fits)
+}
+
+fn record_at(
+    kind: DeviceKind,
+    pci: (u16, u16),
+    facts: &AttachFacts,
+    share_fits: bool,
+) -> DeviceAcceptance {
     DeviceAcceptance::form(
         kind,
         "0000:00:1f.0".to_owned(),
         "Amazon Elastic Block Store".to_owned(),
-        (0x1d0f, 0x8061),
+        pci,
         facts,
         share_fits,
     )
@@ -67,6 +95,7 @@ const ACCEPTED_S2: SupplyVerdict = ACCEPTED[1];
 const SEALED: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::Sealed);
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
+const LABEL_AT_OPEN: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::LabelAtOpen);
 
 const FACTS: &str = "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
 
@@ -94,36 +123,64 @@ fn the_record_writes_the_five_facts_on_an_accepted_single_reach_slot_alone() {
 }
 
 #[test]
-fn no_mechanism_is_s4_of_nvme_and_hdd_and_no_verdict_of_ebs() {
-    for kind in [DeviceKind::Nvme, DeviceKind::Hdd] {
+fn no_mechanism_is_s3_of_hdd_on_1d0f_8061_alone() {
+    let local = |ownership| {
+        [
+            Some(Mechanism::CompletionWithoutVolatileCache),
+            Some(Mechanism::IdentifyAtomicUnit),
+            ownership,
+            Some(Mechanism::LabelAtOpen),
+        ]
+    };
+    let rows = [
+        (DeviceKind::Ebs, EBS_PCI, FULL),
+        (DeviceKind::Nvme, CD01, local(Some(Mechanism::SingleReach))),
+        (DeviceKind::Hdd, CD02, local(Some(Mechanism::SingleReach))),
+        (DeviceKind::Hdd, EBS_PCI, local(None)),
+    ];
+    for (kind, pci, row) in rows {
+        let at = format!("{kind} on {}", crate::bind::format_pci(pci));
         assert_eq!(
-            SUPPLIES.map(|supply| mechanism(kind, supply)),
-            [
-                Some(Mechanism::CompletionWithoutVolatileCache),
-                Some(Mechanism::IdentifyAtomicUnit),
-                Some(Mechanism::SingleReach),
-                None,
-            ]
+            SUPPLIES.map(|supply| mechanism(kind, pci, supply)),
+            row,
+            "{at}"
         );
-        let record = form(kind, EBS);
+        let record = record_at(kind, pci, &facts(EBS), true);
+        let unsupplied = kind == DeviceKind::Hdd && pci == EBS_PCI;
+        assert_eq!(record.unsupplied(), unsupplied, "{at}");
         assert_eq!(
-            record.verdicts(),
-            [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, NO_MECHANISM],
-            "{kind}"
+            record.ownership().verdict() == NO_MECHANISM,
+            unsupplied,
+            "{at}"
         );
-        assert!(record.unsupplied(), "{kind}");
+        let others = [0, 1, 3].map(|slot| record.verdicts()[slot]);
+        assert!(!others.contains(&NO_MECHANISM), "{at}: {others:?}");
     }
-    let record = form(DeviceKind::Ebs, EBS);
-    assert!(!record.verdicts().contains(&NO_MECHANISM));
-    assert!(!record.unsupplied());
+    for (kind, pci) in [(DeviceKind::Nvme, EBS_PCI), (DeviceKind::Ebs, CD01)] {
+        let row = SUPPLIES.map(|supply| mechanism(kind, pci, supply));
+        let expected = match kind {
+            DeviceKind::Ebs => FULL,
+            DeviceKind::Nvme | DeviceKind::Hdd => {
+                local(None).map(|m| m.filter(|m| m.supply() != Supply::Loss))
+            }
+        };
+        assert_eq!(
+            row, expected,
+            "{kind}: a pair outside the reach table holds no single-reach mechanism"
+        );
+    }
 }
 
 #[test]
 fn a_kind_attaches_exactly_when_its_record_is_supplied() {
-    for kind in KINDS {
-        assert_eq!(attaches_kind(kind), !form(kind, EBS).unsupplied(), "{kind}");
+    for (kind, pci) in IDENTITIES {
+        let record = record_at(kind, pci, &facts(EBS), true);
+        assert_eq!(attaches_kind(kind, pci), !record.unsupplied(), "{kind}");
     }
-    assert!(attaches_kind(DeviceKind::Ebs));
+    assert_eq!(
+        IDENTITIES.map(|(kind, pci)| attaches_kind(kind, pci)),
+        [true, true, true, false]
+    );
     for supply in SUPPLIES {
         let mut row = FULL;
         row[supply.index()] = None;
@@ -137,10 +194,10 @@ fn a_kind_attaches_exactly_when_its_record_is_supplied() {
 
 #[test]
 fn each_mechanism_of_the_table_stands_in_the_slot_of_its_own_supply() {
-    for kind in KINDS {
+    for (kind, pci) in IDENTITIES {
         for supply in SUPPLIES {
             assert!(
-                mechanism(kind, supply).is_none_or(|mechanism| mechanism.supply() == supply),
+                mechanism(kind, pci, supply).is_none_or(|mechanism| mechanism.supply() == supply),
                 "{kind} {supply:?}"
             );
         }
@@ -159,7 +216,7 @@ fn a_mechanism_in_the_slot_of_another_supply_is_refused() {
 #[test]
 fn completion_without_volatile_cache_accepts_s1_of_an_ebs_device_without_a_write_cache() {
     assert_eq!(
-        mechanism(DeviceKind::Ebs, Supply::Durable),
+        mechanism(DeviceKind::Ebs, EBS_PCI, Supply::Durable),
         Some(Mechanism::CompletionWithoutVolatileCache)
     );
     let record = form(DeviceKind::Ebs, EBS);
@@ -178,7 +235,7 @@ fn completion_without_volatile_cache_accepts_s1_of_an_ebs_device_without_a_write
 #[test]
 fn identify_atomic_unit_accepts_s2_with_the_derived_unit_and_its_source() {
     assert_eq!(
-        mechanism(DeviceKind::Ebs, Supply::Atomic),
+        mechanism(DeviceKind::Ebs, EBS_PCI, Supply::Atomic),
         Some(Mechanism::IdentifyAtomicUnit)
     );
     let record = form(DeviceKind::Ebs, EBS);
@@ -221,7 +278,7 @@ fn reserving(fields: Fields) -> AttachFacts {
 #[test]
 fn nvme_reservations_accepts_s3_of_ebs_alone_with_its_reading() {
     assert_eq!(
-        KINDS.map(|kind| mechanism(kind, Supply::Ownership)),
+        KINDS.map(|kind| mechanism(kind, pci(kind), Supply::Ownership)),
         [
             Some(Mechanism::NvmeReservations),
             Some(Mechanism::SingleReach),
@@ -260,19 +317,68 @@ fn nvme_reservations_accepts_s3_of_ebs_alone_with_its_reading() {
 }
 
 #[test]
-fn control_plane_listing_accepts_s4_of_ebs_alone_and_s4_reads_nothing_at_attach() {
-    assert_eq!(
-        KINDS.map(|kind| mechanism(kind, Supply::Loss)),
-        [Some(Mechanism::ControlPlaneListing), None, None]
-    );
-    for kind in KINDS {
-        let record = form(kind, EBS);
-        assert_eq!(*record.loss().reading(), LossReading::NothingAtAttach);
-        let expected = match kind {
-            DeviceKind::Ebs => SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
-            DeviceKind::Nvme | DeviceKind::Hdd => NO_MECHANISM,
+fn s4_reads_the_label_at_open_with_the_instance_s_or_the_volume_s_state_on_single_reach() {
+    let label = |state| LossReading::LabelAtOpen { state };
+    let rows = [
+        (
+            DeviceKind::Ebs,
+            EBS_PCI,
+            Mechanism::ControlPlaneListing,
+            LossReading::NothingAtAttach,
+            "reading=nothing-at-attach",
+        ),
+        (
+            DeviceKind::Nvme,
+            CD01,
+            Mechanism::LabelAtOpen,
+            label(LossState::Instance),
+            "reading=label-at-open state=instance",
+        ),
+        (
+            DeviceKind::Hdd,
+            CD02,
+            Mechanism::LabelAtOpen,
+            label(LossState::Instance),
+            "reading=label-at-open state=instance",
+        ),
+        (
+            DeviceKind::Hdd,
+            EBS_PCI,
+            Mechanism::LabelAtOpen,
+            label(LossState::Volume),
+            "reading=label-at-open state=volume",
+        ),
+    ];
+    const LIMIT: &str =
+        " limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open";
+    for (kind, pci, mechanism_of, reading, text) in rows {
+        assert_eq!(
+            mechanism(kind, pci, Supply::Loss),
+            Some(mechanism_of),
+            "{kind}"
+        );
+        let record = record_at(kind, pci, &facts(EBS), true);
+        assert_eq!(*record.loss().reading(), reading, "{kind}");
+        assert_eq!(
+            record.loss().verdict(),
+            SupplyVerdict::Accepted(mechanism_of),
+            "{kind}"
+        );
+        let printed = record.to_string();
+        let line = printed
+            .lines()
+            .find(|line| line.starts_with("S4 "))
+            .unwrap();
+        let limit = if mechanism_of == Mechanism::LabelAtOpen {
+            LIMIT
+        } else {
+            ""
         };
-        assert_eq!(record.loss().verdict(), expected, "{kind}");
+        assert_eq!(
+            line,
+            format!("S4 Mechanism::{mechanism_of:?} {text}{limit}"),
+            "{kind}"
+        );
     }
 }
 
@@ -377,10 +483,10 @@ fn every_kind_reads_s1_to_s3_from_the_pages_and_judges_each_supply_by_its_mechan
                     (DeviceKind::Ebs, None) => [ineligible, ineligible, ACCEPTED[2], ACCEPTED[3]],
                     (DeviceKind::Ebs, Some(_)) => ACCEPTED,
                     (DeviceKind::Nvme | DeviceKind::Hdd, None) => {
-                        [ineligible, ineligible, SINGLE_REACH, NO_MECHANISM]
+                        [ineligible, ineligible, SINGLE_REACH, LABEL_AT_OPEN]
                     }
                     (DeviceKind::Nvme | DeviceKind::Hdd, Some(_)) => {
-                        [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, NO_MECHANISM]
+                        [ACCEPTED_S1, ACCEPTED_S2, SINGLE_REACH, LABEL_AT_OPEN]
                     }
                 };
                 assert_eq!(record.verdicts(), expected, "{kind}");
@@ -491,7 +597,17 @@ fn an_undecodable_snapshot_reads_undecodable_on_s1_to_s3_with_its_malformation()
             Observation::Undecodable(malformed),
             "{kind}"
         );
-        assert_eq!(*record.loss().reading(), LossReading::NothingAtAttach);
+        let loss = match kind {
+            DeviceKind::Ebs => LossReading::NothingAtAttach,
+            DeviceKind::Nvme | DeviceKind::Hdd => LossReading::LabelAtOpen {
+                state: LossState::Instance,
+            },
+        };
+        assert_eq!(
+            *record.loss().reading(),
+            loss,
+            "{kind}: S4 reads no snapshot"
+        );
     }
     let ebs = form(DeviceKind::Ebs, Fields { lbads: 8, ..EBS });
     let malformed = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
@@ -712,7 +828,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
                     SupplyVerdict::Accepted(Mechanism::ControlPlaneListing),
                 ],
                 DeviceKind::Nvme | DeviceKind::Hdd => {
-                    [local[0], local[1], SINGLE_REACH, NO_MECHANISM]
+                    [local[0], local[1], SINGLE_REACH, LABEL_AT_OPEN]
                 }
             };
             assert_eq!(record.verdicts(), expected, "{name} on {kind}");
@@ -725,11 +841,7 @@ fn the_verdict_table_judges_s1_and_s2_of_nvme_and_hdd_with_sealed_blocks_below_4
                 kind != DeviceKind::Ebs || record.block_write() == BlockWrite::Atomic,
                 "{name}: ebs never reads Sealed"
             );
-            assert_eq!(
-                record.unsupplied(),
-                kind != DeviceKind::Ebs,
-                "{name} on {kind}"
-            );
+            assert!(!record.unsupplied(), "{name} on {kind}");
             let Observation::Read(atomic) = *record.atomic().reading() else {
                 panic!("{name}: the pages decode");
             };
@@ -1070,17 +1182,30 @@ fn form_over_writes_the_s2_verdict_into_the_facts_it_returns() {
 }
 
 #[test]
-fn no_sealed_verdict_kind_attaches_so_the_recovery_block_writes_the_atomic_root_alone() {
+fn no_sealed_verdict_row_of_shared_reach_attaches_so_the_recovery_block_writes_the_atomic_root_alone()
+ {
+    use crate::failover::records::Reach;
     use crate::failover::rollout::{Family, FormatSet};
     let below = facts(NVME_CD01);
-    for kind in KINDS {
-        let record = record(kind, &below, true);
+    let mut sealed_rows = Vec::new();
+    for (kind, pci) in IDENTITIES {
+        let record = record_at(kind, pci, &below, true);
         let sealed = record.block_write() == BlockWrite::Sealed;
+        let attaches = attaches_kind(kind, pci) && !record.unsupplied();
+        let shared = super::reach_of(kind, pci) == Reach::Shared;
         assert!(
-            !(sealed && (attaches_kind(kind) || !record.unsupplied())),
-            "{kind} attaches under the sealed verdict, so this build originates a sealed root"
+            !(sealed && attaches && shared),
+            "{kind} attaches under the sealed verdict on shared reach, so a shipped composition originates a sealed root"
         );
+        if sealed && attaches {
+            sealed_rows.push(kind);
+        }
     }
+    assert_eq!(
+        sealed_rows,
+        [DeviceKind::Nvme, DeviceKind::Hdd],
+        "nvme and hdd on instance storage attach under the sealed verdict"
+    );
     let versions = FormatSet::current().versions(Family::RecoveryBlock);
     let atomic = u32::from(crate::storage::RECOVERY_BLOCK_VERSION);
     let sealed = u32::from(crate::storage::RECOVERY_SEALED_VERSION);

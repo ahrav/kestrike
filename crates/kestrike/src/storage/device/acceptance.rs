@@ -43,7 +43,9 @@ use std::fmt;
 
 use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
+use super::reach::reach_of;
 use crate::bind::{DeviceKind, format_pci};
+use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
 
 /// The four supplies, in the order S1 to S4.
@@ -90,6 +92,8 @@ pub enum Mechanism {
     SingleReach,
     /// S4: the control plane's listing of the volume.
     ControlPlaneListing,
+    /// S4 reads the label at open on `nvme` and `hdd`.
+    LabelAtOpen,
 }
 
 const REACH_FACTS: &str =
@@ -101,7 +105,7 @@ impl Mechanism {
             Self::CompletionWithoutVolatileCache => Supply::Durable,
             Self::IdentifyAtomicUnit | Self::Sealed => Supply::Atomic,
             Self::NvmeReservations | Self::SingleReach => Supply::Ownership,
-            Self::ControlPlaneListing => Supply::Loss,
+            Self::ControlPlaneListing | Self::LabelAtOpen => Supply::Loss,
         }
     }
 
@@ -113,7 +117,13 @@ impl Mechanism {
             )
             | (Self::IdentifyAtomicUnit | Self::Sealed, Some(refusal)) => Some(refusal),
             (Self::CompletionWithoutVolatileCache | Self::IdentifyAtomicUnit | Self::Sealed, _)
-            | (Self::NvmeReservations | Self::SingleReach | Self::ControlPlaneListing, _) => None,
+            | (
+                Self::NvmeReservations
+                | Self::SingleReach
+                | Self::ControlPlaneListing
+                | Self::LabelAtOpen,
+                _,
+            ) => None,
         };
         match refused {
             Some(refusal) => SupplyVerdict::Refused(SupplyRefusal::Derive(refusal)),
@@ -196,6 +206,15 @@ pub enum LossReading {
     /// S4's evidence lies outside the Identify data, so the attach records
     /// this marker in its place.
     NothingAtAttach,
+    LabelAtOpen {
+        state: LossState,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LossState {
+    Instance,
+    Volume,
 }
 
 /// One supply's reading and verdict.
@@ -245,8 +264,7 @@ impl AcceptedIdentity {
     }
 }
 
-/// Each kind's mechanism for S1 to S4, indexed by [`Supply::index`].
-fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
+fn mechanisms(kind: DeviceKind, pci: (u16, u16)) -> [Option<Mechanism>; 4] {
     match kind {
         DeviceKind::Ebs => [
             Some(Mechanism::CompletionWithoutVolatileCache),
@@ -254,12 +272,31 @@ fn mechanisms(kind: DeviceKind) -> [Option<Mechanism>; 4] {
             Some(Mechanism::NvmeReservations),
             Some(Mechanism::ControlPlaneListing),
         ],
-        DeviceKind::Nvme | DeviceKind::Hdd => [
-            Some(Mechanism::CompletionWithoutVolatileCache),
-            Some(Mechanism::IdentifyAtomicUnit),
-            Some(Mechanism::SingleReach),
-            (assumed(kind)).then_some(Mechanism::ControlPlaneListing),
-        ],
+        DeviceKind::Nvme | DeviceKind::Hdd => {
+            let reach = reach_of(kind, pci);
+            let ownership = match reach {
+                Reach::Instance => Some(Mechanism::SingleReach),
+                Reach::Attached => assumed(kind).then_some(Mechanism::SingleReach),
+                Reach::Shared => None,
+            };
+            [
+                Some(Mechanism::CompletionWithoutVolatileCache),
+                Some(Mechanism::IdentifyAtomicUnit),
+                ownership,
+                LossState::of(reach).map(|_| Mechanism::LabelAtOpen),
+            ]
+        }
+    }
+}
+
+impl LossState {
+    /// The state S4 reads at open for `reach`. `Shared` reach takes the control plane's listing instead.
+    const fn of(reach: Reach) -> Option<Self> {
+        match reach {
+            Reach::Instance => Some(Self::Instance),
+            Reach::Attached => Some(Self::Volume),
+            Reach::Shared => None,
+        }
     }
 }
 
@@ -278,7 +315,6 @@ const fn assumed(_: DeviceKind) -> bool {
     false
 }
 
-/// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
@@ -307,11 +343,8 @@ const _: () = {
     let _ = <Assumed as AmbiguousIfSend<_>>::item;
 };
 
-/// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
-/// record's S2 verdict reads [`Mechanism::Sealed`] in its place for a derived
-/// unit below [`UNIT_BYTES`] bytes.
-pub(crate) fn mechanism(kind: DeviceKind, supply: Supply) -> Option<Mechanism> {
-    mechanisms(kind)[supply.index()]
+pub(crate) fn mechanism(kind: DeviceKind, pci: (u16, u16), supply: Supply) -> Option<Mechanism> {
+    mechanisms(kind, pci)[supply.index()]
 }
 
 pub(super) fn attaches_row(row: [Option<Mechanism>; 4]) -> bool {
@@ -330,8 +363,9 @@ const fn below_unit(kind: DeviceKind) -> Option<Mechanism> {
     }
 }
 
-pub(crate) fn attaches_kind(kind: DeviceKind) -> bool {
-    attaches_row(mechanisms(kind))
+/// Whether the table holds a mechanism for every supply of the kind and PCI identity.
+pub(crate) fn attaches_kind(kind: DeviceKind, pci: (u16, u16)) -> bool {
+    attaches_row(mechanisms(kind, pci))
 }
 
 fn observe<T>(
@@ -368,7 +402,7 @@ impl DeviceAcceptance {
         share_fits: bool,
     ) -> Self {
         let identity = AcceptedIdentity::of(address, model, pci, facts);
-        Self::judged(kind, mechanisms(kind), identity, facts, share_fits)
+        Self::judged(kind, mechanisms(kind, pci), identity, facts, share_fits)
     }
 
     /// `form_over` replaces `facts.block_write` with the returned record's [`block_write`](Self::block_write) value.
@@ -439,6 +473,13 @@ impl DeviceAcceptance {
             }
         };
         let decoded = facts.identify.decoded();
+        let loss = match (
+            row[Supply::Loss.index()],
+            LossState::of(reach_of(kind, identity.pci)),
+        ) {
+            (Some(Mechanism::LabelAtOpen), Some(state)) => LossReading::LabelAtOpen { state },
+            _ => LossReading::NothingAtAttach,
+        };
         Self {
             kind,
             identity,
@@ -467,7 +508,7 @@ impl DeviceAcceptance {
                 verdict: verdict(Supply::Ownership),
             },
             loss: SupplySlot {
-                reading: LossReading::NothingAtAttach,
+                reading: loss,
                 verdict: verdict(Supply::Loss),
             },
         }
@@ -654,6 +695,16 @@ impl fmt::Display for LossReading {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NothingAtAttach => f.write_str("reading=nothing-at-attach"),
+            Self::LabelAtOpen { state } => {
+                let state = match state {
+                    LossState::Instance => "instance",
+                    LossState::Volume => "volume",
+                };
+                write!(
+                    f,
+                    "reading=label-at-open state={state} limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open"
+                )
+            }
         }
     }
 }
