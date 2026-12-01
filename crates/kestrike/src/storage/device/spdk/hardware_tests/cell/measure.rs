@@ -29,7 +29,6 @@ const NODE_POLL: Duration = Duration::from_millis(50);
 const FILE_BYTES: u64 = 1 << 20;
 const ATTRIBUTE_BYTES: usize = 4096;
 const UNSTOPPED: &str = "cell-unstopped";
-const TOOLS: &str = "KESTRIKE_CELL_TOOLS";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 
@@ -931,12 +930,18 @@ pub(crate) fn persisted_by(
     found.iter().try_for_each(|holder| sync(holder))
 }
 
-/// `pinned` opens the tools binary once and pins its sealed image; `inputs.tools` keeps the operator's path. `Err` reads `KESTRIKE_CELL_TOOLS` where the path holds no executable ELF file, and names the refused step where the image was refused.
+/// `tools_of` opens the tools binary once and pins its sealed image; `inputs.tools` keeps the operator's path. The outer `Err` reads `KESTRIKE_CELL_TOOLS`, where the path holds no executable ELF file. The inner `Err` names the refused step of the image.
+fn tools_of(inputs: &Inputs) -> Result<Result<Tools, String>, String> {
+    match Tools::pinned(&inputs.tools) {
+        Ok(tools) => Ok(Ok(tools)),
+        Err(Unpinned::File) => Err("KESTRIKE_CELL_TOOLS".to_owned()),
+        Err(Unpinned::Image(refused)) => Ok(Err(refused)),
+    }
+}
+
+/// `pinned` returns the pinned tools of `inputs`, or either refusal of [`tools_of`] as its text.
 pub(crate) fn pinned(inputs: &Inputs) -> Result<Tools, String> {
-    Tools::pinned(&inputs.tools).map_err(|unpinned| match unpinned {
-        Unpinned::File => TOOLS.to_owned(),
-        Unpinned::Image(refused) => refused,
-    })
+    tools_of(inputs).and_then(|image| image)
 }
 
 /// `runnable` returns the pinned tools of a run, or the image's refusal with the standing that `step` leaves where no bind was tried.
@@ -1032,10 +1037,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     (plan.shape.layout()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    let tools = match pinned(&inputs) {
-        Err(usage) if usage == TOOLS => return Err(usage),
-        tools => tools,
-    };
+    let tools = tools_of(&inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());
     }
