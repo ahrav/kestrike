@@ -534,12 +534,13 @@ impl ReportError {
     /// [`NotSole::ForeignRegistrant`]. A header count above the registrant bound, which is at least one, counts a
     /// second registrant: [`NotSole::Excess`]. A second record with the own host ID, or the own host ID under another
     /// key, is an alias of the own attachment: [`NotSole::DuplicateOwnRecord`]. A length, width or validation refusal
-    /// is [`NotSole::Unreadable`]. A reservation type NVMe defines other than Exclusive Access shows the reservation
-    /// held under that type: [`NotSole::ReservationType`]. A reserved type value is no observation of the
-    /// reservation: [`NotSole::Unreadable`].
+    /// is [`NotSole::Unreadable`]. A reservation type NVMe defines other than Exclusive Access (1, 3 to 6) shows the
+    /// reservation held under that type: [`NotSole::ReservationType`]. Every other type value is no observation of
+    /// the reservation, so it is no retirement evidence: a value NVMe reserves (7 to 255), and None (0) or Exclusive
+    /// Access (2), which the parser reads as a type and never refuses: [`NotSole::Unreadable`].
     pub fn refusal(self) -> NotSole {
         match self {
-            Self::ReservationType(1..=6) => NotSole::ReservationType,
+            Self::ReservationType(1 | 3..=6) => NotSole::ReservationType,
             Self::ReservationType(_) => NotSole::Unreadable,
             Self::DuplicateOwnHostId { .. } | Self::OwnHostIdKey => NotSole::DuplicateOwnRecord,
             Self::DuplicateKey | Self::Identity(_) => NotSole::ForeignRegistrant,

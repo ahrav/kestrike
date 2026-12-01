@@ -95,7 +95,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// neither a foreign nor a duplicate record: a clean result would claim that no other record is listed. `alarm`
     /// is the client's alarm after the last adopted lane job, and `store` that copy's tally gain over the baseline
     /// taken when the tenure open started; each is unavailable before its sources exist. `roll_due` is unavailable
-    /// until a suffix step sampled the signals, unless a capture refusal set it.
+    /// until a suffix step sampled the signals, unless a capture refusal set it. `publication_due` reads true while
+    /// the capture holds a publication due and otherwise the publication bit of the last step's signal, so it is
+    /// unavailable while the capture holds none due and the last step sampled no signal.
     pub fn observed(&self) -> Observed {
         let monitors = self.lane.monitors();
         let observed = Observed {
@@ -106,13 +108,28 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             recovery: (self.linking.as_ref()).and_then(|linking| linking.linked.recovery),
             captures: self.captures(),
             quarantine: self.quarantine(),
-            suffix_due: self.due,
+            publication_due: self.publication_due(),
             roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),
             roll_active: Some(self.restart_active()),
         };
         #[cfg(test)]
         let observed = zeroed(observed);
         observed
+    }
+
+    /// Whether the tenure owes a checkpoint publication, as its entry reports it. It reads true while the capture
+    /// holds a publication due, which a suffix step that sampled the log's publication signal raises, as does a
+    /// refused suffix reservation that left the log closed, and which only a settled Publish clears. Otherwise it
+    /// reads the publication bit of the last suffix step's signal, and unavailable when that step sampled none or
+    /// none ran. A settled Publish clears that bit with the flag, so the entry reads no publication owed from the
+    /// settlement on, until a later step samples the signal again. The value is an observation: the capture start
+    /// reads the capture's flag itself, and no decision reads this one (REPORTS-CONFER-NO-AUTHORITY).
+    fn publication_due(&self) -> Option<bool> {
+        let owed = (self.capture.as_ref()).is_some_and(|capture| capture.publish_due);
+        match owed {
+            true => Some(true),
+            false => self.due.map(|due| due.publication),
+        }
     }
 
     /// The latest `Request` the inbox delivered and no call took yet; a later delivery replaces an untaken one. Duties

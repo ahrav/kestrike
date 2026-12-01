@@ -130,11 +130,27 @@ fn judge_maps_a_withheld_report_s_refusal_to_the_gate_verdict() {
     use super::super::super::device::ReportError;
     use super::{GateStep, judge};
     let bounds = super::super::ServingAuthority::fixture().bounds;
-    let cases: [(bool, Option<ReportError>, GateRefusal); 9] = [
+    let cases: [(bool, Option<ReportError>, GateRefusal); 12] = [
         (
             true,
             Some(ReportError::ReservationType(1)),
             GateRefusal::ReservationType,
+        ),
+        (
+            true,
+            Some(ReportError::ReservationType(6)),
+            GateRefusal::ReservationType,
+        ),
+        // Exclusive Access (2), which the parser never refuses, and a reserved value (7) are no observation.
+        (
+            true,
+            Some(ReportError::ReservationType(2)),
+            GateRefusal::ReportUnreadable,
+        ),
+        (
+            true,
+            Some(ReportError::ReservationType(7)),
+            GateRefusal::ReportUnreadable,
         ),
         (
             true,
