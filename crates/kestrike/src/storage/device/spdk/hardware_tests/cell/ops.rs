@@ -325,7 +325,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         &mut self,
         id: u64,
         request: Request,
-        (class, prepared): (Class, Option<Vec<u8>>),
+        (class, bytes): (Class, Vec<u8>),
     ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
@@ -356,12 +356,6 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         match reserved {
             Ok(fill) => {
-                let body =
-                    prepared.or_else(|| try_content(self.seed, key, version, class.staged()));
-                let Some(bytes) = body else {
-                    self.departed = true;
-                    return Some(Outcome::Error);
-                };
                 self.staged += bytes.len();
                 self.fills.push(Filling {
                     id,
@@ -492,20 +486,14 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     }
 }
 
-fn journaled(storage: &Storage<TestPlatform>) -> bool {
-    let capture = storage.pool().capture_membership_lock();
-    capture.map_or(true, |capture| capture.suffix.is_open())
+fn journaled(storage: &Storage<TestPlatform>) -> Option<bool> {
+    let capture = storage.pool().capture_membership_lock().ok()?;
+    Some(capture.suffix.is_open())
 }
 
 pub(super) fn unread(refusal: ReadRefusal) -> Outcome {
-    use crate::storage::{Refusal, RefusalReason, SubmitRefusal};
     match refusal {
         ReadRefusal::PoolExhausted | ReadRefusal::OpsExhausted => Outcome::Refused,
-        ReadRefusal::Submit(Refusal::TableFull { .. }) => Outcome::Refused,
-        ReadRefusal::Submit(Refusal::Device(SubmitRefusal {
-            reason: RefusalReason::QueueFull,
-            ..
-        })) => Outcome::Refused,
         _ => Outcome::Error,
     }
 }
@@ -546,25 +534,24 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     }
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
-        let prepared = (self.prepared.take()).filter(|prepared| prepared.request == request);
+        if (self.prepared.as_ref()).is_none_or(|prepared| prepared.request != request) {
+            self.prepare(request);
+        }
+        let prepared = self.prepared.take();
         let Some(&class) = self.classes.get(request.class) else {
             return Some(Outcome::Error);
         };
-        let ready = match &prepared {
-            Some(prepared) => prepared.ready && (request.op == Op::Get || self.marks.retired()),
-            None => request.op == Op::Get || self.retire(),
+        let Some(Prepared { ready, body, .. }) = prepared else {
+            return Some(Outcome::Error);
         };
-        if !ready {
+        if !ready || !(request.op == Op::Get || self.marks.retired()) {
             return Some(Outcome::Error);
         }
-        match request.op {
-            Op::Get => self.get(id, request.key, class),
-            Op::Fill => match prepared {
-                Some(Prepared { body: None, .. }) => Some(Outcome::Refused),
-                Some(Prepared { body, .. }) => self.fill(id, request, (class, body)),
-                None => self.fill(id, request, (class, None)),
-            },
-            Op::Invalidate => self.invalidate(id, request.key),
+        match (request.op, body) {
+            (Op::Get, _) => self.get(id, request.key, class),
+            (Op::Fill, None) => Some(Outcome::Refused),
+            (Op::Fill, Some(bytes)) => self.fill(id, request, (class, bytes)),
+            (Op::Invalidate, _) => self.invalidate(id, request.key),
         }
     }
 
@@ -578,8 +565,15 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
-        let plain = self.settling.is_empty() || !journaled(self.storage);
-        let live = plain && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
+        let journaled = match self.settling.is_empty() {
+            true => Some(false),
+            false => journaled(self.storage),
+        };
+        let Some(journaled) = journaled else {
+            return;
+        };
+        let live =
+            !journaled && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
         let journal = self.volume.journal_settled();
         let outcome = settled(live, journal, self.volume.metadata_outcome());
         if let Some(outcome) = outcome {

@@ -123,10 +123,14 @@ fn drive(
     if let Ok(end_us) = ended {
         assert!(ops.flights.is_empty(), "every operation in flight ended");
         let last = samples.iter().map(|sample| sample.end_us).max();
+        let last = last.unwrap_or(now.get());
+        let expected = match mode {
+            Mode::Cycle { until_us } => last.max(until_us),
+            Mode::Closed | Mode::Open { .. } => last,
+        };
         assert_eq!(
-            end_us,
-            last.unwrap_or(now.get()),
-            "the last end, or the last reading"
+            end_us, expected,
+            "the last end or the last reading, and a cycle's cutoff where that is later"
         );
     }
     (ended.map(|_| ()).map_err(|cut| cut.what), samples, ops.most)
@@ -1024,14 +1028,14 @@ fn an_empty_step_that_reaches_the_barren_second_at_the_cycle_s_end_is_cut() {
     };
     let short = Some((polled, since_us + 999_990));
     let (ended, samples) = replied_under(long, until_us, short, hit_then_refused);
-    assert_eq!(ended, Ok(190), "a streak short of its second closes");
+    assert_eq!(ended, Ok(until_us), "a streak short of its second closes");
     assert_eq!(samples.len(), 4);
 
     let issue = Some((polled + 1, since_us + 999_990));
     let (ended, samples) = replied_under(long, until_us, issue, hit_then_refused);
     assert_eq!(
         ended,
-        Ok(190),
+        Ok(until_us),
         "a streak short of its second at the issue reading"
     );
     assert_eq!(samples.len(), 4);
@@ -1141,14 +1145,14 @@ fn a_cycle_whose_last_outcome_reaches_its_end_takes_no_reading_behind_it() {
 }
 
 #[test]
-fn a_cycle_drained_at_the_reading_ahead_of_its_poll_closes_at_its_last_operation_with_no_poll() {
+fn a_cycle_drained_at_the_reading_ahead_of_its_poll_closes_at_its_cutoff_with_no_poll() {
     let hit = |_, _| Some(Outcome::Hit);
     let under = |cut_us| Bounds {
         cut_us,
         ..bounds(1)
     };
     let (ended, samples, polls) = replied_polling(under(55), 45, None, hit);
-    assert_eq!((ended, polls), (Ok(40), 0));
+    assert_eq!((ended, polls), (Ok(45), 0), "the cycle ends at its cutoff");
     assert_eq!(samples.len(), 1);
     assert_eq!((samples[0].start_us, samples[0].end_us), (30, 40));
 
@@ -1380,7 +1384,7 @@ fn a_start_reading_behind_a_preparation_that_reaches_the_cut_or_the_mode_s_end_s
     let ran = |mode: Mode, cut_us: u64| {
         let mut ops = Scripted::new(1, &[]);
         ops.prepare_us = 100;
-        ops.now.set(90);
+        ops.now.set(260);
         let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
         let mut clock = || Some(now.get());
         let cut = Bounds {
@@ -1390,7 +1394,7 @@ fn a_start_reading_behind_a_preparation_that_reaches_the_cut_or_the_mode_s_end_s
         let ended = run(
             &mut ops,
             &mut clock,
-            (&[row(Some(0), Op::Fill, 1)], &CLASSES),
+            (&[row(Some(260), Op::Fill, 1)], &CLASSES),
             mode,
             cut,
             &mut kept(&mut samples),
@@ -1404,15 +1408,15 @@ fn a_start_reading_behind_a_preparation_that_reaches_the_cut_or_the_mode_s_end_s
         until_us,
     };
     let limit = Err("limit".to_owned());
-    assert_eq!(ran(Mode::Closed, 190), (limit.clone(), 0, 0, 190));
-    assert_eq!(ran(replay(None), 190), (limit, 0, 0, 190));
-    let until = Mode::Cycle { until_us: 190 };
-    assert_eq!(ran(until, 1_000), (Ok(190), 0, 0, 190));
-    assert_eq!(ran(replay(Some(190)), 1_000), (Ok(190), 0, 0, 190));
+    assert_eq!(ran(Mode::Closed, 360), (limit.clone(), 0, 0, 360));
+    assert_eq!(ran(replay(None), 360), (limit, 0, 0, 360));
+    let until = Mode::Cycle { until_us: 360 };
+    assert_eq!(ran(until, 1_000), (Ok(360), 0, 0, 360));
+    assert_eq!(ran(replay(Some(280)), 1_000), (Ok(360), 0, 0, 360));
 
-    let (ended, rows, most, _) = ran(Mode::Closed, 191);
+    let (ended, rows, most, _) = ran(Mode::Closed, 361);
     assert_eq!((ended.is_ok(), rows, most), (true, 1, 1));
-    let (ended, rows, most, _) = ran(replay(Some(191)), 1_000);
+    let (ended, rows, most, _) = ran(replay(Some(361)), 1_000);
     assert_eq!((ended.is_ok(), rows, most), (true, 1, 1));
 }
 
@@ -1442,11 +1446,10 @@ fn a_scripted_invalidation_removes_its_key_so_the_next_get_misses() {
 }
 
 #[test]
-fn a_replay_that_reaches_its_cutoff_with_a_row_due_a_second_before_it_unstarted_is_cut() {
-    let until_us = 3_000_000;
-    let ran = |offsets: &[u64], first_us: u64| {
+fn a_replay_that_reaches_its_cutoff_with_a_row_due_its_slack_before_it_unstarted_is_cut() {
+    let ran = |until_us: u64, offsets: &[u64], first_us: u64| {
         let mut ops = Scripted::new(1, &[5]);
-        ops.step_us = 4_000_000;
+        ops.step_us = until_us + until_us / 5;
         ops.now.set(first_us);
         let (now, mut samples) = (Rc::clone(&ops.now), Vec::new());
         let mut clock = || Some(now.get());
@@ -1458,7 +1461,7 @@ fn a_replay_that_reaches_its_cutoff_with_a_row_due_a_second_before_it_unstarted_
             until_us: Some(until_us),
         };
         let long = Bounds {
-            cut_us: 10_000_000,
+            cut_us: 100_000_000,
             phase: "restart",
             ..bounds(1)
         };
@@ -1472,27 +1475,37 @@ fn a_replay_that_reaches_its_cutoff_with_a_row_due_a_second_before_it_unstarted_
         );
         (ended.map_err(|cut| cut.what), samples.len())
     };
-    let behind = |rows: u32| {
+    let behind = |until_us: u64, slack_us: u64, rows: u32| {
         Err(format!(
-            "replay-behind: restart reached its cutoff {until_us} with {rows} rows unstarted that were due a second or more before it"
+            "replay-behind: restart reached its cutoff {until_us} with {rows} rows unstarted that were due {slack_us} us or more before it"
         ))
     };
-    assert_eq!(ran(&[0, 1_000_000], 0), (behind(1), 1));
-    assert_eq!(ran(&[0, 2_000_000], 0), (behind(1), 1));
-    assert_eq!(
-        ran(&[0, 1_000_000, 2_000_000, 2_000_001], 0),
-        (behind(2), 1)
-    );
-    assert_eq!(ran(&[0, 2_000_001], 0), (Ok(4_000_000), 1));
-    assert_eq!(ran(&[0, 2_500_000], 0), (Ok(4_000_000), 1));
-    assert_eq!(ran(&[0, 3_000_000], 0), (Ok(4_000_000), 1));
 
-    assert_eq!(ran(&[0, 500_000, 2_500_000], until_us), (behind(2), 0));
-    assert_eq!(ran(&[2_500_000], until_us), (Ok(until_us), 0));
+    let ten = 10_000_000;
+    let cut = |rows| behind(ten, 1_000_000, rows);
+    assert_eq!(ran(ten, &[0, 8_000_000], 0), (cut(1), 1));
+    assert_eq!(ran(ten, &[0, 9_000_000], 0), (cut(1), 1));
+    let four = [0, 8_000_000, 9_000_000, 9_000_001];
+    assert_eq!(ran(ten, &four, 0), (cut(2), 1));
+    assert_eq!(ran(ten, &[0, 9_000_001], 0), (Ok(12_000_000), 1));
+    assert_eq!(ran(ten, &[0, 9_500_000], 0), (Ok(12_000_000), 1));
+    assert_eq!(ran(ten, &[0, ten], 0), (Ok(12_000_000), 1));
+    assert_eq!(ran(ten, &[0, 500_000, 9_500_000], ten), (cut(2), 0));
+    assert_eq!(ran(ten, &[9_500_000], ten), (Ok(ten), 0));
 
-    assert_eq!(ran(&[3_000_000, 0], 100), (Ok(100), 0));
-    assert_eq!(ran(&[3_000_000, 0], until_us), (Ok(until_us), 0));
-    assert_eq!(ran(&[0, 3_000_000, 1_000_000], 0), (Ok(4_000_000), 1));
+    assert_eq!(ran(ten, &[ten, 0], 100), (Ok(100), 0));
+    assert_eq!(ran(ten, &[ten, 0], ten), (Ok(ten), 0));
+    assert_eq!(ran(ten, &[0, ten, 1_000_000], 0), (Ok(12_000_000), 1));
+
+    let one = 1_000_000;
+    let cut = |rows| behind(one, 100_000, rows);
+    assert_eq!(ran(one, &[0, 500_000], 0), (cut(1), 1));
+    assert_eq!(ran(one, &[0, 900_000], 0), (cut(1), 1));
+    assert_eq!(ran(one, &[0, 900_001], 0), (Ok(1_200_000), 1));
+    let thirty = 30_000_000;
+    let cut = |rows| behind(thirty, 1_000_000, rows);
+    assert_eq!(ran(thirty, &[0, 29_000_000], 0), (cut(1), 1));
+    assert_eq!(ran(thirty, &[0, 29_000_001], 0), (Ok(36_000_000), 1));
 }
 
 #[test]
@@ -1521,7 +1534,7 @@ fn a_replay_row_stopped_at_its_start_reading_by_the_cutoff_counts_as_unstarted()
         );
         (ended.map_err(|cut| cut.what), samples.len(), ops.most)
     };
-    let behind = "replay-behind: restart reached its cutoff 3000000 with 1 rows unstarted that were due a second or more before it";
+    let behind = "replay-behind: restart reached its cutoff 3000000 with 1 rows unstarted that were due 300000 us or more before it";
     assert_eq!(prepared(3_000_000), (Err(behind.to_owned()), 0, 0));
     let (ended, rows, most) = prepared(2_999_999);
     assert_eq!((ended.is_ok(), rows, most), (true, 1, 1));
@@ -1653,4 +1666,93 @@ fn a_batch_that_ends_behind_the_settling_carries_one_reading_for_its_gets_and_it
             (Op::Fill, Outcome::Acked, 1_500, 2_400),
         ]
     );
+}
+
+#[test]
+fn an_outcome_at_once_whose_end_reading_reaches_the_cycle_s_end_is_held_to_the_streak() {
+    let until_us = 600_000;
+    let since_us = 90;
+    let hit_then_refused = |at: u64, _: Request| match at {
+        30 => Some(Outcome::Hit),
+        _ => Some(Outcome::Refused),
+    };
+    let long = Bounds {
+        cut_us: 10_000_000,
+        ..bounds(1)
+    };
+    let short = Some((14, since_us + 999_990));
+    let (ended, samples) = replied_under(long, until_us, short, hit_then_refused);
+    assert_eq!(ended, Ok(since_us + 999_990));
+    assert_eq!(samples.len(), 3);
+
+    let whole = Some((14, since_us + 1_000_000));
+    let (ended, samples) = replied_under(long, until_us, whole, hit_then_refused);
+    assert_eq!(ended, Err("starts-refused".to_owned()));
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.outcome, sample.end_us))
+        .collect();
+    let refused = |end_us| (Outcome::Refused, end_us);
+    assert_eq!(read, [(Outcome::Hit, 40), refused(90), refused(1_000_090)]);
+}
+
+struct Held<'c> {
+    now: &'c Cell<u64>,
+    held: Option<u64>,
+    release_us: Option<u64>,
+}
+
+impl Ops for Held<'_> {
+    fn start(&mut self, id: u64, _: Request) -> Option<Outcome> {
+        if self.held.is_none() && self.release_us.is_some() {
+            self.held = Some(id);
+            return None;
+        }
+        Some(Outcome::Refused)
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        if self.release_us.is_some_and(|at| self.now.get() >= at) {
+            self.release_us = None;
+            ended.extend(self.held.take().map(|id| (id, Outcome::Hit)));
+        }
+    }
+}
+
+#[test]
+fn refused_starts_beside_an_operation_in_flight_for_over_a_second_are_no_barren_streak() {
+    let now = Cell::new(0);
+    let mut ops = Held {
+        now: &now,
+        held: None,
+        release_us: Some(1_400_000),
+    };
+    let mut clock = || {
+        now.set(now.get() + 10);
+        Some(now.get())
+    };
+    let mut samples = Vec::new();
+    let long = Bounds {
+        cut_us: 10_000_000,
+        ..bounds(2)
+    };
+    let ended = run(
+        &mut ops,
+        &mut clock,
+        (&[row(None, Op::Get, 7)], &CLASSES),
+        Mode::Cycle {
+            until_us: 1_500_000,
+        },
+        long,
+        &mut kept(&mut samples),
+    );
+    assert!(ended.is_ok(), "{ended:?}");
+    let hits: Vec<_> = (samples.iter())
+        .filter(|sample| sample.outcome == Outcome::Hit)
+        .collect();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].start_us < 100 && hits[0].end_us >= 1_400_000);
+    let refused = (samples.iter()).filter(|sample| sample.outcome == Outcome::Refused);
+    let mut beside = refused.filter(|sample| sample.end_us < hits[0].end_us);
+    let (first, last) = (beside.next().unwrap(), beside.next_back().unwrap());
+    assert!(last.end_us - first.start_us > 1_000_000);
 }

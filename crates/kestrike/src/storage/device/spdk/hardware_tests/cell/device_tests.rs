@@ -413,7 +413,7 @@ fn a_zeroing_cut_before_its_end_keeps_the_store_and_the_next_run_draws_behind_it
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
     let mut bench = Stored::new(&arena, &plan, &mut lock, dir, (&now, &left));
-    bench.interrupt = Some((2, 3));
+    bench.interrupt = Some((2, 4));
     let cut = five_phases(&mut bench, dir, &plan, &tape, ticking(&now, &left));
     assert_eq!(cut.cut, Some(Cut::new("clock")));
     let order = [Stretch::Zero, Stretch::Serve, Stretch::Zero];

@@ -711,7 +711,7 @@ fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
 
     let mut cut = whole(&scratch);
     let behind = format!(
-        "replay-behind: restart reached its cutoff {0} with {0} rows unstarted that were due a second or more before it",
+        "replay-behind: restart reached its cutoff {0} with {0} rows unstarted that were due 1000000 us or more before it",
         u64::MAX
     );
     cut.cut = Some(Cut::new(behind.as_str()));
