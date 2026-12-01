@@ -436,12 +436,12 @@ class LaneCancellation(unittest.TestCase):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
 
-    def cancel(self, lane, command):
+    def cancel(self, lane, command, cwd=ROOT):
         script = self.dir / "step.sh"
         script.write_text(command + "\n")
         step = subprocess.Popen(
             ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
-            cwd=ROOT, env={**self.env, "MODULE": "credit_model"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            cwd=cwd, env={**self.env, "MODULE": "credit_model"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, preexec_fn=default_sigint,
         )
         deadline = time.monotonic() + 60
@@ -459,6 +459,15 @@ class LaneCancellation(unittest.TestCase):
                 step.kill()
                 step.wait()
         return tracked(self.marker)
+
+    def fis_root(self, tool):
+        """A scratch checkout holding the lane script, the files its fis lane reads and `tool` as the launcher."""
+        root = Path(tempfile.mkdtemp(dir=self.dir)) / "root"
+        (root / "scripts").mkdir(parents=True)
+        for script in ("rust-lane.sh", "hardware-profiles.json", "hardware-lane.py", "reproduce-test.py", "select-tests.py"):
+            shutil.copy(ROOT / "scripts" / script, root / "scripts" / script)
+        (root / "scripts/tool.sh").write_text(tool)
+        return root
 
     def test_every_lane_step_execs_its_deadline(self):
         self.assertEqual(sorted(self.commands), sorted(LANES))
@@ -488,13 +497,42 @@ class LaneCancellation(unittest.TestCase):
                 self.assertRegex(body, r'(?m)^    runs-on: \[self-hosted, linux, x64, (?:kestrike-ci-heavy|"\$\{\{ .+ \}\}")\]$')
         for name in ("comment-policy", "lane-script", "rust-format", "preflight", *CHECKER_LANES):
             self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", jobs[name])
-        # The FIS controller suite is a long test by the lane admission rule: it runs on the schedule and on dispatch
-        # after the workspace, in a job no lane needs, so its failure holds back no other lane.
         controller = jobs["fis-controller"]
         self.assertIn("github.event_name == 'schedule' ||\n      github.event_name == 'workflow_dispatch'", controller)
         self.assertIn("needs: workspace", controller)
-        self.assertIn("python3 scripts/test-fis-controller.py", controller)
-        self.assertNotIn("test-fis-controller", jobs["lane-script"])
+        cases = "test -p kestrike-tools --test tools -- --ignored fis_controller::"
+        toolchains = controller.index("bash scripts/rust-lane.sh toolchains")
+        self.assertGreater(controller.index(cases), toolchains, "the toolchains step runs before the cases")
+        self.assertNotIn(cases, jobs["lane-script"])
+        ignored = sum(path.read_text().count('#[ignore = "a process case of the FIS controller')
+                      for path in (ROOT / "crates/kestrike-tools/tests/fis_controller").glob("*.rs"))
+        self.assertTrue((ROOT / "crates/kestrike-tools/tests/fis_controller/mod.rs").is_file())
+        self.assertGreater(ignored, 0, "the job's filter names the ignored process cases")
+        step = re.search(r"(?ms)^      - name: FIS controller process cases\n.*?^        run: \|\n(.*?)(?=^      - |\Z)", controller)
+        assert step is not None, "the cases step is a literal block"
+        script = textwrap.dedent(step.group(1))
+        for result, status, code in (("ok. 0 passed; 0 failed", 0, 1), ("ok. 48 passed; 0 failed", 0, 0),
+                                     ("ok. 48 passed; 0 failed", 101, 101)):
+            with self.subTest(result=result, status=status), tempfile.TemporaryDirectory() as scratch:
+                stub = Path(scratch) / "cargo"
+                stub.write_text(f"#!/bin/sh\necho 'test result: {result}; 0 ignored;'\nexit {status}\n")
+                stub.chmod(0o700)
+                ran = subprocess.run(["bash", "-e", "-c", script], cwd=scratch, capture_output=True, text=True,
+                                     env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "STABLE": "0",
+                                          "TMPDIR": scratch})
+                self.assertEqual(ran.returncode, code, ran.stderr)
+                self.assertEqual(sorted(entry.name for entry in Path(scratch).iterdir()), ["cargo"],
+                                 "the step removes its log")
+        with tempfile.TemporaryDirectory() as scratch:
+            stub = Path(scratch) / "cargo"
+            stub.write_text("#!/bin/sh\necho 'test result: ok. 48 passed; 0 failed; 0 ignored;'\n")
+            stub.chmod(0o700)
+            kept = script.replace("trap 'rm -f \"$log\"' EXIT\n", "")
+            self.assertNotEqual(kept, script, "the step traps its log's removal")
+            subprocess.run(["bash", "-e", "-c", kept], cwd=scratch, capture_output=True, text=True, check=True,
+                           env={**os.environ, "PATH": f"{scratch}:{os.environ['PATH']}", "STABLE": "0",
+                                "TMPDIR": scratch})
+            self.assertEqual(len(list(Path(scratch).iterdir())), 2, "without the trap the log stays")
         for name, body in jobs.items():
             self.assertNotRegex(body, r"needs:.*fis-controller", f"{name} waits on the controller suite")
         self.assertIn("if: always()", jobs["rust-gate"])
@@ -711,16 +749,24 @@ class LaneCancellation(unittest.TestCase):
                         "overflow_checks": True, "test": True}
 
     def barriers_lane(self, cpuinfo, demangler="LLVM (http://llvm.org/):\n  LLVM version 22.1.8\n", llvm="22.1.8",
-                      named=None, linked=False):
+                      named=None, linked=False, aliased=False):
         """Run `rust-lane.sh barriers` from a copy of the lane that reads `cpuinfo` and a pinned SPDK header, under
         stub native pins, an AArch64 `uname -m`, a stub `llvm-cxxfilt-22` reporting `demangler`, the `LLVM` pin
         `llvm`, a build naming one stub test executable whose declared callers pass, and return the step and its
         evidence directory. The stub executable is no ELF file, so the scan refuses it after the lane has written
         its pins and identity. The lane starts in `root`, beside the evidence directory, with `EVIDENCE` set to
-        `named` or else to the directory's absolute path; with `linked` the directory is a link to another."""
+        `named`, in which `{run}` stands for the name of the directory that holds both, or else to the evidence
+        directory's absolute path; with `linked` the directory is a link to another. With `aliased` both lie one
+        level down, in `actual`, and the lane starts in `alias`, a link to `root` beside `actual`, with `PWD`
+        naming the link, so the name the shell keeps for its directory and the directory's physical path have
+        different parents."""
         run = Path(tempfile.mkdtemp(dir=self.dir))
-        root, evidence = run / "root", run / "evidence"
+        home = run / "actual" if aliased else run
+        root, evidence = home / "root", home / "evidence"
         (root / "scripts").mkdir(parents=True)
+        start = run / "alias" if aliased else root
+        if aliased:
+            start.symlink_to(root)
         if linked:
             (run / "linked").mkdir()
             evidence.symlink_to(run / "linked")
@@ -760,10 +806,12 @@ class LaneCancellation(unittest.TestCase):
         for name, text in stubs.items():
             (self.dir / "bin" / name).write_text(text)
             (self.dir / "bin" / name).chmod(0o755)
-        env = dict(self.env, HOME=str(run / "home"), EVIDENCE=named or str(evidence), GITHUB_STEP_SUMMARY=str(run / "summary.md"),
+        env = dict(self.env, HOME=str(run / "home"), EVIDENCE=named.format(run=home.name) if named else str(evidence),
+                   GITHUB_STEP_SUMMARY=str(run / "summary.md"),
                    STUB_RUN=str(run / "build.json"), GITHUB_RUN_ID="4242", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="barriers",
-                   LLVM=llvm, STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse")
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "barriers"], cwd=root, env=env,
+                   LLVM=llvm, STUB_ENV_DUMP=str(run / "cargo-env.txt"), CARGO_ENCODED_RUSTFLAGS="-Ctarget-feature=-lse",
+                   **({"PWD": str(start)} if aliased else {}))
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "barriers"], cwd=start, env=env,
                               capture_output=True, text=True, timeout=120, check=False)
         return step, evidence
 
@@ -799,21 +847,19 @@ class LaneCancellation(unittest.TestCase):
         """The controller hands its `--artifacts` to every case, which refuses a checkout holding an untracked file
         outside it; the step's own log, `fis-build.txt` and the `toolchains.txt` the job's earlier step left are such
         files, so the job's evidence tree is the artifacts."""
-        run = Path(tempfile.mkdtemp(dir=self.dir))
-        root, evidence = run / "root", run / "root" / "evidence"
-        (root / "scripts").mkdir(parents=True)
-        shutil.copy(ROOT / "scripts/rust-lane.sh", root / "scripts/rust-lane.sh")
-        for script in ("hardware-profiles.json", "hardware-lane.py", "reproduce-test.py", "select-tests.py"):
-            shutil.copy(ROOT / "scripts" / script, root / "scripts" / script)
-        (root / "scripts/fis-controller.py").write_text(textwrap.dedent("""\
-            import os, subprocess, sys
-            status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True)
-            untracked = [line[3:] for line in status.stdout.splitlines() if line.startswith("??")]
-            artifacts = os.path.relpath(sys.argv[sys.argv.index("--artifacts") + 1])
-            stray = [path for path in untracked if not path.startswith(artifacts + "/")]
-            print("stray", stray)
-            sys.exit(1 if stray else 0)
+        root = self.fis_root(textwrap.dedent("""\
+            [ "$1 $2" != "fis-controller --help" ] || exit 0
+            artifacts= previous=
+            for argument; do
+              if [ "$previous" = --artifacts ]; then artifacts=$argument; fi
+              previous=$argument
+            done
+            artifacts=$(realpath --relative-to=. "$artifacts")
+            stray=$(git status --porcelain --untracked-files=all | sed -n 's/^?? //p' | grep -v "^$artifacts/" || true)
+            echo "stray [$stray]"
+            [ -z "$stray" ]
             """))
+        evidence, run = root / "evidence", root.parent
         git = ["git", "-c", "user.name=lane", "-c", "user.email=lane@example", "-c", "commit.gpgsign=false"]
         for command in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "lane"]):
             subprocess.run([*git, *command], cwd=root, check=True, capture_output=True)
@@ -854,13 +900,30 @@ class LaneCancellation(unittest.TestCase):
 
     def test_a_relative_evidence_with_a_parent_step_reaches_the_judges_writer_folded_and_a_link_stays_refused(self):
         """The writer of `identity.json` and `report.json` refuses a path that holds a `..` step. The lane folds
-        the leading step of `../evidence` against its starting directory, so both files are written beside `root`;
-        the fold leaves a link at the directory's own name in place, and the writer refuses it."""
-        step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named="../evidence")
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
-        self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
-                         json.loads((evidence / "identity.json").read_text()))
+        the leading step of `../evidence` against its starting directory, so both files are written beside `root`,
+        and it folds each of two leading steps that a doubled slash parts, which names the same directory by way
+        of the one above; the fold leaves a link at the directory's own name in place, and the writer refuses it.
+        The step is folded where the kernel takes it, from the starting directory's physical path: a lane started
+        in a link to the checkout, which its shell keeps as the directory's name, writes beside the checkout and
+        makes no directory beside the link."""
+        for named in ("../evidence", "..//../{run}/evidence"):
+            with self.subTest(named=named):
+                step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named)
+                self.assertEqual(step.returncode, 1, step.stderr)
+                self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
+                self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
+                                 json.loads((evidence / "identity.json").read_text()))
+        with self.subTest(start="a link to the checkout"):
+            step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named="../evidence", aliased=True)
+            beside_link = evidence.parent.parent
+            self.assertEqual(step.returncode, 1, step.stderr)
+            self.assertEqual(env_dump(beside_link / "cargo-env.txt")["PWD"], str(beside_link / "alias"),
+                             "the lane's shell names its starting directory by the link")
+            self.assertFalse((beside_link / "evidence").exists(),
+                             "the lane took the parent of the link's name for the parent of its starting directory")
+            self.assertIn("the barrier scan exited 2", (evidence / "failure.txt").read_text(), step.stderr)
+            self.assertEqual(json.loads((evidence / "report.json").read_text())["identity"],
+                             json.loads((evidence / "identity.json").read_text()))
         for named in (None, "../evidence"):
             with self.subTest(named=named):
                 step, evidence = self.barriers_lane(self.AARCH64_CPUINFO, named=named, linked=True)
@@ -1690,20 +1753,16 @@ class LaneCancellation(unittest.TestCase):
     def test_cancelled_fis_step_leaves_no_process(self):
         """`timeout` forwards the runner's signal to its process group, so the controller receives it directly
         and runs its own handler; the lane's trap then records the interruption once the controller exits."""
-        python = self.dir / "bin" / "python3"
-        python.write_text(
+        root = self.fis_root(
             '#!/usr/bin/env bash\n'
-            'case " $* " in *" scripts/fis-controller.py campaign "*)\n'
-            '  echo "$$" >> "$STUB_PIDS"\n  trap \'sleep 1; exit 130\' INT TERM\n  while :; do sleep 0.1; done ;;\n'
-            'esac\n'
-            f'exec {shutil.which("python3")} "$@"\n'
+            '[ "$1 $2" != "fis-controller --help" ] || exit 0\n'
+            'echo "$$" >> "$STUB_PIDS"\ntrap \'sleep 1; exit 130\' INT TERM\nwhile :; do sleep 0.1; done\n'
         )
-        python.chmod(0o755)
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
         self.env.update(HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
                         STUB_RUN=str(run))
-        self.assertEqual(self.cancel("fis", self.commands["fis"]), [])
+        self.assertEqual(self.cancel("fis", self.commands["fis"], cwd=root), [])
         self.assertEqual((self.dir / "evidence" / "exit.txt").read_text(), "143\n")
         self.assertIn("### FIS: interrupted", (self.dir / "summary.md").read_text(),
                       "the episodes the campaign reported reach the summary")
@@ -1712,36 +1771,51 @@ class LaneCancellation(unittest.TestCase):
         """The controller's readiness deadline starts when it spawns the lane, so the lane's own build must find
         the `fis` target directory warm: the step builds the `kestrike` library tests first, under the same
         toolchain and target directory, and the campaign runs only after that build succeeded."""
-        python = self.dir / "bin" / "python3"
-        python.write_text(
+        root = self.fis_root(
             '#!/usr/bin/env bash\n'
-            f'[ "$1" = -c ] && exec {sys.executable} "$@"\n'
+            'if [ "$1 $2" = "fis-controller --help" ]; then\n'
+            '  { printf "help behind:\\n"; cat "$STUB_ENV" 2>/dev/null; } > "$STUB_HELP"\n'
+            '  exit "${STUB_TOOL_EXIT:-0}"\n'
+            'fi\n'
             'cp "$STUB_ENV" "$STUB_AT_CAMPAIGN" 2>/dev/null || : > "$STUB_AT_CAMPAIGN"\n'
             'printf "%s\\n" "$* target=$CARGO_TARGET_DIR toolchain=$RUSTUP_TOOLCHAIN" >> "$STUB_AT_CAMPAIGN"\n'
+            'exit "${STUB_CAMPAIGN_EXIT:-0}"\n'
         )
-        python.chmod(0o755)
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
         env = dict(self.env, HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
                    STUB_ENV=str(self.dir / "cargo-calls"), STUB_ENV_DUMP=str(self.dir / "cargo-env"),
-                   STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_RUN=str(run))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=ROOT, env=env, capture_output=True, text=True)
+                   STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_HELP=str(self.dir / "help"),
+                   STUB_RUN=str(run))
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         at_campaign = (self.dir / "at-campaign").read_text().splitlines()
         self.assertIn("encoded unset +1.99.0 test -p kestrike --lib --no-run", at_campaign,
                       "the library tests were built before the campaign started")
-        campaign = next(line for line in at_campaign if line.startswith("scripts/fis-controller.py campaign"))
+        self.assertIn("encoded unset +1.99.0 test -p kestrike --lib --no-run",
+                      (self.dir / "help").read_text().splitlines(), "the tool's build follows the library tests'")
+        campaign = next(line for line in at_campaign if line.startswith("fis-controller campaign"))
         cargo_env = env_dump(self.dir / "cargo-env")
         self.assertTrue(cargo_env["CARGO_TARGET_DIR"].endswith("-fis"), cargo_env["CARGO_TARGET_DIR"])
         self.assertIn(f"target={cargo_env['CARGO_TARGET_DIR']} toolchain=1.99.0", campaign,
                       "the campaign's lane builds in the same target directory under the same toolchain")
-        env["STUB_EXIT"] = "101"
-        del env["STUB_RUN"]
-        (self.dir / "at-campaign").unlink()
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=ROOT, env=env, capture_output=True, text=True)
-        self.assertEqual(step.returncode, 1, step.stderr)
-        self.assertFalse((self.dir / "at-campaign").exists(), "no campaign ran after a failed build")
-        self.assertIn("did not build", (self.dir / "evidence" / "failure.txt").read_text())
+        for failed, value, reason in (
+            ("STUB_EXIT", "101", "the kestrike library tests did not build before the campaign; see fis-build.txt"),
+            ("STUB_TOOL_EXIT", "127", "the fis-controller tool did not build before the campaign; see fis-build.txt"),
+            ("STUB_CAMPAIGN_EXIT", "127", "the fis-controller tool did not build for the campaign; see fis.txt"),
+        ):
+            with self.subTest(failed=failed):
+                failing = dict(env, **{failed: value})
+                if failed == "STUB_EXIT":
+                    del failing["STUB_RUN"]
+                (self.dir / "at-campaign").unlink(missing_ok=True)
+                (self.dir / "evidence" / "failure.txt").unlink(missing_ok=True)
+                step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=failing, capture_output=True,
+                                      text=True)
+                self.assertEqual(step.returncode, 1, step.stderr)
+                self.assertEqual((self.dir / "at-campaign").exists(), failed == "STUB_CAMPAIGN_EXIT",
+                                 "a campaign ran only behind both builds")
+                self.assertIn(reason, (self.dir / "evidence" / "failure.txt").read_text())
 
     def test_a_fis_host_without_an_operator_contract_is_red(self):
         """Only a registration provisioned with the contract carries the FIS job's label, so a host without one is
@@ -1778,49 +1852,25 @@ class LaneCancellation(unittest.TestCase):
         kill_after, minutes = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh fis", job).groups())
         self.assertEqual(step_seconds, minutes * 60, "the lane's constant is the workflow step's budget")
         self.assertLessEqual(minutes + kill_after / 60, int(matched(r"timeout-minutes: (\d+)", job)[1]))
-        # After the signal the controller's longest cleanup, a start whose outcome is unknown, holds the discovery
-        # listing, the stop's end, its restoration poll, the abandon wait and the template's deletion: five windows
-        # of the effect timeout, each loop checking its deadline between calls so each may end one AWS call past
-        # it, then the listing of the deleted template's experiments, one more call, plus the lane's close. The grace
-        # covers that under a 60 s effect timeout and 60 s AWS calls, and the job holds the toolchains step with its
-        # grace, this step with its grace and the margin every lane keeps.
-        controller = load("fis_controller", ROOT / "scripts/fis-controller.py")
-        profiles = json.loads((ROOT / "scripts/fis-profiles.json").read_text())["profiles"]
-        cleanup = max(controller.cleanup_bound(profile, {"effect_timeout_seconds": 60}, 60.0, controller.lane.MANIFEST)
-                      for profile in profiles.values())
-        self.assertGreaterEqual(kill_after, cleanup + controller.CLOSE_OUT_SECONDS, (kill_after, cleanup))
-        # The step leaves the build at least five minutes before the largest campaign's sum is refused, a campaign
-        # running the profiles of one attachment mode since one volume serves one, and the build's allowance ends
-        # where the smallest profile could no longer start; both read the controller's own bounds, so a step or
-        # floor edited alone fails here on the pull request.
-        bound = {name: controller.episode_bound(profile, {"effect_timeout_seconds": 60}, 60.0, controller.lane.MANIFEST)
-                 for name, profile in profiles.items()}
-        bounds = list(bound.values())
-        largest = max(sum(bound[name] for name, profile in profiles.items() if profile["attachment"] == mode)
-                      for mode in controller.ATTACHMENT_MODES)
-        self.assertGreaterEqual(step_seconds - 120 - largest, 300, (step_seconds, largest))
-        least = int(matched(r"^FIS_LEAST_BUDGET_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)[1])
-        self.assertEqual(least, min(bounds), "the least budget is the smallest profile's bound")
         grace = int(matched(r"^FIS_KILL_GRACE_SECONDS=(\d+)$", (ROOT / "scripts/rust-lane.sh").read_text(), re.M)[1])
         self.assertEqual(kill_after, grace, "the lane hands the controller the step's grace, so it admits only "
                                             "contracts whose cleanup fits it")
         toolchains_kill, toolchains = map(int, matched(r"--kill-after=(\d+)s (\d+)m\s+bash scripts/rust-lane\.sh toolchains", job).groups())
         self.assertGreaterEqual(int(matched(r"timeout-minutes: (\d+)", job)[1]),
                                 toolchains + toolchains_kill / 60 + minutes + kill_after / 60 + MARGIN_MINUTES)
-        python = self.dir / "bin" / "python3"
-        python.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$STUB_AT_CAMPAIGN"\n')
-        python.chmod(0o755)
+        root = self.fis_root('#!/usr/bin/env bash\n[ "$1 $2" != "fis-controller --help" ] || { sleep 2; exit 0; }\n'
+                             'printf "%s\\n" "$*" >> "$STUB_AT_CAMPAIGN"\n')
         run = self.dir / "run"
         run.write_text("    Finished `test` profile\n")
         (self.dir / "bin" / "cargo").write_text("#!/usr/bin/env bash\nsleep 2\n" + STUB_CARGO.split("\n", 1)[1])
         env = dict(self.env, HOME=str(self.dir / "home"), KESTRIKE_FIS_OPERATOR=str(self.dir / "operator.json"),
                    STUB_AT_CAMPAIGN=str(self.dir / "at-campaign"), STUB_RUN=str(run))
-        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=ROOT, env=env, capture_output=True, text=True)
+        step = subprocess.run(["bash", "scripts/rust-lane.sh", "fis"], cwd=root, env=env, capture_output=True, text=True)
         self.assertEqual(step.returncode, 0, step.stderr)
         campaign = (self.dir / "at-campaign").read_text()
         budget = int(matched(r"--budget-seconds (\d+)", campaign)[1])
-        self.assertLessEqual(budget, step_seconds - 120 - 2, "the build's two seconds left the budget")
-        self.assertGreaterEqual(budget, step_seconds - 120 - 10, campaign)
+        self.assertLessEqual(budget, step_seconds - 120 - 4, "both builds' two seconds each left the budget")
+        self.assertGreaterEqual(budget, step_seconds - 120 - 12, campaign)
         self.assertIn(f"--kill-grace-seconds {grace}", campaign, "the campaign received the step's grace")
 
     def test_the_workspace_summary_names_the_executed_witnesses(self):
@@ -2450,6 +2500,7 @@ class LaneCancellation(unittest.TestCase):
                                 "serve-search-exhausts-its-completed-held-bound",
                                 "serve-search-due-get-stages-within-k-under-reply-pressure",
                                 "fleet-alarm-sets-match-on-root-1-of-every-scenario",
+                                "fleet-cycles-held-restart-on-root-6-is-taken-over-at-the-record-s-attempt",
                                 "fleet-cycles-device-error-windows-fail-their-commands",
                                 "deploy-wave-cases-hold-for-an-unenrolled-shard-halt-on-a-held-restart-and-keep-partners-apart",
                                 "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over",

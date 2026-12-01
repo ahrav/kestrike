@@ -968,3 +968,261 @@ fn a_sigchld_action_with_sa_nocldwait_refuses_a_call_and_a_command_before_either
         passed(window, &output);
     }
 }
+
+const READERS_CASE: &str = "host_stop::launch::a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end";
+
+/// The readers' and closed-streams cases share this per-window timeout. The raised arm's call has a
+/// cut of 60 s, the other calls one of 5 s, and each of a window's waits ends within 10 s, so a
+/// window that passes this limit holds a call that does not return or stood suspended for part of
+/// that time.
+const READERS_LIMIT: Duration = Duration::from_secs(120);
+
+/// The command of the readers' case starts a holder on both of its output streams and exits. The
+/// holder publishes its stat record at `$1` and reads one line from the FIFO `$1.gate`. A failed read
+/// or a `line` value other than `go` makes the holder exit 9. `read` strips leading and trailing IFS
+/// whitespace. Otherwise, the holder writes one line to its standard output with SIGPIPE ignored: it
+/// makes `$1.wrote` when the write succeeds and `$1.met` when it fails.
+const HOLDER: &str = r#"/bin/sh -c 'trap "" PIPE
+read -r stat < /proc/$$/stat
+printf "%s\n" "$stat" > "$1.tmp" && /bin/mv "$1.tmp" "$1" || exit 9
+read -r line < "$1.gate" && [ "$line" = go ] || exit 9
+if echo x; then : > "$1.wrote"; else : > "$1.met"; fi' sh "$1" &
+exit 0
+"#;
+
+fn entries(directory: &str) -> usize {
+    fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("{directory}: {error}"))
+        .count()
+}
+
+/// `nonblocking_read_ends` counts this process's read-only, nonblocking pipe descriptors.
+fn nonblocking_read_ends() -> usize {
+    let wanted = |entry: &fs::DirEntry| {
+        let piped =
+            fs::read_link(entry.path()).is_ok_and(|to| to.to_string_lossy().starts_with("pipe:"));
+        let name = entry.file_name();
+        let info = fs::read_to_string(Path::new("/proc/self/fdinfo").join(name));
+        let flags = info.ok().and_then(|info| {
+            let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+            i32::from_str_radix(flags.trim(), 8).ok()
+        });
+        piped
+            && flags.is_some_and(|flags| {
+                flags & libc::O_ACCMODE == libc::O_RDONLY && flags & libc::O_NONBLOCK != 0
+            })
+    };
+    fs::read_dir("/proc/self/fd")
+        .expect("the descriptors list")
+        .flatten()
+        .filter(wanted)
+        .count()
+}
+
+/// `Holder::drop` sends the holder SIGKILL and waits until this process, a subreaper, has collected
+/// it or another parent has reaped it.
+struct Holder(crate::process_support::Pinned);
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        use crate::chaos_receipt_replay::collected;
+        let _ = self.0.signal(libc::SIGKILL);
+        crate::pre_push_checks::push::waited(|| collected(&self.0) || self.0.reaped());
+    }
+}
+
+/// A call that ends at its cut, or at a raised signal, while a descendant of its child holds both
+/// output streams returns with as many open descriptors in this process as before the call, beside
+/// the pidfd the case opened on the holder, and the thread count returns to its value before the
+/// call. The holder runs on, and its first write behind the return fails. Each arm runs in a process
+/// of its own, a subreaper, which collects the holder. The raised arm delivers its signal once the
+/// counts show the watcher, the two readers, their two non-blocking read ends, the cancel pipe and
+/// the pidfd, each count against its value before the call. Waiting for those counts ensures the
+/// test interrupts active readers. The holder waits for a gate that the window releases behind the
+/// call's return, so the case starts each window as the leader of a process group and kills that
+/// group where the window runs past [`READERS_LIMIT`]. The cut arm's 5 s is a wall-clock margin: the
+/// command must start its holder inside it.
+#[test]
+fn a_call_cut_or_interrupted_while_a_descendant_holds_its_streams_leaves_no_reader_and_no_pipe_end()
+{
+    use crate::chaos_receipt_replay::{Gate, adopting};
+    use crate::pre_push_checks::push::waited;
+    use crate::process_support::{Pinned, records};
+    let Some((role, place)) = window() else {
+        for window in ["cut", "raised"] {
+            let scratch = Scratch::new("launch-readers");
+            let command = start_window(READERS_CASE, window, &scratch.0, "");
+            passed(window, &crate::restart::bounded(command, READERS_LIMIT));
+        }
+        return;
+    };
+    adopting();
+    let raised = role == "raised";
+    let marker = place.join("holder");
+    let gate = Gate::at(&place.join("holder.gate"));
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", HOLDER, "sh"])
+        .arg(&marker)
+        .env("HOST_STOP_CASE", &marker)
+        .stdin(Stdio::null());
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    record.arm();
+    let cut = Duration::from_secs(if raised { 60 } else { 5 });
+    let before = (
+        entries("/proc/self/task"),
+        entries("/proc/self/fd"),
+        nonblocking_read_ends(),
+    );
+    let (ended, holder) = thread::scope(|scope| {
+        let watcher = scope.spawn(|| {
+            assert!(
+                waited(|| marker.exists()),
+                "the holder publishes its record"
+            );
+            let named = records(&marker).expect("the holder's record reads");
+            let [stat] = named.as_slice() else {
+                panic!("one record: {named:?}");
+            };
+            let pinned = Pinned::carrying(stat.pid, "HOST_STOP_CASE", marker.as_os_str());
+            let holder = Holder(pinned.expect("the holder is pinned"));
+            if raised {
+                let sample = || {
+                    (
+                        entries("/proc/self/task"),
+                        entries("/proc/self/fd"),
+                        nonblocking_read_ends(),
+                    )
+                };
+                let due = (before.0 + 3, before.1 + 5, before.2 + 2);
+                assert!(
+                    waited(|| sample() == due),
+                    "while the call waits the counts read {:?} where {due:?} are due",
+                    sample()
+                );
+                store.deliver(Signal::Terminate);
+            }
+            holder
+        });
+        let ended = output(&mut record, command, &["holder"], cut);
+        (ended, watcher.join().expect("the watcher ends"))
+    });
+    let descriptors = entries("/proc/self/fd");
+    if raised {
+        assert_eq!(
+            ended,
+            Err(Ended::Interrupted(Interrupted(Signal::Terminate)))
+        );
+    } else {
+        assert_eq!(failed(ended), "holder gave no answer: timed out after 5s");
+    }
+    assert!(
+        !holder.0.ended(),
+        "{role}: the holder runs on with the streams"
+    );
+    assert_eq!(
+        descriptors,
+        before.1 + 1,
+        "{role}: at the return the holder's pidfd is the one descriptor more than before the call"
+    );
+    assert!(
+        waited(|| entries("/proc/self/task") == before.0),
+        "{role}: {} threads where {} stood before the call",
+        entries("/proc/self/task"),
+        before.0
+    );
+    gate.release();
+    assert!(waited(|| holder.0.ended()), "{role}: the holder ends");
+    assert!(
+        place.join("holder.met").exists() && !place.join("holder.wrote").exists(),
+        "{role}: the holder's first write behind the return fails on a pipe with no reader"
+    );
+    drop(holder);
+    // SAFETY: `waitpid` with a null status pointer and `WNOHANG` touches no memory of the caller.
+    let child = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+    assert_eq!(
+        (child, io::Error::last_os_error().raw_os_error()),
+        (-1, Some(libc::ECHILD)),
+        "{role}: the window has no child left"
+    );
+}
+
+/// The command of the closed-streams case publishes its stat record at `$1`, reads its standard
+/// input to a line's end or the input's end, closes both output streams and runs on as `sleep`.
+const CLOSER: &str = r#"read -r stat < /proc/$$/stat
+printf "%s\n" "$stat" > "$1.tmp" && /bin/mv "$1.tmp" "$1" || exit 9
+read -r line
+exec >&- 2>&-
+exec /bin/sleep 30
+"#;
+
+const CLOSED_CASE: &str = "host_stop::launch::a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action";
+
+/// The child closes both output streams once the watcher lets it and runs on. The watcher sees the
+/// two reader threads start and then end, and then finds the child running through its pidfd: the
+/// cut kills the child ahead of its cancel, so both readers ended ahead of the cut. The window
+/// gives SIGPIPE its default action and unblocks it first: a cancel that wrote to a pipe with no
+/// reader would end the window with that signal.
+#[test]
+fn a_cut_behind_two_closed_streams_returns_where_sigpipe_has_its_default_action() {
+    use crate::process_support::{Pinned, records};
+    let Some((_, place)) = window() else {
+        let scratch = Scratch::new("launch-closed");
+        let command = start_window(CLOSED_CASE, "closed", &scratch.0, "");
+        passed("closed", &crate::restart::bounded(command, READERS_LIMIT));
+        return;
+    };
+    // SAFETY: `signal` takes a signal number and a disposition constant and touches no memory of the
+    // caller.
+    let reset = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    assert_ne!(reset, libc::SIG_ERR, "{}", io::Error::last_os_error());
+    // SAFETY: all-zero bytes are a valid `sigset_t`, which `sigemptyset` initializes before
+    // `sigaddset` and `pthread_sigmask` read it; the set outlives the calls.
+    let unblocked = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut())
+    };
+    assert_eq!(unblocked, 0, "SIGPIPE is unblocked");
+    let marker = place.join("child");
+    let (held, gate) = io::pipe().expect("the gate opens");
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", CLOSER, "sh"])
+        .arg(&marker)
+        .env("HOST_STOP_CASE", &marker)
+        .stdin(held);
+    let store = Delivered::new();
+    let mut record = Record::new(&store);
+    let cut = Duration::from_secs(5);
+    let threads = entries("/proc/self/task");
+    let (ended, _child) = thread::scope(|scope| {
+        use crate::pre_push_checks::push::waited;
+        let watcher = scope.spawn(move || {
+            let readers = |count| waited(|| entries("/proc/self/task") == threads + 1 + count);
+            assert!(readers(2), "both readers start beside the watcher");
+            assert!(waited(|| marker.exists()), "the child publishes its record");
+            let named = records(&marker).expect("the child's record reads");
+            let [stat] = named.as_slice() else {
+                panic!("one record: {named:?}");
+            };
+            let child = Pinned::carrying(stat.pid, "HOST_STOP_CASE", marker.as_os_str());
+            let child = child.expect("the child is pinned");
+            drop(gate);
+            assert!(
+                readers(0),
+                "both readers end once the child closes its streams"
+            );
+            assert!(
+                !child.ended(),
+                "the cut ended the child ahead of the readers"
+            );
+            child
+        });
+        let ended = output(&mut record, command, &["closed"], cut);
+        (ended, watcher.join().expect("the watcher ends"))
+    });
+    assert_eq!(failed(ended), "closed gave no answer: timed out after 5s");
+}

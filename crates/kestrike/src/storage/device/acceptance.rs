@@ -44,7 +44,6 @@ use std::fmt;
 use super::identify::{AttachFacts, IdentifyFacts, IdentifyMalformed};
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use crate::bind::{DeviceKind, format_pci};
-use crate::failover::evidence::Pair;
 use crate::storage::recovery::UNIT_BYTES;
 
 /// The four supplies, in the order S1 to S4.
@@ -93,16 +92,6 @@ const REACH_FACTS: &str =
     "attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready";
 
 impl Mechanism {
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::CompletionWithoutVolatileCache => "completion-without-volatile-cache",
-            Self::IdentifyAtomicUnit => "identify-atomic-unit",
-            Self::NvmeReservations => "nvme-reservations",
-            Self::SingleReach => "single-reach",
-            Self::ControlPlaneListing => "control-plane-listing",
-        }
-    }
-
     pub const fn supply(self) -> Supply {
         match self {
             Self::CompletionWithoutVolatileCache => Supply::Durable,
@@ -290,15 +279,31 @@ const fn assumed(_: DeviceKind) -> bool {
 /// Each call selects `kind` for S1, S2 and S4 acceptance on the calling thread.
 #[cfg(test)]
 #[must_use]
-pub(crate) fn assume_supplies(kind: DeviceKind) -> impl Drop {
-    struct Assumed(Option<DeviceKind>);
-    impl Drop for Assumed {
-        fn drop(&mut self) {
-            ASSUMED.set(self.0);
-        }
-    }
-    Assumed(ASSUMED.replace(Some(kind)))
+pub(crate) fn assume_supplies(kind: DeviceKind) -> Assumed {
+    Assumed(ASSUMED.replace(Some(kind)), std::marker::PhantomData)
 }
+
+/// `Assumed` restores the selection its thread held before the call, on drop. The guard stays on that thread.
+#[cfg(test)]
+pub(crate) struct Assumed(Option<DeviceKind>, std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl Drop for Assumed {
+    fn drop(&mut self) {
+        ASSUMED.set(self.0);
+    }
+}
+
+/// If [`Assumed`] implements `Send`, two `AmbiguousIfSend` implementations apply and the lookup becomes ambiguous.
+#[cfg(test)]
+const _: () = {
+    trait AmbiguousIfSend<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+    let _ = <Assumed as AmbiguousIfSend<_>>::item;
+};
 
 /// The kind's mechanism for the supply in the table. On `nvme` and `hdd` a
 /// record's S2 verdict also applies the S2 floor.
@@ -315,6 +320,10 @@ const fn atomic_floor(kind: DeviceKind) -> Option<u64> {
         DeviceKind::Ebs => None,
         DeviceKind::Nvme | DeviceKind::Hdd => Some(UNIT_BYTES),
     }
+}
+
+pub(crate) fn attaches_kind(kind: DeviceKind) -> bool {
+    mechanisms(kind).iter().all(Option::is_some)
 }
 
 fn observe<T>(
@@ -395,15 +404,16 @@ impl DeviceAcceptance {
             atomic_floor(kind).is_some_and(|floor| unit_bytes < floor)
         });
         let refusal = derived.err();
-        let verdict = |supply: Supply| match row[supply.index()] {
-            None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
-            Some(mechanism) if assumed(kind) && supply != Supply::Ownership => {
-                SupplyVerdict::Accepted(mechanism)
+        let verdict = |supply: Supply| {
+            let assumed = assumed(kind) && supply != Supply::Ownership;
+            let mechanism = row[supply.index()].filter(|&mechanism| {
+                assumed || !(below_floor && mechanism == Mechanism::IdentifyAtomicUnit)
+            });
+            match mechanism {
+                None => SupplyVerdict::Refused(SupplyRefusal::NoMechanism),
+                Some(mechanism) if assumed => SupplyVerdict::Accepted(mechanism),
+                Some(mechanism) => mechanism.judge(refusal),
             }
-            Some(Mechanism::IdentifyAtomicUnit) if below_floor => {
-                SupplyVerdict::Refused(SupplyRefusal::NoMechanism)
-            }
-            Some(mechanism) => mechanism.judge(refusal),
         };
         let decoded = facts.identify.decoded();
         Self {
@@ -479,7 +489,8 @@ impl DeviceAcceptance {
     /// floor.
     pub fn unsupplied(&self) -> bool {
         self.verdicts()
-            .contains(&SupplyVerdict::Refused(SupplyRefusal::NoMechanism))
+            .iter()
+            .any(|verdict| matches!(verdict, SupplyVerdict::Refused(SupplyRefusal::NoMechanism)))
     }
 
     pub fn accepted(&self) -> bool {
@@ -494,13 +505,11 @@ impl DeviceAcceptance {
     }
 }
 
-/// `instance` and `boot` identify the mappings file the attach read; `own`
-/// is the pair the controller used to connect.
+/// `instance` and `boot` identify the mappings file the attach read.
 #[derive(Debug, Clone, Copy)]
 pub struct Provenance<'r> {
     pub instance: &'r str,
     pub boot: &'r str,
-    pub own: Pair,
 }
 
 pub struct AcceptanceReport<'r> {
@@ -542,12 +551,8 @@ impl fmt::Display for AcceptanceReport<'_> {
             identity.sector_size,
             identity.capacity
         )?;
-        if let Some(Provenance { own, .. }) = self.provenance {
-            f.write_str("host_id=")?;
-            for byte in own.exhid.bytes() {
-                write!(f, "{byte:02x}")?;
-            }
-            writeln!(f, " key={:016x}", own.key.encode())?;
+        if self.provenance.is_some() {
+            writeln!(f, "host_id=unset")?;
         }
         let slot = |f: &mut fmt::Formatter<'_>, name, verdict, reading: &dyn fmt::Display| {
             writeln!(f, "{name} {verdict} {reading}")

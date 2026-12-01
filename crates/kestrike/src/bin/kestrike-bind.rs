@@ -26,6 +26,15 @@
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
 //!
+//! A bind of a volume checks the volume twice, and each check reads the
+//! process table three times: once for open descriptors and, before and
+//! after that, for files registered with io_uring instances. Each of the
+//! three readings ends only once the host has started no process or thread
+//! through one further listing of the process table and the 100 ms behind
+//! it. On a host that keeps starting them the bind refuses with
+//! `Identity(Unverifiable("processes"))` before any driver write; run it
+//! again once the starts have stopped.
+//!
 //! A bind admits the ENI's network state only inside the domain release
 //! restores: its MTU, link state, global IPv4 addresses and main-table IPv4
 //! routes (see [`Host::net_state`]). A route of the ENI in a table other
@@ -258,7 +267,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Arguments, Exit
     }
     if serial.is_some() && !volume.as_deref().is_some_and(is_cache_volume) {
         return Err(usage(
-            "--volume with --serial needs vol- and 1 to 17 lowercase hexadecimal digits",
+            "--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits",
         ));
     }
     // Every argument is checked before the privilege check and any effect.

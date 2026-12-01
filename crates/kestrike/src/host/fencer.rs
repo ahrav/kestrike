@@ -627,6 +627,8 @@ impl<P: Platform, D: Disk, C: FnOnce() -> Connected<D>> single_reach::Device
         };
         let reach = disk.single_reach()?;
         let single = *pair == own && reach.own() == own;
-        (single && disk.reservation_limits().is_none()).then(|| Fenced::single_reach(&reach, own))
+        (single && disk.reservation_limits().is_none())
+            .then(|| Fenced::single_reach(&reach, own))
+            .flatten()
     }
 }

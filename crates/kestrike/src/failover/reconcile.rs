@@ -463,9 +463,11 @@ pub fn enroll_standby<S: Store, L: WatermarkLog>(
         .map_err(StandbyRefusal::Enrollment)?
     {
         let written = client.replace(&read, next).map_err(StandbyRefusal::Write)?;
-        standby_serving(client, shard, written.value(), holder.host)
-            .map_err(StandbyRefusal::Records)?
-            .standby()?;
+        let standing = standby_serving(client, shard, written.value(), holder.host)
+            .map_err(StandbyRefusal::Records)?;
+        if standing != Standing::Serving {
+            return Err(StandbyRefusal::Tenure);
+        }
     }
     Ok(pair)
 }
@@ -636,6 +638,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             fence: 0,
             pairs: Vec::new(),
             events: Vec::new(),
+            shard: None,
         };
         match self.client.create(Key::Volume(volume), record.clone()) {
             Err(StoreError::Refused(Refusal::Condition)) => {
@@ -750,7 +753,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let next = standby_successor(held, host, era, binding).ok_or(ReconcileError::Conflict)?;
         let written = self.client.replace(&read, next)?;
-        standby_serving(&mut self.client, shard, written.value(), host)?.reconciled()?;
+        if standby_serving(&mut self.client, shard, written.value(), host)? != Standing::Serving {
+            return Err(ReconcileError::Conflict);
+        }
         Ok(StandbyRecorded { volume, host })
     }
 
@@ -959,7 +964,12 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// unknown outcome or a restart converges. The caller supplies a report it accepted and bounds its age, and
     /// `bounds` carries the owner's `N_reg` for the attach rule [`Attach::of`] shares with
     /// [`Reconciler::record_standby`]. [`Population::admit`] counts `host` as lost when `lost(host)` returns true or
-    /// when either [`standby_ended`] or [`own_entry_closed`] holds for `host`.
+    /// when either [`standby_ended`] or [`own_entry_closed`] holds for `host`. `known` gives the generation and active
+    /// volume of each other shard's record the caller read, and `None` for a shard whose record it did not read.
+    /// HEADROOM ([`Census::pending`]) credits a census entry of another shard on the candidate's host only when
+    /// `known` returns that shard's active volume at the entry's generation or a later one and `candidate` lists the
+    /// shard as a standby on that volume, so an entry of a shard the caller did not read counts against the
+    /// attachment headroom of a candidate whose attach reads [`Attach::Open`].
     ///
     /// # Errors
     ///
@@ -1052,6 +1062,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Ok(listed.is_some());
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(record.value())?;
         let volume = self
             .client
             .read::<VolumeRecord>(Key::Volume(record.value().active))?;
@@ -1361,6 +1372,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Held);
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(record.value())?;
         let due = next_generation(record.value(), current.request);
         if admitted.is_some() && !due {
             return Err(ReconcileError::Stale);
@@ -1480,6 +1492,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Stale);
         }
         let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(record.value())?;
         if !next_generation(record.value(), current.request) {
             return Err(ReconcileError::Stale);
         }

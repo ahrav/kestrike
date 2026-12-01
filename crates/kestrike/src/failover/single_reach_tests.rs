@@ -204,12 +204,27 @@ fn restart_holder() -> Holder {
     restart_fixture::restart().holder
 }
 
+pub(crate) fn created(record: ShardRecord, build: impl FnOnce(ShardRecord) -> Shared) -> Shared {
+    let store = build(ShardRecord {
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+        ..record
+    });
+    crate::failover::takeover::tests::rewrite(&store, |_| record);
+    store
+}
+
 pub(crate) fn restart_store(record: ShardRecord) -> Shared {
-    restart_fixture::store(record, restart_fixture::volume_record())
+    created(record, |shared| {
+        restart_fixture::store(shared, restart_fixture::volume_record())
+    })
 }
 
 pub(crate) fn fresh_store(record: ShardRecord) -> Shared {
-    fresh_fixture::store(record, fresh_fixture::volume_record())
+    created(record, |shared| {
+        fresh_fixture::store(shared, fresh_fixture::volume_record())
+    })
 }
 
 fn shard_now(store: &Shared) -> ShardRecord {
@@ -823,7 +838,7 @@ fn restart_refuses(store: &Shared, local: &impl LocalSource) -> (Refused, Vec<&'
 }
 
 fn refused_before_device(record: ShardRecord, volume: VolumeRecord) -> SingleReachCheck {
-    let store = restart_fixture::store(record, volume);
+    let store = created(record, |shared| restart_fixture::store(shared, volume));
     let (refused, calls) = restart_refuses(&store, &restart_fixture::sample());
     assert!(calls.is_empty(), "{:?}: no device call", refused.check);
     assert_eq!(shard_now(&store), record, "{:?}: no write", refused.check);
@@ -904,7 +919,7 @@ fn single_reach_check_attach_pending_reruns_until_the_first_attach_lands() {
         pairs: Vec::new(),
         ..attached.clone()
     };
-    let store = fresh_fixture::store(record, pending);
+    let store = created(record, |shared| fresh_fixture::store(shared, pending));
     let (mut local, mut script) = (Locals::default(), fresh_script());
     let refused = fresh_refuses(&store, &mut local, &mut script);
     assert_eq!(refused.check, SingleReachCheck::AttachPending);
@@ -971,7 +986,7 @@ fn single_reach_check_origin_ends_with_its_code() {
         source: CreationSource::Foreign,
         ..fresh_fixture::volume_record()
     };
-    let store = fresh_fixture::store(record, volume);
+    let store = created(record, |shared| fresh_fixture::store(shared, volume));
     let (mut local, mut script) = (Locals::default(), fresh_script());
     let refused = fresh_refuses(&store, &mut local, &mut script);
     assert_eq!(refused.check, SingleReachCheck::Origin);
@@ -1007,7 +1022,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         }],
         ..fresh_fixture::volume_record()
     };
-    let store = fresh_fixture::store(record, volume);
+    let store = created(record, |shared| fresh_fixture::store(shared, volume));
     let mut script = fresh_script();
     let refused = fresh_refuses(&store, &mut Locals::default(), &mut script);
     assert_eq!(
@@ -1317,7 +1332,9 @@ fn a_live_attach_bound_to_another_instance_refuses_before_the_local_record() {
     let other = crate::failover::attachments::InstanceId::new("i-0fffffffffffffff0").unwrap();
     for reach in [instance(), reach_of(DeviceKind::Hdd, (0x1d0f, 0x8061))] {
         let record = single(fresh_fixture::shard_record(0), reach);
-        let store = fresh_fixture::store(record, bind(Some(other)));
+        let store = created(record, |shared| {
+            fresh_fixture::store(shared, bind(Some(other)))
+        });
         let volume = Key::Volume(fresh_fixture::volume_record().volume);
         let before = (
             shard_version(&store),
@@ -1343,7 +1360,9 @@ fn a_live_attach_bound_to_another_instance_refuses_before_the_local_record() {
         assert_eq!(shard_now(&store), record, "{reach:?}");
     }
     for instance in [Some(fresh_fixture::holder().instance), None] {
-        let store = fresh_fixture::store(record, bind(instance));
+        let store = created(record, |shared| {
+            fresh_fixture::store(shared, bind(instance))
+        });
         let mut local = Locals::default();
         activated(&store, &mut local, &mut fresh_script()).expect("activates");
         assert_eq!(shard_now(&store).attempts, 1, "{instance:?}");
@@ -1517,10 +1536,11 @@ fn a_fresh_sequence_over_a_device_that_maps_another_single_reach_refuses_behind_
 
 #[test]
 fn each_sequence_returns_the_label_of_its_last_shard_read() {
-    use crate::failover::records::{FormatId, LabelState};
+    use crate::failover::records::LabelState;
+    use crate::storage::FormatId;
     let pending = Label {
         state: LabelState::Pending,
-        id: FormatId::new([7; crate::failover::records::LABEL_ID]),
+        id: FormatId([7; crate::failover::records::LABEL_ID]),
     };
     let labelled = |record| ShardRecord {
         label: Some(pending),

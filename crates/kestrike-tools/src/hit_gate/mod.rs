@@ -5,21 +5,22 @@
 //! communicates outcomes through return values alone.
 
 mod admission;
-mod binding;
+pub(crate) mod binding;
 mod campaign;
 mod cell;
 mod constants;
 mod documents;
 mod generator;
+pub(crate) mod judgment;
 mod number;
-mod parse;
+pub(crate) mod parse;
 mod qualification;
 mod read;
 mod refusal;
 #[cfg(test)]
 pub(crate) mod run_support;
 mod safety;
-mod statistics;
+pub(crate) mod statistics;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -34,6 +35,7 @@ pub use constants::{
     SAMPLES, SERVE_MARGIN_S, SOURCE, STRATA, STRATUM, SamplesPattern, U64,
 };
 pub use documents::{ObligationIds, obligation_ids, read_document};
+pub use judgment::{judge, render};
 pub use number::{integer, positive};
 pub use parse::parse;
 pub use qualification::{check, declared_cells, revisions, undeclared};

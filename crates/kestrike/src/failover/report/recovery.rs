@@ -55,9 +55,10 @@ impl RecoveryStatus {
     }
 
     /// `lineage` marks a running restart attempt as the lineage arm's, keeping its count and start: the caller calls it
-    /// once the restart reached its fencing boundary through that arm ([`restart::Restarted::lineage`]), and
-    /// [`RecoveryStatus::refuse`] calls it for a refusal at the arm's Register, preempt or Report #2 command, before
-    /// any fencing boundary. It changes no other attempt.
+    /// once the restart completed through that arm ([`restart::Restarted::lineage`]), and
+    /// [`RecoveryStatus::refuse`] calls it for a refusal at the arm's full-table check, its Register, its preempt, its
+    /// Report #2 command or a Report #2 the arm refused as unreadable, each before any fencing boundary. It changes no
+    /// other attempt.
     pub fn lineage(&mut self) {
         if let Some(attempt) = self.last.as_mut().filter(|attempt| {
             attempt.outcome == Outcome::Running && attempt.kind == RecoveryKind::Restart
@@ -154,10 +155,12 @@ impl From<&restart::Refused> for RecoveryRefusal {
 }
 
 /// Whether `check` is the lineage arm's own hold: a device command of the arm that ended without success, the
-/// Register, the preempt or Report #2, a Report #2 whose bytes fail the parse included, since such a Report shows no
+/// Register, the preempt or Report #2, a Report #2 refused as unreadable
+/// ([`NotSole::Unreadable`](crate::failover::evidence::NotSole::Unreadable)) included, since such a Report shows no
 /// holder; or the full registrant table the arm refused to register into ([`restart::Lineage::Full`]), which lasts
 /// until a registration leaves the table, so it pages as the device holds do. A failed shard reread, a superseded
-/// tenure and a Report #2 refusal over parsed entries are no such hold.
+/// tenure and a Report #2 refused on what it shows
+/// ([`NotSole::observed`](crate::failover::evidence::NotSole::observed)) are no such hold.
 fn lineage_device(check: &restart::Check) -> bool {
     use crate::failover::evidence::NotSole;
     use restart::{Check, Lineage};

@@ -324,8 +324,9 @@ labels! {
         /// The shard record names the volume active under another owner, and the volume record lists a registrant
         /// pair of the host. A deposed owner's pair on the same volume reads as standby until a fence drops it. The
         /// role reports enrollment: the shard record's named standby, which alone holds takeover authority, and any
-        /// other enrolled host both read as standby. A waiting process's entry reads standby only for an enrolled pair
-        /// whose live attach binds the waiting host's instance or none.
+        /// other enrolled host both read as standby. A waiting process's entry reads standby only on a volume whose
+        /// record reads neither retired nor deleted, for an enrolled pair whose live attach binds the waiting host's
+        /// instance or none.
         Standby,
         /// The shard record names the volume and host as its spare.
         Replacement,
@@ -439,8 +440,10 @@ labels! {
 
 labels! {
     /// The sequence the last recovery attempt ran: a same-host restart, a takeover, a fresh first acquisition, or
-    /// a restart that took the lineage arm after its own bump, which reached its fencing boundary through the arm or
-    /// refused at one of the arm's device commands.
+    /// a restart that took the lineage arm and completed through it, or that the arm refused at its full-table check,
+    /// its Register, its preempt, its Report #2 command or a Report #2 it refused as unreadable
+    /// ([`NotSole::Unreadable`]). Any other refusal inside the arm, a Report #2 refused on what it shows included,
+    /// reads as a same-host restart.
     RecoveryKind, KINDS, [Restart, Takeover, Fresh, Lineage]
 }
 
@@ -818,11 +821,24 @@ pub struct Coverage {
     pub largest: Gauge,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// When true, [`Recovery::unknown_bump_hold`] reads every store class as `unknown`.
+    pub(crate) static ANY_STORE_CLASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl Recovery {
     /// Whether this is the recovery part of a restart held after a bump whose reply is unknown: kind `restart`,
     /// outcome `refused`, check `bump`, next `hold` and store class `unknown`.
     pub fn unknown_bump_hold(&self) -> bool {
-        (self.kind, self.outcome, self.check, self.next, self.store)
+        #[cfg(test)]
+        let store = (self.store).map(|class| match ANY_STORE_CLASS.get() {
+            true => StoreClass::Unknown,
+            false => class,
+        });
+        #[cfg(not(test))]
+        let store = self.store;
+        (self.kind, self.outcome, self.check, self.next, store)
             == (
                 Some(RecoveryKind::Restart),
                 Some(RecoveryOutcome::Refused),

@@ -48,6 +48,16 @@ macro_rules! field {
     };
 }
 
+#[cfg(test)]
+macro_rules! carries {
+    () => {
+        false
+    };
+    ($($carried:tt)+) => {
+        true
+    };
+}
+
 /// Each variant is `V` for a unit variant, `V(field)` for a one-value tuple variant, `V { a, b }` for a struct
 /// variant, or `V [..]`. An explicit `V { a, b }` pattern must name every struct field, and adding a variant makes
 /// the match non-exhaustive.
@@ -78,6 +88,7 @@ macro_rules! coded {
         impl Listed for $enum {
             const VARIANTS: &'static [&'static str] = &[$(stringify!($variant)),*];
             const WRAPS: &'static [&'static str] = &[$($(stringify!($wrap)),*)?];
+            const CARRIES: &'static [bool] = &[$(carries!($(($tuple))? $({ $($field),* })?)),*];
         }
     };
 }
@@ -86,6 +97,7 @@ macro_rules! coded {
 pub(crate) trait Listed {
     const VARIANTS: &'static [&'static str];
     const WRAPS: &'static [&'static str];
+    const CARRIES: &'static [bool];
 }
 
 coded!(IdentityError:

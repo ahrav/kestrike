@@ -508,7 +508,9 @@ fn a_fresh_owner_whose_volume_awaits_its_attach_event_reruns_and_reaches_the_bou
         pairs: Vec::new(),
         ..attached.clone()
     };
-    let store = fresh_tests::store(record, pending);
+    let store = crate::failover::single_reach::tests::created(record, |shared| {
+        fresh_tests::store(shared, pending)
+    });
     let holder: Holder = *inputs().holder();
     let (role, ..) = survey(&mut client(&store), shard(), &holder).unwrap();
     assert_eq!(role, Role::Fresh);

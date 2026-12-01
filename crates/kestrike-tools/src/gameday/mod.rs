@@ -61,9 +61,11 @@ pub use reach::roles_reach;
 pub use read::{ReadError, read_file};
 pub(crate) use read::{SyncSteps, read_file_with};
 pub use record::{
-    Command, RecordFiles, Target, Unrecorded, check_target, command, run, write_record,
+    Command, FileId, RecordFiles, Standing, Target, Unrecorded, check_target, command, run,
+    write_record,
 };
 pub use refusal::{Refusal, need};
+pub(crate) use schema::calendar;
 pub use schema::{Each, Names, Scalar, Schema, conform, encodable, finite};
 pub use version_rules::{
     changes_hands_once, no_generation_change, one_owner_per_tenure, others_keep_owner, takeover,

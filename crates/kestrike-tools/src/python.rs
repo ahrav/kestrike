@@ -9,6 +9,7 @@
 
 use std::cmp::Ordering;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 use std::sync::LazyLock;
@@ -16,7 +17,7 @@ use std::sync::LazyLock;
 use sha2::{Digest, Sha256};
 
 use crate::classes::is_digit;
-use crate::json::{Integer, MAX_INTEGER_DIGITS, Value};
+use crate::json::{Integer, MAX_INTEGER_DIGITS, Object, Value};
 use crate::text::{Text, is_space, push_backslashed, push_repr};
 
 /// The smallest positive `f64` is 2⁻¹⁰⁷⁴, giving `MAX_ROUND_DIGITS` = ⌊1074 × log10(2)⌋.
@@ -150,27 +151,44 @@ pub fn repr_float(value: f64) -> String {
     format!("{sign}{}.{}", &digits[..before], &digits[before..])
 }
 
-/// `format_g` follows Python's `format(value, 'g')`. It rounds the exact binary value to six significant
-/// digits, half to even. It uses fixed notation when the rounded decimal exponent is in `-4..=5`;
-/// otherwise it uses scientific notation with a signed exponent of at least two digits. It trims
-/// trailing fractional zeros and removes the decimal point when the fraction is empty (`900`, `1295.5`,
-/// `1e+06`, `1e-05`, `-0`). It writes `nan`, `inf` and `-inf` for the non-finite floats.
 pub fn format_g(value: f64) -> String {
+    format_general(value, SIX)
+}
+
+const SIX: NonZeroUsize = NonZeroUsize::new(6).expect("6 is above 0");
+
+const ENOUGH: usize = 1100;
+
+/// `format_general` writes Python's `format(value, f'.{digits}g')` for a count up to `i32::MAX`, and
+/// [`format_g`] is that text at six digits; a larger count, which Python's `format` refuses, writes the
+/// text of a count of 1,100. It rounds the exact binary value to `digits` significant digits, half to
+/// even. It uses fixed notation when the rounded decimal exponent is in `-4..digits`; otherwise it uses
+/// scientific notation with a signed exponent of at least two digits. It trims trailing fractional zeros
+/// and removes the decimal point when the fraction is empty (at six digits: `900`, `1295.5`, `1e+06`,
+/// `1e-05`, `-0`).
+/// It writes `nan`, `inf` and `-inf` for the non-finite floats.
+pub fn format_general(value: f64, digits: NonZeroUsize) -> String {
     if value.is_nan() {
         return "nan".to_owned();
     }
     if value.is_infinite() {
         return if value > 0.0 { "inf" } else { "-inf" }.to_owned();
     }
+    // A finite double's exact decimal holds at most 767 significant digits and a decimal exponent from
+    // -324 to 308, so every count from `ENOUGH` writes the text that `ENOUGH` writes.
+    let digits = digits.get().min(ENOUGH);
     let sign = if value.is_sign_negative() { "-" } else { "" };
     let magnitude = value.abs();
-    let scientific = format!("{magnitude:.5e}");
+    let places = digits - 1;
+    let scientific = format!("{magnitude:.places$e}");
     let (mantissa, exponent) = scientific
         .split_once('e')
         .expect("`{:e}` writes an exponent");
-    let exponent: i32 = exponent.parse().expect("`{:e}` writes a decimal exponent");
-    if (-4..6).contains(&exponent) {
-        let decimals = (5 - exponent).unsigned_abs() as usize;
+    let exponent: i64 = exponent.parse().expect("`{:e}` writes a decimal exponent");
+    let count = i64::try_from(digits).expect("`ENOUGH` fits an i64");
+    if (-4..count).contains(&exponent) {
+        let decimals =
+            usize::try_from(count - 1 - exponent).expect("the exponent is below the count");
         let fixed = format!("{magnitude:.decimals$}");
         return format!("{sign}{}", without_trailing_zeros(&fixed));
     }
@@ -401,36 +419,83 @@ fn compare(left: &Number, right: &Number) -> Option<Ordering> {
 /// Texts compare by code point, arrays member by member in order, objects by their members in any key
 /// order, and `null` equals itself. Members of arrays and objects compare by [`same`]. Two values of
 /// different groups among number, text, array, object and `null` are unequal.
+///
+/// The comparison holds the containers it has entered on the heap, so two values of any nesting
+/// compare on the same stack.
 pub fn equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Object(left), Value::Object(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .all(|(key, value)| right.get_text(key).is_some_and(|found| same(value, found)))
-        }
-        (Value::Array(left), Value::Array(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|(left, right)| same(left, right))
-        }
-        (Value::String(left), Value::String(right)) => left == right,
-        (Value::Null, Value::Null) => true,
-        _ => match (number(left), number(right)) {
-            (Some(left), Some(right)) => compare(&left, &right) == Some(Ordering::Equal),
-            _ => false,
-        },
-    }
+    alike(left, right, false)
 }
 
 /// `same` is the equality Python applies to the members of two containers and to a member tested with
 /// `in`: one object equals itself before any comparison, and [`equal`] decides the rest. `json.loads`
 /// gives every `NaN` of its documents as one float object, so two `NaN` members are the same.
 pub fn same(left: &Value, right: &Value) -> bool {
+    alike(left, right, true)
+}
+
+/// The pairs of members still to compare in two containers of one length.
+enum Pairs<'a, Members> {
+    /// The items of two arrays, place by place.
+    Items(std::iter::Zip<std::slice::Iter<'a, Value>, std::slice::Iter<'a, Value>>),
+    /// The members of the left object, and the right object that is searched for each key.
+    Members(Members, &'a Object),
+}
+
+/// Whether `left` and `right` are the same, when `member` holds, or equal. The members of two
+/// containers are compared as the same, each pair in the order of the left container, and the first
+/// pair that differs decides. `open` holds the containers entered and not yet compared to their end,
+/// the innermost last.
+fn alike(left: &Value, right: &Value, member: bool) -> bool {
     let nan = |value: &Value| matches!(value, Value::Float(float) if float.is_nan());
-    (nan(left) && nan(right)) || equal(left, right)
+    let mut open = Vec::new();
+    let (mut left, mut right, mut member) = (left, right, member);
+    loop {
+        let matched = match (left, right) {
+            _ if member && nan(left) && nan(right) => true,
+            (Value::Object(left), Value::Object(right)) => {
+                let matched = left.len() == right.len();
+                if matched && !left.is_empty() {
+                    open.push(Pairs::Members(left.iter(), right));
+                }
+                matched
+            }
+            (Value::Array(left), Value::Array(right)) => {
+                let matched = left.len() == right.len();
+                if matched && !left.is_empty() {
+                    open.push(Pairs::Items(left.iter().zip(right)));
+                }
+                matched
+            }
+            (Value::String(left), Value::String(right)) => left == right,
+            (Value::Null, Value::Null) => true,
+            _ => match (number(left), number(right)) {
+                (Some(left), Some(right)) => compare(&left, &right) == Some(Ordering::Equal),
+                _ => false,
+            },
+        };
+        if !matched {
+            return false;
+        }
+        member = true;
+        (left, right) = loop {
+            let pair = match open.last_mut() {
+                None => return true,
+                Some(Pairs::Items(items)) => items.next(),
+                Some(Pairs::Members(members, other)) => match members.next() {
+                    Some((key, value)) => match other.get_text(key) {
+                        Some(found) => Some((value, found)),
+                        None => return false,
+                    },
+                    None => None,
+                },
+            };
+            let Some(pair) = pair else {
+                open.pop();
+                continue;
+            };
+            break pair;
+        };
+    }
 }
 
 /// `less` is Python's `left < right` for JSON values, `None` where Python raises its type error. Texts
@@ -440,19 +505,22 @@ pub fn same(left: &Value, right: &Value) -> bool {
 /// lesser. A pair with an object or `null` on either side, and a pair of two different groups among
 /// number, text and array, raise the type error.
 pub fn less(left: &Value, right: &Value) -> Option<bool> {
-    match (left, right) {
-        (Value::String(left), Value::String(right)) => Some(left < right),
-        (Value::Array(left), Value::Array(right)) => {
-            match left
-                .iter()
-                .zip(right)
-                .find(|(left, right)| !same(left, right))
-            {
-                Some((left, right)) => less(left, right),
-                None => Some(left.len() < right.len()),
+    let (mut left, mut right) = (left, right);
+    loop {
+        match (left, right) {
+            (Value::String(left), Value::String(right)) => return Some(left < right),
+            (Value::Array(items), Value::Array(others)) => {
+                let differing = items
+                    .iter()
+                    .zip(others)
+                    .find(|(one, other)| !same(one, other));
+                match differing {
+                    Some(pair) => (left, right) = pair,
+                    None => return Some(items.len() < others.len()),
+                }
             }
+            _ => return Some(compare(&number(left)?, &number(right)?) == Some(Ordering::Less)),
         }
-        _ => Some(compare(&number(left)?, &number(right)?) == Some(Ordering::Less)),
     }
 }
 

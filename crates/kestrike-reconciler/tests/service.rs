@@ -968,8 +968,9 @@ mod runs {
     /// the row's window. The run itself ticks every 50 ms, which `configure` sets. A run whose second tick fails to
     /// publish exits 4 and publishes no later status: its state directory keeps the first tick's sealed status byte
     /// for byte, which a reader that accepted the first tick refuses as a duplicate, so the zone reads no status from
-    /// then on, the row's control. The test checks one status a tick, the default period and the kept seal; it runs
-    /// no evaluator over them.
+    /// then on, the row's control. The row keeps one series a writer host and zone, so each status read here carries
+    /// one zone part, of zone 1, the fixture configuration's zone. The test checks one status a tick, the default
+    /// period and the kept seal; it runs no evaluator over them.
     #[test]
     fn a_run_that_ends_publishes_no_later_status_and_a_running_one_publishes_each_tick() {
         use kestrike::failover::report::ReportError;
@@ -997,8 +998,12 @@ mod runs {
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         let sealed = sealed_parts(&scratch, PAUSED_TICK);
-        let ticks: Vec<u64> = sealed.iter().map(|part| part.tick).collect();
-        assert_eq!(ticks, [1, 2, 3], "one sealed status a tick");
+        let ticks: Vec<(Zone, u64)> = sealed.iter().map(|part| (part.zone, part.tick)).collect();
+        assert_eq!(
+            ticks,
+            [1, 2, 3].map(|tick| (Zone(1), tick)),
+            "one sealed status a tick of zone 1"
+        );
 
         let scratch = Scratch::new("absent-ended");
         let mut child = spawn(&scratch, "unpublished");
@@ -1015,9 +1020,14 @@ mod runs {
         let mut accept = |bytes: &[u8]| {
             reader
                 .accept(bytes, |host| (host.get() == 900).then_some(key))
-                .map(|status| (status.sequence, status.zones[0].tick))
+                .map(|status| {
+                    let [part] = &status.zones[..] else {
+                        panic!("{status:?}");
+                    };
+                    (status.sequence, part.zone, part.tick)
+                })
         };
-        assert_eq!(accept(&first), Ok((1, 1)));
+        assert_eq!(accept(&first), Ok((1, Zone(1), 1)));
         assert_eq!(
             accept(&kept),
             Err(ReportError::Duplicate),

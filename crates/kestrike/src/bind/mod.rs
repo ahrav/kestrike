@@ -127,6 +127,10 @@ mod eni_preflight_tests;
 #[cfg(test)]
 mod eni_tests;
 #[cfg(test)]
+mod entering_ring_tests;
+#[cfg(test)]
+mod entering_task_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fault_tests;
@@ -141,9 +145,12 @@ mod host;
 mod identity;
 #[cfg(test)]
 mod identity_tests;
+mod joined_threads;
+#[cfg(test)]
+mod joined_threads_tests;
 mod kind;
 #[cfg(test)]
-mod kind_guard_tests;
+pub(crate) mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
 mod lock;
@@ -188,6 +195,8 @@ mod restore_second_read_tests;
 mod restore_target_tests;
 mod rings;
 #[cfg(test)]
+mod rings_closing_tests;
+#[cfg(test)]
 mod rings_tests;
 #[cfg(test)]
 mod round_trip_tests;
@@ -224,15 +233,15 @@ mod wc_value_equals_tests;
 pub use authority::FreshRecords;
 #[cfg(test)]
 pub(crate) use authority::private_read;
-pub(crate) use authority::{AttachAuthority, REFUSAL_PREFIX};
-pub(crate) use binder::VFIO;
+pub(crate) use authority::{AttachAuthority, REFUSAL_PREFIX, authority_directory};
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EniRequest, RELEASE_SCOPE, VfioPosture,
     mappings_path, prepare_state_dir, private_state_dir,
 };
+pub(crate) use binder::{VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use host::serial_of;
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
+pub(crate) use host::{STATUS_BYTES, serial_of};
 pub use identity::{Controller, IdentityError};
 pub(crate) use identity::{ControllerIdentity, IDENTITIES, SerialRule, format_pci};
 pub use kind::{DeviceKind, DeviceRequest, is_serial};

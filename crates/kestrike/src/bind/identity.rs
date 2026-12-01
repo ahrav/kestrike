@@ -25,13 +25,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
 use std::path::{Component, Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use super::changes::{Changes, Pass};
-use super::host::{Host, device_number, is_cache_volume, serial_of};
+use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::walk::Node;
 
@@ -455,8 +456,9 @@ impl Host {
     /// `Unverifiable("mounts")` when the mount table, read first, is
     /// unreadable. Every entry under `proc` or `sys` named below is
     /// unreadable where a mount of that table [covers](Self::shown) it,
-    /// and so are the host's last task ID and uptime, which the walk reads
-    /// (`"processes"`).
+    /// and so are the host's last task ID and its uptime, which the walk
+    /// reads, and its count of the tasks it has entered in the process
+    /// table, which the walk and each ring reading read (`"processes"`).
     /// `Unverifiable` when the namespace's sysfs device number (`"dev"`)
     /// is missing or not `major:minor`, when the partition
     /// listing after the process walk holds a partition the listing before
@@ -656,10 +658,11 @@ impl Host {
             let (passed_through, passthrough_watch) =
                 self.passed_through(namespace, &mounts, &changes)?;
             // The ring pass judges a count without slot lines by the
-            // kernel's release, and the walk judges the processes it may
-            // have missed by the host's last task ID and uptime, so one of
-            // them under a mount is no evidence.
-            let walked = ["sys/kernel/osrelease", "loadavg", "uptime"];
+            // kernel's release, the walk judges the tasks it may have missed
+            // by the host's last task ID and its uptime, and both judge them
+            // by the host's count of the tasks it has entered in the process
+            // table, so one of them under a mount is no evidence.
+            let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
                 || (walked.iter()).any(|read| self.shown(&mounts, &self.proc.join(read)).is_err())
             {
@@ -1090,9 +1093,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when the reports of `changes` cannot be read, when
-    /// an
-    /// entry was reported in every pass, or as
+    /// `Unverifiable("targets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when an entry was reported in every pass, or as
     /// [`target_backing_pass`](Self::target_backing_pass) refuses.
     fn target_backing_files<'a>(
         &self,
@@ -1116,8 +1119,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a listing is unreadable or
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a listing is unreadable or
     /// cannot be watched, or a file backstore's `udev_path` or `info` exists
     /// and is unreadable.
     fn target_backing_pass(
@@ -1227,9 +1230,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("gadgets")` when the reports of `changes` cannot be read, when
-    /// a
-    /// change was reported in every pass, or as
+    /// `Unverifiable("gadgets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when a change was reported in every pass, or as
     /// [`gadget_lun_pass`](Self::gadget_lun_pass) refuses.
     fn gadget_lun_files<'a>(
         &self,
@@ -1253,8 +1256,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("gadgets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, when another mount of
+    /// `Unverifiable("gadgets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, when another mount of
     /// `mounts` [covers](Self::shown) `class/udc`, a controller's
     /// device, a gadget device under it or a legacy LUN's `file`, which
     /// then shows the covering mount's entries or text in place of the
@@ -1366,9 +1369,9 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when the reports of `changes` cannot be read, when
-    /// a
-    /// change was reported in every pass, or as
+    /// `Unverifiable("targets")` when the reports of `changes` cannot be read,
+    /// when the kernel does not tell whether a directory a pass found absent
+    /// is absent now, when a change was reported in every pass, or as
     /// [`target_pass`](Self::target_pass) refuses.
     fn target_device_paths<'a>(
         &self,
@@ -1392,8 +1395,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a subsystem or namespace
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a subsystem or namespace
     /// listing that exists is unreadable or cannot be watched, an existing
     /// namespace cannot be watched or its `enable` or an enabled namespace's
     /// `device_path` is unreadable, or an enabled namespace's `device_path`
@@ -1455,7 +1458,7 @@ impl Host {
         mounts.lines().any(|line| {
             let directory = line.split(' ').nth(1).and_then(unescaped);
             directory.is_some_and(|at| {
-                let at = self.under_root(Path::new(&*at));
+                let at = self.under_root(&at);
                 let process = at
                     .strip_prefix(&self.proc)
                     .ok()
@@ -1476,13 +1479,12 @@ impl Host {
     /// listings appear under each of its mounts that no later mount covers.
     /// The kernel prints a space, tab, newline or backslash of the directory
     /// as `\040`, `\011`, `\012` or `\134`. `None` when an uncovered
-    /// `configfs` mount's directory is a malformed escape or lies outside
-    /// UTF-8.
+    /// `configfs` mount's directory field contains a malformed escape.
     fn configfs_dirs(&self, mounts: &str) -> Option<Vec<PathBuf>> {
         let mut dirs = vec![self.sys.join("kernel/config")];
         for (_, at, covered) in configfs_mounts(mounts) {
             if !covered {
-                dirs.push(self.under_root(Path::new(&*unescaped(at)?)));
+                dirs.push(self.under_root(&unescaped(at)?));
             }
         }
         Some(dirs)
@@ -1526,8 +1528,7 @@ impl Host {
                 .skip(from)
                 .filter_map(|line| line.split(' ').nth(1).and_then(unescaped))
                 .any(|later| {
-                    let later = Path::new(&*later);
-                    let later = later.strip_prefix("/").unwrap_or(later);
+                    let later = later.strip_prefix("/").unwrap_or(&later);
                     later.starts_with(inside) && later != inside
                 })
         };
@@ -1539,8 +1540,7 @@ impl Host {
                 .filter(|&(_, _, covered)| !covered)
                 .any(|(line, at, _)| {
                     unescaped(at).is_some_and(|at| {
-                        let at = Path::new(&*at);
-                        mounted_inside(line + 1, at.strip_prefix("/").unwrap_or(at))
+                        mounted_inside(line + 1, at.strip_prefix("/").unwrap_or(&at))
                     })
                 });
         if shown && !hidden {
@@ -1583,8 +1583,13 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
-        Self::read(&self.proc.join("self/mounts"))
-            .ok_or_else(|| io::Error::other("the mount table is unreadable"))
+        let table = Self::regular(&self.proc.join("self/mounts"))
+            .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
+            .map_err(|_| io::Error::other("the mount table is unreadable"))?;
+        let table = table.ok_or_else(|| {
+            io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
+        })?;
+        Ok(Self::escaped(table).trim().to_owned())
     }
 
     /// `entry`, a file or directory under [`proc`](Self::proc) or
@@ -1704,8 +1709,7 @@ impl Host {
             let Some(at) = unescaped(at) else {
                 continue;
             };
-            let at = Path::new(&*at);
-            if let Ok(below) = at.strip_prefix("/").unwrap_or(at).strip_prefix(named)
+            if let Ok(below) = at.strip_prefix("/").unwrap_or(&at).strip_prefix(named)
                 && (inside.starts_with(below)
                     || lookups.iter().any(|lookup| lookup.starts_with(below)))
             {
@@ -1794,8 +1798,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("targets")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, a subsystem listing that exists,
+    /// `Unverifiable("targets")` when a `configfs` mount's directory field
+    /// contains a malformed escape, a subsystem listing that exists,
     /// an existing `enable` or an enabled passthrough's `device_path` is
     /// unreadable, or an existing `passthru` directory cannot be watched,
     /// or when an enabled passthrough's path is neither the
@@ -2034,10 +2038,11 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// `Unverifiable("heartbeats")` when a `configfs` mount's directory is a
-    /// malformed escape or lies outside UTF-8, when the reports of
-    /// `changes` cannot be read, when a change was reported in every pass,
-    /// or as
+    /// `Unverifiable("heartbeats")` when a `configfs` mount's directory field
+    /// contains a malformed escape, when the reports of
+    /// `changes` cannot be read, when the kernel does not tell whether a
+    /// directory a pass found absent is absent now, when a change was
+    /// reported in every pass, or as
     /// [`heartbeat_devices_under`](Self::heartbeat_devices_under) refuses.
     fn heartbeat_devices<'a>(
         &self,
@@ -2346,12 +2351,11 @@ fn walk_names(
     Some(true)
 }
 
-/// A mount table path with its `\ooo` octal escapes, which stand for a space,
-/// tab, newline or backslash, replaced by the bytes they name. `None` for a
-/// malformed escape or a path outside UTF-8.
-fn unescaped(path: &str) -> Option<Cow<'_, str>> {
+/// `unescaped` decodes each mount-table `\ooo` escape to one byte in the
+/// returned path. `unescaped` returns `None` for a malformed escape.
+pub(super) fn unescaped(path: &str) -> Option<Cow<'_, Path>> {
     if !path.contains('\\') {
-        return Some(Cow::Borrowed(path));
+        return Some(Cow::Borrowed(Path::new(path)));
     }
     let mut bytes = Vec::with_capacity(path.len());
     let mut rest = path.as_bytes();
@@ -2368,5 +2372,5 @@ fn unescaped(path: &str) -> Option<Cow<'_, str>> {
             rest = tail;
         }
     }
-    String::from_utf8(bytes).ok().map(Cow::Owned)
+    Some(Cow::Owned(PathBuf::from(OsString::from_vec(bytes))))
 }

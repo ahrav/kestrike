@@ -76,7 +76,7 @@ fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(
         &std::env::temp_dir(),
         &format!("mappings-other-format-{name}"),
-        0o777,
+        0o700,
     )
 }
 
@@ -249,4 +249,20 @@ fn a_writer_s_line_of_format_3_fails_the_premise() {
 #[test]
 fn a_writer_s_line_of_format_5_fails_the_premise() {
     assert!(!names_neither_edit("format=5"));
+}
+
+/// Both readers return `Version` for a `format` line whose value differs
+/// from the current format's text by a leading `0`, space or `+`, or by a
+/// trailing `0`, `.1` or space.
+#[test]
+fn a_format_line_whose_value_only_resembles_the_current_format_returns_version() {
+    let seen = answers_to("resembles", |text, format| {
+        let prefixed = ["0", " ", "+"].map(|prefix| format.replacen('=', &format!("={prefix}"), 1));
+        let suffixed = ["0", ".1", " "].map(|suffix| format!("{format}{suffix}"));
+        (prefixed.into_iter().chain(suffixed))
+            .map(|line| (line.clone(), with_format_line(text, format, &line)))
+            .collect()
+    });
+    assert_eq!(seen.len(), 18);
+    assert_eq!(seen, all_version(&seen));
 }

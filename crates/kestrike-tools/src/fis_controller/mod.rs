@@ -52,7 +52,9 @@
 //! The call and what a phase reads from it: [`Aws::call`] starts the `--aws` command as a child
 //! process, sends it SIGKILL at the call's limit and returns once it is reaped; [`paged`],
 //! [`acknowledged`], [`readable`], [`observed`] and [`listed`] check a reply's shape;
-//! [`mapped_volume`] reads the target volume from the mappings file the caller names;
+//! [`mapped_volume`] returns the first `nvme.volume` value from the caller's mappings file when the
+//! file records exactly one `nvme.kind` and one `nvme.pci` whose values form the pair `ebs` on
+//! `1d0f:8061` or `hdd` on `1d0f:8061`;
 //! [`check_targets`] reads that file, asks the seam at most once to describe the contract's volumes,
 //! and returns a [`Target`] or a [`Failure`]; [`Template`] builds the experiment
 //! template, and [`Binding::unbound`] compares the first observed experiment with it.
@@ -85,9 +87,11 @@ mod aws;
 mod bounds;
 mod cleanup;
 mod close_out;
+mod command;
 mod constants;
 mod deadline;
 mod deletion;
+mod entry;
 mod episode;
 mod error;
 mod failure;
@@ -106,6 +110,7 @@ mod seam;
 mod seconds;
 mod section;
 mod stop;
+mod system;
 mod targets;
 mod template;
 mod watch;
@@ -117,6 +122,7 @@ pub use bounds::{
     check_grace, check_profiles, cleanup_bound, episode_bound, phase_bound, run_bound,
 };
 pub use close_out::episode;
+pub use command::{Command, HELP, TOOL, Word, read};
 pub use constants::{
     ATTACHMENT_MODES, CLEANUP_CALLS, CLEANUP_PATH_WINDOWS, CLEANUP_WINDOWS, CLOSE_OUT_SECONDS,
     DEFAULT_BUDGET_SECONDS, KILL_GRACE_SECONDS, NAME_MAX, OBSERVER_OPERATIONS, OPERATOR_KEYS,
@@ -124,6 +130,7 @@ pub use constants::{
 };
 pub use deadline::{Deadlines, call, duration, now, seconds, start};
 pub use deletion::Experiments;
+pub use entry::{entry, run};
 pub use episode::{Episode, Invocation, Stopped};
 pub use error::{Error, Rejected};
 pub use failure::{Failure, SystemError, observer_failure};
@@ -141,6 +148,7 @@ pub use replies::{
 };
 pub use seam::{Case, Launch, Seam};
 pub use section::{NVME_IO_TIMEOUT, Opening, Owned, Section, Status, Verdict, kernel_timeout};
+pub use system::Real;
 pub use targets::{Target, Targets, check_targets, least_latency};
 pub use template::{Binding, Template};
 pub use whole::{make_directory, write_file};
