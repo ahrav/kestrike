@@ -52,6 +52,12 @@ fn function(row: &Value) -> String {
     .to_string()
 }
 
+fn differs(row: &Value) -> Option<String> {
+    members(row)
+        .get("differs")
+        .map(|differs| string(differs).to_string())
+}
+
 fn expected(row: &Value) -> &Object {
     members(
         members(row)
@@ -64,9 +70,6 @@ fn text(value: &str) -> Value {
     Value::String(Text::from(value))
 }
 
-/// `inputs` takes the support's edits of the record and the pinned files, applies the row's `fis`
-/// steps, calls `deepen` where the row holds `deep`, applies its `gamedays` steps, then sets the
-/// packages and the runbook ids the row names.
 fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
     let (record, mut ctx) = edited(row, top());
     let fields = members(row);
@@ -74,14 +77,19 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
         apply(&mut ctx.fis, steps);
     }
     let deep = fields.get("deep").map(members);
-    let of_packages = deep.is_some_and(|deep| deep.get("packages").is_some());
-    if let Some(deep) = deep.filter(|_| !of_packages) {
+    let deep_in = |part: &str| deep.filter(|deep| deep.get(part).is_some());
+    let of_packages = deep_in("packages");
+    let of_catalog = deep_in("gamedays");
+    if let Some(deep) = deep.filter(|_| of_packages.is_none() && of_catalog.is_none()) {
         deepen(&mut ctx.fis, deep);
     }
     if let Some(steps) = fields.get("gamedays") {
         let mut catalog = ctx.gamedays.take().unwrap_or(Value::Null);
         apply(&mut catalog, steps);
         ctx.gamedays = (!matches!(catalog, Value::Null)).then_some(catalog);
+    }
+    if let (Some(deep), Some(catalog)) = (of_catalog, ctx.gamedays.as_mut()) {
+        deepen(catalog, deep);
     }
     let runbooks: BTreeSet<Text> = fields
         .get("runbook_ids")
@@ -90,7 +98,7 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
     ctx.packages = match fields.get("packages") {
         None | Some(Value::Null) => None,
         Some(Value::String(_)) => {
-            let found = check_gameday_catalog(&ctx, &runbooks);
+            let found = check_gameday_catalog(&ctx, &runbooks, &owners(row).table());
             let catalog = entries(ctx.gamedays.as_ref().expect("a catalog"));
             assert_eq!(
                 found,
@@ -103,7 +111,7 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
         Some(steps) => {
             let mut packages = Value::Object(crate::readiness::record_support::packages());
             apply(&mut packages, steps);
-            if let Some(deep) = deep.filter(|_| of_packages) {
+            if let Some(deep) = of_packages {
                 deepen(&mut packages, deep);
             }
             Some(members(&packages).clone())
@@ -112,10 +120,34 @@ fn inputs(row: &Value) -> (Object, Context, BTreeSet<Text>) {
     (record, ctx, runbooks)
 }
 
-fn nested(depth: u64) -> Value {
-    (1..depth).fold(Value::Array(Vec::new()), |inner, _| {
-        Value::Array(vec![inner])
-    })
+struct Owners(Vec<(String, String)>);
+
+impl Owners {
+    fn table(&self) -> Vec<(&str, &str)> {
+        (self.0.iter())
+            .map(|(package, judge)| (package.as_str(), judge.as_str()))
+            .collect()
+    }
+}
+
+fn owners(row: &Value) -> Owners {
+    let mut table: Vec<(String, String)> = (GAMEDAY_JUDGES.iter())
+        .map(|(package, judge)| (package.to_string(), judge.to_string()))
+        .collect();
+    if let Some(added) = members(row).get("owners") {
+        for (package, judge) in members(added).iter() {
+            table.push((package.to_string(), string(judge).to_string()));
+        }
+    }
+    Owners(table)
+}
+
+fn nested(depth: u64, leaf: Option<&Value>) -> Value {
+    let (inner, wraps) = match leaf {
+        Some(leaf) => (leaf.clone(), depth),
+        None => (Value::Array(Vec::new()), depth - 1),
+    };
+    (0..wraps).fold(inner, |inner, _| Value::Array(vec![inner]))
 }
 
 fn deepen(value: &mut Value, deep: &Object) {
@@ -128,7 +160,7 @@ fn deepen(value: &mut Value, deep: &Object) {
         &Value::Array(vec![Value::Array(vec![
             text("set"),
             deep.get("path").expect("a path").clone(),
-            nested(depth),
+            nested(depth, deep.get("leaf")),
         ])]),
     );
 }
@@ -160,8 +192,8 @@ fn outcome(row: &Value) -> Result<Value, Refusal> {
             );
             text("fis")
         }),
-        "check_gameday_catalog" => {
-            check_gameday_catalog(&ctx, &runbooks).map(|found| match found {
+        "check_gameday_catalog" => check_gameday_catalog(&ctx, &runbooks, &owners(row).table())
+            .map(|found| match found {
                 None => Value::Null,
                 Some(found) => {
                     let catalog = ctx.gamedays.as_ref().expect("an admitted catalog");
@@ -173,8 +205,7 @@ fn outcome(row: &Value) -> Result<Value, Refusal> {
                     );
                     text("entries")
                 }
-            })
-        }
+            }),
         "package_digest" => {
             let catalog = members(ctx.gamedays.as_ref().expect("a catalog"));
             let named = string(members(row).get("entry").expect("the entry a row names"));
@@ -229,20 +260,34 @@ fn recorded_value(row: &Value) -> Option<Value> {
     ]))
 }
 
-/// A row that carries `differs` is a fault of the library over a recorded script result that is no
-/// fault. Otherwise a recorded `refusal` is a refusal of the same sentence, a recorded `fault` of any
-/// class a fault, and a recorded value the same value.
+/// A row whose `differs` is `fault` is a fault of the library over a recorded script result that is
+/// no fault. A row whose `differs` is `refusal` or `sentence` is a refusal of the row's `library`
+/// sentence over a recorded fault or a recorded refusal of another sentence. Otherwise a recorded
+/// `refusal` is a refusal of the same sentence, a recorded `fault` of any class a fault, and a recorded
+/// value the same value.
 fn assert_outcome(row: &Value) {
     let name = name(row);
     let found = outcome(row);
     let expected = expected(row);
-    if members(row).get("differs").is_some() {
-        let refusal = found.expect_err("a row that differs is a fault of the library");
-        assert_eq!(refusal.kind(), Kind::Fault, "{name}: {refusal}");
-        assert!(
-            expected.get("fault").is_none(),
-            "{name} records the script's answer"
-        );
+    if let Some(differs) = members(row).get("differs") {
+        let refusal = found.expect_err("a row that differs is no value of the library");
+        let (kind, recorded) = match string(differs).to_string().as_str() {
+            "fault" => (Kind::Fault, expected.get("fault").is_none()),
+            "refusal" => (Kind::Refused, expected.get("fault").is_some()),
+            "sentence" => (
+                Kind::Refused,
+                expected
+                    .get("refusal")
+                    .is_some_and(|sentence| *string(sentence) != *refusal.sentence()),
+            ),
+            other => panic!("{name} differs as {other}"),
+        };
+        assert_eq!(refusal.kind(), kind, "{name}: {refusal}");
+        assert!(recorded, "{name} records the script's answer");
+        if kind == Kind::Refused {
+            let library = members(row).get("library").map(string);
+            assert_eq!(Some(refusal.sentence()), library, "{name}");
+        }
         return;
     }
     match (expected.get("refusal"), expected.get("fault"), &found) {
@@ -279,8 +324,8 @@ fn the_rows_name_the_recorded_context_and_the_count_of_each_function() {
     assert!(admitted_rows(&ROWS.replacen("acef4513", "acef4514", 1), CONTEXT).is_err());
     let counts = [
         ("check_fis", 18),
-        ("check_gameday_catalog", 163),
-        ("check_gamedays", 143),
+        ("check_gameday_catalog", 190),
+        ("check_gamedays", 194),
         ("package_digest", 1),
     ];
     for (named, count) in counts {
@@ -325,6 +370,7 @@ fn input_value(row: &Value) -> Value {
         ctx.gamedays.unwrap_or(Value::Null),
         packages,
         Value::Array(runbooks.into_iter().map(Value::String).collect()),
+        (members(row).get("owners").cloned()).unwrap_or(Value::Object(Object::new())),
     ])
 }
 
@@ -374,7 +420,7 @@ fn each_refusal_or_fault_differs_from_its_passing_control_in_one_member() {
         );
         controlled += 1;
     }
-    assert_eq!(controlled, 228);
+    assert_eq!(controlled, 262);
 }
 
 fn carried(case: &str, count: usize) -> Vec<&'static Value> {
@@ -1000,7 +1046,7 @@ fn a_fault_injection_manifest_without_its_maps_is_refused_with_or_without_the_ca
     for pair in rows.chunks(2) {
         let (_, absent, _) = inputs(pair[1]);
         assert!(absent.gamedays.is_none());
-        assert!(check_gameday_catalog(&absent, &BTreeSet::new()) == Ok(None));
+        assert!(check_gameday_catalog(&absent, &BTreeSet::new(), &GAMEDAY_JUDGES) == Ok(None));
         for row in pair {
             refuses(
                 row,
@@ -1356,7 +1402,7 @@ fn a_package_that_names_a_null_budget_twice_lists_it_once() {
 #[test]
 fn a_pin_of_the_catalog_held_twice_or_not_at_all_is_a_fault_and_once_is_read() {
     let (_, mut ctx, runbooks) = inputs(row("the base catalog"));
-    assert!(check_gameday_catalog(&ctx, &runbooks).is_ok());
+    assert!(check_gameday_catalog(&ctx, &runbooks, &GAMEDAY_JUDGES).is_ok());
     let pin = ctx
         .files
         .iter()
@@ -1364,14 +1410,14 @@ fn a_pin_of_the_catalog_held_twice_or_not_at_all_is_a_fault_and_once_is_read() {
         .expect("the catalog's pin")
         .clone();
     ctx.files.push(pin);
-    let refusal = check_gameday_catalog(&ctx, &runbooks).expect_err("a fault");
+    let refusal = check_gameday_catalog(&ctx, &runbooks, &GAMEDAY_JUDGES).expect_err("a fault");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(
         *refusal.sentence(),
         "the pinned files hold the member gamedays_sha256 twice"
     );
     ctx.files.retain(|(key, _)| *key != PIN);
-    let refusal = check_gameday_catalog(&ctx, &runbooks).expect_err("a fault");
+    let refusal = check_gameday_catalog(&ctx, &runbooks, &GAMEDAY_JUDGES).expect_err("a fault");
     assert_eq!(refusal.kind(), Kind::Fault);
     assert_eq!(
         *refusal.sentence(),
@@ -1383,9 +1429,12 @@ fn a_pin_of_the_catalog_held_twice_or_not_at_all_is_a_fault_and_once_is_read() {
 fn each_fault_row_faults_where_the_recorded_run_raised() {
     let faults: Vec<_> = rows()
         .iter()
-        .filter(|row| expected(row).get("fault").is_some() || members(row).get("differs").is_some())
+        .filter(|row| match differs(row).as_deref() {
+            None => expected(row).get("fault").is_some(),
+            Some(differs) => differs == "fault",
+        })
         .collect();
-    assert_eq!(faults.len(), 73);
+    assert_eq!(faults.len(), 87);
     for row in faults {
         let refusal = outcome(row).expect_err("a fault");
         assert_eq!(refusal.kind(), Kind::Fault, "{}: {refusal}", name(row));
@@ -1411,7 +1460,7 @@ fn the_first_of_two_broken_rules_refuses_in_the_order_of_the_rules() {
         assert_ne!(*both.sentence(), sentence(&second), "{}", name(row));
         ordered += 1;
     }
-    assert_eq!(ordered, 25);
+    assert_eq!(ordered, 29);
     refuses(
         row("GD-11 is a tabletop whose oracle reads the index"),
         "GD-11 is a tabletop of a runbook",
@@ -1449,10 +1498,10 @@ fn a_list_in_a_sentence_stands_sorted_where_the_rule_sorts_it_and_in_its_order_e
 fn a_shape_the_earlier_checks_refuse_is_a_fault_where_the_script_reads_on() {
     let differing: Vec<String> = rows()
         .iter()
-        .filter(|row| members(row).get("differs").is_some())
+        .filter(|row| differs(row).as_deref() == Some("fault"))
         .map(name)
         .collect();
-    assert_eq!(differing.len(), 18);
+    assert_eq!(differing.len(), 20);
     for named in &differing {
         assert!(expected(row(named)).get("fault").is_none(), "{named}");
         let refusal = outcome(row(named)).expect_err("a fault");
@@ -1464,4 +1513,215 @@ fn a_shape_the_earlier_checks_refuse_is_a_fault_where_the_script_reads_on() {
         )),
         recorded_value(row("the base context"))
     );
+}
+
+fn faults(row: &Value) -> bool {
+    matches!(outcome(row), Err(refusal) if refusal.kind() == Kind::Fault)
+}
+
+#[test]
+fn an_object_of_two_members_at_the_bound_takes_one_level_more_than_one_of_one_member_or_none() {
+    for named in [
+        "fis-pause holds a two-member object under 983 arrays",
+        "fis-pause holds a one-member object under 983 arrays",
+        "fis-pause holds a one-member object under 984 arrays",
+        "fis-pause holds an empty object under 983 arrays",
+        "fis-pause holds an empty object under 984 arrays",
+    ] {
+        assert_outcome(row(named));
+        assert_eq!(changed(named), ["GD-8"], "{named}");
+    }
+    let named = "fis-pause holds a two-member object under 984 arrays";
+    assert_outcome(row(named));
+    assert_eq!(
+        expected(row(named)).get("fault"),
+        Some(&text("RecursionError"))
+    );
+    let refusal = outcome(row(named)).expect_err("a fault");
+    assert_eq!(
+        *refusal.sentence(),
+        "the digest document of GD-8 nests deeper than 988 levels"
+    );
+}
+
+#[test]
+fn each_part_of_the_digest_document_faults_one_level_past_the_bound() {
+    for (part, package, depths) in [
+        ("GD-9's claim", "GD-9", [986, 987]),
+        ("the run rule", "GD-1", [987, 988]),
+        ("origin-load's value", "GD-2", [985, 986]),
+    ] {
+        let [within, past] = depths.map(|depth| format!("{part} nested {depth} deep"));
+        assert_outcome(row(&within));
+        assert!(changed(&within).contains(&package.to_string()), "{within}");
+        assert_outcome(row(&past));
+        assert_eq!(
+            expected(row(&past)).get("fault"),
+            Some(&text("RecursionError")),
+            "{past}"
+        );
+        let refusal = outcome(row(&past)).expect_err("a fault");
+        assert_eq!(
+            refusal.sentence().to_string(),
+            format!("the digest document of {package} nests deeper than 988 levels")
+        );
+    }
+}
+
+#[test]
+fn a_code_point_unassigned_in_unicode_13_stands_as_it_is_where_the_script_escapes_it() {
+    let assigned = row("an item whose id ends in U+0377 cites GD-9");
+    assert_outcome(assigned);
+    refuses(assigned, "'census-full-staging\u{377}']");
+    let unassigned = row("an item whose id ends in U+0378 cites GD-9");
+    assert_outcome(unassigned);
+    let script = string(expected(unassigned).get("refusal").expect("a refusal")).to_string();
+    assert!(
+        script.ends_with("'census-full-staging\\u0378']"),
+        "{script}"
+    );
+    let library = outcome(unassigned).expect_err("a refusal");
+    assert_eq!(
+        library.sentence().to_string(),
+        script.replace("\\u0378", "\u{378}")
+    );
+}
+
+#[test]
+fn a_package_class_nested_past_the_interpreters_limit_is_refused_where_the_script_raises() {
+    let inside = row("a package whose class is nested 900 deep");
+    assert_outcome(inside);
+    refuses(inside, "GD-1 names class [[");
+    let past = row("a package whose class is nested 995 deep");
+    assert_outcome(past);
+    assert_eq!(expected(past).get("fault"), Some(&text("RecursionError")));
+    let class = format!("{}{}", "[".repeat(995), "]".repeat(995));
+    refuses(
+        past,
+        &format!("GD-1 names class {class}, but its items grade the classes ['planned-handoff']"),
+    );
+}
+
+#[test]
+fn a_judge_nested_past_the_bound_leaves_the_digests_as_they_were() {
+    let named = "GD-8's judge nested 995 deep";
+    let (_, ctx, _) = inputs(row(named));
+    let packages = ctx.packages.as_ref().expect("the row's packages");
+    let gd8 = members(packages.get("GD-8").expect("GD-8"));
+    assert_eq!(depth(gd8.get("judge").expect("a judge")), 995);
+    assert_outcome(row(named));
+    assert!(changed(named).is_empty());
+}
+
+#[test]
+fn the_catalog_reads_the_owning_judges_from_the_table_its_caller_passes() {
+    let owned = row("GD-14 names the owning judge under a table that names GD-14");
+    assert_eq!(
+        owners(owned).table(),
+        [("GD-2", "gameday-judge"), ("GD-14", "gameday-judge")]
+    );
+    assert_outcome(owned);
+    let fixed = row("GD-14 names the owning judge under the fixed table");
+    assert_outcome(fixed);
+    refuses(
+        fixed,
+        "GD-14 judge is not None, the owning judge GAMEDAY_JUDGES fixes",
+    );
+}
+
+/// The rows named in `unchecked` call [`check_gamedays`] directly with a nested member that
+/// [`check_gameday_catalog`] refuses: a judge, a claim, a run rule, a budget's value or a class near
+/// the depth bounds.
+#[test]
+fn a_row_of_package_steps_reads_packages_the_catalog_check_returns_but_for_the_nested_ones() {
+    let mut unchecked = Vec::new();
+    for row in rows() {
+        let stepped = matches!(members(row).get("packages"), Some(Value::Array(_)));
+        if !stepped || faults(row) || members(row).get("beside").is_some() {
+            continue;
+        }
+        let (_, ctx, runbooks) = inputs(row);
+        if check_gameday_catalog(&ctx, &runbooks, &owners(row).table()) != Ok(ctx.packages.clone())
+        {
+            unchecked.push(name(row).to_string());
+        }
+    }
+    assert_eq!(
+        unchecked,
+        [
+            "GD-8's judge nested 995 deep",
+            "GD-9's claim nested 986 deep",
+            "the run rule nested 987 deep",
+            "origin-load's value nested 985 deep",
+            "a package whose class is nested 900 deep",
+            "a package whose class is nested 995 deep",
+        ]
+    );
+}
+
+#[test]
+fn a_refusal_ahead_of_a_later_fault_read_is_the_answer() {
+    let mut paired = 0;
+    for row in rows() {
+        let Some(beside) = members(row).get("beside") else {
+            continue;
+        };
+        let beside = self::row(&string(beside).to_string());
+        assert_outcome(row);
+        assert!(!faults(row), "{}", name(row));
+        assert!(faults(beside), "{} faults alone", name(beside));
+        paired += 1;
+    }
+    assert_eq!(paired, 15);
+}
+
+#[test]
+fn the_reasons_and_the_lists_of_a_sentence_keep_the_order_their_rule_gives() {
+    let (judged, reasons) = judged_by("GD-2's hypothesis reversed");
+    let budgets: Vec<String> = (blocked(&judged, "GD-2").into_iter())
+        .filter(|why| why.starts_with("budget "))
+        .collect();
+    assert_eq!(
+        budgets,
+        [
+            "budget origin-load is null",
+            "budget re-enrollment-drain is null"
+        ]
+    );
+    let in_order = BUDGETS.map(|(budget, _)| format!("budget {budget} is null"));
+    assert_eq!(texts_of(reasons.get("budgets").expect("budgets")), in_order);
+    let (_, reasons) = judged_by("the catalog unpinned with its budgets null");
+    let unpinned = texts_of(reasons.get("budgets").expect("budgets"));
+    assert_eq!(
+        unpinned[0],
+        "pin gamedays_sha256 is null, so the record pins no budget value"
+    );
+    assert_eq!(unpinned[1..], in_order);
+    let (_, reasons) =
+        judged_by("every budget set, every prerequisite met and GD-11 names a runbook");
+    for open in ["gamedays", "budgets"] {
+        assert!(texts_of(reasons.get(open).expect("a reason list")).is_empty());
+    }
+    assert_eq!(changed("GD-7 names its second graded class"), ["GD-7"]);
+    for (named, words) in [
+        (
+            "host-loss cites GD-7 over the record's items reversed",
+            "grades items of ['control-plane-outage', 'reconciler-stop'] only",
+        ),
+        (
+            "GD-7 names class store-outage over the record's items reversed",
+            "grade the classes ['control-plane-outage', 'reconciler-stop']",
+        ),
+        (
+            "two GD-7 items on the retention floor under its hypothesis reversed",
+            "the floor items ['control-plane-outage-staging', 'reconciler-stop-staging']",
+        ),
+        (
+            "two items of GD-7 lack the guardrail invalidator",
+            "GD-7 items ['reconciler-stop-staging', 'control-plane-outage-staging-safety']",
+        ),
+    ] {
+        assert_outcome(row(named));
+        refuses(row(named), words);
+    }
 }

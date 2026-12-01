@@ -63,10 +63,12 @@ fn admitted(fis: &Value) -> bool {
 /// The rules run in order over `ctx.gamedays`: the head, the budgets in the order of [`BUDGETS`], the
 /// entries in the order of [`GAMEDAYS`], then each entry's own rules in list order. `ctx.files` holds
 /// the catalog's pin once; a pin held twice or not at all is a fault. An entry reads the profile row
-/// it names in `ctx.fis`, and a manifest that [`check_fis`] refuses is a fault at that read.
+/// it names in `ctx.fis`, and a manifest that [`check_fis`] refuses is a fault at that read. `owners`
+/// pairs each package id with its owning judge's key, as [`GAMEDAY_JUDGES`] does.
 pub fn check_gameday_catalog(
     ctx: &Context,
     runbooks: &BTreeSet<Text>,
+    owners: &[(&str, &str)],
 ) -> Result<Option<Object>, Refusal> {
     let mut held = ctx.files.iter().filter(|(key, _)| *key == PIN);
     match (held.next(), held.next()) {
@@ -111,6 +113,7 @@ pub fn check_gameday_catalog(
             &python::str_of(member_of(entry, "id")),
             profile,
             runbooks,
+            owners,
         )?;
         by_id.insert(
             python::str_of(member_of(entry, "id")),
@@ -281,6 +284,7 @@ fn check_steps(
     name: &Text,
     profile: &Value,
     runbooks: &BTreeSet<Text>,
+    owners: &[(&str, &str)],
 ) -> Result<(), Refusal> {
     let at = |key: &str| member_of(entry, key);
     let reached = matches!(at("oracle"), Value::Object(oracle)
@@ -323,7 +327,7 @@ fn check_steps(
     let indexed = all_filled(listed_runbooks)
         && strings(listed_runbooks).all(|runbook| runbooks.contains(runbook));
     required!(indexed, CATALOG_WHAT; name, " names a runbook the index lacks")?;
-    let judge = fixed(&GAMEDAY_JUDGES, name).map_or(Value::Null, value);
+    let judge = fixed(owners, name).map_or(Value::Null, value);
     required!(python::equal(at("judge"), &judge), CATALOG_WHAT; name, " judge is not ",
         python::repr(&judge), ", the owning judge GAMEDAY_JUDGES fixes: a package names its owning ",
         "judge by the receipt's key, that of the judge `judge` reruns over its records, or null ",
@@ -855,8 +859,9 @@ fn document_depth(entry: &Object, rule: &Value, budgets: &Object, fis: &Value) -
     1 + parts.into_iter().max().unwrap_or_default()
 }
 
-/// `depth` returns the deepest nesting of arrays and objects in `value`, counting a scalar as 0. The
-/// walk stores pending members on the heap.
+/// `depth` returns the deepest nesting of arrays and objects in `value`, counting a scalar as 0. An
+/// object of two or more members counts one level below its own, where the encoder compares its
+/// keys as it sorts them. The walk stores pending members on the heap.
 fn depth(value: &Value) -> usize {
     let mut deepest = 0;
     let mut open = vec![(value, 1)];
@@ -867,7 +872,7 @@ fn depth(value: &Value) -> usize {
                 open.extend(members.iter().map(|member| (member, level + 1)));
             }
             Value::Object(members) => {
-                deepest = deepest.max(level);
+                deepest = deepest.max(level + usize::from(members.len() > 1));
                 open.extend(members.iter().map(|(_, member)| (member, level + 1)));
             }
             _ => {}
@@ -903,7 +908,10 @@ fn text_list<'a>(value: &'a Value, what: &str) -> Result<Vec<&'a Text>, Refusal>
         return Err(Refusal::fault(text!(what, " are no list")));
     };
     (members.iter())
-        .map(|member| text_of(member, what))
+        .map(|member| match member {
+            Value::String(text) => Ok(text),
+            _ => Err(Refusal::fault(text!("a member of ", what, " is no text"))),
+        })
         .collect()
 }
 
