@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use spdk_sys as sys;
 
 use super::super::status::{ControllerEvent, DeviceStatus};
-use super::staging::{self, Slots, Staging};
+use super::staging::{self, Hold, Slots, Staging};
 
 fn cpl(status: u16) -> sys::spdk_nvme_cpl {
     let mut cpl = sys::spdk_nvme_cpl::default();
@@ -58,7 +58,7 @@ fn free(slots: Slots) {
 
 #[test]
 fn records_are_bounded_by_depth_and_a_refusal_frees_its_record() {
-    let mut slots = Slots::new(2);
+    let mut slots = Slots::new(2, Hold::Off);
     let first = state(&mut slots).accept(10).unwrap();
     assert!(state(&mut slots).accept(11).is_some());
     assert_eq!(state(&mut slots).accept(12), None);
@@ -73,7 +73,7 @@ fn records_are_bounded_by_depth_and_a_refusal_frees_its_record() {
 /// takes a record of its own, and each record delivers.
 #[test]
 fn a_repeated_token_takes_a_record_of_its_own() {
-    let mut slots = Slots::new(2);
+    let mut slots = Slots::new(2, Hold::Off);
     let first = state(&mut slots).accept(5).unwrap();
     let second = state(&mut slots).accept(5).unwrap();
     assert_ne!(first, second);
@@ -110,7 +110,7 @@ fn negative_control_a_delivery_that_ignores_certification_hands_over_held_termin
 /// first, once each, in picks bounded by the sink's room.
 fn certified_terminals_deliver_oldest_first_and_once(delivery: Delivery) {
     let drain = |slots: &mut Slots, limit| drain_by(slots, limit, delivery);
-    let mut slots = Slots::new(4);
+    let mut slots = Slots::new(4, Hold::Off);
     let indices: Vec<u32> = (0..4)
         .map(|token| state(&mut slots).accept(100 + token).unwrap())
         .collect();
@@ -142,7 +142,7 @@ fn certified_terminals_deliver_oldest_first_and_once(delivery: Delivery) {
 
 #[test]
 fn stray_and_empty_completions_change_no_record() {
-    let mut slots = Slots::new(2);
+    let mut slots = Slots::new(2, Hold::Off);
     let index = state(&mut slots).accept(7).unwrap();
     callback(&slots, 1, Some(0));
     callback(&slots, index, None);
@@ -161,7 +161,7 @@ fn stray_and_empty_completions_change_no_record() {
 
 #[test]
 fn a_proven_stop_discards_held_terminals_and_frees_every_record() {
-    let mut slots = Slots::new(3);
+    let mut slots = Slots::new(3, Hold::Off);
     let index = state(&mut slots).accept(1).unwrap();
     let _ = state(&mut slots).accept(2).unwrap();
     callback(&slots, index, Some(0x0002));
@@ -178,7 +178,7 @@ fn a_proven_stop_discards_held_terminals_and_frees_every_record() {
 #[test]
 fn staging_keeps_the_first_event_any_staged_status_word_shows() {
     for raw in 0..=u16::MAX {
-        let mut slots = Slots::new(2);
+        let mut slots = Slots::new(2, Hold::Off);
         let first = state(&mut slots).accept(1).unwrap();
         let second = state(&mut slots).accept(2).unwrap();
         callback(&slots, first, Some(raw));
@@ -200,7 +200,7 @@ fn staging_keeps_the_first_event_any_staged_status_word_shows() {
 #[test]
 fn seeded_histories_match_a_fifo_model() {
     const DEPTH: u32 = 5;
-    let mut slots = Slots::new(DEPTH);
+    let mut slots = Slots::new(DEPTH, Hold::Off);
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = || {
         seed ^= seed << 13;
@@ -250,7 +250,7 @@ fn seeded_histories_match_a_fifo_model() {
 
 #[test]
 fn the_timeout_callback_changes_only_its_counters() {
-    let mut slots = Slots::new(2);
+    let mut slots = Slots::new(2, Hold::Off);
     let index = state(&mut slots).accept(5).unwrap();
     callback(&slots, index, Some(0));
     let qpair = std::ptr::without_provenance_mut::<sys::spdk_nvme_qpair>(0x1000);
@@ -278,7 +278,7 @@ fn the_timeout_callback_changes_only_its_counters() {
 /// code holds no pointer.
 #[test]
 fn a_record_goes_from_accept_to_free_through_its_callback_pointers() {
-    let mut slots = Slots::new(2);
+    let mut slots = Slots::new(2, Hold::Off);
     let first = state(&mut slots).accept(40).unwrap();
     let second = state(&mut slots).accept(41).unwrap();
     // Native code keeps these across the owner's moves.
@@ -334,7 +334,7 @@ fn a_record_goes_from_accept_to_free_through_its_callback_pointers() {
 #[cfg(miri)]
 #[test]
 fn negative_control_a_callback_after_the_free_reads_freed_memory() {
-    let mut slots = Slots::new(1);
+    let mut slots = Slots::new(1, Hold::Off);
     let index = state(&mut slots).accept(1).unwrap();
     let context = slots.context(index);
     free(slots);
@@ -350,7 +350,7 @@ fn negative_control_a_callback_after_the_free_reads_freed_memory() {
 #[cfg(miri)]
 #[test]
 fn negative_control_a_retained_staging_reference_outlives_a_callback() {
-    let mut slots = Slots::new(1);
+    let mut slots = Slots::new(1, Hold::Off);
     let index = state(&mut slots).accept(1).unwrap();
     let retained: *mut Staging = state(&mut slots);
     // SAFETY: deliberately violated: the reference stays live across the callback below.

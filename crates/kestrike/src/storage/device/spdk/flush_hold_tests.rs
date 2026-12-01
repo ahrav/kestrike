@@ -1,0 +1,731 @@
+//! These cases exercise both settings of the scripted driver's hold on write terminals behind a Flush.
+
+use std::ptr::NonNull;
+
+use super::super::super::ledger::EngineBudget;
+use super::super::acceptance::assume_supplies;
+use super::super::disk::{
+    CommandToken, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason, SubmitRefusal,
+};
+use super::super::geometry::DeviceRange;
+use super::super::status::{ControllerEvent, DeviceStatus};
+use super::super::{CommandTable, PoolKind, QuiesceProgress, Quiesced, TableError, Terminal};
+use super::attach_tests::{CONFIG, own};
+use super::disk::{SpdkAttachError, SpdkDisk, hold_behind_flush};
+use super::disk_tests::{ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls};
+use super::limits::LimitsError;
+use super::outstanding_tests::arena;
+use super::staging::Hold;
+use super::{Live, recorded_attach};
+use crate::bind::DeviceKind;
+use crate::bind::authority_tests::Setup;
+use crate::native::{ArenaRegistration, Environment, registration_tests};
+use crate::storage::ReservationLimits;
+
+const CD02: (u16, u16) = (0x1d0f, 0xcd02);
+const EBS: usize = 0;
+const NVME_CD01: usize = 1;
+const HDD_CD02: usize = 2;
+const HDD_8061: usize = 3;
+const LEN: u32 = 4096;
+const INTERNAL_ERROR: u16 = 0x0006 << 1;
+
+fn setup(row: usize, bdf: &str, entries: u32) -> Setup {
+    let setup = recorded_attach(row, Live::Recorded, bdf);
+    SCRIPT.with_borrow_mut(|script| {
+        let facts = script
+            .facts
+            .as_mut()
+            .expect("the recorded row scripts its facts");
+        facts.max_queue_size = entries;
+    });
+    setup
+}
+
+fn attach<'l>(
+    setup: &'l Setup,
+    registration: &mut ArenaRegistration<'_>,
+) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
+    SpdkDisk::<Scripted>::attach_without_authority(
+        setup.host(),
+        &setup.lock,
+        registration,
+        CONFIG,
+        own(),
+        ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+}
+
+struct Page(Box<[u8; 4096]>);
+
+impl Page {
+    fn new() -> Self {
+        Self(Box::new([0; 4096]))
+    }
+
+    fn memory(&mut self) -> DmaRange {
+        DmaRange::new(NonNull::from(&mut *self.0).cast(), 0, LEN)
+    }
+}
+
+fn device(block: u64) -> DeviceRange {
+    DeviceRange::new(block * u64::from(LEN), LEN).unwrap()
+}
+
+fn write(disk: &mut SpdkDisk<'_, Scripted>, page: &mut Page, token: u64) -> usize {
+    // SAFETY: the scripted native layer never touches the page.
+    unsafe { disk.submit_write(CommandToken::from_raw(token), device(token), page.memory()) }
+        .unwrap();
+    SCRIPT.with_borrow(|script| script.submits.len() - 1)
+}
+
+fn read(disk: &mut SpdkDisk<'_, Scripted>, page: &mut Page, token: u64) {
+    try_read(disk, page, token).unwrap();
+}
+
+fn try_read(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    page: &mut Page,
+    token: u64,
+) -> Result<(), SubmitRefusal> {
+    // SAFETY: the scripted native layer never touches the page.
+    unsafe { disk.submit_read(CommandToken::from_raw(token), device(token), page.memory()) }
+}
+
+fn pick(disk: &mut SpdkDisk<'_, Scripted>) -> Vec<(u64, u16)> {
+    let mut out = Vec::with_capacity(8);
+    disk.pick_completions(&mut CompletionSink::new(&mut out, 8));
+    out.iter()
+        .map(|completion| match completion.status {
+            DeviceStatus::Nvme(raw) => (completion.token.raw(), raw),
+            other => panic!("the driver passes NVMe status raw: {other:?}"),
+        })
+        .collect()
+}
+
+fn stop(disk: &mut SpdkDisk<'_, Scripted>, mut registration: ArenaRegistration<'_>) {
+    assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    registration
+        .device_stopped(disk.stop_proof().unwrap())
+        .unwrap();
+    assert!(disk.detach(&registration_tests::undone(registration)));
+}
+
+fn hold(disk: &mut SpdkDisk<'_, Scripted>) -> Hold {
+    disk.with_staging(|staging| staging.hold())
+}
+
+fn flushes() -> usize {
+    calls().iter().filter(|&&call| call == Call::Flush).count()
+}
+
+fn finishing(counts: &[usize]) {
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(counts));
+}
+
+/// The script log must show that the driver submitted a Flush after staging the write terminal for `submission` and
+/// that the Flush completed successfully after that staging.
+fn behind_a_covering_flush(submission: usize) -> Result<(), &'static str> {
+    let log = calls();
+    let submitted = (log.iter().enumerate())
+        .filter(|&(_, &call)| call == Call::Flush)
+        .map(|(at, _)| at);
+    SCRIPT.with_borrow(|script| {
+        let staged =
+            |index: usize| (script.origins.iter()).find(|origin| origin.submission == Some(index));
+        let written = staged(submission)
+            .expect("a delivered write has a callback")
+            .call;
+        let completed: Vec<usize> = (script.submits.iter().enumerate())
+            .filter(|(_, submit)| submit.call == Call::Flush)
+            .zip(submitted)
+            .filter(|((_, submit), _)| submit.rc == 0)
+            .filter_map(|((index, _), at)| {
+                let done = staged(index).filter(|origin| origin.status == Some(0))?;
+                (done.call > written).then_some(at)
+            })
+            .collect();
+        if completed.iter().any(|&at| at > written) {
+            Ok(())
+        } else if completed.is_empty() {
+            Err("no written terminal before a Flush completes")
+        } else {
+            Err("a Flush covers only the write terminals staged before its submit")
+        }
+    })
+}
+
+/// `Plant` selects which violation of the hold the test injects between picks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plant {
+    Nothing,
+    /// Before each pick, `DeliverAhead` certifies held terminals so the pick can deliver a write before its Flush
+    /// completes.
+    DeliverAhead,
+    /// After the second write's terminal is staged, `CoverLater` widens the outstanding Flush's cover to include it.
+    CoverLater,
+}
+
+/// The second write completes between the first Flush's submit and its completion, so it must wait for the second
+/// Flush.
+fn written_only_behind_a_covering_flush(bdf: &str, plant: Plant) {
+    let setup = setup(HDD_CD02, bdf, 256);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let _hold = hold_behind_flush(DeviceKind::Hdd, CD02);
+    let _supplies = assume_supplies(DeviceKind::Hdd);
+    let mut disk = attach(&setup, &mut registration).unwrap();
+    assert_eq!(hold(&mut disk), Hold::BehindFlush);
+    let mut page = Page::new();
+    disk.mark_verified(page.memory());
+    let writes = [
+        write(&mut disk, &mut page, 1),
+        write(&mut disk, &mut page, 2),
+    ];
+    finishing(&[1, 1, 1, 1]);
+    let mut delivered = Vec::new();
+    for turn in 0..4 {
+        if plant == Plant::DeliverAhead {
+            disk.with_staging(|staging| staging.certify_held());
+        }
+        let out = pick(&mut disk);
+        for &(token, status) in &out {
+            assert_eq!(status, 0, "turn {turn}");
+            behind_a_covering_flush(writes[token as usize - 1])
+                .unwrap_or_else(|broken| panic!("{broken}"));
+        }
+        delivered.push(out);
+        if turn == 1 && plant == Plant::CoverLater {
+            disk.with_staging(|staging| staging.cover_staged());
+        }
+    }
+    assert_eq!(
+        delivered,
+        [vec![], vec![], vec![(1, 0)], vec![(2, 0)]],
+        "the write staged while the first Flush was outstanding is held for the second"
+    );
+    assert_eq!(flushes(), 2);
+    stop(&mut disk, registration);
+}
+
+#[test]
+fn a_written_terminal_is_delivered_only_behind_a_flush_submitted_after_its_staging() {
+    written_only_behind_a_covering_flush("0000:c2:00.1", Plant::Nothing);
+}
+
+#[test]
+#[should_panic(expected = "no written terminal before a Flush completes")]
+fn negative_control_a_delivery_ahead_of_the_flush_hands_over_a_held_write() {
+    written_only_behind_a_covering_flush("0000:c2:00.2", Plant::DeliverAhead);
+}
+
+#[test]
+#[should_panic(expected = "a Flush covers only the write terminals staged before its submit")]
+fn negative_control_a_cover_that_takes_a_later_write_releases_it_early() {
+    written_only_behind_a_covering_flush("0000:c2:00.3", Plant::CoverLater);
+}
+
+fn attached(
+    row: usize,
+    bdf: &str,
+    entries: u32,
+    holding: bool,
+    case: impl FnOnce(&mut SpdkDisk<'_, Scripted>, &mut Page),
+) {
+    let setup = setup(row, bdf, entries);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let _hold = holding.then(|| hold_behind_flush(DeviceKind::Hdd, CD02));
+    let kind = [
+        DeviceKind::Ebs,
+        DeviceKind::Nvme,
+        DeviceKind::Hdd,
+        DeviceKind::Hdd,
+    ][row];
+    let _supplies = (row != EBS).then(|| assume_supplies(kind));
+    let mut disk = attach(&setup, &mut registration).unwrap();
+    let expected = if holding && row == HDD_CD02 {
+        Hold::BehindFlush
+    } else {
+        Hold::Off
+    };
+    assert_eq!(hold(&mut disk), expected);
+    let mut page = Page::new();
+    disk.mark_verified(page.memory());
+    case(&mut disk, &mut page);
+    stop(&mut disk, registration);
+}
+
+fn holding(bdf: &str, case: impl FnOnce(&mut SpdkDisk<'_, Scripted>, &mut Page)) {
+    attached(HDD_CD02, bdf, 256, true, case);
+}
+
+fn calls_since(mark: usize) -> Vec<Call> {
+    calls().split_off(mark)
+}
+
+#[test]
+fn the_pick_submits_a_flush_on_the_attached_namespace_before_its_poll_once_a_write_is_held() {
+    holding("0000:c2:01.0", |disk, page| {
+        let written = write(disk, page, 1);
+        assert_eq!(pick(disk), [], "a held write waits for its Flush");
+        let mark = calls().len();
+        assert_eq!(pick(disk), [(1, 0)]);
+        assert_eq!(
+            calls_since(mark),
+            [Call::Flush, Call::Failed, Call::Poll, Call::Failed],
+            "the Flush goes through the guard of the driver's other submits, ahead of the poll"
+        );
+        SCRIPT.with_borrow(|script| {
+            let flush = script
+                .submits
+                .iter()
+                .find(|submit| submit.call == Call::Flush);
+            let flush = flush.expect("one Flush submitted");
+            let write = script.submits[written];
+            assert_eq!((flush.ns, flush.qpair), (write.ns, write.qpair));
+            assert_eq!((flush.lba, flush.count, flush.payload), (0, 0, 0));
+        });
+    });
+}
+
+#[test]
+fn a_flush_refused_for_want_of_a_request_leaves_the_writes_held_and_the_next_pick_submits_again() {
+    holding("0000:c2:01.1", |disk, page| {
+        write(disk, page, 1);
+        assert_eq!(pick(disk), []);
+        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+        assert_eq!(pick(disk), [], "the refused Flush releases nothing");
+        assert_eq!(disk.controller_event(), None);
+        assert_eq!(pick(disk), [(1, 0)], "the next pick submits again");
+        assert_eq!(flushes(), 2);
+    });
+}
+
+#[test]
+fn a_flush_refused_on_a_failed_queue_pair_or_with_another_result_turns_the_driver_gone() {
+    for (rc, bdf) in [
+        (-libc::ENXIO, "0000:c2:01.2"),
+        (-libc::EINVAL, "0000:c2:01.3"),
+    ] {
+        holding(bdf, |disk, page| {
+            write(disk, page, 1);
+            assert_eq!(pick(disk), []);
+            SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(rc));
+            assert_eq!(pick(disk), [], "{rc}");
+            assert_eq!(pick(disk), [], "{rc}: a gone driver delivers no held write");
+            let refused = try_read(disk, page, 2);
+            assert_eq!(
+                refused.map_err(|refusal| (refusal.reason, refusal.code)),
+                Err((RefusalReason::DeviceGone, Some(-rc))),
+                "{rc}"
+            );
+            assert_eq!(flushes(), 1, "{rc}");
+        });
+    }
+}
+
+#[test]
+fn a_failed_flush_fails_each_write_it_covers_with_its_status_and_leaves_the_driver_attached() {
+    holding("0000:c2:01.4", |disk, page| {
+        write(disk, page, 1);
+        write(disk, page, 2);
+        assert_eq!(pick(disk), []);
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(INTERNAL_ERROR));
+        assert_eq!(
+            pick(disk),
+            [(1, INTERNAL_ERROR), (2, INTERNAL_ERROR)],
+            "each covered write carries the status the device gave its Flush"
+        );
+        assert_eq!(disk.controller_event(), None);
+        write(disk, page, 3);
+        assert_eq!(pick(disk), []);
+        assert_eq!(
+            pick(disk),
+            [(3, 0)],
+            "the driver stays attached and serving"
+        );
+    });
+}
+
+#[test]
+fn an_aborted_flush_ends_the_incarnation_and_delivers_its_writes_failed() {
+    holding("0000:c2:01.5", |disk, page| {
+        write(disk, page, 1);
+        assert_eq!(pick(disk), []);
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(ABORTED_BY_REQUEST));
+        assert_eq!(pick(disk), [(1, ABORTED_BY_REQUEST)]);
+        assert_eq!(disk.controller_event(), Some(ControllerEvent::Abort));
+        assert_eq!(
+            try_read(disk, page, 2).map_err(|refusal| refusal.reason),
+            Err(RefusalReason::DeviceGone)
+        );
+    });
+}
+
+#[test]
+fn a_flush_staged_in_a_poll_that_does_not_certify_releases_nothing_and_turns_the_driver_gone() {
+    for (failing, bdf) in [(true, "0000:c2:01.6"), (false, "0000:c2:01.7")] {
+        holding(bdf, |disk, page| {
+            write(disk, page, 1);
+            assert_eq!(pick(disk), []);
+            SCRIPT.with_borrow_mut(|script| {
+                if failing {
+                    script.poll.push_back((-libc::ENXIO, true));
+                } else {
+                    script.failed.extend([false, true]);
+                }
+            });
+            assert_eq!(pick(disk), []);
+            assert_eq!(pick(disk), [], "a gone driver delivers no held write");
+            let staged = SCRIPT.with_borrow(|script| {
+                (script.origins.iter())
+                    .any(|origin| origin.inside == Call::Poll && origin.submission == Some(1))
+            });
+            assert!(staged, "the Flush's terminal was staged in the poll");
+            assert_eq!(
+                try_read(disk, page, 2).map_err(|refusal| refusal.reason),
+                Err(RefusalReason::DeviceGone)
+            );
+        });
+    }
+}
+
+#[test]
+fn a_flush_staged_inside_its_submit_turns_the_driver_gone() {
+    holding("0000:c2:02.0", |disk, page| {
+        write(disk, page, 1);
+        assert_eq!(pick(disk), []);
+        SCRIPT.with_borrow_mut(|script| script.submit_inline = true);
+        assert_eq!(pick(disk), []);
+        SCRIPT.with_borrow_mut(|script| script.submit_inline = false);
+        assert_eq!(pick(disk), []);
+        assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+        assert_eq!(flushes(), 1);
+    });
+}
+
+#[test]
+fn a_flush_that_never_completes_keeps_its_writes_held_on_a_running_driver() {
+    holding("0000:c2:02.1", |disk, page| {
+        write(disk, page, 1);
+        finishing(&[1, 0, 0, 0, 0]);
+        for _ in 0..5 {
+            assert_eq!(pick(disk), []);
+        }
+        assert_eq!(flushes(), 1, "one Flush outstanding at most");
+        assert_eq!(disk.controller_event(), None);
+        read(disk, page, 2);
+    });
+}
+
+#[test]
+fn a_completion_on_the_flush_record_with_no_flush_outstanding_is_a_stray() {
+    holding("0000:c2:02.2", |disk, page| {
+        write(disk, page, 1);
+        assert_eq!(pick(disk), []);
+        assert_eq!(pick(disk), [(1, 0)]);
+        let flush = SCRIPT.with_borrow(|script| {
+            (script.submits.iter()).position(|submit| submit.call == Call::Flush)
+        });
+        SCRIPT.with_borrow_mut(|script| script.replay.push_back((flush.unwrap(), Some(0))));
+        read(disk, page, 2);
+        assert_eq!(pick(disk), [(2, 0)]);
+        assert_eq!(disk.witness().strays, 1);
+        assert_eq!(disk.controller_event(), None);
+    });
+}
+
+#[test]
+fn a_read_and_a_failed_write_staged_behind_a_held_write_wait_for_its_flush_in_order() {
+    holding("0000:c2:02.3", |disk, page| {
+        write(disk, page, 1);
+        read(disk, page, 2);
+        write(disk, page, 3);
+        SCRIPT.with_borrow_mut(|script| script.status.extend([0, 0, INTERNAL_ERROR]));
+        assert_eq!(
+            pick(disk),
+            [],
+            "everything behind the held write waits with it"
+        );
+        assert_eq!(pick(disk), [(1, 0), (2, 0), (3, INTERNAL_ERROR)]);
+        assert_eq!(flushes(), 1);
+    });
+}
+
+#[test]
+fn a_failed_write_is_never_held() {
+    holding("0000:c2:02.4", |disk, page| {
+        write(disk, page, 1);
+        read(disk, page, 2);
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(INTERNAL_ERROR));
+        assert_eq!(pick(disk), [(1, INTERNAL_ERROR), (2, 0)]);
+        assert_eq!(pick(disk), []);
+        assert_eq!(flushes(), 0);
+    });
+}
+
+fn table_case(
+    bdf: &str,
+    case: impl for<'a> FnOnce(
+        &mut CommandTable<'a, SpdkDisk<'a, Scripted>>,
+        &'a super::super::BufferArena<super::super::super::test_platform::TestPlatform>,
+    ),
+) {
+    let setup = setup(HDD_CD02, bdf, 256);
+    let env = Environment::detached();
+    let arena = arena();
+    let mut registration = registration_tests::ready(&env, &arena);
+    let _hold = hold_behind_flush(DeviceKind::Hdd, CD02);
+    let _supplies = assume_supplies(DeviceKind::Hdd);
+    let mut disk = attach(&setup, &mut registration).unwrap();
+    assert_eq!(hold(&mut disk), Hold::BehindFlush);
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(LEN).unwrap());
+    drop(probe);
+    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    case(&mut table, &arena);
+}
+
+#[test]
+fn the_table_builds_no_written_terminal_before_the_covering_flush() {
+    table_case("0000:c2:03.0", |table, arena| {
+        let mut submissions = Vec::new();
+        for block in 0..2 {
+            let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            let token = table.submit_write(buffer, device(block)).unwrap();
+            submissions.push((token, SCRIPT.with_borrow(|script| script.submits.len() - 1)));
+        }
+        finishing(&[1, 1, 1, 1, 1, 1]);
+        let mut written = Vec::new();
+        for _ in 0..6 {
+            let mut out = Vec::with_capacity(8);
+            table.poll(&mut out);
+            for terminal in out {
+                let Terminal::Written { token, .. } = terminal else {
+                    panic!("{terminal:?}");
+                };
+                let (_, submission) = submissions.iter().find(|(held, _)| *held == token).unwrap();
+                behind_a_covering_flush(*submission).unwrap_or_else(|broken| panic!("{broken}"));
+                written.push(token);
+            }
+        }
+        assert_eq!(
+            written,
+            submissions
+                .iter()
+                .map(|(token, _)| *token)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(flushes(), 2);
+    });
+}
+
+#[test]
+fn a_stop_delivers_no_held_write_and_the_table_ends_it_and_those_behind_it_quiesced() {
+    for (gone, bdf) in [(false, "0000:c2:03.1"), (true, "0000:c2:03.2")] {
+        table_case(bdf, |table, arena| {
+            let held = table
+                .submit_write(arena.acquire(PoolKind::ReceiveWrite).unwrap(), device(0))
+                .unwrap();
+            let behind = table
+                .submit_read(arena.acquire(PoolKind::ReadResponse).unwrap(), device(1))
+                .unwrap();
+            let failed = table
+                .submit_write(arena.acquire(PoolKind::ReceiveWrite).unwrap(), device(2))
+                .unwrap();
+            SCRIPT.with_borrow_mut(|script| {
+                script.status.extend([0, 0, INTERNAL_ERROR]);
+                script.finished.extend([3, 0, 0, 0]);
+            });
+            let mut out = Vec::with_capacity(8);
+            table.poll(&mut out);
+            assert!(out.is_empty(), "{out:?}");
+            if gone {
+                SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+            }
+            assert!(matches!(
+                table.quiesce(&mut out),
+                QuiesceProgress::Draining { outstanding: 3 }
+            ));
+            assert!(out.is_empty(), "{out:?}");
+            let before = flushes();
+            assert_eq!(
+                table.quiesce(&mut out),
+                QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+            );
+            assert_eq!(flushes(), before, "a stopping driver submits no Flush");
+            let mut ended: Vec<_> = out
+                .iter()
+                .map(|terminal| match terminal {
+                    Terminal::Quiesced { token, .. } => *token,
+                    other => panic!("{other:?}"),
+                })
+                .collect();
+            ended.sort_unstable_by_key(|token| token.raw());
+            let mut expected = [held, behind, failed];
+            expected.sort_unstable_by_key(|token| token.raw());
+            assert_eq!(ended, expected);
+        });
+    }
+}
+
+#[test]
+fn a_holding_driver_keeps_one_tracker_and_one_request_for_the_flush() {
+    let facts = super::disk_tests::facts();
+    let off = facts.limits(8, Hold::Off).unwrap();
+    let on = facts.limits(8, Hold::BehindFlush).unwrap();
+    assert_eq!(
+        (off.depth, on.depth),
+        (8, 8),
+        "ample trackers keep the requested depth"
+    );
+    assert_eq!(on.io_queue_requests, off.io_queue_requests + 1);
+    let eight_trackers = super::limits::NamespaceFacts {
+        max_queue_size: 10,
+        ..facts
+    };
+    assert_eq!(eight_trackers.limits(8, Hold::Off).unwrap().depth, 8);
+    assert_eq!(
+        eight_trackers.limits(8, Hold::BehindFlush).unwrap().depth,
+        7
+    );
+    let split = super::limits::NamespaceFacts {
+        max_queue_size: 10,
+        boundary: 256,
+        ..facts
+    };
+    let (off, on) = (
+        split.limits(8, Hold::Off).unwrap(),
+        split.limits(8, Hold::BehindFlush).unwrap(),
+    );
+    assert_eq!(
+        (off.depth, on.depth),
+        (4, 3),
+        "a split command takes two trackers"
+    );
+    assert_eq!((off.io_queue_requests, on.io_queue_requests), (12, 10));
+    let one_tracker = super::limits::NamespaceFacts {
+        max_queue_size: 2,
+        ..facts
+    };
+    assert_eq!(one_tracker.limits(8, Hold::Off).unwrap().depth, 1);
+    assert_eq!(
+        one_tracker.limits(8, Hold::BehindFlush),
+        Err(LimitsError::Depth)
+    );
+}
+
+#[test]
+fn a_holding_attach_that_leaves_no_command_is_refused_with_the_depth_refusal() {
+    let setup = setup(HDD_CD02, "0000:c2:04.0", 2);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let _hold = hold_behind_flush(DeviceKind::Hdd, CD02);
+    let _supplies = assume_supplies(DeviceKind::Hdd);
+    assert_eq!(
+        attach(&setup, &mut registration).err(),
+        Some(SpdkAttachError::Limits(LimitsError::Depth))
+    );
+    assert!(!calls().contains(&Call::AllocQpair));
+}
+
+#[test]
+fn every_record_accepted_at_the_smallest_depth_still_submits_the_flush() {
+    attached(HDD_CD02, "0000:c2:04.1", 3, true, |disk, page| {
+        assert_eq!(disk.geometry().queue_depth, 1);
+        write(disk, page, 1);
+        assert_eq!(
+            try_read(disk, page, 2).map_err(|refusal| refusal.reason),
+            Err(RefusalReason::QueueFull)
+        );
+        assert_eq!(pick(disk), []);
+        assert_eq!(disk.witness().accepted, 1, "every record is accepted");
+        assert_eq!(pick(disk), [(1, 0)]);
+        assert_eq!(flushes(), 1);
+    });
+    attached(HDD_CD02, "0000:c2:04.2", 256, true, |disk, page| {
+        let depth = disk.geometry().queue_depth;
+        assert_eq!(depth, CONFIG.queue_depth);
+        for token in 0..u64::from(depth) {
+            write(disk, page, token + 1);
+        }
+        assert_eq!(pick(disk), []);
+        assert_eq!(disk.witness().accepted, depth as usize);
+        let out = pick(disk);
+        assert_eq!(out.len(), depth as usize);
+        assert_eq!(flushes(), 1);
+    });
+}
+
+#[test]
+fn a_table_built_at_the_depth_before_the_kept_tracker_is_refused() {
+    for (holding, bdf, depth) in [(false, "0000:c2:04.3", 8), (true, "0000:c2:04.4", 7)] {
+        let setup = setup(HDD_CD02, bdf, 10);
+        let env = Environment::detached();
+        let arena = arena();
+        let mut registration = registration_tests::ready(&env, &arena);
+        let _hold = holding.then(|| hold_behind_flush(DeviceKind::Hdd, CD02));
+        let _supplies = assume_supplies(DeviceKind::Hdd);
+        let disk = attach(&setup, &mut registration).unwrap();
+        assert_eq!(disk.geometry().queue_depth, depth);
+        let built = CommandTable::new(disk, &arena, 8, &mut EngineBudget::new(usize::MAX));
+        match built {
+            Ok(_) => assert!(
+                !holding,
+                "a holding driver of depth 7 takes no table of depth 8"
+            ),
+            Err((error, _)) => {
+                assert!(holding, "{error:?}");
+                assert_eq!(
+                    error,
+                    TableError::DepthExceedsDevice {
+                        depth: 8,
+                        queue_depth: 7
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn with_the_hold_off_no_attach_submits_a_flush() {
+    let rows = [
+        (EBS, "0000:c2:05.0", false),
+        (NVME_CD01, "0000:c2:05.1", false),
+        (HDD_8061, "0000:c2:05.2", true),
+        (HDD_CD02, "0000:c2:05.3", false),
+    ];
+    for (row, bdf, holding) in rows {
+        attached(row, bdf, 256, holding, |disk, page| {
+            write(disk, page, 1);
+            read(disk, page, 2);
+            assert_eq!(pick(disk), [(1, 0), (2, 0)], "row {row}");
+            write(disk, page, 3);
+            assert_eq!(pick(disk), [(3, 0)], "row {row}");
+            assert_eq!(flushes(), 0, "row {row}");
+        });
+    }
+}
+
+#[test]
+fn a_setter_that_replaces_the_facts_or_the_record_leaves_the_hold_the_attach_fixed() {
+    holding("0000:c2:05.4", |disk, _| {
+        let facts = disk.attach_facts().unwrap().clone();
+        let record = disk.acceptance().clone();
+        disk.set_facts(facts);
+        disk.set_acceptance(record);
+        assert_eq!(hold(disk), Hold::BehindFlush);
+    });
+    let mut scripted =
+        SpdkDisk::<Scripted>::scripted("scripted:hold-off", super::disk_tests::limits(2));
+    assert_eq!(
+        hold(&mut scripted),
+        Hold::Off,
+        "a driver built past the attach holds nothing"
+    );
+}

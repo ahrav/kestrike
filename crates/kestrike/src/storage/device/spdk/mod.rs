@@ -37,6 +37,8 @@
 //!   Requested or SQ Deletion status turns the driver gone, records the first
 //!   such event for `controller_event`, and holds later terminals until a
 //!   proven stop.
+//!   A completed write on a holding driver stays staged until the Flush
+//!   submitted behind it completes, and the pick then delivers it.
 //! - Quiesce refuses new work, starts the controller disable, and returns
 //!   `Stopped` only after valid register reads show CC.EN = 0 and
 //!   CSTS.RDY = 0; only then does it free the qpair and discard every staged
@@ -70,6 +72,8 @@ mod deposition_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
+#[cfg(test)]
+mod flush_hold_tests;
 #[cfg(test)]
 mod hardware_tests;
 #[cfg(test)]

@@ -21,6 +21,7 @@ use super::checks::{IdentityPart, recorded_identity};
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts};
 use super::limits::{LimitsError, NamespaceFacts};
+use super::staging::Hold;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
 
@@ -2123,8 +2124,14 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
     };
     assert_eq!(
         (
-            odd_transfer.limits(CONFIG.queue_depth).unwrap().transfer,
-            short_queue.limits(CONFIG.queue_depth).unwrap().depth
+            odd_transfer
+                .limits(CONFIG.queue_depth, Hold::Off)
+                .unwrap()
+                .transfer,
+            short_queue
+                .limits(CONFIG.queue_depth, Hold::Off)
+                .unwrap()
+                .depth
         ),
         (128 << 10, 6),
         "premise: each effective limit is below its raw input"

@@ -45,7 +45,7 @@ use super::checks::{
 use super::connect::Inspected;
 use super::limits::{Limits, LimitsError};
 use super::native::{Native, Spdk};
-use super::staging::{self, Slots, Staging};
+use super::staging::{self, Hold, Slots, Staging};
 use super::statistics::{LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, parse};
 use crate::bind::{
     AttachAuthority, DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, OwnerLock,
@@ -614,6 +614,39 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     }
 }
 
+#[cfg(not(test))]
+const fn hold_at_attach(_: DeviceKind, _: (u16, u16), _: &IdentifyRaw) -> Hold {
+    Hold::Off
+}
+
+#[cfg(test)]
+fn hold_at_attach(kind: DeviceKind, pci: (u16, u16), raw: &IdentifyRaw) -> Hold {
+    let cached = super::super::identify::IdentifyFacts::decode(raw)
+        .is_ok_and(|facts| facts.volatile_write_cache.present);
+    if cached && HOLDING.get() == Some((kind, pci)) {
+        Hold::BehindFlush
+    } else {
+        Hold::Off
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HOLDING: std::cell::Cell<Option<(DeviceKind, (u16, u16))>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+#[must_use]
+pub(crate) fn hold_behind_flush(kind: DeviceKind, pci: (u16, u16)) -> impl Drop {
+    struct Holding(Option<(DeviceKind, (u16, u16))>);
+    impl Drop for Holding {
+        fn drop(&mut self) {
+            HOLDING.set(self.0);
+        }
+    }
+    Holding(HOLDING.replace(Some((kind, pci))))
+}
+
 /// `Checked` identifies which caller-supplied values must match the locked mappings before connection.
 #[derive(Clone, Copy)]
 enum Checked<'a> {
@@ -784,11 +817,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
+        let hold = hold_at_attach(kind, expected.pci, &raw);
         let mut qopts = sys::spdk_nvme_io_qpair_opts::default();
         // SAFETY: The active-list walk found `expected.nsid` on `ctrlr`, and `ns` points to that namespace. Only this thread polls `ctrlr`.
         let facts = unsafe { N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut qopts) };
         let limits = facts
-            .limits(config.queue_depth)
+            .limits(config.queue_depth, hold)
             .map_err(SpdkAttachError::Limits)?;
         let share_fits = reservation_limits.commands() < limits.depth
             && reservation_limits.report_bytes() <= limits.transfer;
@@ -847,7 +881,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
         let qpair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
         let qpair = NonNull::new(qpair).ok_or(SpdkAttachError::Qpair)?;
-        let slots = Slots::new(limits.depth);
+        let slots = Slots::new(limits.depth, hold);
         // SAFETY: the timeout argument stays allocated until detach, after which SPDK holds no pointer to it.
         unsafe {
             N::register_timeout(
@@ -961,6 +995,11 @@ impl<N: Native> SpdkDisk<'_, N> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_staging<T>(&mut self, reach: impl FnOnce(&mut Staging) -> T) -> T {
+        reach(self.staging())
+    }
+
     /// Makes the next quiesce that would read the registers run `stall` first.
     #[cfg(test)]
     pub(crate) fn stall_before_proof(&mut self, stall: impl FnOnce() + 'static) {
@@ -1057,7 +1096,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
             ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
             qpair: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_QPAIR)).unwrap(),
-            slots: Some(Slots::new(limits.depth)),
+            slots: Some(Slots::new(limits.depth, Hold::Off)),
             limits,
             reservation_limits: None,
             own: Some(Pair {
@@ -1284,11 +1323,11 @@ impl<N: Native> SpdkDisk<'_, N> {
     fn outside_poll(&mut self, call: impl FnOnce() -> i32) -> i32 {
         debug_assert_eq!(self.state, State::Running);
         debug_assert_eq!(self.staging().event, None);
-        let before = self.staging().staged();
+        let before = self.staging().stagings();
         let rc = call();
         // SAFETY: reads the controller's failure flag.
         let failed = unsafe { N::is_failed(self.ctrlr.as_ptr()) };
-        if failed || self.staging().staged() != before {
+        if failed || self.staging().stagings() != before {
             self.outside_event();
         }
         rc
@@ -1459,10 +1498,13 @@ impl<N: Native> SpdkDisk<'_, N> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         let limits = self.limits;
-        let index = self
-            .staging()
-            .accept(token.raw())
-            .ok_or(refusal(RefusalReason::QueueFull, None))?;
+        let staging = self.staging();
+        let index = if write {
+            staging.accept_write(token.raw())
+        } else {
+            staging.accept(token.raw())
+        }
+        .ok_or(refusal(RefusalReason::QueueFull, None))?;
         let (lba, count) = (
             device.start() >> limits.sector_shift,
             device.byte_len() >> limits.sector_shift,
@@ -1490,6 +1532,29 @@ impl<N: Native> SpdkDisk<'_, N> {
             self.failed(ControllerEvent::Reset, Some(-rc));
         }
         Err(refusal(reason, Some(-rc)))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn submit_flush(&mut self) {
+        let Some(index) = self.staging().accept_flush() else {
+            return;
+        };
+        let Some(slots) = &self.slots else {
+            unreachable!("slots live until the driver detaches")
+        };
+        let arg = slots.context(index);
+        let (ns, qpair) = (self.ns.as_ptr(), self.qpair.as_ptr());
+        // SAFETY: the Flush's context and the staging it reaches outlive the command, and the qpair is live and
+        // polled only on this thread.
+        let rc = self.outside_poll(|| unsafe { N::flush(ns, qpair, Some(staging::complete), arg) });
+        if rc == 0 {
+            return;
+        }
+        self.staging().refuse_flush();
+        if rc != -libc::ENOMEM {
+            self.failed(ControllerEvent::Reset, Some(-rc));
+        }
     }
 
     /// Delivers certified staged terminals, at most the sink's remaining room.
@@ -1544,6 +1609,9 @@ impl<N: Native> SpdkDisk<'_, N> {
 // qpair, and attach refuses a second driver on one controller; a submit that
 // unwinds after SPDK queued its command leaves it to the same disable proof,
 // and staging keeps its token, so later picks and quiesce run unchanged.
+// On a holding driver, `poll` delivers a write's terminal after the Flush
+// submitted behind that write completes. A write that a failed Flush covered
+// completes with the status the device produced for that Flush.
 unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     fn geometry(&self) -> DeviceGeometry {
         DeviceGeometry {
@@ -1740,8 +1808,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
     /// Delivers certified terminals, then, on a running driver with commands
     /// awaiting terminals and room left in the sink, polls the I/O qpair once
     /// with a limit no larger than that room or the depth. The poll rings the
-    /// submission doorbell for entries written since the last ring; a healthy
-    /// poll certifies every staged terminal and the pick delivers again. Each
+    /// submission doorbell for entries written since the last ring. Each
     /// delivery requires a certified terminal (`certified() > 0`).
     /// [`quiesce`](Disk::quiesce) and [`service`](Disk::service) handle the
     /// admin queue.
@@ -1752,7 +1819,11 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         if self.staging().certified() > 0 {
             self.deliver(sink);
         }
-        let waiting = self.staging().accepted() > self.staging().staged();
+        if sink.remaining() > 0 && self.state == State::Running && self.staging().wants_flush() {
+            self.submit_flush();
+        }
+        let staging = self.staging();
+        let waiting = staging.accepted() > staging.staged() || staging.flush_outstanding();
         if sink.remaining() > 0 && self.state == State::Running && waiting {
             let limit = u32::try_from(sink.remaining())
                 .unwrap_or(u32::MAX)

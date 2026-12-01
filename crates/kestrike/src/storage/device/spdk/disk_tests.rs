@@ -17,6 +17,7 @@ use super::super::status::DeviceStatus;
 use super::disk::{CanaryError, SpdkDisk, attached};
 use super::limits::{Limits, NamespaceFacts};
 use super::native::Native;
+use super::staging::Hold;
 use super::statistics::StatisticsFailure;
 use super::statistics_tests;
 use crate::failover::identity::Key;
@@ -52,11 +53,13 @@ pub(crate) enum Call {
     Detach,
     LogPage,
     GetFeature,
+    Flush,
 }
 
 /// One I/O-queue submit as the driver called it: the operation, the namespace, qpair and host pointer it passed, the sector address and count, the callback and its argument, and the result the script answered. A reservation command logs as a non-write with a zero sector range.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Submitted {
+    pub(super) call: Call,
     pub(super) write: bool,
     pub(super) ns: usize,
     pub(super) qpair: usize,
@@ -287,6 +290,7 @@ fn modeled(script: &Script) -> Option<usize> {
 
 /// Logs an I/O-queue submit, runs the reentrant callbacks the script asks for, and answers the scripted result. An accepted submission joins the queue, or under `submit_inline` runs its own callback first. A refused submission runs its own callback first under `refused_inline`. `report` holds the bytes an accepted reservation Report's callback finds in `payload`.
 fn submit(
+    call: Call,
     write: bool,
     (ns, qpair, payload): (
         *mut sys::spdk_nvme_ns,
@@ -297,10 +301,11 @@ fn submit(
     (callback, arg): (sys::spdk_nvme_cmd_cb, *mut c_void),
     report: Option<Vec<u8>>,
 ) -> i32 {
-    record(Call::Submit, qpair.addr());
+    record(call, qpair.addr());
     let (index, rc, reentry) = SCRIPT.with_borrow_mut(|script| {
         let rc = script.submit_rc.pop_front().unwrap_or(0);
         script.submits.push(Submitted {
+            call,
             write,
             ns: ns.addr(),
             qpair: qpair.addr(),
@@ -420,6 +425,7 @@ unsafe impl Native for Scripted {
                 .push((Call::Register, action, cptpl, 16, bytes))
         });
         submit(
+            Call::Submit,
             false,
             (ns, qpair, payload.cast()),
             (0, 0),
@@ -445,6 +451,7 @@ unsafe impl Native for Scripted {
             bytes
         });
         submit(
+            Call::Submit,
             false,
             (ns, qpair, payload),
             (0, 0),
@@ -470,6 +477,7 @@ unsafe impl Native for Scripted {
                 .push((Call::Acquire, action, rtype, 16, bytes))
         });
         submit(
+            Call::Submit,
             false,
             (ns, qpair, payload.cast()),
             (0, 0),
@@ -599,6 +607,7 @@ unsafe impl Native for Scripted {
             }
         });
         submit(
+            Call::Submit,
             false,
             (ns, qpair, payload),
             (lba, count),
@@ -635,9 +644,26 @@ unsafe impl Native for Scripted {
             }
         });
         submit(
+            Call::Submit,
             true,
             (ns, qpair, payload),
             (lba, count),
+            (callback, arg),
+            None,
+        )
+    }
+
+    unsafe fn flush(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32 {
+        submit(
+            Call::Flush,
+            false,
+            (ns, qpair, std::ptr::null_mut()),
+            (0, 0),
             (callback, arg),
             None,
         )
@@ -847,7 +873,7 @@ unsafe impl Native for Scripted {
 }
 
 pub(super) fn limits(depth: u32) -> Limits {
-    facts().limits(depth).unwrap()
+    facts().limits(depth, Hold::Off).unwrap()
 }
 
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
@@ -1362,7 +1388,7 @@ fn a_submit_admits_only_whole_sector_lengths_inside_the_limits() {
         sectors: 1 << 18,
         ..facts()
     }
-    .limits(2)
+    .limits(2, Hold::Off)
     .unwrap();
     assert_eq!((limits.sector_size, limits.sector_shift), (4096, 12));
     let mut disk = SpdkDisk::<Scripted>::scripted("scripted:sectors", limits);

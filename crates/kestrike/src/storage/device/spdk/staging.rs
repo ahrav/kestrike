@@ -27,6 +27,12 @@ use spdk_sys as sys;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hold {
+    Off,
+    BehindFlush,
+}
+
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the
 /// driver reaches it only between native calls and through [`Slots::staging`].
@@ -37,6 +43,12 @@ pub(crate) struct Staging {
     len: usize,
     certified: usize,
     free: Vec<u32>,
+    hold: Hold,
+    writes: Box<[bool]>,
+    flush: Record,
+    covered: usize,
+    released: usize,
+    stagings: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -64,7 +76,7 @@ pub(crate) struct Slots {
 
 impl Slots {
     /// Staging for `depth` accepted commands, with each record's stable callback context.
-    pub(crate) fn new(depth: u32) -> Self {
+    pub(crate) fn new(depth: u32, hold: Hold) -> Self {
         let staging = Staging {
             records: vec![Record::Free; depth as usize].into_boxed_slice(),
             fifo: vec![0; depth as usize].into_boxed_slice(),
@@ -72,13 +84,19 @@ impl Slots {
             len: 0,
             certified: 0,
             free: (0..depth).rev().collect(),
+            hold,
+            writes: vec![false; depth as usize].into_boxed_slice(),
+            flush: Record::Free,
+            covered: 0,
+            released: 0,
+            stagings: 0,
             strays: 0,
             timeouts: 0,
             last_timeout: None,
             event: None,
         };
         let cell = NonNull::from(Box::leak(Box::new(UnsafeCell::new(staging))));
-        let contexts: Box<[Context]> = (0..depth)
+        let contexts: Box<[Context]> = (0..depth + u32::from(hold == Hold::BehindFlush))
             .map(|index| Context {
                 staging: cell.as_ptr(),
                 index,
@@ -103,7 +121,6 @@ impl Slots {
 
     /// The completion callback argument for record `index`.
     pub(crate) fn context(&self, index: u32) -> *mut c_void {
-        // SAFETY: `index` is below the depth `new` built, and the contexts live until `free`.
         unsafe {
             (&raw const (*self.contexts.as_ptr())[index as usize])
                 .cast_mut()
@@ -144,7 +161,40 @@ impl Staging {
             "a free-list record holds no command"
         );
         self.records[index as usize] = Record::Accepted { token };
+        self.writes[index as usize] = false;
         Some(index)
+    }
+
+    pub(crate) fn accept_write(&mut self, token: u64) -> Option<u32> {
+        let index = self.accept(token)?;
+        self.writes[index as usize] = true;
+        Some(index)
+    }
+
+    pub(crate) fn accept_flush(&mut self) -> Option<u32> {
+        if !certify::takes(self.flush) {
+            return None;
+        }
+        self.flush = Record::Accepted { token: 0 };
+        self.covered = self.len;
+        Some(self.records.len() as u32)
+    }
+
+    pub(crate) fn refuse_flush(&mut self) {
+        self.flush = Record::Free;
+        self.covered = 0;
+    }
+
+    pub(crate) fn wants_flush(&self) -> bool {
+        certify::takes(self.flush) && self.certified < self.len && self.held(self.certified)
+    }
+
+    pub(crate) fn flush_outstanding(&self) -> bool {
+        matches!(self.flush, Record::Accepted { .. })
+    }
+
+    pub(crate) fn stagings(&self) -> u64 {
+        self.stagings
     }
 
     /// Returns a record whose submission the native layer refused.
@@ -155,6 +205,9 @@ impl Staging {
 
     /// Stages a terminal for `index`; called from the completion callback.
     fn stage(&mut self, index: u32, status: u16) {
+        if index as usize == self.records.len() {
+            return self.stage_flush(status);
+        }
         let Some(record) = self.records.get_mut(index as usize) else {
             self.strays += 1;
             return;
@@ -164,6 +217,7 @@ impl Staging {
             return;
         };
         *record = staged;
+        self.stagings = self.stagings.wrapping_add(1);
         if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
             self.note_event(status);
         }
@@ -173,6 +227,18 @@ impl Staging {
         }
         self.fifo[slot] = index;
         self.len += 1;
+    }
+
+    fn stage_flush(&mut self, status: u16) {
+        let Some(staged) = certify::stage(self.flush, status) else {
+            self.strays += 1;
+            return;
+        };
+        self.flush = staged;
+        self.stagings = self.stagings.wrapping_add(1);
+        if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
+            self.note_event(status);
+        }
     }
 
     #[cold]
@@ -193,9 +259,54 @@ impl Staging {
         self.certified
     }
 
-    /// Makes every staged terminal deliverable.
     pub(crate) fn certify(&mut self) {
-        self.certified = self.len;
+        if self.hold == Hold::Off {
+            self.certified = self.len;
+            return;
+        }
+        self.settle_flush();
+        let mut at = self.certified;
+        while at < self.len && !self.held(at) {
+            at += 1;
+        }
+        self.certified = at;
+    }
+
+    fn queued(&self, at: usize) -> usize {
+        let mut slot = self.head + at;
+        if slot >= self.fifo.len() {
+            slot -= self.fifo.len();
+        }
+        self.fifo[slot] as usize
+    }
+
+    fn held(&self, at: usize) -> bool {
+        let index = self.queued(at);
+        at >= self.released
+            && self.writes[index]
+            && certify::terminal(self.records[index]).is_some_and(|(_, status)| {
+                DeviceStatus::Nvme(status).classify(0) == Classification::Success
+            })
+    }
+
+    fn settle_flush(&mut self) {
+        let Some((_, status)) = certify::terminal(self.flush) else {
+            return;
+        };
+        if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
+            for at in 0..self.covered {
+                let index = self.queued(at);
+                if let Record::Staged { token, status: own } = self.records[index]
+                    && self.writes[index]
+                    && DeviceStatus::Nvme(own).classify(0) == Classification::Success
+                {
+                    self.records[index] = Record::Staged { token, status };
+                }
+            }
+        }
+        self.released = self.covered;
+        self.covered = 0;
+        self.flush = Record::Free;
     }
 
     /// Delivers at most `limit` certified terminals, oldest first, freeing their records.
@@ -207,6 +318,8 @@ impl Staging {
             self.head = (self.head + 1) % self.fifo.len();
             self.len -= 1;
             self.certified -= 1;
+            self.covered = self.covered.saturating_sub(1);
+            self.released = self.released.saturating_sub(1);
             if let Some((token, status)) = certify::terminal(self.records[index as usize]) {
                 push(token, status);
             }
@@ -219,9 +332,27 @@ impl Staging {
     /// Forgets every staged terminal and accepted record after a proven stop.
     pub(crate) fn discard(&mut self) {
         self.records.fill(Record::Free);
+        self.writes.fill(false);
         self.free.clear();
         self.free.extend((0..self.records.len() as u32).rev());
         (self.head, self.len, self.certified) = (0, 0, 0);
+        self.flush = Record::Free;
+        (self.covered, self.released) = (0, 0);
+    }
+}
+
+#[cfg(test)]
+impl Staging {
+    pub(crate) fn hold(&self) -> Hold {
+        self.hold
+    }
+
+    pub(crate) fn certify_held(&mut self) {
+        self.certified = self.len;
+    }
+
+    pub(crate) fn cover_staged(&mut self) {
+        self.covered = self.len;
     }
 }
 

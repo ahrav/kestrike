@@ -37,7 +37,7 @@ use super::disk_tests::{
 };
 use super::limits::{Limits, NamespaceFacts};
 use super::outstanding_tests::arena;
-use super::staging::{self, Slots};
+use super::staging::{self, Hold, Slots};
 use super::stop_tests::unproven_registers;
 use crate::native::Unregistered;
 
@@ -401,7 +401,7 @@ fn arguments_byte_range() {
             sectors: (1u64 << 30) / u64::from(sector),
             ..facts()
         };
-        let limits = namespace.limits(8).unwrap();
+        let limits = namespace.limits(8, Hold::Off).unwrap();
         let (capacity, transfer) = (limits.capacity, limits.transfer);
         assert_eq!(
             (capacity, transfer),
@@ -483,7 +483,7 @@ fn arguments_preflight_refusal() {
         sectors: (1u64 << 30) / 4096,
         ..facts()
     };
-    let limits = namespace.limits(1).unwrap();
+    let limits = namespace.limits(1, Hold::Off).unwrap();
     let (capacity, transfer) = (limits.capacity, limits.transfer);
     let mut rig = Rig::new(
         "preflight",
@@ -1708,7 +1708,7 @@ fn finality_queued_refused_after_reuse() {
 
 /// A completion callback with a null argument leaves the staging unchanged.
 fn finality_null_argument() {
-    let mut slots = Slots::new(2);
+    let mut slots = Slots::new(2, Hold::Off);
     // SAFETY: the reference ends before the callback below runs.
     unsafe { slots.staging() }.accept(3).unwrap();
     let cpl = spdk_sys::spdk_nvme_cpl::default();

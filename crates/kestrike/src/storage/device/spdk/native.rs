@@ -211,6 +211,19 @@ pub unsafe trait Native {
         arg: *mut c_void,
     ) -> i32;
 
+    /// `spdk_nvme_ns_cmd_flush`, through the crate's shim `spdk_sys_nvme_ns_cmd_flush`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must meet the safety requirements of `spdk_nvme_ns_cmd_flush` and keep `arg` alive for as long
+    /// as `callback` can access it.
+    unsafe fn flush(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32;
+
     /// `spdk_nvme_qpair_process_completions`.
     ///
     /// # Safety
@@ -494,6 +507,16 @@ unsafe impl Native for Spdk {
     ) -> i32 {
         // SAFETY: the caller meets the SPDK function's requirements.
         unsafe { sys::spdk_nvme_ns_cmd_write(ns, qpair, payload, lba, count, callback, arg, 0) }
+    }
+
+    unsafe fn flush(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+    ) -> i32 {
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe { sys::spdk_sys_nvme_ns_cmd_flush(ns, qpair, callback, arg) }
     }
 
     #[inline(always)]

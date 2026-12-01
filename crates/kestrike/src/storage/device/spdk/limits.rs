@@ -2,6 +2,7 @@
 //! I/O qpair's native capacity before any command is accepted.
 
 use super::super::config::IO_UNIT;
+use super::staging::Hold;
 
 /// Largest command the driver issues.
 pub(crate) const MAX_COMMAND: u32 = 256 << 10;
@@ -67,7 +68,7 @@ impl NamespaceFacts {
     /// # Errors
     ///
     /// In this order: `Inactive`, `Formatted`, `SectorSize`, `ZeroCapacity`, `Transfer`, `Depth`.
-    pub(crate) fn limits(&self, requested: u32) -> Result<Limits, LimitsError> {
+    pub(crate) fn limits(&self, requested: u32, hold: Hold) -> Result<Limits, LimitsError> {
         let unit = IO_UNIT as u32;
         if !self.active {
             return Err(LimitsError::Inactive);
@@ -105,7 +106,8 @@ impl NamespaceFacts {
             - (self.max_queue_size / 4)
                 .clamp(1, 128)
                 .min(self.max_queue_size);
-        let depth = requested.min(trackers / trackers_per);
+        let kept = u32::from(hold == Hold::BehindFlush);
+        let depth = requested.min(trackers.saturating_sub(kept) / trackers_per);
         if depth == 0 {
             return Err(LimitsError::Depth);
         }
@@ -116,7 +118,7 @@ impl NamespaceFacts {
             transfer,
             depth,
             io_queue_size: self.max_queue_size,
-            io_queue_requests: depth.saturating_mul(requests_per),
+            io_queue_requests: depth.saturating_mul(requests_per).saturating_add(kept),
         })
     }
 }
