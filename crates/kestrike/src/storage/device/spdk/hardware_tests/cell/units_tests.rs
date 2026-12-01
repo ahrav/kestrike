@@ -13,9 +13,9 @@ use super::owner::{OpenRecord, Opened};
 use super::owner_tests::Scratch;
 use super::state;
 use super::units::{
-    LISTING_BYTES, Live, OWNER_CASE, Stopped, TOOL_PATH, Units, Waited, awaited, census, drain_s,
-    ended, jobs_words, list_words, live_units, named, none_above, queued_units, ran, run_words,
-    stop_exit, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
+    LISTING_BYTES, Live, OWNER_CASE, Stopped, Systemd, TOOL_PATH, Units, Waited, awaited, census,
+    drain_s, ended, jobs_words, list_words, live_units, named, none_above, queued_units, ran,
+    run_words, stop_exit, stop_status, stop_timeout_ms, stop_words, system_tool, unit_name, waited,
 };
 
 #[derive(Default)]
@@ -558,6 +558,18 @@ made-run-1-4-7.service loaded failed failed seven
     assert_eq!(queued.len(), 1, "{queued:?}");
     assert_eq!(queued[0].unit, "made-run-1-4-3");
     assert_eq!(queued[0].state.as_deref(), Some("start waiting job"));
+}
+
+#[test]
+fn each_systemd_call_takes_a_fresh_window_of_the_limit() {
+    let units = Systemd::new(60);
+    let before = clock_us().unwrap();
+    let first = units.deadline().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    let second = units.deadline().unwrap();
+    assert!(first >= before + 60_000_000, "{first} {before}");
+    assert!(second >= first + 20_000, "{second} {first}");
+    assert!(Systemd::new(u64::MAX).deadline().is_err());
 }
 
 fn shell(script: &str) -> std::process::Command {

@@ -56,12 +56,6 @@ fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Option<u64> {
     clock()?.checked_add(limit_s.checked_mul(1_000_000)?)
 }
 
-/// Gives the unit manager's next calls a fresh window and returns its deadline.
-fn renewed<C: FnMut() -> Option<u64>>(units: &mut Systemd<C>, limit_s: u64) -> Result<u64, String> {
-    units.limit_us = window(&mut units.clock, limit_s).ok_or("the clock")?;
-    Ok(units.limit_us)
-}
-
 fn ruled(base: &Base) -> Result<(), String> {
     state_rule(&base.state, 0).map_err(|why| format!("{}: {why}", Reader::name("STATE")))
 }
@@ -366,11 +360,8 @@ fn start_command(var: Var<'_>) -> i32 {
     let Ok(executable) = std::env::current_exe() else {
         return failed("the test executable's path is unreadable");
     };
-    let mut units = Systemd {
-        clock: clock_us,
-        limit_us: 0,
-    };
-    let listed = renewed(&mut units, base.limit_s).and_then(|_| units.active(&prefix(base)));
+    let mut units = Systemd::new(base.limit_s);
+    let listed = units.active(&prefix(base));
     match listed {
         Ok(live) if live.is_empty() => {}
         Ok(live) => {
@@ -414,9 +405,9 @@ fn start_command(var: Var<'_>) -> i32 {
         env.push(("KESTRIKE_ALLOW_NO_IOMMU".to_owned(), "1".to_owned()));
     }
     let words = run_words(&unit_name(base, ordinal), base.limit_s, &env, &executable);
-    let opened = renewed(&mut units, base.limit_s)
-        .and_then(|_| units.run(&words))
-        .and_then(|()| renewed(&mut units, base.limit_s))
+    let opened = units
+        .run(&words)
+        .and_then(|()| units.deadline())
         .and_then(|limit| awaited((dir, base, ordinal), &mut units, (&mut clock_us, limit)));
     match opened {
         Ok(Some((opening, line))) => {
@@ -429,8 +420,7 @@ fn start_command(var: Var<'_>) -> i32 {
         Ok(None) => eprintln!("cell: the unit ended with no open record"),
         Err(error) => eprintln!("cell: {error}"),
     }
-    let ceased = renewed(&mut units, base.limit_s)
-        .and_then(|_| ceased(&mut units, base, ordinal, &mut clock_us));
+    let ceased = ceased(&mut units, base, ordinal, &mut clock_us);
     if let Err(error) = ceased {
         eprintln!("cell: {error}");
     }
@@ -454,14 +444,9 @@ fn stop_command(var: Var<'_>) -> i32 {
         return usage("the command runs as root in the host's PID namespace");
     }
     let base = &base;
-    let mut units = Systemd {
-        clock: clock_us,
-        limit_us: 0,
-    };
-    let stopped = renewed(&mut units, base.limit_s).and_then(|_| {
-        stopped(base, &mut units, &mut clock_us, |limit| {
-            released(base, &serial, limit)
-        })
+    let mut units = Systemd::new(base.limit_s);
+    let stopped = stopped(base, &mut units, &mut clock_us, |limit| {
+        released(base, &serial, limit)
     });
     match stopped {
         Ok(exit) => custody_exit(exit, &base.state, boot_id().as_deref(), no_iommu_allowed()),

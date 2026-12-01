@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::exercise::{end_status, last_start, opening, record_name, started};
 use super::inputs::Base;
-use super::measure::inside;
+use super::measure::{clock_us, inside};
 use super::rules::Opening;
 use super::tools::Clock;
 
@@ -308,21 +308,32 @@ pub(crate) fn stop_status(unit: &str, status: ExitStatus) -> Result<Stopped, Str
     }
 }
 
-pub(crate) struct Systemd<C: FnMut() -> Option<u64>> {
-    pub(crate) clock: C,
-    pub(crate) limit_us: u64,
+/// `Systemd` runs `systemctl` and `systemd-run`.
+pub(crate) struct Systemd {
+    limit_s: u64,
 }
 
-impl<C: FnMut() -> Option<u64>> Systemd<C> {
+impl Systemd {
+    pub(crate) fn new(limit_s: u64) -> Self {
+        Self { limit_s }
+    }
+
+    pub(crate) fn deadline(&self) -> Result<u64, String> {
+        (clock_us().zip(self.limit_s.checked_mul(1_000_000)))
+            .and_then(|(now, window)| now.checked_add(window))
+            .ok_or_else(|| "the clock".to_owned())
+    }
+
     fn ran(
-        &mut self,
+        &self,
         program: &str,
         words: &[String],
         listing: bool,
     ) -> Result<(ExitStatus, String), String> {
+        let limit_us = self.deadline()?;
         let mut command = system_tool(program)?;
         command.args(words);
-        ran(program, command, listing, (&mut self.clock, self.limit_us))
+        ran(program, command, listing, (&mut clock_us, limit_us))
     }
 
     pub(crate) fn run(&mut self, words: &[String]) -> Result<(), String> {
@@ -333,7 +344,7 @@ impl<C: FnMut() -> Option<u64>> Systemd<C> {
     }
 }
 
-impl<C: FnMut() -> Option<u64>> Units for Systemd<C> {
+impl Units for Systemd {
     fn active(&mut self, prefix: &str) -> Result<Vec<Live>, String> {
         census(prefix, |name: &str, words: &[String]| {
             match self.ran("systemctl", words, true)? {
