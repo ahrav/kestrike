@@ -1,6 +1,6 @@
 {
  "recorded": {
-  "commit": "a1855b0899e2ff2358a99f07e787c871d285b96b",
+  "commit": "be6dd5ff18bebc22ea4f11dfcd1fb81c2fd1adb3",
   "python": "3.9.25",
   "unicode": "13.0.0",
   "machine": "aarch64",
@@ -1479,7 +1479,7 @@
      "replies": [
       [
        "crate/src/lib.rs",
-       "production\titem\tpub const BESIDE_LEADING\nproduction\tvalue\tpub const BESIDE_LEADING = (007 + crate::layout::B)\nproduction\titem\tpub const BESIDE_PLAIN\nproduction\tvalue\tpub const BESIDE_PLAIN = (7 + crate::layout::B)\n"
+       "production\tmodule\tmod layout\nproduction\titem\tpub const BESIDE_LEADING\nproduction\tvalue\tpub const BESIDE_LEADING = (007 + crate::layout::B)\nproduction\titem\tpub const BESIDE_PLAIN\nproduction\tvalue\tpub const BESIDE_PLAIN = (7 + crate::layout::B)\n"
       ]
      ],
      "oversized": [
@@ -1523,7 +1523,7 @@
      "replies": [
       [
        "crate/src/lib.rs",
-       "production\titem\tpub const BESIDE_LEADING\nproduction\tvalue\tpub const BESIDE_LEADING = (007 + crate::layout::B)\nproduction\titem\tpub const BESIDE_PLAIN\nproduction\tvalue\tpub const BESIDE_PLAIN = (7 + crate::layout::B)\n"
+       "production\tmodule\tmod layout\nproduction\titem\tpub const BESIDE_LEADING\nproduction\tvalue\tpub const BESIDE_LEADING = (007 + crate::layout::B)\nproduction\titem\tpub const BESIDE_PLAIN\nproduction\tvalue\tpub const BESIDE_PLAIN = (7 + crate::layout::B)\n"
       ]
      ],
      "asks": [
@@ -1539,7 +1539,7 @@
         "crate/src/lib.rs",
         "BESIDE_PLAIN"
        ],
-       "script": null
+       "script": 9
       }
      ]
     }
@@ -2223,6 +2223,35 @@
         "B"
        ],
        "script": 3
+      }
+     ]
+    },
+    {
+     "label": "gated",
+     "files": [
+      [
+       "crate/Cargo.toml",
+       ""
+      ],
+      [
+       "crate/src/lib.rs",
+       "pub const A: usize = 6;\n#[cfg(test)]\npub const B: usize = 3;\n"
+      ]
+     ],
+     "asks": [
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "A"
+       ],
+       "script": 6
+      },
+      {
+       "constant": [
+        "crate/src/lib.rs",
+        "B"
+       ],
+       "script": null
       }
      ]
     }
@@ -4190,6 +4219,7 @@
   "d0add80235ef3123983e63b4e2f82b2876042bbae2ac9059e05b458662994367": "production\titem\tpub const L\nproduction\tvalue\tpub const L = 9\n",
   "d0e0f2a35a5b6ae8def915d41291bd4fb9d7f1c14fad0b35c691d12f43b667f1": "production\titem\tpub const B\nproduction\tvalue\tpub const B = 1\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = 9\n",
   "da66711ff46c77de9db7664569dec0a00e6f26939675792116429544f51c4b02": "production\titem\tpub const BELOW\nproduction\tvalue\tpub const BELOW = (1 - 2)\nproduction\titem\tpub const AT_ZERO\nproduction\tvalue\tpub const AT_ZERO = (2 - 2)\nproduction\titem\tpub const SUM_BELOW\nproduction\tvalue\tpub const SUM_BELOW = ((1 - 2) + 5)\nproduction\titem\tpub const SUM_AT_ZERO\nproduction\tvalue\tpub const SUM_AT_ZERO = ((2 - 2) + 5)\n",
+  "dbf5953cea68ce3467fa9b4168005d69bfa396097a8e50661b80225ab5d363f0": "production\titem\tpub const A\nproduction\tvalue\tpub const A = 6\ngated\titem\tpub const B\ngated\tvalue\tpub const B = 3\n",
   "e718e3d722d9ed7caf6ebc0ab1ab2e295065c0d83a9055c6237c5dbf3b3228d4": "production\titem\tpub(crate) const SHARED\nproduction\tvalue\tpub(crate) const SHARED = 7\n",
   "e925a8eb79d36e1ef7cd1018ac1f4ed4c90c4574b94e50412739d1d9d96ec65b": "production\tmodule\tmod extra\nproduction\tmodule\tmod layout\nproduction\titem\tpub const A\nproduction\tvalue\tpub const A = crate::extra::B\nproduction\titem\tpub const C\nproduction\tvalue\tpub const C = crate::layout::D\n",
   "ea3c97b3742bc83ac12aa5cc2659256bf7b9bb351be95446e7efb5b8970b8414": "production\titem\tpub const ZERO\nproduction\tvalue\tpub const ZERO = 0\nproduction\titem\tpub const THREE\nproduction\tvalue\tpub const THREE = 3\nproduction\titem\tpub const BY_ZERO\nproduction\tvalue\tpub const BY_ZERO = (6 / 0)\nproduction\titem\tpub const BY_THREE\nproduction\tvalue\tpub const BY_THREE = (6 / 3)\nproduction\titem\tpub const BY_NAMED_ZERO\nproduction\tvalue\tpub const BY_NAMED_ZERO = (6 / ZERO)\nproduction\titem\tpub const BY_NAMED_THREE\nproduction\tvalue\tpub const BY_NAMED_THREE = (6 / THREE)\n",

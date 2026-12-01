@@ -592,6 +592,30 @@ fn a_second_call_starts_no_lister_and_a_changed_file_keeps_its_first_answer() {
         &Text::from("A"),
     );
     assert!(absent.is_err(), "a fresh value opens the removed file");
+    // The `files` table caches B's first item, and the first lookup of B's anchor checks the edited
+    // file: `gated` marks B `#[cfg(test)]`, so the lookup returns `Value::Null`; `changed` keeps B
+    // a production declaration, so the lookup returns B's first value.
+    for (second, expected) in [
+        ("changed", ask(first, 1)),
+        ("gated", ask(tree(case, "gated"), 1)),
+    ] {
+        let arm = self::planted(first);
+        let mut sources = arm.sources();
+        let mut kept = Constants::new();
+        check(&arm, &mut sources, &mut kept, ask(first, 0));
+        let text = file(tree(case, second), "crate/src/lib.rs");
+        fs::write(arm.root.join("crate/src/lib.rs"), text).expect("the file changes");
+        check(&arm, &mut sources, &mut kept, expected);
+        let found = arm.asked(&mut sources, &mut kept, expected);
+        assert_eq!(
+            found == Value::Null,
+            second == "gated",
+            "{second}: {found:?}"
+        );
+        let mut fresh = Constants::new();
+        check(&arm, &mut sources, &mut fresh, ask(tree(case, second), 0));
+        check(&arm, &mut sources, &mut fresh, ask(tree(case, second), 1));
+    }
 }
 
 #[test]
@@ -807,8 +831,13 @@ fn a_file_above_the_blob_limit_is_refused_beside_the_same_file_under_the_default
         (refusal.kind(), refusal.sentence()),
         (Kind::Refused, &sentence)
     );
+    assert_eq!(planted.starts(), 0, "the refused read starts no lister");
     let found = declared(&mut planted.sources(), &mut Constants::new(), &path, &name);
     assert_eq!(found.map(|found| found.len()), Ok(1));
+    assert!(
+        planted.starts() > 0,
+        "the read under the default limit starts the lister"
+    );
 }
 
 #[test]
@@ -840,9 +869,14 @@ fn a_crate_file_above_the_blob_limit_is_refused_beside_the_crate_under_the_defau
         (refusal.kind(), refusal.sentence()),
         (Kind::Refused, &sentence)
     );
+    OpenOptions::new()
+        .write(true)
+        .open(&wide)
+        .and_then(|file| file.set_len(limit))
+        .expect("the crate file shrinks to the limit");
     check(
         &planted,
-        &mut planted.sources(),
+        &mut planted.sources().with_blob_limit(limit),
         &mut Constants::new(),
         ask(read, 0),
     );

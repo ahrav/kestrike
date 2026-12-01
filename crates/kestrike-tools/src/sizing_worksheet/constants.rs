@@ -281,9 +281,11 @@ fn production(
 /// file at `path`, in the lister's row order: `path` as given, and the declaration's value text or
 /// `None` for a declaration without a `value` row. A production declaration is a `const` item of a
 /// build without `test` for which [`resolve`] returns no problem; an item with a problem is left
-/// out. `declared` opens `path` as given, so the process's working directory is the base of a
-/// relative `path`, and [`resolve`] judges the same text under the root of `sources`. The read of
-/// the file stands under the blob limit of `sources`.
+/// out. `path` is an absolute, resolved path below the root of `sources`, as
+/// [`repository_path`](crate::measurement_frame::repository_path) returns it. A relative or
+/// unresolved `path` reaches the file reader as given, and the reader uses the process's working
+/// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. The
+/// read of the file stands under the blob limit of `sources`.
 ///
 /// A call can start Git, Cargo to build the lister, the lister, and the Python command for a path
 /// that ends in `.py`, under the conditions of [`resolve`]: the call is each child's only waiter
@@ -734,9 +736,12 @@ fn value(
 }
 
 /// `constant` returns the value of the Rust constant `name` as the file at `path` names it, from
-/// the single production declaration that [`declared`] finds in that file. `constant` opens `path`
-/// as given, so the process's working directory is the base of a relative `path`. Each read of a
-/// Rust file stands under the blob limit of `sources`. A bare name in a value
+/// the single production declaration that [`declared`] finds in that file. `path` is an absolute,
+/// resolved path below the root of `sources`, as
+/// [`repository_path`](crate::measurement_frame::repository_path) returns it. A relative or
+/// unresolved `path` reaches the file reader as given, and the reader uses the process's working
+/// directory for a relative path, while [`resolve`] checks `path` under the root of `sources`. Each
+/// read of a Rust file stands under the blob limit of `sources`. A bare name in a value
 /// text is the constant of the declaring file, and a path whose first name is `crate` is the single
 /// production declaration of its last name among the files of the declaring file's crate, each one
 /// declaration deeper. A path of declarations holds at most [`DEPTH`] of them and at most
