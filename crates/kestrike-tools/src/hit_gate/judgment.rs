@@ -257,7 +257,7 @@ fn unjudged(reasons: Vec<Value>) -> Object {
     result
 }
 
-fn reason(refusal: &Refusal) -> Value {
+pub(crate) fn reason(refusal: &Refusal) -> Value {
     Value::String(match refusal.kind() {
         Kind::Refused => text!("Refusal: ", refusal.sentence()),
         Kind::Fault => refusal.sentence().clone(),
