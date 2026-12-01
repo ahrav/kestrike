@@ -243,6 +243,7 @@ struct Run<'a> {
     buffers: Vec<Buffer<'a>>,
     writes: Vec<Write>,
     accepted: u64,
+    epoch: usize,
     raws: Vec<(usize, usize, Vec<u8>)>,
     delivered: Vec<CommandToken>,
     statuses: Vec<Classification>,
@@ -291,6 +292,7 @@ impl<'a> Run<'a> {
             buffers: Vec::new(),
             writes: Vec::new(),
             accepted: 0,
+            epoch: 0,
             raws: Vec::new(),
             delivered: Vec::new(),
             statuses: Vec::new(),
@@ -299,6 +301,12 @@ impl<'a> Run<'a> {
     }
 
     fn write(&mut self, raw: u64, range: DeviceRange) {
+        assert!(
+            self.writes[self.epoch..]
+                .iter()
+                .all(|write| write.token != token(raw)),
+            "the run pairs the device's events with its writes by token, so a token names one write between rebases"
+        );
         let mut buffer = self.arena.acquire(PoolKind::ReceiveWrite).unwrap();
         let bytes = pattern(raw)[..range.byte_len() as usize].to_vec();
         match self.mode {
@@ -340,6 +348,13 @@ impl<'a> Run<'a> {
     fn rebase(&mut self) {
         self.control.rebase();
         self.accepted = 0;
+        self.epoch = self.writes.len();
+    }
+
+    fn land(&mut self, raw: u64, range: DeviceRange, fault: u64) {
+        self.write(raw, range);
+        self.script(raw, Fault::UnqualifiedLanding { seed: fault });
+        self.control.execute(token(raw));
     }
 
     fn raw(&mut self, start: usize, bytes: &[u8]) {
@@ -349,8 +364,7 @@ impl<'a> Run<'a> {
     }
 
     fn script(&mut self, raw: u64, fault: Fault) {
-        let write = (self.writes.iter_mut())
-            .rev()
+        let write = (self.writes[self.epoch..].iter_mut())
             .find(|write| write.token == token(raw))
             .unwrap();
         let len = write.bytes.len();
@@ -392,26 +406,26 @@ impl<'a> Run<'a> {
         );
     }
 
-    fn executed(&self) -> Vec<(CommandToken, usize)> {
+    fn executed(&self) -> Vec<&Write> {
         assert_eq!(self.control.evicted(), 0, "the event ring holds the run");
-        let mut executed: Vec<(CommandToken, usize)> = Vec::new();
+        let mut executed: Vec<&Write> = Vec::new();
         for event in self.control.events() {
             let (token, len) = match event {
                 Event::Executed { token, len, .. } => (token, Some(len)),
                 Event::Posted(token) | Event::Lost(token) => (token, None),
                 _ => continue,
             };
-            let ours = self.writes.iter().any(|write| write.token == token);
-            if !ours || executed.iter().any(|(seen, _)| *seen == token) {
+            let write = (self.writes[self.epoch..].iter()).find(|write| write.token == token);
+            let Some(write) = write.filter(|write| executed.iter().all(|seen| seen.token != token))
+            else {
                 continue;
-            }
-            let moved = self.latest(token).moved;
+            };
             assert_eq!(
                 len.unwrap_or(0),
-                moved,
+                write.moved,
                 "{token:?} moves the bytes its script names"
             );
-            executed.push((token, moved));
+            executed.push(write);
         }
         executed
     }
@@ -425,10 +439,12 @@ impl<'a> Run<'a> {
             return self
                 .executed()
                 .into_iter()
-                .map(|(token, _)| token)
+                .map(|write| write.token)
                 .collect();
         }
-        let ours = |token: &CommandToken| self.writes.iter().any(|write| write.token == *token);
+        let ours = |token: &CommandToken| {
+            (self.writes[self.epoch..].iter()).any(|write| write.token == *token)
+        };
         let (mut executed, mut step, mut durable) = (HashSet::new(), None, HashSet::new());
         for event in self.control.events() {
             match event {
@@ -455,20 +471,13 @@ impl<'a> Run<'a> {
             for (_, start, bytes) in self.raws.iter().filter(|raw| raw.0 == at) {
                 image[*start..start + bytes.len()].copy_from_slice(bytes);
             }
-            let Some(&(token, len)) = executed.get(at) else {
+            let Some(&write) = executed.get(at) else {
                 break;
             };
-            let write = self.latest(token);
             let start = write.range.start() as usize;
-            image[start..start + len].copy_from_slice(&write.moved_bytes());
+            image[start..start + write.moved].copy_from_slice(&write.moved_bytes());
         }
         image
-    }
-
-    fn latest(&self, token: CommandToken) -> &Write {
-        (self.writes.iter().rev())
-            .find(|write| write.token == token)
-            .unwrap()
     }
 
     fn landed(&self, seed: u64) -> Vec<u8> {
@@ -483,14 +492,13 @@ impl<'a> Run<'a> {
             for (_, start, bytes) in self.raws.iter().filter(|raw| raw.0 == at) {
                 image[*start..start + bytes.len()].copy_from_slice(bytes);
             }
-            let Some(&(token, len)) = executed.get(at) else {
+            let Some(&write) = executed.get(at) else {
                 break;
             };
-            let write = self.latest(token);
-            let start = write.range.start() as usize;
+            let (start, len) = (write.range.start() as usize, write.moved);
             let old = image[start..start + len].to_vec();
             image[start..start + len].copy_from_slice(&write.moved_bytes());
-            if !durable.contains(&token) {
+            if !durable.contains(&write.token) {
                 let mut kept = vec![false; len];
                 for (_, first, bytes) in self.raws.iter().filter(|raw| raw.0 > at) {
                     for byte in (*first).max(start)..(first + bytes.len()).min(start + len) {
@@ -501,7 +509,7 @@ impl<'a> Run<'a> {
             }
         }
         let mut waiting: Vec<&Write> = (self.writes.iter())
-            .filter(|write| executed.iter().all(|(token, _)| *token != write.token))
+            .filter(|write| executed.iter().all(|done| done.token != write.token))
             .collect();
         waiting.sort_by_key(|write| Reverse(write.ordinal));
         let mut settled = HashSet::new();
@@ -548,8 +556,8 @@ impl<'a> Run<'a> {
 
     fn cut(&mut self, seed: u64) -> Outcome {
         assert!(
-            self.writes.iter().all(|write| write.modeled),
-            "the run's image models each scripted fault"
+            self.epoch == 0 && self.writes.iter().all(|write| write.modeled),
+            "the run's image starts at the device's first command and models each scripted fault"
         );
         let durable = self.durable();
         let landed = self.landed(seed);
@@ -600,7 +608,7 @@ impl<'a> Run<'a> {
         let seeded = &self.base;
         let mut mixed = 0;
         let executed: Vec<CommandToken> = (self.executed().into_iter())
-            .map(|(token, _)| token)
+            .map(|write| write.token)
             .collect();
         let (mut waiting, mut journaled) = ([0; 3], [0; 3]);
         for write in exposed.iter().filter(alone) {
@@ -3340,4 +3348,16 @@ fn a_cut_lands_a_write_posted_behind_a_closed_admission_gate_by_its_draw() {
             "{kind:?}: the posted write ends old, new and garbage: {journaled:?}"
         );
     }
+}
+
+#[test]
+#[should_panic(expected = "a token names one write between rebases")]
+fn a_run_refuses_a_token_used_again_with_no_rebase_between() {
+    let arena = arena();
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(1, block(0));
+    run.control.post(token(1));
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    run.write(1, block(1));
 }
