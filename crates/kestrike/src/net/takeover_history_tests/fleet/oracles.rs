@@ -4630,12 +4630,33 @@ pub(crate) fn takeover_verdict(report: &super::Report) -> Option<Verdict> {
         .then(|| fail(TAKEOVER_UNRECOVERED, format!("healed {healed:?}")))
 }
 
+/// The round the host loop of a takeover cell starts the sweep of `row` in, a row of
+/// [`HostLog::sweeps`](super::hosts::HostLog::sweeps), for a recovery after the crash of the cell's lost host that
+/// lasted `rounds` rounds, counted since the hosts started as the row counts it. The loop sweeps a recovery in the
+/// round it finds the recovery's session active. That is the round the recovery ended in, `rounds` after the crash,
+/// which the first episode of the cell's script is (`HostLog::fired`), or the round the sweep the loop ran ahead of
+/// it ended in, the row before `row` in the log, where that round is the later one. `None` for a row the log does
+/// not hold, in a report whose first episode did not fire, and for a recovery whose end passes `u64`.
+fn sweep_start(report: &super::Report, row: &(u32, u64, u64), rounds: u64) -> Option<u64> {
+    let log = &report.hosts;
+    let crashed = log.fired.first().copied().flatten()?;
+    let at = log.sweeps.iter().position(|of| of == row)?;
+    let ahead = at.checked_sub(1).map_or(0, |ahead| log.sweeps[ahead].2);
+    Some(crashed.checked_add(rounds)?.max(ahead))
+}
+
 /// Whether the report bears out `row`, a sweep row of [`HostLog::sweeps`](super::hosts::HostLog::sweeps), as the
 /// recovery sweep of a takeover of its shard: the shard's sweep rows and its takeover incarnations that returned a
-/// tenure are equal in number; the takeover at the row's place among them began no later than the sweep; the shard's
-/// report holds that tenure's recovery after a crash with a sweep; and the sweep ended no earlier than it started
-/// and lasted at most [`SETTLE_ROUNDS`](super::degraded::SETTLE_ROUNDS) rounds for each GET it sends, one for each
-/// object of the shape and one for a filled object.
+/// tenure are equal in number, and each of those incarnations returned a tenure of its own; the takeover at the
+/// row's place among them acquired its tenure by one write of the shard record ([`swapped`]), under a record that
+/// its own read returned and that names its host standby ([`admitted`]), served a tenure the shard activated by its
+/// arm run whole ([`opened`]) and began no later than the sweep; the shard's report holds that tenure's recovery
+/// after a crash, on the takeover's host and with a sweep, and the row starts in the round the host loop swept
+/// that recovery in ([`sweep_start`]); and the sweep ended no earlier than it started and lasted at most
+/// [`SETTLE_ROUNDS`](super::degraded::SETTLE_ROUNDS) rounds for each GET it sends, one for each object of the shape
+/// and one for a filled object. A report states the round a sweep ended in by its row alone. Two clauses read that
+/// round, the length bound and the start of the row after it in the log ([`sweep_start`]), so a row lengthened
+/// inside the bound still counts, and so does the row after it when it starts at the end the longer row states.
 fn recovery_sweep(report: &super::Report, row: &(u32, u64, u64)) -> bool {
     use super::restarting::Ending;
     let &(shard, from, to) = row;
@@ -4645,23 +4666,34 @@ fn recovery_sweep(report: &super::Report, row: &(u32, u64, u64)) -> bool {
     let takes: Vec<_> = (report.degraded.restarts.incarnations.iter())
         .filter(|of| of.takeover && of.shard == shard)
         .filter_map(|of| match of.ending {
-            Ending::Tenure { tenure, .. } => Some((of.round, tenure)),
+            Ending::Tenure { tenure, .. } => Some((of, tenure)),
             _ => None,
         })
         .collect();
+    // A takeover moves the shard record one attempt, so each returns a tenure of its own. Incarnations that share a
+    // tenure are one takeover logged more than once, and every sweep row of their shard is refused.
+    let tenures: BTreeSet<_> = takes.iter().map(|(_, tenure)| *tenure).collect();
+    let distinct = tenures.len() == takes.len();
     let at = rows.iter().position(|of| *of == row);
-    let take = at.filter(|_| rows.len() == takes.len());
-    let Some(&(began, tenure)) = take.and_then(|at| takes.get(at)) else {
+    let take = at.filter(|_| distinct && rows.len() == takes.len());
+    let Some(&(take, tenure)) = take.and_then(|at| takes.get(at)) else {
         return false;
     };
     let mut recoveries = (report.shards.iter())
         .filter(|of| of.placement.shard.get() == shard)
         .flat_map(|of| of.recoveries.iter());
-    let recovered =
-        recoveries.any(|of| of.tenure == tenure && of.after_crash && of.sweep.is_some());
+    let recovered = recoveries.any(|of| {
+        let own = of.tenure == tenure && of.host.get() == take.host;
+        let swept = of.after_crash && of.sweep.is_some();
+        own && swept && sweep_start(report, row, of.rounds) == Some(from)
+    });
     let gets = u64::from(report.config.shape.objects) + 1;
     let bound = gets.saturating_mul(super::degraded::SETTLE_ROUNDS);
-    recovered && began <= from && to.checked_sub(from).is_some_and(|lasted| lasted <= bound)
+    let read = take
+        .returned
+        .is_some_and(|target| admitted(report, take, target));
+    let taken = swapped(report, take) && read && opened(report, take) && take.round <= from;
+    taken && recovered && to.checked_sub(from).is_some_and(|lasted| lasted <= bound)
 }
 
 /// The witnesses of a takeover cell: in a window cell, every fault healed and its first recovery window closed;
