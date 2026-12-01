@@ -91,7 +91,10 @@ other line, whole or split by plain markup (RISKY), when its header states no mi
 REVERSIBLE cell in plain text), or when it states one over text the check does not read in full (`plainly`: outside
 fenced blocks and code spans, a tag other than one closed anchor that leads its line or a link other than
 `[text](destination)` with a plain destination; on any line, a comment opener or a run of three backticks or tildes
-off the first column; a character outside ASCII). The check reads text and not the page,
+off the first column; a character outside ASCII). A code span is one the check pairs on one line (`unspanned`): on a
+line that keeps a backtick outside those spans or opens one inside a link, a tag, a web address or a footnote's
+label, and on each line after it up to a blank line or a fenced block,
+every `<` and every link of another form counts as outside one. The check reads text and not the page,
 so every form it cannot read in full is held; such an
 entry that is neither DRAFT nor STALE and lists neither rung is an open item of the `runbooks` gate, so a tabletop alone
 lifts no gate for it. `paths` lists the file's anchors the rehearsal exercised, each a heading slug or an explicit
@@ -106,7 +109,8 @@ anchor directly above a heading names that heading's section, and a link to the 
 any other place the runbook holds the name README.md, as written or `decoded`, cites the whole README), so a runbook
 that names no README.md is hashed alone. While the README holds a block, a tag or a heading the scan does not read as
 the page does (`sectioned`: a comment opener or a fence run anywhere but at a line's first column, an HTML tag
-outside a code span other than a closed anchor that leads its line, a `<` behind the end of a comment block on its
+outside a code span other than a closed anchor that leads its line, a `<` on a line whose code spans the check
+cannot tell (`unspanned`), a `<` behind the end of a comment block on its
 line, a heading with markup, an underlined heading, a heading behind a quote marker, a list marker or four columns),
 no link to one of its anchors resolves.
 A byte change of the file, of a
@@ -596,7 +600,7 @@ RERUN, RERUN_KEYS = gj.PACKAGE, {"seal_sha256", "evidence"}
 # whose verdict `judge` confirms a run record by, through the package's function in GAMEDAY_CONFIRMS; a catalog entry's
 # `judge` names the same script or null.
 GAMEDAY_JUDGES = {RERUN: "scripts/gameday-judge.py"}
-if not all(path.removeprefix("scripts/") in OWNING for path in GAMEDAY_JUDGES.values()):
+if not set(GAMEDAY_JUDGES.values()) <= {f"scripts/{name}" for name in OWNING}:
     raise SystemExit("an owning judge of a game-day package is not an OWNING script")
 GRADES = ("VERIFIED", "FAILED", "STALE", "MISSING", "UNVERIFIED", "NOT APPLICABLE")
 REVIEW_GRADES = GRADES[:-1]
@@ -658,6 +662,7 @@ FRAGMENT = re.compile(rf"(?:(<)[^\s<>#]{{0,300}}?)?README\.md[^\s<>#]*#(?(1)((?:
 ENCLOSING = re.compile(rf"{ESCAPED}|[()]")
 SPELLED = re.compile(rf"({ESCAPED})|&#?[0-9A-Za-z]+;")
 SPAN = re.compile(r"(?<![`\\])(`+)(?!`)(?:.*?[^`])?\1(?!`)")
+RUN = re.compile(r" {0,3}(?:`{3,}[^`]*|~{3,}.*)")
 ANCHORED = rf" {{0,3}}(?:(?:>(?: |(?! ))|[-+*] |[0-9]{{1,9}}[.)] ) {{0,3}})*{CLOSED}"
 LED = re.compile(ANCHORED)
 GUIDE = re.compile(r"RB-route-[A-Za-z0-9][A-Za-z0-9_-]*\.md")
@@ -666,6 +671,8 @@ BARE = re.compile(rf"(?:{ANCHORED})?(?:[^<\]!]|\](?![\[(])|\]\({DESTINATION}\)|!
 OTHER = re.compile(rf"\]\[|!\[|\]\((?!{DESTINATION}\))")
 ODD = re.compile(rf"<|{OTHER.pattern}")
 INSET = re.compile(r"[^`]`{3}|[^~]~{3}")
+ADDRESS = re.compile(r"(?:://|www\.)[^ \t\n\v\f\r]*\Z", re.I)
+FOOTNOTE = re.compile(r"\[\^[^\]]*\Z")
 LIFTED = re.compile(r"[ \t]*(?:(?:>|[-+*]|[0-9]{1,9}[.)])[ \t]*)*#{1,6}(?=[ \t]|$)")
 UNDERLINE = re.compile(r"(?:[ \t]*>)*[ \t]*(?:=+|-+)[ \t]*")
 WORDED = re.compile(r""" {0,3}#{1,6}(?:[ \t]+(?:[A-Za-z0-9.,;()/'"?#-]|:(?=[ \t]|$)| (?=[^ \t]))*)?[ \t]*""")
@@ -1284,6 +1291,45 @@ def visible(content):
     return ((number, line) for number, line, block in blocked(content) if block is None)
 
 
+def unspanned(shown):
+    """Each line of `shown`, pairs of (line number, line) in line order, without its code spans, by its number, and
+    None for a line whose code spans the scan cannot tell. The scan pairs backticks on one line (SPAN): a run of
+    them opens a span that the next run of that length on the line closes, and a run behind a backslash opens none.
+    The page pairs a run with the next run of its length in the paragraph, on a later line too, and opens a span
+    behind a backslash that another backslash escapes. So a line that keeps a backtick outside the spans SPAN
+    pairs on it is not read: the page can close a span from that backtick on a later line, or pair it with another
+    backtick of its own line, and then shows as text what SPAN took for code. The page also pairs no backtick
+    inside markup it has begun to read: a tag, the destination, title or label of a link, a web address, which
+    runs from `://` or `www.` to the next blank, and the label of a footnote's definition, which it reads ahead of
+    the line's text. SPAN opens a span at such a backtick. So a line is not read
+    either where the text ahead of a span is outside the plain form BARE reads (it holds a `<` other than in a
+    closed anchor that leads its line, or a link other than a whole `[text](destination)`), ends inside a web
+    address (ADDRESS) or ends inside a footnote's label, behind a `[^` that no `]` follows (FOOTNOTE). That text
+    runs back to the span before it, over the lines of the run between them too,
+    each held to the form by itself: the page reads a link's destination, title and label on the lines after the
+    one that opens the link. Text that no span follows in its run is held to no form here. Nor is a line read
+    that follows an unread one in
+    its run of lines, since a span that closes there moves every pair behind it. A run ends where a paragraph ends
+    at the latest: at a blank line, of spaces and tabs alone, and at a line `shown` leaves out, as `visible` leaves
+    out the lines of a fenced block and of a comment block. On every other line each backtick opens or closes a
+    span of that line, on the page as in the scan, where the line is text of a paragraph or of a heading. The scan
+    models no table and no raw HTML block (`anchors`): the page ends a table cell at a pipe inside a span, and
+    pairs no backticks inside a raw HTML block, which can run on behind a blank line, so a span the scan reads on
+    such a line can hold what the page shows as text."""
+    rest, last, loose, plain = {}, None, False, True
+    for at, line in shown:
+        if last != at - 1 or not line.strip(" \t"):
+            loose, plain = False, True
+        last = at
+        parts = SPAN.split(line) if "`" in line else [line]
+        text = "".join(parts[::2])
+        loose = loose or "`" in text or len(parts) > 1 and not plain or any(
+            not BARE.fullmatch(ahead) or ADDRESS.search(ahead) or FOOTNOTE.search(ahead) for ahead in parts[:-1:2])
+        plain = plain and bool(BARE.fullmatch(parts[-1]))
+        rest[at] = None if loose else text
+    return rest
+
+
 def marks(content):
     """The anchors `anchors` reads from `content`, in line order, each as (line number, anchor, level): the ATX level of
     a heading's slug, and 0 for an explicit anchor, over the lines `visible` gives."""
@@ -1395,13 +1441,15 @@ def sectioned(readme):
       first column of a line, as the comment and the fence of a list item do not: the page ends those where the
       item ends, and the scan at their closing line. Under another block the page can show a line `### ...` as
       text or code where the scan counts a heading, or show a heading the scan hides.
-    - Raw HTML. Outside code spans that open and close on the line (SPAN), a line holds `<` only in one closed
+    - Raw HTML. Outside the code spans the scan pairs on its line (`unspanned`), a line holds `<` only in one closed
       anchor `<a id="..."></a>` or `<a name="..."></a>` that leads it, behind the quote and list markers LEADING
       reads and with no other attribute, so that the scan records the one anchor the page has there (ANCHORED),
       or in one comment that leads it (TAGGED). Any other tag can open a raw HTML block, which hides headings,
       or carry an `id`, a `name` or a heading of its own, which the page can reach by a linked anchor. The page
       ends a comment block with the whole line that holds its `-->` and shows what stands behind it as raw HTML,
-      so that line, which the scan leaves out, holds no `<` behind its `-->`.
+      so that line, which the scan leaves out, holds no `<` behind its `-->`. A line whose code spans the scan
+      cannot tell holds no `<` at all: the page can show as text a tag the scan reads between two backticks, and
+      as code the anchor that leads a line.
     - Headings. A heading the scan counts holds ASCII letters, digits, single spaces between them and the marks
       `.,;()/'"?#-`, with a colon only before a space or the line's end (WORDED): the page forms its anchor from
       the text it shows, and reads markup, a short code such as `:dart:`, a run of spaces and the lower case of
@@ -1415,13 +1463,14 @@ def sectioned(readme):
     lines = LINE_END.split(readme)
     if readme.count("<!--") != sum(line.startswith("<!--") for line in lines) or any(map(INSET.search, lines)):
         return False
+    rest = unspanned(visible(readme))
     for at, line, block in blocked(readme):
         if block == "comment" and "<" in line.partition("-->")[2]:
             return False
         if block:
             continue
         if (not (WORDED.fullmatch(line) if HEADING.match(line) else not LIFTED.match(line))
-                or not TAGGED.fullmatch(SPAN.sub("", line))
+                or "<" in line and not (rest[at] is not None and TAGGED.fullmatch(rest[at]))
                 or UNDERLINE.fullmatch(line) and (not at or lines[at - 1].strip(" \t>"))):
             return False
     return True
@@ -1735,16 +1784,25 @@ def source_citations(content, anchored, folder):
     Only a line that names a source file is read: one that holds `.rs` or `.py` as written or `decoded`, with any
     marks, link brackets and destinations or tags between the dot and the letters (`named`), which the page does not
     show. A tab and a form feed (BLANKS), as written or as a character reference, which the page shows as white
-    space, are read as a blank where the line is `decoded`, so each ends a name. Outside a fenced block (`visible`)
+    space, are read as a blank where the line is `decoded`, so each ends a name. A line is also one that names a
+    source file when it holds the name with a tab, a form feed or a line feed inside it, as written or as a
+    character reference: a link's destination resolves without a tab and a line feed (`linked_source`), so the
+    line is read a third way, `decoded` with those characters dropped. Outside a fenced block (`visible`)
     such a line keeps to plain text, as `plainly` states it for a whole
-    runbook (ASCII, BARE over its text without code spans), so that the page shows no path the line spells another
+    runbook (ASCII, BARE over its text without the code spans the scan pairs, and no line whose spans the scan
+    cannot tell: `unspanned`), so that the page shows no path the line spells another
     way; the line is then read as written, as `decoded`, and without the brackets and destination of a plain link and
     the emphasis marks (LINKED), each without the closed anchor that may lead it, which shows nothing. A line of a
     fenced block is code and is read as written and as `decoded`, so a URL in a command names its file under an
     escape too. No line counts as fenced in a text that holds a fence run off the
-    first column, a comment, or a tag outside a code span other than a closed anchor that leads its line: `visible`
+    first column, a comment, a tag outside a code span other than a closed anchor that leads its line, or a `<` on
+    a line whose code spans the scan cannot tell: `visible`
     leaves out the lines of a comment block with the fenced ones, the page shows what follows a comment's end on its
-    line, and it opens no fence inside a raw HTML block. In such a text a comment or a tag that runs over a line end
+    line, and it opens no fence inside a raw HTML block. In such a text a line that a fence run leads (RUN: a run
+    of three or more backticks with no backtick behind it, or of tildes, behind at most three spaces) ends a run of
+    lines for `unspanned` as a fenced block does and is read as written: the page reads it as a fence, as a line
+    of a fenced block or as raw HTML, and pairs none of its backticks with one of another line. In such a text a
+    comment or a tag that runs over a line end
     (a tag read both to its first `>` and with its quoted values whole) carries its line on: it is taken out with
     every comment and tag behind it up to the end of that logical line (`continued`, with each of the two readings
     of a tag tried first), the text between them is kept, and the text on both sides of it, where both hold any, is
@@ -1755,8 +1813,11 @@ def source_citations(content, anchored, folder):
     lines = LINE_END.split(content)
     fenced = ("```" in content or "~~~" in content) and "<!--" not in content and not any(map(INSET.search, lines))
     shown = list(visible(content)) if fenced else ()
-    fenced = fenced and all(TAGGED.fullmatch(SPAN.sub("", line)) for _, line in shown if "<" in line)
+    rest = unspanned(shown)
+    fenced = fenced and all(rest[at] is not None and TAGGED.fullmatch(rest[at]) for at, line in shown if "<" in line)
     outside = {at for at, _ in shown} if fenced else None
+    if not fenced:
+        rest = unspanned((at, line) for at, line in enumerate(lines) if not RUN.fullmatch(line))
     cites, unread, starts, links, tracked = {}, [], None, set(), source_files()
     for hidden in (*SPANNING.finditer(content), *QUOTING.finditer(content)) if (
             outside is None and "<" in content) else ():
@@ -1772,11 +1833,12 @@ def source_citations(content, anchored, folder):
     for at, line in enumerate(lines):
         whole = line if line.isascii() and not (
             "%" in line or "&" in line or "\\" in line or UNSEEN.search(line)) else decoded(line, blanks=True)
-        if at + 1 in unread or not (named(line) or whole is not line and named(whole)):
+        if at + 1 in unread or not (named(line) or whole is not line and (
+                named(whole) or named(decoded(line).replace("\n", "")))):
             continue
         if outside is not None and at not in outside:
             held = [cite for text in (line, whole)[:1 + (whole is not line)] for cite in SOURCE.findall(text)]
-        elif line.isascii() and BARE.fullmatch(stripped := SPAN.sub("", line)) and not (
+        elif (stripped := rest.get(at, line)) is not None and line.isascii() and BARE.fullmatch(stripped) and not (
                 at and (outside is None or at - 1 in outside) and OPENED.search(lines[at - 1])) and not (
                 "]:" in stripped and not re.match(DEFINED, line)):
             held, spans = [], [span.span() for span in SPAN.finditer(line)]
@@ -2063,7 +2125,10 @@ def live_rungs(entries, texts, alarms):
             needs.setdefault(e["id"], "its text, holding what this check does not read in full (an HTML tag "
                              "outside a code span, a comment opener anywhere, a run of three backticks or tildes "
                              "off the first column of a line, a link other than `[text](destination)` with a plain "
-                             "destination, or a character outside ASCII), asks of it")
+                             "destination, a `<` or such a link on a line that keeps a backtick outside its code "
+                             "spans or opens one inside a link, a tag, a web address or a footnote's label, or after "
+                             "such a line, up to the next blank line or fenced block, or a character outside ASCII), "
+                             "asks of it")
     return needs
 
 
@@ -2103,22 +2168,25 @@ def plainly(content, lines):
     """Whether the runbook text `content`, whose lines are `lines`, is one under which the page shows the words the
     scan reads, so that RISKY misses no class the page shows. The text is ASCII, as written and with its character
     references decoded, so no letter of another script stands for a letter of a class and no unseen character
-    sits between two. Outside fenced blocks (`visible`) and code spans that open and close on the line (SPAN), a
-    line holds `<` only in one closed anchor that leads it (ANCHORED) and a link only as `[text](destination)`,
+    sits between two. Outside fenced blocks (`visible`) and the code spans the scan pairs on one line (`unspanned`),
+    a line holds `<` only in one closed anchor that leads it (ANCHORED) and a link only as `[text](destination)`,
     the destination free of whitespace, quotes, parentheses, angle brackets, backslashes, `%` and `&`
-    (DESTINATION, BARE): no tag, no comment, no image, no reference link and no title. The text holds no comment
+    (DESTINATION, BARE): no tag, no comment, no image, no reference link and no title. A line whose code spans
+    the scan cannot tell holds no `<` and no link of another form, inside what it reads as a span either: the
+    page can show that text between two spans. The text holds no comment
     opener `<!--` and no run of three backticks or tildes but at the first column of a line, so the scan's fenced
     blocks are the page's. A tag or a link of another form can hide what stands between two parts of a word, as a
     `<script>` element and a nested destination do. Only a line in which ODD finds a `<` or a link of another
-    form is read further, and only a text that holds a fence run is read for its blocks."""
+    form is held to this form, and only a text that holds a fence run is read for its blocks."""
     fenced = "```" in content or "~~~" in content
     if (not content.isascii() or "&" in content and not html.unescape(content).isascii() or "<!--" in content
             or fenced and any(map(INSET.search, lines))):
         return False
     if "<" not in content and not OTHER.search(content):
         return True
-    return all(BARE.fullmatch(SPAN.sub("", line))
-               for line in ((line for _, line in visible(content)) if fenced else lines) if ODD.search(line))
+    shown = list(visible(content) if fenced else enumerate(lines))
+    rest = unspanned(shown)
+    return all(rest[at] is not None and BARE.fullmatch(rest[at]) for at, line in shown if ODD.search(line))
 
 
 def decoded(text, blanks=False):
