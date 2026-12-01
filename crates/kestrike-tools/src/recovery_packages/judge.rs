@@ -382,6 +382,7 @@ fn campaign_reasons(
 /// `digest`, as a decoded object with `envelope` first and `verdict` last. It writes `digest`,
 /// `campaign_sha256` (`null` where it is `None`) and `judge_sha256` into the receipt as given. `judge`
 /// calls [`admit`] for each run with the run identity `<campaign>-<package>-r<repeat>` and `lane`.
+/// `document` and `campaign` must satisfy the JSON reader's nesting limit of [`json::MAX_DEPTH`] levels.
 pub fn judge(
     document: &Value,
     digest: &Text,
