@@ -1063,9 +1063,7 @@ fn a_reset_stop_writes_back_the_journal_and_a_cut_loses_only_the_sectors_a_landi
     let mut restored = 0;
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
-        run.write(2, block(1));
-        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-        run.control.execute(token(2));
+        run.land(2, block(1), 9);
         let landed = run.control.device(0, CAPACITY as usize);
         let cut = run.control.cut(seed);
         let media = run.control.device(0, CAPACITY as usize);
@@ -1245,16 +1243,16 @@ fn a_turn_after_a_reset_stop_begins_no_flush_step() {
     run.control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
     assert_eq!(run.control.next_due(), None, "a reset ends the step");
-    let began = |run: &Run<'_>| {
-        (run.control.events().iter())
-            .filter(|event| **event == Event::FlushBegan)
-            .count()
-    };
-    let before = began(&run);
+    let before = steps_begun(&run.control);
     run.control.tick(0);
     run.control.advance_to(20);
     run.control.tick(0);
-    assert_eq!(began(&run), before, "{}", run.control.describe());
+    assert_eq!(
+        steps_begun(&run.control),
+        before,
+        "{}",
+        run.control.describe()
+    );
     assert_eq!(run.control.next_due(), None);
 }
 
@@ -1664,21 +1662,25 @@ fn a_cut_through_an_unreset_handle_lands_its_journaled_write_over_the_bytes_a_su
         let qualified = (run.control.profile()).is_some_and(|profile| profile.qualifies(block(0)));
         let draw = Draw::of(seed, run.writes[0].ordinal);
         let cut = run.control.cut(seed);
-        let after = control.device(0, LEN as usize);
-        for (index, sector) in after.chunks(SECTOR).enumerate() {
-            let at = index * SECTOR..(index + 1) * SECTOR;
-            let (class, garbage) = draw.sector(index, qualified);
-            let landed = match class {
-                OLD => &seeded[at],
-                NEW => &flushed[at],
-                _ => &garbage[..],
-            };
-            assert!(
-                sector == landed,
-                "seed {seed}: sector {index} holds the predecessor's landing\n{}",
-                run.control.describe()
-            );
-        }
+        let (after, sectors) = cut_image(
+            &draw,
+            qualified,
+            &seeded[..LEN as usize],
+            &flushed,
+            &[true; LEN as usize / SECTOR],
+        );
+        let mut image = seeded.clone();
+        image[..LEN as usize].copy_from_slice(&after);
+        assert!(
+            control.device(0, CAPACITY as usize) == image,
+            "seed {seed}: each sector holds the predecessor's landing\n{}",
+            run.control.describe()
+        );
+        let sectors: Vec<u64> = sectors
+            .iter()
+            .map(|index| (index * SECTOR) as u64)
+            .collect();
+        assert_eq!(cut.sectors, sectors, "seed {seed}");
         lost += cut.sectors.len();
     }
     assert!(
@@ -1694,16 +1696,16 @@ fn a_turn_after_a_cut_begins_no_flush_step() {
     run.write(1, block(0));
     run.control.post(token(1));
     run.control.cut(3);
-    let began = |run: &Run<'_>| {
-        (run.control.events().iter())
-            .filter(|event| **event == Event::FlushBegan)
-            .count()
-    };
-    let before = began(&run);
+    let before = steps_begun(&run.control);
     run.control.tick(0);
     run.control.advance_to(20);
     run.control.tick(0);
-    assert_eq!(began(&run), before, "{}", run.control.describe());
+    assert_eq!(
+        steps_begun(&run.control),
+        before,
+        "{}",
+        run.control.describe()
+    );
     assert_eq!(run.control.next_due(), None);
 }
 
@@ -1724,6 +1726,7 @@ fn a_scripted_success_status_waits_for_its_step() {
     assert_eq!(run.delivered, tokens(&[1]));
     assert_eq!(run.statuses, [Classification::Success]);
     assert!(run.control.events().contains(&Event::Flushed));
+    run.assert_gate();
 }
 
 #[test]
@@ -2116,9 +2119,7 @@ fn the_runs_of_one_landing_fit_the_journal_together() {
     let mut journaled = 0;
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
-        run.write(2, block(1));
-        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-        run.control.execute(token(2));
+        run.land(2, block(1), 9);
         let events = run.control.events();
         assert!(
             !events.contains(&Event::WrittenBack(token(2))),
@@ -2178,27 +2179,33 @@ fn a_write_that_reuses_a_token_after_a_rebase_stays_journaled_when_the_first_is_
         );
         let qualified = (run.control.profile()).is_some_and(|profile| profile.qualifies(block(1)));
         let draw = Draw::of(seed, run.writes[1].ordinal);
+        let all = [true; LEN as usize / SECTOR];
+        let (second, sectors) = cut_image(
+            &draw,
+            qualified,
+            &seeded[LEN as usize..2 * LEN as usize],
+            &new,
+            &all,
+        );
+        let third = Draw::of(seed, run.writes[2].ordinal);
+        let (third, _) = cut_image(
+            &third,
+            qualified,
+            &seeded[2 * LEN as usize..3 * LEN as usize],
+            &pattern(3),
+            &all,
+        );
+        let mut image = seeded.clone();
+        image[..LEN as usize].copy_from_slice(&new);
+        image[LEN as usize..2 * LEN as usize].copy_from_slice(&second);
+        image[2 * LEN as usize..3 * LEN as usize].copy_from_slice(&third);
         run.control.cut(seed);
         assert!(
-            run.control.device(0, LEN as usize) == new,
-            "seed {seed}: the first write is written back and keeps its bytes"
+            run.control.device(0, CAPACITY as usize) == image,
+            "seed {seed}: the first write is written back, and the second and third take the cut's draw\n{}",
+            run.control.describe()
         );
-        let second = run.control.device(LEN as usize, LEN as usize);
-        for (index, sector) in second.chunks(SECTOR).enumerate() {
-            let at = index * SECTOR..(index + 1) * SECTOR;
-            let (class, garbage) = draw.sector(index, qualified);
-            let landed = match class {
-                OLD => &seeded[LEN as usize..][at],
-                NEW => &new[at],
-                _ => &garbage[..],
-            };
-            lost += usize::from(class != NEW);
-            assert!(
-                sector == landed,
-                "seed {seed}: sector {index} of the second write takes the cut's draw\n{}",
-                run.control.describe()
-            );
-        }
+        lost += sectors.len();
     }
     assert!(lost > 0, "a seed draws a sector of the second write old");
 }
@@ -2213,11 +2220,12 @@ fn a_reset_stop_writes_back_a_landing_of_several_runs_once() {
     assert!(runs > 1, "the landing changes {runs} runs of sectors");
     let mut image = seeded.clone();
     image[LEN as usize..2 * LEN as usize].copy_from_slice(&landed);
+    image[3 * LEN as usize..4 * LEN as usize].copy_from_slice(&pattern(3));
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
-        run.write(2, block(1));
-        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-        run.control.execute(token(2));
+        run.land(2, block(1), 9);
+        run.write(3, block(3));
+        run.control.post(token(3));
         assert!(
             run.control.device(0, CAPACITY as usize) == image,
             "the landing holds each sector its fault seed draws"
@@ -2232,8 +2240,8 @@ fn a_reset_stop_writes_back_a_landing_of_several_runs_once() {
         assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
         assert_eq!(
             written_back(&run),
-            [Event::WrittenBack(token(2))],
-            "the stop writes the landing back once\n{}",
+            [Event::WrittenBack(token(2)), Event::WrittenBack(token(3))],
+            "the stop writes each journaled write back once\n{}",
             run.control.describe()
         );
         let cut = run.control.cut(seed);
@@ -2268,9 +2276,7 @@ fn a_landing_that_a_later_write_writes_back_keeps_every_run() {
     assert!(runs > 1, "the landing changes {runs} runs of sectors");
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, LEN as usize);
-        run.write(2, block(1));
-        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-        run.control.execute(token(2));
+        run.land(2, block(1), 9);
         assert!(
             !(run.control.events()).contains(&Event::WrittenBack(token(2))),
             "the landing's runs fit the journal together"
@@ -2473,10 +2479,10 @@ fn a_scripted_kernel_count_that_moves_no_bytes_waits_for_its_step() {
     );
     run.control.tick(0);
     assert!(run.control.events().contains(&Event::Flushed));
-    let (done, _) = pick(&mut run.disk, 4);
-    assert_eq!(done.len(), 1);
-    assert_eq!(done[0].status, DeviceStatus::Kernel(4096));
-    assert_eq!(done[0].status.classify(4096), Classification::Success);
+    run.pick();
+    assert_eq!(run.delivered, tokens(&[1]));
+    assert_eq!(run.statuses, [Classification::Success]);
+    run.assert_gate();
 }
 
 #[test]
@@ -2775,9 +2781,7 @@ fn a_cut_draws_each_sector_of_a_landing_by_its_place_in_the_write() {
     let mut classes = HashSet::new();
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
-        run.write(2, block(1));
-        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-        run.control.execute(token(2));
+        run.land(2, block(1), 9);
         assert!(
             run.control.device(0, CAPACITY as usize) == expected,
             "the landing holds each sector its fault seed draws and leaves the rest"
@@ -2839,13 +2843,8 @@ fn a_turn_on_a_halted_device_ends_and_begins_no_step() {
         "a turn on a halted device ends no step\n{}",
         run.control.describe()
     );
-    let began = |events: &[Event]| {
-        (events.iter())
-            .filter(|event| **event == Event::FlushBegan)
-            .count()
-    };
     assert_eq!(
-        began(&events),
+        steps_begun(&run.control),
         1,
         "a turn on a halted device begins no step"
     );
@@ -2854,7 +2853,7 @@ fn a_turn_on_a_halted_device_ends_and_begins_no_step() {
     run.control.set_halted(false);
     assert_eq!(run.durable(), HashSet::from([token(1)]));
     assert_eq!(
-        began(&run.control.events()),
+        steps_begun(&run.control),
         2,
         "the resume begins the step the second write owes"
     );
@@ -2878,14 +2877,17 @@ fn a_landing_too_large_for_the_journal_marks_the_older_write_it_changes() {
             run.control.device(0, LEN as usize) == before,
             "the older write holds its bytes before the landing"
         );
-        run.write(2, block(0));
-        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-        run.control.execute(token(2));
+        run.land(2, block(0), 9);
         assert!(
             run.control.events().contains(&Event::WrittenBack(token(2))),
             "the landing's runs pass the journal"
         );
         let (landed, changed) = landing(9, &before, &pattern(2));
+        let inside = &changed[..4096 / SECTOR];
+        assert!(
+            inside.contains(&true) && inside.contains(&false),
+            "the landing changes a sector of the older write and leaves one: {inside:?}"
+        );
         assert!(
             run.control.device(0, LEN as usize) == landed,
             "the landing holds each sector its fault seed draws"
@@ -2933,9 +2935,7 @@ fn the_changed_sectors_of_a_landing_decide_its_fit_in_the_journal() {
     for (journal, fits) in [(total, true), (total - SECTOR, false)] {
         for seed in 0..SEEDS {
             let mut run = Run::new(&arena, Kind::Hiding, 0, journal);
-            run.write(2, block(1));
-            run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-            run.control.execute(token(2));
+            run.land(2, block(1), 9);
             assert!(run.control.device(LEN as usize, LEN as usize) == landed);
             assert_eq!(
                 run.control.events().contains(&Event::WrittenBack(token(2))),
@@ -2974,9 +2974,7 @@ fn a_cut_after_a_flush_step_retired_a_landing_of_several_runs_changes_no_sector(
     image[LEN as usize..2 * LEN as usize].copy_from_slice(&landed);
     for seed in 0..SEEDS {
         let mut run = Run::new(&arena, Kind::Reporting, 5, REPORTED.journal_bytes);
-        run.write(2, block(1));
-        run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-        run.control.execute(token(2));
+        run.land(2, block(1), 9);
         assert!(run.control.device(0, CAPACITY as usize) == image);
         assert!(!(run.control.events()).contains(&Event::WrittenBack(token(2))));
         assert_eq!(steps_begun(&run.control), 1);
@@ -3007,9 +3005,7 @@ fn a_cut_holds_a_journaled_landing_of_each_fault_seed_to_its_draws() {
         first |= changed[0];
         last |= changed[changed.len() - 1];
         let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
-        run.write(2, block(1));
-        run.script(2, Fault::UnqualifiedLanding { seed: fault });
-        run.control.execute(token(2));
+        run.land(2, block(1), fault);
         assert!(
             run.control.device(LEN as usize, LEN as usize) == landed,
             "fault seed {fault}: the landing holds each sector its seed draws"
@@ -3282,9 +3278,7 @@ fn a_running_device_set_running_again_ends_no_step() {
 fn a_landing_too_large_for_the_journal_takes_an_execution_number_and_its_flush_step() {
     let arena = arena();
     let mut run = Run::new(&arena, Kind::Reporting, 10, 4096);
-    run.write(2, block(0));
-    run.script(2, Fault::UnqualifiedLanding { seed: 9 });
-    run.control.execute(token(2));
+    run.land(2, block(0), 9);
     let events = run.control.events();
     let at = |event: Event| events.iter().position(|logged| *logged == event);
     let landed = at(Event::Landed {
