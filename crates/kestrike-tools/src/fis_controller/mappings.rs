@@ -48,7 +48,7 @@ const LISTED_BYTES: usize = 256;
 /// # Errors
 ///
 /// `mapped_volume` rejects a missing or empty path. For other paths, it reports open, metadata, file-type, or read errors, including `EBUSY` if size, mtime, or ctime differs across the read, or if the two reads differ or end short of the reported size.
-/// `mapped_volume` rejects a read that returns more than [`MAPPINGS_BYTES`] bytes. Otherwise, it rejects the input if the returned bytes contain no line keyed by `nvme.volume`.
+/// `mapped_volume` rejects a read that returns more than [`MAPPINGS_BYTES`] bytes. Otherwise, it rejects a read in which no line supplies the volume by the rule above.
 /// For a read that holds `nvme.volume`, it reports `the mappings record kind <kinds> on <pairs>,
 /// which is no EBS volume` if either of `nvme.kind` and `nvme.pci` occurs other than once or the two
 /// values match no `VOLUME_ID_BINDINGS` entry.

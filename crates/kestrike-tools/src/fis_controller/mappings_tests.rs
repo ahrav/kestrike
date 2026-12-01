@@ -92,7 +92,8 @@ fn placed(file: &fs::File, asked: usize, read: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// `members` provides raw metadata values for checking field isolation independently of `version`.
+/// `members` reads file metadata directly and returns size, mtime seconds, mtime nanoseconds, ctime
+/// seconds, and ctime nanoseconds in that order.
 fn members(metadata: &fs::Metadata) -> [i128; 5] {
     [
         i128::from(metadata.len()),
@@ -109,7 +110,8 @@ fn members(metadata: &fs::Metadata) -> [i128; 5] {
 /// and the second follows it. When size, change time, and whole modification-time seconds match,
 /// `read_closing` rejects a rewrite if the modification-time nanoseconds differ. When size and
 /// modification time match, `read_closing` rejects a rewrite if the change time differs.
-/// Isolation requires equal `ctime()` and `ctime_nsec()` values at both checks.
+/// An attempt isolates its arm's member when the two checks differ in that member alone, with equal
+/// `ctime()` and `ctime_nsec()`.
 #[test]
 fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     let scratch = scratch();
@@ -166,7 +168,21 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
     assert_eq!(asked, 2);
     let whole = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
     let shorter = u64::try_from(EBS.len() - 1).expect("a length fits 64 bits");
-    for (arm, member) in [("size", 0), ("seconds", 1), ("nanoseconds", 2)] {
+    for (arm, expected, shorten, offset) in [
+        ("size", [true, false, false], true, Duration::ZERO),
+        (
+            "seconds",
+            [false, true, false],
+            false,
+            Duration::from_secs(1),
+        ),
+        (
+            "nanoseconds",
+            [false, false, true],
+            false,
+            Duration::from_millis(500),
+        ),
+    ] {
         let mut isolated = false;
         for _ in 0..64 {
             fs::write(&path, EBS).expect("the mappings file is written");
@@ -176,16 +192,10 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
                 asked += 1;
                 placed(file, asked, EBS.len())?;
                 let writer = fs::OpenOptions::new().write(true).open(&path)?;
-                if asked == 1 {
-                    writer.set_modified(whole)?;
-                } else if member == 0 {
+                if asked > 1 && shorten {
                     writer.set_len(shorter)?;
-                    writer.set_modified(whole)?;
-                } else if member == 1 {
-                    writer.set_modified(whole + Duration::from_secs(1))?;
-                } else {
-                    writer.set_modified(whole + Duration::from_millis(500))?;
                 }
+                writer.set_modified(whole + if asked == 1 { Duration::ZERO } else { offset })?;
                 let seen = file.metadata()?;
                 checks.push(members(&seen));
                 Ok(seen)
@@ -195,13 +205,14 @@ fn a_mappings_file_rewritten_in_place_under_the_read_is_refused() {
             let [first, second] = checks.as_slice() else {
                 panic!("the read makes two metadata checks");
             };
-            let differ: Vec<bool> = first.iter().zip(second).map(|(a, b)| a != b).collect();
+            let [size, seconds, nanoseconds, ctime, ctime_nsec]: [bool; 5] =
+                std::array::from_fn(|at| first[at] != second[at]);
             assert_eq!(
-                differ[..3],
-                [member == 0, member == 1, member == 2],
+                [size, seconds, nanoseconds],
+                expected,
                 "the {arm} arm changes its member alone of the size and the modification time"
             );
-            if differ[3..] == [false, false] {
+            if !ctime && !ctime_nsec {
                 isolated = true;
                 break;
             }
@@ -636,21 +647,34 @@ const BINDER_MAPPINGS: &str = include_str!("../../../kestrike/src/bind/mappings.
 
 const DATAGRAM: &str = include_str!("../../../kestrike/src/net/datagram.rs");
 
+/// `MAPPINGS_BYTES` must match the bound the binder builds from its own `NEXT_HOP_BYTES` and
+/// `net::datagram::MAX_PEERS`.
 #[test]
 fn the_reader_s_byte_bound_is_the_binder_s_declared_bound() {
+    let (hop, rest) = (34_usize, 20_u32);
     let binder = "crates/kestrike/src/bind/mappings.rs";
     for (source, file, declaration) in [
-        (BINDER_MAPPINGS, binder, "use crate::net::MAX_PEERS;"),
-        (BINDER_MAPPINGS, binder, "const NEXT_HOP_BYTES: u64 = 34;"),
         (
             BINDER_MAPPINGS,
             binder,
-            "pub(crate) const MAPPINGS_BYTES: u64 = MAX_PEERS as u64 * NEXT_HOP_BYTES + (1 << 20);",
+            "use crate::net::MAX_PEERS;".to_owned(),
+        ),
+        (
+            BINDER_MAPPINGS,
+            binder,
+            format!("const NEXT_HOP_BYTES: u64 = {hop};"),
+        ),
+        (
+            BINDER_MAPPINGS,
+            binder,
+            format!(
+                "pub(crate) const MAPPINGS_BYTES: u64 = MAX_PEERS as u64 * NEXT_HOP_BYTES + (1 << {rest});"
+            ),
         ),
         (
             DATAGRAM,
             "crates/kestrike/src/net/datagram.rs",
-            "pub const MAX_PEERS: usize = u16::MAX as usize;",
+            "pub const MAX_PEERS: usize = u16::MAX as usize;".to_owned(),
         ),
     ] {
         assert_eq!(
@@ -659,5 +683,5 @@ fn the_reader_s_byte_bound_is_the_binder_s_declared_bound() {
             "{file} holds the line `{declaration}` once"
         );
     }
-    assert_eq!(MAPPINGS_BYTES, usize::from(u16::MAX) * 34 + (1 << 20));
+    assert_eq!(MAPPINGS_BYTES, usize::from(u16::MAX) * hop + (1 << rest));
 }
