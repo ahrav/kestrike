@@ -48,7 +48,7 @@ pub(crate) enum Replied {
     Hit {
         version: u64,
         bytes: Vec<u8>,
-        at_us: u64,
+        at_us: Option<u64>,
     },
     Miss,
     Refused,
@@ -117,7 +117,7 @@ pub(crate) fn parse_reply(line: &str, id: u64) -> Result<Reply, String> {
         ("refused", None, None, None) => Replied::Refused,
         ("error", None, None, None) => Replied::Error,
         ("foreign", None, None, None) => Replied::Foreign,
-        ("hit", Some(version), Some(at_us), Some(bytes)) => Replied::Hit {
+        ("hit", Some(version), at_us, Some(bytes)) => Replied::Hit {
             version,
             at_us,
             bytes: unhex(bytes).ok_or("the reply's bytes")?,
@@ -152,11 +152,11 @@ impl Desk {
         self.flight.is_some()
     }
 
-    fn told(&self, id: u64, outcome: &str, hit: Option<(Verified, u64)>) -> String {
+    fn told(&self, id: u64, outcome: &str, hit: Option<(Verified, Option<u64>)>) -> String {
         let (version, at_us, bytes) = match hit {
             Some((verified, at_us)) => (
                 Some(verified.version),
-                Some(at_us),
+                at_us,
                 Some(super::tools::hex(&verified.bytes)),
             ),
             None => (None, None, None),
@@ -205,7 +205,7 @@ impl Desk {
             .map(|outcome| self.ended(outcome, None, None)))
     }
 
-    /// A read that ends `Complete` under the requested key returns `hit` when `verified` and `at_us` are present, whether Local judged the read `Hit` or `Error`. `verified` supplies the version and bytes; the check compares the returned bytes with the pattern. All other reads return `error`.
+    /// For `Outcome::Hit` or `Outcome::Error`, `ended` returns `hit` when `verified` is present, regardless of `at_us`. `verified` supplies the version and bytes.
     pub(crate) fn ended(
         &mut self,
         outcome: Outcome,
@@ -213,8 +213,10 @@ impl Desk {
         at_us: Option<u64>,
     ) -> String {
         let id = self.flight.take().unwrap_or(0);
-        match (verified.zip(at_us), outcome) {
-            (Some(hit), Outcome::Hit | Outcome::Error) => self.told(id, "hit", Some(hit)),
+        match (verified, outcome) {
+            (Some(verified), Outcome::Hit | Outcome::Error) => {
+                self.told(id, "hit", Some((verified, at_us)))
+            }
             (_, Outcome::Acked) => self.told(id, "acked", None),
             (_, Outcome::Miss) => self.told(id, "miss", None),
             (_, Outcome::Refused) => self.told(id, "refused", None),

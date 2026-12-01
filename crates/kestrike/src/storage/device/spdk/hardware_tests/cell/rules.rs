@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::ledger::{Ledger, Line};
-use super::ops::Op;
+use super::ops::{Op, Outcome};
 use super::owner::{FORM, Opened};
 use super::pattern::{Act, Pattern};
 use crate::storage::recovery::Session;
@@ -88,14 +88,20 @@ pub(crate) enum Answer {
     Hit {
         version: u64,
         intact: bool,
-        at_us: u64,
+        at_us: Option<u64>,
     },
     Miss,
     Other,
 }
 
 impl Answer {
-    pub(crate) fn hit(pattern: &Pattern, key: u64, version: u64, bytes: &[u8], at_us: u64) -> Self {
+    pub(crate) fn hit(
+        pattern: &Pattern,
+        key: u64,
+        version: u64,
+        bytes: &[u8],
+        at_us: Option<u64>,
+    ) -> Self {
         Self::Hit {
             version,
             intact: bytes == pattern.content(key, version),
@@ -104,7 +110,7 @@ impl Answer {
     }
 }
 
-/// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` pairs the other cell's open record with its ledger under `successor`.
+/// For an accepted open, `answers[key]` gives the owner's answer for each pattern key. `peer` pairs the other cell's open record with its ledger under `successor`, and `boundary` is the takeover boundary rule 6 judges the former owner by.
 pub(crate) struct Case<'c> {
     pub(crate) pattern: &'c Pattern,
     pub(crate) ledger: &'c Ledger,
@@ -113,6 +119,36 @@ pub(crate) struct Case<'c> {
     pub(crate) answers: &'c [Answer],
     pub(crate) event: Event,
     pub(crate) peer: Option<(&'c Opening, &'c Ledger)>,
+    pub(crate) boundary: Option<Boundary<'c>>,
+}
+
+/// `Boundary` marks the successor's start in the former owner's history.
+///
+/// `last_seq` is the former ledger's last sequence number observed ahead of the successor's start, `None` for an empty ledger. `replies` holds the former owner's reply outcomes behind that mark in reply order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Boundary<'b> {
+    pub(crate) last_seq: Option<u64>,
+    pub(crate) replies: &'b [(Op, Outcome)],
+}
+
+impl Boundary<'_> {
+    fn behind(&self, line: &Line) -> bool {
+        self.last_seq.is_none_or(|last| line.seq > last)
+    }
+}
+
+/// `Six` names the part of rule 6 that fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Six {
+    /// Rule 6 requires an accepted peer open whose session differs from the case owner's session.
+    Peer,
+    /// Rule 6 requires a takeover boundary to judge the former owner's acts.
+    BoundaryAbsent,
+    /// After the boundary, the former ledger records a fill or the former owner acknowledges a fill or returns a hit.
+    Late,
+    /// Rule 6 requires disjoint ledger sessions, former sessions below the successor's, and hits answered by the successor's cell alone.
+    Sessions,
+    Covered,
 }
 
 pub(crate) fn superseded() -> String {
@@ -230,17 +266,29 @@ impl Case<'_> {
         Ok(())
     }
 
-    pub(crate) fn verdict(&self) -> Result<Option<&'static str>, String> {
+    fn judged(&self) -> Result<Judged<'_>, String> {
         let acts = self.pattern.acts();
         self.admissible(&acts)?;
         let written = prefix(&acts, self.ledger);
-        let judged = Judged {
+        Ok(Judged {
             case: self,
             written,
             next: acts.get(written).copied(),
             own: index(&self.ledger.lines, self.pattern.keys),
-        };
-        Ok(judged.verdict())
+        })
+    }
+
+    /// `successor` judges rule 6 alone and names the first part of it that fails.
+    ///
+    /// # Errors
+    ///
+    /// `successor` propagates errors from `admissible` before evaluating rule 6.
+    pub(crate) fn successor(&self) -> Result<Result<(), Six>, String> {
+        Ok(self.judged()?.rule_6())
+    }
+
+    pub(crate) fn verdict(&self) -> Result<Option<&'static str>, String> {
+        Ok(self.judged()?.verdict())
     }
 }
 
@@ -292,30 +340,44 @@ impl Judged<'_> {
             .max()
     }
 
-    fn rule_6(&self) -> bool {
+    fn rule_6(&self) -> Result<(), Six> {
         let case = self.case;
         let Some((peer, theirs)) = case.peer else {
-            return false;
+            return Err(Six::Peer);
         };
         let (Some(own), Some(other)) = (case.open.session, peer.session) else {
-            return false;
+            return Err(Six::Peer);
         };
         if own == other || peer.open == Opened::Refused {
-            return false;
+            return Err(Six::Peer);
         }
+        let boundary = case.boundary.ok_or(Six::BoundaryAbsent)?;
         let (former, successor) = if own < other {
             (case.ledger, other)
         } else {
             (theirs, own)
         };
+        let late_line =
+            (former.lines.iter()).any(|line| line.op == Op::Fill && boundary.behind(line));
+        let late_reply = (boundary.replies.iter())
+            .any(|reply| matches!(reply, (Op::Fill, Outcome::Acked) | (Op::Get, Outcome::Hit)));
+        if late_line || late_reply {
+            return Err(Six::Late);
+        }
         let sessions: HashSet<u64> = theirs.lines.iter().map(|line| line.session).collect();
         let disjoint = !(case.ledger.lines.iter()).any(|line| sessions.contains(&line.session));
+        if !disjoint
+            || !former.lines.iter().all(|line| line.session < successor)
+            || (own < other && case.hits().next().is_some())
+        {
+            return Err(Six::Sessions);
+        }
         let mut merged: Vec<&Line> = case.ledger.lines.iter().chain(&theirs.lines).collect();
         merged.sort_by_key(|line| (line.session, line.seq));
-        disjoint
-            && former.lines.iter().all(|line| line.session < successor)
-            && (own > other || case.hits().next().is_none())
-            && self.rule_2(&index(merged, case.pattern.keys))
+        if !self.rule_2(&index(merged, case.pattern.keys)) {
+            return Err(Six::Covered);
+        }
+        Ok(())
     }
 
     fn verdict(&self) -> Option<&'static str> {
@@ -349,7 +411,7 @@ impl Judged<'_> {
                     && generation.zip(open).is_some_and(|(old, new)| new > old),
             ),
             Event::Return => ("5", false),
-            Event::Successor => ("6", self.rule_6()),
+            Event::Successor => ("6", self.rule_6().is_ok()),
             Event::Cut => ("7", generation.is_some() && open == generation),
         };
         (!holds).then_some(rule)

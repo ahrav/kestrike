@@ -20,6 +20,7 @@ use super::rules::{Event, Opening, filled, superseded, unjudged};
 use super::rules_tests::{KEYS, SEED, classes, pattern};
 use super::sim::Sim;
 use super::state;
+use crate::bind::fixture::Live;
 use crate::storage::owner_fixture::TestPlatform;
 
 const BOOT: &str = "boot-a";
@@ -91,6 +92,7 @@ struct Cycle {
     base: Base,
     clock: Rc<Cell<u64>>,
     pattern: super::pattern::Pattern,
+    _live: Live,
 }
 
 impl Cycle {
@@ -104,6 +106,7 @@ impl Cycle {
             base,
             clock: Rc::new(Cell::new(1_000_000)),
             pattern: pattern(),
+            _live: Live::enter(),
         }
     }
 
@@ -308,6 +311,127 @@ fn a_clean_stop_then_check_reads_ok_with_the_opens_code_and_its_first_hit_time()
     assert_eq!(seen.get(), (KEYS - invalidated as u64, invalidated as u64));
 }
 
+fn untimed(call: &mut dyn Call) -> Box<dyn Call + '_> {
+    Box::new(Planted {
+        inner: call,
+        plant: |_: &Request, reply: &mut Reply| {
+            if let Replied::Hit { at_us, .. } = &mut reply.replied {
+                *at_us = None;
+            }
+        },
+    })
+}
+
+#[test]
+fn a_hit_with_no_owner_reading_is_judged_by_its_bytes_and_leaves_the_times_null() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let (open, result) = cycle.checked(&mut rig, Event::Plain, None, untimed);
+    assert_eq!(open.open, Opened::Warm);
+    let value = result.unwrap();
+    assert_eq!(
+        verdict(&Ok(value.clone())),
+        (true, open.reason_code.clone())
+    );
+    assert!(value["first_hit_ms"].is_null() && value["refill_s"].is_null());
+
+    let key = key_of(Fate::Once);
+    let (_, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, reply: &mut Reply| {
+                if let Replied::Hit { at_us, bytes, .. } = &mut reply.replied {
+                    *at_us = None;
+                    if request.key == key {
+                        bytes[0] ^= 1;
+                    }
+                }
+            },
+        })
+    });
+    assert_eq!(verdict(&result), (false, "check:1".to_owned()));
+}
+
+struct Hitting {
+    reads: u64,
+    others: u64,
+    versions: Vec<Option<u64>>,
+}
+
+impl Call for Hitting {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if request.op != Op::Get {
+            self.others += 1;
+            return Ok(Reply {
+                session: 1,
+                replied: Replied::Acked,
+            });
+        }
+        self.reads += 1;
+        let replied = match self.versions[request.key as usize] {
+            Some(version) => Replied::Hit {
+                version,
+                bytes: pattern().content(request.key, version),
+                at_us: Some(0),
+            },
+            None => Replied::Miss,
+        };
+        Ok(Reply {
+            session: 1,
+            replied,
+        })
+    }
+}
+
+#[test]
+fn a_refused_return_reads_every_key_where_an_owner_answers_and_a_hit_fails_rule_5() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    rig.store_refuses = true;
+    let (refused, _) = cycle.checked(&mut rig, Event::Return, None, plain);
+    assert_eq!(refused.open, Opened::Refused);
+    let returned = Opening {
+        reason_code: superseded(),
+        ..refused
+    };
+    let pattern = pattern();
+    let scene = Scene {
+        pattern: &pattern,
+        open: &returned,
+        clean: true,
+        event: Event::Return,
+        peer: None,
+        start_us: Some(0),
+    };
+    let (ledger, mut book) = cycle.ledger();
+    let absent = check(&scene, (ledger, &mut book), None, &mut || Some(9));
+    assert_eq!(verdict(&absent), (true, "Superseded".to_owned()));
+    drop(book);
+
+    let (ledger, mut book) = cycle.ledger();
+    let mut owner = Hitting {
+        reads: 0,
+        others: 0,
+        versions: (0..KEYS).map(|key| filled(&ledger, key)).collect(),
+    };
+    let lines = ledger.lines.len();
+    let answered = check(&scene, (ledger, &mut book), Some(&mut owner), &mut || {
+        Some(9)
+    });
+    assert_eq!(verdict(&answered), (false, "check:5".to_owned()));
+    assert_eq!(
+        (owner.reads, owner.others),
+        (KEYS, 0),
+        "reads alone, no refill"
+    );
+    let value = answered.unwrap();
+    assert!(value["first_hit_ms"].is_null() && value["refill_s"].is_null());
+    drop(book);
+    assert_eq!(cycle.ledger().0.lines.len(), lines);
+}
+
 #[test]
 fn a_hit_of_other_bytes_or_of_a_stale_version_fails_rule_1() {
     let (cycle, arena) = (Cycle::new(), arena());
@@ -363,7 +487,7 @@ fn a_hit_at_an_invalidated_version_fails_rule_2() {
                     reply.replied = Replied::Hit {
                         version: 1,
                         bytes: bytes.clone(),
-                        at_us: 0,
+                        at_us: Some(0),
                     };
                 }
             },
@@ -561,7 +685,7 @@ fn a_refused_open_passes_only_as_a_returned_device_refused_as_superseded() {
 }
 
 #[test]
-fn a_successor_alone_answers_hits_behind_its_open() {
+fn a_successor_reads_check_6_while_check_passes_no_takeover_boundary() {
     let former = Cycle::new();
     let (first, second) = (arena(), arena());
     let (mut old, mut new) = (rig(&first), rig(&second));
@@ -576,7 +700,11 @@ fn a_successor_alone_answers_hits_behind_its_open() {
     assert!(own.lines.iter().all(|line| line.version > highest));
     let (_, result) =
         successor.checked(&mut new, Event::Successor, Some((&before, &theirs)), plain);
-    assert!(verdict(&result).0, "{result:?}");
+    assert_eq!(
+        verdict(&result),
+        (false, "check:6".to_owned()),
+        "rule 6 fails without the takeover boundary"
+    );
     let repeated = Cycle::new();
     let mut again = rig(&second);
     again.attempts = 80;
@@ -891,7 +1019,7 @@ fn a_cold_open_at_the_ledgers_generation_fails_rule_4_and_two_failures_name_the_
                     reply.replied = Replied::Hit {
                         version: 1,
                         bytes: covered.clone(),
-                        at_us: 0,
+                        at_us: Some(0),
                     };
                 }
             },
@@ -1190,7 +1318,7 @@ fn a_hit_behind_an_unadmitted_cold_open_gives_null_times_and_no_refill() {
                     reply.replied = Replied::Hit {
                         version: 1,
                         bytes: bytes.clone(),
-                        at_us,
+                        at_us: Some(at_us),
                     };
                 }
             },

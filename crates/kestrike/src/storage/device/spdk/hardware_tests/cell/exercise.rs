@@ -437,6 +437,18 @@ pub(crate) struct Scene<'c> {
     pub(crate) start_us: Option<u64>,
 }
 
+/// If the key's last ledger line is a fill, `timed_hit` returns `Some(at_us)` for an intact hit at that version; `Some(None)` means the owner supplied no clock reading, and the outer `None` means the answer does not qualify.
+fn timed_hit(answer: &Answer, fill: Option<u64>) -> Option<Option<u64>> {
+    match answer {
+        Answer::Hit {
+            version,
+            intact: true,
+            at_us,
+        } if Some(*version) == fill => Some(*at_us),
+        _ => None,
+    }
+}
+
 pub(crate) fn check(
     scene: &Scene<'_>,
     (mut ledger, book): (Ledger, &mut Book),
@@ -455,9 +467,13 @@ pub(crate) fn check(
         *slot = (line.op == Op::Fill).then_some(line.version);
     }
     let mut answers = Vec::with_capacity(keys);
-    let (mut first_us, mut last_us) = (None::<u64>, None);
-    if open.open != Opened::Refused {
-        let call = call.ok_or("no owner answers")?;
+    let (mut first_us, mut last_us, mut untimed) = (None::<u64>, None, false);
+    let call = match (call, open.open) {
+        (Some(call), _) => Some(call),
+        (None, Opened::Refused) => None,
+        (None, _) => return Err("no owner answers".to_owned()),
+    };
+    if let Some(call) = call {
         let mut read = |call: &mut dyn Call, key: u64| -> Result<Answer, String> {
             let answer = match call.call(asked(pattern, Op::Get, key, 0))?.replied {
                 Replied::Hit {
@@ -470,8 +486,13 @@ pub(crate) fn check(
                 Replied::Acked => return Err("the owner acknowledged a read".to_owned()),
                 Replied::Refused | Replied::Error => Answer::Other,
             };
-            if let (Answer::Hit { at_us, .. }, Some(_)) = (&answer, fills[key as usize]) {
-                first_us = Some(first_us.map_or(*at_us, |first| first.min(*at_us)));
+            if let Some(at_us) = timed_hit(&answer, fills[key as usize]) {
+                match at_us {
+                    Some(at_us) => {
+                        first_us = Some(first_us.map_or(at_us, |first| first.min(at_us)))
+                    }
+                    None => untimed = true,
+                }
                 last_us = clock();
             }
             Ok(answer)
@@ -506,11 +527,12 @@ pub(crate) fn check(
         answers: &answers,
         event: scene.event,
         peer: scene.peer,
+        boundary: None,
     };
     let failed = case.verdict()?;
-    let timed = open.open == Opened::Warm || admitted;
+    let timed = (open.open == Opened::Warm || admitted) && !untimed;
     let refilled = (fills.iter().zip(&answers))
-        .all(|(fill, answer)| fill.is_none() || matches!(answer, Answer::Hit { .. }));
+        .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
     let since = |at: Option<u64>| {
         at.zip(scene.start_us.filter(|_| timed))
             .and_then(|(at, start)| at.checked_sub(start))
