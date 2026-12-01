@@ -12,7 +12,10 @@ mod record;
 pub(crate) mod record_support;
 mod scan;
 
-pub use citations::{linked_source, named, named_sources, production, source_files};
+pub use citations::{
+    Citations, cited_sources, linked_source, named, named_sources, production, source_citations,
+    source_files,
+};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
 pub use marks::{

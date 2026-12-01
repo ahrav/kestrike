@@ -5,9 +5,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
+use regex::Regex;
+
 use super::{
-    EXTENSION, SPELLED, TAG, linked_source, named, named_sources, production, source_files,
-    urlsplit,
+    Citations, DEFINED, EXTENSION, LOCAL, OPENED, QUOTING, QUOTING_AT, RUN, Reading, SOURCE,
+    SPANNING, SPANNING_AT, SPELLED, TAG, cited_sources, continued, linked_source, named,
+    named_sources, production, source_citations, source_files, sourced, urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
@@ -17,13 +20,14 @@ use crate::measurement_frame::Sources;
 use crate::measurement_frame::tracked_tree::{self, git, starts};
 use crate::paths::tests::Scratch;
 use crate::readiness::documents_support::{self, text, text_of};
+use crate::readiness::scan::lines;
 use crate::text::Text;
 
 const RECORDED: &str = include_str!("citations_recorded.json");
 const FOLDER: &str = "docs/runbooks/failover";
 
 static VALUES: LazyLock<Object> =
-    LazyLock::new(|| documents_support::object(RECORDED).unwrap_or_else(|why| panic!("{why}")));
+    LazyLock::new(|| documents_support::admitted(RECORDED).unwrap_or_else(|why| panic!("{why}")));
 
 fn member(name: &str) -> &'static Value {
     VALUES
@@ -71,14 +75,66 @@ fn pair(value: &Value) -> (&Value, &Value) {
 
 #[test]
 fn each_form_compiles() {
-    for form in [&TAG, &EXTENSION, &SPELLED] {
+    for form in [
+        &TAG,
+        &SPANNING,
+        &QUOTING,
+        &SPANNING_AT,
+        &QUOTING_AT,
+        &EXTENSION,
+        &SPELLED,
+        &DEFINED,
+        &LOCAL,
+        &OPENED,
+        &SOURCE,
+        &RUN,
+    ] {
         LazyLock::force(form);
     }
 }
 
+fn spans_of(pattern: &Regex, input: &str) -> Value {
+    let ranges = pattern
+        .find_iter(input)
+        .filter(|found| found.as_str() != "<!--" || pattern.as_str() != QUOTING.as_str())
+        .map(|found| found.range())
+        .collect();
+    documents_support::spanned(input, ranges)
+}
+
+fn optional_text(found: Option<regex::Match<'_>>) -> Value {
+    found.map_or(Value::Null, |found| text(found.as_str()))
+}
+
+fn found_of(citations: &Citations) -> Value {
+    Value::Array(
+        citations
+            .found
+            .iter()
+            .map(|(cite, (path, held))| {
+                Value::Array(vec![
+                    text(cite),
+                    Value::String(path.clone()),
+                    Value::Array(held.iter().copied().map(number).collect()),
+                ])
+            })
+            .collect(),
+    )
+}
+
+fn listed_citations(citations: Citations) -> Value {
+    Value::Array(vec![
+        found_of(&citations),
+        strings_of(&citations.shared),
+        Value::Array(citations.unread.into_iter().map(number).collect()),
+        texts(&citations.unplaced),
+        strings_of(&citations.links),
+    ])
+}
+
 /// `evaluated` applies the function a row's `use` names to its input, the listing of
 /// `named_sources` rows being the values file's member `listing`.
-fn evaluated(used: &str, input: &str) -> Value {
+fn evaluated(used: &str, input: &str, sources: &mut Sources) -> Value {
     match used {
         "urlsplit" => optional(urlsplit(input)),
         "linked_source" => optional(linked_source(input, FOLDER).expect("the row's input decodes")),
@@ -86,17 +142,54 @@ fn evaluated(used: &str, input: &str) -> Value {
         "tag" => text(&TAG.replace_all(input, "")),
         "extension" => Value::Bool(EXTENSION.is_match(input)),
         "named_sources" => texts(&named_sources(input, &listing(member("listing")))),
+        "spanning" => spans_of(&SPANNING, input),
+        "quoting" => spans_of(&QUOTING, input),
+        "local" => Value::Array(
+            LOCAL
+                .captures_iter(input)
+                .map(|found| {
+                    Value::Array(vec![
+                        optional_text(found.get(1)),
+                        optional_text(found.get(2)),
+                    ])
+                })
+                .collect(),
+        ),
+        "defined" => Value::Bool(DEFINED.is_match(input)),
+        "opened" => Value::Bool(OPENED.is_match(input)),
+        "source" => {
+            let mut held = Vec::new();
+            sourced(input, &mut held);
+            strings_of(&held)
+        }
+        "run" => Value::Bool(RUN.is_match(input)),
+        "continued" => Value::Array(
+            [
+                [Reading::Spanning, Reading::Quoting],
+                [Reading::Quoting, Reading::Spanning],
+            ]
+            .into_iter()
+            .map(|readings| text(&continued(input, 0, readings)))
+            .collect(),
+        ),
+        "source_citations" => listed_citations(
+            source_citations(input, &[], FOLDER, sources).expect("the row's input is read"),
+        ),
         other => panic!("no row uses {other}"),
     }
 }
 
 #[test]
 fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_character() {
+    let scratch = Scratch::new("citations-rows");
+    let root = scratch_tree(&scratch);
+    let tools = stand_ins(&scratch.0);
+    let mut sources = built(&root, &tools);
     let rows = documents_support::rows(&VALUES);
-    assert!(rows.len() > 100, "the values file records its rows");
+    assert!(rows.len() > 200, "the values file records its rows");
     for row in &rows {
         assert_eq!(
-            &evaluated(row.used, row.input),
+            &evaluated(row.used, row.input, &mut sources),
             row.result,
             "{} ({}) over {:?}",
             row.name,
@@ -104,7 +197,37 @@ fn each_recorded_row_gives_the_recorded_result_and_each_pair_differs_in_one_char
             row.input
         );
     }
-    assert!(documents_support::pairs_hold(&rows) > 40);
+    assert_eq!(documents_support::pairs_hold(&rows), 74);
+    assert!(starts(&tools.log).iter().all(|start| start != "python"));
+}
+
+#[test]
+fn each_document_gives_the_recorded_named_lines_and_their_citations() {
+    let Value::Array(recorded) = member("documents") else {
+        panic!("the documents are an array");
+    };
+    let documents: Vec<_> = documents_support::documents().collect();
+    assert_eq!(documents.len(), 29);
+    assert_eq!(recorded.len(), documents.len());
+    for ((path, document), entry) in documents.into_iter().zip(recorded) {
+        let Value::Object(entry) = entry else {
+            panic!("a document's entry is an object");
+        };
+        assert_eq!(text_of(entry.get("path")), Some(path));
+        let found = Value::Array(
+            lines(document)
+                .into_iter()
+                .enumerate()
+                .filter(|(_, line)| named(line))
+                .map(|(at, line)| {
+                    let mut held = Vec::new();
+                    sourced(line, &mut held);
+                    Value::Array(vec![number(at), strings_of(&held)])
+                })
+                .collect(),
+        );
+        assert_eq!(Some(&found), entry.get("named"), "{path}");
+    }
 }
 
 /// `cargo` and `python` are the commands a `Sources` names, and `cargo` reports the path of `lister`.
@@ -351,4 +474,89 @@ fn a_citation_longer_than_every_listed_path_names_none() {
         named_sources(&long, &listed(&long)),
         vec![Text::from(long.as_str())]
     );
+}
+
+fn number(number: usize) -> Value {
+    Value::Integer(number.into())
+}
+
+fn strings_of(items: &[String]) -> Value {
+    Value::Array(items.iter().map(|item| text(item)).collect())
+}
+
+/// The five lists the carried case reads: the loose citations, then the shared ones, the unread lines,
+/// the refusals of unplaced files and the links that name no tracked file.
+fn five((loose, citations): (Vec<String>, Citations)) -> Value {
+    Value::Array(vec![
+        strings_of(&loose),
+        strings_of(&citations.shared),
+        Value::Array(citations.unread.into_iter().map(number).collect()),
+        texts(&citations.unplaced),
+        strings_of(&citations.links),
+    ])
+}
+
+fn scratch_tree(scratch: &Scratch) -> std::path::PathBuf {
+    let Value::Object(files) = member("tree") else {
+        panic!("the tree is an object");
+    };
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, content)| {
+            (
+                path.to_str().expect("a tree path is UTF-8"),
+                text_of(Some(content)).expect("a tree file holds text"),
+            )
+        })
+        .collect();
+    let root = tree(scratch, &files);
+    tracked_tree::tracked_tree(&root);
+    root
+}
+
+fn refusing(directory: &Path) -> StandIns {
+    let tools = stand_ins(directory);
+    let logged = tools.log.to_str().expect("a scratch path is UTF-8");
+    script(
+        &directory.join("lister"),
+        &format!(
+            "#!/bin/sh\necho lister >> '{logged}'\necho 'the lister did not run' >&2\nexit 1\n"
+        ),
+    );
+    tools
+}
+
+#[test]
+fn a_production_source_a_runbook_cites_by_path_is_anchored_by_its_entry() {
+    let scratch = Scratch::new("citations-cited");
+    let root = scratch_tree(&scratch);
+    let (working, failing) = (scratch.0.join("working"), scratch.0.join("failing"));
+    for directory in [&working, &failing] {
+        fs::create_dir(directory).expect("the stand-ins' directory is made");
+    }
+    let (tools, refused) = (stand_ins(&working), refusing(&failing));
+    let (mut sources, mut refusing_sources) = (built(&root, &tools), built(&root, &refused));
+    let body = text_of(Some(member("body"))).expect("the body is a text");
+    let Value::Array(rows) = member("cited") else {
+        panic!("the cited rows are an array");
+    };
+    assert_eq!(rows.len(), 335);
+    for row in rows {
+        let Value::Array(parts) = row else {
+            panic!("a cited row is an array");
+        };
+        let [suffix, anchored, refuses, expected] = &parts[..] else {
+            panic!("a cited row holds a text, the anchored paths, the lister's kind and a result");
+        };
+        let content = format!("{body}{}", text_of(Some(suffix)).expect("a text"));
+        let sources = match refuses {
+            Value::Bool(true) => &mut refusing_sources,
+            _ => &mut sources,
+        };
+        let found = cited_sources(&content, &strings(anchored), FOLDER, sources)
+            .unwrap_or_else(|refusal| panic!("{content:?}: {refusal:?}"));
+        assert_eq!(&five(found), expected, "{content:?} with {anchored:?}");
+    }
+    assert!(starts(&tools.log).iter().all(|start| start != "python"));
+    assert!(starts(&refused.log).contains(&"lister".to_owned()));
 }
