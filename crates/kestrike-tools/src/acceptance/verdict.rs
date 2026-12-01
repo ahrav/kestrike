@@ -64,7 +64,11 @@ fn holds(container: &Value, id: &Text, what: &str) -> Result<bool, Refusal> {
 fn member_object<'a>(object: &'a Object, key: &str, what: &str) -> Result<&'a Object, Refusal> {
     match member(object, key, what)? {
         Value::Object(found) => Ok(found),
-        other => Err(refused(&format!("{what}'s {key}"), "is no object", other)),
+        other => Err(refused(
+            &format!("{key} of the {what}"),
+            "is no object",
+            other,
+        )),
     }
 }
 
@@ -74,7 +78,8 @@ fn member_items<'a>(
     what: &str,
 ) -> Result<Cow<'a, [Value]>, Refusal> {
     let value = member(object, key, what)?;
-    iterated(value).ok_or_else(|| refused(&format!("{what}'s {key}"), "cannot be iterated", value))
+    iterated(value)
+        .ok_or_else(|| refused(&format!("{key} of the {what}"), "cannot be iterated", value))
 }
 
 fn joined(items: &[Value], what: &str) -> Result<Text, Refusal> {
@@ -190,16 +195,16 @@ pub fn lane_verdict(
     }
     let listed = member_items(lane, "refusals", "lane entry")?;
     let wanted = string(record_id.clone());
-    let mut refused = Vec::new();
+    let mut matched = Vec::new();
     for refusal in listed.iter() {
         let refusal = object(refusal, "refusal")?;
         let named = refusal.get("record").unwrap_or(&Value::Null);
         if equal(named, &Value::Null) || equal(named, &wanted) {
-            refused.push(refusal);
+            matched.push(refusal);
         }
     }
     let mut reasons = Vec::new();
-    for refusal in refused {
+    for refusal in matched {
         let code = member(refusal, "code", "refusal")?;
         let reason = member(refusal, "reason", "refusal")?;
         reasons.push(Value::String(text!(str_of(code), ": ", str_of(reason))));
@@ -343,7 +348,11 @@ pub fn comparison_read(
         let sentence = text!("the comparison reads ", str_of(verdict), ": ", why);
         return Ok((string("inconclusive"), vec![Value::String(sentence)]));
     };
-    let hardware = member_object(object(columns, "receipt's columns")?, "hardware", "columns")?;
+    let hardware = member_object(
+        object(columns, "receipt's columns")?,
+        "hardware",
+        "receipt's columns",
+    )?;
     let label = member(hardware, "label", "receipt's hardware column")?;
     let at = member(entry, "revision", "comparison entry")?;
     let patch = member(entry, "patch", "comparison entry")?;
@@ -363,7 +372,7 @@ pub fn comparison_read(
     }
     let held = member_items(receipt, "reasons", "comparison receipt")?;
     let ranking = member_object(receipt, "ranking", "comparison receipt")?;
-    let withheld = member_items(ranking, "withheld", "ranking")?;
+    let withheld = member_items(ranking, "withheld", "receipt's ranking")?;
     let extra: Vec<Value> = extra.iter().cloned().map(Value::String).collect();
     let mut reasons: Vec<Value> = Vec::new();
     for reason in held.iter().chain(withheld.iter()).chain(&extra) {
