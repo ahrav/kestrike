@@ -91,8 +91,15 @@ pub(crate) fn records() -> Records {
 /// `records_with` loads the recorded record files with the texts of `overrides` in place of the
 /// files they name.
 pub(crate) fn records_with(overrides: &Object) -> Records {
+    let recorded = members(recorded("records"));
+    for (name, _) in overrides.iter() {
+        assert!(
+            recorded.get_text(name).is_some(),
+            "an override names a recorded record file, not {name:?}"
+        );
+    }
     let directory = Scratch::new("worksheet-records");
-    for (name, text) in members(recorded("records")).iter() {
+    for (name, text) in recorded.iter() {
         let text = overrides.get_text(name).unwrap_or(text);
         fs::write(directory.0.join(name.to_string()), word(text)).expect("the record is written");
     }

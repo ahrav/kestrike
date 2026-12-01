@@ -51,10 +51,10 @@ fn edited(row: &Object) -> Value {
     edited
 }
 
-fn row_records(row: &Object) -> Records {
+fn row_records(row: &Object, committed: &Records) -> Records {
     match row.get("records") {
         Some(overrides) => records_with(members(overrides)),
-        None => records(),
+        None => committed.clone(),
     }
 }
 
@@ -118,11 +118,15 @@ fn passes(answer: &Value) -> bool {
 /// `answers` asserts, for each row of `case`, that the library's answer to the row's worksheet
 /// equals [`expected`], and returns the count of the case's rows.
 fn answers(case: &str) -> usize {
-    let planted = planted();
+    let (planted, committed) = (planted(), records());
     let mut count = 0;
     for row in rows().filter(|row| word(row.get("case").expect("a row names its case")) == case) {
         assert_eq!(
-            json::dump(&answer(&planted, &row_records(row), &edited(row))),
+            json::dump(&answer(
+                &planted,
+                &row_records(row, &committed),
+                &edited(row)
+            )),
             json::dump(expected(row)),
             "{}",
             name(row)
@@ -420,7 +424,7 @@ fn each_of_the_twenty_six_tests_fires_alone_beside_a_control() {
 /// `named_rows` checks each named row's answer against [`expected`], checks a row that names a
 /// control with [`beside`], and returns the library's answers in the order of `names`.
 fn named_rows(names: &[&str]) -> Vec<Value> {
-    let planted = planted();
+    let (planted, committed) = (planted(), records());
     names
         .iter()
         .map(|name| {
@@ -428,7 +432,7 @@ fn named_rows(names: &[&str]) -> Vec<Value> {
             if row.get("beside").is_some() {
                 beside(row);
             }
-            let found = answer(&planted, &row_records(row), &edited(row));
+            let found = answer(&planted, &row_records(row, &committed), &edited(row));
             assert_eq!(json::dump(&found), json::dump(expected(row)), "{name}");
             found
         })
@@ -757,6 +761,14 @@ fn a_floor_compares_an_integer_and_a_double_exactly() {
     );
     assert_eq!(
         super::at_least(&name, &value("9007199254740996"), &low),
+        Ok(true)
+    );
+    assert_eq!(
+        super::at_least(&name, &low, &value("9007199254740997")),
+        Ok(false)
+    );
+    assert_eq!(
+        super::at_least(&name, &low, &value("9007199254740996")),
         Ok(true)
     );
 }
