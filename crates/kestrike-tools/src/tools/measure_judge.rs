@@ -21,49 +21,52 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
        measure-judge fio --workload FILE --output FILE [--targets FILE]
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
-holds no wait for a free slot of the queue depth. Under raw_flush, raw-write-p99 holds the write
-alone and raw-write-rate holds the write and its sync; both write jobs then run at depth 1, and
-measure-judge fio requires each of them to report a count of syncs from its count of writes less
-one up to that count. Where a pass of the writes can end short of the span's end (a size of the
-split is no multiple of its least size, or the span is no multiple of that size), fio counts one
-more sync at each pass that ends so, and the judge admits up to
-writes + floor(bytes / (span - least + 1)) syncs.
+holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
+which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket.
+raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
+windows in which a byte completed. Under raw_flush, raw-write-p99 holds the write alone and
+raw-write-rate holds the write and its sync; both write jobs then run at depth 1.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
 request a second; a section runs below its cap where the device is slower. read-rate and write-rate
-run with no cap.
-In a job with a size split fio draws the
-offset before the size, so a block of L bytes starts only at an offset up to span - L; offsets past
-that take a smaller block. fio-job and measure-judge fio refuse a split block above 1/1024 of the
-span, so in the random reads a class loses under 1/1024 of its whole-percent share to that. In write
-and write-rate at most 1 in 100 of a pass's sequential writes is of a size the span's end forced;
-both words refuse a split that could pass that bound. The two write sections of a split of several
-sizes hold randseed=137, so a pass that begins again continues the draw of sizes where the pass
-before it ended; a pass's share of each size still differs from the weights by its draws. A rated job with a size split is paced in
-bytes: fio starts a request once the bytes before it fit the rate and one more at its deadline, so
-a section's bytes can pass rate times its runtime by two requests, the gap after a request grows with its size, and the
-requests a second stay at or under requests_per_second on average. measure-judge fio refuses a rated
-section that moved more than its rate plus 1 percent and its slack over its job_runtime, counted
-up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and its slack
-over its seconds. The slack is two largest blocks for a byte rate over a split of several sizes,
-one block for a byte rate over one size, and one request for a rate in requests.
-Both words refuse a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
-2,147,418,112 bytes. measure-judge fio refuses a timed job whose job_runtime is below its seconds
-less 1 ms or above them by more than its driven side's longest request (lat_ns.max, with the
-sync's under raw_flush) and 1 ms, or whose side's runtime is 0, above its job_runtime plus 1 ms or
-below its job_runtime by more than 1 percent of its seconds, a job with a side that
-reports a short or dropped transfer or whose undriven side reports a request, a prefill whose requests do not
-give the span in 1 MiB blocks, a job whose driven side moved no request where it is timed or reports a count of
-latency samples other than its requests, a rate job whose side holds no bandwidth sample, a job whose sampled side lacks one
-of the three percentiles or holds them out of order, and a timed side whose bytes do not fit its
-requests: requests times the
-block for a section of one block size, and for a split a total from requests times the least
-block to requests times the largest that lies whole steps above its low end, a step being the
-greatest common divisor of the sizes' distances from the least. A flushed job holds as many sync
-samples as syncs. A side of one latency sample holds one value in its three percentiles.
+run with no cap. The two write sections of a split of several sizes hold randseed=137, so a pass
+that begins again continues the draw of sizes where the pass before it ended.
+In a job with a size split a block of L bytes starts only at an offset up to span - L; offsets past
+that take a smaller size of the split. fio-job and measure-judge fio refuse a split block above
+1/1024 of the span, a split whose sequential writes could hold more than 1 in 100 of a size the
+span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
+2,147,418,112 bytes.
+measure-judge fio refuses, each by one rule:
+- a rated section that moved more than its rate plus 1 percent and its slack over its job_runtime,
+  counted up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and its
+  slack over its seconds. The slack is two largest blocks for a byte rate over a split of several
+  sizes, one block for a byte rate over one size, and one request for a rate in requests. The
+  under-rate bound refuses nothing where rate times seconds is below its slack, which is two
+  largest blocks for a split of several sizes;
+- a timed job whose job_runtime is below its seconds less 1 ms, or above them by more than its
+  driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
+  seconds;
+- a timed side whose runtime is 0, above its job_runtime plus 1 ms, or below its job_runtime by
+  more than 1 percent of its seconds;
+- a job with a side that reports a short or dropped transfer, or whose undriven side reports a
+  request;
+- a prefill whose requests do not give the span in 1 MiB blocks;
+- a timed job whose driven side moved no request, and a job whose side reports a count of latency
+  samples other than its requests;
+- a rate job whose side holds no bandwidth sample;
+- a job whose sampled side lacks one of the three percentiles or holds them out of order; a side
+  of one latency sample holds one value in its three percentiles;
+- a timed side whose bytes do not fit its requests: requests times the block for a section of one
+  block size, and for a split a total from requests times the least block to requests times the
+  largest that lies whole steps above its low end, a step being the greatest common divisor of the
+  sizes' distances from the least. In a section whose split holds several block sizes, a
+  completion of 0 bytes is not told from fio's totals;
+- under raw_flush, a write job that reports a count of syncs outside its count of writes less one
+  up to that count, or a count of sync latency samples other than its syncs. Where a pass of the
+  writes can end short of the span's end (a size of the split is no multiple of its least size, or
+  the span is no multiple of that size), fio counts one more sync at each pass that ends so, and
+  the judge admits up to writes + floor(bytes / (span - least + 1)) syncs.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
-raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
-windows in which a byte completed.
 The fio output is the file that fio writes under --output in
   fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE
 where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. JSON from

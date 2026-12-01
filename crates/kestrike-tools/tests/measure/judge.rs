@@ -499,11 +499,11 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "write at requests_per_second times rates.miss_share",
             "its rate plus 1 percent and its slack",
             "The slack is two largest blocks for a byte rate over a split",
-            "a count of syncs from its count of writes less",
+            "a count of syncs outside its count of writes less one",
             "writes + floor(bytes / (span - least + 1)) syncs",
             "a section runs below its cap where the device is slower",
-            "counted\nup to its seconds plus 1 ms",
-            "whose job_runtime is below its seconds\nless 1 ms",
+            "counted up to its seconds plus 1 ms",
+            "whose job_runtime is below its seconds less 1 ms",
             "a timed side whose bytes do not fit its",
             "truncates the file it is given under --output",
             "DEVICE and every directory of its path exist before fio",
@@ -515,7 +515,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "no identity of the device behind it",
             "the job file makes no file at an absent path",
         ] {
-            assert!(text.contains(sentence), "{sentence}: {text}");
+            let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
+            assert!(flat.contains(sentence), "{sentence}: {text}");
         }
     }
     let run = tool(&["fio-job", "--workload", &workload, "--seed", "6"]);
