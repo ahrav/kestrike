@@ -1,6 +1,7 @@
-//! Each row of `recorded_frame.json` edits the committed records and holds the refusal that a check
-//! of the edited records gives, with `{qualification}`, `{found}` and `{fixed}` for the digests that
-//! depend on the case's inputs.
+//! Each row of `recorded_frame.json` edits the committed records. A row of `reordered` passes with
+//! the committed records' open items; every other row holds the refusal that a check of the edited
+//! records gives, with `{qualification}`, `{found}` and `{fixed}` for the digests that depend on the
+//! case's inputs.
 
 use super::check;
 use crate::hit_gate::{Kind, Refusal};
@@ -14,6 +15,7 @@ use crate::measurement_frame::records::{Record, RecordKind, Records, canonical, 
 use crate::measurement_frame::records_support::{build, committed, object};
 use crate::measurement_frame::test_support::{items, members};
 use crate::measurement_frame::{check_frame, check_policy, check_statistics};
+use crate::paths::tests::Scratch;
 use crate::python::{hexdigest, repr, str_of};
 use crate::text::{Text, text};
 
@@ -992,7 +994,7 @@ fn each_part_of_a_compound_condition_refuses_alone() {
     let mut sources = tree.sources();
     let qualification = qualification();
     let rows = rows("parts");
-    assert_eq!(rows.len(), 62);
+    assert_eq!(rows.len(), 64);
     for row in rows {
         whole(&mut sources, row, &qualification);
     }
@@ -1155,19 +1157,29 @@ fn anchored_at(path: &str) -> Value {
 }
 
 #[test]
-#[should_panic(expected = "names a file below the tree")]
-fn a_tree_refuses_an_absolute_anchor_path() {
-    Tree::new(&anchored_at("/crates/kestrike/src/report.rs"), &[], &[]);
-}
-
-#[test]
-#[should_panic(expected = "names a file below the tree")]
-fn a_tree_refuses_an_anchor_path_through_a_parent() {
-    Tree::new(&anchored_at("crates/../../report.rs"), &[], &[]);
-}
-
-#[test]
-#[should_panic(expected = "names a file below the tree")]
-fn a_tree_refuses_a_file_path_through_a_parent() {
-    Tree::committed(&[], &[("../outside.json", b"{}\n")]);
+fn a_tree_refuses_a_path_outside_it_before_it_writes() {
+    let outside = Scratch::new("outside");
+    let absolute = outside.0.join("crates/report.rs");
+    let absolute = absolute.to_str().expect("a scratch path is UTF-8");
+    let made = Tree::new(&anchored_at("crates/report.rs"), &[], &[]);
+    assert!(made.root().join("crates/report.rs").is_file());
+    assert!(made.root().join("crates/Cargo.toml").is_file());
+    let frames = [anchored_at(absolute), anchored_at("crates/../../report.rs")];
+    for (frame, files) in [
+        (&frames[0], &[][..]),
+        (&frames[1], &[][..]),
+        (
+            committed().0.get(RecordKind::Frame).document(),
+            &[("../outside.json", &b"{}\n"[..])][..],
+        ),
+    ] {
+        let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Tree::new(frame, &[], files);
+        }));
+        assert!(found.is_err());
+        let entries = std::fs::read_dir(&outside.0)
+            .expect("the scratch directory reads")
+            .count();
+        assert_eq!(entries, 0);
+    }
 }
