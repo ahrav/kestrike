@@ -259,6 +259,7 @@ fn the_run_identity_is_a_fixed_encoding_of_every_field() {
         Plant::RecordedTear,
         Plant::TearBesideFlip,
         Plant::IntactDamagedRow,
+        Plant::MendedTear,
     ];
     let mut identities: BTreeSet<String> = (plants.iter())
         .map(|plant| {
@@ -506,6 +507,12 @@ fn control_a_tear_recorded_on_a_whole_unit_fails_safety_by_the_exposure_rule() {
         at.starts_with("cycle 1: object ") && at.ends_with(&format!(" on unit {}", torn.unit)),
         "{at}"
     );
+    let named = (at["cycle 1: object ".len()..].split(' ').next()).and_then(|n| n.parse().ok());
+    assert!(
+        named.is_some_and(|n: u8| n != torn.object),
+        "the entry the rule names is a sibling of the recorded object {}: {at}",
+        torn.object
+    );
     assert_eq!(torn.before, 1);
     assert!(torn.entries > 0, "{torn:?}");
     assert_eq!(report.composed.torn, 0, "the tape tore no unit");
@@ -588,6 +595,28 @@ fn control_a_damage_row_on_an_intact_row_unit_fails_containment_by_the_loss_repo
 }
 
 #[test]
+fn control_a_mended_tear_fails_safety_by_the_exposure_rule_at_the_second_recovery() {
+    let report = planted(Plant::MendedTear, 3);
+    let rule = "a recovery exposed an entry of a row unit whose payload fails its chunk checksum";
+    assert_eq!(report.safety.rule(), Some(rule), "{}", report.summary());
+    let [torn] = report.torn[..] else {
+        panic!("one recorded tear: {:?}", report.torn);
+    };
+    let Verdict::Fail(_, at) = &report.safety else {
+        panic!("{}", report.summary());
+    };
+    assert!(
+        at.starts_with("cycle 2: object ") && at.ends_with(&format!(" on unit {}", torn.unit)),
+        "{at}"
+    );
+    assert_eq!(torn.before, 1);
+    let loss: Vec<u32> = (report.cycles.iter())
+        .map(|cycle| cycle.failed_units)
+        .collect();
+    assert_eq!(loss, [0, 1, 0]);
+}
+
+#[test]
 fn a_torn_run_takes_its_siblings_draws_and_one_tear_refuses_each_broken_rule() {
     let flipped = run(&Config::discovery(1, TORN_CYCLES));
     let report = run(&Config {
@@ -664,6 +693,24 @@ fn a_torn_run_takes_its_siblings_draws_and_one_tear_refuses_each_broken_rule() {
         refused.ends_with(&format!("row unit {unit} before cycle {before}")),
         "{refused}"
     );
+    assert!(before > 0, "seed 1 recovers once before its tear");
+    let mut early = report.clone();
+    early.cycles[0].failed_units = 1;
+    assert_eq!(
+        one_tear(&early),
+        Err(format!(
+            "seed 1: the recoveries counted {:?} failed units around a tear of object {object}'s row unit {unit} \
+             before cycle {before}",
+            [1; TORN_CYCLES as usize]
+        ))
+    );
+    let lines = torn_lines(&report).expect("seed 1 passes its verdicts");
+    assert_eq!(lines[0], report.summary());
+    let mut failed = report.clone();
+    failed.safety = Verdict::Fail("a failed verdict", "cycle 0".to_owned());
+    assert_eq!(one_tear(&failed), Ok(torn));
+    let unadmitted = admitted(&failed).expect_err("a failed verdict is refused admission");
+    assert_eq!(torn_lines(&failed), Err(unadmitted));
 }
 
 #[test]

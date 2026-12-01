@@ -246,6 +246,7 @@ pub(crate) enum Plant {
     /// intact, so the recovery counts fewer failed units than the injected row units and containment fails by the
     /// loss-report rule.
     IntactDamagedRow,
+    MendedTear,
 }
 
 impl Plant {
@@ -278,6 +279,7 @@ impl Plant {
             Self::RecordedTear => 24,
             Self::TearBesideFlip => 25,
             Self::IntactDamagedRow => 26,
+            Self::MendedTear => 27,
         }
     }
 }
@@ -1196,6 +1198,13 @@ impl Run<'_> {
             cover(&world.records, object_key(100 + cycle as u8));
             self.planted = true;
         }
+        let mended = (self.config.plant)
+            .is_some_and(|(plant, at)| plant == Plant::MendedTear && at + 1 == cycle);
+        if let (true, Some(torn)) = (mended, self.torn.first()) {
+            let landed = world.land_again(torn.unit);
+            assert!(landed > 0, "the capturing tenure wrote the unit");
+            return;
+        }
         let captured = |n: &u8| *n <= self.config.objects;
         let eligible: Vec<u8> = self.eligible(world).into_iter().filter(captured).collect();
         if eligible.is_empty() {
@@ -1245,6 +1254,14 @@ impl Run<'_> {
         }
         if self.planted(Plant::IntactDamagedRow) {
             world.events.push(Event::Damaged { unit: row });
+            self.injected.push(row);
+            self.damaged.insert(row);
+            self.planted = true;
+            return;
+        }
+        if self.planted(Plant::MendedTear) {
+            world.tear(row, object);
+            self.tore(world, row, object);
             self.injected.push(row);
             self.damaged.insert(row);
             self.planted = true;
@@ -3170,14 +3187,7 @@ pub(crate) fn torn_discovery(seeds: &[u64]) -> Result<Vec<String>, String> {
             torn: true,
             ..Config::discovery(seed, TORN_CYCLES)
         });
-        admitted(&report)?;
-        let torn = one_tear(&report)?;
-        lines.push(report.summary());
-        lines.push(format!(
-            "cycles: torn: seed {seed} tore one row unit before cycle {}; every later recovery counted 1 failed \
-             unit and exposed none of its {} entries",
-            torn.before, torn.entries
-        ));
+        lines.extend(torn_lines(&report)?);
     }
     lines.push(format!(
         "cycles: torn: {} seeds of {TORN_CYCLES} cycles; every run passed its four verdicts and its quiescent \
@@ -3185,6 +3195,17 @@ pub(crate) fn torn_discovery(seeds: &[u64]) -> Result<Vec<String>, String> {
         seeds.len()
     ));
     Ok(lines)
+}
+
+fn torn_lines(report: &Report) -> Result<[String; 2], String> {
+    admitted(report)?;
+    let torn = one_tear(report)?;
+    let tear = format!(
+        "cycles: torn: seed {} tore one row unit before cycle {}; every later recovery counted 1 failed unit and \
+         exposed none of its {} entries",
+        report.config.seed, torn.before, torn.entries
+    );
+    Ok([report.summary(), tear])
 }
 
 /// `one_tear` requires exactly one element in `report.torn`, with a nonzero entry count.
