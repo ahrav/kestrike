@@ -3435,6 +3435,12 @@ class LaneCancellation(unittest.TestCase):
         ran = subprocess.run([*runner, str(killed)], env=env, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(ran.returncode, -signal.SIGKILL, ran.stderr)
         self.assertEqual(record.read_text().splitlines()[1].split("\t")[:2], ["sim_worker-4567", "signal 9"])
+        # An interpreter that shows ResourceWarning has none to show: the runner's Popen object holds the end
+        # `os.wait4` reaped, so it reports no running child when the runner returns.
+        ran = subprocess.run([*runner, str(child), "--test-threads=4"], env=dict(env, PYTHONWARNINGS="default"),
+                             capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual((ran.returncode, ran.stdout, ran.stderr), (3, "['--test-threads=4']\n", ""))
+        self.assertEqual(record.read_text().splitlines()[2].split("\t")[:2], ["kestrike-0123abcd", "exit 3"])
 
     def test_the_peak_runner_records_a_binary_that_a_stop_of_cargo_s_group_ends(self):
         """`deadline` stops a suite that passes its limit through `stop_group`: TERM to the suite's process group, then
@@ -3469,7 +3475,8 @@ class LaneCancellation(unittest.TestCase):
 
     def test_the_peak_bound_names_the_library_process_s_figure_and_fails_above_it(self):
         """The check takes the largest peak among the record's lines whose file name matches the pattern whole,
-        names it in MiB with the bound, and exits 1 above the bound, with no matching line or with no record."""
+        names it in whole MiB rounded up with the bound, and exits 1 above the bound, with no matching line or with
+        no record."""
         record = self.dir / "peak-rss.txt"
         record.write_text("kestrike-0a1b\texit 0\t2097152\nkestrike-0a1b\texit 0\t1048576\n"
                           "kestrike_bind-2c3d\texit 0\t9437184\nsim_worker-4e5f\tsignal 9\t9437184\n")
@@ -3486,10 +3493,67 @@ class LaneCancellation(unittest.TestCase):
                              check=False)
         self.assertEqual(ran.returncode, 1)
         self.assertIn("no peak resident memory recorded for a test process named sim_host-[0-9a-f]+", ran.stdout)
+        # 4096 MiB is 4194304 KiB. A peak 4 KiB above it is above the bound and reads 4097 MiB, and a peak of exactly
+        # the bound is within it.
+        for peak, code, verdict in [
+            ("4194308", 1, "the library's test process kestrike-0a1b (exit 0) peaked at 4097 MiB resident, above its "
+                           "bound of 4096 MiB\n"),
+            ("4194304", 0, "the library's test process kestrike-0a1b (exit 0) peaked at 4096 MiB resident, within its "
+                           "bound of 4096 MiB\n"),
+        ]:
+            record.write_text(f"kestrike-0a1b\texit 0\t{peak}\n")
+            ran = subprocess.run([*check, "4096"], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual((ran.returncode, ran.stdout), (code, verdict), ran.stderr)
         record.unlink()
         ran = subprocess.run([*check, "4096"], capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual(ran.returncode, 1)
         self.assertIn("no peak resident memory recorded", ran.stdout)
+
+    def test_the_peak_check_refuses_a_record_with_a_line_that_is_no_whole_row(self):
+        """A record that holds a line other than a file name, an end and a peak of ASCII digits parted by tabs, for the
+        library's process or another, a last line with no newline behind it, or bytes that are no UTF-8 is no
+        evidence of a peak: the check exits 1 and its one line on standard output, the lane's reason, names the
+        record and the line."""
+        record = self.dir / "peak-rss.txt"
+        check = [sys.executable, str(ROOT / "scripts/peak-rss.py"), "check", str(record), "kestrike-[0-9a-f]+", "4096"]
+        whole = b"kestrike-0a1b\texit 0\t2097152\n"
+        no_row = "is not a file name, an end and a peak in KiB parted by tabs"
+        for name, rows, verdict in [
+            ("a blank line", whole + b"\n", f"peak-rss.txt line 2 {no_row}: ''\n"),
+            ("two fields", whole + b"sim_worker-4e5f\tsignal 9\n", f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9'\n"),
+            ("four fields", whole + b"sim_worker-4e5f\tsignal 9\t9437184\t0\n",
+             f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9\\t9437184\\t0'\n"),
+            ("the library's peak is no integer", b"kestrike-0a1b\texit 0\t20971x\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t20971x'\n"),
+            # The row of a process the pattern leaves out is read as the library's is.
+            ("another process's peak is no integer", whole + b"sim_worker-4e5f\tsignal 9\t94371x\n",
+             f"peak-rss.txt line 2 {no_row}: 'sim_worker-4e5f\\tsignal 9\\t94371x'\n"),
+            # A write cut inside the digits leaves three fields with an integer last, which would read as 20 MiB.
+            ("the library's row cut inside its peak", b"sim_worker-4e5f\tsignal 9\t9437184\nkestrike-0a1b\texit 0\t20971",
+             "peak-rss.txt line 2 ends with no newline, as a row cut short does: 'kestrike-0a1b\\texit 0\\t20971'\n"),
+            # `int` reads each of these four peaks, and the first as 0 MiB, within any bound. The runner writes none.
+            ("the library's peak is negative", b"kestrike-0a1b\texit 0\t-1\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t-1'\n"),
+            ("a peak with an underscore", b"kestrike-0a1b\texit 0\t2_097_152\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t2_097_152'\n"),
+            ("a peak behind a space", b"kestrike-0a1b\texit 0\t 2097152\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t 2097152'\n"),
+            ("a peak in digits beyond ASCII", "kestrike-0a1b\texit 0\t\u0662\u0660\n".encode(),
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t\u0662\u0660'\n"),
+            # An interpreter with the limit on integer text refuses to convert 4301 digits, and the kernel's
+            # figure, a C long, has at most 19.
+            ("a peak of more digits than a C long holds", b"kestrike-0a1b\texit 0\t" + b"9" * 4301 + b"\n",
+             f"peak-rss.txt line 1 {no_row}: 'kestrike-0a1b\\texit 0\\t{'9' * 4301}'\n"),
+            ("bytes that are no UTF-8", whole + b"\xff\xfe\texit 0\t1\n", None),
+        ]:
+            with self.subTest(name):
+                record.write_bytes(rows)
+                ran = subprocess.run(check, capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual((ran.returncode, ran.stderr), (1, ""), ran.stdout)
+                if verdict is None:
+                    self.assertRegex(ran.stdout, r"\Apeak-rss\.txt is not UTF-8 text: [^\n]+\n\Z")
+                else:
+                    self.assertEqual(ran.stdout, verdict)
 
     def test_the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its_bound(self):
         """The workspace lane's suite run names scripts/peak-rss.py as the host target's runner with the record in
@@ -3497,7 +3561,7 @@ class LaneCancellation(unittest.TestCase):
         LIBRARY_PEAK_MIB once the suite's evidence and the census are in place."""
         script = (ROOT / "scripts/rust-lane.sh").read_text()
         lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
-        self.assertIn('RUNNER=$(runner_variable)\n  RUN=(env "$RUNNER=python3 $PWD/scripts/peak-rss.py run" '
+        self.assertIn('\n  runner_variable\n  RUN=(env "$RUNNER=scripts/peak-rss.py run" '
                       'PEAK_RSS_RECORD="$EVIDENCE/peak-rss.txt"\n    "${STABLE_CARGO[@]}" test --workspace --no-fail-fast)\n'
                       '  rm -f "$EVIDENCE/peak-rss.txt"\n  judge 60m --cfg ordinary\n', lane)
         self.assertRegex(lane, r"\n  step census [^\n]*\n  peak_bound\n")
@@ -3508,9 +3572,96 @@ class LaneCancellation(unittest.TestCase):
         program = script.split("\nrunner_variable() {", 1)[1].split("\n}\n", 1)[0]
         stub = self.dir / "bin" / "rustc"
         stub.write_text('#!/usr/bin/env bash\necho "rustc 1.99.0"\necho "host: aarch64-unknown-linux-gnu"\n')
-        ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1" >&2; exit 1; }}\nSTABLE=1.99.0\n{{{program}\n}}'],
+        ran = subprocess.run(["bash", "-c", f'fail() {{ echo "$1" >&2; exit 1; }}\nSTABLE=1.99.0\n{{{program}\n}}\n'
+                                            'echo "$RUNNER"'],
                              env=self.env, capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual((ran.returncode, ran.stdout), (0, "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER\n"), ran.stderr)
+
+    def test_a_host_target_the_runner_variable_cannot_name_fails_the_lane_once_with_that_reason(self):
+        """`workspace` runs `runner_variable` in its own shell, so the function's `fail` ends the lane with its
+        reason: one `::error::` line, that reason in failure.txt and one red line in the summary. A `rustc` that
+        fails outright ends the lane at the function's own command, which failure.txt and the summary's last line
+        name. The program is the script's shell options, ERR trap, `fail`, `on_error` and `runner_variable` and the
+        lane's own call."""
+        script = (ROOT / "scripts/rust-lane.sh").read_text()
+        lane = script.split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        call = matched(r'\n  ([^\n]+)\n  RUN=\(env "\$RUNNER=', lane).group(1)
+        self.assertIn("runner_variable", call)
+        pieces = [matched(r"^set -\w+ pipefail$", script, re.M).group(0), "STABLE=1.99.0",
+                  matched(r"^trap 'on_error [^\n]*' ERR$", script, re.M).group(0)]
+        pieces += [f"{name}() {{" + script.split(f"\n{name}() {{", 1)[1].split("\n}\n", 1)[0] + "\n}"
+                   for name in ("fail", "on_error", "runner_variable")]
+        program = "\n".join([*pieces, call, 'echo "reached $RUNNER"'])
+        evidence, summary, stub = self.dir / "evidence", self.dir / "summary.md", self.dir / "bin" / "rustc"
+        evidence.mkdir()
+        no_host = "rustc +1.99.0 -vV names no host target\n"
+        command = r"""rust-lane\.sh failed at line \d+: host=\$\(rustc "\+\$STABLE" -vV \| sed -n 's/\^host: //p'\)\n"""
+        for case, body, reason, once in (("no host line", 'echo "rustc 1.99.0"', re.escape(no_host), True),
+                                         ("rustc fails", "exit 1", command, False)):
+            with self.subTest(case):
+                stub.write_text(f"#!/usr/bin/env bash\n{body}\n")
+                summary.unlink(missing_ok=True)
+                ran = subprocess.run(["bash", "-c", program], env=self.env, capture_output=True, text=True, timeout=30,
+                                     check=False)
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                self.assertRegex(ran.stdout, rf"\A::error::{reason}\Z")
+                self.assertRegex((evidence / "failure.txt").read_text(), rf"\A{reason}\Z")
+                reds = summary.read_text().splitlines(keepends=True)
+                self.assertRegex(reds[-1], rf"\A- red: {reason}\Z")
+                if once:
+                    self.assertEqual(len(reds), 1, reds)
+
+    def test_cargo_starts_the_workspace_lane_s_runner_from_a_checkout_path_that_holds_whitespace(self):
+        """The workspace lane names its runner by the path from the checkout's root in one variable, whose value
+        Cargo splits at whitespace before it resolves the program against its working directory. Started in a
+        checkout whose path holds a space, or a no-break space, the lane goes on to its pins. With the lane's own
+        value, expanded by bash as the lane expands it, Cargo started in such a checkout starts the test binary
+        through scripts/peak-rss.py, which is executable in the tree: the run passes and the record holds the
+        binary's row. The package is a member in a subdirectory, as the workspace's crates are, and its test
+        requires that the runner's path names no file from the directory the binary runs in: Cargo resolved the
+        path against the directory it was started in. That Cargo is the workflow's pinned stable, which the lane
+        runs; where the pin is not installed the Cargo cases skip."""
+        self.assertTrue(os.access(ROOT / "scripts/peak-rss.py", os.X_OK), "Cargo starts the file as the program")
+        cases = (("a space", "check out"), ("a no-break space", "check\u00a0out"))
+        evidence = self.dir / "evidence"
+        for case, name in cases:
+            with self.subTest(case, step="pins"):
+                shutil.rmtree(evidence, ignore_errors=True)
+                (self.dir / name).mkdir()
+                ran = subprocess.run(["bash", str(ROOT / "scripts/rust-lane.sh"), "workspace"], cwd=self.dir / name,
+                                     env=self.env, capture_output=True, timeout=60, check=False)
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                failure = (evidence / "failure.txt").read_bytes()
+                self.assertTrue(failure.startswith(b"DPDK metadata unavailable in "), failure)
+        stable = matched(r'(?m)^  STABLE: "([^"\n]+)"$', WORKFLOW.read_text()).group(1)
+        # Where rustup starts Cargo, these name the pinned stable and keep rustup from fetching it here.
+        record = self.dir / "peak-rss.txt"
+        env = dict(os.environ, RUSTUP_TOOLCHAIN=stable, RUSTUP_AUTO_INSTALL="0", PEAK_RSS_RECORD=str(record),
+                   CARGO_TARGET_DIR=str(self.dir / "target"))
+        cargo = shutil.which("cargo")
+        probe = cargo and subprocess.run(["rustc", "-vV"], env=env, capture_output=True, text=True, timeout=60, check=False)
+        if not probe or probe.returncode or f"\nrelease: {stable}\n" not in probe.stdout:
+            self.skipTest(f"no cargo and rustc {stable} on PATH; the cases below start the pinned stable's Cargo")
+        lane = (ROOT / "scripts/rust-lane.sh").read_text().split("\nworkspace() {", 1)[1].split("\n}\n", 1)[0]
+        value = matched(r'\n  RUN=\(env ("\$RUNNER=[^"\n]+") ', lane).group(1)
+        host = matched(r"(?m)^host: (\S+)$", probe.stdout).group(1)
+        env["RUNNER"] = "CARGO_TARGET_" + host.upper().replace("-", "_") + "_RUNNER"
+        member = ("#[test]\nfn runs_where_the_runner_s_path_names_no_file() {\n"
+                  '    assert!(!std::path::Path::new("scripts/peak-rss.py").exists());\n}\n')
+        for case, name in cases:
+            with self.subTest(case, step="cargo"):
+                checkout = self.dir / name
+                package = checkout / "crates/spaced"
+                (package / "src").mkdir(parents=True)
+                (checkout / "scripts").symlink_to(ROOT / "scripts")
+                (checkout / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/spaced"]\nresolver = "2"\n')
+                (package / "Cargo.toml").write_text('[package]\nname = "spaced"\nversion = "0.0.0"\nedition = "2021"\n')
+                (package / "src/lib.rs").write_text(member)
+                record.unlink(missing_ok=True)
+                ran = subprocess.run(["bash", "-c", f'exec env {value} "$0" test --workspace --offline', cargo],
+                                     cwd=checkout, env=env, capture_output=True, text=True, timeout=300, check=False)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertRegex(record.read_text(), r"\Aspaced-[0-9a-f]+\texit 0\t[0-9]+\n")
 
     def test_the_quint_step_budget_holds_a_cold_tool_install_and_the_run(self):
         """The Quint step's `timeout` holds every deadline the lane may spend in sequence: one fetch per declared
