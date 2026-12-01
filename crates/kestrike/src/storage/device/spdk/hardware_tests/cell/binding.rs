@@ -204,17 +204,7 @@ pub(crate) fn read_bytes(
     Mappings::read_bytes(path, bound, accept)
 }
 
-pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    Mappings::write_bytes(path, bytes)
-}
-
-pub(crate) fn discard(path: &Path) -> io::Result<()> {
-    Mappings::discard(path)
-}
-
-pub(crate) fn sync_directory_of(path: &Path) -> io::Result<()> {
-    Mappings::sync_directory_of(path)
-}
+pub(crate) type Files = Mappings;
 
 pub(crate) fn spawn_quiet() -> MutexGuard<'static, u32> {
     bind::fixture::spawn_quiet()
