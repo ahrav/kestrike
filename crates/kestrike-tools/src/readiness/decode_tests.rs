@@ -61,13 +61,9 @@ fn each_recorded_unescape_row_gives_the_recorded_text_or_the_fault() {
     let differing: Vec<String> = rows("unescape")
         .iter()
         .map(|row| cells(row, 2))
-        .filter(|row| !agrees(&unescape(string(&row[0])), &row[1]))
-        .map(|row| {
-            format!(
-                "{}: {:?}",
-                shown(string(&row[0])),
-                unescape(string(&row[0]))
-            )
+        .filter_map(|row| {
+            let found = unescape(string(&row[0]));
+            (!agrees(&found, &row[1])).then(|| format!("{}: {found:?}", shown(string(&row[0]))))
         })
         .collect();
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
@@ -78,8 +74,10 @@ fn each_recorded_unquote_row_gives_the_recorded_text() {
     let differing: Vec<String> = rows("unquote")
         .iter()
         .map(|row| cells(row, 2))
-        .filter(|row| unquote(string(&row[0])) != string(&row[1]))
-        .map(|row| format!("{}: {:?}", shown(string(&row[0])), unquote(string(&row[0]))))
+        .filter_map(|row| {
+            let found = unquote(string(&row[0]));
+            (found != string(&row[1])).then(|| format!("{}: {found:?}", shown(string(&row[0]))))
+        })
         .collect();
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
 }
@@ -89,14 +87,11 @@ fn each_recorded_decoded_row_gives_the_recorded_text_or_the_fault() {
     let differing: Vec<String> = rows("decoded")
         .iter()
         .map(|row| cells(row, 3))
-        .filter(|row| !agrees(&decoded(string(&row[0]), flag(&row[1])), &row[2]))
-        .map(|row| {
-            let found = decoded(string(&row[0]), flag(&row[1]));
-            format!(
-                "{} with blanks {}: {found:?}",
-                shown(string(&row[0])),
-                flag(&row[1])
-            )
+        .filter_map(|row| {
+            let blanks = flag(&row[1]);
+            let found = decoded(string(&row[0]), blanks);
+            (!agrees(&found, &row[2]))
+                .then(|| format!("{} with blanks {blanks}: {found:?}", shown(string(&row[0]))))
         })
         .collect();
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
@@ -139,6 +134,37 @@ fn the_tables_record_python_3_9_25_with_unicode_13_and_hold_the_four_counts() {
         ),
         (2231, 34, 126, 161)
     );
+}
+
+#[test]
+fn the_recorded_document_holds_the_row_counts_of_each_function() {
+    let counts = ["unescape", "unquote", "decoded", "unseen"].map(|function| rows(function).len());
+    assert_eq!(counts, [82, 28, 45, 11]);
+}
+
+#[test]
+fn named_references_outside_the_basic_plane_and_of_two_characters_read_whole() {
+    assert_eq!(unescape("&Afr;"), Ok("\u{1D504}".to_owned()));
+    assert_eq!(unescape("&acE;"), Ok("\u{223E}\u{333}".to_owned()));
+}
+
+#[test]
+fn the_fault_counts_every_decimal_digit_and_decoded_passes_it_on() {
+    for (zeros, digits) in [(4_299, 4_301), (4_301, 4_303)] {
+        let text = format!("&#{}65;", "0".repeat(zeros));
+        let refusal = unescape(&text).expect_err("a decimal reference past the limit");
+        assert_eq!(refusal.kind(), Kind::Fault);
+        assert_eq!(
+            *refusal.sentence(),
+            format!(
+                "a decimal character reference of {digits} digits passes the 4300 digits that an integer's text holds"
+            )
+            .as_str()
+        );
+        for blanks in [false, true] {
+            assert_eq!(decoded(&text, blanks), Err(refusal.clone()));
+        }
+    }
 }
 
 #[test]

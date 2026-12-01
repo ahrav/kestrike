@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::record::code_point;
 use crate::classes::compiled;
 use crate::hit_gate::Refusal;
 use crate::json::{self, Value};
@@ -18,6 +19,11 @@ const NAME_LIMIT: usize = 32;
 
 const NAME_ENDS: [char; 8] = ['\t', '\n', '\x0c', ' ', '<', '&', '#', ';'];
 
+/// # Panics
+///
+/// The first access panics unless `decode_tables.json` is a JSON object where `named` maps names to
+/// strings, `replaced` holds `[code point, string]` pairs, and `dropped` and `format` hold arrays of
+/// code points.
 static TABLES: LazyLock<Tables> = LazyLock::new(|| Tables::new(include_str!("decode_tables.json")));
 
 struct Tables {
@@ -52,7 +58,7 @@ impl Tables {
                 .iter()
                 .map(|pair| match pair {
                     Value::Array(pair) if pair.len() == 2 => {
-                        (number(&pair[0]), owned(text(&pair[1])))
+                        (code_point(&pair[0]), owned(text(&pair[1])))
                     }
                     other => panic!("a replaced number and its text, not {other:?}"),
                 })
@@ -76,25 +82,16 @@ fn text(value: &Value) -> &Text {
     text
 }
 
-fn number(value: &Value) -> u32 {
-    let Value::Integer(integer) = value else {
-        panic!("a code point of the table, not {value:?}");
-    };
-    integer
-        .to_string()
-        .parse()
-        .unwrap_or_else(|error| panic!("the code point {integer} fits 32 bits: {error}"))
-}
-
 fn numbers(value: &Value) -> HashSet<u32> {
     let Value::Array(items) = value else {
         panic!("code points of the table are an array, not {value:?}");
     };
-    items.iter().map(number).collect()
+    items.iter().map(code_point).collect()
 }
 
 /// `unescape` replaces the character references of `text` in one pass from left to right. A reference
-/// is `&` and the longest of `#` with decimal digits, `#x` or `#X` with hexadecimal digits, or a name of
+/// is `&` and the longest of `#` with one or more ASCII digits `0` to `9`, `#x` or `#X` with one or more
+/// ASCII hexadecimal digits of either case, or a name of
 /// 1 to 32 characters other than a tab, a line feed, a form feed, a space, `<`, `&`, `#` and `;`, each
 /// including a trailing `;` if present. A number decodes by the replaced numbers' table, as U+FFFD for a
 /// surrogate or a number above U+10FFFF, as nothing for a dropped code point, and otherwise as its
@@ -153,13 +150,7 @@ fn numbered(after: &str, decoded: &mut String) -> Result<Option<usize>, Refusal>
         ))));
     }
     let end = start + digits;
-    let significant = after[start..end].trim_start_matches('0');
-    // Seven significant digits of either radix fit a u32; more stand for a number above U+10FFFF.
-    let code = match significant.len() {
-        0 => 0,
-        1..=7 => u32::from_str_radix(significant, radix).expect("ASCII digits of the radix"),
-        _ => u32::MAX,
-    };
+    let code = u32::from_str_radix(&after[start..end], radix).unwrap_or(u32::MAX);
     let tables = &*TABLES;
     if let Some(replacement) = tables.replaced.get(&code) {
         decoded.push_str(replacement);
@@ -176,27 +167,23 @@ fn numbered(after: &str, decoded: &mut String) -> Result<Option<usize>, Refusal>
 /// that the table holds followed by the rest of the name, and returns `Some(end)`, the byte count of the
 /// scanned name including a trailing `;`. It returns `None` if the table holds neither.
 fn named(after: &str, decoded: &mut String) -> Option<usize> {
-    let mut ends: Vec<usize> = after
+    let (count, last) = after
         .char_indices()
         .take_while(|&(_, character)| !NAME_ENDS.contains(&character))
         .take(NAME_LIMIT)
-        .map(|(at, character)| at + character.len_utf8())
-        .collect();
-    let last = *ends.last()?;
-    let end = if after[last..].starts_with(';') {
-        ends.push(last + 1);
-        last + 1
-    } else {
-        last
-    };
-    let named = &TABLES.named;
-    if let Some(replacement) = named.get(&after[..end]) {
-        decoded.push_str(replacement);
-        return Some(end);
-    }
-    let (prefix, replacement) = (2..ends.len())
+        .enumerate()
+        .last()
+        .map(|(index, (at, character))| (index + 1, at + character.len_utf8()))?;
+    let end = last + usize::from(after[last..].starts_with(';'));
+    let shorter = after[..last]
+        .char_indices()
         .rev()
-        .map(|characters| ends[characters - 1])
+        .map(|(at, _)| at)
+        .take(count.saturating_sub(2));
+    let named = &TABLES.named;
+    let (prefix, replacement) = std::iter::once(end)
+        .chain((end > last).then_some(last))
+        .chain(shorter)
         .find_map(|prefix| Some((prefix, named.get(&after[..prefix])?)))?;
     decoded.push_str(replacement);
     decoded.push_str(&after[prefix..end]);
