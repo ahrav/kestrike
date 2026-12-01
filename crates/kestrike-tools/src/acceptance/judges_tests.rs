@@ -40,13 +40,15 @@ const SIZING: &str = "3333333333333333333333333333333333333333333333333333333333
 const WORKSHEET: &str = "4444444444444444444444444444444444444444444444444444444444444444";
 const UNPINNED: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-fn digests(frame: &str, sizing: &str) -> Digests {
+fn digests() -> Digests {
     Digests {
         packages: Text::from(PACKAGES),
-        frame: Text::from(frame),
-        sizing: Text::from(sizing),
+        frame: Text::from(FRAME),
+        worksheet: Text::from(SIZING),
     }
 }
+
+type Adapter = fn(&mut ExistingJudges<'_>, &Text) -> Result<Value, Refusal>;
 
 fn judges<'j>(
     ctx: &'j Context,
@@ -76,7 +78,7 @@ fn idle(top: &Path) -> Sources {
 }
 
 fn spaced(value: &Value) -> Vec<u8> {
-    let data = format!("{}\n", json::line(value)).into_bytes();
+    let data = format!(" {}\n", json::line(value)).into_bytes();
     let again = json::line(&parse(&data, &Text::from("spaced")).expect("the bytes are JSON"));
     assert_ne!(sha(&data), sha(again.as_bytes()));
     data
@@ -140,7 +142,7 @@ fn lane_is_the_adapters_credit_under_the_pins_of_the_context() {
             &lane,
             &mut constants,
             adapter,
-            digests(FRAME, SIZING),
+            digests(),
         );
         assert_eq!(judges.adapter.pinned, [catalog.clone(), quint.clone()]);
         let found = judges.lane(&job, Some(&module), &evidence, &revision);
@@ -208,7 +210,7 @@ fn package_is_the_packages_judgment_of_the_bytes_read_under_the_contexts_manifes
             &lane,
             &mut constants,
             adapter_at(&scratch, LONG),
-            digests(FRAME, SIZING),
+            digests(),
         )
         .package(&named);
         once(&mut opens, &path, "campaign.json");
@@ -223,15 +225,6 @@ fn package_is_the_packages_judgment_of_the_bytes_read_under_the_contexts_manifes
         assert_eq!(found, owned);
         assert_eq!(found.as_ref().err().map(Refusal::kind), kind);
     }
-}
-
-fn catalog_ids(ctx: &Context) -> ObligationIds {
-    let ids: Vec<Value> = ctx
-        .catalog
-        .iter()
-        .map(|(id, _)| Value::String(id.clone()))
-        .collect();
-    ObligationIds::of(&ids).expect("the catalog's ids are texts")
 }
 
 #[test]
@@ -270,7 +263,7 @@ fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revisi
         };
         ctx.catalog.insert(id.clone(), Value::Object(Object::new()));
     }
-    let ids = catalog_ids(&ctx);
+    let ids = &*IDS;
     let lane = stand_in;
     for (name, data) in [
         ("campaign.json", spaced(&c.value)),
@@ -285,7 +278,7 @@ fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revisi
             &lane,
             &mut constants,
             adapter_at(&scratch.0, LONG),
-            digests(FRAME, SIZING),
+            digests(),
         )
         .comparison(&named);
         once(&mut opens, &path, name);
@@ -304,7 +297,7 @@ fn comparison_is_the_frames_report_of_the_bytes_read_beside_the_campaigns_revisi
                 &Text::from(FRAME),
             )
         };
-        match owned(&ids) {
+        match owned(ids) {
             Ok(receipt) => {
                 assert_eq!(name, "campaign.json", "{receipt:?}");
                 let unlisted = ObligationIds::of(&[]).expect("an empty set");
@@ -356,7 +349,8 @@ fn compared_reads_each_form_of_the_revision_behind_the_report() {
     let receipt = text("receipt");
     for (campaign, expected) in rows {
         let scratch = Scratch::new("judges-compared");
-        let data = campaign.as_bytes();
+        let spaced = format!(" {campaign}\n");
+        let data = spaced.as_bytes();
         let (path, named, mut opens) = placed(&scratch.0, "campaign.json", data);
         let found = compared(&named, |parsed, digest| {
             assert_eq!(Some(parsed), json::parse(campaign).ok().as_ref());
@@ -422,7 +416,11 @@ fn sizing_is_the_worksheets_evaluation_of_the_bytes_read_under_the_contexts_work
             &lane,
             &mut constants,
             adapter_at(&scratch.0, LONG),
-            digests(frame, judge),
+            Digests {
+                frame: Text::from(frame),
+                worksheet: Text::from(judge),
+                ..digests()
+            },
         )
         .sizing(&named);
         once(&mut opens, &path, "inputs.json");
@@ -485,15 +483,23 @@ const UNREADABLE: [(&str, &str, &str); 6] = [
     ),
 ];
 
-fn judged(judges: &mut ExistingJudges<'_>, method: &str, path: &Text) -> String {
-    let found = match method {
-        "package" => judges.package(path),
-        "comparison" => judges.comparison(path),
-        "sizing" => judges.sizing(path),
-        other => unreachable!("no adapter {other}"),
-    };
-    refused(&found)
+fn package(judges: &mut ExistingJudges<'_>, path: &Text) -> Result<Value, Refusal> {
+    judges.package(path)
 }
+
+fn comparison(judges: &mut ExistingJudges<'_>, path: &Text) -> Result<Value, Refusal> {
+    judges.comparison(path)
+}
+
+fn sizing(judges: &mut ExistingJudges<'_>, path: &Text) -> Result<Value, Refusal> {
+    judges.sizing(path)
+}
+
+const ADAPTERS: [(&str, Adapter); 3] = [
+    ("package", package),
+    ("comparison", comparison),
+    ("sizing", sizing),
+];
 
 #[test]
 fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
@@ -518,26 +524,25 @@ fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
         &lane,
         &mut constants,
         adapter_at(&scratch.0, LONG),
-        digests(FRAME, SIZING),
+        digests(),
     );
-    for (method, name, script) in UNREADABLE {
+    for ((subject, adapter), (recorded, name, script)) in ADAPTERS.iter().cycle().zip(UNREADABLE) {
+        assert!(recorded.starts_with(subject));
         let script = script.replace("{dir}", &dir);
-        let written = Text::from(format!("{dir}/{name}")).repr();
-        let library = format!(
-            "{} {written} is unreadable: ",
-            &script[..script.find(" '").expect("a quote")]
-        );
-        let found = judged(&mut first, method, &Text::from(format!("{dir}/{name}")));
+        let path = Text::from(format!("{dir}/{name}"));
+        let found = refused(&adapter(&mut first, &path));
+        let what = &script[..script.find(" '").expect("a quote")];
+        let library = format!("{what} {} is unreadable: ", path.repr());
         assert!(found.starts_with(&library), "{found}");
         assert_eq!(found.starts_with(&script), name == ACUTE, "{found}");
     }
     let shown = bad.display().to_string();
-    for (method, opening) in [
-        ("package", format!("campaign {shown} is not JSON: ")),
-        ("comparison", format!("campaign {shown} is not JSON: ")),
-        ("sizing", format!("{shown} is not JSON: ")),
-    ] {
-        let found = judged(&mut first, method, &bad_path);
+    for ((_, adapter), opening) in ADAPTERS.iter().zip([
+        format!("campaign {shown} is not JSON: "),
+        format!("campaign {shown} is not JSON: "),
+        format!("{shown} is not JSON: "),
+    ]) {
+        let found = refused(&adapter(&mut first, &bad_path));
         assert!(found.starts_with(&opening), "{found}");
     }
     let mut unparsed = context();
@@ -549,16 +554,16 @@ fn each_read_and_parse_is_refused_under_the_names_of_its_adapter() {
         &lane,
         &mut constants,
         adapter_at(&scratch.0, LONG),
-        digests(FRAME, SIZING),
+        digests(),
     );
     for path in [&good_path, &bad_path] {
-        let found = judged(&mut second, "sizing", path);
+        let found = refused(&sizing(&mut second, path));
         assert!(
             found.starts_with("sizing worksheet is not JSON: "),
             "{found}"
         );
     }
     let absent = Text::from(format!("{dir}/absent.json"));
-    let found = judged(&mut second, "sizing", &absent);
+    let found = refused(&sizing(&mut second, &absent));
     assert!(found.starts_with("sizing inputs file '"), "{found}");
 }

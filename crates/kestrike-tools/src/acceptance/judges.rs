@@ -46,7 +46,7 @@ pub struct ExistingJudges<'j> {
 pub struct Digests {
     pub packages: Text,
     pub frame: Text,
-    pub sizing: Text,
+    pub worksheet: Text,
 }
 
 impl<'j> ExistingJudges<'j> {
@@ -160,7 +160,7 @@ impl Judges for ExistingJudges<'_> {
             &Text::from(self.ctx.manifest_sha256.as_str()),
             sw::Judges {
                 frame: &self.digests.frame,
-                worksheet: &self.digests.sizing,
+                worksheet: &self.digests.worksheet,
             },
             self.sources,
             self.constants,
