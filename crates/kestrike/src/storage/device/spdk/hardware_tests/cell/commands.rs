@@ -389,16 +389,32 @@ fn stop_command(var: Var<'_>) -> i32 {
         clock: clock_us,
         limit_us: 0,
     };
-    let ended = renewed(&mut units, base.limit_s)
-        .and_then(|limit| ended(base, &mut units, (&mut clock_us, limit)));
-    let freed =
-        window(&mut clock_us, base.limit_s).is_some_and(|limit| released(base, &serial, limit));
-    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now));
-    match exit {
-        Ok(exit) if freed => exit,
-        Ok(_) => 1,
+    let stopped = renewed(&mut units, base.limit_s).and_then(|_| {
+        stopped(base, &mut units, &mut clock_us, |limit| {
+            released(base, &serial, limit)
+        })
+    });
+    match stopped {
+        Ok(exit) => exit,
         Err(error) => failed(&error),
     }
+}
+
+/// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
+/// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
+/// `Some(limit)`, even if `ended` is `Err`.
+pub(crate) fn stopped(
+    base: &Base,
+    units: &mut dyn Units,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    release: impl FnOnce(u64) -> bool,
+) -> Result<i32, String> {
+    let ended = window(clock, base.limit_s)
+        .ok_or_else(|| "the clock".to_owned())
+        .and_then(|limit| ended(base, units, (clock, limit)));
+    let freed = window(clock, base.limit_s).is_some_and(release);
+    let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
+    Ok(if freed { exit } else { 1 })
 }
 
 fn unended(base: &Base, last: u64) -> Result<(), String> {

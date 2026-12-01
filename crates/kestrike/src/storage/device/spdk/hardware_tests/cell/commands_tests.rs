@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 
-use super::commands::{blank, ceased, peer, stated, unit_env};
+use super::commands::{blank, ceased, peer, stated, stopped, unit_env};
 use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
@@ -210,4 +210,37 @@ fn the_owner_unit_reads_the_starters_cycle_with_a_plain_event() {
         env.get("KESTRIKE_CELL_ORDINAL").map(String::as_str),
         Some("5")
     );
+}
+
+#[test]
+fn stops_exit_is_one_wherever_the_release_refuses() {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let mut clock = counting();
+    for (live, freed, exit) in [
+        (Vec::new(), true, 0),
+        (Vec::new(), false, 1),
+        (vec!["made-run-1-4-1".to_owned()], true, 1),
+    ] {
+        let mut units = Fake {
+            live,
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let mut asked = false;
+        let release = |_| {
+            asked = true;
+            freed
+        };
+        assert_eq!(stopped(&base, &mut units, &mut clock, release), Ok(exit));
+        assert!(asked);
+    }
+}
+
+fn counting() -> impl FnMut() -> Option<u64> {
+    let mut now = 0;
+    move || {
+        now += 1;
+        Some(now)
+    }
 }
