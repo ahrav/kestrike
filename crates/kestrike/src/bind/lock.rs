@@ -162,21 +162,31 @@ impl DeviceLock {
     /// the caller keeps `dir` and each directory above it from replacement by another user from the first
     /// acquisition's open of `dir` until no acquisition of `dir` is in progress and no guard of it is held.
     ///
+    /// The caller keeps each `<bdf>.lock` entry of `dir` bound to the same file through an acquisition in progress
+    /// and through each guard's lifetime, including under maintenance that runs as the directory's owner.
+    ///
     /// # Errors
     ///
-    /// - The metadata read of `/proc/thread-self` runs before `dir` is touched, and its error propagates, as on a
-    ///   host with no procfs mounted at `/proc` or a kernel older than Linux 3.17.
-    /// - Creation errors propagate: an existing regular file, a dangling symlink or a symlink to a non-directory as
-    ///   the final component of `dir` yields `AlreadyExists`. A trailing `/` or `/.` after a symlink makes it a
-    ///   traversed component, which the opens follow, and the checks then judge its target.
-    /// - `PermissionDenied`, before `dir` is touched, when the expected owner is the kernel's overflow user ID, read
-    ///   from `/proc/sys/kernel/overflowuid`; that read's error propagates.
+    /// In the order of the checks:
+    ///
+    /// - Errors from reading the metadata of `/proc/thread-self` propagate, including when procfs is unavailable at
+    ///   `/proc` or the kernel predates Linux 3.17.
+    /// - `InvalidInput` when `bdf` is empty, `.` or `..`, or holds `/` or a NUL byte.
+    /// - If reading `/proc/sys/kernel/overflowuid` fails, `acquire` returns an error that preserves the read error's
+    ///   kind and names the path.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
-    /// - `PermissionDenied`, before any lock entry is opened or made, when the open after creation finds a
-    ///   symlink to a directory as the final component of `dir`, or when the descriptor's metadata shows a
+    /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
+    ///   `dir` is touched.
+    /// - When the first open of `dir` fails, creation errors propagate: an existing regular file, a dangling symlink
+    ///   or a symlink to a non-directory as the final component of `dir` yields `AlreadyExists`. A trailing `/` or
+    ///   `/.` after a symlink makes it a traversed component, which the opens follow, and the checks then judge its
+    ///   target.
+    /// - The open after creation maps `ENOTDIR` and `ELOOP` to `PermissionDenied`, as for a symlink to a directory
+    ///   as the final component of `dir`; its other errors propagate.
+    /// - The metadata read of the descriptor: its error propagates.
+    /// - `PermissionDenied`, before any lock entry is opened or made, when the descriptor's metadata shows a
     ///   non-directory, any group or other permission bit, or an owner other than the owner of `/proc/thread-self`.
     ///   The owner refusal's message names `dir`, its owner and the expected owner.
-    ///   Other errors of the open after creation, and metadata errors, propagate.
     /// - `WouldBlock` while another holder has the lock. `PermissionDenied` for an opened non-regular lock entry
     ///   such as a FIFO with a reader, `ENXIO` for a FIFO without a reader and `ELOOP` for a symlink lock entry;
     ///   other open and locking errors propagate.
@@ -186,10 +196,16 @@ impl DeviceLock {
     }
 
     fn acquire_for_owner(dir: &Path, bdf: &str, owner: u32) -> io::Result<Self> {
+        if matches!(bdf, "" | "." | "..") || bdf.contains(['/', '\0']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("device lock address {bdf:?} is not one path component"),
+            ));
+        }
         if owner == overflow_uid()? {
-            return Err(OverflowUidRefusal::error(
+            return Err(OverflowUserRefusal::error(
                 Path::new(OVERFLOW_UID),
-                OverflowUidCause::ExpectedOwner(owner),
+                OverflowUserCause::ExpectedOwner(owner),
                 io::ErrorKind::PermissionDenied,
                 format!(
                     "device lock directory {} refused: expected owner {owner} is the kernel's overflow user ID",
@@ -246,9 +262,9 @@ fn overflow_uid() -> io::Result<u32> {
 /// error's message names `path`.
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
     let text = fs::read_to_string(path).map_err(|error| {
-        OverflowUidRefusal::error(
+        OverflowUserRefusal::error(
             path,
-            OverflowUidCause::Unread(error.kind()),
+            OverflowUserCause::Unread(error.kind()),
             error.kind(),
             format!("{}: {error}", path.display()),
         )
@@ -257,9 +273,9 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
         .ok_or_else(|| {
-            OverflowUidRefusal::error(
+            OverflowUserRefusal::error(
                 path,
-                OverflowUidCause::Malformed,
+                OverflowUserCause::Malformed,
                 io::ErrorKind::InvalidData,
                 format!("{} reads {text:?}", path.display()),
             )
@@ -267,21 +283,21 @@ pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OverflowUidCause {
+enum OverflowUserCause {
     Unread(io::ErrorKind),
     Malformed,
     ExpectedOwner(u32),
 }
 
-/// `OverflowUidRefusal` identifies the overflow UID file path and the condition that caused [`DeviceLock::acquire`]
+/// `OverflowUserRefusal` identifies the overflow UID file path and the condition that caused [`DeviceLock::acquire`]
 /// to fail: a read error, malformed text, or an expected owner equal to the overflow UID.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OverflowUidRefusal {
+pub struct OverflowUserRefusal {
     path: PathBuf,
-    cause: OverflowUidCause,
+    cause: OverflowUserCause,
 }
 
-impl OverflowUidRefusal {
+impl OverflowUserRefusal {
     /// An overflow UID error from [`DeviceLock::acquire`] yields `Some(refusal)`; other acquisition errors yield
     /// `None`.
     pub fn of(error: &io::Error) -> Option<Self> {
@@ -293,13 +309,13 @@ impl OverflowUidRefusal {
     pub(crate) fn expected_owner(owner: u32) -> Self {
         Self {
             path: OVERFLOW_UID.into(),
-            cause: OverflowUidCause::ExpectedOwner(owner),
+            cause: OverflowUserCause::ExpectedOwner(owner),
         }
     }
 
     fn error(
         path: &Path,
-        cause: OverflowUidCause,
+        cause: OverflowUserCause,
         kind: io::ErrorKind,
         message: String,
     ) -> io::Error {
@@ -311,20 +327,20 @@ impl OverflowUidRefusal {
     }
 }
 
-impl std::fmt::Display for OverflowUidRefusal {
+impl std::fmt::Display for OverflowUserRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "path={}", self.path.display())?;
         match self.cause {
-            OverflowUidCause::Unread(kind) => write!(f, " unread error={kind:?}"),
-            OverflowUidCause::Malformed => f.write_str(" malformed"),
-            OverflowUidCause::ExpectedOwner(owner) => write!(f, " expected-owner={owner}"),
+            OverflowUserCause::Unread(kind) => write!(f, " unread error={kind:?}"),
+            OverflowUserCause::Malformed => f.write_str(" malformed"),
+            OverflowUserCause::ExpectedOwner(owner) => write!(f, " expected-owner={owner}"),
         }
     }
 }
 
 #[derive(Debug)]
 struct Carried {
-    refusal: OverflowUidRefusal,
+    refusal: OverflowUserRefusal,
     message: String,
 }
 

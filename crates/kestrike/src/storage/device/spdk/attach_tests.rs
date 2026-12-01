@@ -2219,8 +2219,8 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
             "device-lock error=WouldBlock".to_owned(),
         ),
         (
-            SpdkAttachError::OverflowUid(crate::bind::OverflowUidRefusal::expected_owner(65534)),
-            "overflow-uid path=/proc/sys/kernel/overflowuid expected-owner=65534".to_owned(),
+            SpdkAttachError::OverflowUser(crate::bind::OverflowUserRefusal::expected_owner(65534)),
+            "overflow-user path=/proc/sys/kernel/overflowuid expected-owner=65534".to_owned(),
         ),
         (SpdkAttachError::Connect, "connect".to_owned()),
         (

@@ -462,6 +462,17 @@ fn entry_open_findings(source: &str) -> Vec<String> {
     if count(&body, &["let", "path"]) != 1 || count(&body, &BY_DESCRIPTOR) != 1 {
         found.push("path is not built once from held's descriptor number".to_owned());
     }
+    let first = |token: &str| body.iter().position(|at| *at == token);
+    let read = first("overflow_uid");
+    if count(&body, &["overflow_uid", "(", ")", "?"]) != 1
+        || read >= first("open_directory")
+        || read >= first("DirBuilder")
+    {
+        found.push(
+            "the overflow user ID is not read once ahead of the directory's open and creation"
+                .to_owned(),
+        );
+    }
     let calls: Vec<usize> = (1..body.len())
         .filter(|&at| body[at - 1] == "lock_file" && body[at] == "(")
         .collect();
@@ -531,6 +542,10 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
             &format!("let path = {ENTRY_PATH};"),
             format!("let _spare = {ENTRY_PATH};\n        let path = {leader_s_table};"),
         ),
+        (
+            "if owner == overflow_uid()? {",
+            "let _early = open_directory(dir);\n        if owner == overflow_uid()? {".to_owned(),
+        ),
     ];
     let findings = controls.each_ref().map(|(from, to)| {
         let planted = source.replacen(from, to, 1);
@@ -556,6 +571,8 @@ fn the_lock_entry_opens_through_the_checked_directory_descriptor_in_the_lock_sou
                 "held is not the open_directory descriptor of dir".to_owned(),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
                 format!("the entry path {ENTRY_PATH} stands other than once"),
+                "the overflow user ID is not read once ahead of the directory's open and creation"
+                    .to_owned(),
             ]
             .map(|finding| (true, vec![finding])),
             vec![format!(
@@ -640,11 +657,38 @@ fn the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_dir
         [another_owner, expected_owner, malformed, unread],
         [
             "device-lock error=PermissionDenied".to_owned(),
-            format!("overflow-uid path=/proc/sys/kernel/overflowuid expected-owner={overflow}"),
-            format!("overflow-uid path={text} malformed"),
-            format!("overflow-uid path={absent} unread error=NotFound"),
+            format!("overflow-user path=/proc/sys/kernel/overflowuid expected-owner={overflow}"),
+            format!("overflow-user path={text} malformed"),
+            format!("overflow-user path={absent} unread error=NotFound"),
         ]
         .map(Some)
+    );
+}
+
+#[test]
+fn an_address_text_that_is_no_single_path_component_is_refused_before_the_directory_is_made() {
+    let _live = Live::enter();
+    let base = scratch("lock-directory-address");
+    let dir = base.join("absent");
+    let refused = ["../x", "a/b", "", ".", "..", "/", "a\0b"]
+        .map(|bdf| kind(&DeviceLock::acquire(&dir, bdf)));
+    let absent = matches!(
+        fs::symlink_metadata(&dir),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    );
+    let left = listed(&base);
+    let taken = kind(&DeviceLock::acquire(&dir, "a..b"));
+    let made = listed(&dir);
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (refused, absent, left, taken, made),
+        (
+            [Err(io::ErrorKind::InvalidInput); 7],
+            true,
+            Ok(Vec::new()),
+            Ok(()),
+            Ok(vec!["a..b.lock".to_owned()])
+        )
     );
 }
 

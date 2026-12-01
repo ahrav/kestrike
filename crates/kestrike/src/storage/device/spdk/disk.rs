@@ -126,7 +126,7 @@ pub enum SpdkAttachError {
     /// The host-wide device lock of the recorded address is held elsewhere, or its directory refused the lock.
     DeviceLock(std::io::ErrorKind),
     /// This variant carries the overflow UID refusal from `DeviceLock::acquire`.
-    OverflowUid(crate::bind::OverflowUidRefusal),
+    OverflowUser(crate::bind::OverflowUserRefusal),
     /// SPDK could not parse the recorded address or connect to it.
     Connect,
     /// `IdentityPart` identifies the field where the record or live controller differs from the recorded identity.
@@ -150,8 +150,8 @@ pub enum SpdkAttachError {
 
 impl SpdkAttachError {
     pub(crate) fn of_device_lock(error: std::io::Error) -> Self {
-        match crate::bind::OverflowUidRefusal::of(&error) {
-            Some(refusal) => Self::OverflowUid(refusal),
+        match crate::bind::OverflowUserRefusal::of(&error) {
+            Some(refusal) => Self::OverflowUser(refusal),
             None => Self::DeviceLock(error.kind()),
         }
     }
@@ -169,7 +169,7 @@ impl std::fmt::Display for SpdkAttachError {
             Self::Stale => f.write_str("stale"),
             Self::AlreadyAttached => f.write_str("already-attached"),
             Self::DeviceLock(kind) => write!(f, "device-lock error={kind:?}"),
-            Self::OverflowUid(refusal) => write!(f, "overflow-uid {refusal}"),
+            Self::OverflowUser(refusal) => write!(f, "overflow-user {refusal}"),
             Self::Connect => f.write_str("connect"),
             Self::Identity(part) => write!(f, "identity {part}"),
             Self::Limits(error) => write!(f, "limits error={error:?}"),
