@@ -33,6 +33,7 @@ pub(crate) struct Sim<'a> {
     pub(crate) contained: u32,
     pub(crate) driver_refused: Option<Refused>,
     pub(crate) facts: Option<fn(u64) -> crate::storage::AttachFacts>,
+    pub(crate) fault: Option<crate::storage::device::sim::Fault>,
     pub(crate) budget: usize,
     /// `stop_driver` and `close` each add one.
     pub(crate) stops: u32,
@@ -59,6 +60,7 @@ impl<'a> Sim<'a> {
             contained: 0,
             driver_refused: None,
             facts: None,
+            fault: None,
             budget: 1 << 28,
             stops: 0,
             stop_refuses: false,
@@ -198,6 +200,12 @@ impl<'a> CellRig<'a> for Sim<'a> {
 
     fn service(&mut self) {
         if let Some(control) = &self.control {
+            if let Some(fault) = self.fault {
+                let stage = crate::storage::device::sim::Stage::Execute;
+                for token in control.ready(stage) {
+                    control.fault(token, fault);
+                }
+            }
             control.tick(64);
         }
     }

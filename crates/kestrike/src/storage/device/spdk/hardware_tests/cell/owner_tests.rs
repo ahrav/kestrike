@@ -2526,7 +2526,8 @@ fn zeroing_refuses_a_shape_the_storage_admission_refuses_with_nothing_changed() 
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, scratch.path(), &long, &storages, &mut || Ok(()));
     assert!(tenure.is_none());
-    assert_eq!(record.reason_code, format!("shape {}", cut.what));
+    let read = (record.reason_code.as_str(), record.reason.as_deref());
+    assert_eq!(read, ("shape", Some(cut.what.as_str())));
     assert_eq!((record.session, record.generation), (None, None));
     assert_eq!(evenly_stepped(&mut rig, scratch.path(), file.session), 2);
 }
@@ -2577,7 +2578,8 @@ fn a_shape_past_the_engine_budget_is_refused_ahead_of_every_effect() {
     let storages = Storages::default();
     let (record, tenure) = open(&mut rig, dir, &wide, &storages, &mut gate);
     assert!(tenure.is_none());
-    assert_eq!(record.reason_code, format!("shape {}", cut.what));
+    let read = (record.reason_code.as_str(), record.reason.as_deref());
+    assert_eq!(read, ("shape", Some(cut.what.as_str())));
     assert_eq!((record.session, record.generation), (None, None));
     assert_eq!(calls, 0, "the gate and the attach hook");
     assert_eq!((rig.stops, rig.attached()), (stops, false));
@@ -3135,22 +3137,14 @@ fn an_open_refuses_a_shape_or_a_cap_it_cannot_hold_ahead_of_any_session() {
     let prefix = shape().prefix().unwrap();
     let (stops, whole) = (rig.stops, rig.media.borrow().to_vec());
     for (wanted, cap, reason) in [
-        (bytes + 1, bytes + 1, "shape bytes: off the unit".to_owned()),
+        (bytes + 1, bytes + 1, "bytes: off the unit".to_owned()),
         (
             prefix,
             prefix,
-            "shape bytes: the metadata prefix fills the volume".to_owned(),
+            "bytes: the metadata prefix fills the volume".to_owned(),
         ),
-        (
-            bytes,
-            bytes + unit,
-            format!("shape capacity {}", bytes + unit),
-        ),
-        (
-            bytes,
-            bytes - unit,
-            format!("shape capacity {}", bytes - unit),
-        ),
+        (bytes, bytes + unit, format!("capacity {}", bytes + unit)),
+        (bytes, bytes - unit, format!("capacity {}", bytes - unit)),
     ] {
         rig.cap = Some(cap);
         let asked = Shape {
@@ -3162,7 +3156,12 @@ fn an_open_refuses_a_shape_or_a_cap_it_cannot_hold_ahead_of_any_session() {
             panic!("the open reached its attach hook")
         });
         assert!(tenure.is_none(), "{reason}");
-        assert_eq!((record.open, record.reason_code), (Opened::Refused, reason));
+        let code = (record.open, record.reason_code.as_str());
+        assert_eq!(code, (Opened::Refused, "shape"), "{reason}");
+        assert_eq!(record.reason, Some(reason));
+        let json = record.json();
+        assert_eq!(json["reason_code"], "shape");
+        assert!(json.get("reason").is_none());
         assert_eq!((record.session, record.generation), (None, None));
         assert!(record.owner_file && !record.fallback);
         assert_eq!(state::read(dir, state::OWNER).unwrap(), line);
@@ -3170,9 +3169,21 @@ fn an_open_refuses_a_shape_or_a_cap_it_cannot_hold_ahead_of_any_session() {
         assert!(rig.media.borrow()[..] == whole[..]);
     }
     rig.cap = None;
+    let many = Shape {
+        keys: u64::MAX,
+        ..shape()
+    };
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, dir, &many, &storages, &mut || {
+        panic!("the open reached its attach hook")
+    });
+    assert!(tenure.is_none());
+    let read = (record.reason_code.as_str(), record.reason.as_deref());
+    assert_eq!(read, ("shape", Some("keys: the entry cap")));
     let storages = Storages::default();
     let (record, tenure) = opened(&mut rig, dir, &storages);
     assert_eq!(record.open, Opened::Warm);
+    assert_eq!(record.reason, None);
     let one = sessions[1] - sessions[0];
     assert_eq!(record.session.unwrap() - sessions[1], one);
     stop(&mut rig, tenure).unwrap();
@@ -3871,4 +3882,84 @@ fn a_resumed_store_removal_returns_its_failed_directory_sync() {
     remove_store_with(dir, &free).unwrap();
     assert!(!removed.exists());
     assert_eq!(state::read(dir, RETIRING).unwrap(), None);
+}
+
+#[test]
+fn a_zeroing_whose_write_the_device_refuses_or_fails_stops_the_driver_and_keeps_the_store() {
+    use crate::storage::device::sim::Fault;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let prefix = shape().prefix().unwrap() as usize;
+    let store = dir.join(crate::soak::STORE_DIR);
+    std::fs::create_dir(&store).unwrap();
+    std::fs::write(store.join("watermark"), b"kept").unwrap();
+    rig.media.borrow_mut()[..prefix].fill(0xA5);
+    let untouched = |rig: &Sim<'_>| {
+        rig.media.borrow()[..prefix]
+            .iter()
+            .all(|&byte| byte == 0xA5)
+    };
+    let free = || {
+        let report = arena.report(crate::storage::PoolKind::ReceiveWrite);
+        (report.free, report.count)
+    };
+
+    rig.watch = Some(Box::new(|control| {
+        if let Some(control) = control {
+            control.set_gone();
+        }
+    }));
+    let stops = rig.stops;
+    let cut = zero(&mut rig, dir, &shape()).unwrap_err();
+    rig.watch = None;
+    assert!(cut.what.starts_with("zero 0 refused "), "{cut:?}");
+    assert_eq!(
+        (rig.stops, rig.attached(), cut.unproven),
+        (stops + 1, false, false)
+    );
+    assert!(untouched(&rig) && free().0 == free().1);
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+
+    rig.fault = Some(Fault::Status(DeviceStatus::Kernel(-5)));
+    let cut = zero(&mut rig, dir, &shape()).unwrap_err();
+    rig.fault = None;
+    assert!(cut.what.starts_with("zero 0 failed "), "{cut:?}");
+    assert_eq!(
+        (rig.stops, rig.attached(), cut.unproven),
+        (stops + 2, false, false)
+    );
+    assert!(untouched(&rig) && free().0 == free().1);
+    assert_eq!(std::fs::read(store.join("watermark")).unwrap(), b"kept");
+
+    zero(&mut rig, dir, &shape()).unwrap();
+    assert!(rig.media.borrow()[..prefix].iter().all(|&byte| byte == 0));
+    assert!(!store.exists());
+}
+
+#[test]
+fn a_store_cleanup_refuses_a_symbolic_link_at_a_store_path_and_keeps_its_target() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let free = |_: &std::fs::File| Ok(false);
+    let target = dir.join("elsewhere");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("watermark"), b"kept").unwrap();
+    let rows = [
+        (crate::soak::STORE_DIR, "soak-store is no directory"),
+        (
+            "soak-store.removed",
+            "the removed soak-store is no directory",
+        ),
+    ];
+    for (name, refused) in rows {
+        let link = dir.join(name);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let cut = remove_store_with(dir, &free).unwrap_err();
+        assert_eq!(cut.what, refused);
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(target.join("watermark")).unwrap(), b"kept");
+        std::fs::remove_file(&link).unwrap();
+    }
 }
