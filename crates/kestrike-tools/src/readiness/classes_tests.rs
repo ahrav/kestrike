@@ -88,7 +88,10 @@ fn called(row: &Value) -> Result<Value, Refusal> {
         "check_citation" => check_citation(arguments[0], arguments[1], arguments[2], &record, &ctx)
             .map(Value::String),
         "one_home" => one_home(arguments[0], arguments[1], &ctx).map(Value::String),
-        "gameday_kind" => gameday_kind(arguments[0], &ctx).map(|kind| kind.unwrap_or(Value::Null)),
+        "gameday_kind" => gameday_kind(arguments[0], &ctx).map(|kind| match kind {
+            Some(Value::Null) => panic!("a kind is never null"),
+            kind => kind.unwrap_or(Value::Null),
+        }),
         "acceptance_cited" => acceptance_cited(&ctx.acceptance).map(|Cited { sources, ids }| {
             let mut cited = Object::new();
             cited.insert("sources", listed(sources));
@@ -325,7 +328,20 @@ fn each_rule_site_refuses_alone_beside_a_control_that_passes() {
         let refusal = checked(row).expect_err("a rule site refuses");
         assert_eq!(refusal.kind(), Kind::Refused, "{}", name(row));
         let control = control(row);
-        assert_ne!(inputs_of(row), inputs_of(control), "{}", name(row));
+        let differing = inputs_of(row)
+            .iter()
+            .zip(inputs_of(control))
+            .filter(|(site, control)| **site != *control)
+            .count();
+        assert_eq!(
+            differing,
+            1,
+            "{} differs from its control in one input",
+            name(row)
+        );
+        for key in ["function", "arguments"] {
+            assert_eq!(member(row, key), member(control, key), "{}", name(row));
+        }
         assert!(checked(control).is_ok(), "{} passes", name(control));
         lines.push(string_of_line(row));
     }
@@ -369,7 +385,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
         .iter()
         .filter(|row| expected(row).get("fault").is_some())
         .collect();
-    assert_eq!(faults.len(), 18);
+    assert_eq!(faults.len(), 23);
     for row in faults {
         let refusal = checked(row).expect_err("a fault row refuses");
         assert_eq!(refusal.kind(), Kind::Fault, "{}", name(row));
@@ -383,7 +399,7 @@ fn each_fault_fires_beside_a_control_that_passes() {
 
 #[test]
 fn every_row_gives_the_recorded_outcome() {
-    assert_eq!(rows().len(), 160);
+    assert_eq!(rows().len(), 202);
     for row in rows() {
         let _outcome = checked(row);
     }
@@ -392,6 +408,11 @@ fn every_row_gives_the_recorded_outcome() {
 #[test]
 fn acceptance_cited_gives_the_recorded_pair_over_the_recorded_acceptance_record() {
     let ctx = context(top());
+    assert!(
+        ctx.acceptance_cited
+            .ids
+            .contains(&Text::from(CYCLES_RECORD))
+    );
     assert_eq!(acceptance_cited(&ctx.acceptance), Ok(ctx.acceptance_cited));
     let cycles = called(row("the citations with cycles holding no records")).expect("passes");
     let cited = items(members(&cycles).get("cited").expect("the cited ids"));
@@ -438,4 +459,71 @@ fn partition_cuts_at_the_first_separator() {
     assert_eq!(cut("drill", ':'), ("drill".into(), String::new()));
     assert_eq!(cut(":", ':'), (String::new(), String::new()));
     assert_eq!(cut("é:ü/x", '/'), ("é:ü".into(), "x".into()));
+}
+
+fn rows_with(key: &str) -> Vec<&'static Value> {
+    rows()
+        .iter()
+        .filter(|row| member(row, key).is_some())
+        .collect()
+}
+
+#[test]
+fn of_two_rules_broken_the_one_the_script_checks_first_refuses() {
+    let rows = rows_with("order");
+    assert_eq!(rows.len(), 13);
+    for row in rows {
+        let refusal = checked(row).expect_err("a row of two broken rules refuses");
+        assert_eq!(refusal.kind(), Kind::Refused, "{}", name(row));
+    }
+}
+
+#[test]
+fn a_list_in_a_sentence_keeps_the_order_the_script_writes() {
+    let rows = rows_with("listed");
+    assert_eq!(rows.len(), 9);
+    for row in rows {
+        checked(row).expect_err("a row of two listed names refuses");
+    }
+}
+
+#[test]
+fn a_delegated_row_passes_every_citation_but_its_own_through_one_home() {
+    for named in [
+        "isolated-live-owner cites a cycles run",
+        "host-loss renamed after a record the acceptance record cites",
+    ] {
+        checked(row(named)).expect_err("the row refuses");
+    }
+}
+
+#[test]
+fn the_report_lists_unrun_kinds_in_evidence_order_from_each_form_of_list() {
+    for form in ["a list", "a text", "an object out of order"] {
+        let named = format!("host-loss of the acceptance record lists its unrun kinds as {form}");
+        let report = checked(row(&named)).expect("the row passes");
+        let unrun = at(
+            &report,
+            &[
+                Value::String(Text::from("classes")),
+                Value::String(Text::from("host-loss")),
+            ],
+        );
+        let unrun = members(unrun)
+            .get("unrun")
+            .expect("a delegated row lists unrun kinds");
+        assert_eq!(
+            unrun,
+            &Value::Array(vec![
+                Value::String(Text::from("model")),
+                Value::String(Text::from("store"))
+            ]),
+            "{named}"
+        );
+    }
+    let number = row("host-loss of the acceptance record lists its unrun kinds as a number");
+    assert_eq!(
+        checked(number).map_err(|refusal| refusal.kind()),
+        Err(Kind::Fault)
+    );
 }

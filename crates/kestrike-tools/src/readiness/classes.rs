@@ -1,7 +1,8 @@
 //! The rules that hold the readiness record's source table, its class rows with their citations, and
 //! its map of failure classes to the acceptance record and the game-day packages a [`Context`] holds.
 //! Each check reads decoded values alone and refuses at the first rule broken, in the order the record
-//! is walked: sources, then classes, then the failure-class map, each table in document order.
+//! is walked: the acceptance record's classes, then sources, then classes, then the failure-class map,
+//! each table in document order.
 
 use std::collections::BTreeSet;
 
@@ -68,35 +69,49 @@ fn white(text: &Text) -> bool {
 
 /// Whether `container` holds `member` as Python's `in` reads it: a key of an object, a member of an
 /// array by [`python::same`], or a run of code points of a text; a fault for any other value.
-fn holds(container: &Value, member: &str) -> Result<bool, Refusal> {
+fn holds(container: &Value, member: &Text, what: &str) -> Result<bool, Refusal> {
     match container {
-        Value::Object(object) => Ok(object.get(member).is_some()),
-        Value::Array(items) => Ok(items.iter().any(|item| python::same(item, &string(member)))),
-        Value::String(text) => Ok(text.contains(&Text::from(member))),
+        Value::Object(object) => Ok(object.get_text(member).is_some()),
+        Value::Array(items) => Ok(items
+            .iter()
+            .any(|item| python::same(item, &Value::String(member.clone())))),
+        Value::String(text) => Ok(text.contains(member)),
         other => Err(fault(text!(
-            "a list of unrun kinds is an object, an array or a text, not ",
+            what,
+            " is no object, array or text but ",
             python::type_name(other)
         ))),
     }
 }
 
-/// The acceptance record's classes, or a fault where the record is no object or its `classes` is no
-/// object.
-fn acceptance_classes(ctx: &Context) -> Result<&Object, Refusal> {
-    match &ctx.acceptance {
-        Value::Object(acceptance) => match acceptance.get("classes") {
-            Some(Value::Object(classes)) => Ok(classes),
-            Some(other) => Err(fault(text!(
-                "the acceptance record's classes are an object, not ",
-                python::type_name(other)
-            ))),
-            None => Err(fault("the acceptance record holds no classes")),
-        },
-        other => Err(fault(text!(
-            "the acceptance record is an object, not ",
-            python::type_name(other)
-        ))),
+fn needed<T>(value: Option<T>, message: impl FnOnce() -> Text) -> Result<T, Refusal> {
+    match value {
+        Some(value) => Ok(value),
+        None => Err(need(false, message, SUBJECT).expect_err("need refuses false")),
     }
+}
+
+/// The acceptance record's `classes`, with its members as Python iterates them: an object's keys, an
+/// array's items or a text's code points. Returns a fault when the record is no object, holds no
+/// `classes`, or holds a `classes` that is a number, a boolean or null.
+fn acceptance_classes(ctx: &Context) -> Result<(&Value, Vec<Value>), Refusal> {
+    let Value::Object(acceptance) = &ctx.acceptance else {
+        return Err(fault(text!(
+            "the acceptance record is no object but ",
+            python::type_name(&ctx.acceptance)
+        )));
+    };
+    let classes = acceptance
+        .get("classes")
+        .ok_or_else(|| fault("the acceptance record holds no classes"))?;
+    let members = python::iterated(classes).ok_or_else(|| {
+        fault(text!(
+            "the acceptance record's classes are ",
+            python::type_name(classes),
+            ", which has no members"
+        ))
+    })?;
+    Ok((classes, members.into_owned()))
 }
 
 /// The names of the acceptance record's sources, and the ids it cites: each text among the members of
@@ -106,11 +121,11 @@ fn acceptance_classes(ctx: &Context) -> Result<&Object, Refusal> {
 /// null, or when a member of `records` or a package is an array or an object.
 pub fn acceptance_cited(acceptance: &Value) -> Result<Cited, Refusal> {
     let Value::Object(acceptance) = acceptance else {
-        return Err(fault("the acceptance record is an object"));
+        return Err(fault("the acceptance record is no object"));
     };
     let sources = match acceptance.get("sources") {
         Some(Value::Object(sources)) => sources,
-        Some(_) => return Err(fault("the acceptance record's sources are an object")),
+        Some(_) => return Err(fault("the acceptance record's sources are no object")),
         None => return Err(fault("the acceptance record holds no sources")),
     };
     let mut ids = BTreeSet::new();
@@ -127,7 +142,7 @@ pub fn acceptance_cited(acceptance: &Value) -> Result<Cited, Refusal> {
     };
     for (name, source) in sources.iter() {
         let Value::Object(source) = source else {
-            return Err(fault(text!("acceptance source ", name, " is an object")));
+            return Err(fault(text!("acceptance source ", name, " is no object")));
         };
         let Some(records) = source.get("records") else {
             continue;
@@ -136,7 +151,7 @@ pub fn acceptance_cited(acceptance: &Value) -> Result<Cited, Refusal> {
             fault(text!(
                 "the records of acceptance source ",
                 name,
-                " are a list"
+                " have no members"
             ))
         })?;
         for member in members.iter() {
@@ -145,7 +160,7 @@ pub fn acceptance_cited(acceptance: &Value) -> Result<Cited, Refusal> {
     }
     let classes = match acceptance.get("classes") {
         Some(Value::Object(classes)) => classes,
-        Some(_) => return Err(fault("the acceptance record's classes are an object")),
+        Some(_) => return Err(fault("the acceptance record's classes are no object")),
         None => return Err(fault("the acceptance record holds no classes")),
     };
     for (name, class) in classes.iter() {
@@ -154,7 +169,7 @@ pub fn acceptance_cited(acceptance: &Value) -> Result<Cited, Refusal> {
             _ => None,
         };
         let package =
-            package.ok_or_else(|| fault(text!("acceptance class ", name, " holds a package")))?;
+            package.ok_or_else(|| fault(text!("acceptance class ", name, " holds no package")))?;
         if !matches!(package, Value::Null) {
             cited(package, &text!("the package of acceptance class ", name))?;
         }
@@ -178,15 +193,15 @@ pub fn gameday_kind(package: &Text, ctx: &Context) -> Result<Option<Value>, Refu
     else {
         return Ok(None);
     };
-    if !python::truthy(entry) {
-        return Ok((!matches!(entry, Value::Null)).then(|| entry.clone()));
-    }
-    let Value::Object(entry) = entry else {
-        return Err(fault(text!("game-day package ", package, " is an object")));
+    let entry = match entry {
+        Value::Null => return Ok(None),
+        entry if !python::truthy(entry) => return Ok(Some(entry.clone())),
+        Value::Object(entry) => entry,
+        _ => return Err(fault(text!("game-day package ", package, " is no object"))),
     };
     let mode = entry
         .get("mode")
-        .ok_or_else(|| fault(text!("game-day package ", package, " holds a mode")))?;
+        .ok_or_else(|| fault(text!("game-day package ", package, " holds no mode")))?;
     MODE_KINDS
         .iter()
         .find(|(name, _)| among(mode, &[name]))
@@ -266,8 +281,10 @@ fn upper_is(item: &Text, id: &str) -> bool {
 /// the source's `kind` is absent or null. Returns a fault when the record holds no `sources`, or when
 /// the table or the source is no object.
 fn source_kind(record: &Object, source: &Text) -> Result<Option<Value>, Refusal> {
-    let Some(Value::Object(sources)) = record.get("sources") else {
-        return Err(fault("the readiness record's sources are an object"));
+    let sources = match record.get("sources") {
+        Some(Value::Object(sources)) => sources,
+        Some(_) => return Err(fault("the readiness record's sources are no object")),
+        None => return Err(fault("the readiness record holds no sources")),
     };
     match sources.get_text(source) {
         None => Ok(None),
@@ -275,7 +292,7 @@ fn source_kind(record: &Object, source: &Text) -> Result<Option<Value>, Refusal>
             .get("kind")
             .filter(|kind| !matches!(kind, Value::Null))
             .cloned()),
-        Some(_) => Err(fault(text!("source ", source, " is an object"))),
+        Some(_) => Err(fault(text!("source ", source, " is no object"))),
     }
 }
 
@@ -321,41 +338,28 @@ pub fn check_citation(
         SUBJECT,
     )?;
     let found = if source == GAMEDAY {
-        let found = gameday_kind(&item, ctx)?;
-        need(
-            found.is_some(),
-            || {
-                text!(
-                    "class ",
-                    name,
-                    " cites ",
-                    cite,
-                    ", which names no package of the game-day catalog"
-                )
-            },
-            SUBJECT,
-        )?;
-        found
+        needed(gameday_kind(&item, ctx)?, || {
+            text!(
+                "class ",
+                name,
+                " cites ",
+                cite,
+                ", which names no package of the game-day catalog"
+            )
+        })?
     } else {
-        let found = source_kind(record, &source)?;
-        need(
-            found.is_some(),
-            || {
-                text!(
-                    "class ",
-                    name,
-                    " cites ",
-                    cite,
-                    ", whose source ",
-                    &source,
-                    " is not in the source table"
-                )
-            },
-            SUBJECT,
-        )?;
-        found
+        needed(source_kind(record, &source)?, || {
+            text!(
+                "class ",
+                name,
+                " cites ",
+                cite,
+                ", whose source ",
+                &source,
+                " is not in the source table"
+            )
+        })?
     };
-    let found = found.expect("need refuses a citation without a kind");
     need(
         python::equal(&found, &Value::String(kind.clone())),
         || {
@@ -396,20 +400,19 @@ fn excluded_kind(exclusion: &Value) -> bool {
 /// leaves at least one kind outside `excluded`, and each citation passes [`check_citation`], in
 /// document order.
 ///
-/// Returns a fault when [`DELEGATED_FAILURE_CLASSES`] lacks a name delegated to `acceptance`, or when the
-/// acceptance record or its `classes` is no object.
+/// Returns a fault when [`DELEGATED_FAILURE_CLASSES`] lacks a name delegated to `acceptance`, when the
+/// acceptance record is no object, or when its `classes` is a number, a boolean or null.
 pub fn check_class(
     name: &Text,
     class: &Value,
     record: &Object,
     ctx: &Context,
 ) -> Result<BTreeSet<Text>, Refusal> {
-    let row = match class {
-        Value::Object(row) if keys_are(row, &CLASS_KEYS) => Some(row),
-        _ => None,
-    };
-    need(
-        row.is_some(),
+    let row = needed(
+        match class {
+            Value::Object(row) if keys_are(row, &CLASS_KEYS) => Some(row),
+            _ => None,
+        },
         || {
             text!(
                 "class ",
@@ -418,9 +421,7 @@ pub fn check_class(
                 listed(&CLASS_KEYS.map(Text::from))
             )
         },
-        SUBJECT,
     )?;
-    let row = row.expect("need refuses a row of other keys");
     need(
         filled(member(row, "meaning")),
         || text!("class ", name, " meaning is no text"),
@@ -449,16 +450,16 @@ pub fn check_class(
         || text!("class ", name, " delegate is neither null nor a text"),
         SUBJECT,
     )?;
-    let evidence = match member(row, "evidence") {
-        Value::Object(evidence)
-            if keys_within(evidence, &KINDS) && evidence.iter().all(|(_, cites)| texts(cites)) =>
-        {
-            Some(evidence)
-        }
-        _ => None,
-    };
-    need(
-        evidence.is_some(),
+    let evidence = needed(
+        match member(row, "evidence") {
+            Value::Object(evidence)
+                if keys_within(evidence, &KINDS)
+                    && evidence.iter().all(|(_, cites)| texts(cites)) =>
+            {
+                Some(evidence)
+            }
+            _ => None,
+        },
         || {
             text!(
                 "class ",
@@ -467,22 +468,19 @@ pub fn check_class(
                 kinds()
             )
         },
-        SUBJECT,
     )?;
-    let evidence = evidence.expect("need refuses evidence of another form");
-    let excluded = match member(row, "excluded") {
-        Value::Object(excluded)
-            if keys_within(excluded, &KINDS)
-                && excluded
-                    .iter()
-                    .all(|(_, exclusion)| excluded_kind(exclusion)) =>
-        {
-            Some(excluded)
-        }
-        _ => None,
-    };
-    need(
-        excluded.is_some(),
+    let excluded = needed(
+        match member(row, "excluded") {
+            Value::Object(excluded)
+                if keys_within(excluded, &KINDS)
+                    && excluded
+                        .iter()
+                        .all(|(_, exclusion)| excluded_kind(exclusion)) =>
+            {
+                Some(excluded)
+            }
+            _ => None,
+        },
         || {
             text!(
                 "class ",
@@ -491,9 +489,7 @@ pub fn check_class(
                 kinds()
             )
         },
-        SUBJECT,
     )?;
-    let excluded = excluded.expect("need refuses exclusions of another form");
     let both: BTreeSet<&Text> = evidence
         .iter()
         .map(|(kind, _)| kind)
@@ -540,8 +536,9 @@ pub fn check_class(
         }
     }
     if among(delegated, &[DELEGATE]) {
+        let (classes, _) = acceptance_classes(ctx)?;
         need(
-            acceptance_classes(ctx)?.get_text(name).is_some(),
+            holds(classes, name, "the acceptance record's classes")?,
             || {
                 text!(
                     "class ",
@@ -642,7 +639,7 @@ fn keys(object: &Object) -> BTreeSet<&Text> {
 /// non-empty, every source and class name satisfies [`is_name`], and each row passes [`check_class`] in
 /// document order. The class rows cite every source, and the rows delegated to the acceptance record
 /// are exactly its classes. Each `unmapped` entry gives a filled reason. Each failure class has either a
-/// row that names it and keeps at least one kind open or an `unmapped` reason, exclusively.
+/// row that names it or an `unmapped` reason, exclusively.
 pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> {
     let part = |key: &str| {
         record
@@ -650,13 +647,34 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
             .ok_or_else(|| fault(text!("the readiness record holds no ", key)))
     };
     let (sources, classes, unmapped) = (part("sources")?, part("classes")?, part("unmapped")?);
-    let acceptance = acceptance_classes(ctx)?;
-    let held = keys(acceptance);
+    let (container, members) = acceptance_classes(ctx)?;
     let bound: BTreeSet<Text> = DELEGATED_FAILURE_CLASSES
         .iter()
         .map(|(name, _)| Text::from(*name))
         .collect();
-    if bound.iter().ne(held.iter().copied()) {
+    let mut held = Vec::new();
+    for member in &members {
+        match member {
+            Value::String(name) => held.push(name),
+            Value::Array(_) | Value::Object(_) => {
+                return Err(fault(
+                    "a member of the acceptance record's classes is an array or an object",
+                ));
+            }
+            _ => {}
+        }
+    }
+    held.sort();
+    let texts_alone = held.len() == members.len();
+    if !(texts_alone
+        && held.iter().all(|name| bound.contains(*name))
+        && bound.iter().all(|name| held.contains(&name)))
+    {
+        if !texts_alone {
+            return Err(fault(
+                "a member of the acceptance record's classes is no text, so no sorted list names it",
+            ));
+        }
         return Err(Refusal::refused(text!(
             "readiness.py binds failure classes to the acceptance classes ",
             listed(&bound),
@@ -665,14 +683,13 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         )));
     }
     let reserved_names = &ctx.acceptance_cited.sources;
-    need(
-        matches!(sources, Value::Object(_)),
+    let sources = needed(
+        match sources {
+            Value::Object(sources) => Some(sources),
+            _ => None,
+        },
         || text!("sources is no map of sources"),
-        SUBJECT,
     )?;
-    let Value::Object(sources) = sources else {
-        unreachable!("need refuses a source table that is no object");
-    };
     for (name, source) in sources.iter() {
         let formed = matches!(source, Value::Object(source)
             if keys_are(source, &["evidence", "kind", "owner"])
@@ -698,16 +715,13 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         || text!("source ", GAMEDAY, " names the game-day catalog"),
         SUBJECT,
     )?;
-    let rows = match classes {
-        Value::Object(rows) if !rows.is_empty() => Some(rows),
-        _ => None,
-    };
-    need(
-        rows.is_some(),
+    let classes = needed(
+        match classes {
+            Value::Object(rows) if !rows.is_empty() => Some(rows),
+            _ => None,
+        },
         || text!("classes is no non-empty map of class rows"),
-        SUBJECT,
     )?;
-    let classes = rows.expect("need refuses an empty or malformed class table");
     let mut misnamed: Vec<&Text> = sources
         .iter()
         .chain(classes.iter())
@@ -760,16 +774,20 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         },
         SUBJECT,
     )?;
-    let row = |name: &Text| match classes.get_text(name) {
-        Some(Value::Object(row)) => row,
-        other => panic!("a checked class row is an object, not {other:?}"),
-    };
-    let delegated_rows: BTreeSet<&Text> = keys(classes)
-        .into_iter()
-        .filter(|name| among(member(row(name), "delegated"), &[DELEGATE]))
+    let rows: Vec<(&Text, &Object)> = classes
+        .iter()
+        .map(|(name, row)| match row {
+            Value::Object(row) => (name, row),
+            other => panic!("a checked class row is an object, not {other:?}"),
+        })
+        .collect();
+    let delegated_rows: BTreeSet<&Text> = rows
+        .iter()
+        .filter(|(_, row)| among(member(row, "delegated"), &[DELEGATE]))
+        .map(|(name, _)| *name)
         .collect();
     need(
-        delegated_rows == held,
+        delegated_rows.into_iter().eq(bound.iter()),
         || {
             text!(
                 "the rows delegated to the acceptance record are not its classes ",
@@ -778,41 +796,31 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         },
         SUBJECT,
     )?;
-    let reasons = match unmapped {
-        Value::Object(reasons)
-            if keys_within(reasons, &FAILURE_CLASSES)
-                && reasons.iter().all(|(_, reason)| filled(reason)) =>
-        {
-            Some(reasons)
-        }
-        _ => None,
-    };
-    need(
-        reasons.is_some(),
+    let unmapped = needed(
+        match unmapped {
+            Value::Object(reasons)
+                if keys_within(reasons, &FAILURE_CLASSES)
+                    && reasons.iter().all(|(_, reason)| filled(reason)) =>
+            {
+                Some(reasons)
+            }
+            _ => None,
+        },
         || text!("unmapped is no reason per failure class"),
-        SUBJECT,
     )?;
-    let unmapped = reasons.expect("need refuses an unmapped map of another form");
-    let rows_by_fc: Vec<(&str, Vec<&Text>)> = FAILURE_CLASSES
+    let rows_by_fc: Vec<(&str, Vec<&(&Text, &Object)>)> = FAILURE_CLASSES
         .iter()
         .map(|fc| {
-            let names = classes
+            let named = rows
                 .iter()
-                .map(|(name, _)| name)
-                .filter(|name| among(member(row(name), "failure_class"), &[fc]))
+                .filter(|(_, row)| among(member(row, "failure_class"), &[fc]))
                 .collect();
-            (*fc, names)
+            (*fc, named)
         })
         .collect();
-    let named = |fc: &str| {
-        rows_by_fc
-            .iter()
-            .find(|(class, _)| *class == fc)
-            .is_some_and(|(_, names)| !names.is_empty())
-    };
     let missing: Vec<Text> = rows_by_fc
         .iter()
-        .filter(|(fc, names)| names.is_empty() && unmapped.get(fc).is_none())
+        .filter(|(fc, named)| named.is_empty() && unmapped.get(fc).is_none())
         .map(|(fc, _)| Text::from(*fc))
         .collect();
     need(
@@ -826,8 +834,14 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         },
         SUBJECT,
     )?;
-    let twice: Vec<&Text> = keys_in_order(unmapped)
-        .filter(|fc| fc.to_str().is_some_and(named))
+    let twice: Vec<&Text> = unmapped
+        .iter()
+        .map(|(fc, _)| fc)
+        .filter(|fc| {
+            rows_by_fc
+                .iter()
+                .any(|(class, named)| **fc == *class && !named.is_empty())
+        })
         .collect();
     need(
         twice.is_empty(),
@@ -842,14 +856,11 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
     )?;
     let unheld: Vec<Text> = rows_by_fc
         .iter()
-        .filter(|(_, names)| {
-            !names.is_empty()
-                && names
+        .filter(|(_, named)| {
+            !named.is_empty()
+                && named
                     .iter()
-                    .all(|name| match member(row(name), "excluded") {
-                        Value::Object(excluded) => keys_are(excluded, &KINDS),
-                        other => panic!("checked exclusions are an object, not {other:?}"),
-                    })
+                    .all(|(_, row)| keys_are(object(row, "excluded"), &KINDS))
         })
         .map(|(fc, _)| Text::from(*fc))
         .collect();
@@ -865,13 +876,13 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
         SUBJECT,
     )?;
     let mut failure_classes = Object::new();
-    for (fc, names) in &rows_by_fc {
-        let names = names.iter().map(|name| Value::String((*name).clone()));
+    for (fc, named) in &rows_by_fc {
+        let names = named.iter().map(|(name, _)| Value::String((*name).clone()));
         failure_classes.insert(*fc, Value::Array(names.collect()));
     }
     let mut reported = Object::new();
-    for (name, _) in classes.iter() {
-        reported.insert(name.clone(), report_row(name, row(name), acceptance)?);
+    for (name, row) in &rows {
+        reported.insert((*name).clone(), report_row(name, row, container)?);
     }
     let mut sections = Object::new();
     sections.insert("failure_classes", Value::Object(failure_classes));
@@ -880,8 +891,11 @@ pub fn check_classes(record: &Object, ctx: &Context) -> Result<Object, Refusal> 
     Ok(sections)
 }
 
-fn keys_in_order(object: &Object) -> impl Iterator<Item = &Text> {
-    object.iter().map(|(key, _)| key)
+fn object<'a>(row: &'a Object, key: &str) -> &'a Object {
+    match member(row, key) {
+        Value::Object(object) => object,
+        other => panic!("a checked {key} is an object, not {other:?}"),
+    }
 }
 
 fn kinds_where(kinds: &[&str], test: impl Fn(&str) -> bool) -> Value {
@@ -894,12 +908,8 @@ fn kinds_where(kinds: &[&str], test: impl Fn(&str) -> bool) -> Value {
     )
 }
 
-fn report_row(name: &Text, row: &Object, acceptance: &Object) -> Result<Value, Refusal> {
-    let object = |key: &str| match member(row, key) {
-        Value::Object(object) => object,
-        other => panic!("a checked {key} is an object, not {other:?}"),
-    };
-    let (evidence, excluded) = (object("evidence"), object("excluded"));
+fn report_row(name: &Text, row: &Object, classes: &Value) -> Result<Value, Refusal> {
+    let (evidence, excluded) = (object(row, "evidence"), object(row, "excluded"));
     let mut reported = Object::new();
     for key in ["failure_class", "requirement", "delegated"] {
         reported.insert(key, member(row, key).clone());
@@ -913,14 +923,19 @@ fn report_row(name: &Text, row: &Object, acceptance: &Object) -> Result<Value, R
         kinds_where(&KINDS, |kind| excluded.get(kind).is_some()),
     );
     if among(member(row, "delegated"), &[DELEGATE]) {
-        let unrun = match acceptance.get_text(name) {
+        let class = match classes {
+            Value::Object(classes) => classes.get_text(name),
+            _ => None,
+        };
+        let unrun = match class {
             Some(Value::Object(class)) => class.get("unrun"),
             _ => None,
         }
-        .ok_or_else(|| fault(text!("acceptance class ", name, " holds unrun kinds")))?;
+        .ok_or_else(|| fault(text!("acceptance class ", name, " holds no unrun kinds")))?;
         let mut listed = Vec::new();
         for kind in EVIDENCE {
-            if holds(unrun, kind)? {
+            let what = text!("the unrun kinds of acceptance class ", name);
+            if holds(unrun, &Text::from(kind), &what.to_string())? {
                 listed.push(string(kind));
             }
         }
