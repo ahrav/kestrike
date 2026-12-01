@@ -1250,8 +1250,10 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
     pub(crate) fn authority_renewal(&mut self, naming: crate::storage::store::Naming) -> Outcome {
         self.authority_deadlines();
         let a = &self.authority;
-        let ahead = a.machine.renews_on_reads() && naming.sent_at() > a.now;
-        if ahead || !naming.names(self.tenure()) {
+        let renews = a.machine.renews_on_reads();
+        let ahead = renews && naming.sent_at() > a.now;
+        let shared = renews && !naming.single_reach();
+        if ahead || shared || !naming.names(self.tenure()) {
             let state = self.authority.machine.state();
             return Outcome::Rejected(serving::Rejection::Unsupported { state });
         }

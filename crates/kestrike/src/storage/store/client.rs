@@ -256,11 +256,16 @@ pub(crate) struct Naming {
     shard: Shard,
     target: Target,
     active: crate::failover::records::VolumeId,
+    single_reach: bool,
 }
 
 impl Naming {
     pub(crate) fn sent_at(&self) -> u64 {
         self.sent_at
+    }
+
+    pub(crate) fn single_reach(&self) -> bool {
+        self.single_reach
     }
 
     /// `names` compares the read's shard, `(g, owner, E)` and active volume with those of `session`.
@@ -280,6 +285,7 @@ impl Read<ShardRecord> {
             shard: session.shard(),
             target: session.target(),
             active: session.active(),
+            single_reach: self.value.single_reach(),
         })
     }
 }

@@ -141,12 +141,16 @@ fn the_read_function_closes_a_record_basis_volume_s_window_on_a_failed_read_and_
         owner: target.owner,
         attempts: target.attempts,
         active,
+        reach: crate::failover::records::Reach::Instance,
+        spare: None,
+        standby: None,
         ..crate::storage::store_tests::record()
     };
     let key = Key::Shard(naming.shard);
     let store = Shared::new();
+    let created = store.clone().write(&key, &Write::Create(naming.encode()));
+    assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
     let mut client = crate::storage::store_tests::client(&store);
-    client.create_shard(naming).expect("the naming record");
     let replace = |record: ShardRecord| {
         let current = (store.0.borrow().current(&key)).map(|item| item.version);
         let write = Write::Exact {
