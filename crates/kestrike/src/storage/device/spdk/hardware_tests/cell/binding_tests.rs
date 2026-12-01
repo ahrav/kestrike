@@ -330,6 +330,64 @@ fn a_standing_binding_is_reused_only_under_its_recorded_manifest_on_a_matching_h
 }
 
 #[test]
+fn a_standing_binding_under_its_manifest_on_a_matching_host_is_reused() {
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let inputs = inputs(&state);
+    let sample = Record::sample();
+    let pair = sample.pair();
+    let host = made_host(scratch.path(), pair.0, pair.1);
+    let mappings = sample.approved_on(&host);
+    let path = mappings_path(&state);
+    mappings.write(&state);
+    let manifest = mappings.manifest();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    assert_eq!(reusable(&lock, &host, &manifest), Ok(()));
+    let unapproved = sample.manifest();
+    assert_eq!(
+        reusable(&lock, &host, &unapproved),
+        Err("the standing binding records another manifest".to_owned())
+    );
+    let device = probed(&inputs, &host, &lock).unwrap();
+    assert_eq!(device.step, Binding::Reuse);
+    let binder = Binder::new(host.clone(), state.clone());
+    let before = (std::fs::read(&path).unwrap(), listing(&state));
+    let mut now = clock();
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let bound = bind(&device, &manifest, &binder, lock, limit, &inputs);
+    assert_eq!(bound.as_ref(), Ok(device.bound.as_ref().unwrap()));
+    assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
+
+    let mark = state.join("cell-unstopped");
+    std::fs::write(&mark, "").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let unstopped = probed(&inputs, &host, &lock).unwrap_err();
+    assert!(unstopped.contains("reboot the host"), "{unstopped}");
+    assert_eq!(std::fs::read(&mark).unwrap(), b"");
+    assert_eq!(std::fs::read(&path).unwrap(), before.0);
+    drop(lock);
+    std::fs::remove_file(&mark).unwrap();
+
+    let release = host.proc().join("sys/kernel/osrelease");
+    std::fs::write(&release, "6.1.0-other\n").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    assert_eq!(reusable(&lock, &host, &manifest), Err("Kernel".to_owned()));
+    let mut now = clock();
+    let limit: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, u64::MAX);
+    let bound = bind(&device, &manifest, &binder, lock, limit, &inputs);
+    let named = "wc-manifest: Kernel".to_owned();
+    assert_eq!(bound, Err((named, Standing::Unrestored)));
+    let loaded = host.sys().join("module/vfio_pci/srcversion");
+    std::fs::write(&release, "6.1.0-wc\n").unwrap();
+    std::fs::write(&loaded, "0000\n").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let unloaded = reusable(&lock, &host, &manifest).unwrap_err();
+    assert!(unloaded.starts_with("Loaded("), "{unloaded}");
+    assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
+}
+
+#[test]
 fn a_manifest_is_read_once_with_the_digest_of_its_bytes_and_a_missing_one_is_refused() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let scratch = Scratch::new();
@@ -388,20 +446,31 @@ fn a_covered_or_malformed_boot_or_instance_entry_gives_no_identity() {
     }
 
     let host = made_host(scratch.path(), INSTANCE, BOOT);
+    let mappings = Record::sample();
+    mappings.write(&state);
+    let path = mappings_path(&state);
     super::measure::mark(&state, "6f2a9a1c-0000-4000-8000-00000000000f").unwrap();
+    drop(OwnerLock::acquire(&state).unwrap());
+    let before = (std::fs::read(&path).unwrap(), listing(&state));
     let random = host.proc().join("sys/kernel/random");
-    let mounts = format!(
-        "/dev/root / xfs rw 0 0\ntmpfs {} tmpfs rw 0 0\n",
-        random.display()
-    );
-    std::fs::write(host.proc().join("self/mounts"), mounts).unwrap();
-    assert_eq!(host.instance_and_boot(), None);
-    let lock = OwnerLock::acquire(&state).unwrap();
-    let refused = probed(&inputs, &host, &lock).unwrap_err();
-    assert_eq!(refused, "the host's identity");
-    assert!(state.join("cell-unstopped").exists());
-    drop(lock);
-    let binder = Binder::new(host, state.clone());
-    let released = freed(|| release(SERIAL, None, &binder, u64::MAX));
-    assert_eq!(released, Err("release: the host's identity".to_owned()));
+    let board = host.sys().join("devices/virtual/dmi/id");
+    let genuine = "/dev/root / xfs rw 0 0\n".to_owned();
+    let table = host.proc().join("self/mounts");
+    for covered in [&random, &board] {
+        let inside = covered.strip_prefix(scratch.path()).unwrap();
+        let mounts = format!("{genuine}tmpfs /{} tmpfs rw 0 0\n", inside.display());
+        std::fs::write(&table, mounts).unwrap();
+        assert_eq!(host.instance_and_boot(), None, "{}", covered.display());
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let refused = probed(&inputs, &host, &lock).unwrap_err();
+        assert_eq!(refused, "the host's identity");
+        drop(lock);
+        let binder = Binder::new(host.clone(), state.clone());
+        let released = freed(|| release(SERIAL, None, &binder, u64::MAX));
+        assert_eq!(released, Err("release: the host's identity".to_owned()));
+        assert_eq!((std::fs::read(&path).unwrap(), listing(&state)), before);
+    }
+    std::fs::write(&table, genuine).unwrap();
+    let pair = (INSTANCE.to_owned(), BOOT.to_owned());
+    assert_eq!(host.instance_and_boot(), Some(pair));
 }

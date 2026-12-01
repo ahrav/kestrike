@@ -357,6 +357,7 @@ impl Host {
         fs::write(random.join("boot_id"), boot).unwrap();
         fs::write(proc.join("self/mounts"), "/dev/root / xfs rw 0 0\n").unwrap();
         Self(bind::Host {
+            root: root.to_owned(),
             sys,
             proc,
             ..bind::Host::system()
@@ -407,6 +408,39 @@ impl Record {
             Check::Version => Err(MappingsError::Version),
         };
         standing(&self.0, check)
+    }
+
+    pub(crate) fn approved_on(&self, host: &Host) -> Self {
+        let mut other = self.0.clone();
+        let written = |path: PathBuf, bytes: &[u8]| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        let config = b"CONFIG_VFIO=y\nCONFIG_VFIO_NOIOMMU=y\n# CONFIG_IOMMUFD is not set\nCONFIG_VFIO_PCI=m\n";
+        let kernel = other.wc.kernel.clone();
+        written(
+            host.0.proc.join("sys/kernel/osrelease"),
+            format!("{kernel}\n").as_bytes(),
+        );
+        written(
+            host.0
+                .under_root(Path::new(&format!("/boot/config-{kernel}"))),
+            config,
+        );
+        other.wc.config_sha256 = sha256_of(config);
+        fs::create_dir_all(host.0.sys.join("class/iommu")).unwrap();
+        for module in &mut other.wc.modules {
+            let image = format!("\x7fELF\0srcversion={}\0", module.srcversion);
+            written(host.0.under_root(&module.file), image.as_bytes());
+            module.sha256 = sha256_of(image.as_bytes());
+            let loaded = host.0.sys.join("module").join(&module.name);
+            written(loaded.join("initstate"), b"live\n");
+            written(
+                loaded.join("srcversion"),
+                format!("{}\n", module.srcversion).as_bytes(),
+            );
+        }
+        Self(other)
     }
 
     pub(crate) fn with_eni(&self) -> Self {
