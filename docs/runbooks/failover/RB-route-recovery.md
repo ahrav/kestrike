@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. |
@@ -83,6 +83,12 @@ recovery for that shard: escalate to `{escalation_owner}` with the alarm record 
 standby need by `need_of` at any `E`, is retained by the volume-loss decision and is refused by the flip with
 `SingleReach`, so no `need-fresh` fires for it and no third host recovers it: escalate to `{escalation_owner}`
 with that alarm record.
+
+## An owner entry that reads `entries.metadata` `other-device` or `blank-device`
+
+No row reads either label. A single-reach open compared the shard record's label with the device's roots and
+found a device that is not the recorded one; it wrote nothing and the bring-up holds with no retirement request,
+cold or warm. Open [RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one).
 
 ## An owner entry that reads `entries.metadata` `unsupported`
 

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 5 |
+| Revision | 6 |
 | Status | DRAFT |
 | Outcome | The operator knows why a shard lacks a standby and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `standby-capacity` and whose `runbook` is this guide. The census rows and `attach-closed` name their procedures directly ([RB-census](RB-census.md), [RB-attach-slots](RB-attach-slots.md)). |
@@ -52,6 +52,11 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
 
 - **Effect:** READ-ONLY
 - **Precondition:** step G1.
+- **Single reach:** this fresh-host and wait-for-enrollment step is for a shard of shared reach (`Reach::Shared`).
+  For a shard whose record states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no
+  standby, spare or replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the
+  record's label ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to
+  `{escalation_owner}` with the shard row.
 - **Target proof:** the table's row of the alarm.
 - **Action:** open the procedure the row names.
 - **Expected invariant:** every action is that procedure's.

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token the repeat makes a second volume, and the first is an orphan ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last two sections cover a loss observed alone, which provisions without an operator, and an exhausted generation. |
@@ -190,6 +190,11 @@ pending receipt step 2 admits, does not wait for it.
 
 - **Effect:** READ-ONLY
 - **Precondition:** step 4 committed.
+- **Single reach:** this replacement step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
+  states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
+  replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the record's label
+  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
+  with the shard row.
 - **Target proof:** the shard row.
 - **Action:** read the shard row on later ticks: `Replacing` with its `phase` (`Open`, `Issued`, `Created`).
 - **Expected invariant:** the loop starts no new replacement while `replacements_inflight_max` (default 1) are in
@@ -279,6 +284,11 @@ provisions none: the row reads `ReplacementExhausted`, the alarm still counts th
 
 - **Effect:** READ-ONLY
 - **Precondition:** a shard row reads `Replacing`, `LossUnconfirmed` or `ReplacementHeld`.
+- **Single reach:** this replacement step is for a shard of shared reach (`Reach::Shared`). For a shard whose record
+  states single reach (`Reach::Instance` or `Reach::Attached`), stop: such a shard has no standby, spare or
+  replacement, each reconciler step for it refuses `SingleReach`, and its device is bound by the record's label
+  ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). Escalate to `{escalation_owner}`
+  with the shard row.
 - **Target proof:** the shard, named by its row. The id of the volume it lost is in the shard record, and the
   command that decodes a record reads `TBD - BLOCKS EXECUTION`
   ([reading a store record](README.md#reading-a-store-record)); a `Replacing` row's `volume` names the
