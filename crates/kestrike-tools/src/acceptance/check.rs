@@ -170,6 +170,13 @@ fn listed_names(names: &[&str]) -> String {
     repr(&words(names))
 }
 
+fn sorted_unique(names: &[&str]) -> String {
+    let mut names = names.to_vec();
+    names.sort_unstable();
+    names.dedup();
+    listed_names(&names)
+}
+
 /// `sorted_names` formats `names` as a list in code point order, keeping duplicates.
 fn sorted_names(names: &[&str]) -> String {
     let mut names = names.to_vec();
@@ -201,11 +208,16 @@ fn same_names(one: &[&str], other: &[&str]) -> bool {
 /// each class, and propagates their errors unchanged. For a passing record, `check` returns its
 /// gates and its unrun domains.
 ///
+/// The caller passes a record and a context whose values each nest within
+/// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `check` writes and copies values by
+/// recursion, once per level.
+///
 /// # Errors
 ///
-/// `check` returns [`Kind::Refused`](crate::hit_gate::Kind::Refused) for the first rule `record`
-/// breaks, and [`Kind::Fault`](crate::hit_gate::Kind::Fault) where a rule reads a member of the
-/// record or the context that is missing or has the wrong kind.
+/// `check` returns [`Kind::Refused`](crate::hit_gate::Kind::Refused) for the first rule that fails
+/// over the record and the context, under the subject `judge` for the context's kinds, classes and
+/// rows and `owner report` for its open items, and [`Kind::Fault`](crate::hit_gate::Kind::Fault)
+/// where a rule reads a member of the record or the context that is missing or has the wrong kind.
 pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Refusal> {
     let frame = ctx.records.get(RecordKind::Frame).document();
     let policy = ctx.records.get(RecordKind::Policy).document();
@@ -250,7 +262,7 @@ pub fn check(record: &Value, ctx: &Context) -> Result<(Vec<Text>, Vec<Text>), Re
                 "FRAMES ",
                 sorted_names(&framed),
                 " are not the frame classes ",
-                sorted_names(ctx.classes)
+                sorted_unique(ctx.classes)
             )
         },
         "judge",
@@ -910,7 +922,12 @@ fn unread(frame: &Value, ctx: &Context, unrun: &mut Vec<Text>) -> Result<(), Ref
         "the frame's comparison",
     )?;
     let mut read: Vec<&str> = Vec::new();
-    for &(_, fields) in ctx.rows {
+    let mut columns: Vec<&str> = Vec::new();
+    for &(column, fields) in ctx.rows {
+        if columns.contains(&column) {
+            continue;
+        }
+        columns.push(column);
         for &field in fields {
             if !read.contains(&field) {
                 read.push(field);

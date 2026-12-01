@@ -276,7 +276,7 @@ fn each_row_gives_the_recorded_sentence_lists_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 247, "the count of recorded rows");
+    assert_eq!(rows().len(), 251, "the count of recorded rows");
     let names: std::collections::BTreeSet<&str> = rows().iter().map(object).map(name).collect();
     assert_eq!(names.len(), rows().len(), "each row has its own name");
 }
@@ -302,9 +302,6 @@ fn the_recorded_lists_are_those_of_the_recorded_record_and_context() {
     assert_eq!((counted("gates"), counted("unrun")), (98, 68));
 }
 
-/// The interpreter writes the unassigned code point U+0378 of a source name as `\u0378` and the
-/// library writes the code point. The row of an assigned code point, U+0377, gives the recorded
-/// sentence exactly.
 /// For `COLD_ZERO`, the script reports a class-check refusal and the library returns
 /// `Kind::Fault`; the control row of no edits, whose frame `cold` is `false`, passes in both.
 #[test]
@@ -321,6 +318,9 @@ fn a_frame_class_cold_of_0_passes_through_check_as_a_fault() {
     assert_eq!(apart(row(COLD_ZERO), row(BASE)), 1);
 }
 
+/// The interpreter writes the unassigned code point U+0378 of a source name as `\u0378` and the
+/// library writes the code point. The row of an assigned code point, U+0377, gives the recorded
+/// sentence exactly.
 #[test]
 fn an_unassigned_code_point_in_a_source_name_is_written_as_itself() {
     let recorded = refusal(row(UNASSIGNED))
