@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 7 |
+| Revision | 8 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -128,17 +128,27 @@ loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD).
 - **Effect:** READ-ONLY
 - **Precondition:** step D1.
 - **Target proof:** the shard record's `(g, owner, E)` and standby across reads.
-- **Action:** follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). The rerun is the
-  supervisor's, the takeover the standby's.
+- **Action:** for a shard record of shared reach, follow
+  [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host). The rerun is the supervisor's, the
+  takeover the standby's. A shard record of single reach (`Reach::Instance` or `Reach::Attached`) names no
+  standby, so no takeover ends its hold and that section's standby steps do not apply: the hold ends by the
+  supervisor's rerun alone. Read the owner's entry on each following report until it no longer reads
+  `entries.phase` held, or the timeout passes.
 - **Expected invariant:** a rerun that bumps moves `E`, so a nomination of an earlier `E` refuses `Stale`; the
   volume stays active through every rerun.
 - **Timeout:** `{recovery_wait}`.
 - **Deviation:** `unobserved` recurs on every rerun: a registration above the bound stands beside this host's
   holding pair, and every takeover refuses at its Report #1 while it does; go to
-  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `driver` recurs on every rerun beside a shard
-  record of single reach: read the record's reach and the device the holding host's mappings name before
-  suspecting the device. A statement or mapped-reach refusal recurs until the mapping or the record changes,
-  and a provider case repairs neither: escalate to `{escalation_owner}` with the entry and the record's reach.
+  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `driver` or `ready` recurs on every rerun
+  beside a shard record of single reach: first compare the record's reach with the device the holding host's
+  mappings name (its recorded kind and PCI identity, which `reach_of` in `storage/device/reach.rs` classifies).
+  Where they differ, a statement or mapped-reach refusal recurs until the mapping or the record changes, and a
+  provider case repairs neither: escalate to `{escalation_owner}` with the entry and the record's reach. Where
+  they agree, or the mappings cannot be read, the label does not tell the cause: a controller that cannot state
+  single reach, with a fatal controller status or a failed ready wait, reports the same `driver` or `ready`
+  beside a right mapping. Ask `{escalation_owner}` for the typed refusal the host logged (its
+  `SingleReachCheck` code) and the device evidence, and take a confirmed impairment to the device steps
+  ([step V1](#step-v1-confirm-the-impairment-and-the-hold) on).
   Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
