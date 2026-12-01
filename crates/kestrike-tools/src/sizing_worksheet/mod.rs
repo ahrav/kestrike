@@ -6,11 +6,13 @@ use crate::text::{Text, text};
 mod admit;
 mod constants;
 mod expression;
+mod input;
 mod receipt;
 
 pub use admit::{Admitted, Context, MAX_AT_INPUTS, admit};
 pub use constants::{Constants, constant, declared};
 pub use expression::{Derived, Expression, LITERALS, MAX_EXPRESSION, names};
+pub use input::{COUNTS, check_input};
 pub use receipt::{calibration_problem, check_values, receipt_problem, receipt_shape};
 
 #[must_use = "the worksheet is refused only where the caller returns the refusal"]
