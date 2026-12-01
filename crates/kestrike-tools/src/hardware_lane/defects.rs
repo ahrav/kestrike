@@ -1,0 +1,547 @@
+//! The defects that one role's lane receipt records against the manifest, recomputed from what the
+//! receipt holds: the platform row the receipt names, then the receipt's identity, build, retries and the
+//! inputs its cases share, then each declared case in the manifest's order.
+//!
+//! The pass uses Python's value semantics. If a read raises in Python, the pass returns that read's
+//! [`Text`] fault and drops every defect it found before the read. The one exception is a summary text
+//! whose parse refuses a line ahead of the line where Python raises: the parse stops at the refusal, so
+//! the summary reads as no passing summary.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::constants::{CHANNEL, OBSERVER_SECONDS};
+use super::record::{
+    PATH_INPUTS, acknowledged_exchange, case_arguments, declared_inputs_differ, difference,
+    function_gap, keyed, listed, mappings_identity, member, object_or_empty, ordinal,
+    platform_defect, recorded_row, shaped, sorted, string,
+};
+use super::shape::{self, Fault, Item};
+use crate::json::{self, Integer, Object, Value};
+use crate::python::{equal, iterated, less, repr, same, str_of, truthy};
+use crate::selector;
+use crate::text::{Text, text};
+
+/// The seconds a case's duration limit adds to its deadline for the supervisor's poll, ahead of
+/// [`OBSERVER_SECONDS`].
+const POLL: f64 = 0.05;
+
+/// The recorded cases of a receipt that holds no `cases`.
+static NO_CASES: Value = Value::Array(Vec::new());
+
+/// The function checks `section` against `platforms`, `profile` and `role` and reports defects in this
+/// order. The caller has found `profile`, `role` and `section` to be objects. The function checks
+/// `platforms` and each member on access.
+///
+/// - If `platform.row` identifies no row in `platforms`, the function returns only the missing-row
+///   defect.
+/// - The [`platform_defect`] of the row, with a `host` that is no object read as an empty one.
+/// - A falsy `episode` or `revision`; an `executable.sha256` other than 64 of `0-9a-f`; a `toolchain`
+///   without nonempty strings `rustc` and `cargo`; `dependencies` other than a nonempty array of
+///   strings; a `build_environment` other than an object of strings, an empty one passing; an
+///   `attempts_allowed` other than the integer 1 or `retries` other than the integer 0.
+/// - The names whose recorded values differ across the recorded cases that are objects, sorted: each
+///   input's `json.dumps` text, and the sorted-key text of each object `mappings` under the name
+///   `mappings`, in one map. One role runs its cases from one environment, so a name repeated across
+///   cases carries one value.
+/// - Each declared case's defects, each sentence opening with the case's `id` by `str()`, read against
+///   the recorded case at its index, an empty object where the receipt holds fewer, in this order: a
+///   `command` other than the recorded executable's `path` followed by [`case_arguments`], an absent
+///   `path` reading as null and so equal to a null head of `command`; `inputs`
+///   other than an object of strings; declared inputs the recorded `inputs` lack; the
+///   [`declared_inputs_differ`] of the role's `env`; recorded inputs that neither the case nor the
+///   role's `env` declares, sorted; where the case's `inputs` holds a name of [`PATH_INPUTS`], no
+///   [`mappings_identity`] and then the [`function_gap`] of the row; where it holds `CHANNEL[0]`, no
+///   [`acknowledged_exchange`]; where the role's `after` is truthy, a falsy `ack`; a present `stop`;
+///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
+///   kind `killed` with an ordinal, or an `exit` other than -9, and in another role an `exit` other
+///   than 0, an `executed` other than the case's `expected`, or no [`passing_summary`], read in that
+///   order; a present `descendants`; a present `containment` or `custody`; `witness_counts` that is no
+///   object, or a declared witness without a positive integer count in it; `missing_witnesses` other
+///   than an empty array.
+///
+/// The missing and undeclared inputs iterate the case's `inputs`, by key, item or code point. The
+/// tests for a name of [`PATH_INPUTS`] and for `CHANNEL[0]` are membership in `inputs` as it stands: a
+/// key of an object, an equal item of an array, or a substring of a string.
+///
+/// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
+/// `grace` in a role that holds `kill`, summed in that order as doubles. A recorded `seconds` that is a
+/// boolean, no number, NaN, or outside 0 to the limit, ends included, is the defect; an integer
+/// `seconds` meets the limit by its exact value.
+///
+/// The limit's terms past the deadline allow for the supervisor's poll and observer lock after a case
+/// exits, and `grace` allows for a killed case's process group to end. For a role that holds `kill`,
+/// the check reads the `killed` record and the exit in place of a summary, since a killed case prints
+/// none.
+///
+/// # Errors
+///
+/// The function returns a fault where Python raises at a read of the pass: `platforms` that cannot be
+/// tested for the row's name, or an array or a string that holds it; a platform row that is no object;
+/// a truthy `executable` that is no object; recorded `cases` that do not iterate, or a nonempty string
+/// or object read at a declared case's index; a recorded case that is no object read at that index, or
+/// whose truthy `inputs` is no object; the role's `cases` absent, not iterable or holding a value that
+/// is no object; a declared case without `id`, or with `inputs` absent, not iterable or holding an
+/// array or an object; a `deadline`, or in a role that holds `kill` a `grace`, that is absent, neither
+/// a number nor a boolean, or an integer past a double's range; in a role that holds no `kill`, an
+/// absent `expected` behind an `exit` equal to 0;
+/// an absent or unreadable `witnesses` beside an object of counts;
+/// and each fault of a rule the pass calls, [`passing_summary`] among them.
+pub fn recorded_defects(
+    platforms: &Value,
+    profile: &Object,
+    role: &Object,
+    section: &Object,
+) -> Result<Vec<Text>, Text> {
+    let named = recorded_row(section);
+    let Some((name, row)) = platform_row(platforms, named)? else {
+        let defect = match named {
+            None => Text::from("the receipt names no platform row"),
+            Some(name) => text!(
+                "the receipt names no platform row of the manifest: ",
+                name.repr()
+            ),
+        };
+        return Ok(vec![defect]);
+    };
+    let empty = Object::new();
+    let host = match section.get("host") {
+        Some(Value::Object(host)) => host,
+        _ => &empty,
+    };
+    let mut defects: Vec<Text> = platform_defect(name, row, profile, host)?
+        .into_iter()
+        .collect();
+    let mut say = |sentence: &str| defects.push(Text::from(sentence));
+    if !truthy(keyed(Some(section), "episode")) || !truthy(keyed(Some(section), "revision")) {
+        say("the receipt names no episode or revision");
+    }
+    let executable = object_or_empty(section.get("executable"), "the receipt's `executable`")?;
+    if !digest(keyed(executable, "sha256")) {
+        say("the receipt names no executable digest");
+    }
+    let toolchain = matches!(section.get("toolchain"), Some(Value::Object(toolchain))
+        if ["rustc", "cargo"].iter().all(|tool| matches!(toolchain.get(tool),
+            Some(Value::String(version)) if !version.is_empty())));
+    if !toolchain {
+        say("the receipt names no toolchain");
+    }
+    let dependencies = matches!(section.get("dependencies"), Some(Value::Array(dependencies))
+        if !dependencies.is_empty()
+            && dependencies.iter().all(|entry| matches!(entry, Value::String(_))));
+    if !dependencies {
+        say("the receipt names no resolved dependencies");
+    }
+    let environment = matches!(section.get("build_environment"), Some(Value::Object(environment))
+        if environment.iter().all(|(_, value)| matches!(value, Value::String(_))));
+    if !environment {
+        say("the receipt records no build environment");
+    }
+    let exactly = |key: &str, count: u64| {
+        let value = keyed(Some(section), key);
+        ordinal(value) && equal(value, &Value::Integer(Integer::from(count)))
+    };
+    if !(exactly("attempts_allowed", 1) && exactly("retries", 0)) {
+        say("the receipt allows a retry: every case runs exactly once");
+    }
+    let entries = section.get("cases").unwrap_or(&NO_CASES);
+    let varying = varying_names(entries)?;
+    if !varying.is_empty() {
+        defects.push(text!(
+            "the role's cases record different values for ",
+            repr(&Value::Array(varying))
+        ));
+    }
+    let cases = member(role, "the role", "cases")?;
+    let declared = shape::items(cases).map_err(|fault| shaped("the role's `cases`", &fault))?;
+    let recorded =
+        shape::count(entries).map_err(|fault| shaped("the receipt's `cases`", &fault))?;
+    let context = Context {
+        name,
+        row,
+        role,
+        path: keyed(executable, "path"),
+    };
+    for (index, case) in declared.enumerate() {
+        let entry = if index < recorded {
+            recorded_entry(entries, index)?
+        } else {
+            &empty
+        };
+        let case = case
+            .object()
+            .map_err(|fault| shaped("a declared case", &fault))?;
+        context.case_defects(case, entry, &mut defects)?;
+    }
+    Ok(defects)
+}
+
+fn platform_row<'a>(
+    platforms: &'a Value,
+    named: Option<&'a Text>,
+) -> Result<Option<(&'a Text, &'a Object)>, Text> {
+    let at = "the manifest's `platforms`";
+    let held = match (platforms, named) {
+        (Value::Object(rows), Some(name)) => {
+            return match rows.get_text(name) {
+                Some(row) => shape::object(row)
+                    .map(|row| Some((name, row)))
+                    .map_err(|fault| shaped("the manifest's platform row", &fault)),
+                None => Ok(None),
+            };
+        }
+        (Value::Object(_), None) => false,
+        (Value::Array(rows), named) => rows.iter().any(|row| match (row, named) {
+            (Value::Null, None) => true,
+            (Value::String(row), Some(name)) => row == name,
+            _ => false,
+        }),
+        (Value::String(rows), Some(name)) => rows.contains(name),
+        (Value::String(_), None) => {
+            return Err(shaped(
+                "the row name of the receipt's `platform`",
+                &Fault::Text("null"),
+            ));
+        }
+        (other, _) => return Err(shaped(at, &Fault::Iterated(shape::kind(other)))),
+    };
+    if held {
+        Err(shaped(at, &Fault::Keyed(shape::kind(platforms))))
+    } else {
+        Ok(None)
+    }
+}
+
+/// An input named `mappings` and an object `mappings` add their texts to one set of `values`.
+fn varying_names(entries: &Value) -> Result<Vec<Value>, Text> {
+    let items = shape::items(entries).map_err(|fault| shaped("the receipt's `cases`", &fault))?;
+    let mut values: BTreeMap<Text, BTreeSet<String>> = BTreeMap::new();
+    for item in items {
+        let Item::Entry(Value::Object(entry)) = item else {
+            continue;
+        };
+        let inputs = object_or_empty(entry.get("inputs"), "a recorded case's `inputs`")?;
+        for (name, value) in inputs.into_iter().flat_map(Object::iter) {
+            values
+                .entry(name.clone())
+                .or_default()
+                .insert(json::line(value));
+        }
+        if let Some(mappings @ Value::Object(_)) = entry.get("mappings") {
+            values
+                .entry(Text::from("mappings"))
+                .or_default()
+                .insert(json::line_sorted(mappings));
+        }
+    }
+    Ok(values
+        .into_iter()
+        .filter(|(_, seen)| seen.len() > 1)
+        .map(|(name, _)| Value::String(name))
+        .collect())
+}
+
+fn recorded_entry(entries: &Value, index: usize) -> Result<&Object, Text> {
+    match entries {
+        Value::Array(items) => {
+            shape::object(&items[index]).map_err(|fault| shaped("a recorded case", &fault))
+        }
+        Value::Object(_) => Err(text!("the receipt's `cases` holds no `", index, "`")),
+        other => Err(shaped("a recorded case", &Fault::Keyed(shape::kind(other)))),
+    }
+}
+
+fn digest(value: &Value) -> bool {
+    matches!(value, Value::String(digest) if digest.as_bytes().len() == 64
+        && digest.as_bytes().iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// `number` is the double Python adds for `value`: a float itself, a boolean as 0 or 1, and an integer
+/// as the double its decimal digits parse to, or [`Fault::Overflow`] where that double is infinite.
+fn number(value: &Value, at: &str) -> Result<f64, Text> {
+    match value {
+        Value::Float(float) => Ok(*float),
+        Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
+        Value::Integer(integer) => integer
+            .to_string()
+            .parse::<f64>()
+            .ok()
+            .filter(|float| float.is_finite())
+            .ok_or_else(|| shaped(at, &Fault::Overflow)),
+        other => Err(text!(
+            at,
+            ": ",
+            shape::kind(other),
+            " stands where a number is added"
+        )),
+    }
+}
+
+fn at_most(left: &Value, right: &Value) -> bool {
+    less(left, right) == Some(true) || equal(left, right)
+}
+
+fn iterate<'a>(value: &'a Value, at: &str) -> Result<Cow<'a, [Value]>, Text> {
+    iterated(value).ok_or_else(|| shaped(at, &Fault::Iterated(shape::kind(value))))
+}
+
+/// `hashed` faults where Python's `hash(value)` raises, for an array or an object.
+fn hashed(value: &Value, at: &str) -> Result<(), Text> {
+    match value {
+        Value::Array(_) | Value::Object(_) => Err(shaped(at, &Fault::Hashed(shape::kind(value)))),
+        _ => Ok(()),
+    }
+}
+
+struct Context<'a> {
+    name: &'a Text,
+    row: &'a Object,
+    role: &'a Object,
+    /// The recorded executable's `path`, null where the receipt names none.
+    path: &'a Value,
+}
+
+impl Context<'_> {
+    fn case_defects(
+        &self,
+        case: &Object,
+        entry: &Object,
+        defects: &mut Vec<Text>,
+    ) -> Result<(), Text> {
+        // `case_arguments` also requires `id`, so reading `id` here preserves the missing-field
+        // failure.
+        let id = str_of(member(case, "the declared case", "id")?);
+        let mut say = |sentence: Text| defects.push(text!(id, " ", sentence));
+        let read = |key: &str| keyed(Some(entry), key);
+        let command = read("command");
+        let arguments = case_arguments(case)?;
+        let exact = match command {
+            Value::Array(items) => {
+                items.len() == 1 + arguments.len()
+                    && equal(&items[0], self.path)
+                    && items[1..]
+                        .iter()
+                        .zip(&arguments)
+                        .all(|(item, argument)| same(item, argument))
+            }
+            _ => false,
+        };
+        if !exact {
+            say(text!(
+                "records a command other than the exact-ID run of the recorded executable: ",
+                repr(command)
+            ));
+        }
+        let inputs = read("inputs");
+        if !matches!(inputs, Value::Object(inputs)
+            if inputs.iter().all(|(_, value)| matches!(value, Value::String(_))))
+        {
+            say(text!(
+                "records inputs that are not an environment of strings: ",
+                repr(inputs)
+            ));
+        }
+        let none = Value::Object(Object::new());
+        let given = if truthy(inputs) { inputs } else { &none };
+        let given_names =
+            shape::object(given).map_err(|fault| shaped("the recorded case's `inputs`", &fault))?;
+        let names = member(case, "the declared case", "inputs")?;
+        let at = "the declared case's `inputs`";
+        let declared = iterate(names, at)?;
+        let mut missing = Vec::new();
+        for name in declared.iter() {
+            hashed(name, at)?;
+            if !matches!(name, Value::String(name) if given_names.get_text(name).is_some()) {
+                missing.push(name.clone());
+            }
+        }
+        if !missing.is_empty() {
+            say(text!("lacks inputs ", repr(&Value::Array(missing))));
+        }
+        let differing = declared_inputs_differ(self.role, given)?;
+        if !differing.is_empty() {
+            say(text!(
+                "inputs ",
+                repr(&Value::Object(differing)),
+                " differ from the role's declared ",
+                str_of(member(self.role, "the role", "env")?)
+            ));
+        }
+        let keys = |object: &Object| -> Vec<Value> {
+            object
+                .iter()
+                .map(|(key, _)| Value::String(key.clone()))
+                .collect()
+        };
+        let mut taken = declared.into_owned();
+        if let Some(Value::Object(env)) = self.role.get("env") {
+            taken.extend(keys(env));
+        }
+        let recorded = keys(given_names);
+        let undeclared = sorted(
+            difference(&recorded, &taken),
+            "the recorded case's `inputs`",
+        )?;
+        if !undeclared.is_empty() {
+            say(text!(
+                "ran with inputs ",
+                listed(&undeclared),
+                " the manifest does not declare for it"
+            ));
+        }
+        let holds = |name: &str| shape::contains(names, name).map_err(|fault| shaped(at, &fault));
+        let names_path = PATH_INPUTS
+            .iter()
+            .try_fold(false, |found, input| Ok::<_, Text>(found || holds(input)?))?;
+        if names_path && !mappings_identity(entry)? {
+            say(text!(
+                "records no mappings identity for the mappings file its inputs name"
+            ));
+        }
+        if names_path && let Some(gap) = function_gap(self.name, self.row, entry)? {
+            say(gap);
+        }
+        if holds(CHANNEL[0])? && !acknowledged_exchange(entry)? {
+            say(text!(
+                "records no single acknowledged containment exchange naming its endpoint with a census"
+            ));
+        }
+        let after = keyed(Some(self.role), "after");
+        if truthy(after) && !truthy(read("ack")) {
+            say(text!(
+                "started without the ",
+                str_of(after),
+                " role's readiness"
+            ));
+        }
+        if let Some(stop) = entry.get("stop") {
+            say(text!(
+                "stopped by ",
+                str_of(stop),
+                "; its output is cut off"
+            ));
+        }
+        let seconds = read("seconds");
+        let deadline = member(case, "the declared case", "deadline")?;
+        let killed_role = self.role.get("kill").is_some();
+        let mut limit =
+            number(deadline, "the declared case's `deadline`")? + POLL + OBSERVER_SECONDS;
+        limit += if killed_role {
+            let grace = member(case, "the declared case", "grace")?;
+            number(grace, "the declared case's `grace`")?
+        } else {
+            0.0
+        };
+        let zero = Value::Integer(Integer::from(0_u64));
+        let within = matches!(seconds, Value::Integer(_) | Value::Float(_))
+            && at_most(&zero, seconds)
+            && at_most(seconds, &Value::Float(limit));
+        if !within {
+            say(text!(
+                "records no duration within its ",
+                str_of(deadline),
+                " s deadline: ",
+                repr(seconds)
+            ));
+        }
+        if truthy(read("closed")) {
+            say(text!("closed on a SIGTERM; its run was cut short"));
+        }
+        let exit = read("exit");
+        if killed_role {
+            let sigkill = Integer::from_digits(true, "9").expect("`9` is a decimal integer");
+            let killed = matches!(read("killed"), Value::Object(killed)
+                if matches!(killed.get("kind"), Some(Value::String(kind)) if *kind == "killed")
+                    && ordinal(keyed(Some(killed), "ordinal")));
+            if !(killed && equal(exit, &Value::Integer(sigkill))) {
+                say(text!(
+                    "was not killed at its declared point; exit ",
+                    str_of(exit)
+                ));
+            }
+        } else if !equal(exit, &zero)
+            || !equal(
+                read("executed"),
+                member(case, "the declared case", "expected")?,
+            )
+            || !passing_summary(entry, case)?
+        {
+            say(text!(
+                "exited ",
+                str_of(exit),
+                " with ",
+                str_of(read("summary"))
+            ));
+        }
+        if entry.get("descendants").is_some() {
+            say(text!("left descendants running"));
+        }
+        if entry.get("containment").is_some() || entry.get("custody").is_some() {
+            say(text!("asked for containment or holds custody"));
+        }
+        if let Value::Object(counts) = read("witness_counts") {
+            let at = "the declared case's `witnesses`";
+            let witnesses = member(case, "the declared case", "witnesses")?;
+            let mut lacking = Vec::new();
+            for witness in iterate(witnesses, at)?.iter() {
+                hashed(witness, at)?;
+                let count = match witness {
+                    Value::String(name) => counts.get_text(name),
+                    _ => None,
+                };
+                if !count.is_some_and(|count| ordinal(count) && less(&zero, count) == Some(true)) {
+                    lacking.push(witness.clone());
+                }
+            }
+            if !lacking.is_empty() {
+                say(text!("lacks witnesses ", repr(&Value::Array(lacking))));
+            }
+        } else {
+            say(text!("records no witness_counts"));
+        }
+        let missing = read("missing_witnesses");
+        if !matches!(missing, Value::Array(items) if items.is_empty()) {
+            say(text!("lacks witnesses ", str_of(missing)));
+        }
+        Ok(())
+    }
+}
+
+/// `passing_summary` returns `Ok(true)` when `entry` holds a `summary` array containing exactly one
+/// string that [`selector::parse_summaries`] reads as one target of one summary line, 0 failed and
+/// `passed` equal to the declared case's `expected`. A parse that returns
+/// [`selector::Error::Refused`] yields `Ok(false)`. The members `summary` and `expected` may be absent
+/// or of any kind.
+///
+/// # Errors
+///
+/// The function returns `Err` for a singleton `summary` array containing a non-string, for the text of
+/// a parse that returns [`selector::Error::Fault`], or for a `case` without `expected` where the parse
+/// gives one target of one line and 0 failed.
+pub fn passing_summary(entry: &Object, case: &Object) -> Result<bool, Text> {
+    let Some(Value::Array(summary)) = entry.get("summary") else {
+        return Ok(false);
+    };
+    let [item] = summary.as_slice() else {
+        return Ok(false);
+    };
+    let run = string(item, "the recorded `summary` item")?;
+    let parsed = match selector::parse_summaries(run) {
+        Ok(parsed) => parsed,
+        Err(selector::Error::Refused(_)) => return Ok(false),
+        Err(selector::Error::Fault(fault)) => return Err(fault),
+    };
+    let [(_, target)] = parsed.as_slice() else {
+        return Ok(false);
+    };
+    Ok(target.lines() == 1
+        && *target.failed() == Integer::from(0_u64)
+        && equal(
+            &Value::Integer(target.passed().clone()),
+            member(case, "the declared case", "expected")?,
+        ))
+}
+
+#[cfg(test)]
+#[path = "defects_tests.rs"]
+mod tests;

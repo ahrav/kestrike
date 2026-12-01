@@ -502,8 +502,9 @@ pass. A new scenario takes a catalog entry in `catalog::catalog`, a root-1
 test on the fast tier and its members in the `fleet-scenarios` row of
 `scripts/test-inventory.json`, with the verdicts it judges and the count of
 situations it requires in the row's `judged` table, or, for a hostile
-entry, its profile, its credit and the count of situations it requires in
-the row's `hostile` table beside its alternative of the member expression;
+entry, its profile, the verdicts it judges, its credit and the count of
+situations it requires in the row's `hostile` table beside its alternative
+of the member expression;
 the catalog is kept by hand, so a
 scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
@@ -518,7 +519,10 @@ in `scripts/select-tests.py`: `judge_fleet_scenarios` for the
 `judge_fleet_scenarios` credits a member line only when it names the
 verdicts the `judged` table holds for its scenario, in their order, with
 every required situation reached, and a hostile line only when its credit
-and its count of required situations equal the `hostile` table's.
+and its count of required situations equal the `hostile` table's, it names
+the verdicts that table holds for its scenario, in their order, each with
+its word, and the first verdict it fails reads its credit; a credit that
+names a failure needs such a verdict on the line.
 `judge_fleet_cycles` reads no table: the `fleet-cycles` row's member
 expression holds a root line's verdicts in their order with every
 situation reached, and the judge credits such a line only in the form of a
