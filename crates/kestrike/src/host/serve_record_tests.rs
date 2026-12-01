@@ -2141,6 +2141,51 @@ fn from_live_a_withdraw_verdict_ends_the_record_basis_incarnation_on_its_turn_wi
     });
 }
 
+/// A view that ends the turn on a fatal error of its volume leg renews no window, though its shard leg names the
+/// tenure. With the window open, its bounds stay those of the last naming view; with the window closed by a failed
+/// view, it stays closed.
+#[test]
+fn from_live_a_view_that_ends_the_turn_renews_nothing_though_its_shard_leg_names_the_tenure() {
+    use crate::host::Rerun;
+    for expired in [false, true] {
+        live_with_duties(|world, owner, duties, control, _| {
+            let (_, exit) = next_view(owner, duties, control, world);
+            assert_eq!(exit, None, "premise: the tenure serves");
+            if expired {
+                world.timed.outage.set((world.now(), u64::MAX));
+                let (_, exit) = next_view(owner, duties, control, world);
+                assert_eq!(exit, None);
+                world.timed.outage.set((0, 0));
+            }
+            let before = owner.serving_window();
+            assert_eq!(
+                before.2.is_some(),
+                expired,
+                "premise: the window is closed only in the expired case"
+            );
+            let key = Key::Volume(volume());
+            let held = (world.store.0.borrow().current(&key).cloned()).expect("the volume record");
+            let garbled = Write::Exact {
+                expect: held.version,
+                value: vec![7; 9],
+            };
+            let outcome = world.store.clone().write(&key, &garbled);
+            assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+            let (_, exit) = next_view(owner, duties, control, world);
+            assert_eq!(
+                exit,
+                Some(Exit::Rerun(Rerun::Withdrawn)),
+                "premise: the volume leg's error ends the turn, expired {expired}"
+            );
+            assert_eq!(
+                owner.serving_window(),
+                before,
+                "the ended view renews nothing, expired {expired}"
+            );
+        });
+    }
+}
+
 #[test]
 fn from_live_a_record_basis_owner_claims_serving_and_live_with_no_certified_report() {
     use crate::net::ownership::Validity;
