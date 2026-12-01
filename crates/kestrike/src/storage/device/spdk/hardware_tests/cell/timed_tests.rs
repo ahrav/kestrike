@@ -153,7 +153,7 @@ fn bounds(concurrency: usize) -> Bounds {
         concurrency: NonZeroUsize::new(concurrency).expect("a slot"),
         cut_us: 1_000_000,
         cut: "limit",
-        filling: false,
+        filling: None,
     }
 }
 
@@ -582,14 +582,14 @@ fn a_fill_queued_behind_a_miss_starts_ahead_of_a_row_with_no_usable_offset() {
 
 #[test]
 fn an_outcome_at_once_read_at_the_cut_is_recorded_and_names_the_deadline() {
-    for filling in [false, true] {
+    for filling in [None, Some("load")] {
         let cut = Bounds {
             cut_us: 1_040,
             filling,
             ..bounds(1)
         };
         let (ended, samples, log) = inline_ended(&[7], Mode::Closed, cut);
-        assert_eq!(ended, Err("limit".to_owned()), "filling {filling}");
+        assert_eq!(ended, Err("limit".to_owned()), "filling {filling:?}");
         let read: Vec<_> = (samples.iter())
             .map(|sample| (sample.outcome, sample.end_us))
             .collect();
@@ -644,12 +644,12 @@ fn a_start_that_carries_the_clock_past_the_cut_is_followed_by_no_step() {
 #[test]
 fn a_filling_loop_is_cut_at_the_first_fill_that_is_not_acked() {
     let filling = Bounds {
-        filling: true,
+        filling: Some("load"),
         ..bounds(2)
     };
     let closed = Mode::Closed;
     let (ended, samples, log) = inline_ended(&[0, 7, 0, 0], closed, filling);
-    assert_eq!(ended, Err("fill refused".to_owned()));
+    assert_eq!(ended, Err("load: fill of key 7 refused".to_owned()));
     let read: Vec<_> = (samples.iter())
         .map(|sample| (sample.key, sample.outcome))
         .collect();
@@ -821,6 +821,7 @@ impl Ops for Paired {
     fn step(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let outcome = |key| match key {
             7 => Outcome::Refused,
+            8 => Outcome::Error,
             _ => Outcome::Acked,
         };
         ended.extend(self.0.drain(..).map(|(id, key)| (id, outcome(key))));
@@ -830,9 +831,9 @@ impl Ops for Paired {
 #[test]
 fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_deadline_first() {
     let rows = [row(None, Op::Fill, 7), row(None, Op::Fill, 1)];
-    for (cut_us, named) in [(1_000_000, "fill refused"), (1_070, "limit")] {
+    for (cut_us, named) in [(1_000_000, "load: fill of key 7 refused"), (1_070, "limit")] {
         let filling = Bounds {
-            filling: true,
+            filling: Some("load"),
             cut_us,
             ..bounds(2)
         };
@@ -855,6 +856,45 @@ fn a_step_that_ends_a_refused_fill_records_its_other_outcomes_and_names_the_dead
             .collect();
         assert_eq!(read, [(7, Outcome::Refused), (1, Outcome::Acked)]);
     }
+}
+
+#[test]
+fn a_loop_that_is_not_filling_writes_each_refused_and_failed_fill_and_starts_the_rows_behind() {
+    let keys = [7, 8, 1, 7, 2];
+    let rows = keys.map(|key| row(None, Op::Fill, key));
+    let ended_as = |key| match key {
+        7 => Outcome::Refused,
+        8 => Outcome::Error,
+        _ => Outcome::Acked,
+    };
+    let (mut now, mut samples) = (1_000, Vec::new());
+    let mut clock = || {
+        now += 10;
+        Some(now)
+    };
+    let ended = run(
+        &mut Paired(Vec::new()),
+        &mut clock,
+        (&rows, &CLASSES),
+        Mode::Closed,
+        bounds(2),
+        &mut kept(&mut samples),
+    );
+    let last = samples.iter().map(|sample| sample.end_us).max();
+    assert_eq!(ended.map_err(|cut| cut.what).ok(), last);
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.key, sample.outcome))
+        .collect();
+    assert_eq!(read, keys.map(|key| (key, ended_as(key))));
+
+    let (ended, samples, log) = inline_ended(&[7, 0, 7, 0], Mode::Closed, bounds(2));
+    assert!(ended.is_ok(), "{ended:?}");
+    let read: Vec<_> = (samples.iter())
+        .map(|sample| (sample.key, sample.outcome))
+        .collect();
+    let (refused, acked) = ((7, Outcome::Refused), (0, Outcome::Acked));
+    assert_eq!(read, [refused, acked, refused, acked]);
+    assert_eq!(log.iter().filter(|&&word| word == "start").count(), 4);
 }
 
 #[test]

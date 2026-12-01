@@ -42,7 +42,8 @@ pub(crate) struct Bounds {
     pub(crate) concurrency: NonZeroUsize,
     pub(crate) cut_us: u64,
     pub(crate) cut: &'static str,
-    pub(crate) filling: bool,
+    /// When `filling` is `Some`, the first fill with outcome `Refused` or `Error` cuts the loop.
+    pub(crate) filling: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,8 +131,10 @@ pub(crate) fn run(
             };
             answers.push_back((flight.intended_us, fill));
         }
-        let unfilled = bounds.filling && op == Op::Fill && outcome != Outcome::Acked;
-        Ok::<_, Cut>(unfilled.then(|| Cut::new(format!("fill {}", outcome.word()))))
+        let unfilled = (bounds.filling)
+            .filter(|_| op == Op::Fill && outcome != Outcome::Acked)
+            .map(|phase| Cut::new(format!("{phase}: fill of key {key} {}", outcome.word())));
+        Ok::<_, Cut>(unfilled)
     };
     let startable = |next: usize| {
         row_at(mode, rows, next).is_some_and(|row| match (origin, until_us) {
