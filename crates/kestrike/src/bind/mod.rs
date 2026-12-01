@@ -146,6 +146,9 @@ mod host;
 mod identity;
 #[cfg(test)]
 mod identity_tests;
+mod joined_threads;
+#[cfg(test)]
+mod joined_threads_tests;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
