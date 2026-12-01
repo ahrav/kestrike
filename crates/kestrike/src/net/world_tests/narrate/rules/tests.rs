@@ -1560,8 +1560,9 @@ fn a_history_source_that_raises_a_catalog_constant_writes_its_text() {
 /// [`history_written`] reads it: a constant handed to `fail` behind the
 /// history's own comparison raises the text as the quoted text does, and
 /// a constant a history only declares as an ending forwards another
-/// producer's verdict. The two restart verdicts, the publication verdict
-/// and the abandonment verdict are scoped `oracle` alone, and the verdict
+/// producer's verdict. The two restart verdicts, the restore verdict, the
+/// publication verdict and the abandonment verdict belong exclusively to
+/// the `oracle` scope, and the verdict
 /// the handout step takes from the world's read check is scoped `world`
 /// then `oracle`.
 /// The cluster texts a history shares are exactly the cluster's texts a
@@ -1584,10 +1585,11 @@ fn every_rule_has_a_scope_and_the_world_scope_holds_what_its_source_writes() {
     assert_eq!(written, WORLD.iter().copied().collect());
     // `HISTORY_SHARED` lists the oracle texts raised by history steps' own
     // checks. Each history in `forwarded` and `misread` declares the
-    // verdict its step records from another producer: `restarts.rs` and
-    // `warm_loads.rs` the oracle's restart verdicts, `silent_owners.rs` its
-    // publication verdict, `incidents/unknowns.rs` its abandonment verdict,
-    // and `histories.rs` the verdict from the world's read check.
+    // verdict its step records from another producer: `restarts.rs` the
+    // oracle's restart verdicts, `warm_loads.rs` its restart and restore
+    // verdicts, `silent_owners.rs` its publication verdict,
+    // `incidents/unknowns.rs` its abandonment verdict, and `histories.rs`
+    // the verdict from the world's read check.
     let forwarded = [
         "a recovered candidate was found without admission",
         "a retained entry outside every damage set was lost on host loss",
