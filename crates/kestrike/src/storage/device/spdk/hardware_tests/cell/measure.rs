@@ -127,6 +127,11 @@ pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
     state::publish(state, UNSTOPPED, boot.as_bytes())
 }
 
+fn well_formed(boot: &[u8]) -> bool {
+    let word = |byte: &u8| byte.is_ascii_hexdigit() || *byte == b'-';
+    boot.len() == 36 && boot.iter().all(word)
+}
+
 pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
     let failed = |error: io::Error| format!("{UNSTOPPED}: {error}");
     match state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? {
@@ -135,6 +140,9 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
             "a driver's stop was unproven in this boot: reboot the host before the next bind"
                 .to_owned(),
         ),
+        Some(held) if !well_formed(&held) => Err(format!(
+            "{UNSTOPPED} holds no boot's id: reboot the host before the next bind and remove the file"
+        )),
         Some(_) => state::remove(state, UNSTOPPED).map(drop).map_err(failed),
     }
 }
@@ -826,6 +834,34 @@ pub(crate) struct Checked {
 
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
     let mut inputs = Inputs::read(var)?;
+    let own = [
+        super::record::RECORD,
+        super::record::SAMPLES,
+        super::record::IDENTITY,
+        MEASURES,
+        TAPE,
+        UNSTOPPED,
+        state::OWNER,
+        "mappings",
+        "bind.lock",
+    ];
+    let given = [
+        ("WC_MANIFEST", Some(&inputs.wc_manifest)),
+        ("WORKLOAD", Some(&inputs.workload)),
+        ("TOOLS", Some(&inputs.tools)),
+        ("TOP", Some(&inputs.top)),
+        ("TARGETS", inputs.targets.as_ref()),
+    ];
+    for (name, path) in given {
+        let owned = path.is_some_and(|path| {
+            path.parent() == Some(inputs.state.as_path())
+                && (path.file_name().and_then(|name| name.to_str()))
+                    .is_some_and(|name| own.contains(&name))
+        });
+        if owned {
+            return Err(format!("KESTRIKE_CELL_{name}"));
+        }
+    }
     let limit_us = clock_us()
         .and_then(|first| first.checked_add(inputs.limit_s.checked_mul(1_000_000)?))
         .ok_or("the clock")?;

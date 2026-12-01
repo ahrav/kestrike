@@ -451,6 +451,71 @@ fn a_kernel_read_that_names_an_error_leaves_the_exit_and_the_lines() {
 }
 
 #[test]
+fn a_run_whose_restart_is_refused_for_its_envelope_ends_with_exit_1_and_names_the_refusal() {
+    let plan = super::phases_tests::planned(200_000);
+    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+    let run = |budget: usize| {
+        let scratch = Scratch::new();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, plan.shape.bytes);
+        rig.budget = budget;
+        let mut now = 1_000_000u64;
+        five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+            now += 250;
+            Some(now)
+        })
+    };
+    let (mut short, mut fitting) = (0usize, 268_435_456usize);
+    assert_eq!(run(fitting).cut, None);
+    while fitting - short > 1 {
+        let middle = short + (fitting - short) / 2;
+        match run(middle).cut {
+            None => fitting = middle,
+            Some(_) => short = middle,
+        }
+    }
+    let refused = run(short);
+    assert_eq!(refused.cut.as_deref(), Some("open refused Envelope"));
+
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made-warm"),
+        Ok(&refused),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    let mut printed = Vec::new();
+    assert_eq!(finished(&inputs, end, true, &mut printed), 1);
+    let printed = String::from_utf8(printed).unwrap();
+    assert!(!printed.contains("MEASURE"), "{printed}");
+    let record = printed.strip_prefix("\nRECORD ").unwrap();
+    let record: serde_json::Value = serde_json::from_str(record).unwrap();
+    assert_eq!(
+        (&record["exit"], &record["measures"]),
+        (&1.into(), &0.into())
+    );
+    assert_eq!(record["cut"], "open refused Envelope");
+    let opens = record["opens"].as_array().unwrap();
+    assert_eq!(opens.len(), 2);
+    assert_eq!(
+        (&opens[0]["open"], &opens[0]["reason_code"]),
+        (&"cold".into(), &"Open".into())
+    );
+    assert_eq!(
+        (&opens[1]["open"], &opens[1]["reason_code"]),
+        (&"refused".into(), &"Envelope".into())
+    );
+    assert_eq!(opens[1]["owner_file"], true);
+    assert!(opens[1]["fallback"].is_null() && record["judge"].is_null());
+    let synced = state::read(scratch.path(), "cell-record").unwrap();
+    assert_eq!(synced, Some(format!("{record}\n")));
+}
+
+#[test]
 fn a_refused_open_with_whole_samples_ends_with_exit_1_and_its_cut() {
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
@@ -640,6 +705,21 @@ fn a_refused_input_is_named_before_any_effect() {
         changed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
         checked(&|name| changed.get(name).cloned()).err()
     };
+    for own in [
+        "cell-tape",
+        "cell-record",
+        "cell-samples",
+        "cell-measures",
+        "mappings",
+    ] {
+        let inside = state.join(own);
+        let inside = inside.to_str().unwrap();
+        assert_eq!(
+            refusal("WORKLOAD", inside),
+            Some("KESTRIKE_CELL_WORKLOAD".to_owned())
+        );
+        assert_eq!(refusal("TOP", inside), Some("KESTRIKE_CELL_TOP".to_owned()));
+    }
     let before_us = monotonic_us();
     let read = checked(&|name| whole.get(name).cloned()).ok().unwrap();
     let after_us = monotonic_us();
@@ -805,7 +885,7 @@ fn the_judge_starts_behind_published_samples_and_counts_only_inside_the_limit() 
 
 #[test]
 fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
-    let storage = plan().shape.storage().unwrap();
+    let storage = plan().shape.storage(false).unwrap();
     let io = io_shape(&storage).unwrap();
     let expected = serde_json::json!({
         "table_depth": 8,
@@ -848,7 +928,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
 
 #[test]
 fn the_record_names_the_four_storage_constants_the_storage_is_built_with() {
-    let storage = plan().shape.storage().unwrap();
+    let storage = plan().shape.storage(false).unwrap();
     let io = io_shape(&storage).unwrap();
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
@@ -886,7 +966,7 @@ fn the_record_names_the_four_storage_constants_the_storage_is_built_with() {
 
 #[test]
 fn the_record_line_stays_within_4096_bytes_whatever_a_step_reports() {
-    let storage = plan().shape.storage().unwrap();
+    let storage = plan().shape.storage(false).unwrap();
     let scratch = Scratch::new();
     let inputs = inputs(scratch.path());
     let ran = whole(&scratch);
