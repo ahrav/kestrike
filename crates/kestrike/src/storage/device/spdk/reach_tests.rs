@@ -1,10 +1,15 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use super::super::acceptance::{DeviceAcceptance, Mechanism, SupplyVerdict, assume_supplies};
 use super::attach_tests::{CONFIG, bind_driver};
 use super::disk::{SpdkAttachError, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, ready_masks};
 use crate::bind::authority_tests::Setup;
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, OwnerLock};
-use crate::native::{ArenaRegistration, Environment, registration_tests};
+use crate::native::{
+    ArenaRegistration, Environment, RegistrationStep, Watchdog, registration_tests,
+};
 use crate::storage::device::disk::{CommandToken, CompletionSink, DmaRange, RefusalReason};
 use crate::storage::device::{Live, recorded_attach};
 use crate::storage::{DeviceRange, Disk, Fenced, OpenReason, PoolKind, ReservationLimits};
@@ -813,6 +818,7 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
         });
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
+        let before = registration.devices();
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             attach(&setup, &setup.lock, &mut registration).map(drop)
         }));
@@ -828,6 +834,24 @@ fn an_unwind_between_the_connect_and_the_hold_keeps_the_device_lock() {
             relocked(&setup, &bdf),
             Err(std::io::ErrorKind::WouldBlock),
             "an unwind with the controller attached keeps the device lock, rollback {rollback}"
+        );
+        assert_eq!(
+            registration.devices(),
+            before + 1,
+            "an unwind with the controller attached keeps its device counted, rollback {rollback}"
+        );
+        let watchdog = Watchdog::arm(
+            Duration::from_secs(60),
+            Arc::new(registration_tests::Recorder::new()),
+        )
+        .unwrap();
+        assert_eq!(
+            registration
+                .unregister(&watchdog)
+                .err()
+                .map(|retained| (retained.error.step, retained.error.retained)),
+            Some((RegistrationStep::DeviceStop, true)),
+            "the registration undid under the controller the unwind left attached, rollback {rollback}"
         );
     }
 }
@@ -856,8 +880,14 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     });
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let before = registration.devices();
     let refused = attach(&setup, &setup.lock, &mut registration).err();
     assert_eq!(refused, Some(SpdkAttachError::Capture));
+    assert_eq!(
+        registration.devices(),
+        before + 1,
+        "a refused rollback detach keeps its device counted"
+    );
     assert!(attached().contains(bdf));
     assert_eq!(
         relocked(&setup, bdf),
@@ -870,8 +900,14 @@ fn the_device_lock_stays_held_while_the_process_keeps_the_controller_attached() 
     SCRIPT.with_borrow_mut(|script| script.namespace_data = None);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
+    let before = registration.devices();
     let refused = attach(&setup, &setup.lock, &mut registration).err();
     assert_eq!(refused, Some(SpdkAttachError::Capture));
+    assert_eq!(
+        registration.devices(),
+        before,
+        "a rollback that detaches gives its device back"
+    );
     assert!(!attached().contains(bdf));
     assert_eq!(
         relocked(&setup, bdf),

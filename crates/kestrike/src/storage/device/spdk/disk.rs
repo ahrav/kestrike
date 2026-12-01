@@ -673,6 +673,13 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// and frees its address; when the detach fails, the address stays
     /// marked attached and `registration` keeps a lease that never returns.
     ///
+    /// `registration` counts the controller from entry until its detach
+    /// returns zero, including during `configure` and the rollback's detach.
+    /// When the rollback's detach returns zero, returning the lease restores
+    /// the previous count. An unwind out of `configure` or out of the
+    /// rollback's detach leaves the lease counted, so the registration
+    /// refuses to undo while the controller may still be attached.
+    ///
     /// # Safety
     ///
     /// The connection options for `ctrlr` carry `own`'s extended host ID when `own` is `Some` and `kind`'s S3
@@ -696,6 +703,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         own: Option<Pair>,
         registration: &mut ArenaRegistration<'_>,
     ) -> Result<Self, SpdkAttachError> {
+        let lease = registration.device_attached();
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
         // SAFETY: the caller's contract, and `request` stays allocated until the detach below or until `configure`
         // returns with its command completed.
@@ -716,20 +724,21 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 // is the Get Features completion into `request`, which stays allocated through the detach.
                 if unsafe { N::detach(ctrlr.as_ptr()) } == 0 {
                     attached().remove(&expected.address);
+                    if registration.device_stopped(lease.stopped()).is_err() {
+                        unreachable!("the entry's lease names the registration it was taken from");
+                    }
                     // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
                     drop(unsafe { Box::from_raw(request.as_ptr()) });
                 } else {
-                    // The controller stays attached in the environment's memory with no driver to stop it. Its
-                    // lease is dropped unreturned, so the registration never undoes and the environment, which
-                    // finalizes only once no DPDK memory user is live, never finishes.
-                    let _kept = registration.device_attached();
+                    // The controller may still be attached, so `registration` keeps the entry's lease counted
+                    // permanently and refuses undo.
+                    drop(lease);
                 }
                 return Err(error);
             }
         };
         // SAFETY: On success, `configure` has completed any Get Features command it submitted with `request`.
         drop(unsafe { Box::from_raw(request.as_ptr()) });
-        let lease = registration.device_attached();
         let ready = registration.readiness();
         Ok(Self {
             authority: None,
