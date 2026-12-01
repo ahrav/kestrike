@@ -332,9 +332,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The ticks authorized by the serving machine run the bootstrap ([`metadata_outcome`](Self::metadata_outcome)). It opens with the attach gate, which passes at once on the restart's fencing-boundary value an authority from [`ServingAuthority::restarted`](super::authority::ServingAuthority::restarted) carries, and otherwise, under a serving machine that holds a token, runs Register, type-2 Acquire and Report, the only commands before it, while the readiness stays `Detached`; the gate pass admits the driver's medium commands ([`Disk::admit_medium`]); a gate refusal ends the bootstrap `Unfenced` and closes admission, and a driver without reservation commands refuses `Unsupported`. After the gate passes the readiness moves to `Loading` and the ticks read root slot A, then B, and RESET both slots under the authority's [`Session`](super::super::Session), the slot without the highest root first, refusing typed when a slot is unreadable, unsupported or foreign, the slots disagree, or a valid root holds a generation at or above the session; with both slots invalid the volume waits for [`format`](Self::format).
     /// An authority carrying a [`WarmSource`](super::warm::WarmSource) runs the warm bootstrap in place of the RESET:
     /// after the gate the ticks probe root slot A, then B, and refuse `ForeignFormat` over a root pair of another
-    /// encoding version; over every other pair they read the named slot and its suffix blocks through the metadata
-    /// cells, install the load and commit readiness with no root write, and attach charges the source's warm
-    /// envelope to `budget` beside the arrays.
+    /// encoding version and `SlotUnreadable` over a whole root of another version beside an unreadable slot; over
+    /// every other pair they read the named slot and its suffix blocks through the metadata cells, install the load
+    /// and commit readiness with no root write, and attach charges the source's warm envelope to `budget` beside
+    /// the arrays.
     /// Receives refuse `Bootstrapping` until the volume opens: both RESET roots are persisted, or the warm bootstrap committed allocation readiness with no root write. Fill reservations and builder promises refuse `Bootstrapping` until the readiness reaches `Live`, which a matching [`begin_replay`](Self::begin_replay) reaches over no restored binding and [`complete_replay`](Self::complete_replay) reaches after one. Every record a fill then writes carries the session in its header, which every read checks before exposing payload bytes (IDENTITY-BEFORE-BYTES).
     ///
     /// The volume's arrays and command table's metadata share one charge. Attach allocates bounded Report scratch after validation and chooses the crc32c mechanism once.
@@ -1441,7 +1442,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 Submission::Deferred => self.waiting.wait(op.slot, false),
                 // The emptiness check runs here, so a grant on a volume with no waiting read makes no call to the set.
                 Submission::Submitted if self.waiting.any() => self.waiting.set(op.slot, false),
-                // The refusal reports no full share, so the read keeps its grant in the set outside the share subset.
+                // The refusal reports no full share: the read keeps its grant, and `unshare` clears its share mark and leaves its membership of the waiting set as it was.
                 Submission::Ended => self.waiting.unshare(op.slot),
                 Submission::Submitted => {}
             }
