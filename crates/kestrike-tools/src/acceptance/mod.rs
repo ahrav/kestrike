@@ -7,6 +7,7 @@ pub(crate) mod class_support;
 mod context;
 #[cfg(test)]
 pub(crate) mod context_support;
+mod judge;
 mod lane;
 mod record;
 mod verdict;
@@ -16,6 +17,7 @@ pub use check::{
 };
 pub use class::{Evidence, RETAINS, judge_class, member_row, quantitative_gaps};
 pub use context::{RECORD, context};
+pub use judge::{ENVELOPE, INPUT_KEYS, Judges, check_inputs, identities, judge};
 pub use lane::{LANE_TIMEOUT, LaneAdapter, QUINT, lane_pins};
 pub use record::{
     CLASS_KEYS, COLUMNS, Context, FAMILIES, ISSUES, JOBS, JUDGES, ROWS, SOURCE_KEYS, STORE,
