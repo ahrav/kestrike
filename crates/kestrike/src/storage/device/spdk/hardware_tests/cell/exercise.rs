@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use super::channel::{Call, Desk, Replied, Server};
+use super::channel::{Call, Desk, Replied, SOCKET, Server};
 use super::inputs::{Base, Reader, Workload};
 use super::ledger::{Book, Header, Ledger};
 use super::ops::{Local, Op, Ops, Request};
@@ -65,6 +65,9 @@ impl Exercise {
     pub(crate) fn read(var: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
         let reader = Reader(var);
         let base = reader.base()?;
+        if std::os::unix::net::SocketAddr::from_pathname(base.state.join(SOCKET)).is_err() {
+            return Err(Reader::name("STATE"));
+        }
         let (workload, seed) = (reader.path("WORKLOAD")?, reader.number("SEED")?);
         let keys = match reader.set("KEYS") {
             Some(_) => reader.number("KEYS")?,
@@ -265,6 +268,10 @@ pub(crate) fn opening(
 
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
     let value = held(dir, "start", ordinal, Some(base))?.ok_or("no start record stands")?;
+    let reading = |key: &str| value.get(key).is_some_and(|v| v.is_null() || v.is_u64());
+    if !reading("boottime_us") || !reading("wall_us") {
+        return Err("the start record's clocks".to_owned());
+    }
     Ok(Started {
         boot_id: (value["boot_id"].as_str())
             .ok_or("the start record's boot id")?
@@ -310,7 +317,11 @@ pub(crate) fn serve<'a, R: CellRig<'a>>(
         }
     };
     let drained = match Local::new(rig, dir, &mut tenure, seed, &shape.classes) {
-        None => false,
+        None => {
+            drop(server);
+            let _ = stop(rig, tenure);
+            return Err(Cut::new("reader"));
+        }
         Some(mut ops) => {
             let mut ended = Vec::with_capacity(1);
             let mut turn = |ops: &mut Local<'_, '_, 'a, R>, server: &mut Server| {

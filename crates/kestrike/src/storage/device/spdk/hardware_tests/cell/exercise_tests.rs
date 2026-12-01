@@ -747,6 +747,12 @@ fn the_exercises_variables_are_refused_by_name() {
         with(&[peer[1]]),
         Err("KESTRIKE_CELL_PEER_LEDGER".to_owned())
     );
+    let deep = format!("/{}", "s".repeat(100));
+    assert_eq!(
+        with(&[("STATE", deep.as_str())]),
+        Err("KESTRIKE_CELL_STATE".to_owned()),
+        "a socket path past the address's room"
+    );
 }
 
 #[test]
@@ -926,6 +932,23 @@ fn a_clean_stop_is_read_from_the_owner_file_note_or_the_last_tenures_end_record(
     assert!(clean(dir, 3, &third, base).is_err(), "a repeated key");
     std::fs::write(&path, "{\"form\":2,\"ordinal\":1,\"status\":0}\n").unwrap();
     assert!(clean(dir, 3, &third, base).is_err(), "another form");
+    let line = start_record(base, 9, BOOT, (5, None, Some(6)));
+    let mut partial: Value = serde_json::from_str(&line).unwrap();
+    cycle.publish("start", 9, &line);
+    assert_eq!(started(dir, 9, base).unwrap().monotonic_us, 5);
+    partial.as_object_mut().unwrap().remove("wall_us");
+    cycle.publish("start", 9, &format!("{partial}\n"));
+    assert!(
+        started(dir, 9, base).is_err(),
+        "a start record with no wall clock"
+    );
+    partial["wall_us"] = "6".into();
+    cycle.publish("start", 9, &format!("{partial}\n"));
+    assert!(
+        started(dir, 9, base).is_err(),
+        "a wall clock of another type"
+    );
+    std::fs::remove_file(dir.join(record_name("start", 9))).unwrap();
     for name in ["cell-start.007", "cell-start.+7", "cell-start."] {
         std::fs::write(dir.join(name), "").unwrap();
     }
@@ -1055,5 +1078,108 @@ fn a_refused_refill_or_a_ledger_off_the_pattern_ends_check_with_no_result() {
     assert_eq!(
         result,
         Err("the ledger's lines are not the pattern's".to_owned())
+    );
+}
+
+#[test]
+fn a_class_the_storage_refuses_ends_serve_with_the_reader_cut() {
+    let (scratch, arena) = (Scratch::new(), arena());
+    let mut rig = rig(&arena);
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut rig, scratch.path(), &shape(), &storages, &mut || ());
+    let mut wide = shape();
+    wide.classes[0].body = usize::MAX / 2;
+    let served = super::exercise::serve(
+        &mut rig,
+        scratch.path(),
+        (&wide, SEED),
+        ("made-run-1", 4),
+        tenure.unwrap(),
+        || true,
+        || Some(0),
+    );
+    match served {
+        Err(cut) => assert_eq!(cut.what, "reader"),
+        Ok(_) => panic!("a class the storage refuses gave a clean stop"),
+    }
+    assert!(!scratch.path().join(super::channel::SOCKET).exists());
+}
+
+#[test]
+fn a_warm_open_under_a_higher_generation_fails_rule_4() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let pattern = pattern();
+    let (warm, result) = cycle.tenure(&mut rig, End::Clean, |call| {
+        let (mut noted, _) = opening(cycle.dir(), 2, &cycle.base).unwrap().unwrap();
+        let (ledger, mut book) = cycle.ledger();
+        let last = (ledger.lines.iter())
+            .map(|line| line.session)
+            .max()
+            .unwrap();
+        noted.session = Some(last + 1);
+        noted.generation = Some((last >> 32) + 1);
+        let scene = Scene {
+            pattern: &pattern,
+            open: &noted,
+            clean: true,
+            event: Event::Replace,
+            peer: None,
+            start_us: None,
+        };
+        let lines = ledger.lines.len();
+        let result = check(&scene, (ledger, &mut book), call, &mut || Some(9));
+        drop(book);
+        assert_eq!(
+            cycle.ledger().0.lines.len(),
+            lines,
+            "a warm open refills nothing"
+        );
+        result
+    });
+    assert_eq!(warm.open, Opened::Warm);
+    assert_eq!(verdict(&result), (false, "check:4".to_owned()));
+}
+
+#[test]
+fn a_hit_behind_an_unadmitted_cold_open_gives_null_times_and_no_refill() {
+    let (cycle, arena) = (Cycle::new(), arena());
+    let mut rig = rig(&arena);
+    cycle.filled(&mut rig, End::Clean);
+    let layout = shape().layout().unwrap();
+    let unit = crate::storage::IO_UNIT;
+    for byte in &mut rig.media.borrow_mut()[2 * unit..layout.units as usize * unit] {
+        *byte ^= 0x5a;
+    }
+    let key = key_of(Fate::Once);
+    let bytes = pattern().content(key, 1);
+    let lines = cycle.ledger().0.lines.len();
+    let at_us = cycle.clock.get() + 2_000_000;
+    let (cold, result) = cycle.checked(&mut rig, Event::Plain, None, move |call| {
+        Box::new(Planted {
+            inner: call,
+            plant: move |request: &Request, reply: &mut Reply| {
+                if (request.op, request.key) == (Op::Get, key) {
+                    reply.replied = Replied::Hit {
+                        version: 1,
+                        bytes: bytes.clone(),
+                        at_us,
+                    };
+                }
+            },
+        })
+    });
+    assert_eq!((cold.open, cold.owner_file), (Opened::Cold, true));
+    let value = result.unwrap();
+    assert_eq!(
+        (value["ok"].as_bool(), value["reason_code"].as_str()),
+        (Some(false), Some("check:3"))
+    );
+    assert!(value["first_hit_ms"].is_null() && value["refill_s"].is_null());
+    assert_eq!(
+        cycle.ledger().0.lines.len(),
+        lines,
+        "an unadmitted open refills nothing"
     );
 }
