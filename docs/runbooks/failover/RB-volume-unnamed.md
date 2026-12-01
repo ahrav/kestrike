@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 10 |
+| Revision | 11 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's and that record states shared reach): the displaced volume of a flip that committed and whose retirement did not finish, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -237,8 +237,10 @@ production command calls, so the operator retires a stranded volume by the steps
 - **Timeout:** as in that runbook.
 - **Deviation:** no shard reads `ReplacementHeld`: nothing latched; stop after step 3. A receipt whose generation
   its shard record already reached holds nothing, whatever its `held` flag reads: the loop reads a receipt only
-  while its generation is above the record's (`pending` in `zone_loop/plan.rs`), so its row does not read
-  `ReplacementHeld` and this step does not apply to it.
+  while its generation is above the record's and that record states shared reach (`pending` in `zone_loop/plan.rs`), so its row does not read
+  `ReplacementHeld` and this step does not apply to it. A held receipt beside a shard record of single reach is
+  not sent to the release either: no step of the loop reads it pending, and
+  [RB-correlated-hold](RB-correlated-hold.md) step 2 stops for it.
 - **Retry or reconcile:** as in that runbook.
 - **Rollback or roll-forward:** none.
 - **Evidence:** as in that runbook.
