@@ -323,7 +323,6 @@ impl Lookup {
     }
 }
 
-/// Whether `receipt` is of a generation after `record`'s.
 fn created_generation(record: &ShardRecord, receipt: Option<&Receipt>) -> bool {
     record.reach == Reach::Shared
         && receipt.is_some_and(|receipt| receipt.request.generation > record.generation)
@@ -824,8 +823,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         matches!(health, Some(Health::Impaired | Health::Lost))
     }
 
-    /// After a shard read, `issuers` holds the shard exactly when its receipt reads `Open` or `Issued`. A shard the
-    /// call did not read keeps its prior membership.
+    /// After a shard read, `issuers` holds the shard exactly when its record states `Reach::Shared` and its receipt
+    /// reads `Open` or `Issued`. A shard the call did not read keeps its prior membership.
     fn remember_issuers(&mut self, shards: &[ShardView]) {
         for shard in shards {
             let Ok(records) = &shard.records else {

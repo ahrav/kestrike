@@ -443,6 +443,54 @@ fn a_direct_create_refuses_a_single_reach_shard_before_the_issue_write_and_the_p
 }
 
 #[test]
+fn a_direct_create_beside_another_impaired_volume_latches_the_hold_ahead_of_its_shard_read() {
+    for (reach, admitted) in [Reach::Shared, Reach::Instance, Reach::Attached]
+        .into_iter()
+        .flat_map(|reach| [(reach, false), (reach, true)])
+    {
+        let store = world();
+        bump(&store);
+        let open = receipt_after(&store, 0).into_value();
+        assert!(!open.held && !open.released, "{reach:?}");
+        rewrite(&store, |record| ShardRecord { reach, ..record });
+        let before = all_commits(&store);
+        let gate = StandbyGate::qualified();
+        let mut provider = Provisioner::default();
+        let recorder = Recorder::new(&store);
+        let mut steps = recorded(&recorder);
+        let answer = match admitted {
+            true => steps.create_attempt(&gate, (open.request, open.attempt), 1, &mut provider),
+            false => steps.create_replacement(&gate, sid(), 1, &mut provider),
+        };
+        assert_eq!(
+            answer.map(drop),
+            Err(ReconcileError::Held),
+            "{reach:?} {admitted}"
+        );
+        let latched = Receipt { held: true, ..open };
+        let requests: Vec<(bool, Key)> = (recorder.take().into_iter())
+            .map(|request| match request {
+                Request::Read(key) => (false, key),
+                Request::Write(key, _) => (true, key),
+                Request::Device(command) => panic!("a create sends no device command: {command}"),
+            })
+            .collect();
+        assert_eq!(
+            requests,
+            [
+                (false, Key::Replacement(sid())),
+                (true, Key::Replacement(sid()))
+            ],
+            "{reach:?} {admitted}"
+        );
+        assert_eq!(provider.calls, 0, "{reach:?} {admitted}");
+        assert_eq!(all_commits(&store), before + 1, "{reach:?} {admitted}");
+        assert_eq!(stored_receipt(&store), latched, "{reach:?} {admitted}");
+        assert_eq!(shard_held(&store).reach, reach, "{admitted}");
+    }
+}
+
+#[test]
 fn a_direct_abandon_refuses_a_single_reach_shard_and_keeps_the_receipt() {
     let gate = StandbyGate::qualified();
     for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
