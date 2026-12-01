@@ -8,13 +8,13 @@ use super::super::disk::{
     CommandToken, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason, SubmitRefusal,
 };
 use super::super::geometry::DeviceRange;
-use super::super::status::{ControllerEvent, DeviceStatus};
+use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::super::{
     CommandTable, PoolKind, QuiesceProgress, Quiesced, Refusal, TableError, Terminal,
 };
 use super::attach_tests::{CONFIG, own};
 use super::disk::{SpdkAttachError, SpdkDisk, hold_behind_flush};
-use super::disk_tests::{ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, calls, count};
+use super::disk_tests::{ABORTED_BY_REQUEST, Answer, Call, SCRIPT, Scripted, calls, count};
 use super::limits::LimitsError;
 use super::outstanding_tests::arena;
 use super::staging::Hold;
@@ -147,8 +147,9 @@ fn finishing(counts: &[usize]) {
     SCRIPT.with_borrow_mut(|script| script.finished.extend(counts));
 }
 
-/// The script log must show that the driver submitted a Flush after staging the write terminal for `submission` and
-/// that the Flush completed successfully after that staging.
+/// The script log must show that the driver staged the write terminal for `submission` before submitting a Flush.
+/// The Flush's callback must report a success status inside a certifying completion poll.
+/// A certifying poll returns a non-negative count, and the very next call reads the failure flag as false.
 fn behind_a_covering_flush(submission: usize) -> Result<(), &'static str> {
     let log = calls();
     let submitted = (log.iter().enumerate())
@@ -157,6 +158,14 @@ fn behind_a_covering_flush(submission: usize) -> Result<(), &'static str> {
     SCRIPT.with_borrow(|script| {
         let staged =
             |index: usize| (script.origins.iter()).find(|origin| origin.submission == Some(index));
+        let succeeded = |status: Option<u16>| {
+            status.is_some_and(|raw| DeviceStatus::Nvme(raw).classify(0) == Classification::Success)
+        };
+        let certifying = |call: usize| {
+            (script.answers.iter())
+                .any(|&(at, answer)| at == call && matches!(answer, Answer::Rc(rc) if rc >= 0))
+                && script.answers.contains(&(call + 1, Answer::Failed(false)))
+        };
         let written = staged(submission)
             .expect("a delivered write has a callback")
             .call;
@@ -165,7 +174,11 @@ fn behind_a_covering_flush(submission: usize) -> Result<(), &'static str> {
             .zip(submitted)
             .filter(|((_, submit), _)| submit.rc == 0)
             .filter_map(|((index, _), at)| {
-                let done = staged(index).filter(|origin| origin.status == Some(0))?;
+                let done = staged(index).filter(|origin| {
+                    succeeded(origin.status)
+                        && origin.inside == Call::Poll
+                        && certifying(origin.call)
+                })?;
                 (done.call > written).then_some(at)
             })
             .collect();
@@ -413,6 +426,31 @@ fn a_failed_flush_fails_each_write_it_covers_with_its_status_and_leaves_the_driv
 }
 
 #[test]
+fn a_flush_whose_status_sets_only_the_phase_bit_releases_each_write_with_its_own_status() {
+    holding("0000:c2:08.5", |disk, page| {
+        let first = write(disk, page, 1);
+        let second = write(disk, page, 2);
+        SCRIPT.with_borrow_mut(|script| script.status.extend([0x0001, 0]));
+        assert_eq!(
+            pick(disk),
+            [],
+            "a write whose status sets only the phase bit succeeded and is held"
+        );
+        SCRIPT.with_borrow_mut(|script| script.status.push_back(0x0001));
+        assert_eq!(
+            pick(disk),
+            [(1, 0x0001), (2, 0)],
+            "a Flush whose status sets only the phase bit succeeded, so each write keeps the status the device gave it"
+        );
+        for written in [first, second] {
+            behind_a_covering_flush(written).unwrap_or_else(|broken| panic!("{broken}"));
+        }
+        assert_eq!(disk.controller_event(), None);
+        assert_eq!(count(Call::Flush), 1);
+    });
+}
+
+#[test]
 fn an_aborted_flush_ends_the_incarnation_and_delivers_its_writes_failed() {
     let cases = [
         (ABORTED_BY_REQUEST, ControllerEvent::Abort, "0000:c2:01.5"),
@@ -472,6 +510,46 @@ fn a_flush_staged_inside_its_submit_turns_the_driver_gone() {
         assert_eq!(pick(disk), []);
         assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
         assert_eq!(count(Call::Flush), 1);
+    });
+}
+
+#[test]
+fn a_flush_staged_inside_a_log_page_submit_releases_nothing_and_turns_the_driver_gone() {
+    holding("0000:c2:08.6", |disk, page| {
+        let written = write(disk, page, 1);
+        finishing(&[1, 0]);
+        assert_eq!(pick(disk), []);
+        assert_eq!(pick(disk), [], "the Flush stays outstanding");
+        assert_eq!(count(Call::Flush), 1);
+        read(disk, page, 2);
+        disk.statistics().request();
+        SCRIPT.with_borrow_mut(|script| script.log_page_runs_io = 1);
+        disk.service();
+        let inside = SCRIPT.with_borrow(|script| {
+            let flush = (script.submits.iter()).position(|submit| submit.call == Call::Flush);
+            (script.origins.iter())
+                .find(|origin| origin.submission == flush)
+                .map(|origin| origin.inside)
+        });
+        assert_eq!(
+            inside,
+            Some(Call::LogPage),
+            "the Flush's callback ran inside the log-page submit"
+        );
+        assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+        assert_eq!(
+            pick(disk),
+            [],
+            "a Flush staged outside a certifying poll releases no write"
+        );
+        assert_eq!(
+            behind_a_covering_flush(written),
+            Err("no written terminal before a Flush completes")
+        );
+        assert_eq!(
+            try_read(disk, page, 3).map_err(|refusal| refusal.reason),
+            Err(RefusalReason::DeviceGone)
+        );
     });
 }
 
@@ -990,6 +1068,26 @@ fn a_gone_driver_that_withholds_nothing_behind_a_flush_reports_no_loss() {
         assert!(
             !disk.lost_while_withholding(),
             "a driver that reports a volatile write cache without the hold withholds nothing"
+        );
+    });
+}
+
+#[test]
+fn a_successful_write_staged_in_a_failed_poll_is_withheld_and_the_gone_driver_reports_the_loss() {
+    holding("0000:c2:08.7", |disk, page| {
+        write(disk, page, 1);
+        SCRIPT.with_borrow_mut(|script| script.poll.push_back((-libc::ENXIO, true)));
+        assert_eq!(pick(disk), []);
+        let staged = SCRIPT.with_borrow(|script| {
+            (script.origins.iter())
+                .any(|origin| origin.inside == Call::Poll && origin.status == Some(0))
+        });
+        assert!(staged, "the write's terminal was staged in the failed poll");
+        assert_eq!(pick(disk), [], "a gone driver delivers no held write");
+        assert_eq!(count(Call::Flush), 0);
+        assert!(
+            disk.lost_while_withholding(),
+            "the write staged in the failed poll waits for a Flush the gone driver never submits"
         );
     });
 }
