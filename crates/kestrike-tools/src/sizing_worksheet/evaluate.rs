@@ -20,6 +20,7 @@ use crate::measurement_frame::{RecordKind, Records, Sources, pin};
 use crate::python::{equal, repr, repr_float};
 use crate::text::{Text, text};
 
+/// The output's `envelope` member, which names the output's format and its version.
 pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
     let mut envelope = Object::new();
     envelope.insert("version", Value::Integer(Integer::from(1_u64)));
@@ -27,8 +28,10 @@ pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
     Value::Object(envelope)
 });
 
+/// The output's `provenance` member.
 pub const PROVENANCE: &str = "the receipt's judgments and the inputs file's values, sample counts and censored counts are their producer's declarations; evaluate compares the receipt file and each evidence file with its referenced SHA-256, and the judge, manifest and record digests the receipt states with the committed ones";
 
+/// Each scenario's `estimate` member.
 pub const ESTIMATE: &str = "each measured input enters at the scenario's quantile and the rows combine them, so the time is no quantile of the recovery time, and a count times a per-unit quantile is no quantile or mean of the aggregate it sizes";
 
 /// `evaluate` returns the output object of the worksheet for the inputs file `document`. Its tests
@@ -58,7 +61,7 @@ pub const ESTIMATE: &str = "each measured input enters at the scenario's quantil
 /// worksheet`. The refusals and faults of [`check`], [`check_values`], [`receipt_problem`],
 /// [`calibration_problem`], [`admit`] and [`Expression::derive`] pass through. A fault stands for a
 /// member the evaluation reads that is absent or of another type, a step ratio that is an integer
-/// past the range of a double, and a scenario with no scored step.
+/// past the range of a double, a step with no rows, or a scenario with no scored steps.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(
     worksheet: &Value,
@@ -91,14 +94,14 @@ pub fn evaluate(
         }
         Err(_) => None,
     };
-    let receipt_reasons = match &receipt {
-        Ok(receipt) => member(receipt, "reasons", "the receipt")?.clone(),
-        Err(problem) => Value::Array(vec![Value::String(problem.clone())]),
-    };
     let mut pins = Object::new();
     for kind in RecordKind::ALL {
         pins.insert(kind.name(), pin(records, kind)?);
     }
+    let receipt_reasons = match &receipt {
+        Ok(receipt) => member(receipt, "reasons", "the receipt")?.clone(),
+        Err(problem) => Value::Array(vec![Value::String(problem.clone())]),
+    };
     let mut context = Context::new(
         records.get(RecordKind::Frame).document(),
         sheet.inputs,
@@ -192,36 +195,27 @@ impl<'w> Sheet<'w> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Status {
     Unscored,
     Unbounded,
-    Conditional,
+    /// A scored row's value, with its elasticities in the code point order of their names.
+    Conditional {
+        value: f64,
+        elasticity: Vec<(Text, f64)>,
+    },
 }
 
-/// `Row` holds one row's output members and status, and for a conditional row its value and its
-/// elasticities in the code point order of their names.
 struct Row {
     out: Object,
     status: Status,
-    value: f64,
-    elasticity: Vec<(Text, f64)>,
 }
 
 impl Row {
     fn size(&self) -> f64 {
         match self.status {
-            Status::Conditional => self.value,
+            Status::Conditional { value, .. } => value,
             Status::Unscored | Status::Unbounded => f64::INFINITY,
-        }
-    }
-
-    fn of(out: Object, status: Status) -> Self {
-        Self {
-            out,
-            status,
-            value: f64::INFINITY,
-            elasticity: Vec::new(),
         }
     }
 }
@@ -257,7 +251,10 @@ fn evaluate_row(
     if !missing.is_empty() {
         out.insert("status", string("unscored"));
         out.insert("missing", Value::Array(missing));
-        return Ok(Row::of(out, Status::Unscored));
+        return Ok(Row {
+            out,
+            status: Status::Unscored,
+        });
     }
     if let Some(assumptions) = row.get("assumptions") {
         let Value::Array(assumptions) = assumptions else {
@@ -276,7 +273,10 @@ fn evaluate_row(
         Derived::Unbounded => {
             out.insert("status", string("unbounded"));
             out.insert("conditions", Value::Array(conditions));
-            return Ok(Row::of(out, Status::Unbounded));
+            return Ok(Row {
+                out,
+                status: Status::Unbounded,
+            });
         }
         Derived::Overflow => (f64::INFINITY, BTreeMap::new()),
         Derived::Value { value, partials } => (value, partials),
@@ -299,9 +299,7 @@ fn evaluate_row(
     out.insert("conditions", Value::Array(conditions));
     Ok(Row {
         out,
-        status: Status::Conditional,
-        value,
-        elasticity,
+        status: Status::Conditional { value, elasticity },
     })
 }
 
@@ -430,12 +428,32 @@ fn names<'v>(items: &'v [Value], what: &str) -> Result<Vec<&'v Text>, Refusal> {
     items.iter().map(|item| name(item, what)).collect()
 }
 
+fn first_places<'v>(names: impl IntoIterator<Item = &'v Text>) -> Vec<&'v Text> {
+    let mut unique: Vec<&Text> = Vec::new();
+    for name in names {
+        if !unique.contains(&name) {
+            unique.push(name);
+        }
+    }
+    unique
+}
+
 fn unscored(rows: &[(Text, Row)], names: &[&Text]) -> Vec<Value> {
     names
         .iter()
         .filter(|name| find(rows, name).status == Status::Unscored)
         .map(|name| Value::String(text!("row ", *name, " is unscored")))
         .collect()
+}
+
+fn tied(names: &[&Text], sizes: &[f64], at: usize) -> Option<Value> {
+    let tied: Vec<Value> = names
+        .iter()
+        .zip(sizes)
+        .filter(|(_, size)| **size == sizes[at])
+        .map(|(name, _)| Value::String((*name).clone()))
+        .collect();
+    (tied.len() > 1).then_some(Value::Array(tied))
 }
 
 /// `evaluate_scenario` evaluates the rows of the scenario's steps in order, then those of its
@@ -458,11 +476,9 @@ fn evaluate_scenario(
     let capacity_names = names(capacity, "a capacity row")?;
     order.extend(capacity_names.iter().copied());
     let mut rows: Vec<(Text, Row)> = Vec::new();
-    for name in order {
-        if !rows.iter().any(|(held, _)| held == name) {
-            let row = evaluate_row(name, sheet, scenario, context)?;
-            rows.push((name.clone(), row));
-        }
+    for name in first_places(order) {
+        let row = evaluate_row(name, sheet, scenario, context)?;
+        rows.push((name.clone(), row));
     }
     let mut out = Object::new();
     for key in ["class", "trigger"] {
@@ -476,65 +492,65 @@ fn evaluate_scenario(
     );
     out.insert("estimate", string(ESTIMATE));
     out.insert("assumptions", assumptions(fields, sheet, &rows)?);
-    let (steps, withheld, scored) = evaluate_steps(steps, sheet, scenario, context, &rows)?;
-    out.insert("steps", Value::Array(steps));
+    out.insert("rows", Value::Null);
+    let Steps {
+        entries,
+        withheld,
+        scored,
+    } = evaluate_steps(steps, sheet, scenario, context, &rows)?;
+    out.insert("steps", Value::Array(entries));
     if withheld.is_empty() {
-        for (key, value) in bind(&scored, &rows)? {
-            out.insert(key, value);
-        }
+        bind(&scored, &rows, &mut out)?;
     } else {
         out.insert("binding", Value::Null);
         out.insert("withheld", Value::Array(withheld));
     }
-    let mut unique: Vec<&Text> = Vec::new();
-    for name in &capacity_names {
-        if !unique.contains(name) {
-            unique.push(name);
-        }
-    }
-    for (name, row) in &mut rows {
-        if unique.contains(&&*name) && row.status != Status::Unscored {
-            let fits = row.status == Status::Conditional && row.value <= 1.0;
-            row.out.insert("fits", Value::Bool(fits));
-        }
-    }
-    let unfit = unique
-        .iter()
-        .filter(|name| find(&rows, name).out.get("fits") == Some(&Value::Bool(false)))
-        .map(|name| Value::String((*name).clone()))
-        .collect();
-    out.insert("unfit", Value::Array(unfit));
-    let mut held = Object::new();
-    held.insert("rows", Value::Array(capacity.to_vec()));
-    let withheld = unscored(&rows, &unique);
-    if withheld.is_empty() {
-        let sizes: Vec<f64> = unique.iter().map(|name| find(&rows, name).size()).collect();
-        let tightest = first_largest(sizes.iter().copied());
-        held.insert(
-            "tightest",
-            tightest.map_or(Value::Null, |at| Value::String(unique[at].clone())),
-        );
-        if let Some(at) = tightest {
-            let tied: Vec<Value> = unique
-                .iter()
-                .zip(&sizes)
-                .filter(|(_, size)| **size == sizes[at])
-                .map(|(name, _)| Value::String((*name).clone()))
-                .collect();
-            if tied.len() > 1 {
-                held.insert("tied", Value::Array(tied));
-            }
-        }
-    } else {
-        held.insert("withheld", Value::Array(withheld));
-    }
-    out.insert("capacity", Value::Object(held));
+    let unique = first_places(capacity_names);
+    let (unfit, held) = fit(capacity, &unique, &mut rows);
+    out.insert("unfit", unfit);
+    out.insert("capacity", held);
     let mut written = Object::new();
     for (name, row) in rows {
         written.insert(name, Value::Object(row.out));
     }
     out.insert("rows", Value::Object(written));
     Ok(Value::Object(out))
+}
+
+/// `fit` writes `fits` into each conditional or unbounded capacity row, true for a conditional row
+/// whose value is at most 1, and returns the `unfit` list and the scenario's `capacity` member.
+/// `unique` holds each name of `listed` once, at its first place.
+fn fit(listed: &[Value], unique: &[&Text], rows: &mut [(Text, Row)]) -> (Value, Value) {
+    let mut unfit = Vec::new();
+    for (name, row) in rows.iter_mut() {
+        if !unique.contains(&&*name) || row.status == Status::Unscored {
+            continue;
+        }
+        let fits = matches!(row.status, Status::Conditional { value, .. } if value <= 1.0);
+        row.out.insert("fits", Value::Bool(fits));
+    }
+    for name in unique {
+        if find(rows, name).out.get("fits") == Some(&Value::Bool(false)) {
+            unfit.push(Value::String((*name).clone()));
+        }
+    }
+    let mut capacity = Object::new();
+    capacity.insert("rows", Value::Array(listed.to_vec()));
+    let withheld = unscored(rows, unique);
+    if withheld.is_empty() {
+        let sizes: Vec<f64> = unique.iter().map(|name| find(rows, name).size()).collect();
+        let tightest = first_largest(sizes.iter().copied());
+        capacity.insert(
+            "tightest",
+            tightest.map_or(Value::Null, |at| Value::String(unique[at].clone())),
+        );
+        if let Some(tied) = tightest.and_then(|at| tied(unique, &sizes, at)) {
+            capacity.insert("tied", tied);
+        }
+    } else {
+        capacity.insert("withheld", Value::Array(withheld));
+    }
+    (Value::Array(unfit), Value::Object(capacity))
 }
 
 /// `assumptions` maps the scenario's own assumptions, then each row's in the rows' order, to their
@@ -555,7 +571,11 @@ fn assumptions(fields: &Object, sheet: &Sheet<'_>, rows: &[(Text, Row)]) -> Resu
     Ok(Value::Object(assumptions))
 }
 
-type Steps<'s> = (Vec<Value>, Vec<Value>, Vec<Scored<'s>>);
+struct Steps<'s> {
+    entries: Vec<Value>,
+    withheld: Vec<Value>,
+    scored: Vec<Scored<'s>>,
+}
 
 /// `evaluate_steps` returns each step's entry, the reasons of the withheld steps, and the scored
 /// steps. `evaluate_steps` withholds a step where `admit` returns no ratio or a listed row is
@@ -604,8 +624,10 @@ fn evaluate_steps<'s>(
         for (key, level) in ["L_h", "L_S"].into_iter().zip(LEVELS) {
             let mut at_level = Vec::new();
             for (name, size) in step_rows.iter().zip(&sizes) {
-                let row = find(rows, name);
-                if equal(member(&row.out, "level", "a row")?, &string(level)) {
+                if equal(
+                    member(&find(rows, name).out, "level", "a row")?,
+                    &string(level),
+                ) {
                     at_level.push(*size);
                 }
             }
@@ -614,12 +636,7 @@ fn evaluate_steps<'s>(
         }
         let at = first_largest(sizes.iter().copied())
             .ok_or_else(|| Refusal::fault(Text::from("a step holds no row")))?;
-        let tied: Vec<Value> = step_rows
-            .iter()
-            .zip(&sizes)
-            .filter(|(_, size)| **size == sizes[at])
-            .map(|(name, _)| Value::String((*name).clone()))
-            .collect();
+        let tied = tied(&step_rows, &sizes, at);
         let time = double(&ratio)? * sizes[at];
         entry.insert("ratio", ratio);
         entry.insert("time", finite(Some(time)));
@@ -628,10 +645,10 @@ fn evaluate_steps<'s>(
             ratio: ratio_name,
             binding: step_rows[at],
             time,
-            tied: tied.len() > 1,
+            tied: tied.is_some(),
         });
-        if tied.len() > 1 {
-            entry.insert("tied", Value::Array(tied));
+        if let Some(tied) = tied {
+            entry.insert("tied", tied);
         }
         if !notes.is_empty() {
             entry.insert(
@@ -641,18 +658,20 @@ fn evaluate_steps<'s>(
         }
         entries.push(Value::Object(entry));
     }
-    Ok((entries, withheld, scored))
+    Ok(Steps {
+        entries,
+        withheld,
+        scored,
+    })
 }
 
-fn bind(
-    scored: &[Scored<'_>],
-    rows: &[(Text, Row)],
-) -> Result<Vec<(&'static str, Value)>, Refusal> {
-    let longest = first_largest(scored.iter().map(|step| step.time))
-        .ok_or_else(|| Refusal::fault(Text::from("a scenario holds no scored step")))?;
+fn bind(scored: &[Scored<'_>], rows: &[(Text, Row)], out: &mut Object) -> Result<(), Refusal> {
+    let times: Vec<f64> = scored.iter().map(|step| step.time).collect();
+    let longest = first_largest(times.iter().copied())
+        .ok_or_else(|| Refusal::fault(Text::from("a scenario holds no step")))?;
     let mut total = 0.0_f64;
-    for step in scored {
-        total += step.time;
+    for time in &times {
+        total += time;
     }
     let row = find(rows, scored[longest].binding);
     let mut binding = Object::new();
@@ -660,43 +679,40 @@ fn bind(
     for key in ["resource", "level"] {
         binding.insert(key, member(&row.out, key, "a row")?.clone());
     }
-    let path = scored
-        .iter()
-        .map(|step| Value::String(step.binding.clone()))
-        .collect();
-    binding.insert("path", Value::Array(path));
-    let tied: Vec<Value> = scored
-        .iter()
-        .filter(|step| step.time == scored[longest].time)
-        .map(|step| Value::String(step.binding.clone()))
-        .collect();
-    if tied.len() > 1 {
-        binding.insert("tied", Value::Array(tied));
+    let path: Vec<&Text> = scored.iter().map(|step| step.binding).collect();
+    binding.insert(
+        "path",
+        Value::Array(
+            path.iter()
+                .map(|name| Value::String((*name).clone()))
+                .collect(),
+        ),
+    );
+    if let Some(tied) = tied(&path, &times, longest) {
+        binding.insert("tied", tied);
     }
-    let binding = ("binding", Value::Object(binding));
     if !total.is_finite() {
-        return Ok(vec![("time", string("unbounded")), binding]);
+        out.insert("time", string("unbounded"));
+        out.insert("binding", Value::Object(binding));
+        return Ok(());
     }
-    let time = ("time", Value::Float(total));
+    out.insert("time", Value::Float(total));
+    out.insert("binding", Value::Object(binding));
     if total == 0.0 || scored.iter().any(|step| step.tied) {
-        return Ok(vec![time, binding, ("sensitivity", Value::Null)]);
+        out.insert("sensitivity", Value::Null);
+        return Ok(());
     }
     let mut sensitivity: BTreeMap<Text, f64> = BTreeMap::new();
     for step in scored {
-        let row = find(rows, step.binding);
-        if row.status != Status::Conditional {
+        let Status::Conditional { elasticity, .. } = &find(rows, step.binding).status else {
             return Err(Refusal::fault(text!(
                 "row ",
                 step.binding,
                 " binds a step and holds no elasticity"
             )));
-        }
+        };
         let ratio = step.ratio.map(|ratio| (ratio, 1.0));
-        let terms = row
-            .elasticity
-            .iter()
-            .map(|(name, e)| (name, *e))
-            .chain(ratio);
+        let terms = elasticity.iter().map(|(name, e)| (name, *e)).chain(ratio);
         for (name, e) in terms {
             let held = sensitivity.entry(name.clone()).or_insert(0.0);
             *held += e * step.time / total;
@@ -706,7 +722,8 @@ fn bind(
     for (name, value) in sensitivity {
         written.insert(name, Value::Float(value));
     }
-    Ok(vec![time, binding, ("sensitivity", Value::Object(written))])
+    out.insert("sensitivity", Value::Object(written));
+    Ok(())
 }
 
 #[cfg(test)]

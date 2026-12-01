@@ -1009,6 +1009,9 @@ mod new {
             "self_test_sha256",
             "measurement_frame_sha256",
             "manifest_sha256",
+            "recorder_sha256",
+            "machine",
+            "libc",
         ] {
             let mut document = original.clone();
             object_mut(&mut document, &["recorded"]).remove(key);
@@ -1035,13 +1038,14 @@ mod new {
             .expect("the inputs file of its two members passes");
         let passing = Placed::of(run.arrangement(0)).document;
         assert_eq!(keys(&passing), ["receipt", "values"]);
-        let shapes: Vec<Value> = (1..4)
+        let shapes: Vec<Value> = (1..5)
             .map(|at| Placed::of(run.arrangement(at)).document)
             .collect();
         assert_eq!(keys(&shapes[0]), ["receipt", "values", "extra"]);
         assert_eq!(keys(&shapes[1]), ["receipt"]);
         assert_eq!(keys(&items(&shapes[2])[0]), ["receipt", "values"]);
-        for at in 1..4 {
+        assert_eq!(keys(&shapes[3]), ["receipt", "value"]);
+        for at in 1..5 {
             let refusal = run
                 .evaluate(&sheet, &held, &COUNTS)
                 .expect_err("another shape is refused");
@@ -1194,6 +1198,12 @@ mod new {
         ));
         assert_eq!(at(scenario, &["unfit"]), &texts(&[]));
         assert!(!keys(at(scenario, &["rows"])).contains(&"store_load".to_owned()));
+        let takeover = at(&out, &["scenarios", TAKEOVER]);
+        assert!(keys(at(takeover, &["rows"])).contains(&"store_load".to_owned()));
+        assert_eq!(
+            at(takeover, &["capacity", "tightest"]),
+            &text("volume_attachments")
+        );
         run.done();
     }
 
@@ -1310,7 +1320,22 @@ mod new {
     fn one_pair_of_sources_lists_each_source_once_for_a_case() {
         let mut run = Run::of("one_pair_of_sources_lists_each_source_once_for_a_case");
         full(&mut run, unchanged);
-        let first = starts(&run.planted.log).len();
+        let listed = starts(&run.planted.log);
+        let first = listed.len();
+        let replies = match check_support::recorded("replies") {
+            Value::Object(replies) => replies,
+            other => panic!("the recorded replies, not {other:?}"),
+        };
+        for (at, digest) in listed.iter().enumerate() {
+            assert!(
+                !listed[..at].contains(digest),
+                "the first evaluation lists {digest} once"
+            );
+            assert!(
+                replies.get(digest).is_some(),
+                "{digest} is a recorded source"
+            );
+        }
         assert!(
             first > 0,
             "the first evaluation lists the worksheet's sources"
@@ -1333,30 +1358,44 @@ mod new {
 
     #[test]
     fn the_judges_digests_are_the_callers_texts() {
-        let mut run = Run::of("the_standby_takeover_names_its_binding_resource_path_and_levels");
+        let case = "the_judges_digests_are_the_callers_texts";
+        let mut run = Run::of(case);
         let held = records();
         let sheet = worksheet(&held);
-        let index = run.arrangement(0);
-        let this = Text::from("f".repeat(64));
-        let out = run
-            .judged(
-                &sheet,
-                &held,
-                index,
-                (&judge("measurement_frame_sha256"), &this),
-            )
+        run.evaluate(&sheet, &held, &COUNTS)
             .expect("the evaluation passes");
+        run.done();
+        let recorded_sha256 = at(recorded("cases"), &[case, "0", "sha256"]).clone();
+        let this = Text::from("f".repeat(64));
+        let (out, placed) = run.judged(
+            &sheet,
+            &held,
+            0,
+            (&judge("measurement_frame_sha256"), &this),
+        );
+        let mut out = out.expect("the evaluation passes");
         assert_eq!(at(&out, &["judge_sha256"]), &Value::String(this.clone()));
         assert_eq!(at(&out, &["receipt_reasons"]), &texts(&[]));
+        if let Value::Object(members) = &mut out {
+            members.insert(
+                "judge_sha256",
+                Value::String(judge("sizing_worksheet_sha256")),
+            );
+        }
+        let written = placed.tokened(&crate::hit_gate::render(&out));
+        assert_eq!(
+            Value::String(Text::from(crate::python::hexdigest(written.as_bytes()))),
+            recorded_sha256,
+            "the caller's digest changes the output's judge_sha256 alone"
+        );
         let other = Text::from("e".repeat(64));
-        let out = run
-            .judged(
-                &sheet,
-                &held,
-                index,
-                (&other, &judge("sizing_worksheet_sha256")),
-            )
-            .expect("the evaluation passes");
+        let (out, _) = run.judged(
+            &sheet,
+            &held,
+            0,
+            (&other, &judge("sizing_worksheet_sha256")),
+        );
+        let out = out.expect("the evaluation passes");
         let problem = "the receipt was judged by another measurement-frame.py or manifest than the committed ones";
         assert_eq!(at(&out, &["receipt_reasons"]), &texts(&[problem]));
         assert_eq!(
@@ -1366,5 +1405,189 @@ mod new {
             ),
             &texts(&[&format!("detection: {problem}")])
         );
+    }
+
+    fn negative_zero(value: &Value) -> bool {
+        matches!(value, Value::Float(zero) if *zero == 0.0 && zero.is_sign_negative())
+    }
+
+    fn positive_zero(value: &Value) -> bool {
+        matches!(value, Value::Float(zero) if *zero == 0.0 && zero.is_sign_positive())
+    }
+
+    fn sentence(refusal: &Refusal) -> String {
+        refusal.sentence().to_string()
+    }
+
+    #[test]
+    fn the_checks_of_evaluate_run_in_the_scripts_order() {
+        let mut run = Run::of("the_checks_of_evaluate_run_in_the_scripts_order");
+        let held = records();
+        let sheet = worksheet(&held);
+        let mut refused = worksheet(&held);
+        if let Value::Object(members) = &mut refused {
+            members.insert("probability", Value::Float(0.01));
+        }
+        let keys_refused = "malformed sizing worksheet: the worksheet keys are not";
+        let values_refused =
+            "malformed inputs file: it supplies volume_bandwidth, which is no measured input";
+        for (at, (worksheet, refusal)) in [
+            (
+                &refused,
+                "malformed inputs file: its keys are not receipt and values",
+            ),
+            (&refused, keys_refused),
+            (&sheet, values_refused),
+            (&refused, keys_refused),
+            (&sheet, values_refused),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let found = run
+                .evaluate(worksheet, &held, &COUNTS)
+                .expect_err("a check refuses");
+            assert!(sentence(&found).starts_with(refusal), "arm {at}: {found}");
+        }
+        let out = run
+            .evaluate(&sheet, &held, &COUNTS)
+            .expect("an absent receipt leaves the values admitted to their checks");
+        assert_eq!(items(at(&out, &["receipt_reasons"])).len(), 1);
+        run.done();
+    }
+
+    #[test]
+    fn a_sum_starts_from_positive_zero() {
+        let mut run = Run::of("a_sum_starts_from_positive_zero");
+        let out = full(&mut run, |sheet| {
+            set_row(sheet, "detection", "(detection - detection) * (1 - 2)");
+            object_mut(sheet, &["scenarios", TAKEOVER])
+                .insert("steps", parsed(r#"[{"rows": ["detection"]}]"#));
+        });
+        let scenario = at(&out, &["scenarios", TAKEOVER]);
+        assert!(negative_zero(at(scenario, &["steps", "0", "time"])));
+        assert!(positive_zero(at(scenario, &["time"])));
+        assert_eq!(at(scenario, &["sensitivity"]), &Value::Null);
+        let out = full(&mut run, |sheet| {
+            let zero = parsed(r#"{"kind": "owner", "unit": "s", "owner": "test", "value": 0}"#);
+            object_mut(sheet, &["inputs"]).insert("zero", zero);
+            set_row(sheet, "detection", "detection - zero");
+        });
+        let scenario = at(&out, &["scenarios", TAKEOVER]);
+        assert!(negative_zero(at(
+            scenario,
+            &["rows", "detection", "elasticity", "zero"]
+        )));
+        assert!(positive_zero(at(scenario, &["sensitivity", "zero"])));
+        run.done();
+    }
+
+    #[test]
+    fn a_nan_partial_of_a_measured_or_calibrated_input_passes_and_a_nan_value_is_refused() {
+        let mut run = Run::of(
+            "a_nan_partial_of_a_measured_or_calibrated_input_passes_and_a_nan_value_is_refused",
+        );
+        for divisor in ["detection", "volume_bandwidth"] {
+            let out = full(&mut run, |sheet| {
+                with_huge(
+                    sheet,
+                    &format!(
+                        "detection + fresh_host_attachment / ({divisor} * huge * huge * huge)"
+                    ),
+                );
+            });
+            let row = at(&out, &["scenarios", TAKEOVER, "rows", "detection"]);
+            assert_eq!(at(row, &["status"]), &text("conditional"), "{divisor}");
+            assert!(
+                float(at(row, &["elasticity", divisor])).is_nan(),
+                "{divisor}"
+            );
+        }
+        for (expression, value) in [
+            ("detection + (huge * huge - huge * huge)", "nan"),
+            ("detection + ceil(huge * huge)", "inf"),
+        ] {
+            let refusal = attempt(&mut run, |sheet| with_huge(sheet, expression))
+                .expect_err("a value that is not finite is refused");
+            assert_eq!(refusal.kind(), Kind::Refused);
+            assert_eq!(
+                sentence(&refusal),
+                format!(
+                    "malformed sizing worksheet: row detection evaluates to {value}, no finite non-negative number"
+                )
+            );
+        }
+        run.done();
+    }
+
+    #[test]
+    fn capacity_rows_of_equal_size_tie_and_a_capacity_row_named_twice_is_one_row() {
+        let mut run =
+            Run::of("capacity_rows_of_equal_size_tie_and_a_capacity_row_named_twice_is_one_row");
+        let out = full(&mut run, |sheet| {
+            set_input(sheet, "host_attachment_limit", integer(10));
+        });
+        let capacity = at(&out, &["scenarios", TAKEOVER, "capacity"]);
+        assert_eq!(at(capacity, &["tightest"]), &text("host_attachments"));
+        assert_eq!(
+            at(capacity, &["tied"]),
+            &texts(&["host_attachments", "volume_attachments"])
+        );
+        let out = full(&mut run, |sheet| {
+            match object_mut(sheet, &["scenarios", TAKEOVER]).get_mut("capacity") {
+                Some(Value::Array(rows)) => rows.push(text("store_load")),
+                other => panic!("a capacity list, not {other:?}"),
+            }
+        });
+        let scenario = at(&out, &["scenarios", TAKEOVER]);
+        let listed = items(at(scenario, &["capacity", "rows"]));
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|row| **row == text("store_load"))
+                .count(),
+            2
+        );
+        assert_eq!(at(scenario, &["unfit"]), &texts(&[]));
+        assert!(!keys(at(scenario, &["capacity"])).contains(&"tied".to_owned()));
+        run.done();
+    }
+
+    #[test]
+    fn a_step_with_an_admitted_ratio_and_an_unscored_row_is_withheld_without_the_ratios_notes() {
+        let mut run = Run::of(
+            "a_step_with_an_admitted_ratio_and_an_unscored_row_is_withheld_without_the_ratios_notes",
+        );
+        let out = full(&mut run, |sheet| {
+            let committed = at(&check_support::worksheet(), &["inputs", "recovery_ops"]).clone();
+            object_mut(sheet, &["inputs"]).insert("recovery_ops", committed);
+        });
+        let scenario = at(&out, &["scenarios", TAKEOVER]);
+        assert_eq!(
+            at(scenario, &["withheld"]),
+            &texts(&["row volume_ops is unscored", "row host_ops is unscored"])
+        );
+        assert_eq!(at(scenario, &["binding"]), &Value::Null);
+        assert_eq!(keys(at(scenario, &["steps", "2"])), ["rows", "binding"]);
+        assert!(matches!(
+            at(scenario, &["steps", "0", "binding"]),
+            Value::String(_)
+        ));
+        run.done();
+    }
+
+    #[test]
+    fn two_steps_of_equal_time_bind_at_the_first() {
+        let mut run = Run::of("two_steps_of_equal_time_bind_at_the_first");
+        let out = full(&mut run, |sheet| {
+            set_input(sheet, "volume_create_latency", integer(900));
+        });
+        let binding = at(&out, &["scenarios", "actual-volume-loss", "binding"]);
+        assert_eq!(at(binding, &["row"]), &text("volume_create"));
+        assert_eq!(
+            at(binding, &["tied"]),
+            &texts(&["volume_create", "cold_refill"])
+        );
+        run.done();
     }
 }
