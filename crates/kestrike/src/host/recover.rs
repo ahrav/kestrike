@@ -1021,6 +1021,7 @@ pub(crate) fn single_exit(
         | C::EnrollRefused(_)
         | C::Reread(_)
         | C::Unsupplied
+        | C::Attach(crate::storage::SpdkAttachError::Config)
         | C::Named => parked(),
         C::AttachPending
         | C::Persist(_)

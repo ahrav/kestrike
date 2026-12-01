@@ -1527,3 +1527,64 @@ fn recover_refuses_a_single_reach_fencer_that_an_earlier_sequence_connected() {
     assert_eq!(shard_now(&store).attempts, 4, "no second bump");
     assert_eq!(medium(&control), 0);
 }
+
+#[test]
+fn an_invalid_configuration_refused_by_the_fresh_admission_parks_with_no_bump() {
+    use crate::storage::SpdkAttachError;
+    for reach in reaches() {
+        let record = single(fresh_tests::shard_record(0), reach);
+        let store = fresh_store(record);
+        let key = crate::storage::store::Key::Shard(shard());
+        let commits = store.0.borrow().commit_count(&key);
+        let device = media(MEDIA);
+        let arena = arena_with(16, 9);
+        let own = fresh_tests::own();
+        let (disk, control) = disk_over(&device, Some(reach), own);
+        let log = fresh_tests::Log::default();
+        let mut local = fresh_tests::records(&log);
+        let gate = HostGate::qualified();
+        let connected = Rc::new(std::cell::Cell::new(false));
+        let called = Rc::clone(&connected);
+        let fencer = single_fencer(
+            &gate,
+            &mapped_at(reach),
+            (
+                super::fencer::Admitted(move |_| {
+                    called.set(true);
+                    Ok((disk, own))
+                }),
+                Box::new(|_| Err(SpdkAttachError::Config)),
+            ),
+            &arena,
+        )
+        .expect("a single-reach mapping");
+        let recovery = recover(
+            &gate,
+            (Role::Fresh, Reached::of(&record, execution_bytes())),
+            (&inputs(), &[]),
+            Sources {
+                client: &mut client(&store),
+                local: &mut local,
+                plane: &mut fresh_tests::plane(),
+                refusals: &mut Refusals::default(),
+            },
+            fencer,
+            Box::new(ZeroClock),
+        );
+        assert_eq!(
+            ended(recovery),
+            Exit::Refused(super::Refusal::SingleReach(SingleReachCheck::Attach(
+                SpdkAttachError::Config
+            ))),
+            "{reach:?}: the incarnation parks"
+        );
+        assert!(!connected.get(), "{reach:?}: no connect");
+        assert_eq!(
+            store.0.borrow().commit_count(&key),
+            commits,
+            "{reach:?}: no shard write"
+        );
+        assert_eq!(shard_now(&store), record, "{reach:?}: E stays 0");
+        assert_eq!(medium(&control), 0, "{reach:?}");
+    }
+}
