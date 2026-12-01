@@ -17,6 +17,7 @@ const SPAN_PARTS: u128 = 1024;
 const SPAN_MAX: u128 = i64::MAX as u128;
 const BLOCK_MAX: u128 = 0x7fff_0000;
 const _: () = assert!(RATE_MAX as u128 * BLOCK_MAX <= SPAN_MAX);
+const QUANTILES: [&str; 3] = ["50.000000", "90.000000", "99.000000"];
 const UNALIGNED_NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,6 +258,9 @@ fn jobs(workload: &Workload) -> Vec<Job> {
             options.extend(random(smallest));
         }
         options.push(("bssplit", bssplit.clone()));
+        if rw == "write" && split.len() > 1 {
+            options.push(("randseed", "137".to_owned()));
+        }
         if !aligned {
             options.push(("bs_unaligned", "1".to_owned()));
         }
@@ -317,6 +321,7 @@ pub enum Refusal {
     Overrun(&'static str),
     Sync(&'static str),
     Counts(&'static str, u128, u128),
+    Windows(&'static str),
     NoBytes(&'static str),
     OverRate(&'static str, u128, u128, &'static str),
     Jobs(usize, usize),
@@ -343,7 +348,10 @@ impl fmt::Display for Refusal {
             }
             Refusal::Runtime(job) => write!(f, "job {job}: runtime is 0 ms"),
             Refusal::Bandwidth(job) => write!(f, "job {job}: bw_min is above bw_max"),
-            Refusal::Samples(job) => write!(f, "job {job}: lat_ns holds no sample"),
+            Refusal::Samples(job) => write!(
+                f,
+                "job {job}: lat_ns holds no sample or more samples than requests"
+            ),
             Refusal::Order(job) => {
                 write!(f, "job {job}: the percentiles do not rise from 50 to 99")
             }
@@ -363,7 +371,8 @@ impl fmt::Display for Refusal {
                 f,
                 "job {job}: {bytes} bytes do not fit {requests} requests of its block sizes"
             ),
-            Refusal::NoBytes(job) => write!(f, "job {job}: io_bytes is 0"),
+            Refusal::NoBytes(job) => write!(f, "job {job}: its side moved no request"),
+            Refusal::Windows(job) => write!(f, "job {job}: bw_samples is 0"),
             Refusal::OverRate(job, figure, rate, unit) => write!(
                 f,
                 "job {job}: {figure} {unit} a second is above its rate of {rate} plus 1 percent and one request"
@@ -564,6 +573,9 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if bytes < requests * low || bytes > requests * high {
             return Err(Refusal::Counts(job.name, bytes, requests));
         }
+        if requests == 0 {
+            return Err(Refusal::NoBytes(job.name));
+        }
         if option("fsync").is_some() {
             let (sync, path) = side(job.name, "sync")?;
             let syncs = integer(sync, "total_ios", &path)?;
@@ -588,42 +600,58 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         }
     }
     let mut lines = Vec::new();
-    let mut previous: Option<(&str, u128)> = None;
-    for (measure, job, word, key) in [
-        ("raw-read-p50", "read", "read", "50.000000"),
-        ("raw-read-p90", "read", "read", "90.000000"),
-        ("raw-read-p99", "read", "read", "99.000000"),
-        ("raw-read-large-p99", "read-large", "read", "99.000000"),
-        ("raw-write-p99", "write", "write", "99.000000"),
+    for (job, word, measures) in [
+        ("prefill", "write", &[][..]),
+        (
+            "read",
+            "read",
+            &["raw-read-p50", "raw-read-p90", "raw-read-p99"][..],
+        ),
+        ("read-large", "read", &["raw-read-large-p99"][..]),
+        ("write", "write", &["raw-write-p99"][..]),
+        ("read-rate", "read", &[][..]),
+        ("write-rate", "write", &[][..]),
     ] {
-        let (members, path) = side(job, word)?;
-        let (latency, path) = child(members, "lat_ns", &path)?;
-        if integer(latency, "N", &path)? == 0 {
+        let (members, side_path) = side(job, word)?;
+        let (latency, path) = child(members, "lat_ns", &side_path)?;
+        let samples = integer(latency, "N", &path)?;
+        if samples > integer(members, "total_ios", &side_path)? {
             return Err(Refusal::Samples(job));
         }
-        let absent = Refusal::Percentile(job, key);
-        let percentiles = match latency.iter().find(|(name, _)| name == "percentile") {
-            Some((_, Value::Object(percentiles))) => percentiles,
-            Some(_) => return Err(Refusal::Shape(format!("{path}.percentile"))),
-            None => return Err(absent),
-        };
-        let nanos = match percentiles.iter().find(|(name, _)| name == key) {
-            Some((_, Value::Integer(nanos))) => u128::from(*nanos),
-            Some(_) => return Err(Refusal::Shape(format!("{path}.percentile.{key}"))),
-            None => return Err(absent),
-        };
-        if previous.is_some_and(|(before, earlier)| before == job && earlier > nanos) {
+        if samples == 0 {
+            match measures.is_empty() {
+                true => continue,
+                false => return Err(Refusal::Samples(job)),
+            }
+        }
+        let mut nanos = Vec::with_capacity(QUANTILES.len());
+        for key in QUANTILES {
+            let absent = Refusal::Percentile(job, key);
+            let percentiles = match latency.iter().find(|(name, _)| name == "percentile") {
+                Some((_, Value::Object(percentiles))) => percentiles,
+                Some(_) => return Err(Refusal::Shape(format!("{path}.percentile"))),
+                None => return Err(absent),
+            };
+            match percentiles.iter().find(|(name, _)| name == key) {
+                Some((_, Value::Integer(value))) => nanos.push(u128::from(*value)),
+                Some(_) => return Err(Refusal::Shape(format!("{path}.percentile.{key}"))),
+                None => return Err(absent),
+            }
+        }
+        if nanos.windows(2).any(|pair| pair[0] > pair[1]) {
             return Err(Refusal::Order(job));
         }
-        previous = Some((job, nanos));
-        let micros = nanos / 1000;
-        lines.push(Line::clamped(
-            measure,
-            Unit::MicrosAsMillis,
-            micros,
-            micros,
-            micros,
-        ));
+        let printed = &nanos[nanos.len() - measures.len()..];
+        for (measure, nanos) in measures.iter().zip(printed) {
+            let micros = nanos / 1000;
+            lines.push(Line::clamped(
+                measure,
+                Unit::MicrosAsMillis,
+                micros,
+                micros,
+                micros,
+            ));
+        }
     }
     let mut rates = Vec::new();
     for (measure, job, word) in [
@@ -637,8 +665,8 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
         if runtime == 0 {
             return Err(Refusal::Runtime(job));
         }
-        if bytes == 0 {
-            return Err(Refusal::NoBytes(job));
+        if field("bw_samples")? == 0 {
+            return Err(Refusal::Windows(job));
         }
         if low > high {
             return Err(Refusal::Bandwidth(job));

@@ -37,7 +37,9 @@ offset before the size, so a block of L bytes starts only at an offset up to spa
 that take a smaller block. fio-job and measure-judge fio refuse a split block above 1/1024 of the
 span, so in the random reads a class loses under 1/1024 of its whole-percent share to that. In write
 and write-rate at most 1 in 100 of a pass's sequential writes is of a size the span's end forced;
-both words refuse a split that could pass that bound. A rated job with a size split is paced in
+both words refuse a split that could pass that bound. The two write sections of a split of several
+sizes hold randseed=137, so a pass that begins again continues the draw of sizes where the pass
+before it ended; a pass's share of each size still differs from the weights by its draws. A rated job with a size split is paced in
 bytes: fio starts a request once the bytes before it fit the rate, so a section's bytes can pass
 rate times its runtime by one request, the gap after a request grows with its size, and the
 requests a second stay at or under requests_per_second on average. measure-judge fio refuses a rated
@@ -46,7 +48,10 @@ up to its seconds plus 1 ms.
 Both words refuse a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. measure-judge fio refuses a timed job whose job_runtime is below its seconds
 less 1 ms or whose side's runtime is 0 or above its job_runtime plus 1 ms, a job with a side that
-reports a short transfer, and a timed side whose bytes do not fit its requests: requests times the
+reports a short transfer, a latency job whose side moved no request or reports more latency samples
+than requests, a rate job whose side holds no bandwidth sample, a job whose sampled side lacks one
+of the three percentiles or holds them out of order, and a timed side whose bytes do not fit its
+requests: requests times the
 block for a section of one block size, and from requests times the least block to requests times
 the largest for a split.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
@@ -64,7 +69,9 @@ is one path: no colon unless a backslash stands right before it, no ';', '#' or 
 white space at either end, and not '-'; measure-judge fio refuses an output that names another.
 It checks that one name alone and no identity of the device behind it. DEVICE is a block device or
 an existing regular file: the job file makes no file at an absent path, and the prefill extends a
-regular file that is shorter than the span.
+regular file that is shorter than the span. DEVICE and every directory of its path exist before fio
+starts: fio makes the missing directories of the path, with mode 0700, before it fails on an absent
+file, and no option of the job file prevents that.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1, and so is a
 file that grows past the length it reported.

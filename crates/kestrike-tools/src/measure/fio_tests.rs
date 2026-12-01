@@ -16,6 +16,11 @@ fn workload_with(changes: &[(&str, &str)]) -> Workload {
     Workload::read(text.as_bytes()).expect("the changed workload reads")
 }
 
+fn admitted(workload: &Workload) -> Vec<super::Job> {
+    assert_eq!(fit(workload), Ok(()), "the workload is admitted");
+    jobs(workload)
+}
+
 fn made() -> Workload {
     workload_with(&[])
 }
@@ -101,7 +106,7 @@ fn the_jobs_derive_their_rates_depths_and_times_from_the_workload() {
         let option = job.options().iter().find(|(option, _)| *option == key);
         option.map(|(_, value)| value.clone())
     };
-    let made = jobs(&made());
+    let made = admitted(&made());
     let names: Vec<&str> = made.iter().map(|job| job.name()).collect();
     assert_eq!(
         names,
@@ -136,13 +141,14 @@ fn the_jobs_derive_their_rates_depths_and_times_from_the_workload() {
     assert_eq!(find(&made, "read-rate", "rate"), None);
     assert_eq!(find(&made, "prefill", "bwavgtime"), None);
     assert_eq!(find(&made, "prefill", "runtime"), None);
-    let none = jobs(&workload_with(&[
-        ("\"miss_share\": 0.25", "\"miss_share\": 0"),
-        ("[0, 1]", "[1, 0]"),
+    let none = admitted(&workload_with(&[
+        ("\"miss_share\": 0.25", "\"miss_share\": 0.001"),
+        ("[0, 1]", "[3, 1]"),
+        ("\"volume_gib\": 1", "\"volume_gib\": 32"),
     ]));
-    assert_eq!(find(&none, "write", "rate").as_deref(), Some("4096"));
+    assert_eq!(find(&none, "write", "rate").as_deref(), Some("265216"));
     assert_eq!(find(&none, "read-large", "rate_iops").as_deref(), Some("1"));
-    let flushed = jobs(&workload_with(&[(
+    let flushed = admitted(&workload_with(&[(
         "\"raw_flush\": false",
         "\"raw_flush\": true",
     )]));
@@ -227,7 +233,7 @@ fn a_workload_whose_jobs_cannot_run_as_stated_is_refused_by_both_words() {
 fn a_split_whose_sizes_are_no_multiples_of_the_smallest_holds_no_entry_of_no_share_and_reads_unaligned()
  {
     let options = |workload: &Workload| {
-        let jobs = jobs(workload);
+        let jobs = admitted(workload);
         let named = ["read", "write", "read-rate", "write-rate"];
         let split: Vec<(String, Option<String>)> = named
             .iter()
@@ -266,24 +272,42 @@ fn a_split_whose_sizes_are_no_multiples_of_the_smallest_holds_no_entry_of_no_sha
 #[test]
 fn one_unaligned_notice_a_split_section_ahead_of_the_json_is_read_only_where_the_job_file_sets_bs_unaligned()
  {
-    let notice = "fio: bs_unaligned may not work with raw io\n";
-    let noted = |count: usize| format!("{}{OUTPUT}", notice.repeat(count));
-    assert!(matches!(refused(&noted(1)), Refusal::Unreadable(_)));
-    let mixed = weights("8192, 12288", "1, 1");
-    let derived = |output: &str| judge(&mixed, output.as_bytes());
-    let plain = derived(OUTPUT);
-    assert!(!matches!(derived(&noted(4)), Err(Refusal::Unreadable(_))));
-    assert_eq!(derived(&noted(4)), plain);
-    for count in [1, 2, 3, 5, 8] {
+    let noted = |count: usize| format!("{}{OUTPUT}", NOTICE.repeat(count));
+    for count in [1, 4] {
         assert!(
-            matches!(derived(&noted(count)), Err(Refusal::Unreadable(_))),
-            "{count} notices"
+            matches!(refused(&noted(count)), Refusal::Unreadable(_)),
+            "{count} notices ahead of an aligned workload's output"
         );
     }
-    let behind = format!("{{{notice}{}", &OUTPUT[1..]);
-    assert!(matches!(derived(&behind), Err(Refusal::Unreadable(_))));
-    let other = format!("fio: another notice\n{OUTPUT}");
-    assert!(matches!(derived(&other), Err(Refusal::Unreadable(_))));
+    let mixed = flushed_mixed();
+    let json = FLUSHED
+        .strip_prefix(NOTICE.repeat(4).as_str())
+        .expect("four notices stand ahead of the JSON");
+    let derived = |count: usize| {
+        let output = format!("{}{json}", NOTICE.repeat(count));
+        judge(&mixed, output.as_bytes())
+    };
+    let accepted = derived(4);
+    assert!(accepted.is_ok(), "{accepted:?}");
+    assert_eq!(derived(0), accepted, "the JSON alone");
+    for count in [1, 2, 3, 5, 8] {
+        let refused = derived(count);
+        assert!(
+            matches!(refused, Err(Refusal::Unreadable(_))),
+            "{count} notices"
+        );
+        assert_ne!(refused, accepted, "{count} notices");
+    }
+    let behind = format!("{}{{{NOTICE}{}", NOTICE.repeat(3), &json[1..]);
+    assert!(matches!(
+        judge(&mixed, behind.as_bytes()),
+        Err(Refusal::Unreadable(_))
+    ));
+    let other = format!("{}fio: another notice\n{json}", NOTICE.repeat(3));
+    assert!(matches!(
+        judge(&mixed, other.as_bytes()),
+        Err(Refusal::Unreadable(_))
+    ));
 }
 
 #[test]
@@ -426,7 +450,132 @@ fn an_absent_percentile_is_refused() {
         &OUTPUT[..object],
         &OUTPUT[object + 14..]
     );
-    assert_eq!(refused(&text), Refusal::Percentile("write", "99.000000"));
+    assert_eq!(refused(&text), Refusal::Percentile("write", "50.000000"));
+}
+
+fn percentile(output: &str, job: &str, side: &str, key: &str, to: &str) -> String {
+    let at = output
+        .find(&format!("\"jobname\" : \"{job}\""))
+        .expect("the job stands");
+    let side_at = output[at..]
+        .find(&format!("\"{side}\" : {{"))
+        .expect("the side stands")
+        + at;
+    let from = output[side_at..]
+        .find(&format!("\"{key}\" : "))
+        .expect("the percentile stands")
+        + side_at;
+    let end = from + output[from..].find(['\n', ',']).expect("the member ends");
+    format!("{}{to}{}", &output[..from], &output[end..])
+}
+
+#[test]
+fn each_latency_job_holds_its_three_percentiles_in_order() {
+    for (job, side, p50, p90, p99) in [
+        ("read", "read", 1_581_056u128, 2_146_304u128, 2_146_304u128),
+        ("read-large", "read", 1_597_440, 1_974_272, 1_974_272),
+        ("write", "write", 3_620_864, 3_883_008, 3_883_008),
+    ] {
+        let set = |key: &str, value: u128| {
+            let member = format!("\"{key}\" : {value}");
+            percentile(OUTPUT, job, side, key, &member)
+        };
+        assert_eq!(set("50.000000", p50), OUTPUT, "{job}");
+        assert_eq!(set("90.000000", p90), OUTPUT, "{job}");
+        assert_eq!(set("99.000000", p99), OUTPUT, "{job}");
+        let below = set("99.000000", p90 - 1);
+        assert_eq!(refused(&below), Refusal::Order(job), "{job}: p99 below p90");
+        let low = set("90.000000", p50 - 1);
+        assert_eq!(refused(&low), Refusal::Order(job), "{job}: p90 below p50");
+        let level = set("50.000000", p90);
+        let judged = judge(&made(), level.as_bytes());
+        assert!(judged.is_ok(), "{job}: equal percentiles: {judged:?}");
+        for key in ["50.000000", "90.000000", "99.000000"] {
+            let renamed = percentile(OUTPUT, job, side, key, "\"1.000000\" : 1");
+            assert_eq!(
+                refused(&renamed),
+                Refusal::Percentile(job, key),
+                "{job} without {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_latency_job_whose_side_moved_no_request_is_refused() {
+    for (job, side) in [("read", "read"), ("read-large", "read"), ("write", "write")] {
+        let idle = moved(OUTPUT, job, side, 0, 0);
+        assert_eq!(refused(&idle), Refusal::NoBytes(job), "{job}");
+    }
+    assert_eq!(
+        Refusal::NoBytes("read").to_string(),
+        "job read: its side moved no request"
+    );
+    for (job, side, requests) in [
+        ("prefill", "write", 1024u128),
+        ("read", "read", 6),
+        ("read-large", "read", 6),
+        ("write", "write", 2),
+        ("read-rate", "read", 1001),
+        ("write-rate", "write", 628),
+    ] {
+        assert_eq!(sampled(OUTPUT, job, side, requests), OUTPUT, "{job}");
+        let more = sampled(OUTPUT, job, side, requests + 1);
+        assert_eq!(refused(&more), Refusal::Samples(job), "{job}");
+        let fewer = sampled(OUTPUT, job, side, requests - 1);
+        assert!(judge(&made(), fewer.as_bytes()).is_ok(), "{job}");
+    }
+    for (job, side) in [
+        ("prefill", "write"),
+        ("read-rate", "read"),
+        ("write-rate", "write"),
+    ] {
+        let renamed = percentile(OUTPUT, job, side, "90.000000", "\"1.000000\" : 1");
+        let absent = Refusal::Percentile(job, "90.000000");
+        assert_eq!(refused(&renamed), absent, "{job}");
+        let unsampled = sampled(&renamed, job, side, 0);
+        assert!(judge(&made(), unsampled.as_bytes()).is_ok(), "{job}");
+    }
+}
+
+#[test]
+fn a_rate_job_whose_side_holds_no_bandwidth_sample_is_refused() {
+    for (job, side) in [("read-rate", "read"), ("write-rate", "write")] {
+        let empty = member(OUTPUT, job, side, "bw_samples", 0);
+        let empty = member(&empty, job, side, "bw_min", 0);
+        let empty = member(&empty, job, side, "bw_max", 0);
+        assert_ne!(empty, OUTPUT);
+        assert_eq!(refused(&empty), Refusal::Windows(job), "{job}");
+        let one = member(OUTPUT, job, side, "bw_samples", 1);
+        assert!(
+            judge(&made(), one.as_bytes()).is_ok(),
+            "{job} with one sample"
+        );
+    }
+    assert_eq!(
+        Refusal::Windows("read-rate").to_string(),
+        "job read-rate: bw_samples is 0"
+    );
+}
+
+#[test]
+fn a_split_is_unaligned_by_its_sizes_of_positive_share_alone() {
+    let unaligned = weights("4096, 8192, 12288", "0, 1, 1");
+    assert_eq!(fit(&unaligned), Ok(()));
+    let split = option_of(&unaligned, "read", "bssplit");
+    assert_eq!(split.as_deref(), Some("8192/50:12288/50"));
+    for name in ["read", "write", "read-rate", "write-rate"] {
+        let option = option_of(&unaligned, name, "bs_unaligned");
+        assert_eq!(option.as_deref(), Some("1"), "{name}");
+    }
+    let text = job_file(&unaligned).expect("the workload fits");
+    assert_eq!(text.matches("bs_unaligned=1\n").count(), 4);
+    assert!(!text.contains("4096/"), "the class of no share is left out");
+    let aligned = weights("4096, 8192, 16384", "0, 1, 1");
+    assert_eq!(fit(&aligned), Ok(()));
+    for name in ["read", "write", "read-rate", "write-rate"] {
+        assert_eq!(option_of(&aligned, name, "bs_unaligned"), None, "{name}");
+    }
 }
 
 #[test]
@@ -509,14 +658,17 @@ fn a_latency_floors_its_nanoseconds_to_microseconds_and_each_quantile_reads_its_
 #[test]
 fn the_write_and_large_read_rates_round_their_requests_up() {
     let find = |workload: &Workload, name: &str, key: &str| -> String {
-        let jobs = jobs(workload);
+        let jobs = admitted(workload);
         let job = jobs.iter().find(|job| job.name() == name).expect("the job");
         let option = job.options().iter().find(|(option, _)| *option == key);
         option.expect("the option").1.clone()
     };
     let six = workload_with(&[("\"requests_per_second\": 3", "\"requests_per_second\": 6")]);
     assert_eq!(find(&six, "write", "rate"), (2 * 1_048_576).to_string());
-    let halves = workload_with(&[("[0, 1]", "[1, 1]")]);
+    let halves = workload_with(&[
+        ("[0, 1]", "[1, 1]"),
+        ("\"volume_gib\": 1", "\"volume_gib\": 32"),
+    ]);
     assert_eq!(find(&halves, "read-large", "rate_iops"), "2");
     assert_eq!(find(&halves, "read", "bssplit"), "4096/50:1048576/50");
 }
@@ -577,7 +729,7 @@ fn depth_times_and_span_come_each_from_its_own_field() {
         ("\"saturation_s\": 1", "\"saturation_s\": 7"),
         ("\"volume_gib\": 1", "\"volume_gib\": 4"),
     ]);
-    let jobs = jobs(&workload);
+    let jobs = admitted(&workload);
     let option = |name: &str, key: &str| {
         let job = jobs.iter().find(|job| job.name() == name).expect("the job");
         let found = job.options().iter().find(|(option, _)| *option == key);
@@ -600,7 +752,7 @@ fn depth_times_and_span_come_each_from_its_own_field() {
 
 #[test]
 fn the_large_read_rounds_its_block_up_to_a_multiple_of_4096() {
-    let jobs = jobs(&weights("4096, 5000", "1, 1"));
+    let jobs = admitted(&weights("4096, 5000", "1, 1"));
     let large = jobs
         .iter()
         .find(|job| job.name() == "read-large")
@@ -696,13 +848,14 @@ fn a_rate_job_of_no_runtime_or_of_reversed_bandwidth_bounds_is_refused_in_both_d
         assert_eq!(OUTPUT.matches(from).count(), 1, "{from}");
         let text = OUTPUT.replacen(from, to, 1);
         assert_eq!(refused(&text), refusal, "{to}");
-        let emptied = moved(&text, "read-rate", "read", 0, 0);
-        let emptied = moved(&emptied, "write-rate", "write", 0, 0);
-        let empty = match refusal {
-            Refusal::Bandwidth(_) => Refusal::NoBytes("read-rate"),
-            other => other,
+        let (job, side, empty) = match refusal {
+            Refusal::Runtime("read-rate") => ("read-rate", "read", refusal.clone()),
+            Refusal::Runtime(_) => ("write-rate", "write", refusal.clone()),
+            Refusal::Bandwidth("read-rate") => ("read-rate", "read", Refusal::NoBytes("read-rate")),
+            _ => ("write-rate", "write", Refusal::NoBytes("write-rate")),
         };
-        assert_eq!(refused(&emptied), empty, "{to} with no bytes");
+        let emptied = moved(&text, job, side, 0, 0);
+        assert_eq!(refused(&emptied), empty, "{to} with no request");
     }
     let level = OUTPUT.replacen("\"bw_min\" : 512000", "\"bw_min\" : 1228800", 1);
     let verdict = judge(&made(), level.as_bytes()).expect("equal bandwidth bounds are judged");
@@ -758,9 +911,31 @@ fn whole(output: &str, job: &str, key: &str, value: u128) -> String {
     format!("{}{value}{}", &output[..start], &output[end..])
 }
 
+fn sampled(output: &str, job: &str, side: &str, samples: u128) -> String {
+    let at = output
+        .find(&format!("\"jobname\" : \"{job}\""))
+        .expect("the job stands");
+    let side_at = output[at..]
+        .find(&format!("\"{side}\" : {{"))
+        .expect("the side stands")
+        + at;
+    let latency = output[side_at..]
+        .find("\"lat_ns\" : {")
+        .expect("the latency stands")
+        + side_at;
+    let start = output[latency..]
+        .find("\"N\" : ")
+        .expect("the count stands")
+        + latency
+        + 6;
+    let end = start + output[start..].find(['\n', ',']).expect("the count ends");
+    format!("{}{samples}{}", &output[..start], &output[end..])
+}
+
 fn moved(output: &str, job: &str, side: &str, requests: u128, bytes: u128) -> String {
     let counted = member(output, job, side, "total_ios", requests);
-    member(&counted, job, side, "io_bytes", bytes)
+    let counted = member(&counted, job, side, "io_bytes", bytes);
+    sampled(&counted, job, side, requests)
 }
 
 #[test]
@@ -884,7 +1059,7 @@ fn a_side_whose_runtime_is_above_the_jobs_is_refused_ahead_of_its_rate() {
 fn a_write_share_under_one_request_a_second_runs_at_one() {
     let workload = workload_with(&[("\"miss_share\": 0.25", "\"miss_share\": 0.001")]);
     assert_eq!(fit(&workload), Ok(()));
-    let jobs = jobs(&workload);
+    let jobs = admitted(&workload);
     let write = jobs
         .iter()
         .find(|job| job.name() == "write")
@@ -904,7 +1079,7 @@ fn every_section_forbids_fio_to_create_or_lay_out_a_file_at_the_device_path() {
 }
 
 fn option_of(workload: &Workload, name: &str, key: &str) -> Option<String> {
-    let jobs = jobs(workload);
+    let jobs = admitted(workload);
     let job = jobs
         .iter()
         .find(|job| job.name() == name)
@@ -935,6 +1110,7 @@ fn a_rate_of_a_fraction_above_one_half_past_a_whole_rounds_up() {
     let workload = workload_with(&[
         ("[0, 1]", "[3, 2]"),
         ("\"miss_share\": 0.25", "\"miss_share\": 0.4"),
+        ("\"volume_gib\": 1", "\"volume_gib\": 32"),
     ]);
     assert_eq!(
         option_of(&workload, "read-large", "rate_iops").as_deref(),
@@ -1011,23 +1187,27 @@ fn falling_percentiles_within_one_microsecond_are_refused() {
     let p90 = OUTPUT[first..].find("\"90.000000\" : ").expect("p90") + first + 14;
     let p90_end = p90 + OUTPUT[p90..].find(',').expect("a comma");
     let text = format!(
-        "{}3000999{}3000500{}",
+        "{}2000999{}2000500{}",
         &OUTPUT[..p50],
         &OUTPUT[p50_end..p90],
         &OUTPUT[p90_end..]
     );
     assert_eq!(refused(&text), Refusal::Order("read"));
-    let text = format!(
-        "{}2146900{}2146500{}",
-        &OUTPUT[..p50],
-        &OUTPUT[p50_end..p90],
-        &OUTPUT[p90_end..]
-    );
     assert!(
         OUTPUT[p90_end..].starts_with(",\n            \"99.000000\" : 2146304\n"),
-        "the 99th percentile stands in the microsecond of the two edited values"
+        "the 99th percentile stands above the two edited values"
     );
-    assert_eq!(refused(&text), Refusal::Order("read"));
+    let tail = nth(
+        OUTPUT,
+        "\"99.000000\" : 2146304",
+        0,
+        "\"99.000000\" : 2146303",
+    );
+    assert_eq!(
+        refused(&tail),
+        Refusal::Order("read"),
+        "the 99th percentile one nanosecond below the 90th"
+    );
     let above = format!("{}2146305{}", &OUTPUT[..p90], &OUTPUT[p90_end..]);
     assert_ne!(above, OUTPUT);
     assert_eq!(
@@ -1097,7 +1277,7 @@ fn output_of(workload: &Workload) -> String {
         assert_eq!(text.matches(from).count(), 1, "{from} stands once");
         text = text.replacen(from, &to, 1);
     }
-    for job in jobs(workload) {
+    for job in admitted(workload) {
         let name = format!("\"jobname\" : \"{}\"", job.name());
         let at = text.find(&name).expect("the job stands");
         let open = "\"job options\" : {\n";
@@ -1215,7 +1395,7 @@ fn an_output_of_another_workload_files_job_file_is_refused() {
     ];
     for (from, to, kind) in cases {
         let other = workload_with(&[(from, &to)]);
-        assert_eq!(jobs(&other).len(), jobs(&made()).len());
+        assert_eq!(admitted(&other).len(), admitted(&made()).len());
         assert_eq!(
             judge(&other, OUTPUT.as_bytes()),
             Err(Refusal::Options("prefill")),
@@ -1238,7 +1418,7 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
     assert_eq!(OUTPUT.matches(&member).count(), 6);
     let other = member.replacen("workload_sha256=3", "workload_sha256=4", 1);
     assert_ne!(other, member);
-    for (at, job) in jobs(&made).iter().enumerate() {
+    for (at, job) in admitted(&made).iter().enumerate() {
         let name = job.name();
         let absent = nth(OUTPUT, &member, at, "");
         assert_eq!(refused(&absent), Refusal::Options(name), "{name}");
@@ -1355,7 +1535,7 @@ fn a_timed_side_whose_bytes_do_not_fit_its_requests_is_refused() {
     let unwritten = member(FLUSHED, "write", "write", "total_ios", 0);
     assert_eq!(
         judge(&workload, unwritten.as_bytes()),
-        Err(Refusal::Counts("write", 24_576, 0))
+        Err(Refusal::Counts("write", 32_768, 0))
     );
     assert_eq!(
         Refusal::Counts("read", 5, 6).to_string(),
@@ -1402,7 +1582,7 @@ fn a_flushed_fio_run_of_a_mixed_split_is_judged_behind_its_four_notices() {
 #[test]
 fn a_flushed_write_job_whose_syncs_are_neither_its_writes_nor_one_fewer_is_refused() {
     let workload = flushed_mixed();
-    for (job, writes, syncs) in [("write", 2u128, 2u128), ("write-rate", 894, 893)] {
+    for (job, writes, syncs) in [("write", 3u128, 2u128), ("write-rate", 966, 965)] {
         let stands = member(FLUSHED, job, "sync", "total_ios", syncs);
         assert_eq!(stands, FLUSHED, "{job}: the run's count");
         let stands = member(FLUSHED, job, "write", "total_ios", writes);
@@ -1505,10 +1685,10 @@ fn a_flushed_run_that_restarts_its_pass_counts_one_more_sync_at_each_restart() {
     ]);
     let verdict = judge(&workload, RESTARTED.as_bytes()).expect("the run is judged");
     assert_eq!(verdict.lines().len(), 7);
-    let stands = moved(RESTARTED, "write-rate", "write", 8809, 3_236_167_680);
-    let stands = member(&stands, "write-rate", "sync", "total_ios", 8811);
-    assert_eq!(stands, RESTARTED, "the run wrote the span three times over");
-    for (syncs, held) in [(8810, false), (8811, true), (8812, true), (8813, false)] {
+    let stands = moved(RESTARTED, "write-rate", "write", 8759, 3_210_854_400);
+    let stands = member(&stands, "write-rate", "sync", "total_ios", 8760);
+    assert_eq!(stands, RESTARTED, "the run began its pass again twice");
+    for (syncs, held) in [(8759, false), (8760, true), (8761, true), (8762, false)] {
         let output = member(RESTARTED, "write-rate", "sync", "total_ios", syncs);
         let judged = judge(&workload, output.as_bytes());
         match held {
@@ -1559,4 +1739,39 @@ fn a_flushed_split_whose_passes_end_at_the_span_gains_no_sync_at_a_restart() {
             false => assert_eq!(judged, Err(Refusal::Sync("write-rate")), "{syncs} syncs"),
         }
     }
+}
+
+#[test]
+fn a_sequential_write_section_of_several_sizes_names_its_seed() {
+    let seed = |workload: &Workload, name: &str| option_of(workload, name, "randseed");
+    let tailed = weights("503808, 1007616", "59, 41");
+    assert_eq!(fit(&tailed), Ok(()));
+    assert_ne!((1u128 << 30) % 503_808, 0, "a pass ends short of the span");
+    for name in ["write", "write-rate"] {
+        assert_eq!(seed(&tailed, name).as_deref(), Some("137"), "{name}");
+    }
+    for name in ["prefill", "read", "read-large", "read-rate"] {
+        assert_eq!(seed(&tailed, name), None, "{name}");
+    }
+    let text = job_file(&tailed).expect("the workload fits");
+    let seeded = "\nrw=write\nbssplit=503808/59:1007616/41\nrandseed=137\n";
+    assert_eq!(text.matches(seeded).count(), 2);
+    for name in [
+        "prefill",
+        "read",
+        "read-large",
+        "write",
+        "read-rate",
+        "write-rate",
+    ] {
+        assert_eq!(seed(&made(), name), None, "{name} of one size");
+    }
+    let output = output_of(&tailed);
+    let member = "        \"randseed\" : \"137\",\n";
+    assert_eq!(output.matches(member).count(), 2);
+    let dropped = nth(&output, member, 0, "");
+    assert_eq!(
+        judge(&tailed, dropped.as_bytes()),
+        Err(Refusal::Options("write"))
+    );
 }
