@@ -190,7 +190,7 @@ pub(crate) fn run(
             match ops.start(id, request) {
                 Some(outcome) => {
                     at = now()?;
-                    served |= !matches!(outcome, Outcome::Refused | Outcome::Error);
+                    served |= matches!(outcome, Outcome::Hit | Outcome::Acked);
                     let unfilled = finish(flight, outcome, at, &mut answers)?;
                     last = last.max(Some(at));
                     if at >= bounds.cut_us {

@@ -524,6 +524,32 @@ fn a_barren_streak_ends_at_an_operation_in_flight_or_at_a_hit_at_once() {
 }
 
 #[test]
+fn a_cycle_whose_gets_miss_at_once_and_whose_fills_are_refused_at_once_is_cut() {
+    for slots in [1, 2] {
+        let (ended, samples) = replied(slots, 5_000_000, |_, request| match request.op {
+            Op::Get => Some(Outcome::Miss),
+            Op::Fill | Op::Invalidate => Some(Outcome::Refused),
+        });
+        assert_eq!(ended, Err("starts-refused".to_owned()), "{slots} slots");
+        let last = samples.last().unwrap();
+        assert!((1_000_000..1_100_000).contains(&last.end_us));
+        let fills = (samples.iter()).filter(|sample| sample.op == Op::Fill);
+        assert!(fills.clone().count() > 0);
+        assert!(fills.clone().all(|fill| fill.outcome == Outcome::Refused));
+
+        let (ended, samples) = replied(slots, 5_000_000, |_, request| match request.op {
+            Op::Get => Some(Outcome::Miss),
+            Op::Fill | Op::Invalidate => None,
+        });
+        assert!(ended.is_ok(), "{slots} slots: {ended:?}");
+        let last = samples.last().unwrap();
+        assert!(last.start_us >= 4_999_000, "{slots} slots: {last:?}");
+        let acked = |sample: &Sample| sample.outcome == Outcome::Acked;
+        assert!(samples.iter().any(acked));
+    }
+}
+
+#[test]
 fn an_outcome_at_once_read_at_the_cut_is_recorded_and_names_the_deadline() {
     for filling in [false, true] {
         let cut = Bounds {
