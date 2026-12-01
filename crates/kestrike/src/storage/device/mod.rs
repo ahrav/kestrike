@@ -99,6 +99,8 @@ mod pool_census_tests;
 mod pool_replay_tests;
 #[cfg(test)]
 mod pool_tests;
+#[cfg(test)]
+mod power_cut_tests;
 mod profile;
 #[cfg(test)]
 mod profile_tests;
@@ -140,6 +142,8 @@ mod table_tests;
 #[cfg(test)]
 mod table_unaligned_tests;
 mod torn_write;
+#[cfg(test)]
+mod write_cache;
 
 pub(crate) use acceptance::attaches_kind;
 pub use acceptance::{

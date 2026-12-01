@@ -174,7 +174,7 @@ const fn undrawn(
 
 /// The committed table: the drawn kinds, then the kinds no generated
 /// profile draws.
-pub(crate) const CAUSES: [Cause; 33] = [
+pub(crate) const CAUSES: [Cause; 34] = [
     drawn_row(
         "loss",
         Device::Link,
@@ -351,22 +351,28 @@ pub(crate) const CAUSES: [Cause; 33] = [
         LYING_SOURCE,
     ),
     undrawn(
+        "power cut",
+        Device::Table("Power cut"),
+        "a power cut ends the device, and the cluster world runs no relaunch over the media a cut leaves; the simulated disk's device cases script each cut",
+        "the `storage::device::power_cut_tests` module; the fault table of the `storage::device::sim` module documentation",
+    ),
+    undrawn(
         "volatile-cache loss",
-        Device::Excluded("Volatile-cache loss"),
-        "outside the simulated device's fault contract; #60 lists it as a gap of the simulated device",
-        "the `storage::device::sim` module documentation; #216, relation to open issues (#60)",
+        Device::Table("Power cut"),
+        LYING,
+        LYING_SOURCE,
     ),
     undrawn(
         "timeout callbacks",
         Device::Excluded("timeout callbacks"),
         "outside the simulated device's fault contract, which holds media faults: a timeout callback is a driver event",
-        "the `fault-kinds` row of `storage::device::fidelity_tests`; the `storage::device::sim` module documentation",
+        "the `fault-kinds` row of `storage::device::fidelity_tests`; the `EXCLUDED` kinds of `storage::device::fidelity_tests`",
     ),
     undrawn(
         "queue-pair failures",
         Device::Excluded("queue-pair failures"),
         "outside the simulated device's fault contract; #60 asks fault profiles to document it as a gap of the simulated device",
-        "the `storage::device::sim` module documentation; #221, relation to open issues (#60) and its fault-kinds row",
+        "the `EXCLUDED` kinds of `storage::device::fidelity_tests`; #221, relation to open issues (#60) and its fault-kinds row",
     ),
 ];
 
@@ -556,6 +562,7 @@ fn each_lying_kind_keeps_its_own_row() {
             "unproduced completion or replayed write",
             Device::Table("Unproduced completion; replayed write"),
         ),
+        ("volatile-cache loss", Device::Table("Power cut")),
     ]);
     let lying: BTreeSet<(&str, Device)> = CAUSES
         .iter()

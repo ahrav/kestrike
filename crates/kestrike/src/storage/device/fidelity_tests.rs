@@ -468,29 +468,15 @@ const DOCUMENTED: [(&str, &str); 4] = [
     ("timeout callbacks", "fault-kinds"),
 ];
 
-/// The end of the module documentation's sentence that lists the kinds
-/// outside the fault contract.
-const OUTSIDE: &str = " lie outside the device's fault contract.";
+const EXCLUDED: [&str; 2] = ["timeout callbacks", "queue-pair failures"];
 
 const HEADER: [&str; 2] = ["| Kind | Symbol | Tag |", "| --- | --- | --- |"];
 
-/// The kinds the device module documentation names.
-struct Kinds<'a> {
-    /// Each fault table row's Kind cell with its Tag cell.
-    table: Vec<(&'a str, &'a str)>,
-    /// Each kind the exclusion sentence lists.
-    excluded: Vec<String>,
-}
-
-/// The kinds the leading module documentation of `source` names: the Kind
-/// cell of each fault table row with its Tag cell, and each kind the one
-/// sentence ending in [`OUTSIDE`] lists. `fault_kinds` splits the list on
-/// `", "` and `" and "`, and the sentence may wrap across documentation
-/// lines. A
-/// missing header, separator or row, a table line outside the three-cell
-/// form, a table line apart from the table, or a second exclusion sentence
-/// is an error.
-fn fault_kinds(source: &str) -> Result<Kinds<'_>, String> {
+/// `fault_kinds` returns a `(Kind, Tag)` pair for each fault table row in
+/// the leading module documentation of `source`. A missing header,
+/// separator or row, a table line outside the three-cell form, or a table
+/// line apart from the table is an error.
+fn fault_kinds(source: &str) -> Result<Vec<(&str, &str)>, String> {
     let lines: Vec<&str> = source
         .lines()
         .map_while(|line| line.strip_prefix("//!"))
@@ -534,47 +520,22 @@ fn fault_kinds(source: &str) -> Result<Kinds<'_>, String> {
             "`{line}` is a table line apart from the fault table"
         ));
     }
-    let prose = lines.join(" ");
-    let mut sentences = prose.match_indices(OUTSIDE);
-    let Some((at, _)) = sentences.next() else {
-        return Err(
-            "the device module documentation excludes no kind from the fault contract".to_owned(),
-        );
-    };
-    if sentences.next().is_some() {
-        return Err("the device module documentation holds two exclusion sentences".to_owned());
-    }
-    let head = &prose[..at];
-    let sentence = head.rsplit_once(". ").map_or(head, |(_, last)| last);
-    let excluded = sentence
-        .split(", ")
-        .flat_map(|part| part.split(" and "))
-        .map(|kind| kind.split_whitespace().collect::<Vec<_>>().join(" "))
-        .collect();
-    Ok(Kinds { table, excluded })
+    Ok(table)
 }
 
-/// `link` checks `causes` and `documented` against the module
-/// documentation in `source` and returns the first failure's text. The
-/// documentation must parse. `Device::Table(kind)` requires `kind` in the
-/// fault table and `Device::Excluded(kind)` requires it in the exclusion
-/// sentence; each kind in `documented` must appear in either, and each id
-/// in `documented` must identify a row of [`DIFFERENCES`]. Each kind of the
-/// fault table needs a `Device::Table(kind)` row in `causes` or a
-/// `(kind, id)` entry in `documented`, and each kind of the exclusion
-/// sentence needs a `Device::Excluded(kind)` row in `causes` whose account
-/// is [`Account::NotDrawn`]. A row marked drawn must name a kind whose Tag
-/// cell begins `Honest`, a row whose reason is [`LYING`] must be a
-/// `Device::Table(kind)` row whose kind's tag mentions lying, and each kind
-/// whose tag mentions lying needs a row whose reason is [`LYING`].
-fn link(causes: &[Cause], documented: &[(&str, &str)], source: &str) -> Result<(), String> {
-    let Kinds { table, excluded } = fault_kinds(source)?;
+fn link(
+    causes: &[Cause],
+    documented: &[(&str, &str)],
+    source: &str,
+    excluded: &[&str],
+) -> Result<(), String> {
+    let table = fault_kinds(source)?;
     let tag_of = |kind: &str| {
         let row = table.iter().find(|&&(named, _)| named == kind);
         row.map(|&(_, tag)| tag)
     };
     let in_table = |kind: &str| tag_of(kind).is_some();
-    let in_sentence = |kind: &str| excluded.iter().any(|named| named == kind);
+    let in_sentence = |kind: &str| excluded.contains(&kind);
     let lying = |tag: &str| tag.to_ascii_lowercase().contains("lying");
     let gives_lying =
         |row: &Cause| matches!(row.account, Account::NotDrawn { reason, .. } if reason == LYING);
@@ -635,7 +596,7 @@ fn link(causes: &[Cause], documented: &[(&str, &str)], source: &str) -> Result<(
             ));
         }
     }
-    for kind in &excluded {
+    for &kind in excluded {
         let by_row = causes.iter().any(|row| {
             matches!(row.device, Device::Excluded(named) if named == kind)
                 && matches!(row.account, Account::NotDrawn { .. })
@@ -651,7 +612,7 @@ fn link(causes: &[Cause], documented: &[(&str, &str)], source: &str) -> Result<(
 
 #[test]
 fn every_device_fault_kind_is_drawn_documented_or_excluded() {
-    if let Err(failure) = link(&CAUSES, &DOCUMENTED, SIM) {
+    if let Err(failure) = link(&CAUSES, &DOCUMENTED, SIM, &EXCLUDED) {
         panic!("{failure}");
     }
 }
@@ -665,17 +626,15 @@ fn naming_other_than(kind: Device) -> Vec<Cause> {
 
 #[test]
 fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
-    let Kinds { table, excluded } = fault_kinds(SIM).expect("the committed documentation parses");
-    assert_eq!(table.len(), 15, "{table:?}");
-    assert_eq!(
-        excluded,
-        [
-            "Volatile-cache loss",
-            "timeout callbacks",
-            "queue-pair failures"
-        ]
+    let table = fault_kinds(SIM).expect("the committed documentation parses");
+    assert_eq!(table.len(), 16, "{table:?}");
+    assert!(
+        table
+            .iter()
+            .any(|&(kind, tag)| kind == "Power cut" && tag.starts_with("Honest")),
+        "{table:?}"
     );
-    let guard = |causes: &[Cause], source: &str| link(causes, &DOCUMENTED, source);
+    let guard = |causes: &[Cause], source: &str| link(causes, &DOCUMENTED, source, &EXCLUDED);
     assert_eq!(
         guard(&naming_other_than(Device::Table("Gray delay")), SIM),
         Err("Gray delay is named by no row".to_owned())
@@ -695,7 +654,7 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
         .filter(|&(kind, _)| kind != "Short count")
         .collect();
     assert_eq!(
-        link(&short, &unlinked, SIM),
+        link(&short, &unlinked, SIM, &EXCLUDED),
         Err("Short count is named by no row".to_owned())
     );
     let mut stray = CAUSES.to_vec();
@@ -755,14 +714,19 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
         Err("queue-pair failures lies outside the fault contract and no row marked not drawn names it".to_owned())
     );
     assert_eq!(
-        link(&CAUSES, &[("Write protect", "short-transfer")], SIM),
+        link(
+            &CAUSES,
+            &[("Write protect", "short-transfer")],
+            SIM,
+            &EXCLUDED
+        ),
         Err(
             "short-transfer: Write protect is no kind the device module documentation names"
                 .to_owned()
         )
     );
     assert_eq!(
-        link(&CAUSES, &[("Short count", "short-count")], SIM),
+        link(&CAUSES, &[("Short count", "short-count")], SIM, &EXCLUDED),
         Err("Short count: short-count is no row of the differences table".to_owned())
     );
     let renamed = SIM.replacen("//! | Gray delay |", "//! | Slow command |", 1);
@@ -770,28 +734,20 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
         guard(&CAUSES, &renamed),
         Err("gray delay: Gray delay is no kind the device module documentation names".to_owned())
     );
-    let narrowed = SIM.replacen("timeout callbacks and queue-pair", "queue-pair", 1);
     assert_eq!(
-        guard(&CAUSES, &narrowed),
+        link(&CAUSES, &DOCUMENTED, SIM, &["queue-pair failures"]),
         Err(
             "timeout callbacks: timeout callbacks is no kind the device module documentation names"
                 .to_owned()
         )
     );
-    let wrapped = SIM.replacen(
-        "callbacks and queue-pair",
-        "callbacks and\n//! queue-pair",
-        1,
-    );
-    assert_ne!(wrapped, SIM);
-    assert_eq!(guard(&CAUSES, &wrapped), Ok(()));
-    let widened = SIM.replacen(
-        "Volatile-cache loss, timeout",
-        "Volatile-cache loss, write\n//! protect, timeout",
-        1,
-    );
     assert_eq!(
-        guard(&CAUSES, &widened),
+        link(
+            &CAUSES,
+            &DOCUMENTED,
+            SIM,
+            &["timeout callbacks", "write protect", "queue-pair failures"]
+        ),
         Err(
             "write protect lies outside the fault contract and no row marked not drawn names it"
                 .to_owned()
@@ -828,15 +784,7 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
                 .to_owned()
         )
     );
-    let twice = SIM.replacen(OUTSIDE, &format!("{OUTSIDE} Power loss{OUTSIDE}"), 1);
-    assert_eq!(
-        guard(&CAUSES, &twice),
-        Err("the device module documentation holds two exclusion sentences".to_owned())
-    );
-    let rowless = format!(
-        "//! {}\n//! {}\n//!\n//! Power loss{OUTSIDE}",
-        HEADER[0], HEADER[1]
-    );
+    let rowless = format!("//! {}\n//! {}\n", HEADER[0], HEADER[1]);
     assert_eq!(
         guard(&CAUSES, &rowless),
         Err("the fault table holds no row".to_owned())
@@ -900,16 +848,11 @@ fn an_unaccounted_device_fault_kind_fails_the_link_guard() {
         guard(&causes, SIM)
     };
     assert_eq!(
-        untagged("volatile-cache loss"),
-        Err("volatile-cache loss gives the lying reason and names no fault table kind".to_owned())
+        untagged("timeout callbacks"),
+        Err("timeout callbacks gives the lying reason and names no fault table kind".to_owned())
     );
     assert_eq!(
         untagged("loss burst"),
         Err("loss burst gives the lying reason and names no fault table kind".to_owned())
-    );
-    let unexcluded = SIM.replacen(OUTSIDE, ".", 1);
-    assert_eq!(
-        guard(&CAUSES, &unexcluded),
-        Err("the device module documentation excludes no kind from the fault contract".to_owned())
     );
 }

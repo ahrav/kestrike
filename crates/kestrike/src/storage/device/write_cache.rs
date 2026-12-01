@@ -1,0 +1,173 @@
+//! The simulated disk journals each uncovered write with its preimage and runs flush steps on device turns.
+//!
+//! A write is covered once a flush step that began after the write executed has ended; until then it is uncovered, posted or not.
+//! The cache numbers writes in execution order. A step covers every write numbered below the write count at the step's start.
+//! Writes leave the journal oldest first. A completed step removes the writes it covers. If an incoming preimage exceeds the remaining space, the cache writes back the oldest entry, making that write durable.
+//! Every write numbered below the durable mark is covered or written back; every later one stands in the journal.
+//! The journal's records and preimage bytes are reserved when the cache is built and stay within the setting's capacity.
+
+use std::collections::VecDeque;
+
+use super::config::SECTOR;
+use super::disk::CommandToken;
+
+/// `Delivery` controls cache reporting and when the device can deliver successful write completions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    /// The facts report the cache; the step that covers a write opens its success completion's delivery gate.
+    Covered,
+    /// The device reports the cache and can deliver successful write completions immediately.
+    Early,
+    /// The device reports the cache as absent and can deliver successful write completions immediately. Flush steps are no-ops.
+    Hidden,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CacheSetting {
+    pub delivery: Delivery,
+    pub journal_bytes: usize,
+    /// `cost` measures a step's duration in device clock units.
+    pub cost: u64,
+}
+
+/// A device uses `REPORTED` when its facts report a cache.
+pub(crate) const REPORTED: CacheSetting = CacheSetting {
+    delivery: Delivery::Covered,
+    journal_bytes: 1 << 20,
+    cost: 0,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Uncovered {
+    pub token: CommandToken,
+    pub ordinal: u64,
+    pub start: usize,
+    pub len: usize,
+    pub qualified: bool,
+    number: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Step {
+    began: u64,
+    covers: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct Cache {
+    setting: CacheSetting,
+    journal: VecDeque<Uncovered>,
+    preimages: VecDeque<u8>,
+    taken: u64,
+    durable: u64,
+    step: Option<Step>,
+}
+
+impl Cache {
+    pub(super) fn new(setting: CacheSetting) -> Self {
+        Self {
+            setting,
+            journal: VecDeque::with_capacity(setting.journal_bytes / SECTOR),
+            preimages: VecDeque::with_capacity(setting.journal_bytes),
+            taken: 0,
+            durable: 0,
+            step: None,
+        }
+    }
+
+    pub(super) fn setting(&self) -> CacheSetting {
+        self.setting
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.journal.is_empty()
+    }
+
+    pub(super) fn is_durable(&self, number: u64) -> bool {
+        number < self.durable
+    }
+
+    pub(super) fn write_back_for(&mut self, len: usize) -> Option<CommandToken> {
+        if self.preimages.len() + len <= self.setting.journal_bytes {
+            return None;
+        }
+        let oldest = self.journal.pop_front()?;
+        self.preimages.drain(..oldest.len);
+        self.durable = self.durable.max(oldest.number + 1);
+        Some(oldest.token)
+    }
+
+    pub(super) fn take(&mut self, mut write: Uncovered, preimage: &[u8]) -> u64 {
+        let number = self.taken;
+        self.taken += 1;
+        if preimage.len() > self.setting.journal_bytes {
+            debug_assert!(self.journal.is_empty());
+            self.durable = number + 1;
+            return number;
+        }
+        debug_assert!(self.preimages.len() + preimage.len() <= self.setting.journal_bytes);
+        write.number = number;
+        self.journal.push_back(write);
+        self.preimages.extend(preimage);
+        number
+    }
+
+    pub(super) fn end_step(&mut self, now: u64) -> bool {
+        let Some(step) = self.step else {
+            return false;
+        };
+        if now.saturating_sub(step.began) < self.setting.cost {
+            return false;
+        }
+        self.step = None;
+        self.durable = self.durable.max(step.covers);
+        while let Some(oldest) = self.journal.front().copied() {
+            if oldest.number >= self.durable {
+                break;
+            }
+            self.journal.pop_front();
+            self.preimages.drain(..oldest.len);
+        }
+        true
+    }
+
+    pub(super) fn begin_step(&mut self, now: u64) -> bool {
+        if self.setting.delivery == Delivery::Hidden || self.step.is_some() || self.is_empty() {
+            return false;
+        }
+        self.step = Some(Step {
+            began: now,
+            covers: self.taken,
+        });
+        true
+    }
+
+    pub(super) fn lose(&mut self) -> Vec<(Uncovered, Vec<u8>)> {
+        self.step = None;
+        let mut lost = Vec::with_capacity(self.journal.len());
+        while let Some(newest) = self.journal.pop_back() {
+            let at = self.preimages.len() - newest.len;
+            lost.push((newest, self.preimages.drain(at..).collect()));
+        }
+        lost
+    }
+}
+
+impl Uncovered {
+    pub(super) fn new(
+        token: CommandToken,
+        ordinal: u64,
+        start: usize,
+        len: usize,
+        qualified: bool,
+    ) -> Self {
+        Self {
+            token,
+            ordinal,
+            start,
+            len,
+            qualified,
+            number: 0,
+        }
+    }
+}
