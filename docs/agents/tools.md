@@ -252,9 +252,8 @@ edits each caller's command text. The same change removes each row of
 ## Rules held twice
 
 Each row names a Rust module and a file that stays in the tree: a Python file, a lane script, the
-launcher or, in the last row, a Rust module of another crate. The two hold the same rules and no check
-reads both files, so an editor of one reads the other; the last row's pair is held by the two tests it
-names.
+launcher or a Rust module of another crate. The two hold the same rules. A row whose pair a test holds
+names that test; of every other row no check reads both files, so an editor of one reads the other.
 Where an edit changes a rule a row lists, change both files in one pull request and show that they agree
 on recorded inputs, or port the second file and remove its rows. A second file stays while it stands in
 the tree, and a port's own script is listed until the change that deletes it.
