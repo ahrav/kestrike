@@ -744,7 +744,12 @@ fn a_limit_at_a_commanded_attach_reading_or_inside_the_refill_is_named_limit() {
     let (_, _, cut) = form(watch.ran.samples.text());
     assert_eq!(names(&cut), PHASES);
     assert!(cut[4].end_us.is_none() && !watch.ran.samples.whole());
-    assert!(cut[4].rows.len() < 8);
+    let ended: Vec<Row> = (refill.rows.iter())
+        .filter(|row| row.end_us <= inside)
+        .cloned()
+        .collect();
+    assert!(!ended.is_empty() && ended.len() < refill.rows.len());
+    assert_eq!(cut[4].rows, ended);
     assert_eq!(watch.starts, watch.stops);
 }
 
