@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Judged, Stepped, UNREAD, attach, concluded, exit_status, limits, moved, step,
+    CHANGED, Judged, Sink, Stepped, UNREAD, attach, concluded, exit_status, limits, moved, step,
+    writable,
 };
 use super::bound::{Recorded, names_mappings, recorded};
 use crate::bind::{DeviceKind, Host, NvmeBinding, format_pci};
@@ -51,6 +52,12 @@ impl std::io::Write for Watched {
     }
 }
 
+impl Sink for Watched {
+    fn ready(&mut self, _: Duration) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
 struct Ran {
     first_line: String,
     judged: Judged,
@@ -71,7 +78,7 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
     names
 }
 
-fn run(row: usize, live: Live, bdf: &str, out: &mut dyn std::io::Write) -> Ran {
+fn run(row: usize, live: Live, bdf: &str, out: &mut dyn Sink) -> Ran {
     let setup = recorded_attach(row, live, bdf);
     let mappings = setup.lock.mappings().unwrap();
     let file = mappings.nvme.clone().unwrap();
@@ -424,6 +431,12 @@ impl std::io::Write for Closed {
     }
 }
 
+impl Sink for Closed {
+    fn ready(&mut self, _: Duration) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
 struct Unflushed(Vec<u8>);
 
 impl std::io::Write for Unflushed {
@@ -434,6 +447,12 @@ impl std::io::Write for Unflushed {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Err(std::io::ErrorKind::StorageFull.into())
+    }
+}
+
+impl Sink for Unflushed {
+    fn ready(&mut self, _: Duration) -> std::io::Result<bool> {
+        Ok(true)
     }
 }
 
@@ -581,6 +600,12 @@ impl std::io::Write for Shared {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+impl Sink for Shared {
+    fn ready(&mut self, _: Duration) -> std::io::Result<bool> {
+        Ok(true)
     }
 }
 
@@ -736,6 +761,12 @@ fn bound(nvme: &NvmeBinding) -> String {
         nvme.sector_size,
         nvme.capacity
     )
+}
+
+impl Sink for Vec<u8> {
+    fn ready(&mut self, _: Duration) -> std::io::Result<bool> {
+        Ok(true)
+    }
 }
 
 fn stepping(
@@ -1409,4 +1440,124 @@ fn the_mode_s_reservation_limits_are_two_registrants_and_two_commands() {
         limits,
         crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap()
     );
+}
+
+#[derive(Default)]
+struct Stalled {
+    waits: Vec<Duration>,
+    written: usize,
+}
+
+impl std::io::Write for Stalled {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.written += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Sink for Stalled {
+    fn ready(&mut self, patience: Duration) -> std::io::Result<bool> {
+        self.waits.push(patience);
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_standard_output_with_no_room_within_the_bound_is_an_output_error_and_the_driver_still_stops() {
+    child(
+        "a_standard_output_with_no_room_within_the_bound_is_an_output_error_and_the_driver_still_stops",
+        || {
+            let refusal = Err("standard output: no room for a write within 30s".to_owned());
+            let mut out = Stalled::default();
+            let attached = run(0, Live::Recorded, "0000:5c:1b.1", &mut out);
+            assert_eq!(attached.printed, refusal);
+            assert_eq!((out.written, out.waits), (0, vec![SMOKE.patience]));
+            assert_eq!(
+                (attached.judged, attached.stopped),
+                (Judged::Accepted, true)
+            );
+            assert_eq!(
+                attached.calls.last(),
+                Some(&Call::Detach),
+                "{:?}",
+                attached.calls
+            );
+            let mut out = Stalled::default();
+            let unsupplied = run(1, Live::Recorded, "0000:5c:1b.2", &mut out);
+            assert_eq!(unsupplied.printed, refusal);
+            assert_eq!((out.written, out.waits), (0, vec![SMOKE.patience]));
+            assert_eq!(
+                (unsupplied.judged, unsupplied.stopped),
+                (Judged::Refused, false)
+            );
+            assert_eq!(
+                unsupplied.calls.last(),
+                Some(&Call::Detach),
+                "{:?}",
+                unsupplied.calls
+            );
+            let setup = recorded_attach(0, Live::DetachRefused, "0000:5c:1b.3");
+            let mappings = setup.lock.mappings().unwrap();
+            let provenance = Provenance {
+                instance: &mappings.instance,
+                boot: &mappings.boot,
+            };
+            let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+            let (registration, _) = registration_tests::registered_counted(&env, &arena);
+            let mut out = Stalled::default();
+            let stepped = step::<Scripted>(
+                setup.host(),
+                &setup.lock,
+                registration,
+                provenance,
+                mappings.nvme.as_ref().unwrap(),
+                limits().unwrap(),
+                &mut out,
+            );
+            assert_eq!(
+                stepped.err(),
+                Some(
+                    "standard output: no room for a write within 30s; the controller stayed attached"
+                        .to_owned()
+                )
+            );
+            assert_eq!(out.written, 0);
+            assert_eq!(calls().last(), Some(&Call::Detach));
+        },
+    );
+}
+
+#[test]
+fn a_descriptor_with_no_room_reads_unready_at_the_bound_and_ready_once_it_drains() {
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::AsFd as _;
+    let (mut near, mut far) = std::os::unix::net::UnixStream::pair().unwrap();
+    assert_eq!(writable(near.as_fd(), Duration::ZERO).ok(), Some(true));
+    near.set_nonblocking(true).unwrap();
+    let mut filled = 0;
+    loop {
+        match near.write(&[0; 4096]) {
+            Ok(taken) => filled += taken,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("fill: {error}"),
+        }
+    }
+    let bound = Duration::from_millis(50);
+    let waiting = Instant::now();
+    assert_eq!(writable(near.as_fd(), bound).ok(), Some(false));
+    let waited = waiting.elapsed();
+    assert!(
+        waited >= bound && waited < Duration::from_secs(20),
+        "{waited:?}"
+    );
+    let mut drained = vec![0; filled];
+    far.read_exact(&mut drained).unwrap();
+    assert_eq!(writable(near.as_fd(), bound).ok(), Some(true));
+    near.write_all(&[0; 4096]).unwrap();
+    drop(far);
+    assert_eq!(writable(near.as_fd(), bound).ok(), Some(true));
 }
