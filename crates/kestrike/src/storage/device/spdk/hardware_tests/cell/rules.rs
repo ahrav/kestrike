@@ -73,7 +73,8 @@ impl Opening {
         let owner_file = object.get("owner_file")?.as_bool()?;
         let fallback = match object.get("fallback")? {
             serde_json::Value::Null => false,
-            value => value.as_str()? == "harness" || return None,
+            value if value.as_str() == Some("harness") => true,
+            _ => return None,
         };
         let loaded = match open {
             Opened::Warm => owner_file && !fallback,
