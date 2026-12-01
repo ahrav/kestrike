@@ -468,6 +468,31 @@ pub(crate) fn fill(
     Ok(())
 }
 
+/// Where `peer` holds a former owner, one whose session is below `open`'s, `successor_pattern` bases the pattern
+/// one version above the highest version of the former's ledger, so every act of the successor stands above it as
+/// rule 6 requires.
+pub(crate) fn successor_pattern(
+    pattern: Pattern,
+    open: &Opening,
+    peer: Option<(&Opening, &Ledger)>,
+) -> Result<Pattern, String> {
+    let former = peer.filter(|(peer, _)| {
+        peer.session
+            .zip(open.session)
+            .is_some_and(|(peer, own)| peer < own)
+    });
+    let highest = former.and_then(|(_, ledger)| ledger.lines.iter().map(|line| line.version).max());
+    match highest {
+        None => Ok(pattern),
+        Some(highest) => {
+            let base = highest
+                .checked_add(1)
+                .ok_or("the peer's highest version leaves no base")?;
+            pattern.starting_at(base)
+        }
+    }
+}
+
 pub(crate) struct Scene<'c> {
     pub(crate) pattern: &'c Pattern,
     pub(crate) open: &'c Opening,

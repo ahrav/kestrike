@@ -1892,3 +1892,48 @@ fn a_record_of_another_length_reaches_check_as_a_hit_that_fails_rule_1() {
         );
     }
 }
+
+#[test]
+fn a_successor_filled_on_the_pattern_above_its_former_passes_rule_6s_version_clause() {
+    use super::exercise::successor_pattern;
+    use super::rules::{Answer, Boundary, Case, Six};
+    let former = Cycle::new();
+    let (first, second) = (arena(), arena());
+    let (mut old, mut new) = (rig(&first), rig(&second));
+    new.attempts = 40;
+    let before = former.filled(&mut old, End::Clean);
+    let (theirs, _) = former.ledger();
+    let successor = Cycle::new();
+    let (after, based) = successor.tenure(&mut new, End::Clean, |call| {
+        let dir = successor.dir();
+        let last = last_start(dir).unwrap();
+        let (noted, _) = opening(dir, last, &successor.base).unwrap().unwrap();
+        let based = successor_pattern(pattern(), &noted, Some((&before, &theirs))).unwrap();
+        let header = header(&successor.base);
+        fill(call.unwrap(), dir, &header, &based).unwrap();
+        based
+    });
+    assert!(after.session > before.session);
+    let (own, _) = successor.ledger();
+    let answers = vec![Answer::Miss; KEYS as usize];
+    let case = Case {
+        pattern: &based,
+        ledger: &own,
+        open: &after,
+        clean: true,
+        answers: &answers,
+        event: Event::Successor,
+        peer: Some((&before, &theirs)),
+        boundary: Some(Boundary {
+            last_seq: theirs.lines.last().map(|line| line.seq),
+            replies: &[],
+        }),
+    };
+    let judged = case.successor().unwrap();
+    assert_ne!(judged, Err(Six::Version), "{judged:?}");
+    assert_eq!(
+        successor_pattern(pattern(), &before, Some((&after, &own))).unwrap(),
+        pattern(),
+        "a peer of the higher session leaves the pattern as it is"
+    );
+}
