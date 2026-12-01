@@ -144,15 +144,48 @@ fn a_row_of_another_operation_version_or_offset_is_refused() {
 }
 
 #[test]
-fn a_header_reads_in_the_generator_spelling_of_control_characters() {
+fn a_header_holds_its_kind_and_its_digest_to_the_workload_s_forms() {
     let rest = TAPE.split_once('\n').unwrap().1;
-    let header = |kind: &str| {
-        format!("{{\"form\":1,\"kind\":\"{kind}\",\"seed\":7,\"workload_sha256\":\"ab\"}}\n{rest}")
+    let digest = "0123456789abcdef".repeat(4);
+    let header = |kind: &str, digest: &str| {
+        format!(
+            "{{\"form\":1,\"kind\":\"{kind}\",\"seed\":7,\"workload_sha256\":\"{digest}\"}}\n{rest}"
+        )
     };
-    let spelled = "a\\u0009\\u000a\\u0001\\u000d\\u0008\\u000c\\\"\\\\n";
-    let tape = Tape::parse(&header(spelled)).unwrap();
-    assert_eq!(tape.header().kind, "a\t\n\u{1}\r\u{8}\u{c}\"\\n");
-    assert_eq!(refusal(&header("a\\t")), "line 1: the tape's header");
+    let longest = "a-1".repeat(10) + "zz";
+    for kind in ["a", "made-warm", "0-9", longest.as_str()] {
+        let tape = Tape::parse(&header(kind, &digest)).unwrap();
+        assert_eq!((tape.header().kind.as_str(), tape.header().seed), (kind, 7));
+        assert_eq!(tape.header().workload_sha256, digest);
+    }
+    let long = longest.clone() + "z";
+    let spelled = "a\\u0009";
+    for kind in [
+        "",
+        long.as_str(),
+        "Made",
+        "a b",
+        "a_b",
+        "a\\t",
+        spelled,
+        "\u{e9}",
+    ] {
+        let refused = refusal(&header(kind, &digest));
+        assert_eq!(refused, "line 1: the tape's header", "{kind:?}");
+    }
+    let upper = digest.to_uppercase();
+    let other = digest.replacen('0', "g", 1);
+    for digest in [
+        "ab",
+        &digest[1..],
+        &format!("{digest}0"),
+        &upper,
+        &other,
+        "",
+    ] {
+        let refused = refusal(&header("made", digest));
+        assert_eq!(refused, "line 1: the tape's header", "{digest:?}");
+    }
 }
 
 #[test]

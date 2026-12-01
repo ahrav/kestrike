@@ -6,6 +6,7 @@ use super::ops::{Op, Request};
 use super::timed::Row;
 
 pub(crate) const TAPE_FORM: u64 = 1;
+const KIND_LIMIT: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Header {
@@ -15,6 +16,15 @@ pub(crate) struct Header {
 }
 
 impl Header {
+    fn formed(&self) -> bool {
+        let named = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
+        let hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        (1..=KIND_LIMIT).contains(&self.kind.len())
+            && self.kind.bytes().all(named)
+            && self.workload_sha256.len() == 64
+            && self.workload_sha256.bytes().all(hex)
+    }
+
     fn line(&self) -> String {
         format!(
             "{{\"form\":{TAPE_FORM},\"kind\":{},\"seed\":{},\"workload_sha256\":{}}}",
@@ -170,7 +180,7 @@ impl Tape {
                     workload_sha256: text(&value, "workload_sha256")?,
                 })
             })
-            .filter(|header| header.line() == first)
+            .filter(|header| header.line() == first && header.formed())
             .ok_or("line 1: the tape's header")?;
         let (load, _) = section(&mut lines, Section::Load)?;
         let (open, rate) = section(&mut lines, Section::Open)?;
