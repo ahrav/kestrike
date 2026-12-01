@@ -7,9 +7,9 @@ use super::binding::{Binder, Host, Manifest, OwnerLock};
 use super::channel::{Call, Remote, SOCKET};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, reported, unbound};
 use super::exercise::{
-    Ended, Exercise, Scene, USAGE, clean, end_record, end_status, in_host_time, last_start,
-    open_record, opening, record_name, serial_held, serve, start_reading, start_record, started,
-    successor_pattern,
+    Ended, Exercise, Scene, USAGE, clean, end_record, end_status, identity_serial, in_host_time,
+    last_start, open_record, opening, record_name, serial_held, serve, start_reading, start_record,
+    started, successor_pattern,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
@@ -727,21 +727,30 @@ fn start_command(var: Var<'_>) -> i32 {
 }
 
 fn stop_command(var: Var<'_>) -> i32 {
-    let read = Reader(var).base().and_then(|base| {
-        ruled(&base)?;
-        let serial = serial_held(&base.state, &base)?;
-        Ok((base, serial))
-    });
-    let (base, serial) = match read {
-        Ok(read) => read,
+    let base = match Reader(var)
+        .base()
+        .and_then(|base| ruled(&base).map(|()| base))
+    {
+        Ok(base) => base,
         Err(reason) => return usage(&reason),
     };
-    let base = &base;
     let mut units = Systemd::new(base.limit_s);
-    let stopped = stopped(base, &mut units, &mut clock_us, |limit| {
-        released(base, &serial, limit)
-    });
-    match stopped {
+    stop_run(&base, &mut units, &mut clock_us, |serial, limit| {
+        released(&base, serial, limit)
+    })
+}
+
+pub(crate) fn stop_run(
+    base: &Base,
+    units: &mut dyn Units,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    release: impl FnOnce(&str, u64) -> bool,
+) -> i32 {
+    let serial = match identity_serial(&base.state, base) {
+        Ok(serial) => serial,
+        Err(reason) => return usage(&reason),
+    };
+    match stopped(base, units, clock, |limit| release(&serial, limit)) {
         Ok(exit) => custody_exit(exit, &base.state, boot_id().as_deref(), no_iommu_allowed()),
         Err(error) => failed(&error),
     }

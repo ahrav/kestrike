@@ -146,7 +146,7 @@ impl Exercise {
 
 /// `serial_held` returns the identity record's serial only if the record matches `base` and a mappings record
 /// in `dir`, if present, names the same NVMe serial.
-pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
+pub(crate) fn identity_serial(dir: &Path, base: &Base) -> Result<String, String> {
     let text = state::read(dir, super::record::IDENTITY)
         .map_err(|error| format!("the identity record: {:?}", error.kind()))?
         .ok_or("the state directory holds no identity record")?;
@@ -158,6 +158,11 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
     if super::record::identity(base, serial, namespace) != text {
         return Err("the state directory is of another run, cycle, size or device".to_owned());
     }
+    Ok(serial.to_owned())
+}
+
+pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
+    let serial = identity_serial(dir, base)?;
     match Mappings::read_regular(&mappings_path(dir)) {
         Err(MappingsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("the mappings record: {error:?}")),
@@ -168,7 +173,7 @@ pub(crate) fn serial_held(dir: &Path, base: &Base) -> Result<String, String> {
                 .is_some_and(|nvme| nvme.serial == serial) => {}
         Ok(_) => return Err("the mappings record names another device".to_owned()),
     }
-    Ok(serial.to_owned())
+    Ok(serial)
 }
 
 pub(crate) fn record_name(kind: &str, ordinal: u64) -> String {

@@ -13,7 +13,7 @@ use super::commands::{
     LIFECYCLE, Seen, Settle, admitted_start, answering, blank, ceased, checked, custody_exit,
     custody_held, entered, filled, lifecycle, mark_cleared, patterned, peer, prelaunch,
     prepared_by, refused_cleared, released_by, remote, ruled_by, settle_of, settle_step,
-    settled_by, stated, stopped, took_record, unit_env, within_state,
+    settled_by, stated, stop_run, stopped, took_record, unit_env, within_state,
 };
 use super::exercise::{Exercise, end_record, open_record, record_name, start_record};
 use super::exercise_tests::base;
@@ -623,6 +623,36 @@ fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
     assert!(matches!(step, Settle::Refuse(_)), "{step:?}");
     assert_eq!(exit, Ok(1));
     assert!(out.contains(r#""kernel_read":"ok""#), "{out}");
+}
+
+#[test]
+fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let namespace = base
+        .device
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let line = super::record::identity(&base, "vol-held", &namespace);
+    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+    std::fs::write(dir.join("mappings"), b"{").unwrap();
+    let mut units = Fake {
+        live: vec!["made-run-1-4-1".to_owned()],
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let mut asked = None;
+    let release = |serial: &str, _| {
+        asked = Some(serial.to_owned());
+        false
+    };
+    let exit = stop_run(&base, &mut units, &mut counting(), release);
+    assert_eq!(exit, 1);
+    assert_eq!(units.stopped, ["made-run-1-4-1"]);
+    assert_eq!(asked.as_deref(), Some("vol-held"));
 }
 
 #[test]
