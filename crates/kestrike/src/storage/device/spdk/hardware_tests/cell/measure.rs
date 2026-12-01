@@ -12,7 +12,7 @@ use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved
 pub(crate) use super::binding::{cleared, stale_step};
 use super::device::{Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, unbound};
 use super::inputs::{Inputs, USAGE, Workload};
-use super::owner::{Refused, keep_store, recover_store, settle_store, store_absent};
+use super::owner::{Refused, Shape, keep_store, recover_store, settle_store, store_absent};
 use super::phases::{Plan, Ran, five_phases};
 use super::record::{Binding, Ended, Provenance, Released, ended, identity};
 use super::samples::Samples;
@@ -567,53 +567,60 @@ pub(crate) fn advanced(mut draw: impl FnMut() -> Option<u64>, last: u64, tries: 
     false
 }
 
-fn tenures(
-    inputs: &Inputs,
-    binding: &Recorded,
-    plan: &Plan,
-    tape: &Tape,
+pub(crate) struct Tenures<'t> {
+    pub(crate) state: &'t Path,
+    pub(crate) binding: &'t Recorded,
+    pub(crate) shape: &'t Shape,
+    pub(crate) limit_us: u64,
+    pub(crate) sessions: usize,
+    pub(crate) boot: &'t str,
+}
+
+pub(crate) fn tenures<T>(
+    of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
-    boot: &str,
     custody: &mut Option<OwnerLock>,
-) -> Result<(Ran, Stopped), String> {
-    if !clock_us().is_some_and(|now| now < plan.limit_us) {
+    run: impl FnOnce(&mut Spdk<'_, '_>) -> T,
+    last: impl FnOnce(&T) -> Option<u64>,
+) -> Result<(T, Stopped), String> {
+    if !inside(clock_us(), of.limit_us) {
         return Err("the limit passed ahead of the first tenure".to_owned());
     }
-    let (lock, env) = bound(&inputs.state, binding).map_err(|refused| refused.code)?;
+    let (lock, env) = bound(of.state, of.binding).map_err(|refused| refused.code)?;
     let early = no_iommu_allowed();
-    if let Err(why) = custody_begun(&inputs.state, boot, early) {
+    if let Err(why) = custody_begun(of.state, of.boot, early) {
         return Err(match unbound(env) {
             Ok(()) => why,
             Err(unfinished) => format!("{why}; {unfinished}"),
         });
     }
-    let ended = driven(inputs, binding, (plan, tape), io, (lock, env), custody);
-    custody_ended(&inputs.state, boot, early, ended)
+    let ended = driven(of, io, (lock, env), custody, run, last);
+    custody_ended(of.state, of.boot, early, ended)
 }
 
-fn driven(
-    inputs: &Inputs,
-    binding: &Recorded,
-    (plan, tape): (&Plan, &Tape),
+fn driven<T>(
+    of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
     (mut lock, env): (OwnerLock, Environment),
     custody: &mut Option<OwnerLock>,
-) -> Result<(Ran, Stopped), String> {
+    run: impl FnOnce(&mut Spdk<'_, '_>) -> T,
+    last: impl FnOnce(&T) -> Option<u64>,
+) -> Result<(T, Stopped), String> {
     // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
     let aside = std::cell::Cell::new(false);
-    let sessions = recover_store(&inputs.state)
+    let sessions = recover_store(of.state)
         .map_err(|cut| cut.what)
         .and_then(|()| {
             redrawn(
-                || authorities(&mut lock, 2 * OPENS),
+                || authorities(&mut lock, of.sessions),
                 || {
-                    let kept = keep_store(&inputs.state).map_err(|cut| cut.what);
+                    let kept = keep_store(of.state).map_err(|cut| cut.what);
                     kept.map(|()| aside.set(true))
                 },
             )
         });
     let unzeroed = |what: String, env: Environment| {
-        let what = match settle_store(&inputs.state, aside.get(), false) {
+        let what = match settle_store(of.state, aside.get(), false) {
             Ok(()) => what,
             Err(kept) => format!("{what}; {}", kept.what),
         };
@@ -626,7 +633,7 @@ fn driven(
         Ok(authorities) => authorities,
         Err(what) => return Err(unzeroed(what, env)),
     };
-    let arena = match arena(&plan.shape, TestPlatform::linux()) {
+    let arena = match arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
         Err(refused) => return Err(unzeroed(refused.code, env)),
     };
@@ -638,18 +645,18 @@ fn driven(
         arena: &arena,
         registration: None,
         authorities,
-        serial: binding.serial().to_owned(),
-        bytes: plan.shape.bytes,
+        serial: of.binding.serial().to_owned(),
+        bytes: of.shape.bytes,
         unstopped: false,
         io: None,
     };
-    let ran = five_phases(&mut rig, &inputs.state, plan, tape, clock_us);
+    let ran = run(&mut rig);
     *io = rig.io.take();
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
-    let kept = store_absent(&inputs.state)
-        .and_then(|zeroed| settle_store(&inputs.state, aside.get(), zeroed));
+    let kept = store_absent(of.state)
+        .and_then(|zeroed| settle_store(of.state, aside.get(), zeroed));
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
         std::mem::forget((env, arena));
@@ -663,10 +670,10 @@ fn driven(
             }),
         ));
     }
-    let last = ran.opens.iter().filter_map(|open| open.session).max();
+    let last = last(&ran);
     let behind = last.is_some_and(|last| {
         let tries = usize::try_from(last).map_or(usize::MAX, |last| last.saturating_add(2));
-        let timely = || clock_us().filter(|now| *now < plan.limit_us);
+        let timely = || clock_us().filter(|now| inside(Some(*now), of.limit_us));
         !advanced(|| timely().and_then(|_| drawn(&mut lock)), last, tries)
     });
     let stopped = match (finish(env, arena), kept) {
@@ -1177,16 +1184,18 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
             let tape = tape.and_then(|tape| unchanged(&tools, &tools_sha256).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
-                let io = &mut provenance.io;
-                tenures(
-                    &inputs,
-                    &binding,
-                    &plan,
-                    tape,
-                    io,
-                    &device.boot,
-                    &mut custody,
-                )
+                let of = Tenures {
+                    state: &inputs.state,
+                    binding: &binding,
+                    shape: &plan.shape,
+                    limit_us: plan.limit_us,
+                    sessions: 2 * OPENS,
+                    boot: &device.boot,
+                };
+                let run =
+                    |rig: &mut Spdk<'_, '_>| five_phases(rig, &inputs.state, &plan, tape, clock_us);
+                let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
+                tenures(&of, &mut provenance.io, &mut custody, run, last)
             });
             concluded(ran, || {
                 release(&device.serial, Some(&binding), &binder, limit_us)
