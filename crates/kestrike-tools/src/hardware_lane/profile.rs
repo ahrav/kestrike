@@ -7,9 +7,10 @@
 //! members. Where Python raises on a value that [`judge_profile`] reads, the judgment returns a [`Text`]
 //! fault that names the member
 //! read and, for a value of the wrong kind, the kind found there; the faults of the rules it calls pass
-//! through whole.
+//! through whole. The one exception is a summary text whose parse refuses a line ahead of the line where
+//! Python raises: the role's first evidence defect is then a reason.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use super::defects::recorded_defects;
@@ -130,8 +131,9 @@ fn grouped<'a>(
 
 /// For role `name` and its single `section`, `judged_role` appends to `reasons`: one reason for an absent
 /// or unequal `manifest_sha256`, then the first that holds of: a `credited` other than `true` or a
-/// `first_failure` other than null; recorded cases whose ids and counts differ from the declared ones,
-/// or a recorded case whose `listed`, `ignored` and count differ; a `dirty` other than `false`; stray
+/// `first_failure` other than null; a list of each recorded case's id and count unequal to the declared
+/// list of ids and expected counts, in length or at any place, or a recorded case whose `listed`,
+/// `ignored` and count are not all equal; a `dirty` other than `false`; stray
 /// untracked files; and the first defect of [`recorded_defects`]. The count of every recorded case is
 /// its `listed` where the declaration holds `kill`, with any value, and every recorded case holds a
 /// truthy `killed` and an `exit` equal to -9; otherwise the count is its `executed`.
@@ -189,7 +191,9 @@ fn judged_role(
         && ran
             .iter()
             .zip(&expected)
-            .all(|((id, counted), (wanted, declared))| same(id, wanted) && same(counted, declared));
+            .all(|((id, ran_count), (wanted, wanted_count))| {
+                same(id, wanted) && same(ran_count, wanted_count)
+            });
     let first_failure = got(section, "first_failure");
     if !matches!(section.get("credited"), Some(Value::Bool(true)))
         || !matches!(first_failure, Value::Null)
@@ -241,45 +245,76 @@ fn differ<'a, T: PartialEq>(sections: &[&'a Object], read: impl Fn(&'a Object) -
 /// `shares_one_evidence` holds where every recorded case of `sections` holds an `evidence` object
 /// whose `sha256` is one value that is not null, and at least one case stands.
 fn shares_one_evidence(sections: &[&Object]) -> Result<bool, Text> {
-    let mut digests = Vec::new();
+    let mut first: Option<Option<&Value>> = None;
+    let mut shared = true;
     for section in sections {
         for case in recorded_cases(section)? {
-            digests.push(match case.get("evidence") {
+            let digest = match case.get("evidence") {
                 Some(Value::Object(evidence)) => evidence.get("sha256"),
                 _ => None,
-            });
+            };
+            if let Some(digest @ (Value::Array(_) | Value::Object(_))) = digest {
+                return Err(shaped(
+                    "a recorded case's evidence `sha256`",
+                    &Fault::Hashed(kind(digest)),
+                ));
+            }
+            match first {
+                None => first = Some(digest),
+                Some(first) => {
+                    shared = shared
+                        && first
+                            .zip(digest)
+                            .is_some_and(|(first, digest)| same(first, digest));
+                }
+            }
         }
     }
-    for digest in digests.iter().flatten() {
-        if matches!(digest, Value::Array(_) | Value::Object(_)) {
+    Ok(shared && matches!(first, Some(Some(first)) if !matches!(first, Value::Null)))
+}
+
+/// `split` holds where the `field` values of `sections`, an absent one as null, differ by [`same`].
+fn split(sections: &[&Object], field: &str) -> Result<bool, Text> {
+    let mut first = None;
+    let mut split = false;
+    for section in sections {
+        let value = got(section, field);
+        if matches!(value, Value::Array(_) | Value::Object(_)) {
             return Err(shaped(
-                "a recorded case's evidence `sha256`",
-                &Fault::Hashed(kind(digest)),
+                &format!("a section's `{field}`"),
+                &Fault::Hashed(kind(value)),
             ));
         }
+        match first {
+            None => first = Some(value),
+            Some(first) => split = split || !same(first, value),
+        }
     }
-    Ok(match digests.split_first() {
-        Some((Some(first), rest)) if !matches!(first, Value::Null) => rest
-            .iter()
-            .all(|digest| digest.is_some_and(|digest| same(first, digest))),
-        _ => false,
-    })
+    Ok(split)
 }
 
 /// `other_revisions` returns the reason for `sections` whose distinct `revision` values, an absent one
 /// as null, are other than `revision` alone: each written by [`str_of`], sorted by code point.
 fn other_revisions(sections: &[&Object], revision: &Text) -> Option<Text> {
-    let mut revisions: Vec<&Value> = Vec::new();
+    let mut texts: BTreeSet<&Text> = BTreeSet::new();
+    let mut others: Vec<&Value> = Vec::new();
     for section in sections {
-        let recorded = got(section, "revision");
-        if !revisions.iter().any(|kept| same(kept, recorded)) {
-            revisions.push(recorded);
+        match got(section, "revision") {
+            Value::String(recorded) => {
+                texts.insert(recorded);
+            }
+            recorded => {
+                if !others.iter().any(|kept| same(kept, recorded)) {
+                    others.push(recorded);
+                }
+            }
         }
     }
-    if matches!(revisions.as_slice(), [only] if is_text(only, revision)) {
+    if others.is_empty() && texts.len() == 1 && texts.contains(revision) {
         return None;
     }
-    let mut named: Vec<Text> = revisions.into_iter().map(str_of).collect();
+    let mut named: Vec<Text> = texts.into_iter().cloned().collect();
+    named.extend(others.into_iter().map(str_of));
     named.sort();
     let named = Value::Array(named.into_iter().map(Value::String).collect());
     Some(text!(
@@ -294,22 +329,25 @@ fn other_revisions(sections: &[&Object], revision: &Text) -> Option<Text> {
 /// `platforms` and `manifest_sha256`. An empty list means the profile earns credit. Supplying `revision`
 /// requires the sections of the roles with one receipt, where any stands, to record that revision alone.
 ///
-/// The caller passes `platforms` and `profile` from one manifest that [`super::check_manifest`]
-/// accepts, each value nested at most [`json::MAX_DEPTH`] deep, and as `manifest_sha256` the SHA-256
-/// of the bytes that manifest was parsed from. `judge_profile` compares each section's recorded
-/// `manifest_sha256` with the caller-supplied digest.
+/// The caller passes as `profile` the member `profile_name` of the `profiles` of one manifest that
+/// [`super::check_manifest`] accepts, as `platforms` that manifest's `platforms`, and as `manifest_sha256`
+/// the SHA-256 of the bytes that manifest was parsed from. `platforms`, `profile` and each receipt are
+/// nested at most [`json::MAX_DEPTH`] deep. `judge_profile` compares the recorded `manifest_sha256` of
+/// the section of each declared role with one receipt with the caller-supplied digest.
 ///
 /// The reasons come in this order: one for each receipt outside the profile, in `receipts` order; one for
 /// each undeclared role named by a section, in the order the roles first appear; for each declared role
-/// in profile order, either its receipt count (if other than one) or that role's own reasons; the
-/// reasons of [`judge_order`] over the sections of the roles with one receipt, in the order the roles
+/// in profile order, its receipt count where it has other than one receipt, and otherwise one reason for
+/// an absent or unequal `manifest_sha256`, then the first that holds of an uncredited section, other
+/// cases or counts than declared, a modified tree, stray untracked files and the first evidence defect;
+/// the reasons of [`judge_order`] over the sections of the roles with one receipt, in the order the roles
 /// first appear; then, over those sections, declared or not: under a truthy `evidence`, one reason if
 /// there are no recorded cases or any recorded case lacks a non-null evidence digest equal to the
 /// others'; one reason each for more than one platform row, `episode` and `revision`; one where
 /// `revision` is supplied and any section's recorded value differs from `revision`; one each for more
-/// than one toolchain and build environment, compared with object keys sorted, and for more than one
-/// dependency list, compared with object keys in document order; then the reasons of
-/// [`unmatched_acknowledgements`].
+/// than one toolchain, dependency list and build environment, where the toolchain and the build
+/// environment compare with object keys sorted and the dependency list with object keys in document
+/// order; then the reasons of [`unmatched_acknowledgements`].
 ///
 /// # Errors
 ///
@@ -319,10 +357,10 @@ fn other_revisions(sections: &[&Object], revision: &Text) -> Option<Text> {
 /// profile, or `roles` absent or no object; for a declared role with one receipt, a non-object
 /// declaration, `cases` absent or of a kind with no items, a non-object declared case or one without
 /// `id` or `expected`, and recorded `cases` of a kind with no items or containing a non-object; in the
-/// section of a role with one receipt, declared or not: under a truthy `evidence`, an evidence digest
-/// that is an array or an object, and an `episode` or a `revision`
-/// that is an array or an object; and each fault of [`stray_untracked`], [`recorded_defects`],
-/// [`judge_order`] and [`unmatched_acknowledgements`].
+/// section of a role with one receipt, declared or not: an `episode` or a `revision` that is an array or
+/// an object, and under a truthy `evidence` an evidence digest that is an array or an object; and each
+/// fault of [`stray_untracked`], [`recorded_defects`], [`judge_order`] and
+/// [`unmatched_acknowledgements`].
 pub fn judge_profile(
     platforms: &Value,
     profile_name: &Text,
@@ -336,16 +374,21 @@ pub fn judge_profile(
     let profile = shape::object(profile).map_err(|fault| shaped("the profile", &fault))?;
     let roles = shape::object(member(profile, "the profile", "roles")?)
         .map_err(|fault| shaped("the profile's `roles`", &fault))?;
-    for (role, _) in &by_role {
-        if !matches!(role, Value::String(name) if roles.get_text(name).is_some()) {
-            reasons.push(text!("role ", str_of(role), " is not declared"));
+    let declared_names: BTreeSet<&Text> = roles.iter().map(|(name, _)| name).collect();
+    let mut found_by_name: BTreeMap<&Text, &[&Object]> = BTreeMap::new();
+    for (role, sections) in &by_role {
+        match role {
+            Value::String(name) => {
+                found_by_name.insert(name, sections);
+                if !declared_names.contains(name) {
+                    reasons.push(text!("role ", name, " is not declared"));
+                }
+            }
+            _ => reasons.push(text!("role ", str_of(role), " is not declared")),
         }
     }
     for (name, declared) in roles.iter() {
-        let found = by_role
-            .iter()
-            .find(|(key, _)| is_text(key, name))
-            .map_or(&[][..], |(_, sections)| sections.as_slice());
+        let found = found_by_name.get(name).copied().unwrap_or_default();
         match found {
             [section] => judged_role(
                 platforms,
@@ -379,9 +422,7 @@ pub fn judge_profile(
         reasons.push(Text::from("the roles ran under different platform rows"));
     }
     for field in ["episode", "revision"] {
-        let distinct = shape::distinct(sections.iter().map(|section| section.get(field)))
-            .map_err(|fault| shaped(&format!("a section's `{field}`"), &fault))?;
-        if distinct > 1 {
+        if split(&sections, field)? {
             reasons.push(text!("the roles ran under different ", field, "s"));
         }
     }

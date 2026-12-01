@@ -50,7 +50,8 @@ fn at<'a>(object: &'a Object, key: &str) -> &'a Value {
 }
 
 /// `apply` sets the member or item an edit's path names to the edit's value, appends where the index is
-/// an array's length, and removes the member or item where the edit holds its path alone.
+/// an array's length, and removes the member or item where the edit holds its path alone. It compares
+/// each key with the members' keys as `Text`, code point for code point.
 fn apply(document: &mut Value, edit: &Value) {
     let Value::Array(edit) = edit else {
         panic!("an edit is an array");
@@ -58,32 +59,37 @@ fn apply(document: &mut Value, edit: &Value) {
     let Value::Array(path) = &edit[0] else {
         panic!("an edit opens with its path");
     };
-    let (last, head) = path.split_last().expect("a path holds a key");
-    let mut target = document;
-    for key in head {
-        target = match target {
-            Value::Object(members) => members
-                .get_mut(&text(key).to_string())
-                .unwrap_or_else(|| panic!("a member {key:?}")),
-            Value::Array(items) => &mut items[index(key)],
-            other => panic!("a container, not {other:?}"),
-        };
-    }
-    match (target, edit.get(1)) {
-        (Value::Object(members), None) => {
-            members
-                .remove(&text(last).to_string())
-                .expect("an edit removes a member that stands");
+    apply_at(document, path, edit.get(1));
+}
+
+fn apply_at(target: &mut Value, path: &[Value], value: Option<&Value>) {
+    let (key, rest) = path.split_first().expect("a path holds a key");
+    match target {
+        Value::Object(object) => {
+            let mut members: Vec<(Text, Value)> = std::mem::take(object).into_members().collect();
+            let found = members.iter().position(|(name, _)| name == text(key));
+            match (rest.is_empty(), value, found) {
+                (false, _, Some(at)) => apply_at(&mut members[at].1, rest, value),
+                (true, None, Some(at)) => {
+                    members.remove(at);
+                }
+                (true, Some(value), Some(at)) => members[at].1 = value.clone(),
+                (true, Some(value), None) => members.push((text(key).clone(), value.clone())),
+                _ => panic!("a member {key:?}"),
+            }
+            for (name, value) in members {
+                object.insert(name, value);
+            }
         }
-        (Value::Array(items), None) => {
-            items.remove(index(last));
-        }
-        (Value::Object(members), Some(value)) => members.insert(text(last).clone(), value.clone()),
-        (Value::Array(items), Some(value)) => match index(last) {
-            at if at == items.len() => items.push(value.clone()),
-            at => items[at] = value.clone(),
+        Value::Array(items) => match (rest.is_empty(), value, index(key)) {
+            (false, _, at) => apply_at(&mut items[at], rest, value),
+            (true, None, at) => {
+                items.remove(at);
+            }
+            (true, Some(value), at) if at == items.len() => items.push(value.clone()),
+            (true, Some(value), at) => items[at] = value.clone(),
         },
-        (other, _) => panic!("a container, not {other:?}"),
+        other => panic!("a container, not {other:?}"),
     }
 }
 
@@ -104,7 +110,7 @@ fn row(id: &str) -> &'static Object {
 
 /// `arguments` builds the arguments of the set `name` under the recorded manifest as an object of
 /// `platforms`, `profile_name`, `profile`, `receipts`, `manifest_sha256` and `revision`, with `revision`
-/// null, then applies `edits` in order; an edit can replace or remove any of them.
+/// null, then applies `edits` in order.
 fn arguments(name: &Text, edits: &[Value]) -> Value {
     let manifest = object(at(&RECORDED, "manifest"));
     let set = object(
@@ -188,11 +194,21 @@ fn alone(ids: &[&str], sentence: &str) {
     }
 }
 
+/// `raised` returns the script's recorded exception class. It panics if `returned` is present or
+/// `raised` is missing, empty, or not a string.
+fn raised(row: &Object) -> &Text {
+    assert!(row.get("returned").is_none(), "{row:?} records one outcome");
+    match row.get("raised") {
+        Some(Value::String(class)) if !class.is_empty() => class,
+        other => panic!("{row:?} records a class, not {other:?}"),
+    }
+}
+
 /// `faulted` returns the fault text of row `id`. It panics where the row records no `raised` or the
 /// judgment returns reasons.
 fn faulted(id: &str) -> String {
     let row = row(id);
-    assert!(row.get("raised").is_some(), "{id} records a raise");
+    raised(row);
     match judged(row) {
         Err(fault) => fault.to_string(),
         Ok(reasons) => panic!("{id} returns {reasons:?}"),
@@ -201,26 +217,32 @@ fn faulted(id: &str) -> String {
 
 #[test]
 fn every_row_agrees_with_the_script() {
-    let (mut returned, mut raised, mut stated) = (0, 0, 0);
+    let (mut returned, mut raised_count, mut stated) = (0, 0, 0);
     for row in rows().iter().map(object) {
         let id = text(at(row, "id"));
         if row.get("stated").is_some() {
             stated += 1;
             continue;
         }
-        match (recorded_reasons(row), row.get("raised"), judged(row)) {
-            (Some(recorded), None, Ok(reasons)) => {
+        match (recorded_reasons(row), row.get("returned"), judged(row)) {
+            (Some(recorded), _, Ok(reasons)) => {
+                assert!(row.get("raised").is_none(), "{id}");
                 assert_eq!(reasons, recorded, "{id}");
                 returned += 1;
             }
-            (None, Some(_), Err(_)) => raised += 1,
-            (recorded, class, result) => {
-                panic!("{id}: {result:?} against {recorded:?} or {class:?}")
+            (None, None, Err(_)) => {
+                raised(row);
+                raised_count += 1;
+            }
+            (recorded, _, result) => {
+                panic!(
+                    "{id}: {result:?} against {recorded:?} or {:?}",
+                    row.get("raised")
+                )
             }
         }
     }
-    assert_eq!((returned, raised, stated), (98, 36, 1));
-    assert_eq!(rows().len(), 135);
+    assert_eq!((returned, raised_count, stated), (131, 43, 1));
 }
 
 #[test]
@@ -251,12 +273,12 @@ fn a_summary_line_with_a_lone_surrogate_is_an_evidence_defect_and_no_fault() {
     assert_eq!(*text(at(row, "stated")), "lone surrogate");
     assert_eq!(recorded_reasons(row), Some(Vec::new()));
     let reasons = judged(row).expect("the surrogate is no fault");
-    assert_eq!(reasons.len(), 1);
-    let reason = reasons[0].to_string();
-    assert!(
-        reason
-            .starts_with("role a uncredited by its evidence: t::a exited 0 with ['note \\ud800\\n"),
-        "{reason}"
+    assert_eq!(
+        reasons,
+        [Text::from(concat!(
+            r"role a uncredited by its evidence: t::a exited 0 with ['note \ud800\ntest result: ok. ",
+            "1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s']"
+        ))]
     );
 }
 
@@ -770,18 +792,6 @@ fn each_fault_site_names_the_member_read_and_the_kind_found() {
             "an untracked entry: an integer stands where a string is read".to_owned(),
         ),
         (
-            "fault 1606: a receipt that is an array",
-            format!("a receipt: an array {keyed}"),
-        ),
-        (
-            "fault 1606: a receipt that is null",
-            format!("a receipt: null {keyed}"),
-        ),
-        (
-            "fault 1606: a receipt that is a string",
-            format!("a receipt: a string {keyed}"),
-        ),
-        (
             "fault 1607: a hardware that is an array behind the envelope",
             format!("a receipt's `hardware`: an array {keyed}"),
         ),
@@ -1050,4 +1060,291 @@ fn the_digests_of_100_000_cases_compare_in_the_cpu_time_of_one_comparison_a_case
         crate::json::tests::with_cpu_time(|| super::shares_one_evidence(&sections));
     assert_eq!(shared, Ok(false));
     assert!(spent < std::time::Duration::from_secs(2), "{spent:?}");
+}
+
+#[test]
+fn an_edit_names_a_key_by_its_code_points() {
+    let mut document = value(r#"{"\ud800": {"k": 1}, "\\ud800": {"k": 2}}"#);
+    apply(&mut document, &value(r#"[["\ud800", "k"], 5]"#));
+    assert_eq!(
+        document,
+        value(r#"{"\ud800": {"k": 5}, "\\ud800": {"k": 2}}"#)
+    );
+    apply(&mut document, &value(r#"[["\\ud800", "k"], 7]"#));
+    assert_eq!(
+        document,
+        value(r#"{"\ud800": {"k": 5}, "\\ud800": {"k": 7}}"#)
+    );
+    apply(&mut document, &value(r#"[["\ud800"]]"#));
+    assert_eq!(document, value(r#"{"\\ud800": {"k": 7}}"#));
+    apply(&mut document, &value(r#"[["\ud800"], 1]"#));
+    assert_eq!(document, value(r#"{"\\ud800": {"k": 7}, "\ud800": 1}"#));
+}
+
+#[test]
+fn each_role_is_compared_with_the_caller_s_manifest_digest() {
+    let recorded = text(at(&RECORDED, "manifest_sha256")).to_string();
+    let caller = "e".repeat(64);
+    assert_eq!(
+        agreed("1621: the caller names another manifest digest"),
+        ["a", "b"].map(|role| format!(
+            "role {role} ran under manifest_sha256 '{recorded}', not the current manifest's {caller}"
+        ))
+    );
+}
+
+#[test]
+fn an_envelope_with_one_member_more_or_a_section_without_profile_is_outside_the_profile() {
+    assert_eq!(
+        agreed("1608: an envelope with one member more"),
+        ["a receipt outside profile plain", "role a has 0 receipts"]
+    );
+    alone(
+        &["1608: a third receipt whose hardware holds no profile"],
+        "a receipt outside profile plain",
+    );
+}
+
+#[test]
+fn roles_group_by_same_and_the_first_seen_value_names_the_group() {
+    alone(
+        &["1611: roles true, 1.0 and 1 are one role named by the first"],
+        "role True is not declared",
+    );
+    alone(
+        &["1611: a NaN role on two receipts is one role"],
+        "role nan is not declared",
+    );
+    assert_eq!(
+        agreed("1611: roles null and 1 are two roles"),
+        [
+            "role None is not declared",
+            "role 1 is not declared",
+            "the roles ran under different episodes"
+        ]
+    );
+    assert_eq!(
+        agreed("1611: roles true, c, the text 1 and 1 are three roles"),
+        [
+            "role True is not declared",
+            "role c is not declared",
+            "role 1 is not declared"
+        ]
+    );
+    assert_eq!(
+        agreed("1611: roles 1, c and the text 1 are three roles"),
+        [
+            "role 1 is not declared",
+            "role c is not declared",
+            "role 1 is not declared"
+        ]
+    );
+}
+
+#[test]
+fn each_declared_count_and_each_entry_s_counters_are_read() {
+    assert!(agreed("two cases: a second case declared 2 that ran 2 credits").is_empty());
+    assert!(agreed("kill: a case declared 2 that was listed 2 credits").is_empty());
+    alone(
+        &["1634: a second case declared 2 that ran 1"],
+        "role a ran [('t::a', 1), ('t::a2', 1)], declared [('t::a', 1), ('t::a2', 2)]",
+    );
+    alone(
+        &["1634: a killed role's ignored of 0"],
+        "role owner ran [('t::killed', 1)], declared [('t::killed', 1)]",
+    );
+    alone(
+        &["1634: a kill role whose killed is false"],
+        "role owner ran [('t::killed', None)], declared [('t::killed', 1)]",
+    );
+    assert_eq!(
+        agreed("1634: one of two entries killed, the killed one second"),
+        [
+            "role owner ran [('t::other', 1), ('t::killed', None)], declared [('t::killed', 1)]",
+            "the roles do not share one KESTRIKE_EVIDENCE evidence file"
+        ]
+    );
+    alone(
+        &["1634: the first entry's ignored differs"],
+        "role a ran [('t::a', 1), ('t::a2', 1)], declared [('t::a', 1), ('t::a2', 1)]",
+    );
+    alone(
+        &["1634: the first entry of another id"],
+        "role a ran [('t::z', 1), ('t::a2', 1)], declared [('t::a', 1), ('t::a2', 1)]",
+    );
+}
+
+#[test]
+fn every_digest_is_compared_and_every_digest_s_kind_is_read() {
+    alone(
+        &[
+            "1649: the first case's digest differs",
+            "1649: the last of three digests differs",
+        ],
+        "the roles do not share one KESTRIKE_EVIDENCE evidence file",
+    );
+    assert!(agreed("1649: two NaN digests are one digest").is_empty());
+    assert!(agreed("1649: an array digest under a profile without evidence").is_empty());
+    let hashed = "stands where a key or a set member is read";
+    for (id, fault) in [
+        (
+            "fault 1646: an array digest behind a digest that differs",
+            format!("a recorded case's evidence `sha256`: an array {hashed}"),
+        ),
+        (
+            "fault 1646: an array digest behind an entry without evidence",
+            format!("a recorded case's evidence `sha256`: an array {hashed}"),
+        ),
+        (
+            "fault 1646: an object digest behind an evidence without a digest",
+            format!("a recorded case's evidence `sha256`: an object {hashed}"),
+        ),
+        (
+            "fault 1653: an episode that is an object behind two episodes",
+            format!("a section's `episode`: an object {hashed}"),
+        ),
+        (
+            "fault 1653: a revision that is an array behind two revisions",
+            format!("a section's `revision`: an array {hashed}"),
+        ),
+    ] {
+        assert_eq!(faulted(id), fault, "{id}");
+    }
+}
+
+#[test]
+fn a_reason_that_holds_leaves_the_later_members_of_the_chain_unread() {
+    alone(
+        &["chain: uncredited ahead of an untracked entry that is no string"],
+        "role a uncredited: None",
+    );
+    alone(
+        &["chain: a modified tree ahead of an executable that is no object"],
+        "role a ran from a modified tree",
+    );
+    alone(
+        &["1615: a duplicate section with a recorded case that is an array"],
+        "role a has 2 receipts",
+    );
+    let keyed = "stands where an object is read by key";
+    assert_eq!(
+        faulted("fault 1623: a declared case that is a string under an uncredited receipt"),
+        format!("a declared case: a string {keyed}")
+    );
+    assert_eq!(
+        faulted("fault 1625: a recorded case that is an array under an uncredited receipt"),
+        format!("a recorded case: an array {keyed}")
+    );
+}
+
+#[test]
+fn an_absent_member_reads_as_the_script_s_default() {
+    alone(
+        &["1634: a recorded case without id"],
+        "role a ran [(None, 1)], declared [('t::a', 1)]",
+    );
+    alone(
+        &["1634: a recorded case without executed"],
+        "role a ran [('t::a', None)], declared [('t::a', 1)]",
+    );
+    alone(
+        &[
+            "1634: a recorded case without listed",
+            "1634: a recorded case without ignored",
+        ],
+        "role a ran [('t::a', 1)], declared [('t::a', 1)]",
+    );
+    alone(
+        &["1634: a killed case without exit"],
+        "role owner ran [('t::killed', None)], declared [('t::killed', 1)]",
+    );
+    alone(
+        &["1638: a section without artifacts"],
+        "role a ran with untracked files ['unrecorded'] outside the artifacts",
+    );
+    for (id, defect, shared) in [
+        (
+            "1654: a section without episode",
+            "the receipt names no episode or revision",
+            "the roles ran under different episodes",
+        ),
+        (
+            "1659: a section without toolchain",
+            "the receipt names no toolchain",
+            "the roles ran under different toolchains",
+        ),
+        (
+            "1661: a section without dependencies",
+            "the receipt names no resolved dependencies",
+            "the roles built different dependencies",
+        ),
+        (
+            "1663: a section without build_environment",
+            "the receipt records no build environment",
+            "the roles built under different build environments",
+        ),
+    ] {
+        assert_eq!(
+            agreed(id),
+            [
+                format!("role b uncredited by its evidence: {defect}"),
+                shared.to_owned()
+            ],
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn receipts_of_100_000_roles_of_distinct_episodes_and_revisions_are_judged_in_linear_cpu_time() {
+    let receipts: Vec<String> = (0..100_000)
+        .map(|at| {
+            format!(
+                r#"{{"envelope": {}, "hardware": {{"profile": "plain", "role": "r{at}", "episode": "e{at}", "revision": "v{at:06}"}}}}"#,
+                json::line(&ENVELOPE)
+            )
+        })
+        .collect();
+    let Value::Array(receipts) = value(&format!("[{}]", receipts.join(","))) else {
+        panic!("the receipts are an array");
+    };
+    let manifest = object(at(&RECORDED, "manifest"));
+    let profile = at(object(at(manifest, "profiles")), "plain");
+    let digest = text(at(&RECORDED, "manifest_sha256"));
+    let revision = Text::from("v");
+    let (reasons, spent) = crate::json::tests::with_cpu_time(|| {
+        judge_profile(
+            at(manifest, "platforms"),
+            &Text::from("plain"),
+            profile,
+            &receipts,
+            digest,
+            Some(&revision),
+        )
+        .expect("the receipts are judged")
+    });
+    assert!(spent < std::time::Duration::from_secs(2), "{spent:?}");
+    assert_eq!(reasons.len(), 100_005);
+    assert_eq!(reasons[0], "role r0 is not declared");
+    assert_eq!(reasons[99_999], "role r99999 is not declared");
+    assert_eq!(
+        reasons[100_000..100_004],
+        [
+            "role a has 0 receipts",
+            "role b has 0 receipts",
+            "the roles ran under different episodes",
+            "the roles ran under different revisions",
+        ]
+    );
+    let named = reasons[100_004].to_string();
+    assert!(
+        named.starts_with("the receipts name revision ['v000000', 'v000001', "),
+        "{}",
+        &named[..80]
+    );
+    assert!(
+        named.ends_with("'v099999'], not v"),
+        "{}",
+        &named[named.len() - 80..]
+    );
 }
