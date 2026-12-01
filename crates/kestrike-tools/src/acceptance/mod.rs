@@ -4,8 +4,10 @@ mod check;
 mod class;
 #[cfg(test)]
 pub(crate) mod class_support;
+mod context;
 #[cfg(test)]
 pub(crate) mod context_support;
+mod lane;
 mod record;
 mod verdict;
 
@@ -13,6 +15,8 @@ pub use check::{
     ASSUMED, EXCLUSIONS, FRAMES, INSUFFICIENT, KEYS, NEVER, PROPERTIES, REOPEN, UNRUN, check,
 };
 pub use class::{Evidence, RETAINS, judge_class, member_row, quantitative_gaps};
+pub use context::{RECORD, context};
+pub use lane::{LANE_TIMEOUT, LaneAdapter, QUINT, lane_pins};
 pub use record::{
     CLASS_KEYS, COLUMNS, Context, FAMILIES, ISSUES, JOBS, JUDGES, ROWS, SOURCE_KEYS, STORE,
     SUBJECT, TERMS, Table, VERDICT, check_citation, check_class, check_source, need,
