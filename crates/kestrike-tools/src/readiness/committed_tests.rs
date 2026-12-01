@@ -561,7 +561,6 @@ fn texts_of<const N: usize>(items: [&str; N]) -> Value {
     Value::Array(items.into_iter().map(text).collect())
 }
 
-/// The case asserts `end_cases` and `quint_blocked`, the two members the end-contract gate reads.
 #[test]
 fn a_blocked_control_of_the_end_obligation_contradicts_the_end_contract_lift() {
     let committed = holds(row("a blocked control of the END obligation"))
@@ -780,70 +779,75 @@ fn base_files() -> Vec<(&'static str, Option<Vec<u8>>)> {
         .files
 }
 
+const STAND_INS: [&str; 5] = ["files", "accepted", "quint", "checked", "open"];
+
 fn run_with(
     files: Vec<(&'static str, Option<Vec<u8>>)>,
-    accepted: Option<Refusal>,
+    refusing: Option<(&str, Refusal)>,
 ) -> (Result<Committed, Refusal>, Vec<&'static str>) {
     let base = members(row("the base context"));
     let calls = RefCell::new(Vec::new());
     let quint = text_of(head("quint")).as_bytes().to_vec();
+    let called = |name: &'static str| {
+        calls.borrow_mut().push(name);
+        match &refusing {
+            Some((stand_in, refusal)) if *stand_in == name => Err(refusal.clone()),
+            _ => Ok(()),
+        }
+    };
     let found = context(
         Path::new(TOP),
-        || {
-            calls.borrow_mut().push("files");
-            Ok(files)
-        },
-        || {
-            calls.borrow_mut().push("accepted");
-            accepted.map_or_else(|| Ok((judged(base), Value::Null)), Err)
-        },
-        || {
-            calls.borrow_mut().push("quint");
-            Ok(quint)
-        },
-        |_, _| {
-            calls.borrow_mut().push("checked");
-            Ok((Vec::new(), Vec::new()))
-        },
-        |_, _| {
-            calls.borrow_mut().push("open");
-            Ok(Vec::new())
-        },
+        || called("files").map(|()| files),
+        || called("accepted").map(|()| (judged(base), Value::Null)),
+        || called("quint").map(|()| quint),
+        |_, _| called("checked").map(|()| (Vec::new(), Vec::new())),
+        |_, _| called("open").map(|()| Vec::new()),
     );
     (found, calls.into_inner())
 }
 
+fn with_twice(key: &str) -> Vec<(&'static str, Option<Vec<u8>>)> {
+    let mut files = base_files();
+    let entry = files
+        .iter()
+        .find(|(name, _)| *name == key)
+        .cloned()
+        .expect("the base files hold the key");
+    files.push(entry);
+    files
+}
+
 #[test]
 fn pinned_files_that_hold_a_read_key_twice_are_a_fault() {
-    let (found, calls) = run_with(base_files(), None);
-    assert!(found.is_ok(), "{found:?}");
-    assert!(calls.contains(&"accepted"));
-    let mut twice = base_files();
-    let acceptance = twice
-        .iter()
-        .find(|(key, _)| *key == "acceptance_sha256")
-        .cloned()
-        .expect("the base files hold the acceptance record");
-    twice.push(acceptance);
-    let (found, calls) = run_with(twice, None);
-    let fault = found.expect_err("a key held twice");
-    assert_eq!(fault.kind(), Kind::Fault);
-    assert_eq!(
-        fault.sentence().to_str(),
-        Some("the pinned files hold the member acceptance_sha256 twice")
-    );
-    assert_eq!(calls, ["files"]);
+    for files in [base_files(), with_twice("runbooks_sha256")] {
+        let (found, calls) = run_with(files, None);
+        assert!(found.is_ok(), "{found:?}");
+        assert_eq!(calls, STAND_INS);
+    }
+    for (key, reached) in [("acceptance_sha256", 1), ("gamedays_sha256", 4)] {
+        let (found, calls) = run_with(with_twice(key), None);
+        let fault = found.expect_err(key);
+        assert_eq!(fault.kind(), Kind::Fault);
+        let sentence = format!("the pinned files hold the member {key} twice");
+        assert_eq!(fault.sentence().to_str(), Some(sentence.as_str()));
+        assert_eq!(calls, STAND_INS[..reached]);
+    }
 }
 
 #[test]
 fn a_fault_of_a_function_the_context_calls_passes_on_as_a_fault() {
-    let sentence = Text::from("the acceptance context faults");
-    for given in [
-        Refusal::fault(sentence.clone()),
-        Refusal::refused(sentence.clone()),
-    ] {
-        let (found, calls) = run_with(base_files(), Some(given.clone()));
-        assert_eq!(found.expect_err("accepted ends the call"), given);
-        assert_eq!(calls, ["files", "accepted"]);
+    let (found, calls) = run_with(base_files(), None);
+    assert!(found.is_ok(), "{found:?}");
+    assert_eq!(calls, STAND_INS);
+    let sentence = Text::from("the stand-in faults");
+    for (at, stand_in) in STAND_INS.into_iter().enumerate() {
+        for given in [
+            Refusal::fault(sentence.clone()),
+            Refusal::refused(sentence.clone()),
+        ] {
+            let (found, calls) = run_with(base_files(), Some((stand_in, given.clone())));
+            assert_eq!(found.expect_err(stand_in), given);
+            assert_eq!(calls, STAND_INS[..=at]);
+        }
     }
 }
