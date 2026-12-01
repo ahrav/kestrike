@@ -795,6 +795,7 @@ fn a_full_table_learns_a_loss_its_service_call_found_and_its_writes_end_quiesced
     });
 }
 
+/// Closed admission takes precedence over driver loss: submissions still receive `Refusal::Closed`.
 #[test]
 fn a_closed_table_stays_closed_when_its_driver_reports_a_loss() {
     table_case("0000:c2:08.3", |table, arena| {
