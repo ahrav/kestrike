@@ -9,6 +9,7 @@ use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, r
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, clean, end_record, end_status, in_host_time, last_start,
     open_record, opening, record_name, serial_held, serve, start_reading, start_record, started,
+    successor_pattern,
 };
 use super::inputs::{Base, Reader};
 use super::ledger::{Book, Header, Ledger, MAX_LEDGER};
@@ -849,6 +850,8 @@ pub(crate) fn filled<C: Call>(
 ) -> i32 {
     let read = exercise.loaded().and_then(|(pattern, _)| {
         let (last, opening) = last_open(exercise)?;
+        let peer = peer(exercise)?;
+        let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(|(o, l)| (o, l)))?;
         blank(&exercise.base.state, &exercise.header())?;
         let (record, standing) = patterned(exercise)?;
         Ok((pattern, last, opening, record, standing))
@@ -953,6 +956,7 @@ pub(crate) fn checked<C: Call>(
         let clean = clean(dir, last, &opening, base)?;
         patterned(exercise)?;
         let peer = peer(exercise)?;
+        let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(|(o, l)| (o, l)))?;
         let header = exercise.header();
         let held = Book::open(dir, &header)?;
         let empty = Ledger {
