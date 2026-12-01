@@ -57,8 +57,10 @@ pub(super) struct Cache {
     setting: CacheSetting,
     journal: VecDeque<(u64, Uncovered)>,
     preimages: VecDeque<u8>,
+    kept: VecDeque<bool>,
     taken: u64,
     durable: u64,
+    covered: u64,
     step: Option<Step>,
 }
 
@@ -68,8 +70,10 @@ impl Cache {
             setting,
             journal: VecDeque::with_capacity(setting.journal_bytes / SECTOR),
             preimages: VecDeque::with_capacity(setting.journal_bytes),
+            kept: VecDeque::with_capacity(setting.journal_bytes),
             taken: 0,
             durable: 0,
+            covered: 0,
             step: None,
         }
     }
@@ -86,12 +90,17 @@ impl Cache {
         number < self.durable
     }
 
+    pub(super) fn is_covered(&self, number: u64) -> bool {
+        number < self.covered
+    }
+
     pub(super) fn write_back_for(&mut self, len: usize) -> Option<CommandToken> {
         if self.preimages.len() + len <= self.setting.journal_bytes {
             return None;
         }
         let (number, oldest) = self.journal.pop_front()?;
         self.preimages.drain(..oldest.len);
+        self.kept.drain(..oldest.len);
         self.durable = self.durable.max(number + 1);
         Some(oldest.token)
     }
@@ -107,17 +116,34 @@ impl Cache {
         debug_assert!(self.preimages.len() + preimage.len() <= self.setting.journal_bytes);
         self.journal.push_back((number, write));
         self.preimages.extend(preimage);
+        self.kept.extend(std::iter::repeat_n(false, preimage.len()));
         number
     }
 
+    /// A later media change outside the journal takes precedence over each journaled write at overlapping offsets in `start..start + len`.
+    pub(super) fn overwrite(&mut self, start: usize, len: usize) {
+        let mut at = 0;
+        for (_, write) in &self.journal {
+            let first = start.max(write.start);
+            let end = (start + len).min(write.start + write.len);
+            for index in first..end {
+                self.kept[at + index - write.start] = true;
+            }
+            at += write.len;
+        }
+    }
+
     pub(super) fn end_step(&mut self, now: u64) -> bool {
-        let Some(step) = self.step else {
+        let Some(due) = self.step_due() else {
             return false;
         };
-        if now.saturating_sub(step.began) < self.setting.cost {
+        if now < due {
             return false;
         }
-        self.step = None;
+        let Some(step) = self.step.take() else {
+            return false;
+        };
+        self.covered = self.covered.max(step.covers);
         self.durable = self.durable.max(step.covers);
         while let Some(&(number, oldest)) = self.journal.front() {
             if number >= self.durable {
@@ -125,17 +151,21 @@ impl Cache {
             }
             self.journal.pop_front();
             self.preimages.drain(..oldest.len);
+            self.kept.drain(..oldest.len);
         }
         true
     }
 
     pub(super) fn step_due(&self) -> Option<u64> {
         let step = self.step?;
-        Some(step.began.saturating_add(self.setting.cost))
+        step.began.checked_add(self.setting.cost)
     }
 
     pub(super) fn begin_step(&mut self, now: u64) -> bool {
-        if self.setting.delivery == Delivery::Hidden || self.step.is_some() || self.is_empty() {
+        if self.setting.delivery == Delivery::Hidden
+            || self.step.is_some()
+            || self.covered >= self.taken
+        {
             return false;
         }
         self.step = Some(Step {
@@ -145,12 +175,27 @@ impl Cache {
         true
     }
 
-    pub(super) fn lose(&mut self) -> Vec<(Uncovered, Vec<u8>)> {
+    pub(super) fn write_back_all(&mut self) -> Vec<CommandToken> {
         self.step = None;
+        self.durable = self.taken;
+        self.covered = self.taken;
+        self.preimages.clear();
+        self.kept.clear();
+        self.journal
+            .drain(..)
+            .map(|(_, write)| write.token)
+            .collect()
+    }
+
+    pub(super) fn lose(&mut self) -> Vec<(Uncovered, Vec<u8>, Vec<bool>)> {
+        self.step = None;
+        self.durable = self.taken;
+        self.covered = self.taken;
         let mut lost = Vec::with_capacity(self.journal.len());
         while let Some((_, newest)) = self.journal.pop_back() {
             let at = self.preimages.len() - newest.len;
-            lost.push((newest, self.preimages.drain(at..).collect()));
+            let preimage = self.preimages.drain(at..).collect();
+            lost.push((newest, preimage, self.kept.drain(at..).collect()));
         }
         lost
     }
