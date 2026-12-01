@@ -765,3 +765,19 @@ fn a_probe_outside_the_next_generation_premise_ends_the_case_unsuccessful_under_
         }
     }
 }
+
+#[test]
+fn an_open_probe_ends_unsuccessful_under_the_refusal_witness() {
+    let asked = |&witness: &&'static str| match witness {
+        PROBE_OPEN => STALE_REFUSED,
+        witness => witness,
+    };
+    let witnesses: Vec<&'static str> = WL6_SAME_WITNESSES.iter().map(asked).collect();
+    assert!(witnesses.contains(&STALE_REFUSED) && !witnesses.contains(&NEXT_GENERATION));
+    let witnesses: &'static [&'static str] = witnesses.leak();
+    let expect = Expect::Unsuccessful(STALE_REFUSED);
+    for root in ROOTS {
+        let first = run_witnessed("open-probe", (&WL6_SAME, witnesses), expect, &[], 1, root);
+        assert_eq!(first, Ok(expect.failure()), "at {root}");
+    }
+}
