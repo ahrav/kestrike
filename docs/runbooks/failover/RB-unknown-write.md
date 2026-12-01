@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 3 |
+| Revision | 5 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when the record names it owner, or its standby wait when a takeover write did not commit; after a transfer write the host the record names owner reaches its restart; a fresh acquisition's unknown bump is handed to [RB-retirement](RB-retirement.md); or the procedure stops with the shard left to the [recovery blocker procedure](RB-blocker.md). No write is retried. |
 | Applies to / excludes | A restart's attempt bump, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write whose store reply was lost or timed out. Excludes a write the store refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)). |
@@ -228,16 +228,41 @@ So the operator's job is to read, confirm that the record decides, and not to wr
 A takeover that registered its own pair and then failed can leave one registrant over `owner.registrant_max` on
 the device: the takeover's Register has no room check (`failover/takeover.rs`), while the restart's lineage arm
 refuses before its Register at a full table. A later Report then reads
-`Excess` (`entries.registrants` `excess`), and a serving owner asks for the volume's retirement on it. The failed
-takeover's own restart reads that table as its own Register beside the full table and completes. A fresh host
-designated over that tenure holds on `Lineage::Full` with no retirement request and pages `hold-recorded-holder`
-([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
-designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request and
-pages `hold-device`. A restart asks for retirement on `excess` at two or more registrants over the bound, or at
-one over with a row of its own host ID under another key.
+`Excess` (`entries.registrants` `excess`), and a serving owner asks for the volume's retirement on it.
 That reading comes from the failed takeover's own registration, not from a fault of the volume. Treat a
 retirement request with `entries.registrants` `excess` after a failed takeover as this case in
 [RB-retirement](RB-retirement.md#step-2-read-the-cause), and do not declare the volume lost on it.
+
+The failed takeover's own restart reads that table as its own Register beside the full table and completes. A
+fresh host designated over that tenure holds on `Lineage::Full` with no retirement request and pages
+`hold-recorded-holder`
+([RB-hold-device](RB-hold-device.md#step-f0-tell-a-table-at-the-bound-from-one-above-it)). The predecessor
+designated over that tenure while its own pair still holds refuses `unobserved` with no retirement request and
+pages `hold-device`.
+
+A restart asks for retirement on `Excess` at two or more registrants over the bound. At one over the bound its
+parse of Report #1 (`parse_above_bound`) refuses each of these tables, and the restart asks for retirement on
+`Excess`:
+
+- one row of its own host ID under another key, whether or not that row holds;
+- more than one row of its own host ID, whether the second row carries its own key or another key;
+- a Report whose rows the parse cannot read whole: a row that fails decoding, one key under two host IDs, a
+  reservation type other than none and Exclusive Access, or fewer bytes than the rows the header counts.
+
+One failed takeover's registration accounts for none of these tables: it adds one row, under that takeover's own
+key, that holds nothing. A restart's entry shows the request as `entries.recovery.check` `not-holding`,
+`entries.recovery.next` `flip` and `entries.ended` `retire`, with `entries.registrants` null. The label `excess`
+stands on a serving owner's entry alone, so a restart's entry does not say which table its Report #1 showed.
+
+A restart's request is a false sign of a volume fault, as the serving owner's above is, only beside a table whose
+rows [RB-hold-device step F1](RB-hold-device.md#step-f1-find-the-registration-under-an-ended-key) classes as
+recorded or ended, as [RB-hold-device](RB-hold-device.md#a-full-registrant-table) states. The registrations that
+stopped takeovers left under recorded pairs are such rows. Beside such a table the volume shows no fault: do not
+declare the volume lost on the request. The restart's parse does not make that reading: it refuses a count two or
+more over the bound before it reads a row, and at one over the bound it refuses a row of its own host ID under
+another key without reading the volume record, so an ended attach's key refuses there as an unknown one does.
+Step F1's read of the device is `TBD - BLOCKS EXECUTION`. Until that read exists the request stands, and the
+operator escalates it as [RB-retirement](RB-retirement.md#step-2-read-the-cause) step 2 states.
 
 ## Tabletop
 

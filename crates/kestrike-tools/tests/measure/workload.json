@@ -2,6 +2,7 @@
   "kind": "made",
   "inputs": [
     {"path": "crates/kestrike-tools/src/measure/bounds.rs", "sha256": "8888888888888888888888888888888888888888888888888888888888888888"},
+    {"path": "crates/kestrike-tools/src/measure/fio.rs", "sha256": "9999999999999999999999999999999999999999999999999999999999999999"},
     {"path": "crates/kestrike-tools/src/measure/input.rs", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
     {"path": "crates/kestrike-tools/src/measure/judge.rs", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
     {"path": "crates/kestrike-tools/src/measure/mod.rs", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},

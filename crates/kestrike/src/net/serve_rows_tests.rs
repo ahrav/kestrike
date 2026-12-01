@@ -1,0 +1,181 @@
+//! A core holds one checksum row and one digest row for each backing buffer a request may hold: `BUFFERS_PER_READ` plus the read commands its volume reads ahead.
+
+use crate::net::frame::DATA_DIGEST_LEN;
+use crate::net::geometry::{BUFFERS_PER_READ, FRAGMENT_LEN};
+use crate::net::owner_tests::{OWNER, TestOwner};
+use crate::net::requests::{RequestId, RequestTable};
+use crate::net::serve_tests::{CONFIG, Core, get, payload, session};
+use crate::net::served::{Request, Requests};
+use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
+use crate::storage::{EngineBudget, MAX_READ_AHEAD};
+
+use super::{GetOutcome, Manifest, ServeCore};
+
+type Chunk = Box<[u8]>;
+
+const SLOTS: u32 = 4;
+const WINDOWS: usize = 4;
+const BATCH: u32 = 128;
+
+/// Each row holds one checksum per window and a 64-bit validity mask. When `windows < 64`, the mask covers all `windows + 1` fragments a chunk can touch, so the row also holds one digest per fragment.
+fn row_bytes(windows: usize) -> usize {
+    let fragments = if windows < 64 { windows + 1 } else { 0 };
+    windows * size_of::<u32>() + fragments * DATA_DIGEST_LEN + size_of::<u64>()
+}
+
+/// A request at depth `ahead` holds at most `BUFFERS_PER_READ + ahead` buffers, and each takes one row.
+fn rows(ahead: u8) -> usize {
+    BUFFERS_PER_READ as usize + usize::from(ahead)
+}
+
+fn built(ahead: u8) -> (Core<Chunk>, usize) {
+    let table = RequestTable::<Request<Chunk>>::new(SLOTS, 2, 2);
+    let mut budget = EngineBudget::new(1 << 20);
+    let requests = Requests::new(table, CONFIG.slots, &mut budget).unwrap();
+    let before = budget.used();
+    let serve = ServeCore::new(
+        CONFIG,
+        &requests,
+        BATCH,
+        0,
+        WINDOWS as u32,
+        ahead,
+        &mut budget,
+    )
+    .unwrap();
+    let charged = budget.used() - before;
+    (Core { serve, requests }, charged)
+}
+
+#[test]
+fn a_core_holds_and_charges_a_row_for_each_buffer_its_depth_allows() {
+    let (_, shallow) = built(0);
+    for ahead in 0..=MAX_READ_AHEAD {
+        let (core, charged) = built(ahead);
+        let held = SLOTS as usize * rows(ahead);
+        assert_eq!(
+            (
+                core.serve.window_crcs.len(),
+                core.serve.digests.len(),
+                core.serve.digest_valid.len(),
+            ),
+            (held * WINDOWS, held * (WINDOWS + 1), held),
+            "{ahead} ahead: checksum entries, digest entries and validity words"
+        );
+        assert_eq!(
+            Some(charged),
+            ServeCore::charge(&CONFIG, 2, SLOTS, BATCH, WINDOWS as u32, ahead),
+            "{ahead} ahead: construction charges the named bytes"
+        );
+        assert_eq!(
+            charged - shallow,
+            SLOTS as usize * usize::from(ahead) * row_bytes(WINDOWS),
+            "{ahead} ahead: one row for each slot and command ahead"
+        );
+    }
+}
+
+fn filled(core: &mut Core<Chunk>, slot: u16, mark: u32) -> RequestId {
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 16 * FRAGMENT_LEN,
+    };
+    let GetOutcome::Read { id, .. } = core.get(session(64), &get(slot, 1, 64), 0) else {
+        panic!("premise: the GET starts a read");
+    };
+    core.read_started(id);
+    let (mut outstanding, mut next) = (1, 0);
+    loop {
+        while core.wants_grant(id) {
+            core.granted(id);
+            outstanding += 1;
+        }
+        if outstanding == 0 {
+            return id;
+        }
+        let start = u64::from(next) * u64::from(FRAGMENT_LEN);
+        let bytes: Chunk = payload(FRAGMENT_LEN as usize).into();
+        assert!(
+            core.chunk(
+                id,
+                manifest,
+                start..start + u64::from(FRAGMENT_LEN),
+                bytes,
+                &[mark + next],
+                0
+            ),
+            "premise: the core takes chunk {next}"
+        );
+        outstanding -= 1;
+        next += 1;
+    }
+}
+
+#[test]
+fn a_request_that_fills_its_buffers_keeps_each_chunk_in_a_row_of_its_own() {
+    for ahead in [0, 3, MAX_READ_AHEAD] {
+        let (mut core, _) = built(ahead);
+        let marks = [0xA5A5_0000u32, 0x5A5A_0000];
+        let ids = [
+            filled(&mut core, 0, marks[0]),
+            filled(&mut core, 1, marks[1]),
+        ];
+        assert_ne!(
+            ids[0].slot(),
+            ids[1].slot(),
+            "premise: the requests hold different table slots"
+        );
+        let block = rows(ahead) * WINDOWS;
+        for (id, mark) in ids.into_iter().zip(marks) {
+            assert_eq!(
+                core.retained(id),
+                rows(ahead),
+                "{ahead} ahead: the request holds every buffer its depth allows"
+            );
+            let table = &core.serve.window_crcs[usize::from(id.slot()) * block..][..block];
+            let mut firsts: Vec<u32> = table.chunks(WINDOWS).map(|row| row[0]).collect();
+            firsts.sort_unstable();
+            let chunks: Vec<u32> = (0..rows(ahead) as u32).map(|n| mark + n).collect();
+            assert_eq!(
+                firsts, chunks,
+                "{ahead} ahead: each chunk's checksum in a row of the request"
+            );
+        }
+    }
+}
+
+fn owner_serve_charge(ahead: u8) -> (usize, usize, usize) {
+    let storage = storage_reading_ahead_by(8, ahead);
+    let buffers = arena(OWNER.request_slots * (BUFFERS_PER_READ + u32::from(ahead)));
+    let Device { volume, .. } = Device::new(&storage, &buffers);
+    let shape = volume.read_shape();
+    assert_eq!(
+        shape.read_ahead, ahead,
+        "premise: the volume reads {ahead} ahead"
+    );
+    let charges = TestOwner::charges(&OWNER, &volume, 1).expect("the charges fit a usize");
+    (
+        charges.serve,
+        OWNER.request_slots as usize,
+        shape.read_windows as usize,
+    )
+}
+
+#[test]
+fn an_owners_serve_charge_adds_a_row_per_slot_for_each_command_its_volume_reads_ahead() {
+    let (shallow, slots, windows) = owner_serve_charge(0);
+    for ahead in [1, MAX_READ_AHEAD] {
+        let (charge, same_slots, same_windows) = owner_serve_charge(ahead);
+        assert_eq!(
+            (same_slots, same_windows),
+            (slots, windows),
+            "premise: the volumes differ in read-ahead alone"
+        );
+        assert_eq!(
+            charge.checked_sub(shallow),
+            Some(slots * usize::from(ahead) * row_bytes(windows)),
+            "{ahead} ahead over {slots} slots and {windows} windows"
+        );
+    }
+}

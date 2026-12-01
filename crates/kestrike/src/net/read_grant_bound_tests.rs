@@ -1,8 +1,7 @@
 //! A request holds at most `BUFFERS_PER_READ` distinct backing buffers, plus one for each
 //! read command beyond the first the core lets a request hold outstanding or granted, across retained chunks,
 //! chunks a device still reads, and its outstanding or granted read commands; the next command is granted
-//! only within that bound and only when the client's cumulative grant admits the first fragment of the read's
-//! oldest outstanding command, or of the new command when none is outstanding.
+//! as soon as that bound has room, wherever the client's cumulative grant stands.
 //!
 //! The module documentation of `net::serve` states this property in its invariant on retained chunks.
 //!
@@ -10,19 +9,18 @@
 //! `get_granted`, `chunk`, `poll`, `ack`, `reap`) and reads `ServeCore::wants_grant` at each step. The test
 //! counts the read's outstanding or granted commands from its own calls and its retained chunks through
 //! `Core::retained`. In every buffer-bound case the client's grant is 64 fragments, far past the next
-//! fragment, so a refusal there comes from the buffer bound alone.
+//! fragment; the last case repeats the walk under a grant of one chunk's fragments and reads the same answers.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::storage::EngineBudget;
+use crate::storage::MAX_READ_AHEAD;
 
 use super::frame::Header;
 use super::geometry::{BUFFERS_PER_READ, FRAGMENT_LEN};
-use super::requests::{RequestId, RequestTable};
+use super::requests::RequestId;
 use super::serve::{Chunk, GetOutcome, Manifest, Retained};
-use super::serve_tests::{CONFIG, Core, Tx, ack, get, payload, session};
-use super::served::Request;
+use super::serve_tests::{Core, Tx, ack, get, payload, session};
 
 /// Bytes of one chunk: one read command's backing buffer, two fragments long.
 const CHUNK: u64 = 2 * FRAGMENT_LEN as u64;
@@ -36,7 +34,7 @@ const OPEN: u32 = 64;
 const MANIFEST: Manifest = Manifest {
     allocation: 7,
     metadata_len: 0,
-    body_len: 16 * FRAGMENT_LEN,
+    body_len: 32 * FRAGMENT_LEN,
 };
 
 /// One GET of a core whose requests may hold `ahead` commands beyond the first, with the test's own count of
@@ -58,10 +56,7 @@ struct Read<C> {
 impl<'a, C: Chunk + Retained<'a>> Read<C> {
     /// Starts a GET whose first cumulative grant is `grant` fragments, with its first read command outstanding.
     fn start(ahead: u8, grant: u32) -> Self {
-        let table = RequestTable::<Request<C>>::new(4, 2, 2);
-        let mut core =
-            Core::<C>::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
-        core.read_ahead(ahead);
+        let mut core = Core::<C>::reading_ahead(ahead);
         let request = get(1, 0, grant);
         let GetOutcome::Read { id, .. } = core.get(session(grant), &request, 0) else {
             panic!("premise: the GET starts a read");
@@ -251,6 +246,51 @@ fn a_read_three_commands_ahead_at_five_buffers_takes_no_grant_until_a_chunk_is_r
     assert!(read.wants(), "a released chunk admits the next command");
 }
 
+/// A core that reads `MAX_READ_AHEAD` commands ahead: eight commands at once, a ninth buffer after the first
+/// hand-off, and from there one command for each chunk the receipt releases.
+#[test]
+fn a_read_seven_commands_ahead_at_nine_buffers_takes_one_grant_for_each_released_chunk() {
+    let mut read = Read::<Box<[u8]>>::start(MAX_READ_AHEAD, OPEN);
+    assert_eq!(read.bound, BUFFERS_PER_READ + u32::from(MAX_READ_AHEAD));
+    for ahead in 1..=MAX_READ_AHEAD {
+        assert!(read.wants(), "command {ahead} ahead");
+        read.grant();
+    }
+    assert!(!read.wants(), "eight commands at a time");
+    read.hand_off(plain());
+    assert!(read.wants(), "one buffer below the bound takes a grant");
+    read.grant();
+    assert_eq!(
+        (read.core.retained(read.id), read.commands, read.buffers()),
+        (1, 1 + u32::from(MAX_READ_AHEAD), read.bound),
+        "premise: one retained chunk and eight commands fill the nine buffers"
+    );
+    assert!(!read.wants(), "nine buffers take no further command");
+    for handed in 2..=4 {
+        read.hand_off(plain());
+        assert_eq!(
+            read.buffers(),
+            read.bound,
+            "premise: hand-off {handed} turns a command into a retained chunk"
+        );
+        assert!(!read.wants(), "hand-off {handed} frees no buffer");
+    }
+    for released in 1..=3 {
+        read.receipt(released * PER_CHUNK, OPEN);
+        assert_eq!(
+            read.buffers(),
+            read.bound - 1,
+            "premise: receipt {released} released one chunk"
+        );
+        assert!(read.wants(), "released chunk {released} admits a command");
+        read.grant();
+        assert!(
+            !read.wants(),
+            "released chunk {released} admits one command"
+        );
+    }
+}
+
 /// Chunks the receipt passed keep their place in the bound while a device still reads them: the next command
 /// is granted only once a device returned one and `reap` dropped it.
 #[test]
@@ -280,11 +320,12 @@ fn chunks_a_device_still_reads_keep_a_passed_read_at_its_bound() {
     assert!(read.wants(), "a returned buffer admits the next command");
 }
 
-/// The window bound: a read well inside its buffer bound takes no grant while the client's cumulative grant
-/// stops below the first fragment of its oldest outstanding command, or of the new command when none is
-/// outstanding, and takes one once the grant admits that fragment.
+/// The grant does not bound the read: under a client grant of one chunk's fragments that never rises, a read one
+/// command ahead takes the commands a read under an open grant takes, up to its three buffers, and a read of one
+/// command takes its next command as soon as a receipt frees a buffer, although the grant still stops below that
+/// command's first fragment.
 #[test]
-fn a_read_inside_its_buffers_takes_no_grant_past_the_clients_grant() {
+fn a_read_inside_its_buffers_takes_its_next_command_past_the_clients_grant() {
     // One command ahead, a grant of one chunk's fragments.
     let mut ahead = Read::<Box<[u8]>>::start(1, PER_CHUNK);
     assert!(
@@ -299,36 +340,48 @@ fn a_read_inside_its_buffers_takes_no_grant_past_the_clients_grant() {
         "premise: two buffers of three, one command of two"
     );
     assert!(
-        !ahead.wants(),
-        "the oldest outstanding command starts at the first fragment outside the grant"
-    );
-    ahead.window = PER_CHUNK + 1;
-    ahead.receipt(0, PER_CHUNK + 1);
-    assert_eq!(
-        ahead.core.retained(ahead.id),
-        1,
-        "premise: the wider grant released no chunk"
+        ahead.chunks * u64::from(PER_CHUNK) >= u64::from(ahead.request.grant),
+        "premise: the outstanding command starts at the first fragment outside the grant"
     );
     assert!(
         ahead.wants(),
-        "the grant now admits the oldest outstanding command's first fragment"
+        "a free buffer takes the next command although the outstanding one starts outside the grant"
+    );
+    ahead.grant();
+    ahead.hand_off(plain());
+    assert_eq!(
+        ahead.buffers(),
+        ahead.bound,
+        "premise: two retained chunks and one command fill the three buffers"
+    );
+    assert!(
+        !ahead.wants(),
+        "the buffer bound refuses the next command under the narrow grant as under the open one"
     );
 
-    // One command per read, nothing retained, no command outstanding.
+    // One command per read: the receipt frees a buffer and the grant stays where it was.
     let mut single = Read::<Box<[u8]>>::start(0, PER_CHUNK);
     single.hand_off(plain());
-    assert!(!single.wants(), "the grant admits the first chunk only");
+    assert!(
+        single.wants(),
+        "one buffer of two takes the next command although the grant admits the first chunk only"
+    );
+    single.grant();
+    single.hand_off(plain());
+    assert_eq!(
+        (single.core.retained(single.id), single.commands),
+        (2, 0),
+        "premise: two retained chunks fill the two buffers"
+    );
+    assert!(!single.wants(), "the buffer bound refuses the next command");
     single.receipt(PER_CHUNK, PER_CHUNK);
     assert_eq!(
         (single.core.retained(single.id), single.commands),
-        (0, 0),
-        "premise: the read holds no buffer"
+        (1, 0),
+        "premise: the receipt released the first chunk and left the second, whose fragments the grant excludes"
     );
     assert!(
-        !single.wants(),
-        "the new command's first fragment is outside the grant although nothing is retained"
+        single.wants(),
+        "the released buffer takes the next command although its first fragment is outside the grant"
     );
-    single.window = PER_CHUNK + 1;
-    single.receipt(PER_CHUNK, PER_CHUNK + 1);
-    assert!(single.wants(), "the grant now admits the new command");
 }

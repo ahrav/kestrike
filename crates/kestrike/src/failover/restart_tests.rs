@@ -9,7 +9,7 @@ use crate::failover::records::{
     RecordedPair, VolumeId, VolumeState,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale};
-use crate::failover::takeover::tests::lineage;
+use crate::failover::takeover::tests::{b_host, b_pair, lineage};
 use crate::storage::gate_fixture::{ZeroClock, encode_report, limits};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store_tests::{client, record as shard_of, shard};
@@ -165,7 +165,8 @@ pub(crate) enum Fault {
 pub(crate) struct Card {
     pub(crate) log: Vec<&'static str>,
     pub(crate) entries: Vec<Registrant>,
-    rtype: u8,
+    /// The reservation type byte of each Report: 2 for Exclusive Access, 0 for no reservation.
+    pub(crate) rtype: u8,
     exhid: Option<Exhid>,
     pub(crate) fault: Option<Fault>,
     /// The number of device commands that complete; every later command ends with no completion.
@@ -2002,7 +2003,8 @@ fn an_enrolled_standby_registration_survives_the_restart() {
 /// unrecorded second registrant under the same bound still refuses with `Excess` and the flip. Under limits equal to
 /// `N_reg` the parser reads the one row above the bound, so the recorded standby beside the own holder refuses
 /// `Unobserved` with no flip as well (FULL-ABOVE-HOLDS), and a count two above the bound refuses `Excess` with the
-/// flip before the entries are read.
+/// flip before the entries are read: over three recorded pairs that account for three rows, the wider limits read
+/// the rows and refuse `Unobserved` with no flip, and limits equal to `N_reg` refuse `Excess` with the flip.
 #[test]
 fn an_enrolled_standby_over_a_narrow_bound_refuses_the_restart_without_a_flip() {
     let narrow = Restart {
@@ -2097,9 +2099,116 @@ fn an_enrolled_standby_over_a_narrow_bound_refuses_the_restart_without_a_flip() 
             Check::NotHolding(NotSole::Excess),
             Some(Target::of(&shard_record(4)))
         ),
+        "a count two above the bound requests the flip; these rows read Excess to a parser that lists them as well"
+    );
+    assert_eq!(card.log, FULL[..4]);
+    // Three recorded pairs account for three rows, so the parse that lists the rows refuses `Unobserved`.
+    let three = || {
+        let store = self::store(
+            shard_record(4),
+            lineage(&[(standby_host(), standby_pair()), (b_host(), b_pair())]),
+        );
+        let mut card = Card::new();
+        card.entries.extend([
+            Registrant {
+                holder: false,
+                ..holder(standby_pair(), 2)
+            },
+            Registrant {
+                holder: false,
+                ..holder(b_pair(), 3)
+            },
+        ]);
+        (store, card)
+    };
+    let (store, mut card) = three();
+    let refused = narrow
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (Check::Unobserved, None, Some(Target::of(&shard_record(4)))),
+        "limits above N_reg list the three rows, and the three recorded pairs account for them"
+    );
+    let (store, mut card) = three();
+    let refused = parsed
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            Check::NotHolding(NotSole::Excess),
+            Some(Target::of(&shard_record(4))),
+            None
+        ),
         "a parser at N_reg refuses a count two above the bound before reading the entries"
     );
     assert_eq!(card.log, FULL[..4]);
+    assert_eq!(shard_now(&store).attempts, 4, "no bump");
+}
+
+/// A recorded pair listed on two controllers beside the own holder, one row above the bound: three rows over two
+/// recorded pairs under `N_reg = 2`. Under reservation limits equal to `N_reg`, as attach requires, the restart
+/// judges Report #1 under `N_reg + 1` (FULL-ABOVE-HOLDS): the count stands within that bound, where each row is
+/// judged by its pair alone, so the restart refuses `Unobserved` with no flip, the step-1 target as the recovery
+/// hint, no bump and no command after Report #1. Under limits wider than `N_reg` the Report stands over the bound
+/// and its count exceeds the recorded pairs, a comparison that assumes one controller per pair, so the restart
+/// refuses `Excess` with the flip. Under `N_reg = 3` the same rows stand within the bound, and the restart reaches
+/// its fencing boundary over them.
+#[test]
+fn a_recorded_pair_on_two_controllers_one_above_the_bound_holds_under_limits_at_the_bound() {
+    use crate::failover::bounds::Bounds;
+    use crate::storage::ReservationLimits;
+    let at = Target::of(&shard_record(4));
+    let two_controllers = || {
+        let mut card = Card::new();
+        card.entries.extend([2, 3].map(|cntlid| Registrant {
+            holder: false,
+            ..holder(standby_pair(), cntlid)
+        }));
+        card
+    };
+    let over = |n_reg, limits| Restart {
+        bounds: Bounds::new(n_reg, 1, u64::MAX, 100, 100, 0).unwrap(),
+        limits,
+        ..restart()
+    };
+    let at_the_bound = |n_reg| ReservationLimits::new(n_reg, 2, 100, 100).unwrap();
+    let rows: [(&str, ReservationLimits, Check, Option<Target>); 2] = [
+        (
+            "limits equal to N_reg",
+            at_the_bound(2),
+            Check::Unobserved,
+            None,
+        ),
+        (
+            "limits wider than N_reg",
+            limits(),
+            Check::NotHolding(NotSole::Excess),
+            Some(at),
+        ),
+    ];
+    for (case, limits, check, flip) in rows {
+        let store = store(shard_record(4), with_standby());
+        let mut card = two_controllers();
+        let refused = over(2, limits)
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        let hint = flip.is_none().then_some(at);
+        assert_eq!(
+            (&refused.check, refused.flip, refused.recovery),
+            (&check, flip, hint),
+            "{case}"
+        );
+        assert_eq!(card.log, FULL[..4], "{case}: no command after Report #1");
+        assert_eq!(shard_now(&store), shard_record(4), "{case}: no bump");
+    }
+    let store = store(shard_record(4), with_standby());
+    let mut card = two_controllers();
+    let served = over(3, at_the_bound(3)).run(&mut client(&store), &sample(), &mut card);
+    assert!(served.is_ok(), "within the bound: {:?}", served.err());
+    assert_eq!(card.log, FULL, "the self preempt and Report #2");
+    assert_eq!(shard_now(&store), shard_record(5), "the bump");
 }
 
 /// A standby in `peers` that attached before enrolling its pair lets the restart reach FB with only `own()` recorded;
@@ -3385,6 +3494,70 @@ fn an_over_bound_restart_report_counts_a_late_register_under_an_ended_key() {
         assert_eq!((refused.check, refused.flip), (check, flip), "{second:?}");
         assert_eq!(card.log, FULL[..4]);
         assert_eq!(shard_now(&store).attempts, 4, "no bump");
+    }
+}
+
+/// The restart reads the row above its reservation limits only under limits within `N_reg`; the table is the own
+/// registration beside the recorded standby on two controllers, three rows over two recorded pairs. Under limits
+/// above `N_reg` the count refuses `Excess` with the flip before the rows are read: read as the own Register beside
+/// a full table, the Report counts the two standby rows against the two recorded pairs and refuses `Unobserved`
+/// with no flip. Under limits below `N_reg` the rows are read, so the own pair holding beside the recorded rows
+/// refuses `Unobserved` with no flip, where the plain parse refuses the count `Excess` with the flip. Each
+/// refusal issues no bump and no later device command.
+#[test]
+fn the_row_above_the_limits_is_read_only_under_limits_within_the_bound() {
+    let limits = crate::storage::ReservationLimits::new(2, 2, 100, 100).unwrap();
+    let below = crate::failover::bounds::Bounds::new(1, 1, u64::MAX, 100, 100, 0).unwrap();
+    let at = Target::of(&shard_record(4));
+    for (case, bounds, own_holds, check, flip) in [
+        (
+            "limits above the bound",
+            below,
+            false,
+            Check::NotHolding(NotSole::Excess),
+            Some(at),
+        ),
+        (
+            "limits below the bound",
+            restart().bounds,
+            true,
+            Check::Unobserved,
+            None,
+        ),
+    ] {
+        assert_ne!(limits.registrants(), bounds.registrant_max(), "{case}");
+        let narrow = Restart {
+            bounds,
+            limits,
+            ..restart()
+        };
+        let store = store(shard_record(4), with_standby());
+        let mut card = Card::new();
+        card.entries = vec![
+            Registrant {
+                holder: own_holds,
+                ..holder(own(), 1)
+            },
+            Registrant {
+                holder: !own_holds,
+                ..holder(standby_pair(), 2)
+            },
+            Registrant {
+                holder: false,
+                ..holder(standby_pair(), 3)
+            },
+        ];
+        let refused = narrow
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        let hint = flip.is_none().then_some(at);
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (check, flip, hint),
+            "{case}"
+        );
+        assert_eq!(card.log, FULL[..4], "{case}");
+        assert_eq!(shard_now(&store).attempts, 4, "{case}: no bump");
     }
 }
 

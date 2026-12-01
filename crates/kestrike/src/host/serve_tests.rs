@@ -909,6 +909,138 @@ fn a_withdrawn_authority_holds_over_a_volume_another_build_formatted() {
     );
 }
 
+/// A restart's bring-up over a volume an earlier build formatted, driven by `turn` under a serving clock that moves
+/// with the turns, so every owner poll sends a Report. The reservation table names C's recorded pair the holder from
+/// the Report of turn `changed` on, which withdraws the authority with no flip request. Returns each turn's end with
+/// the entry the owner builds after it over the shard view the store holds, the entry a status published between
+/// two turns of the bring-up would carry, and the tenure's `(g, owner, E)`.
+fn entries_over_an_earlier_format(
+    changed: usize,
+    turn: Turn,
+) -> (Vec<(Rising, crate::failover::report::VolumeEntry)>, Target) {
+    use crate::failover::records::{ShardRecord, VolumeRecord};
+    use crate::failover::report::Observed;
+    use crate::failover::takeover::tests::c_pair;
+    use crate::storage::store::Key;
+    struct Clock(Rc<Cell<u64>>);
+    impl crate::storage::ServingClock for Clock {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0.get())
+        }
+    }
+    let (store, media) = warm_volume();
+    earlier_format(&media);
+    let registry = own_holds();
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+    let target = acquired.authority.session().target();
+    let gate = HostGate::qualified();
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let time = Rc::new(Cell::new(0));
+    let mut now = || {
+        control.tick(64);
+        time.set(time.get() + 100);
+        assert!(time.get() < 400_000, "the bring-up never ended");
+        time.get()
+    };
+    let entries = inline(|| {
+        let started = start_up(
+            &gate,
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+        );
+        let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        let mut reads = crate::storage::store_tests::client(&store);
+        let key = Key::Shard(shard_now(&store).shard);
+        let mut entries = Vec::new();
+        loop {
+            if entries.len() + 1 == changed {
+                registry.borrow_mut().entries =
+                    vec![registrant(own(), 1, false), registrant(c_pair(), 2, true)];
+            }
+            let end = turn(&gate, &mut owner, &mut now);
+            let shard = reads.read::<ShardRecord>(key).expect("the shard record");
+            let active = shard.value().active;
+            let volume = reads.read::<VolumeRecord>(Key::Volume(active)).ok();
+            owner.observe_shard_view(active, Some(&shard), volume.as_ref(), None, time.get());
+            let entry = owner.report_entry(time.get(), &Observed::UNAVAILABLE);
+            let ended = end != Rising::Initializing;
+            entries.push((end, entry.expect("an entry once the view names the volume")));
+            if ended {
+                break;
+            }
+        }
+        drop(release(Custody::Owner(Box::new(owner)), &control));
+        entries
+    });
+    (entries, target)
+}
+
+/// STORED-FORMAT-RETIRES, read from the entries a bring-up builds. A parked status keeps the entry of the last status
+/// its process published, and the zone loop reads an entry of `foreign-format` beside a serving state that stands as
+/// a retirement request, whatever exit parked it. Over a volume another build formatted, no entry reads
+/// `foreign-format` before the bring-up's last turn, and the last turn's entry reads the authority its exit read:
+/// `recovering` beside `Exit::Retire` at the tenure, and `withdrawn` with no flip request beside `Exit::Held`, both
+/// where the Report of an earlier turn withdrew the authority and where the Report and the second root probe end in
+/// one poll. So whichever turn's entry a process published last, it requests the retirement only for a bring-up that
+/// ended `Retire`.
+///
+/// Control: a turn that returns `Initializing` from the poll that ended the bootstrap leaves an entry of
+/// `foreign-format` beside `recovering`, and the bring-up holds once its next poll's Report withdraws the authority:
+/// that entry is a request the host did not raise.
+#[test]
+fn a_bring_up_that_holds_over_a_volume_another_build_formatted_builds_no_entry_that_requests_its_retirement()
+ {
+    use crate::failover::report::Metadata;
+    use crate::failover::serving::State;
+    let foreign = Some(Metadata::ForeignFormat);
+    let rows = [
+        (3, false, Metadata::Bootstrapping),
+        (4, false, Metadata::Bootstrapping),
+        (5, false, Metadata::ForeignFormat),
+        (6, true, Metadata::ForeignFormat),
+    ];
+    for (changed, retires, metadata) in rows {
+        let (entries, target) = entries_over_an_earlier_format(changed, stepped);
+        let ((end, last), earlier) = entries.split_last().expect("a turn");
+        for (end, entry) in earlier {
+            assert_eq!(*end, Rising::Initializing, "changed {changed}");
+            assert!(
+                entry.metadata != foreign && !entry.flip,
+                "changed {changed}: {entry:?}"
+            );
+        }
+        let (exit, serving) = match retires {
+            true => (Exit::Retire(target), State::Recovering),
+            false => (Exit::Held { recovery: target }, State::Withdrawn),
+        };
+        assert_eq!(*end, Rising::Short(exit), "changed {changed}");
+        assert_eq!(
+            (last.serving, last.metadata, last.flip),
+            (Some(serving), Some(metadata), false),
+            "changed {changed}"
+        );
+    }
+    let (entries, target) = entries_over_an_earlier_format(6, polls_past_the_end);
+    let read: Vec<_> = (entries.iter())
+        .map(|(end, entry)| (end.clone(), entry.serving, entry.metadata))
+        .collect();
+    let held = Rising::Short(Exit::Held { recovery: target });
+    assert_eq!(
+        read[read.len() - 2..],
+        [
+            (Rising::Initializing, Some(State::Recovering), foreign),
+            (held, Some(State::Withdrawn), foreign),
+        ]
+    );
+}
+
 /// HOST-LOSS-KEEPS-VOLUME, CUSTODY-RETURNS: a certified suffix block that does not decode refuses the warm load; the
 /// bring-up holds at the tenure's `(g, owner, E)` with no flip and returns the owner, and the attach wrote nothing.
 #[test]

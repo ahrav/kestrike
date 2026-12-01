@@ -159,7 +159,7 @@ mod read_end_tests;
 #[cfg(test)]
 mod read_refused_submit_tests;
 #[cfg(test)]
-mod read_replay_tests;
+pub(crate) mod read_replay_tests;
 #[cfg(test)]
 mod read_share_tests;
 #[cfg(test)]
