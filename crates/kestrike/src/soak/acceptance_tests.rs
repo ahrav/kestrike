@@ -925,6 +925,86 @@ fn a_mappings_file_that_differs_at_the_connect_s_read_prints_nothing_whatever_it
 }
 
 #[test]
+fn a_mappings_file_without_its_nvme_section_at_the_connect_s_read_prints_nothing_and_connects_nothing()
+ {
+    child(
+        "a_mappings_file_without_its_nvme_section_at_the_connect_s_read_prints_nothing_and_connects_nothing",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:15.3");
+            let Recorded {
+                instance,
+                boot,
+                nvme,
+            } = recorded(setup.host(), &setup.lock).unwrap();
+            let provenance = Provenance {
+                instance: &instance,
+                boot: &boot,
+            };
+            let mut other = setup.lock.mappings().unwrap();
+            other.nvme = None;
+            other.eni = Some(crate::bind::mappings_tests::eni(1));
+            other.write(&setup.state.join("mappings")).unwrap();
+            assert_eq!(setup.lock.mappings().unwrap().nvme, None);
+            let (out, stepped) = stepping(&setup, provenance, &nvme);
+            assert!(out.is_empty(), "the step printed {out:?}");
+            assert!(calls().is_empty(), "{:?}", calls());
+            assert_eq!(
+                exit_status(concluded(stepped, None)),
+                (2, Some(format!("kestrike-soak: {CHANGED}")))
+            );
+        },
+    );
+}
+
+#[test]
+fn a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_whatever_the_file_holds_afterwards()
+ {
+    child(
+        "a_record_refused_at_the_attach_prints_under_the_checked_instance_and_boot_whatever_the_file_holds_afterwards",
+        || {
+            for (function, rewritten) in ["instance", "boot"].into_iter().enumerate() {
+                let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:17.{function}"));
+                let Recorded {
+                    instance,
+                    boot,
+                    nvme,
+                } = recorded(setup.host(), &setup.lock).unwrap();
+                let provenance = Provenance {
+                    instance: &instance,
+                    boot: &boot,
+                };
+                let path = setup.state.join("mappings");
+                let mut other = setup.lock.mappings().unwrap();
+                match rewritten {
+                    "instance" => other.instance = "i-0fedcba9876543210".to_owned(),
+                    _ => other.boot = "6f2a9a1c-0000-4000-8000-000000000002".to_owned(),
+                }
+                let replaced = other.clone();
+                on_detach(Box::new(move || other.write(&path).unwrap()));
+                let (out, stepped) = stepping(&setup, provenance, &nvme);
+                assert_eq!(
+                    setup.lock.mappings().unwrap(),
+                    replaced,
+                    "{rewritten}: the detach rewrote the file"
+                );
+                let out = String::from_utf8(out).unwrap();
+                let first = format!(
+                    "instance={instance} boot={boot} address={} kind=nvme",
+                    nvme.bdf
+                );
+                assert!(out.starts_with(&first), "{rewritten}: {out}");
+                assert_eq!(out.lines().last(), Some("verdict=refused"), "{rewritten}");
+                assert_eq!(
+                    exit_status(concluded(stepped, None)),
+                    (1, None),
+                    "{rewritten}"
+                );
+            }
+        },
+    );
+}
+
+#[test]
 fn a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_nothing() {
     child(
         "a_mappings_file_removed_behind_the_checked_read_prints_nothing_and_connects_nothing",

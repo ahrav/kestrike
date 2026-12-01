@@ -1932,18 +1932,49 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
 {
     let (ebs, nvme) = (RECORDED[0], RECORDED[1]);
     let mut wrong = Vec::new();
-    for (registrants, commands, fits) in [
-        (2046, 7, true),
-        (2047, 7, false),
-        (2046, 8, false),
-        (1, 2, true),
-    ] {
+    let scripted = facts();
+    let odd_transfer = NamespaceFacts {
+        max_transfer: scripted.max_transfer + 512,
+        ..scripted
+    };
+    let short_queue = NamespaceFacts {
+        max_queue_size: 8,
+        ..scripted
+    };
+    assert_eq!(
+        (
+            odd_transfer.limits(CONFIG.queue_depth).unwrap().transfer,
+            short_queue.limits(CONFIG.queue_depth).unwrap().depth
+        ),
+        (128 << 10, 6),
+        "premise: each effective limit is below its raw input"
+    );
+    for (case, (registrants, commands, fits, live)) in [
+        (2046, 7, true, scripted),
+        (2047, 7, false, scripted),
+        (2046, 8, false, scripted),
+        (1, 2, true, scripted),
+        (2046, 7, true, odd_transfer),
+        (2047, 7, false, odd_transfer),
+        (2046, 5, true, short_queue),
+        (2046, 6, false, short_queue),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reads = |script: &mut super::disk_tests::Script| {
+            script.facts = Some(NamespaceFacts {
+                sectors: 1 << 21,
+                ..live
+            });
+        };
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
         let limits = crate::storage::ReservationLimits::new(registrants, commands, 10, 10).unwrap();
-        let bdf = format!("scripted:share-bound-nvme-{registrants}-{commands}");
+        let bdf = format!("scripted:share-bound-nvme-{case}-{registrants}-{commands}");
         SCRIPT.take();
         script_recorded(&bdf, &nvme, 1 << 21);
+        SCRIPT.with_borrow_mut(reads);
         let refused = configure_binding(
             &nvme.binding(&bdf, 1 << 30),
             &mut registration,
@@ -1959,11 +1990,12 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
             _ => None,
         };
         if read != Some(fits) {
-            wrong.push(format!("nvme {registrants} {commands}: {refused:?}"));
+            wrong.push(format!("nvme {case} {registrants} {commands}: {refused:?}"));
         }
-        let bdf = format!("scripted:share-bound-ebs-{registrants}-{commands}");
+        let bdf = format!("scripted:share-bound-ebs-{case}-{registrants}-{commands}");
         SCRIPT.take();
         script_recorded(&bdf, &ebs, 1 << 21);
+        SCRIPT.with_borrow_mut(reads);
         let attached = configure_binding(
             &ebs.binding(&bdf, 1 << 30),
             &mut registration,
@@ -1982,7 +2014,7 @@ fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_
             false => Err(SpdkAttachError::ReservationLimits),
         };
         if read != expected {
-            wrong.push(format!("ebs {registrants} {commands}: {read:?}"));
+            wrong.push(format!("ebs {case} {registrants} {commands}: {read:?}"));
         }
         if let Ok(disk) = attached {
             stop(disk, registration);
