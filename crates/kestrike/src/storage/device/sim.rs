@@ -290,6 +290,7 @@ pub(crate) enum ScriptKind {
     Selection(Stage),
     Delay,
     Damage,
+    Attempt,
 }
 
 /// Why the simulator refused a scripted input or a selection.
@@ -1328,10 +1329,8 @@ impl Core {
         let (token, ordinal) = (command.token, command.ordinal);
         let changed = |index: usize| sector_draw(seed, index).below(3) != 0;
         let total = (0..sectors).filter(|&index| changed(index)).count() * SECTOR;
-        let room =
-            (self.cache.as_ref()).is_some_and(|cache| total <= cache.setting().journal_bytes);
-        let spilled = !room && self.cache.is_some() && total > 0;
-        if room {
+        let fits = (self.cache.as_ref()).map(|cache| total <= cache.setting().journal_bytes);
+        if fits == Some(true) {
             let mut run = None;
             let mut number = None;
             for index in 0..=sectors {
@@ -1353,7 +1352,7 @@ impl Core {
                     _ => {}
                 }
             }
-        } else if spilled {
+        } else if fits == Some(false) {
             for index in (0..sectors).filter(|&index| changed(index)) {
                 if let Some(cache) = self.cache.as_mut() {
                     cache.overwrite(start + index * SECTOR, SECTOR);
@@ -1384,7 +1383,7 @@ impl Core {
         if let Some(first) = changed {
             record_run(&mut self.attempts, &media, start, first..sectors);
         }
-        spilled
+        fits == Some(false)
     }
 
     /// # Safety
@@ -2543,15 +2542,20 @@ impl SimControl {
 
     /// # Errors
     ///
-    /// When `fits` rejects the attempt's range, `land_attempt` returns a `ScriptKind::Damage` refusal and leaves the media unchanged.
-    pub(crate) fn land_attempt(&self, attempt: &Attempt) -> Result<(), ScriptRefusal> {
+    /// When `fits` rejects the attempt's range, `try_land_attempt` returns a `ScriptKind::Attempt` refusal and leaves the media unchanged.
+    pub(crate) fn try_land_attempt(&self, attempt: &Attempt) -> Result<(), ScriptRefusal> {
         let fits = (self.0.borrow()).fits(attempt.start, attempt.bytes.len() as u64);
         fits.map_err(|reason| ScriptRefusal {
-            kind: ScriptKind::Damage,
+            kind: ScriptKind::Attempt,
             reason,
         })?;
         self.write_device(usize::try_from(attempt.start).unwrap(), &attempt.bytes);
         Ok(())
+    }
+
+    pub(crate) fn land_attempt(&self, attempt: &Attempt) {
+        self.try_land_attempt(attempt)
+            .unwrap_or_else(|refusal| self.panic(refusal));
     }
 
     pub(crate) fn write_device(&self, start: usize, bytes: &[u8]) {
