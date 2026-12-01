@@ -199,6 +199,86 @@ fn a_wave_whose_gate_counts_a_host_verified_without_its_restart_fails_the_wave_c
     );
 }
 
+/// Control of the restart rule at a color the gate reads done on the tick that started it. A gate that reads every
+/// color after the release's first done (`Plant::LaterColorDone`) restarts zone 1's first color as the unplanted
+/// wave does, and reads its second color done at once: its outcome repeats the state and reason of the first color's
+/// end, no host of the second color is admitted, and s3 and s4, which H3 and H2 own, keep their boot tenures. The
+/// run reaches every wave witness, and fails the restart rule by name at zone 1's second color.
+#[test]
+fn a_wave_whose_gate_reads_its_second_color_done_at_its_start_fails_the_restart_rule_by_name() {
+    let unrestarted =
+        "a wave color read done while a shard of its hosts ran no restart since the color started";
+    let planted = run(&Config::wave(1).hostile(Plant::LaterColorDone, 0)).expect("a run");
+    let log = &planted.waves;
+    let first: Vec<(u64, u32)> = placed(&admitted_in(log, 1));
+    assert_eq!(first, [(H0, 1), (H0, 2), (H0, 3)], "{log:?}");
+    let witnesses = super::waves::witnesses(&planted);
+    assert!(
+        witnesses.iter().all(|(reached, _)| *reached),
+        "{witnesses:?}"
+    );
+    // Zone 1's gate changed state for the last time when it read the first color done.
+    let started: Vec<u64> = (log.colors.iter())
+        .filter(|(_, zone, _)| *zone == 1)
+        .map(|(round, ..)| *round)
+        .collect();
+    let (last, _, state, _) = (log.states.iter().rev())
+        .find(|(_, zone, ..)| *zone == 1)
+        .expect("zone 1's gate states");
+    assert_eq!(*state, State::Done);
+    assert!(started.len() == 2 && *last <= started[1], "{log:?}");
+    for shard in [4, 5] {
+        assert_eq!(planted.shards[shard - 1].recoveries.len(), 1, "{shard}");
+    }
+    let flagged: Vec<(u16, u16, u32)> = (log.unrestarted.iter())
+        .map(|&(_, zone, color, shard)| (zone, color, shard))
+        .collect();
+    assert_eq!(flagged, [(1, 1, 4), (1, 1, 5)]);
+    assert_eq!(
+        planted.credit().rule(),
+        Some(unrestarted),
+        "{}",
+        planted.summary()
+    );
+    assert_eq!(WAVE_UNRESTARTED, unrestarted);
+}
+
+/// Control of the one-load rule past the attempt bump. A gate that grades a restart healthy once its record reads
+/// the next attempt count on the admitted host (`Plant::HealthyAtBump`) admits H0's second shard on the tick that
+/// reads the first shard's bump, while the first shard's new tenure is still in its bring-up: that tenure's sweep
+/// starts later than the admission. The run fails the one-load rule by name at that admission, and at the admission
+/// of H0's third shard the log holds the same row for the second. The unplanted wave logs none.
+#[test]
+fn a_wave_whose_gate_reads_a_restart_healthy_at_its_bump_fails_the_one_load_rule_by_name() {
+    let one_load = "a host ran more than one planned warm load at a time";
+    assert!(passing(&Config::wave(1)).waves.loads.is_empty());
+    let planted = run(&Config::wave(1).hostile(Plant::HealthyAtBump, 0)).expect("a run");
+    let log = &planted.waves;
+    let loads: Vec<(u64, u32, u32)> = (log.loads.iter())
+        .map(|&(_, host, earlier, shard)| (host, earlier, shard))
+        .collect();
+    assert_eq!(loads, [(H0, 1, 2), (H0, 2, 3)]);
+    for &(round, host, earlier, _) in &log.loads {
+        // The earlier restart had restarted its shard on the host by the admission, and its sweep, which follows
+        // its bring-up, had yet to start.
+        let restarted = (log.restarted.iter())
+            .any(|&(_, by, shard, at)| (by, shard) == (host, earlier) && at <= round);
+        let swept = (planted.hosts.sweeps.iter())
+            .filter(|(shard, ..)| *shard == earlier)
+            .map(|&(_, from, _)| from)
+            .max();
+        assert!(restarted, "{:?}", log.restarted);
+        assert!(swept.is_some_and(|from| from > round), "{swept:?}");
+    }
+    assert_eq!(
+        planted.credit().rule(),
+        Some(one_load),
+        "{}",
+        planted.summary()
+    );
+    assert_eq!(WAVE_ONE_LOAD, one_load);
+}
+
 /// Controls of the wave's order check on root 1 (`WAVE_EARLY`): the checkpoint of a new tenure that an admission
 /// waits for. A gate that reads a color done once each shard of its hosts holds basic evidence
 /// (`Plant::ColorOnBasic`) lets zone 1's controller start the second color, and admits a host of it, while a shard
@@ -921,19 +1001,23 @@ fn differs(planted: &Report, unplanted: &Report) -> bool {
     alike != *unplanted
 }
 
-/// `Report::planted` under the six plants the fleet arms inside the deploy gate: a run reads planted from the first
+/// `Report::planted` under the eight plants the fleet arms inside the deploy gate: a run reads planted from the first
 /// verdict of a gate rule that its plant's branch changed. Over the wave, its five cases and the planned handoff on
 /// root 1, the runs that read planted are the runs whose report differs from the unplanted run of their configuration,
 /// and the others equal it in everything but their profile and identity. The plain wave reads unplanted under
 /// `BothInFlight`, `StandbyUnchecked` and `RefusalUnread`: under caps of one the exclusion rule refuses nothing the
 /// caps admit, every standby is ready and no restart is refused, so no planted branch returns another verdict than its
-/// rule. The retried wave reads as the plain wave does under each of the six: its shortened deadline and its retry are
-/// the case's script, and they change no verdict of a planted branch. Each control run of the wave checks reads
-/// planted, and so does the planned handoff under `UnrestartedHealthy`. The refused wave under `UnrestartedHealthy`
-/// stalls and returns no report. Under `UnrestartedHealthy` the sink withholds requests as well. In the wave, the wide
-/// wave and the apart and unenrolled cases under it the sink comes to withhold none, so they read planted from the
-/// changed grade alone. In the planned handoff the sink withholds a request, so that row reads planted with or without
-/// the grade branch's reading, which the unrestarted-healthy case of `rollout_tests/changed.rs` holds.
+/// rule. The retried wave reads as the plain wave does under each of the eight: its shortened deadline and its retry
+/// are the case's script, and they change no verdict of a planted branch. Each control run of the wave checks reads
+/// planted, and so does the planned handoff under `UnrestartedHealthy`. Under `LaterColorDone` the refused wave and
+/// the planned handoff read unplanted and the five other runs read planted; under `HealthyAtBump` each of the seven
+/// runs reads planted. In the apart case under `HealthyAtBump` the gate reads the first color done inside a bring-up
+/// of the cell that the case restarts outside the gate, and the controller sends that restart once that bring-up
+/// has ended (`Fleet::control_wave`). The refused wave under `UnrestartedHealthy` stalls and returns no report.
+/// Under `UnrestartedHealthy` the sink withholds requests as well. In the wave, the wide wave and the apart and
+/// unenrolled cases under it the sink comes to withhold none, so they read planted from the changed grade alone. In
+/// the planned handoff the sink withholds a request, so that row reads planted with or without the grade branch's
+/// reading, which the unrestarted-healthy case of `rollout_tests/changed.rs` holds.
 #[test]
 fn a_run_reads_planted_exactly_when_a_gate_plant_changed_a_verdict_of_its_rule() {
     let plants = [
@@ -943,6 +1027,8 @@ fn a_run_reads_planted_exactly_when_a_gate_plant_changed_a_verdict_of_its_rule()
         Plant::RefusalUnread,
         Plant::ColorOnBasic,
         Plant::CanaryOnBasic,
+        Plant::LaterColorDone,
+        Plant::HealthyAtBump,
     ];
     let (mut wrong, mut stalled) = (Vec::new(), Vec::new());
     let (mut planted, mut unplanted) = (Vec::new(), Vec::new());
@@ -980,6 +1066,18 @@ fn a_run_reads_planted_exactly_when_a_gate_plant_changed_a_verdict_of_its_rule()
         ("wave-retried", Plant::ColorOnBasic),
         ("wave-retried", Plant::CanaryOnBasic),
         ("planned-handoff", Plant::UnrestartedHealthy),
+        ("wave", Plant::LaterColorDone),
+        ("wave-wide", Plant::LaterColorDone),
+        ("wave-apart", Plant::LaterColorDone),
+        ("wave-unenrolled", Plant::LaterColorDone),
+        ("wave-retried", Plant::LaterColorDone),
+        ("wave", Plant::HealthyAtBump),
+        ("wave-wide", Plant::HealthyAtBump),
+        ("wave-apart", Plant::HealthyAtBump),
+        ("wave-unenrolled", Plant::HealthyAtBump),
+        ("wave-refused", Plant::HealthyAtBump),
+        ("wave-retried", Plant::HealthyAtBump),
+        ("planned-handoff", Plant::HealthyAtBump),
     ] {
         assert!(planted.contains(&changed), "{changed:?}: {planted:?}");
     }
@@ -992,10 +1090,12 @@ fn a_run_reads_planted_exactly_when_a_gate_plant_changed_a_verdict_of_its_rule()
         ("wave-retried", Plant::StandbyUnchecked),
         ("wave-retried", Plant::RefusalUnread),
         ("planned-handoff", Plant::StandbyUnchecked),
+        ("wave-refused", Plant::LaterColorDone),
+        ("planned-handoff", Plant::LaterColorDone),
     ] {
         assert!(unplanted.contains(&same), "{same:?}: {unplanted:?}");
     }
-    assert_eq!((planted.len(), unplanted.len()), (23, 18), "{unplanted:?}");
+    assert_eq!((planted.len(), unplanted.len()), (35, 20), "{unplanted:?}");
 }
 
 /// `Report::planted` under `RequestDropped`: a run reads planted from the first request its sink withheld. The wave
