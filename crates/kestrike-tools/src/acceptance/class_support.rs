@@ -1,15 +1,16 @@
 //! The class judgment's cases read the lifted record, the lifted context and the judged evidence
-//! from `class_recorded.json`. The lifted pair lifts every owner gate of the recorded context and
-//! record, and its check reads [`WIDE_ROWS`]. `world` applies a case's edits to a fresh copy of the
-//! record, the context members, the evidence and its identities.
+//! from `class_recorded.json`. The lifted pair qualifies preservation and lifts the owner inputs the
+//! class judgment reads, so `quantitative_gaps` of its context is empty; the context's `open` items
+//! stay as recorded, and its check reads [`WIDE_ROWS`]. `world` applies a case's edits to a fresh
+//! copy of the record, the context members, the evidence and its identities.
 
 use std::sync::LazyLock;
 
 use super::context_support::{apply, context_of};
 use super::{Context, Evidence, LaneEntry, TERMS, Table};
 use crate::json::{self, Object, Value};
-use crate::measurement_frame::test_support::items;
-use crate::text::Text;
+use crate::measurement_frame::edits_support::string;
+use crate::measurement_frame::test_support::{items, members};
 
 /// `WIDE_ROWS` extends [`ROWS`](super::ROWS) by `first_safe_hit` under `safety` and `containment`.
 pub(crate) const WIDE_ROWS: Table = &[
@@ -67,32 +68,22 @@ fn an_object(value: Value, what: &str) -> Object {
     }
 }
 
-fn text(value: &Value) -> Text {
-    match value {
-        Value::String(text) => text.clone(),
-        other => panic!("a text, not {other:?}"),
-    }
-}
-
 /// `lanes` reads an array of lane objects with `job`, `module` and `entry` members, where a `null`
 /// module stands for none.
 fn lanes(value: &Value) -> Vec<LaneEntry> {
     items(value)
         .iter()
         .map(|lane| {
-            let lane = match lane {
-                Value::Object(lane) => lane,
-                other => panic!("a lane is an object, not {other:?}"),
-            };
+            let lane = members(lane);
             let held = |key: &str| {
                 lane.get(key)
                     .unwrap_or_else(|| panic!("a lane holds {key}"))
             };
             LaneEntry {
-                job: text(held("job")),
+                job: string(held("job")).clone(),
                 module: match held("module") {
                     Value::Null => None,
-                    module => Some(text(module)),
+                    module => Some(string(module).clone()),
                 },
                 entry: held("entry").clone(),
             }

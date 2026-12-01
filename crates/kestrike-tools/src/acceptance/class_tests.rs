@@ -430,6 +430,73 @@ fn a_fault_names_the_member_and_its_holder() {
             "the class judgment reads member 'hit_gate' of the frame, which is no object or holds no \
              such member",
         ),
+        (
+            "member_row/h-absent-h",
+            "the class judgment reads member 'h' of the policy, which is no object or holds no such \
+             member",
+        ),
+        (
+            "member_row/h-empty-frame",
+            "the class judgment reads member '' of the policy's budgets, which is no object or holds \
+             no such member",
+        ),
+        (
+            "member_row/sustained-absent-readiness",
+            "the policy holds no readiness",
+        ),
+        (
+            "member_row/sustained-absent-band",
+            "the policy's readiness holds no fill_band",
+        ),
+        (
+            "judge_class/no-members-absent-budgets",
+            "the class judgment reads member 'budgets' of the policy, which is no object or holds no \
+             such member",
+        ),
+        (
+            "judge_class/no-members-absent-class-list",
+            "the class judgment reads member 'class_list' of the policy, which is no object or holds \
+             no such member",
+        ),
+        (
+            "judge_class/absent-qualification",
+            "the class judgment reads member 'qualification' of the manifest, which is no object or \
+             holds no such member",
+        ),
+        (
+            "judge_class/absent-preservation",
+            "the class judgment reads member 'preservation' of the qualification, which is no object \
+             or holds no such member",
+        ),
+        (
+            "judge_class/evidence-array",
+            "the class judgment reads the class's evidence as an object",
+        ),
+        (
+            "judge_class/comparison-identities-array",
+            "the class judgment reads the identities as an object",
+        ),
+        (
+            "judge_class/cr-absent-comparison-identities",
+            "the class judgment reads member 'comparisons' of the identities, which is no object or \
+             holds no such member",
+        ),
+        (
+            "judge_class/cr-sizing-array",
+            "the class judgment reads the sizing evaluation as an object",
+        ),
+        (
+            "judge_class/citation-object",
+            "the class judgment reads a citation as a text: an object",
+        ),
+        (
+            "judge_class/package-object",
+            "the class judgment looks up an array or an object among the keys of the packages",
+        ),
+        (
+            "judge_class/comparisons-judge-other",
+            "the source comparisons names a judge that is none of obligation, package and comparison",
+        ),
     ] {
         let refusal = read(row_named(row)).expect_err(row);
         assert_eq!(refusal.kind(), Kind::Fault, "{row}");
@@ -525,6 +592,27 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
             "judge_class/cr-other-revision",
             "judge_class/controller-reset",
         ),
+        (
+            "judge_class/restart-own-outcome-failed",
+            "judge_class/same-host-restart",
+        ),
+        (
+            "judge_class/restart-own-budget",
+            "judge_class/same-host-restart",
+        ),
+        ("member_row/restart-outcome-failed", "member_row/restart"),
+        ("member_row/restart-budget", "member_row/restart"),
+        ("judge_class/cold-own-outcome-failed", "judge_class/cold"),
+        ("judge_class/cold-own-row-failed", "judge_class/cold"),
+        ("judge_class/cold-no-comparison", "judge_class/cold"),
+        ("judge_class/cold-identity-absent", "judge_class/cold"),
+        (
+            "judge_class/unpreserved-member-failed",
+            "judge_class/unpreserved",
+        ),
+        ("judge_class/all-unrun-unpreserved", "judge_class/all-unrun"),
+        ("member_row/f-empty-frame", "member_row/f-no-entry"),
+        ("member_row/h-gate-digest-false", "member_row/h"),
     ] {
         let held = object(row_named(row)).get("control").map(word);
         assert_eq!(held, Some(control), "{row}");
@@ -570,11 +658,7 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
     );
     let unrun = recorded_outcome(row_named("judge_class/cold-no-evidence")).expect("an object");
     assert_eq!(word(field(unrun, "verdict")), "unrun");
-    let handoff = field(
-        field(&world(&[]).ctx.document, "qualification"),
-        "preservation",
-    )
-    .clone();
+    let handoff = recorded_handoff();
     for row in [
         "judge_class/unpreserved-retention-failed",
         "judge_class/package-failed-unpreserved",
@@ -583,9 +667,48 @@ fn the_rows_hold_each_reason_state_and_fault_with_its_control() {
         let structural = field(field(field(&found, "columns"), "retention"), "structural");
         assert_eq!(word(field(structural, "verdict")), "fail", "{row}");
         let reasons = list(field(structural, "reasons"));
-        assert!(reasons == [field(&handoff, "handoff").clone()], "{row}");
+        assert_eq!(reasons, std::slice::from_ref(&handoff), "{row}");
         assert_eq!(word(field(&found, "verdict")), "fail", "{row}");
     }
+    let found = outcome(row_named("judge_class/unpreserved-member-failed")).expect("an object");
+    let part = field(field(field(&found, "columns"), "retention"), "quantitative");
+    assert_eq!(word(field(part, "verdict")), "fail");
+    assert_eq!(list(field(part, "reasons")), std::slice::from_ref(&handoff));
+    let member = field(field(part, "members"), "origin_demand");
+    assert_eq!(word(field(member, "verdict")), "fail");
+    assert_eq!(word(field(&found, "verdict")), "fail");
+    let found = outcome(row_named("judge_class/all-unrun-unpreserved")).expect("an object");
+    let structural = field(field(field(&found, "columns"), "retention"), "structural");
+    assert_eq!(word(field(structural, "verdict")), "unrun");
+    assert_eq!(
+        list(field(structural, "reasons")),
+        std::slice::from_ref(&handoff)
+    );
+    assert_eq!(word(field(&found, "verdict")), "unrun");
+    let cited = |row: &str| {
+        let found = outcome(row_named(row)).expect("an object");
+        let hardware = field(
+            field(field(field(&found, "columns"), "progress"), "structural"),
+            "kinds",
+        );
+        list(field(field(hardware, "hardware"), "citations")).to_vec()
+    };
+    for cite in cited("judge_class/cold-identity-absent") {
+        assert_eq!(word(field(&cite, "verdict")), "pass");
+        assert_eq!(*field(&cite, "identity"), Value::Null);
+    }
+    for cite in cited("judge_class/cold-no-comparison") {
+        assert_eq!(word(field(&cite, "verdict")), "unrun");
+        assert!(matches!(field(&cite, "identity"), Value::Object(_)));
+    }
+    let budget = outcome(row_named("judge_class/restart-own-budget")).expect("an object");
+    let row = field(field(&budget, "budgets"), "row");
+    assert_eq!(*field(row, "rto"), Value::Integer(2_u64.into()));
+}
+
+fn recorded_handoff() -> Value {
+    let qualification = field(&world(&[]).ctx.document, "qualification").clone();
+    field(field(&qualification, "preservation"), "handoff").clone()
 }
 
 fn count(value: &Value, sentence: &Text) -> usize {
@@ -753,4 +876,57 @@ fn each_reason_row_holds_its_sentence_more_often_than_the_row_beside_it() {
             );
         }
     }
+}
+
+/// The bytes `judge_class` asks of the allocator for host loss, whose comparison identity holds a
+/// member of `pad` bytes; with `cited` false the class's evidence holds no hardware citation.
+fn identity_bytes(pad: usize, cited: bool) -> usize {
+    let mut identity = Object::new();
+    identity.insert("pad", Value::String(Text::from("x".repeat(pad))));
+    let path = |steps: &[&str]| {
+        Value::Array(
+            steps
+                .iter()
+                .map(|&step| Value::String(Text::from(step)))
+                .collect(),
+        )
+    };
+    let mut edits = vec![Value::Array(vec![
+        Value::String(Text::from("set")),
+        path(&["ids", "comparisons", "host-loss"]),
+        Value::Object(identity),
+    ])];
+    if !cited {
+        edits.push(Value::Array(vec![
+            Value::String(Text::from("delete")),
+            path(&["record", "classes", "host-loss", "evidence", "hardware"]),
+        ]));
+    }
+    let world = world(&edits);
+    let name = Text::from("host-loss");
+    let class = class_of(&world.record, &name);
+    let revision = Text::from("c".repeat(40));
+    let (judged, bytes) = crate::heap::asked(|| {
+        judge_class(
+            &name,
+            class,
+            &world.record,
+            &world.ctx,
+            &world.evidence,
+            &world.ids,
+            &revision,
+            true,
+        )
+    });
+    judged.expect("host loss is judged");
+    bytes
+}
+
+#[test]
+fn the_class_copies_a_comparison_identity_only_into_the_citations_that_read_it() {
+    let mebibyte = 1 << 20;
+    let uncited = identity_bytes(mebibyte, false).saturating_sub(identity_bytes(1, false));
+    assert!(uncited < 64 << 10, "{uncited} bytes");
+    let cited = identity_bytes(mebibyte, true).saturating_sub(identity_bytes(1, true));
+    assert!(cited > mebibyte, "{cited} bytes");
 }
