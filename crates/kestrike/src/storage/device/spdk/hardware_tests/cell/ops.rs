@@ -214,7 +214,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     departed: bool,
     staged: usize,
     pub(super) staged_limit: usize,
-    prepared: Option<(Request, Vec<u8>)>,
+    pub(super) prepared: Option<(Request, Vec<u8>)>,
 }
 
 impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
@@ -296,7 +296,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    fn fill(&mut self, id: u64, request: Request, class: Class) -> Option<Outcome> {
+    fn fill(
+        &mut self,
+        id: u64,
+        request: Request,
+        (class, prepared): (Class, Option<Vec<u8>>),
+    ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
             return Some(Outcome::Refused);
@@ -326,10 +331,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.departed |= reserved.is_err();
         match reserved {
             Ok(fill) => {
-                let bytes = match self.prepared.take() {
-                    Some((prepared, bytes)) if prepared == request => bytes,
-                    _ => content(self.seed, key, version, class.metadata + class.body),
-                };
+                let bytes = prepared.unwrap_or_else(|| {
+                    content(self.seed, key, version, class.metadata + class.body)
+                });
                 self.staged += bytes.len();
                 self.fills.push(Filling {
                     id,
@@ -465,8 +469,10 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         if request.op != Op::Get {
             self.retire();
         }
+        self.prepared = None;
         if request.op == Op::Fill
             && let Some(class) = self.classes.get(request.class)
+            && self.staged.saturating_add(class.staged()) <= self.staged_limit
         {
             let len = class.metadata + class.body;
             let bytes = content(self.seed, request.key, request.version, len);
@@ -475,6 +481,8 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
     }
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        let prepared =
+            (self.prepared.take()).and_then(|(of, bytes)| (of == request).then_some(bytes));
         let Some(&class) = self.classes.get(request.class) else {
             return Some(Outcome::Error);
         };
@@ -483,7 +491,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         }
         match request.op {
             Op::Get => self.get(id, request.key, class),
-            Op::Fill => self.fill(id, request, class),
+            Op::Fill => self.fill(id, request, (class, prepared)),
             Op::Invalidate => self.invalidate(id, request.key),
         }
     }

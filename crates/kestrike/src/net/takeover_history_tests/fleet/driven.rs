@@ -1297,6 +1297,257 @@ fn a_takeover_from_a_checkpoint_published_after_the_fill_sweeps_the_filled_objec
     );
 }
 
+/// What s0's World holds when the host loop of [`lost_after_a_capture_of_the_invalidated_set`] ends, read from its
+/// events: the tenure of its last activation and the cut that activation named, the objects that cut's `Captured`
+/// rows name, the objects the seeded cut's rows name, and every object the history knows, each list in ascending
+/// order.
+struct Loaded {
+    tenure: Tenure,
+    cut: Option<crate::oracle::CutId>,
+    rows: Vec<u8>,
+    seeded: Vec<u8>,
+    known: Vec<u8>,
+}
+
+impl Loaded {
+    fn of(world: &super::super::World) -> Self {
+        use super::super::{CUT, Event};
+        let activated = world.events.iter().rev().find_map(|event| match event {
+            Event::Activate { tenure, cut } => Some((*tenure, *cut)),
+            _ => None,
+        });
+        let (tenure, cut) = activated.expect("an activation");
+        let rows_of = |cut: crate::oracle::CutId| {
+            let rows = world.events.iter().filter_map(|event| match event {
+                Event::Captured { n, cut: of, .. } if *of == cut => Some(*n),
+                _ => None,
+            });
+            let mut rows: Vec<u8> = rows.collect();
+            rows.sort_unstable();
+            rows
+        };
+        let mut known: Vec<u8> = world.objects.iter().map(|object| object.n).collect();
+        known.sort_unstable();
+        Self {
+            tenure,
+            cut,
+            rows: cut.map(rows_of).unwrap_or_default(),
+            seeded: rows_of(CUT),
+            known,
+        }
+    }
+}
+
+/// The host-loss layout with s0's duties under a capture policy and `prepare`'s further INVALIDATEs in s0's boot
+/// workload ([`Fleet::also_invalidated`]). H0 is lost at the first round that finds every INVALIDATE of that
+/// workload acknowledged and the shard record naming a checkpoint, other than the seeded one, whose recorded
+/// capture holds none of the invalidated objects: a pass that walked after the INVALIDATEs has published. When
+/// the host loop ends, `then` takes s0's World before the report judges it. Returns the report and what `then`
+/// returned.
+fn lost_after_a_capture_of_the_invalidated_set<R>(
+    prepare: impl FnOnce(&mut Fleet<'_>),
+    then: impl FnOnce(&mut super::super::World) -> R,
+) -> (Report, R) {
+    use super::super::{CUT, Event};
+    use super::faults::{Action, Episode, Faults, Trigger};
+    const CAPTURING: usize = 0;
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+    let mut fleet = seeded.expect("a recorded topology");
+    fleet.capturing = vec![CAPTURING];
+    prepare(&mut fleet);
+    let lost = Episode {
+        trigger: Trigger::When(|fleet| {
+            let cell = &fleet.cells[CAPTURING];
+            let world = &cell.world;
+            let gone = |n: &u8| *n == BOOT_INVALIDATE || fleet.also_invalidated.contains(n);
+            let recorded = (world.checkpoint_named())
+                .and_then(|named| world.cuts.iter().find(|(of, _)| *of == named))
+                .map(|&(_, cut)| cut);
+            let holds = |cut| {
+                let row = |event: &Event| matches!(event, Event::Captured { n, cut: of, .. } if *of == cut && gone(n));
+                world.events.iter().any(row)
+            };
+            cell.invalidated.contains(&BOOT_INVALIDATE)
+                && (fleet.also_invalidated.iter()).all(|n| cell.invalidated.contains(n))
+                && recorded.is_some_and(|cut| cut != CUT && !holds(cut))
+        }),
+        scope: vec![0],
+        action: Action::Crash,
+        heal: None,
+    };
+    fleet.faults = Faults::new(vec![lost], fleet.topology.members.len());
+    fleet.alarms.scripted = true;
+    let _agent = super::AgentPlant::set(&config);
+    let _inline = Inline::set();
+    let mut read = None;
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)?;
+        read = Some(then(&mut fleet.cells[CAPTURING].world));
+        Ok(())
+    });
+    let report = played.expect("a run inside the limits");
+    (report, read.expect("the host loop ended"))
+}
+
+/// The objects of the group the history oracle judges s0's first checkpoint object in, read from the seeded World:
+/// the objects stand in the seeded checkpoint's entry order, and each group holds `MAX_KEYS` of them.
+fn boot_group(fleet: &Fleet<'_>) -> Vec<u8> {
+    let objects = &fleet.cells[0].world.objects;
+    let numbers: Vec<u8> = objects.iter().map(|object| object.n).collect();
+    let mut groups = numbers.chunks(crate::oracle::MAX_KEYS);
+    let group = groups.find(|group| group.contains(&BOOT_INVALIDATE));
+    group
+        .expect("the group of the first checkpoint object")
+        .to_vec()
+}
+
+/// F3 over a takeover from a published cut that holds no key of one group the oracle judges. s0's boot tenure
+/// acknowledges an INVALIDATE of both objects of one group, the workload's own and the other object of its group,
+/// and a capture pass that walked after them publishes; H0 is then lost and H3 takes s0 over from that checkpoint.
+/// The premise is read from the World's events: the cut H3 activated is not the seeded one and holds a `Captured`
+/// row of every object the history knows but the two of the group, each of which the seeded cut captured. The
+/// retained cut is the cut the store named (`RootNamedByStore`), so the group's history, which holds the
+/// activation, the cut's record and no entry of the cut, judges the activation against that cut and not as a cold
+/// start: H3's sweep counts and receives the seven other objects, the workload's FILL among them, and the run's
+/// retention passes.
+#[test]
+fn a_takeover_from_a_published_cut_that_holds_no_key_of_a_group_passes_retention() {
+    const H3: u64 = 1004;
+    let mut group = Vec::new();
+    let (report, loaded) = lost_after_a_capture_of_the_invalidated_set(
+        |fleet| {
+            group = boot_group(fleet);
+            let other = |n: &u8| *n != BOOT_INVALIDATE;
+            fleet.also_invalidated = group.iter().copied().filter(other).collect();
+        },
+        |world| Loaded::of(world),
+    );
+    let shard = &report.shards[0];
+    let last = shard.recoveries.last().expect("a takeover");
+    assert_eq!(last.tenure, loaded.tenure, "the last activation is H3's");
+    assert_eq!(group.len(), crate::oracle::MAX_KEYS, "a whole group");
+    assert!(
+        group.iter().all(|n| loaded.seeded.contains(n)),
+        "the seeded cut captured both objects of {group:?}"
+    );
+    let published = loaded.cut.filter(|cut| *cut != super::super::CUT);
+    assert!(published.is_some(), "a published cut: {:?}", loaded.cut);
+    let outside: Vec<u8> = (loaded.known.iter().copied())
+        .filter(|n| !group.contains(n))
+        .collect();
+    assert_eq!(
+        loaded.rows, outside,
+        "the loaded cut holds every object but those of {group:?}"
+    );
+    assert_eq!(shard.invalidated, group.iter().copied().collect());
+    assert_eq!(
+        (last.host, last.sweep),
+        (Host::new(H3).unwrap(), Some((7, 7))),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.one_owner,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+}
+
+/// F3 over a takeover from a published checkpoint of no entry. s0's boot tenure acknowledges an INVALIDATE of every
+/// object it holds, the eight seeded ones and its workload's FILL, and a capture pass that walked after them
+/// publishes; H0 is then lost and H3 takes s0 over from that checkpoint. The premise is read from the World's
+/// events: the cut H3 activated is not the seeded one and holds no `Captured` row, and the seeded cut captured
+/// the eight seeded objects. The recovery is warm: H3's activation names that cut, which a cold attach does not.
+/// A capture pass publishes whatever its walk found, so a cut of no entry is the cut the store named
+/// (`RootNamedByStore`) and no cold start: H3's sweep counts no object eligible, and the run's retention passes.
+#[test]
+fn a_takeover_from_a_published_checkpoint_of_no_entry_passes_retention() {
+    const H3: u64 = 1004;
+    let (report, loaded) = lost_after_a_capture_of_the_invalidated_set(
+        |fleet| {
+            let fill = fleet.config.shape.objects + 1;
+            fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
+        },
+        |world| Loaded::of(world),
+    );
+    let shard = &report.shards[0];
+    let last = shard.recoveries.last().expect("a takeover");
+    assert_eq!(last.tenure, loaded.tenure, "the last activation is H3's");
+    let seeded: Vec<u8> = (1..=report.config.shape.objects).collect();
+    let fill = report.config.shape.objects + 1;
+    assert_eq!(loaded.seeded, seeded, "the seeded cut's entries");
+    let published = loaded.cut.filter(|cut| *cut != super::super::CUT);
+    assert!(published.is_some(), "a published cut: {:?}", loaded.cut);
+    assert!(
+        loaded.rows.is_empty(),
+        "the loaded cut holds no entry: {:?}",
+        loaded.rows
+    );
+    assert_eq!(shard.invalidated, (1..=fill).collect());
+    assert_eq!(
+        (last.host, last.sweep),
+        (Host::new(H3).unwrap(), Some((0, 0))),
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.retained,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+    assert_eq!(
+        report.verdicts.one_owner,
+        Verdict::Pass,
+        "{}",
+        report.summary()
+    );
+}
+
+/// The control "the published cut's record removed", over both takeovers above: the one from a published cut that
+/// holds no key of a group and the one from a published checkpoint of no entry. Each run reaches its takeover as its
+/// case does. When the host loop ends, the cut record of the cut H3 activated is taken out of s0's events, so the
+/// report judges an activation of a cut the history does not record after the seeded captures, and retention fails
+/// "host loss activated a cut no capture recorded" at shard 1.
+#[test]
+fn control_a_takeover_from_a_published_cut_the_history_does_not_record_fails_retention() {
+    use super::super::{CUT, Event};
+    let unrecorded = "host loss activated a cut no capture recorded";
+    let a_group: fn(&mut Fleet<'_>) = |fleet| {
+        let other = |n: &u8| *n != BOOT_INVALIDATE;
+        fleet.also_invalidated = boot_group(fleet).into_iter().filter(other).collect();
+    };
+    let every_object: fn(&mut Fleet<'_>) = |fleet| {
+        let fill = fleet.config.shape.objects + 1;
+        fleet.also_invalidated = (1..=fill).filter(|n| *n != BOOT_INVALIDATE).collect();
+    };
+    for (case, prepare) in [("a group", a_group), ("every object", every_object)] {
+        let (report, records) = lost_after_a_capture_of_the_invalidated_set(prepare, |world| {
+            let activated = Loaded::of(world).cut.filter(|cut| *cut != CUT);
+            let before = world.events.len();
+            (world.events)
+                .retain(|event| !matches!(event, Event::Cut { cut } if Some(*cut) == activated));
+            before - world.events.len()
+        });
+        assert_eq!(records, 1, "{case}: the activated cut's one record");
+        assert_eq!(
+            report.verdicts.retained,
+            Verdict::Fail(unrecorded, "shard 1".into()),
+            "{case}: {}",
+            report.summary()
+        );
+    }
+}
+
 /// A capture counts for the tenure whose activation named its cut, and for no other tenure of the cell. s0's boot
 /// tenure activates the seeded cut, which holds no capture of the workload's FILL. Its duties, under a capture
 /// policy, publish a checkpoint that a pass walked after the FILL, and s0's owner then crashes and restarts from

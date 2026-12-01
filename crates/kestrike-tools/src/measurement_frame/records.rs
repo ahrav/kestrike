@@ -37,7 +37,7 @@ pub struct Record {
 
 impl Record {
     #[cfg(test)]
-    pub(super) fn of(document: Value, sha256: String) -> Self {
+    pub(crate) fn of(document: Value, sha256: String) -> Self {
         Self { document, sha256 }
     }
 
@@ -56,7 +56,7 @@ pub struct Records([Record; 3]);
 
 impl Records {
     #[cfg(test)]
-    pub(super) fn of(records: [Record; 3]) -> Self {
+    pub(crate) fn of(records: [Record; 3]) -> Self {
         Self(records)
     }
 

@@ -31,11 +31,11 @@ pub const PATH_INPUTS: [&str; 2] = ["KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE
 /// The value of an absent member.
 static NULL: Value = Value::Null;
 
-fn shaped(at: &str, fault: &Fault) -> Text {
+pub(super) fn shaped(at: &str, fault: &Fault) -> Text {
     text!(at, ": ", fault.to_string())
 }
 
-fn member<'a>(object: &'a Object, holder: &str, key: &str) -> Result<&'a Value, Text> {
+pub(super) fn member<'a>(object: &'a Object, holder: &str, key: &str) -> Result<&'a Value, Text> {
     object
         .get(key)
         .ok_or_else(|| text!(holder, " holds no `", key, "`"))
@@ -43,7 +43,10 @@ fn member<'a>(object: &'a Object, holder: &str, key: &str) -> Result<&'a Value, 
 
 /// `value or {}` before a read by key: `None` for an absent or falsy value, the object for a truthy
 /// object, and a fault at `at` for any other truthy value.
-fn object_or_empty<'a>(value: Option<&'a Value>, at: &str) -> Result<Option<&'a Object>, Text> {
+pub(super) fn object_or_empty<'a>(
+    value: Option<&'a Value>,
+    at: &str,
+) -> Result<Option<&'a Object>, Text> {
     match value {
         Some(value) if truthy(value) => shape::object(value)
             .map(Some)
@@ -52,11 +55,11 @@ fn object_or_empty<'a>(value: Option<&'a Value>, at: &str) -> Result<Option<&'a 
     }
 }
 
-fn keyed<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
+pub(super) fn keyed<'a>(object: Option<&'a Object>, key: &str) -> &'a Value {
     object.and_then(|object| object.get(key)).unwrap_or(&NULL)
 }
 
-fn string<'a>(value: &'a Value, at: &str) -> Result<&'a Text, Text> {
+pub(super) fn string<'a>(value: &'a Value, at: &str) -> Result<&'a Text, Text> {
     match value {
         Value::String(text) => Ok(text),
         other => Err(shaped(
@@ -80,7 +83,7 @@ fn set_items<'a>(value: &'a Value, at: &str) -> Result<Cow<'a, [Value]>, Text> {
 
 /// `set(items) - set(taken)`: each item equal to no item of `taken`, once per group of equal items, the
 /// first of the group kept, so `1`, `1.0` and `true` give one item.
-fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Value> {
+pub(super) fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Value> {
     let mut kept: Vec<&Value> = Vec::new();
     for item in items {
         if !kept.iter().any(|other| same(other, item))
@@ -95,7 +98,7 @@ fn difference<'a>(items: &'a [Value], taken: &[Value]) -> Vec<&'a Value> {
 /// `sorted(items)` for scalar items: the leading run, reversed where it strictly descends, then a binary
 /// insertion of each later item, the steps by which Python sorts a list of fewer than 64 items. The
 /// fault at `at` names the first pair that `less` cannot order, the earlier item first.
-fn sorted<'a>(mut items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Text> {
+pub(super) fn sorted<'a>(mut items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Text> {
     let below = |later: &Value, earlier: &Value| {
         less(later, earlier).ok_or_else(|| {
             text!(
@@ -137,7 +140,7 @@ fn sorted<'a>(mut items: Vec<&'a Value>, at: &str) -> Result<Vec<&'a Value>, Tex
     Ok(items)
 }
 
-fn listed(items: &[&Value]) -> Text {
+pub(super) fn listed(items: &[&Value]) -> Text {
     Text::from(repr(&Value::Array(
         items.iter().map(|&item| item.clone()).collect(),
     )))

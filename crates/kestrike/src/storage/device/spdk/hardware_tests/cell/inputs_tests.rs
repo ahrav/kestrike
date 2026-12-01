@@ -2,12 +2,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use super::inputs::{Inputs, Workload};
 use super::measure::checked;
 use super::measure_tests::{WORKLOAD, variables};
 use super::owner_tests::Scratch;
+use super::phases::Plan;
 use super::phases_tests::TAPE;
 use super::tape::Tape;
 
@@ -26,12 +28,43 @@ fn admitted(scratch: &Scratch) -> HashMap<String, String> {
     whole
 }
 
-fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
+fn given(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> HashMap<String, String> {
     let mut changed = whole.clone();
     for (name, value) in changes {
         changed.insert(format!("KESTRIKE_CELL_{name}"), (*value).to_owned());
     }
+    changed
+}
+
+fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
+    let changed = given(whole, changes);
     checked(&|name| changed.get(name).cloned()).err()
+}
+
+/// `probed` runs `checked` on its own thread and waits up to ten seconds for its result. On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
+fn probed(
+    whole: &HashMap<String, String>,
+    changes: &[(&str, &str)],
+    fifo: &Path,
+) -> Option<String> {
+    let changed = given(whole, changes);
+    let (sent, received) = std::sync::mpsc::channel();
+    let probe = std::thread::spawn(move || {
+        let _ = sent.send(checked(&|name| changed.get(name).cloned()).err());
+    });
+    match received.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(refused) => {
+            probe.join().unwrap();
+            refused
+        }
+        Err(_) => {
+            let writer = (std::fs::OpenOptions::new().write(true))
+                .custom_flags(libc::O_NONBLOCK)
+                .open(fifo);
+            drop(writer);
+            panic!("`checked` returned no result within ten seconds of {changes:?}");
+        }
+    }
 }
 
 /// Before state directory creation, `checked` reports which variable points to a FIFO or a file larger than 1 MiB.
@@ -65,8 +98,15 @@ fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
                 .collect();
             refusal(&whole, &pairs)
         };
+        let waited = |pairs: &[(&'static str, String)]| {
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            probed(&whole, &pairs, Path::new(&at("fifo")))
+        };
         let named = Some(format!("KESTRIKE_CELL_{name}"));
-        assert_eq!(changes(&special), named);
+        assert_eq!(waited(&special), named);
         assert_eq!(changes(&long), named);
     }
     let targets = [("CLASS", "candidate"), ("TARGETS", &at("workload.json"))];
@@ -147,7 +187,7 @@ fn taped(load: &[usize], rate: u64, open: &[(u64, usize)], saturation: &[(u64, u
 #[test]
 fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
     let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
     assert_eq!(plan.shape.keys, 8);
     let golden = workload.sized(&plan, &Tape::parse(TAPE).unwrap()).unwrap();
     assert_eq!(golden.shape.keys, 8 + 2);
@@ -162,7 +202,7 @@ fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
         .unwrap();
     assert_eq!(none, plan);
     let mut one = hits.clone();
-    one[4] = (8, 0);
+    one[4] = (8, 1);
     let sized = workload
         .sized(&plan, &taped(&load, 3, &one, &saturation))
         .unwrap();
@@ -178,7 +218,7 @@ fn the_plan_holds_a_key_for_the_population_and_for_each_new_key_of_the_tape() {
     let busy = busy.replacen("\"steady_s\":2", "\"steady_s\":300", 1);
     let busy = busy.replacen("\"miss_share\":0.25", "\"miss_share\":0", 1);
     let workload = Workload::parse(busy.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
     assert_eq!(plan.shape.keys, 8);
     let hits: Vec<(u64, usize)> = (0..600_000).map(|at| (at % 8, 1)).collect();
     let sized = workload
@@ -252,7 +292,35 @@ fn a_workload_whose_rows_of_one_measure_pass_the_judges_cap_is_refused_before_an
 }
 
 #[test]
-fn a_workload_with_more_objects_above_one_extent_than_a_tenure_holds_is_refused() {
+fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_effect() {
+    let wide = |concurrency: u64| {
+        changed(
+            "\"concurrency\":2",
+            &format!("\"concurrency\":{concurrency}"),
+        )
+    };
+    assert_eq!(super::ops::STAGED_LIMIT, 1 << 30);
+    assert!(Workload::parse(wide(1023).as_bytes()).is_ok());
+    let over = "rates.concurrency: 1024 fills in flight of 1048832 bytes stage 1074003968 bytes, above the owner's bound of 1073741824";
+    assert_eq!(Workload::parse(wide(1024).as_bytes()).unwrap_err(), over);
+    let unweighted = wide(1024).replacen("[4096,1048576]", "[1048576,4096]", 1);
+    let unweighted = unweighted.replacen(
+        "\"large_object_bytes\":1048576",
+        "\"large_object_bytes\":4096",
+        1,
+    );
+    assert!(Workload::parse(unweighted.as_bytes()).is_ok());
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    std::fs::write(scratch.path().join("workload.json"), wide(1024)).unwrap();
+    let refused = refusal(&whole, &[]).unwrap();
+    assert_eq!(refused, format!("KESTRIKE_CELL_WORKLOAD: {over}"));
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_workload_whose_load_charges_more_units_than_a_tenure_offers_is_refused() {
     let sized = |population: u64, weights: &str| {
         let text = changed(
             "\"population_objects\":8",
@@ -262,45 +330,69 @@ fn a_workload_with_more_objects_above_one_extent_than_a_tenure_holds_is_refused(
     };
     let read = |population: u64, weights: &str| {
         let workload = Workload::parse(sized(population, weights).as_bytes()).unwrap();
-        let plan = workload.plan("made-run-1", 1 << 26, u64::MAX).unwrap();
-        let held = plan.shape.large_objects().unwrap();
-        (workload.held(&plan.shape), held)
+        let plan = workload.plan("made-run-1", 1 << 26, u64::MAX);
+        let offered = ((1 << 26) - plan.shape.prefix().unwrap()) / 4096 - 1;
+        (workload.held(&plan.shape), offered)
     };
-    let (few, held) = read(8, "[0,1]");
-    assert_eq!((few, held), (Ok(()), 9));
-    let over = |objects: u64, held: u64| {
+    let over = |population: u64, least: u64, offered: u64| {
         Err(format!(
-            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: {objects} of its objects are above one extent, and a tenure holds {held}"
+            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its {population} objects charge at least {} units, {least} each in the smallest class with a weight, and a tenure's payload offers {offered}",
+            population * least
         ))
     };
-    let (most, held) = read(300, "[0,1]");
-    assert!((100..300).contains(&held), "{held}");
-    assert_eq!(most, over(300, held));
-    let (half, _) = read(300, "[1,1]");
-    assert_eq!(half, Ok(()));
-    let (half, held) = read(700, "[1,1]");
-    assert_eq!(half, over(350, held));
-    let (third, held) = read(1000, "[2,1]");
-    assert_eq!(third, over(333, held));
-    let (none, _) = read(3000, "[1,0]");
-    assert_eq!(none, Ok(()));
+    let (fitting, offered) = read(62, "[0,1]");
+    assert_eq!((fitting, offered, 62 * 261), (Ok(()), 16307, 16182));
+    let (most, offered) = read(63, "[0,1]");
+    assert_eq!((offered, 63 * 261), (16307, 16443));
+    assert_eq!(most, over(63, 261, offered));
+    let (mixed, offered) = read(700, "[1,1]");
+    assert_eq!((mixed, offered), (Ok(()), 16027));
+    let (small, offered) = read(6697, "[1,0]");
+    assert_eq!((small, offered, 6697 * 2), (Ok(()), 13395, 13394));
+    let (small, offered) = read(6698, "[1,0]");
+    assert_eq!((offered, 6698 * 2), (13395, 13396));
+    assert_eq!(small, over(6698, 2, offered));
 
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     let path = scratch.path().join("workload.json");
-    std::fs::write(&path, sized(4000, "[0,1]")).unwrap();
+    std::fs::write(&path, sized(1002, "[0,1]")).unwrap();
     assert_eq!(refusal(&whole, &[]), None);
-    std::fs::write(&path, sized(5000, "[0,1]")).unwrap();
-    let refused = refusal(&whole, &[]).unwrap();
-    let named = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: 5000 of its objects are above one extent, and a tenure holds 4";
-    assert!(refused.starts_with(named), "{refused}");
+    std::fs::write(&path, sized(1003, "[0,1]")).unwrap();
+    assert_eq!(Err(refusal(&whole, &[]).unwrap()), over(1003, 261, 261655));
+    std::fs::write(&path, sized(4000, "[0,1]")).unwrap();
+    assert_eq!(Err(refusal(&whole, &[]).unwrap()), over(4000, 261, 260339));
     assert!(!scratch.path().join("state").exists());
 }
 
 #[test]
+fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
+    let mixed = changed("\"population_objects\":8", "\"population_objects\":100");
+    let mixed = mixed.replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1);
+    let workload = Workload::parse(mixed.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 26, u64::MAX);
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let offered = ((1 << 26) - plan.shape.prefix().unwrap()) / 4096 - 1;
+    assert_eq!(offered, 16291);
+    let loaded = |large: usize| {
+        let load: Vec<usize> = (0..100).map(|key| usize::from(key < large)).collect();
+        let hits: Vec<(u64, usize)> = (0..9).map(|key| (key, load[key as usize])).collect();
+        let saturation: Vec<(u64, usize)> = (0..100).map(|key| (key, load[key as usize])).collect();
+        workload.sized(&plan, &taped(&load, 3, &hits, &saturation))
+    };
+    assert_eq!(62 * 261 + 38 * 2, 16258);
+    assert_eq!(loaded(62), Ok(plan.clone()));
+    assert_eq!(63 * 261 + 37 * 2, 16517);
+    let refused = "the tape: its load rows charge 16517 units, and a tenure's payload offers 16291";
+    assert_eq!(loaded(63), Err(refused.to_owned()));
+    assert_eq!(loaded(0), Ok(plan.clone()));
+}
+
+#[test]
 fn a_tape_of_other_rows_than_the_workloads_is_refused() {
-    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX).unwrap();
+    let mixed = changed("\"weights\":[0,1]", "\"weights\":[1,1]");
+    let workload = Workload::parse(mixed.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
     let (load, saturation) = ([1, 0, 1, 1, 1, 1, 1, 1], [(7, 1); 8]);
     let hits: Vec<(u64, usize)> = (0..9)
         .map(|at| (at % 8, 1 - usize::from(at % 8 == 1)))
@@ -340,6 +432,53 @@ fn a_tape_of_other_rows_than_the_workloads_is_refused() {
 }
 
 #[test]
+fn a_tape_row_of_a_class_with_no_weight_or_a_new_key_under_no_miss_share_is_refused() {
+    let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 30, u64::MAX);
+    let (load, saturation) = ([1; 8], [(7, 1); 8]);
+    let hits: Vec<(u64, usize)> = (0..9).map(|at| (at % 8, 1)).collect();
+    let mut missing = hits.clone();
+    missing[4] = (8, 1);
+    let whole = taped(&load, 3, &missing, &saturation);
+    assert_eq!(workload.sized(&plan, &whole).unwrap().shape.keys, 9);
+
+    let mut unweighted = load;
+    unweighted[2] = 0;
+    let reads: Vec<(u64, usize)> = (0..9)
+        .map(|at| (at % 8, usize::from(at % 8 != 2)))
+        .collect();
+    let loaded = workload.sized(&plan, &taped(&unweighted, 3, &reads, &saturation));
+    let named = "the tape: load row 2 is not the fill of key 2 in a class with a weight";
+    assert_eq!(loaded, Err(named.to_owned()));
+    let mut drawn = hits.clone();
+    drawn[4] = (8, 0);
+    let opened = workload.sized(&plan, &taped(&load, 3, &drawn, &saturation));
+    let open = "the tape: open row 4 reads key 8 in class 0, ";
+    assert!(opened.unwrap_err().starts_with(open));
+
+    for (share, keys) in [
+        ("0", None),
+        ("0.0", None),
+        ("0.000000000", None),
+        ("0.000000001", Some(9)),
+        ("0.5", Some(9)),
+    ] {
+        let text = changed("\"miss_share\":0.25", &format!("\"miss_share\":{share}"));
+        let workload = Workload::parse(text.as_bytes()).unwrap();
+        let sized = workload.sized(&plan, &whole);
+        match keys {
+            Some(keys) => assert_eq!(sized.unwrap().shape.keys, keys, "{share}"),
+            None => {
+                let open = "the tape: open row 4 reads key 8 in class 1, ";
+                assert!(sized.unwrap_err().starts_with(open), "{share}");
+            }
+        }
+        let filled = workload.sized(&plan, &taped(&load, 3, &hits, &saturation));
+        assert_eq!(filled, Ok(plan.clone()), "{share}");
+    }
+}
+
+#[test]
 fn a_workload_file_reads_in_each_form_the_tape_generator_reads() {
     let row = format!("{{\"path\":\"a.rs\",\"sha256\":\"{ZEROS}\"}}");
     let other = format!(
@@ -362,7 +501,7 @@ fn a_workload_file_reads_in_each_form_the_tape_generator_reads() {
             "\"population_objects\":8",
             "\"population_objects\":33554432",
         ),
-        ("\"concurrency\":2", "\"concurrency\":1024"),
+        ("\"concurrency\":2", "\"concurrency\":1023"),
         (
             "\"requests_per_second\":3",
             "\"requests_per_second\":1000000",
@@ -383,18 +522,9 @@ fn a_workload_file_reads_in_each_form_the_tape_generator_reads() {
 }
 
 #[test]
-fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
-    let row = |path: &str, digest: &str| format!("{{\"path\":\"{path}\",\"sha256\":\"{digest}\"}}");
-    let rows = |rows: &[String]| format!("\"inputs\":[{}]", rows.join(","));
-    let upper = ZEROS.replacen('0', "A", 1);
-    let many = format!("\"object_bytes\":[{}]", vec!["4096"; 65].join(","));
+fn a_workload_file_past_a_bound_of_this_harness_is_refused_by_its_key() {
     let kind = |kind: &str| format!("\"kind\":{kind}");
     let cases: Vec<(&str, String, &str)> = vec![
-        (
-            "\"kind\":\"made\"",
-            kind("\"\""),
-            "kind: is not 1 to 32 bytes",
-        ),
         (
             "\"kind\":\"made\"",
             kind("\"Made\""),
@@ -413,6 +543,42 @@ fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
         (
             "\"kind\":\"made\"",
             kind(&format!("\"{}\"", "a".repeat(33))),
+            "kind: is not 1 to 32 bytes",
+        ),
+        (
+            "\"volume_gib\":1",
+            "\"volume_gib\":1048576".to_owned(),
+            "sizes.volume_gib: is not an integer from 1 to 1048575",
+        ),
+        (
+            "\"metadata_bytes\":[64,256]",
+            "\"metadata_bytes\":[64,1072693249]".to_owned(),
+            "sizes.metadata_bytes: with its class's object_bytes",
+        ),
+    ];
+    for (from, to, refusal) in cases {
+        let read = refused(from, &to);
+        assert!(read.starts_with(refusal), "{to}: {read}");
+    }
+    let held = changed(
+        "\"metadata_bytes\":[64,256]",
+        "\"metadata_bytes\":[64,1072693248]",
+    );
+    let held = held.replacen("\"concurrency\":2", "\"concurrency\":1", 1);
+    assert!(Workload::parse(held.as_bytes()).is_ok());
+}
+
+#[test]
+fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
+    let row = |path: &str, digest: &str| format!("{{\"path\":\"{path}\",\"sha256\":\"{digest}\"}}");
+    let rows = |rows: &[String]| format!("\"inputs\":[{}]", rows.join(","));
+    let upper = ZEROS.replacen('0', "A", 1);
+    let many = format!("\"object_bytes\":[{}]", vec!["4096"; 65].join(","));
+    let kind = |kind: &str| format!("\"kind\":{kind}");
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "\"kind\":\"made\"",
+            kind("\"\""),
             "kind: is not 1 to 32 bytes",
         ),
         ("\"kind\":\"made\"", kind("7"), "kind: is not a string"),
@@ -517,11 +683,6 @@ fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
             "sizes.volume_gib: is not an integer from 1",
         ),
         (
-            "\"volume_gib\":1",
-            "\"volume_gib\":1048576".to_owned(),
-            "sizes.volume_gib: is not an integer from 1 to 1048575",
-        ),
-        (
             "\"population_objects\":8",
             "\"population_objects\":0".to_owned(),
             "sizes.population_objects: is not an integer",
@@ -615,11 +776,6 @@ fn a_workload_file_the_tape_generator_refuses_is_refused_by_its_key() {
             "\"seeds\":[6,5]",
             "\"seeds\":6".to_owned(),
             "seeds: is not an array",
-        ),
-        (
-            "\"metadata_bytes\":[64,256]",
-            "\"metadata_bytes\":[64,1072693249]".to_owned(),
-            "sizes.metadata_bytes: with its class's object_bytes",
         ),
         (
             "\"kind\":\"made\",",
@@ -736,9 +892,9 @@ fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
     let busy = changed("\"requests_per_second\":3", "\"requests_per_second\":200");
     let busy = busy.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(busy.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
     let unplaced = workload.held(&plan.shape).unwrap_err();
-    let named = "KESTRIKE_CELL_BYTES: storage config: RecordExceedsPayload";
+    let named = "KESTRIKE_CELL_WORKLOAD: storage config: RecordExceedsPayload";
     assert!(unplaced.starts_with(named), "{unplaced}");
     let (load, saturation) = ([0; 8], [(7, 0); 8]);
     let opened = |new: u64| -> Vec<(u64, usize)> {
@@ -748,11 +904,10 @@ fn a_tape_whose_new_keys_fill_the_volume_with_metadata_is_refused() {
     let fitting = workload.sized(&plan, &taped(&load, 200, &opened(100), &saturation));
     assert!(fitting.unwrap_err().starts_with(named));
     let filling = workload.sized(&plan, &taped(&load, 200, &opened(500), &saturation));
-    assert!(filling.unwrap_err().starts_with("KESTRIKE_CELL_BYTES: "));
+    assert!(filling.unwrap_err().starts_with("KESTRIKE_CELL_WORKLOAD: "));
 }
 
-#[test]
-fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
+pub(crate) fn single_extent(new: u64) -> (Workload, Plan, Tape) {
     let small = changed(
         "\"object_bytes\":[4096,1048576]",
         "\"object_bytes\":[4096,200000]",
@@ -767,18 +922,34 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
         "\"requests_per_second\":500",
         1,
     );
+    let small = small.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(small.as_bytes()).unwrap();
-    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 20, u64::MAX);
+    let hits = (0..1500 - new).map(|at| (at % 8, 0));
+    let opened: Vec<(u64, usize)> = hits.chain((0..new).map(|at| (8 + at, 0))).collect();
+    let tape = taped(&[0; 8], 500, &opened, &[(7, 0); 8]);
+    (workload, plan, tape)
+}
+
+#[test]
+fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
+    let (workload, plan, fitting) = single_extent(200);
     assert_eq!(plan.shape.large_objects(), Ok(0));
     assert_eq!(workload.held(&plan.shape), Ok(()));
-    let (load, saturation) = ([1; 8], [(7, 1); 8]);
-    let opened = |new: u64| -> Vec<(u64, usize)> {
-        let hits = (0..1500 - new).map(|at| (at % 8, 1));
-        hits.chain((0..new).map(|at| (8 + at, 1))).collect()
-    };
-    let fitting = workload.sized(&plan, &taped(&load, 500, &opened(200), &saturation));
-    assert_eq!(fitting.unwrap().shape.keys, 208);
-    let filling = workload.sized(&plan, &taped(&load, 500, &opened(1450), &saturation));
-    let refused = "KESTRIKE_CELL_BYTES: bytes: the metadata prefix fills the volume";
-    assert_eq!(filling, Err(refused.to_owned()));
+    let heavy = changed(
+        "\"object_bytes\":[4096,1048576]",
+        "\"object_bytes\":[4096,200000]",
+    );
+    let heavy = heavy.replacen(
+        "\"large_object_bytes\":1048576",
+        "\"large_object_bytes\":200000",
+        1,
+    );
+    let heavy = Workload::parse(heavy.as_bytes()).unwrap();
+    let unheld = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 8 objects charge at least 392 units, 49 each in the smallest class with a weight, and a tenure's payload offers 207";
+    assert_eq!(heavy.held(&plan.shape), Err(unheld.to_owned()));
+    assert_eq!(workload.sized(&plan, &fitting).unwrap().shape.keys, 208);
+    let (workload, plan, filling) = single_extent(1450);
+    let refused = "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume";
+    assert_eq!(workload.sized(&plan, &filling), Err(refused.to_owned()));
 }

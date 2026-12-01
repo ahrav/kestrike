@@ -145,6 +145,7 @@ pub(crate) use durable::{LSN_LIMIT, NO_RECORD, reusable};
 #[cfg(all(test, loom))]
 pub(crate) use durable::{advance, position as journal_position};
 pub(crate) use journal::{JournalHold, JournalWords, PARKED_EPOCH, epoch_of};
+pub(crate) use layout::UNIT_BYTES;
 pub use layout::{Slot, TileRefusal};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};

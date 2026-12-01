@@ -23,6 +23,8 @@ use std::path::Path;
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
+pub(crate) use bounded::bounded;
+#[cfg(target_os = "linux")]
 pub(crate) use guard::{beside_profiles, passes_under, role_needs_its_token, runs_its_own_rows};
 use own::Own;
 use token::expect_child;

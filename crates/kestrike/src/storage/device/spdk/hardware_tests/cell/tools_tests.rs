@@ -1,13 +1,17 @@
 //! `relayed` preserves the judge's printed `MEASURE` lines byte for byte.
 
 use std::ffi::OsStr;
+use std::io;
+use std::os::unix::process::ExitStatusExt;
+use std::process::ExitStatus;
 
 use super::inputs::Workload;
-use super::measure_tests::{WORKLOAD, clock, inputs, stand_in};
+use super::measure_tests::{WORKLOAD, clock, inputs, provenance, released, sh, stand_in};
 use super::owner_tests::Scratch;
 use super::phases_tests::TAPE;
+use super::record::ended;
 use super::tape::Tape;
-use super::tools::{relayed, taped, tool};
+use super::tools::{Output, relayed, taped, tool, turn};
 
 fn staged(scratch: &Scratch) -> Vec<String> {
     let entries = std::fs::read_dir(scratch.path()).unwrap();
@@ -22,7 +26,12 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     let words: [&OsStr; 1] = ["word".as_ref()];
     let run = |body: &str, budget: u64, limit: u64| {
         stand_in(&inputs, body);
-        tool(&inputs, &words, ("cell-out", budget), (&mut clock(), limit))
+        tool(
+            (&inputs, &sh()),
+            &words,
+            ("cell-out", budget),
+            (&mut clock(), limit),
+        )
     };
     assert_eq!(
         run("printf 0123456789", 10, u64::MAX),
@@ -44,6 +53,99 @@ fn a_tool_that_prints_past_its_budget_is_ended_and_its_output_is_dropped() {
     assert!(!scratch.path().join("cell-out").exists());
 }
 
+fn unnamed_stage(scratch: &Scratch) -> Option<std::fs::File> {
+    let under = std::fs::canonicalize(scratch.path()).unwrap();
+    let held = std::fs::read_dir("/proc/self/fd").unwrap();
+    let mut stages = held.filter_map(|entry| {
+        let entry = entry.ok()?.path();
+        let target = std::fs::read_link(&entry).ok()?;
+        let name = target.to_str()?;
+        let staged = target.starts_with(&under) && name.ends_with(".out (deleted)");
+        staged.then(|| std::fs::File::open(&entry).ok()).flatten()
+    });
+    stages.next()
+}
+
+#[test]
+fn a_burst_far_past_the_budget_leaves_the_unnamed_stage_within_it() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let go = scratch.path().join("go");
+    let body = format!(
+        "while [ ! -e {} ]; do sleep 0.01; done; head -c 1000000 /dev/zero",
+        go.display()
+    );
+    stand_in(&inputs, &body);
+    let (mut turns, mut kept, mut named) = (0, None, Vec::new());
+    let mut clock = || {
+        turns += 1;
+        named.extend(staged(&scratch));
+        if kept.is_none() {
+            kept = unnamed_stage(&scratch);
+            if kept.is_some() {
+                std::fs::write(&go, "").unwrap();
+            }
+        }
+        Some(turns)
+    };
+    let words: [&OsStr; 1] = ["word".as_ref()];
+    let ended = tool(
+        (&inputs, &sh()),
+        &words,
+        ("cell-out", 4096),
+        (&mut clock, 4000),
+    );
+    let over = Err("cell-out: printed more than 4096 bytes".to_owned());
+    assert_eq!(ended, over);
+    let written = kept.unwrap().metadata().unwrap().len();
+    assert!(written <= 4096, "{written}");
+    assert_eq!(named, Vec::<String>::new());
+}
+
+#[test]
+fn a_failed_output_read_and_a_failed_wait_are_each_named_inside_the_limit() {
+    let fault = || io::Error::from(io::ErrorKind::PermissionDenied);
+    let running = || -> io::Result<Option<ExitStatus>> { Ok(None) };
+    let ended =
+        |raw: i32| -> io::Result<Option<ExitStatus>> { Ok(Some(ExitStatus::from_raw(raw))) };
+    let named = ("cell-out", 9);
+    let refused = |text: &str| Err(format!("cell-out: {text}"));
+    assert_eq!(
+        turn(named, Err(fault()), running(), true),
+        refused("its output: PermissionDenied")
+    );
+    for output in [Output::Quiet, Output::Staged] {
+        assert_eq!(
+            turn(named, Ok(output), Err(fault()), true),
+            refused("its wait: PermissionDenied")
+        );
+    }
+    for waited in [running(), ended(0), Err(fault())] {
+        let over = refused("printed more than 9 bytes");
+        assert_eq!(turn(named, Ok(Output::Over), waited, false), over);
+    }
+    assert_eq!(
+        turn(named, Ok(Output::Quiet), ended(3 << 8), true),
+        Ok(Some(3))
+    );
+    assert_eq!(
+        turn(named, Ok(Output::Quiet), ended(libc::SIGKILL), true),
+        refused("ended by a signal")
+    );
+    assert_eq!(turn(named, Ok(Output::Staged), ended(0), true), Ok(None));
+    assert_eq!(turn(named, Ok(Output::Quiet), running(), true), Ok(None));
+    for output in [Output::Quiet, Output::Staged] {
+        assert_eq!(
+            turn(named, Ok(output), ended(0), false),
+            refused("ended at or past the limit")
+        );
+        assert_eq!(
+            turn(named, Ok(output), running(), false),
+            refused("unfinished at the limit")
+        );
+    }
+}
+
 #[test]
 fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     let workload = Workload::parse(WORKLOAD.as_bytes()).unwrap();
@@ -54,11 +156,87 @@ fn the_tape_step_gives_the_generator_the_bytes_the_workload_bounds() {
     std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
     stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
     let digest = Tape::parse(TAPE).unwrap().header.workload_sha256;
-    let run = |budget: u64| taped(&inputs, ("made", &digest), budget, (&mut clock(), u64::MAX));
+    let rows = workload.tape_rows();
+    assert_eq!(rows, [8, 9, 8]);
+    let row = std::mem::size_of::<super::timed::Row>() as u64;
+    assert_eq!((row, 3 * (1 << 25) * row), (48, 9 << 29));
+    assert!(super::inputs::USAGE.contains("at 48 bytes a row: at most 4.5 GiB"));
+    let run = |budget: u64| {
+        let sized = (rows, budget);
+        taped(
+            (&inputs, &sh()),
+            ("made", &digest),
+            sized,
+            (&mut clock(), u64::MAX),
+        )
+    };
     assert_eq!(run(TAPE.len() as u64), Ok(Tape::parse(TAPE).unwrap()));
     let short = TAPE.len() as u64 - 1;
     let over = format!("cell-tape: printed more than {short} bytes");
     assert_eq!(run(short), Err(over));
+}
+
+#[test]
+fn a_tape_line_above_4096_bytes_is_refused_ahead_of_the_tape_s_reader() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let digest = Tape::parse(TAPE).unwrap().header.workload_sha256;
+    let mut lines = TAPE.splitn(3, '\n');
+    let (header, section, rows) = (
+        lines.next().unwrap(),
+        lines.next().unwrap(),
+        lines.next().unwrap(),
+    );
+    let golden = scratch.path().join("golden");
+    stand_in(&inputs, &format!("cat {}", golden.display()));
+    let run = |width: usize| {
+        let wide = format!("[{}]", "0".repeat(width - 2));
+        std::fs::write(&golden, format!("{header}\n{section}\n{wide}\n{rows}")).unwrap();
+        let room = ([8, 9, 8], (TAPE.len() + width + 1) as u64);
+        taped(
+            (&inputs, &sh()),
+            ("made", &digest),
+            room,
+            (&mut clock(), u64::MAX),
+        )
+    };
+    assert_eq!(run(4096), Err("line 3: a row".to_owned()));
+    let above = "the tape: line 3 holds more than 4096 bytes";
+    assert_eq!(run(4097), Err(above.to_owned()));
+}
+
+#[test]
+fn a_refused_reservation_of_a_section_s_rows_ends_the_run_with_exit_1_and_its_cut() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let tape = Tape::parse(TAPE).unwrap();
+    let digest = tape.header.workload_sha256;
+    let header = TAPE.lines().next().unwrap();
+    let rows = u64::MAX / 2;
+    let golden = scratch.path().join("golden");
+    let declared = format!("{header}\n{{\"section\":\"load\",\"rows\":{rows}}}\n");
+    std::fs::write(&golden, declared).unwrap();
+    stand_in(&inputs, &format!("cat {}", golden.display()));
+    let sized = ([rows, 9, rows], 1 << 20);
+    let refused = taped(
+        (&inputs, &sh()),
+        ("made", &digest),
+        sized,
+        (&mut clock(), u64::MAX),
+    );
+    let named = format!("line 2: no memory for the {rows} rows of section load");
+    assert_eq!(refused, Err(named.clone()));
+    let unstarted = || -> Result<Vec<String>, String> { panic!("the judge started") };
+    let end = ended(
+        (&inputs, "made"),
+        Err(named.clone()),
+        released(),
+        unstarted,
+        provenance(),
+    );
+    assert_eq!((end.exit, end.measures.len()), (1, 0));
+    assert_eq!(end.record["cut"], named.as_str());
+    assert_eq!(end.record["kernel_read"], "ok");
 }
 
 fn line(target: &str, value: &str, low: &str, high: &str) -> String {

@@ -1,64 +1,151 @@
 //! The ignored case `measure`: inputs, identity and bind, the tape, five phases, release, the judge and `RECORD`.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::binding::{self, Recorded, Resolved, admitted_volume, resolved};
-use super::device::{Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, unbound};
+use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved};
+pub(crate) use super::binding::{cleared, stale_step};
+use super::device::{
+    Spdk, arena, authorities, bound, drawn, finish, no_iommu_allowed, reported, unbound,
+};
 use super::inputs::{Inputs, USAGE, Workload};
-use super::owner::{Refused, remove_store};
+use super::owner::{Refused, Shape, keep_store, recover_store, settle_store, store_absent};
 use super::phases::{Plan, Ran, five_phases};
-use super::record::{Binding, Ended, Provenance, Released, binding, ended, identity};
+use super::record::{Binding, Ended, Provenance, Released, ended, identity};
+use super::samples::Samples;
 use super::state;
 use super::tape::Tape;
-use super::tools::{MEASURES, TAPE, judged, sha256_of, sha256_through, taped};
-use crate::bind::{
-    BindError, Binder, Host, Mappings, OwnerLock, SysfsKernel, WcManifest, mappings_path,
-    prepare_state_dir,
-};
+use super::tools::{MEASURES, TAPE, Tools, judged, sha256_of, sha256_through, taped};
 use crate::native::Environment;
 use crate::storage::owner_fixture::TestPlatform;
 
-const KERNEL_DRIVER: &str = "nvme";
 const BLOCK: usize = 4096;
 const NODE_POLL: Duration = Duration::from_millis(50);
 /// The number of opens in one measure.
 const OPENS: usize = 3;
 const FILE_BYTES: u64 = 1 << 20;
-const ATTRIBUTE_BYTES: u64 = 4096;
+const ATTRIBUTE_BYTES: usize = 4096;
 const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
-const LOAD_BYTES: u64 = 256;
+const LOAD_BYTES: usize = 256;
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
 }
 
+/// An unreadable clock reads as past the limit; a reading equal to the limit is also past it.
+pub(crate) fn inside(reading: Option<u64>, limit_us: u64) -> bool {
+    reading.is_some_and(|now| now < limit_us)
+}
+
 pub(crate) fn load_figures(text: &str) -> Option<String> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    let decimal = |figure: &&str| {
-        (figure.split_once('.')).is_some_and(|(whole, part)| digits(whole) && digits(part))
+    let pair = |text: &str, by: char| {
+        (text.split_once(by)).is_some_and(|(whole, part)| digits(whole) && digits(part))
     };
-    let figures: Vec<&str> = text.split(' ').take(3).collect();
-    (figures.len() == 3 && figures.iter().all(decimal)).then(|| figures.join(" "))
+    let fields: Vec<&str> = text.strip_suffix('\n')?.split(' ').collect();
+    let [one, five, fifteen, tasks, last] = fields.as_slice() else {
+        return None;
+    };
+    let figures = [*one, *five, *fifteen];
+    (figures.iter().all(|figure| pair(figure, '.')) && pair(tasks, '/') && digits(last))
+        .then(|| figures.join(" "))
+}
+
+fn opened(path: &Path) -> Option<File> {
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let file = (OpenOptions::new().read(true).custom_flags(flags).open(path)).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
+fn within(file: File, limit: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= limit).then_some(bytes)
+}
+
+fn bounded(path: &Path, limit: usize) -> Option<Vec<u8>> {
+    within(opened(path)?, limit)
+}
+
+/// `mount` returns the mount id of `file` and whether `file` is the root of that mount.
+fn mount(file: &File) -> Option<(u64, bool)> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::uninit();
+    let flags = libc::AT_EMPTY_PATH | libc::AT_NO_AUTOMOUNT;
+    let (fd, mask) = (file.as_raw_fd(), libc::STATX_MNT_ID);
+    // SAFETY: the path is a NUL-terminated empty string and `found` is writable for one `statx` record.
+    let result = unsafe { libc::statx(fd, c"".as_ptr(), flags, mask, found.as_mut_ptr()) };
+    if result != 0 {
+        return None;
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let found = unsafe { found.assume_init() };
+    let root = libc::STATX_ATTR_MOUNT_ROOT as u64;
+    let known = found.stx_mask & mask != 0 && found.stx_attributes_mask & root != 0;
+    known.then_some((found.stx_mnt_id, found.stx_attributes & root != 0))
+}
+
+fn on(file: &File, own: libc::c_long) -> bool {
+    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: `found` is writable for one `statfs` record.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), found.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    // SAFETY: a zero result means the kernel filled the whole record.
+    let found = unsafe { found.assume_init() };
+    found.f_type == own
+}
+
+fn base(root: &Path, own: libc::c_long) -> Option<u64> {
+    let root = File::open(root).ok()?;
+    let (base, mounted) = mount(&root)?;
+    (!mounted || on(&root, own)).then_some(base)
+}
+
+fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Vec<u8>> {
+    let base = base(root, own)?;
+    let file = opened(path)?;
+    if mount(&file)?.0 != base {
+        return None;
+    }
+    within(file, limit)
+}
+
+pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
+    let found = base(sys, libc::SYSFS_MAGIC).zip(mount(&opened));
+    match found.is_some_and(|(base, (id, _))| base == id) {
+        true => Ok(()),
+        false => Err(io::Error::other("the directory is on another mount")),
+    }
+}
+
+/// `shown_attribute` checks and reads `path` through the same descriptor. The descriptor must share `sys`'s mount. If `sys` is a mount root, its filesystem must be sysfs.
+pub(crate) fn shown_attribute(sys: &Path, path: &Path) -> Option<String> {
+    let bytes = shown(sys, libc::SYSFS_MAGIC, path, ATTRIBUTE_BYTES)?;
+    Some(String::from_utf8(bytes).ok()?.trim().to_owned())
+}
+
+pub(crate) fn load_of(proc: &Path, source: &Path) -> Option<String> {
+    let bytes = shown(proc, libc::PROC_SUPER_MAGIC, source, LOAD_BYTES)?;
+    load_figures(std::str::from_utf8(&bytes).ok()?)
 }
 
 fn load() -> Option<String> {
-    let mut text = String::new();
-    let file = File::open(super::record::LOAD_SOURCE).ok()?;
-    let read = file.take(LOAD_BYTES + 1).read_to_string(&mut text).ok()?;
-    (read as u64 <= LOAD_BYTES)
-        .then(|| load_figures(&text))
-        .flatten()
+    let source = Path::new(super::record::LOAD_SOURCE);
+    load_of(source.parent()?, source)
 }
 
-fn tagged(out: &mut impl Write, tag: &str, text: &str) {
-    let _ = write!(out, "\n{tag} {text}\n").and_then(|()| out.flush());
+fn tagged(out: &mut impl Write, tag: &str, text: &str) -> io::Result<()> {
+    write!(out, "\n{tag} {text}\n").and_then(|()| out.flush())
 }
 
 fn usage(why: &str) -> i32 {
@@ -68,30 +155,18 @@ fn usage(why: &str) -> i32 {
 }
 
 fn regular(path: &Path) -> io::Result<Vec<u8>> {
-    Mappings::read_bytes(path, FILE_BYTES, |_| true)
+    binding::read_bytes(path, FILE_BYTES, |_| true)
 }
 
-fn attribute(path: &Path) -> Option<String> {
-    let bytes = Mappings::read_bytes(path, ATTRIBUTE_BYTES, |_| true).ok()?;
+pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
+    let bytes = bounded(path, limit)?;
     Some(String::from_utf8(bytes).ok()?.trim().to_owned())
-}
-
-fn manifest(path: &Path) -> Result<WcManifest, String> {
-    let private = |meta: &fs::Metadata| meta.uid() == 0 && meta.mode() & 0o022 == 0;
-    let bytes = Mappings::read_bytes(path, FILE_BYTES, private)
-        .map_err(|error| format!("{:?}", error.kind()))?;
-    let text = String::from_utf8(bytes).map_err(|_| "not UTF-8")?;
-    WcManifest::parse(&text).map_err(|error| format!("{error:?}"))
 }
 
 pub(crate) fn placed(dir: &Path) -> bool {
     let standing = (dir.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
     let resolved = standing.and_then(|level| fs::canonicalize(level).ok());
     outside_run(dir) && resolved.is_some_and(|level| outside_run(&level))
-}
-
-pub(crate) fn stale_step(requested_on_kernel: bool, recorded_on_kernel: bool) -> Binding {
-    binding(Some(false), requested_on_kernel && recorded_on_kernel)
 }
 
 pub(crate) fn outside_run(path: &Path) -> bool {
@@ -126,14 +201,18 @@ pub(crate) fn mark(state: &Path, boot: &str) -> io::Result<()> {
 }
 
 fn well_formed(boot: &[u8]) -> bool {
-    let word = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte) || *byte == b'-';
-    boot.len() == 36 && boot.iter().all(word)
+    let hex = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+    let placed = |(at, byte): (usize, &u8)| match at {
+        8 | 13 | 18 | 23 => *byte == b'-',
+        _ => hex(byte),
+    };
+    boot.len() == 36 && boot.iter().enumerate().all(placed)
 }
 
-pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
+fn stale_mark(state: &Path, boot: &str) -> Result<bool, String> {
     let failed = |error: io::Error| format!("{UNSTOPPED}: {error}");
     match state::read_bounded(state, UNSTOPPED, BOOT_BYTES).map_err(failed)? {
-        None => Ok(()),
+        None => Ok(false),
         Some(held) if held == boot.as_bytes() => Err(
             "a driver's stop was unproven in this boot: reboot the host before the next bind"
                 .to_owned(),
@@ -141,8 +220,16 @@ pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
         Some(held) if !well_formed(&held) => Err(format!(
             "{UNSTOPPED} holds no boot's id: reboot the host before the next bind and remove the file"
         )),
-        Some(_) => state::remove(state, UNSTOPPED).map(drop).map_err(failed),
+        Some(_) if !well_formed(boot.as_bytes()) => Err(format!(
+            "{UNSTOPPED} stands and the host's boot id is malformed: reboot the host before the next bind"
+        )),
+        Some(_) => Ok(true),
     }
+}
+
+/// `marked` preserves the stop mark. When a mark exists, `marked` returns an error if the stored ID matches `boot` or either ID is malformed.
+pub(crate) fn marked(state: &Path, boot: &str) -> Result<(), String> {
+    stale_mark(state, boot).map(drop)
 }
 
 pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<Device, String> {
@@ -153,8 +240,11 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
     let (instance, boot) = host.instance_and_boot().ok_or("the host's identity")?;
     marked(&inputs.state, &boot)?;
     let held = binding::held(lock, (&instance, &boot))?;
-    let named = host.sys.join("block").join(&namespace);
+    let named = host.sys().join("block").join(&namespace);
     if let Some((nvme, true)) = &held {
+        if let Err(error) = shown_directory(host.sys(), &host.sys().join("block")) {
+            return Err(format!("the block listing: {:?}", error.kind()));
+        }
         match fs::symlink_metadata(&named) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Ok(_) => {
@@ -174,21 +264,16 @@ pub(crate) fn device(inputs: &Inputs, host: &Host, lock: &OwnerLock) -> Result<D
             boot,
         });
     }
-    let on_kernel = |bdf: &str| host.driver(bdf).as_deref() == Some(KERNEL_DRIVER);
-    let recorded_on_kernel = (held.as_ref()).is_none_or(|(nvme, _)| on_kernel(nvme.bdf()));
-    let sysfs = host
-        .sys
-        .join("block")
-        .join(&namespace)
-        .join("device/serial");
-    let serial = attribute(&sysfs).ok_or("the serial is unreadable")?;
-    let controller = resolved(host, &serial).map_err(|error| format!("the controller: {error}"))?;
+    let serial = shown_attribute(host.sys(), &named.join("device/serial"));
+    let serial = serial.ok_or("the serial is unreadable")?;
+    let controller =
+        (host.resolved(&serial)).map_err(|error| format!("the controller: {error}"))?;
     if controller.namespace() != namespace {
         return Err(format!("the serial resolves to {}", controller.namespace()));
     }
-    let step = match held {
+    let step = match &held {
         None => Binding::Bind,
-        Some(_) => stale_step(on_kernel(controller.bdf()), recorded_on_kernel),
+        Some((nvme, _)) => stale_step(host.on_kernel(controller.bdf()), nvme.serial() == serial),
     };
     Ok(Device {
         serial,
@@ -207,7 +292,49 @@ pub(crate) fn fits(bytes: u64, size: u64) -> bool {
         .is_some_and(|end| end <= size)
 }
 
-pub(crate) fn claimed(state: &Path, line: &str) -> io::Result<bool> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unclaimed {
+    Refused(String),
+    Left(String),
+}
+
+impl Unclaimed {
+    pub(crate) fn why(&self) -> &str {
+        match self {
+            Unclaimed::Refused(why) | Unclaimed::Left(why) => why,
+        }
+    }
+}
+
+pub(crate) fn claim_kind(
+    linked: io::Result<()>,
+    sync: impl FnOnce() -> io::Result<()>,
+    unlink: impl FnOnce() -> io::Result<()>,
+) -> Result<bool, Unclaimed> {
+    let name = super::record::IDENTITY;
+    match linked {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(Unclaimed::Refused(error.to_string())),
+    }
+    let Err(unsynced) = sync() else {
+        return Ok(true);
+    };
+    let absent = match unlink() {
+        Ok(()) => true,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    };
+    Err(match absent {
+        true => Unclaimed::Refused(format!(
+            "{name} was linked, unsynced and removed again: {unsynced}"
+        )),
+        false => Unclaimed::Left(format!(
+            "{name} was linked, unsynced and left in place: {unsynced}"
+        )),
+    })
+}
+
+pub(crate) fn claimed(state: &Path, line: &str) -> Result<bool, Unclaimed> {
     let name = super::record::IDENTITY;
     let (process, ticks) = (std::process::id(), clock_us().unwrap_or(0));
     let staged = state.join(format!(".{name}.{process}.{ticks}.claim"));
@@ -215,20 +342,21 @@ pub(crate) fn claimed(state: &Path, line: &str) -> io::Result<bool> {
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&staged)?;
+        .open(&staged)
+        .map_err(|error| Unclaimed::Refused(error.to_string()))?;
     let linked = file
         .write_all(line.as_bytes())
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::hard_link(&staged, state.join(name)));
     let _ = fs::remove_file(&staged);
-    match linked {
-        Ok(()) => state::sync_directory(state).map(|()| true),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
-    }
+    claim_kind(
+        linked,
+        || state::sync_directory(state),
+        || fs::remove_file(state.join(name)),
+    )
 }
 
-pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), String> {
+pub(crate) fn admitted(state: &Path, line: &str, step: Binding) -> Result<(), Unclaimed> {
     admitted_by(state, line, step, || claimed(state, line))
 }
 
@@ -236,63 +364,81 @@ pub(crate) fn admitted_by(
     state: &Path,
     line: &str,
     step: Binding,
-    claim: impl FnOnce() -> io::Result<bool>,
-) -> Result<(), String> {
-    let failed = |error: io::Error| format!("KESTRIKE_CELL_STATE: {error}");
+    claim: impl FnOnce() -> Result<bool, Unclaimed>,
+) -> Result<(), Unclaimed> {
+    let stated = |why: String| Unclaimed::Refused(format!("KESTRIKE_CELL_STATE: {why}"));
+    let failed = |error: io::Error| stated(error.to_string());
     let synced = || state::sync_directory(state).map_err(failed);
     let held = || state::read_bounded(state, super::record::IDENTITY, line.len()).map_err(failed);
-    let other = || Err("the state directory is of another run, cycle, size or device".to_owned());
+    let other = || {
+        let why = "the state directory is of another run, cycle, size or device";
+        Err(Unclaimed::Refused(why.to_owned()))
+    };
     match held()? {
         Some(held) if held == line.as_bytes() => synced(),
         Some(_) => other(),
         None if step == Binding::Reuse => {
-            Err("the state directory holds a bound volume and no identity record".to_owned())
+            let why = "the state directory holds a bound volume and no identity record";
+            Err(Unclaimed::Refused(why.to_owned()))
         }
-        None => match claim().map_err(failed)? {
-            true => Ok(()),
-            false => match held()? {
+        None => match claim() {
+            Ok(true) => Ok(()),
+            Ok(false) => match held()? {
                 Some(held) if held == line.as_bytes() => synced(),
                 _ => other(),
             },
+            Err(Unclaimed::Refused(why)) => Err(stated(why)),
+            Err(left) => Err(left),
         },
     }
 }
 
-pub(crate) fn retired(state: &Path) -> Result<(), String> {
-    let names = [
-        super::record::RECORD,
-        super::record::SAMPLES,
-        MEASURES,
-        TAPE,
-    ];
-    names.iter().try_for_each(|stale| {
+pub(crate) fn retired(state: &Path, boot: &str) -> Result<(), String> {
+    let names = [super::record::RECORD, super::record::SAMPLES];
+    let stale = stale_mark(state, boot)?.then_some(UNSTOPPED);
+    for name in stale.iter().chain(&names) {
+        match fs::symlink_metadata(state.join(name)) {
+            Ok(meta) if meta.is_file() => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Ok(_) => return Err(format!("{name}: no regular file")),
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        }
+    }
+    stale.iter().chain(&names).try_for_each(|stale| {
         let removed = state::remove(state, stale).map(drop);
         removed.map_err(|error| format!("{stale}: {:?}", error.kind()))
     })
-}
-
-pub(crate) fn cleared(step: Binding, state: &Path) -> Result<(), String> {
-    match step {
-        Binding::RemoveThenBind => Mappings::discard(&mappings_path(state))
-            .map_err(|error| format!("mappings: {:?}", error.kind())),
-        _ => Ok(()),
-    }
 }
 
 pub(crate) fn settled(state: &Path, owner: u32) -> Result<(), String> {
     if !placed(state) {
         return Err("KESTRIKE_CELL_STATE: a directory outside /run".to_owned());
     }
-    prepare_state_dir(state, owner)
+    binding::prepare_state_dir(state, owner)
         .and_then(|()| persisted(state))
         .map_err(|error| format!("KESTRIKE_CELL_STATE: {error}"))
+}
+
+pub(crate) struct Admitted {
+    pub(crate) device: Device,
+    pub(crate) lock: OwnerLock,
+    pub(crate) left: Option<String>,
 }
 
 pub(crate) fn admit(
     inputs: &Inputs,
     owner: u32,
     probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
-) -> Result<(Device, OwnerLock), String> {
+) -> Result<Admitted, String> {
+    admit_by(inputs, owner, probe, claimed)
+}
+
+pub(crate) fn admit_by(
+    inputs: &Inputs,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+    claim: impl FnOnce(&Path, &str) -> Result<bool, Unclaimed>,
+) -> Result<Admitted, String> {
     let stated = |why: String| format!("KESTRIKE_CELL_STATE: {why}");
     state_rule(&inputs.state, owner).map_err(stated)?;
     let lock = OwnerLock::acquire(&inputs.state)
@@ -302,70 +448,153 @@ pub(crate) fn admit(
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     let line = identity(&inputs.base(), &device.serial, &device.namespace);
-    admitted(&inputs.state, &line, device.step)?;
-    Ok((device, lock))
+    let claim = || claim(&inputs.state, &line);
+    let left = match admitted_by(&inputs.state, &line, device.step, claim) {
+        Ok(()) => None,
+        Err(Unclaimed::Left(why)) => Some(why),
+        Err(Unclaimed::Refused(why)) => return Err(why),
+    };
+    Ok(Admitted { device, lock, left })
+}
+
+pub(crate) const IDENTITY_UNSYNCED: &str = "identity-unsynced";
+
+pub(crate) fn begun(
+    state: &Path,
+    device: &Device,
+    left: Option<String>,
+) -> Result<(), (String, Standing)> {
+    let standing = standing_of(device.step);
+    let retired = retired(state, &device.boot);
+    match (left, retired) {
+        (None, retired) => retired.map_err(|why| (why, standing)),
+        (Some(left), Ok(())) => Err((format!("{IDENTITY_UNSYNCED}: {left}"), standing)),
+        (Some(left), Err(why)) => Err((format!("{IDENTITY_UNSYNCED}: {left}; {why}"), standing)),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Standing {
     None,
     Stale,
+    Published,
+    Unread,
     Unrestored,
+}
+
+fn stood_under(lock: &OwnerLock, host: &Host) -> Standing {
+    let pair = host.instance_and_boot();
+    let held = pair.map(|(instance, boot)| binding::held(lock, (&instance, &boot)));
+    match held {
+        Some(Ok(None)) => Standing::None,
+        Some(Ok(Some((_, true)))) => Standing::Published,
+        Some(Ok(Some((_, false)))) => Standing::Stale,
+        Some(Err(_)) | None => Standing::Unread,
+    }
+}
+
+pub(crate) fn stood(binder: &Binder) -> Standing {
+    match OwnerLock::acquire(binder.state_dir()) {
+        Ok(lock) => stood_under(&lock, binder.host()),
+        Err(_) => Standing::Unread,
+    }
+}
+
+pub(crate) fn handed_back(standing: Standing, release: impl FnOnce() -> Released) -> Released {
+    match standing {
+        Standing::None => Err("no bind stood".to_owned()),
+        Standing::Stale => Err("a mappings file of another boot stands".to_owned()),
+        Standing::Published => Err("a mappings file of this boot stands".to_owned()),
+        Standing::Unread => Err("the mappings file is unread behind the refused bind".to_owned()),
+        Standing::Unrestored => release(),
+    }
+}
+
+pub(crate) fn approved(
+    manifest: &Result<Manifest, String>,
+    step: Binding,
+) -> Result<&Manifest, (String, Standing)> {
+    let unread = |error: &String| (format!("wc-manifest: {error}"), standing_of(step));
+    manifest.as_ref().map_err(unread)
 }
 
 pub(crate) fn bind(
     device: &Device,
-    manifest: &WcManifest,
-    binder: &Binder<SysfsKernel>,
+    manifest: &Manifest,
+    binder: &Binder,
     lock: OwnerLock,
     (clock, limit_us): (&mut dyn FnMut() -> Option<u64>, u64),
     inputs: &Inputs,
 ) -> Result<Recorded, (String, Standing)> {
     let standing = standing_of(device.step);
-    let again = self::device(inputs, &binder.host, &lock).map_err(|why| (why, standing))?;
+    let again = self::device(inputs, binder.host(), &lock).map_err(|why| (why, standing))?;
     if again != *device {
         let why = "the device changed behind its admission".to_owned();
         return Err((why, standing));
     }
     match device.step {
         Binding::Reuse => {
+            binding::reusable(&lock, binder.host(), manifest)
+                .map_err(|why| (format!("wc-manifest: {why}"), standing))?;
             let held = device.bound.clone();
             return held.ok_or_else(|| ("the reused binding".to_owned(), Standing::Stale));
         }
         Binding::Refuse => {
-            let why =
-                "the mappings file is of another boot and the controller is off its kernel driver";
+            let why = "the mappings file is of another boot, and it names another volume or the controller is off its kernel driver";
             return Err((why.to_owned(), Standing::Stale));
         }
         Binding::RemoveThenBind | Binding::Bind => {}
     }
-    cleared(device.step, &binder.state_dir).map_err(|why| (why, Standing::Stale))?;
+    cleared(device.step, binder.state_dir())
+        .map_err(|why| (why, stood_under(&lock, binder.host())))?;
     drop(lock);
-    if !clock().is_some_and(|now| now < limit_us) {
+    if !inside(clock(), limit_us) {
         return Err((
             "the limit passed ahead of the bind".to_owned(),
             Standing::None,
         ));
     }
-    let bound = binding::bind(binder, &device.serial, manifest, no_iommu_allowed());
-    let bound = bound.map_err(|error| {
-        let standing = match &error {
-            BindError::Unrestored(_) => Standing::Unrestored,
-            _ => Standing::None,
+    let bound = binder.bind(&device.serial, manifest, no_iommu_allowed());
+    let bound = bound.map_err(|unbound| {
+        let standing = match unbound.unrestored {
+            true => Standing::Unrestored,
+            false => stood(binder),
         };
-        (format!("bind: {error}"), standing)
+        let step = match unbound.manifest {
+            true => "wc-manifest",
+            false => "bind",
+        };
+        (format!("{step}: {}", unbound.why), standing)
     })?;
     let unrecorded = || ("bind: no volume recorded".to_owned(), Standing::Unrestored);
-    bound.ok_or_else(unrecorded)
+    as_admitted(device, bound.ok_or_else(unrecorded)?)
 }
 
-fn timely(
+pub(crate) fn as_admitted(
+    device: &Device,
+    bound: Recorded,
+) -> Result<Recorded, (String, Standing)> {
+    let same = |admitted: &Resolved| {
+        bound.serial() == device.serial
+            && admitted.bdf() == bound.bdf()
+            && admitted.same_namespace(&bound)
+    };
+    match device.resolved.as_ref().is_some_and(same) {
+        true => Ok(bound),
+        false => {
+            let why = "bind: the bound volume is not the admitted controller and namespace";
+            Err((why.to_owned(), Standing::Unrestored))
+        }
+    }
+}
+
+pub(crate) fn timely(
     clock: &mut dyn FnMut() -> Option<u64>,
     limit_us: u64,
     device: &Device,
     lock: OwnerLock,
 ) -> Result<OwnerLock, (String, Standing)> {
-    if clock().is_some_and(|now| now < limit_us) {
+    if inside(clock(), limit_us) {
         return Ok(lock);
     }
     drop(lock);
@@ -382,8 +611,12 @@ fn standing_of(step: Binding) -> Standing {
 }
 
 pub(crate) fn custody_begun(state: &Path, boot: &str, early: bool) -> Result<(), String> {
+    marked(state, boot)?;
     match early {
-        true => mark(state, boot).map_err(|error| format!("{UNSTOPPED}: {:?}", error.kind())),
+        true => mark(state, boot).map_err(|error| {
+            let _ = state::remove(state, UNSTOPPED);
+            format!("{UNSTOPPED}: {:?}", error.kind())
+        }),
         false => Ok(()),
     }
 }
@@ -430,10 +663,13 @@ pub(crate) fn redrawn<T>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stopped {
     Clean,
+    /// A teardown step failed behind a proven driver stop, which permits release.
     Unfinished(String),
+    /// An unproven driver stop blocks release.
     Unproven(String),
 }
 
+/// `advanced` draws until a session above `last` is returned, for at most `tries` draws, and stops at the first refused draw.
 pub(crate) fn advanced(mut draw: impl FnMut() -> Option<u64>, last: u64, tries: usize) -> bool {
     for _ in 0..tries {
         match draw() {
@@ -445,99 +681,123 @@ pub(crate) fn advanced(mut draw: impl FnMut() -> Option<u64>, last: u64, tries: 
     false
 }
 
-fn tenures(
-    inputs: &Inputs,
-    binding: &Recorded,
-    plan: &Plan,
-    tape: &Tape,
-    io: &mut Option<serde_json::Value>,
-    boot: &str,
-    custody: &mut Option<OwnerLock>,
-) -> Result<(Ran, Stopped), String> {
-    if !clock_us().is_some_and(|now| now < plan.limit_us) {
-        return Err("the limit passed ahead of the first tenure".to_owned());
-    }
-    let (lock, env) = bound(&inputs.state, binding).map_err(|refused| refused.code)?;
-    let early = no_iommu_allowed();
-    if let Err(why) = custody_begun(&inputs.state, boot, early) {
-        return Err(match unbound(env) {
-            Ok(()) => why,
-            Err(unfinished) => format!("{why}; {unfinished}"),
-        });
-    }
-    let ended = driven(inputs, binding, (plan, tape), io, (lock, env), custody);
-    custody_ended(&inputs.state, boot, early, ended)
+pub(crate) struct Tenures<'t> {
+    pub(crate) state: &'t Path,
+    pub(crate) binding: &'t Recorded,
+    pub(crate) shape: &'t Shape,
+    pub(crate) limit_us: u64,
+    pub(crate) sessions: usize,
+    pub(crate) boot: &'t str,
 }
 
-fn driven(
-    inputs: &Inputs,
-    binding: &Recorded,
-    (plan, tape): (&Plan, &Tape),
+pub(crate) fn tenures<T>(
+    of: &Tenures<'_>,
+    io: &mut Option<serde_json::Value>,
+    custody: &mut Option<OwnerLock>,
+    run: impl FnOnce(&mut Spdk<'_, '_>) -> T,
+    last: impl FnOnce(&T) -> Option<u64>,
+) -> Result<(T, Stopped), String> {
+    if !inside(clock_us(), of.limit_us) {
+        return Err("the limit passed ahead of the first tenure".to_owned());
+    }
+    let (lock, env) = bound(of.state, of.binding).map_err(|refused| refused.code)?;
+    let early = no_iommu_allowed();
+    if let Err(why) = custody_begun(of.state, of.boot, early) {
+        return Err(joined(why, unbound(env)));
+    }
+    let ended = driven(of, io, (lock, env), custody, run, last);
+    custody_ended(of.state, of.boot, early, ended)
+}
+
+fn joined(what: String, ended: Result<(), String>) -> String {
+    match ended {
+        Ok(()) => what,
+        Err(unfinished) => format!("{what}; {unfinished}"),
+    }
+}
+
+fn driven<T>(
+    of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
     (mut lock, env): (OwnerLock, Environment),
     custody: &mut Option<OwnerLock>,
-) -> Result<(Ran, Stopped), String> {
+    run: impl FnOnce(&mut Spdk<'_, '_>) -> T,
+    last: impl FnOnce(&T) -> Option<u64>,
+) -> Result<(T, Stopped), String> {
     // A session draw borrows the owner lock exclusively and every driver borrows it shared, so the two sessions an open can take are drawn for all opens ahead of the rig.
-    let sessions = redrawn(
-        || authorities(&mut lock, 2 * OPENS),
-        || remove_store(&inputs.state).map_err(|cut| cut.what),
-    );
+    let aside = std::cell::Cell::new(false);
+    let sessions = recover_store(of.state)
+        .map_err(|cut| cut.what)
+        .and_then(|()| {
+            redrawn(
+                || authorities(&mut lock, of.sessions),
+                || {
+                    let kept = keep_store(of.state).map_err(|cut| cut.what);
+                    kept.map(|()| aside.set(true))
+                },
+            )
+        });
+    let unzeroed = |what: String, env: Environment| {
+        let settled = settle_store(of.state, aside.get(), false).map_err(|kept| kept.what);
+        joined(joined(what, settled), unbound(env))
+    };
     let authorities = match sessions {
         Ok(authorities) => authorities,
-        Err(what) => {
-            return Err(match unbound(env) {
-                Ok(()) => what,
-                Err(unfinished) => format!("{what}; {unfinished}"),
-            });
-        }
+        Err(what) => return Err(unzeroed(what, env)),
     };
-    let arena = match arena(&plan.shape, TestPlatform::linux()) {
+    let arena = match arena(of.shape, TestPlatform::linux()) {
         Ok(arena) => arena,
-        Err(refused) => {
-            return Err(match unbound(env) {
-                Ok(()) => refused.code,
-                Err(unfinished) => format!("{}; {unfinished}", refused.code),
-            });
-        }
+        Err(refused) => return Err(unzeroed(refused.code, env)),
     };
     let guard = AbortOnUnwind;
     let mut rig = Spdk {
         lock: &lock,
+        host: Host::system(),
         env: &env,
         arena: &arena,
         registration: None,
         authorities,
-        serial: binding.serial().to_owned(),
-        bytes: plan.shape.bytes,
+        serial: of.binding.serial().to_owned(),
+        bytes: of.shape.bytes,
         unstopped: false,
         io: None,
+        started: Vec::with_capacity(of.sessions),
     };
-    let ran = five_phases(&mut rig, &inputs.state, plan, tape, clock_us);
+    let ran = run(&mut rig);
+    reported(&mut rig.started);
     *io = rig.io.take();
     let idle = rig.registration.is_none() && !rig.unstopped;
     drop(rig);
     drop(guard);
+    let kept =
+        store_absent(of.state).and_then(|zeroed| settle_store(of.state, aside.get(), zeroed));
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
         std::mem::forget((env, arena));
         *custody = Some(lock);
+        let unproven = "a driver's stop is unproven".to_owned();
         return Ok((
             ran,
-            Stopped::Unproven("a driver's stop is unproven".to_owned()),
+            Stopped::Unproven(match kept {
+                Ok(()) => unproven,
+                Err(kept) => format!("{unproven}; {}", kept.what),
+            }),
         ));
     }
-    let last = ran.opens.iter().filter_map(|open| open.session).max();
+    let last = last(&ran);
     let behind = last.is_some_and(|last| {
         let tries = usize::try_from(last).map_or(usize::MAX, |last| last.saturating_add(2));
-        let timely = || clock_us().filter(|now| *now < plan.limit_us);
+        let timely = || clock_us().filter(|now| inside(Some(*now), of.limit_us));
         !advanced(|| timely().and_then(|_| drawn(&mut lock)), last, tries)
     });
-    let stopped = match finish(env, arena) {
-        Ok(()) if behind => {
+    let stopped = match (finish(env, arena), kept) {
+        (Err(unfinished), Ok(())) => Stopped::Unfinished(unfinished),
+        (Err(unfinished), Err(kept)) => Stopped::Unfinished(format!("{unfinished}; {}", kept.what)),
+        (Ok(()), Err(kept)) => Stopped::Unfinished(kept.what),
+        (Ok(()), Ok(())) if behind => {
             Stopped::Unfinished("the soak store stayed behind the run's sessions".to_owned())
         }
-        Ok(()) => Stopped::Clean,
-        Err(unfinished) => Stopped::Unfinished(unfinished),
+        (Ok(()), Ok(())) => Stopped::Clean,
     };
     Ok((ran, stopped))
 }
@@ -549,7 +809,7 @@ pub(crate) fn staged<T>(
     tenures: impl FnOnce(&Tape) -> Result<T, String>,
 ) -> Result<T, String> {
     let tape = tape?;
-    if !clock().is_some_and(|now| now < limit_us) {
+    if !inside(clock(), limit_us) {
         return Err("the limit passed ahead of the first tenure".to_owned());
     }
     tenures(&tape)
@@ -595,7 +855,7 @@ pub(crate) fn awaited<T>(
     pause: impl Fn(),
 ) -> Option<T> {
     loop {
-        if !clock().is_some_and(|now| now < limit_us) {
+        if !inside(clock(), limit_us) {
             return None;
         }
         if let Some(found) = probe() {
@@ -625,27 +885,33 @@ pub(crate) fn read_label(read: io::Result<usize>) -> String {
     }
 }
 
-fn kernel_read(host: &Host, serial: &str, whole: Option<&Recorded>) -> Option<String> {
-    let controller = resolved(host, serial).ok()?;
-    if whole.is_some_and(|expected| !controller.same_namespace(expected)) {
+pub(crate) fn same_node(sys: &Path, rdev: u64, serial: &str, expected: &Recorded) -> bool {
+    let entry = node_entry(sys, rdev);
+    let read = |name: &str| shown_attribute(sys, &entry.join(name));
+    let sectors = read("size").and_then(|sectors| sectors.parse::<u64>().ok());
+    shown_attribute(sys, &node_serial(sys, rdev)).as_deref() == Some(serial)
+        && read("nsid") == Some(expected.nsid().to_string())
+        && sectors.and_then(|sectors| sectors.checked_mul(512)) == Some(expected.capacity())
+}
+
+/// `kernel_read` reads only after verifying that the opened block node matches `whole`.
+fn kernel_read(host: &Host, serial: &str, whole: &Recorded) -> Option<String> {
+    let controller = host.resolved(serial).ok()?;
+    if !controller.same_namespace(whole) {
         return None;
     }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(host.dev.join(controller.namespace()))
+        .open(host.dev().join(controller.namespace()))
         .ok()?;
     let meta = file.metadata().ok()?;
     let number = format!("{}:{}", libc::major(meta.rdev()), libc::minor(meta.rdev()));
-    let named = (host.sys.join("block")).join(controller.namespace());
+    let named = (host.sys().join("block")).join(controller.namespace());
     if !meta.file_type().is_block_device()
-        || attribute(&named.join("dev")) != Some(number)
-        || attribute(&node_serial(&host.sys, meta.rdev())).as_deref() != Some(serial)
+        || shown_attribute(host.sys(), &named.join("dev")) != Some(number)
+        || !same_node(host.sys(), meta.rdev(), serial, whole)
     {
-        return None;
-    }
-    let number = attribute(&node_entry(&host.sys, meta.rdev()).join("nsid"));
-    if whole.is_some_and(|expected| number != Some(expected.nsid().to_string())) {
         return None;
     }
     let mut buffer = vec![0u8; 2 * BLOCK];
@@ -657,22 +923,13 @@ fn kernel_read(host: &Host, serial: &str, whole: Option<&Recorded>) -> Option<St
 pub(crate) fn release(
     serial: &str,
     whole: Option<&Recorded>,
-    binder: &Binder<SysfsKernel>,
+    binder: &Binder,
     limit_us: u64,
 ) -> Released {
-    let lock = OwnerLock::acquire(&binder.state_dir)
-        .map_err(|error| format!("release: the owner lock: {:?}", error.kind()))?;
-    let (instance, boot) =
-        (binder.host.instance_and_boot()).ok_or("release: the host's identity")?;
-    admitted_volume(&lock, (&instance, &boot), serial, whole)
-        .map_err(|refused| format!("release: the mappings file: {}", refused.code))?;
-    drop(lock);
-    binder
-        .release(&[])
-        .map_err(|error| format!("release: {error}"))?;
+    let admitted = binder.release(serial, whole)?;
     let mut now = clock_us;
     let read = awaited(
-        || kernel_read(&binder.host, serial, whole),
+        || kernel_read(binder.host(), serial, &admitted),
         &mut now,
         limit_us,
         || std::thread::sleep(NODE_POLL),
@@ -702,6 +959,7 @@ pub(crate) fn sealed_by(
     ended
 }
 
+/// `sealed` requires the caller to hold the state directory's owner lock for publication. When `locked` is false, the record reads exit 1 with `unsynced`.
 pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
     let name = super::record::RECORD;
     let retire = || {
@@ -718,12 +976,20 @@ pub(crate) fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
 
 pub(crate) fn finished(inputs: &Inputs, ended: Ended, locked: bool, out: &mut impl Write) -> i32 {
     let ended = sealed(inputs, ended, locked);
-    for measure in &ended.measures {
-        let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
-        tagged(out, tag, text);
+    let printed = (ended.measures.iter())
+        .try_for_each(|measure| {
+            let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));
+            tagged(out, tag, text)
+        })
+        .and_then(|()| tagged(out, "RECORD", &ended.record.to_string()));
+    match printed {
+        Ok(()) => ended.exit,
+        Err(error) => {
+            let mut err = std::io::stderr().lock();
+            let _ = writeln!(err, "measure: standard output: {:?}", error.kind());
+            1
+        }
     }
-    tagged(out, "RECORD", &ended.record.to_string());
-    ended.exit
 }
 
 pub(crate) fn published(
@@ -741,6 +1007,14 @@ pub(crate) fn published(
     (lock, digest)
 }
 
+/// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
+pub(crate) fn shed(mut ran: Ran) -> Ran {
+    if ran.samples.whole() {
+        ran.samples = Samples::bounded(0);
+    }
+    ran
+}
+
 pub(crate) fn guarded(
     kept: bool,
     judge: impl FnOnce() -> Result<Vec<String>, String>,
@@ -751,47 +1025,57 @@ pub(crate) fn guarded(
         return Err("the samples file was not published".to_owned());
     }
     let lines = judge()?;
-    match clock() {
-        Some(now) if now < limit_us => Ok(lines),
-        _ => Err("the judge ended past the limit".to_owned()),
+    match inside(clock(), limit_us) {
+        true => Ok(lines),
+        false => Err("the judge ended past the limit".to_owned()),
     }
+}
+
+/// `found` records each distinct canonical parent directory visited while resolving `path`, including symlink targets.
+fn holders(path: &Path, links: usize, found: &mut Vec<PathBuf>) -> io::Result<()> {
+    let levels: Vec<&Path> = path.ancestors().collect();
+    for level in levels.into_iter().rev() {
+        let Some(parent) = level.parent() else {
+            continue;
+        };
+        let parent = match parent.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => parent,
+        };
+        let holder = fs::canonicalize(parent)?;
+        if !found.contains(&holder) {
+            found.push(holder.clone());
+        }
+        let linked = match fs::symlink_metadata(level) {
+            Ok(meta) => meta.file_type().is_symlink(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound && level == path => false,
+            Err(error) => return Err(error),
+        };
+        if linked {
+            let fewer = links.checked_sub(1);
+            let fewer = fewer.ok_or_else(|| io::Error::from_raw_os_error(libc::ELOOP))?;
+            holders(&holder.join(fs::read_link(level)?), fewer, found)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn persisted(dir: &Path) -> io::Result<()> {
-    (dir.ancestors().skip(1)).try_for_each(|above| match above.as_os_str().is_empty() {
-        true => File::open(".")?.sync_all(),
-        false => File::open(above)?.sync_all(),
-    })
+    persisted_by(dir, &mut |holder| File::open(holder)?.sync_all())
 }
 
-pub(crate) fn pinned(inputs: &mut Inputs) -> Result<(File, String), String> {
-    let named = || "KESTRIKE_CELL_TOOLS".to_owned();
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&inputs.tools)
-        .map_err(|_| named())?;
-    let meta = file.metadata().map_err(|_| named())?;
-    if !meta.is_file() || meta.mode() & 0o111 == 0 {
-        return Err(named());
-    }
-    let digest = sha256_through(&file).map_err(|_| named())?;
-    let mut magic = [0u8; 4];
-    if file.read_exact_at(&mut magic, 0).is_err() || &magic != b"\x7fELF" {
-        return Err(named());
-    }
-    inputs.tools = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    Ok((file, digest))
+pub(crate) fn persisted_by(
+    dir: &Path,
+    sync: &mut dyn FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut found = Vec::new();
+    holders(dir, 40, &mut found)?;
+    found.iter().try_for_each(|holder| sync(holder))
 }
 
-pub(crate) fn unchanged(mut tools: &File, digest: &str) -> Result<(), String> {
-    let read = tools
-        .seek(SeekFrom::Start(0))
-        .and_then(|_| sha256_through(tools));
-    match read {
-        Ok(now) if now == digest => Ok(()),
-        _ => Err("the tools binary changed behind its digest".to_owned()),
-    }
+/// `pinned` opens the tools binary once and takes its digest through that descriptor. `inputs.tools` keeps the operator's path.
+pub(crate) fn pinned(inputs: &Inputs) -> Result<Tools, String> {
+    Tools::pinned(&inputs.tools).ok_or_else(|| "KESTRIKE_CELL_TOOLS".to_owned())
 }
 
 pub(crate) struct Checked {
@@ -799,14 +1083,21 @@ pub(crate) struct Checked {
     pub(crate) workload: Workload,
     pub(crate) plan: Plan,
     pub(crate) executable_sha256: String,
-    pub(crate) tools_sha256: String,
-    tools: File,
+    pub(crate) tools: Tools,
     bytes: Vec<u8>,
     limit_us: u64,
 }
 
-pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
-    let mut inputs = Inputs::read(var)?;
+/// `located` canonicalizes the deepest prefix for which `symlink_metadata` succeeds and appends the remaining components as written.
+fn located(path: &Path) -> io::Result<PathBuf> {
+    let standing = (path.ancestors()).find(|level| fs::symlink_metadata(level).is_ok());
+    let standing = standing.unwrap_or(Path::new("/"));
+    let below = path.strip_prefix(standing).unwrap_or(Path::new(""));
+    Ok(fs::canonicalize(standing)?.join(below))
+}
+
+/// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
+fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
         super::record::SAMPLES,
@@ -818,6 +1109,31 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
         "mappings",
         "bind.lock",
     ];
+    let below = entry.strip_prefix(state).ok();
+    let first = below.and_then(|below| below.components().next());
+    (first.and_then(|first| first.as_os_str().to_str())).is_some_and(|name| {
+        let name = name.strip_suffix(".tmp").unwrap_or(name);
+        own.contains(&name) || name.split('.').next() == Some(crate::soak::STORE_DIR)
+    })
+}
+
+/// `collides` reports a collision if either the named entry or its resolved path lies in an owned subtree, even when a symlink crosses the subtree boundary.
+fn collides(state: &Path, path: &Path) -> io::Result<bool> {
+    let target = located(path)?;
+    let entry = match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => located(parent)?.join(name),
+        _ => target.clone(),
+    };
+    Ok(owned(state, &entry) || owned(state, &target))
+}
+
+pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, String> {
+    let inputs = Inputs::read(var)?;
+    let upward = |part| part == std::path::Component::ParentDir;
+    if inputs.state.components().any(upward) {
+        return Err("KESTRIKE_CELL_STATE".to_owned());
+    }
+    let state = located(&inputs.state).map_err(|_| "KESTRIKE_CELL_STATE")?;
     let given = [
         ("WC_MANIFEST", Some(&inputs.wc_manifest)),
         ("WORKLOAD", Some(&inputs.workload)),
@@ -826,12 +1142,7 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
         ("TARGETS", inputs.targets.as_ref()),
     ];
     for (name, path) in given {
-        let owned = path.is_some_and(|path| {
-            path.parent() == Some(inputs.state.as_path())
-                && (path.file_name().and_then(|name| name.to_str()))
-                    .is_some_and(|name| own.contains(&name))
-        });
-        if owned {
+        if path.is_some_and(|path| collides(&state, path).unwrap_or(true)) {
             return Err(format!("KESTRIKE_CELL_{name}"));
         }
     }
@@ -844,16 +1155,13 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
     if !workload.seeds.contains(&inputs.seed) {
         return Err("KESTRIKE_CELL_SEED".to_owned());
     }
-    let plan = workload
-        .plan(&inputs.run, inputs.bytes, limit_us)
-        .ok_or("KESTRIKE_CELL_WORKLOAD: a figure past the address space")?;
+    let plan = workload.plan(&inputs.run, inputs.bytes, limit_us);
     if inputs.bytes != workload.volume_bytes() {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
-    (plan.shape.layout()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
-    (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_BYTES: {error}"))?;
+    (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    let (tools, tools_sha256) = pinned(&mut inputs)?;
+    let tools = pinned(&inputs)?;
     if (inputs.targets.as_deref()).is_some_and(|targets| regular(targets).is_err()) {
         return Err("KESTRIKE_CELL_TARGETS".to_owned());
     }
@@ -865,11 +1173,17 @@ pub(crate) fn checked(var: &dyn Fn(&str) -> Option<String>) -> Result<Checked, S
         workload,
         plan,
         executable_sha256,
-        tools_sha256,
         tools,
         bytes,
         limit_us,
     })
+}
+
+pub(crate) fn parted(sealing: Option<OwnerLock>, unstopped: bool) {
+    match unstopped {
+        true => std::mem::forget(sealing),
+        false => drop(sealing),
+    }
 }
 
 fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
@@ -878,7 +1192,6 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         workload,
         plan,
         executable_sha256,
-        tools_sha256,
         tools,
         bytes,
         limit_us,
@@ -891,22 +1204,25 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     if unsafe { libc::geteuid() } != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
-    let manifest = match manifest(&inputs.wc_manifest) {
-        Ok(manifest) => manifest,
-        Err(error) => return usage(&format!("KESTRIKE_CELL_WC_MANIFEST: {error}")),
-    };
+    if let Err(reason) = binding::without_eni(var).and_then(|()| binding::attached(&workload.kind))
+    {
+        return usage(&reason);
+    }
+    let manifest = Manifest::read(&inputs.wc_manifest, 0);
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    let (device, lock) = match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {
-        Ok(admitted) => admitted,
-        Err(reason) => return usage(&reason),
-    };
+    let Admitted { device, lock, left } =
+        match admit(&inputs, 0, |lock| device(&inputs, &host, lock)) {
+            Ok(admitted) => admitted,
+            Err(reason) => return usage(&reason),
+        };
     let workload_sha256 = sha256_of(&bytes);
     let mut provenance = Provenance {
         executable_sha256: Some(executable_sha256),
-        tools_sha256: Some(tools_sha256.clone()),
+        tools_sha256: Some(tools.sha256().to_owned()),
         workload_sha256: workload_sha256.clone(),
+        wc_manifest_sha256: (manifest.as_ref().ok()).map(|manifest| manifest.sha256().to_owned()),
         samples_sha256: None,
         load_start: load(),
         load_end: None,
@@ -915,22 +1231,14 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         unstopped: false,
         io: None,
     };
-    let binder = Binder {
-        host,
-        kernel: SysfsKernel,
-        state_dir: inputs.state.clone(),
-    };
+    let binder = Binder::new(host, inputs.state.clone());
     let mut now = clock_us;
     let mut custody: Option<OwnerLock> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: match standing {
-            Standing::None => Err("no bind stood".to_owned()),
-            Standing::Stale => Err("a mappings file of another boot stands".to_owned()),
-            Standing::Unrestored => {
-                release(&device.serial, device.bound.as_ref(), &binder, limit_us)
-            }
-        },
+        released: handed_back(standing, || {
+            release(&device.serial, device.bound.as_ref(), &binder, limit_us)
+        }),
         teardown: None,
         unstopped: false,
     };
@@ -939,33 +1247,35 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         released,
         teardown,
         unstopped,
-    } = match retired(&inputs.state)
-        .map_err(|why| (why, standing_of(device.step)))
+    } = match begun(&inputs.state, &device, left)
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
+            let manifest = approved(&manifest, device.step)?;
             let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
-            bind(&device, &manifest, &binder, lock, clock, &inputs)
+            bind(&device, manifest, &binder, lock, clock, &inputs)
         }) {
         Ok(binding) => {
             let tape = taped(
-                &inputs,
+                (&inputs, &tools),
                 (&workload.kind, &workload_sha256),
-                workload.tape_bytes(),
+                (workload.tape_rows(), workload.tape_bytes()),
                 (&mut now, limit_us),
             );
-            let tape = tape.and_then(|tape| unchanged(&tools, &tools_sha256).map(|()| tape));
+            let tape = tape.and_then(|tape| tools.unchanged().map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape)?;
-                let io = &mut provenance.io;
-                tenures(
-                    &inputs,
-                    &binding,
-                    &plan,
-                    tape,
-                    io,
-                    &device.boot,
-                    &mut custody,
-                )
+                let of = Tenures {
+                    state: &inputs.state,
+                    binding: &binding,
+                    shape: &plan.shape,
+                    limit_us: plan.limit_us,
+                    sessions: 2 * OPENS,
+                    boot: &device.boot,
+                };
+                let run =
+                    |rig: &mut Spdk<'_, '_>| five_phases(rig, &inputs.state, &plan, tape, clock_us);
+                let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
+                tenures(&of, &mut provenance.io, &mut custody, run, last)
             });
             concluded(ran, || {
                 release(&device.serial, Some(&binding), &binder, limit_us)
@@ -983,14 +1293,16 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
         ),
     };
     provenance.samples_sha256 = digest;
+    let ran = ran.map(shed);
     provenance.load_end = load();
-    provenance.limit_reached = clock_us().is_none_or(|now| now >= limit_us);
+    provenance.limit_reached = !inside(clock_us(), limit_us);
     let kept = provenance.samples_sha256.is_some();
     let mut after = clock_us;
     let judge = || {
         let judge = || {
-            let lines = judged(&inputs, &workload.kind, &samples, (&mut now, limit_us))?;
-            let same = unchanged(&tools, &tools_sha256);
+            let judging = (&inputs, &tools);
+            let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
+            let same = tools.unchanged();
             if same.is_err() {
                 let _ = state::remove(&inputs.state, MEASURES);
             }
@@ -1007,13 +1319,14 @@ fn command(var: &dyn Fn(&str) -> Option<String>) -> i32 {
     );
     let locked = sealing.is_some();
     let exit = finished(&inputs, ended, locked, &mut std::io::stdout().lock());
-    drop((sealing, tools));
+    parted(sealing, unstopped);
+    drop(tools);
     exit
 }
 
 /// The measured run on a bound EBS volume; it ends the process with the command's status, since libtest's own failure status is 101.
 #[test]
-#[ignore = "needs a cell: root, a bound or bindable EBS volume and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
 fn measure() {
     std::process::exit(command(&|name| std::env::var(name).ok()));
 }

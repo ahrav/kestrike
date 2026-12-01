@@ -100,6 +100,57 @@ fn refusal(text: &str) -> String {
     Tape::parse(text).unwrap_err()
 }
 
+struct Counted<'t> {
+    left: &'t [u8],
+    consumed: usize,
+}
+
+impl std::io::Read for Counted<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.left.read(into)?;
+        self.consumed += read;
+        Ok(read)
+    }
+}
+
+impl std::io::BufRead for Counted<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        Ok(self.left)
+    }
+
+    fn consume(&mut self, read: usize) {
+        self.left = &self.left[read..];
+        self.consumed += read;
+    }
+}
+
+#[test]
+fn a_section_that_declares_another_count_than_the_workload_s_is_refused_ahead_of_its_rows() {
+    let whole = Tape::parse(TAPE).unwrap();
+    assert_eq!(Tape::read(TAPE.as_bytes(), [8, 9, 8]), Ok(whole));
+    let offset = |section: &str| {
+        let opening = TAPE.find(&format!("{{\"section\":\"{section}\"")).unwrap();
+        opening + TAPE[opening..].find('\n').unwrap() + 1
+    };
+    for (rows, section, line, declared, given) in [
+        ([7, 9, 8], "load", 2, 8, 7),
+        ([9, 9, 8], "load", 2, 8, 9),
+        ([8, 8, 8], "open", 11, 9, 8),
+        ([8, 9, 7], "saturation", 21, 8, 7),
+    ] {
+        let mut counted = Counted {
+            left: TAPE.as_bytes(),
+            consumed: 0,
+        };
+        let refused = Tape::read(&mut counted, rows).unwrap_err();
+        let named = format!(
+            "line {line}: section {section} declares {declared} rows, and the workload gives {given}"
+        );
+        assert_eq!(refused, named);
+        assert_eq!(counted.consumed, offset(section), "{section}");
+    }
+}
+
 #[test]
 fn a_row_of_another_operation_version_or_offset_is_refused() {
     let tape = Tape::parse(TAPE).unwrap();

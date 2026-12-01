@@ -311,7 +311,8 @@ const ZONE_LOST: &[&str] = &[
 /// The rows each scenario's run fires on its fixture shape, by the scenario and, for a one-zone settle, the census
 /// cap of its shape; a hostile store or registrant profile admits its scenario's own episodes and changes no set.
 /// The dependency-fault scenarios (a control-plane outage and a store window over a reconciler, a host, the serving
-/// duties or an owner process), the drawn cycles and the paused zone have no expected set here. A one-zone repair scenario other than the settle, the full
+/// duties or an owner process), the successive-owner cells, the drawn cycles, the paused zone and the volume of an
+/// earlier format have no expected set here. A one-zone repair scenario other than the settle, the full
 /// census and the standby-target scenario has none under a census cap below its shard count, and the full census,
 /// the standby-target scenario and every two-zone scenario whose reconcilers run have none under a cap other than
 /// their fixture's. A scenario that runs no reconciler seals no status, so the census cap, which the status rows

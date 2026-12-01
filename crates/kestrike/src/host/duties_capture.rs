@@ -65,8 +65,8 @@ pub(super) struct Capture {
     pub(super) budget: EngineBudget,
     pub(super) pass: Pass,
     /// The earliest turn time of the next start: one view period after a refused start or after a pass that ended
-    /// unpublished while it served a due publication, and `u64::MAX` once a poisoned capture mutex, a closed storage
-    /// or a halted tenure refuses every later start.
+    /// unpublished while it served a due publication, and `u64::MAX` once a poisoned capture mutex, a closed or
+    /// drained storage or a halted tenure refuses every later start.
     pub(super) start_at: u64,
     pub(super) refused: u64,
     pub(super) abandoned: u64,
@@ -77,7 +77,9 @@ pub(super) struct Capture {
     pub(super) refusal: Option<WriteRefused>,
     /// This turn's adoption of a Publish completion moved the pass.
     landed: bool,
-    /// A suffix step reported a due publication that no Publish has settled since.
+    /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, or the
+    /// tenure's suffix reservation was refused, which leaves the log closed until a Publish commits. The tenure's
+    /// entry reports it as `publication_due`.
     pub(super) publish_due: bool,
     /// The running pass started while a publication was due, so it serves that publication.
     pub(super) serving_due: bool,
@@ -793,10 +795,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Err(_) => Published::Refused,
         };
         let open_again = std::mem::take(&mut self.open_again);
-        let capture = self.counts();
         match published {
             Ok(read) => {
-                capture.publish_due = false;
+                self.publication_settled();
                 self.read = Some(read);
                 self.unsettled = None;
                 if first || open_again {
@@ -804,7 +805,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             }
             Err(refusal) => {
-                capture.abandoned += 1;
+                self.counts().abandoned += 1;
                 if matches!(refusal, WriteRefused::Store(_)) {
                     self.read = None;
                     if let Some(prior) = prior {

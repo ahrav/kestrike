@@ -14,7 +14,6 @@ use super::view_tests::{Events, Listing};
 use super::{Duties, Open};
 use crate::failover::records::NamedCheckpoint;
 use crate::failover::records::ShardRecord;
-use crate::failover::report::Observed;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
 use crate::host::lane::tests::bounds;
@@ -44,7 +43,7 @@ use crate::storage::{
 };
 
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
-pub(super) const NEVER: u64 = 1 << 60;
+pub(crate) const NEVER: u64 = 1 << 60;
 
 /// The fixture's step period, half the view period.
 pub(super) const STEP_US: u64 = VIEW_US / 2;
@@ -77,11 +76,13 @@ pub(super) fn fill<'w>(
 }
 
 /// `Churn` appends a FILL and an INVALIDATE to the suffix for each key before advancing to the next key. A FILL
-/// whose publish the storage refuses moves to the next key too; `refused` counts those refusals and `refusing` the
-/// run of them since the last FILL that published. A refused begin or reservation moves to the next key uncounted.
+/// whose publish the storage refuses moves to the next key too; `published` counts the FILLs that published,
+/// `refused` holds the refusals of the others and `refusing` counts the run of them since the last FILL that
+/// published. A refused begin or reservation moves to the next key uncounted.
 pub(super) struct Churn<'w> {
     key: u8,
     filling: Filling<'w>,
+    pub(super) published: u32,
     pub(super) refused: Vec<FillPublishError>,
     pub(super) refusing: u32,
     /// The key of the last FILL whose publish the storage refused.
@@ -93,6 +94,7 @@ impl<'w> Churn<'w> {
         Self {
             key: 11,
             filling: None,
+            published: 0,
             refused: Vec::new(),
             refusing: 0,
             refused_key: None,
@@ -129,6 +131,7 @@ impl<'w> Churn<'w> {
                 let mut budget = WorkBudget::new(1 << 20);
                 let removed = owner.invalidate(&object_key(self.key), 4, &mut budget);
                 assert!(removed.is_ok(), "{removed:?}");
+                self.published += 1;
                 self.refusing = 0;
                 self.next();
             }
@@ -2359,7 +2362,8 @@ pub(super) fn default_signal() -> bool {
 /// capture mutex failed, over duties whose last step sampled a due handoff and a due publication: once with
 /// `roll_due` and the capture's `publish_due` clear and once with both set. Returns the first mismatch with: the
 /// read adopted, the set back on the owner thread, both flags as they were, no signal stored, and a report entry
-/// over [`Duties::suffix_due`] whose `publication_due` reads unavailable.
+/// over [`Duties::observed`] whose `publication_due` reads unavailable while the capture holds no publication due
+/// and true while it holds one.
 fn step_without_a_signal() -> Result<(), String> {
     let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
@@ -2393,11 +2397,7 @@ fn step_without_a_signal() -> Result<(), String> {
                     let possible = duties.take_set();
                     (duties.writing, duties.stepping) = (true, true);
                     duties.stepped(possible, Ok(read), None);
-                    let observed = Observed {
-                        suffix_due: duties.suffix_due(),
-                        ..Observed::UNAVAILABLE
-                    };
-                    let entry = owner.report_entry(now, &observed);
+                    let entry = owner.report_entry(now, &duties.observed());
                     let adopted = duties.read.as_ref().map(|read| read.version());
                     let returned = (duties.set_here(), duties.writing, duties.stepping);
                     let publish_due = duties.capture.as_ref().unwrap().publish_due;
@@ -2425,7 +2425,8 @@ fn step_without_a_signal() -> Result<(), String> {
                         ),
                         (
                             "the entry's publication_due",
-                            entry.as_ref().map(|entry| entry.publication_due) == Some(None),
+                            entry.as_ref().map(|entry| entry.publication_due)
+                                == Some(flags.then_some(true)),
                             format!("{:?}", entry.map(|entry| entry.publication_due)),
                         ),
                     ];
@@ -2444,8 +2445,8 @@ fn step_without_a_signal() -> Result<(), String> {
 
 /// A step that sampled no signal, as `suffix_step` returns when its one try of the capture mutex fails, still
 /// returns its read and the set, and reports its signal as unavailable: `roll_due` and the capture's `publish_due`
-/// keep their values, [`Duties::suffix_due`] reads `None`, and the report entry's `publication_due` reads
-/// unavailable.
+/// keep their values and [`Duties::suffix_due`] reads `None`. The report entry's `publication_due` then reads the
+/// capture's flag alone: unavailable while the capture holds no publication due, true while it holds one.
 #[test]
 fn a_step_that_sampled_no_signal_adopts_its_read_and_reads_its_signal_unavailable() {
     step_without_a_signal().unwrap_or_else(|failure| panic!("{failure}"));
