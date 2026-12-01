@@ -1162,7 +1162,7 @@ fn a_fill_of_load_that_is_not_acked_cuts_the_run_in_its_phase() {
 }
 
 #[test]
-fn each_phase_ends_at_the_instant_its_last_operation_ended() {
+fn each_phase_ends_at_its_last_end_and_the_saturation_at_the_later_of_that_and_its_cutoff() {
     let watch = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
     assert_eq!(watch.ran.cut, None);
     let (_, _, phases) = form(watch.ran.samples.text());
@@ -1273,6 +1273,18 @@ fn a_cut_between_phases_stops_the_live_tenure_and_names_a_failed_stop() {
             },
         }
     };
+    let far = with_span("saturation_s", u64::MAX / SECOND_US);
+    let far = Plan {
+        population: 8,
+        ..far
+    };
+    let summed = watched(&far, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(cut_of(&summed.ran), Some("a span past the clock"));
+    assert_eq!((summed.starts, summed.stops), (2, 2));
+    let (_, _, begun) = form(summed.ran.samples.text());
+    assert_eq!(names(&begun), PHASES[..3]);
+    assert!(begun[2].end_us.is_none() && begun[2].rows.is_empty());
+
     for name in ["saturation_s", "restart_span_s", "refill_cap_s"] {
         let far = with_span(name, u64::MAX / SECOND_US + 1);
         let scratch = Scratch::new();
@@ -1554,6 +1566,30 @@ fn the_runner_stamps_a_get_with_the_reading_between_the_poll_and_the_settling() 
             "{row:?}: {readings}"
         );
     }
+}
+
+#[test]
+fn a_saturation_that_stalls_behind_its_first_get_ends_at_its_cutoff() {
+    let mut plan = plan();
+    plan.shape.concurrency = 1;
+    let whole = watched(&plan, TAPE, &Scratch::new(), Faults::default());
+    assert_eq!(whole.ran.cut, None);
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let first = &phases[2].rows[0];
+    let stalled = Faults {
+        jump: Some((reading_of(&whole, first.end_us) + 1, SECOND_US)),
+        ..Faults::default()
+    };
+    let watch = watched(&plan, TAPE, &Scratch::new(), stalled);
+    assert_eq!(watch.ran.cut, None);
+    let (_, _, ran) = form(watch.ran.samples.text());
+    assert_eq!(names(&ran), PHASES);
+    let saturation = &ran[2];
+    let cutoff = saturation.begin_us + plan.saturation_s * SECOND_US;
+    assert_eq!(saturation.rows, std::slice::from_ref(first));
+    assert!(first.end_us < cutoff);
+    assert_eq!(saturation.end_us, Some(cutoff));
+    assert_eq!(watch.starts, watch.stops);
 }
 
 #[test]
