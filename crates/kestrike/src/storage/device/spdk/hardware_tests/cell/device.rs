@@ -111,7 +111,7 @@ pub(crate) fn authorities(
         .collect()
 }
 
-/// The sessions of a run's opens, drawn from the soak store of `state` under the owner lock. The exclusive borrow of the lock means that no driver of the lock's volume stands while a draw runs.
+/// The sessions of a run's opens, drawn from the soak store of `state` under the owner lock. A draw borrows the lock exclusively, so no driver holds a borrow of the lock while the draw runs.
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
     state: &'b Path,
