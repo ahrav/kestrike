@@ -479,7 +479,7 @@ fn a_fault_names_the_member_and_its_holder() {
 }
 
 #[test]
-fn the_rows_hold_each_listed_case_and_the_three_kept_behaviors() {
+fn the_rows_hold_each_listed_case_and_each_kept_behavior() {
     for wanted in [
         "combine/pass-unrun",
         "combine/unrun-unrun",
@@ -544,17 +544,24 @@ fn the_rows_hold_each_listed_case_and_the_three_kept_behaviors() {
         list(&list(blocked)[1]),
         [Value::String(Text::from("withheld at [1, 2.5]"))]
     );
-    let kept: Vec<&str> = rows()
+    let mut kept: Vec<&str> = rows()
         .iter()
         .filter(|row| object(row).get("kept").is_some())
         .map(name)
         .collect();
+    kept.sort_unstable();
     assert_eq!(
         kept,
         [
+            "lane_verdict/blocked-array",
+            "lane_verdict/blocked-text",
+            "lane_verdict/obligations-object",
             "lane_verdict/obligations-text",
             "lane_verdict/refusals-empty-object",
             "lane_verdict/refusals-empty-text",
+            "lane_verdict/refused-number-record",
+            "package_verdict/credited-text",
+            "package_verdict/open-object",
             "package_verdict/open-text",
         ]
     );
