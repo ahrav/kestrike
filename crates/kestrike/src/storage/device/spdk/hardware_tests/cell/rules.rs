@@ -95,7 +95,13 @@ pub(crate) enum Answer {
 }
 
 impl Answer {
-    pub(crate) fn hit(pattern: &Pattern, key: u64, version: u64, bytes: &[u8], at_us: Option<u64>) -> Self {
+    pub(crate) fn hit(
+        pattern: &Pattern,
+        key: u64,
+        version: u64,
+        bytes: &[u8],
+        at_us: Option<u64>,
+    ) -> Self {
         Self::Hit {
             version,
             intact: bytes == pattern.content(key, version),

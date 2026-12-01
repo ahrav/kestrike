@@ -65,7 +65,13 @@ fn opening(open: Opened, session: u64) -> Opening {
 }
 
 fn hit(pattern: &Pattern, key: u64, version: u64) -> Answer {
-    Answer::hit(pattern, key, version, &pattern.content(key, version), Some(0))
+    Answer::hit(
+        pattern,
+        key,
+        version,
+        &pattern.content(key, version),
+        Some(0),
+    )
 }
 
 fn observed(former: &Ledger) -> Boundary<'static> {
