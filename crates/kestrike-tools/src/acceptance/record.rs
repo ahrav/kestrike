@@ -150,13 +150,17 @@ fn refuse(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal
     need(condition, message, SUBJECT)
 }
 
+fn refused(message: impl FnOnce() -> Text) -> Result<(), Refusal> {
+    refuse(false, message)
+}
+
 fn fault(what: &Text, key: &Text) -> Refusal {
     Refusal::fault(text!(
         "the acceptance check reads member ",
         key.repr(),
         " of ",
         what,
-        ", which holds no such member"
+        ", which is no object or holds no such member"
     ))
 }
 
@@ -225,13 +229,6 @@ fn holds(members: &[Value], value: &Value) -> bool {
 /// text. An object haystack requires a hashable needle and a text haystack a text needle; a haystack
 /// of another kind, or a needle that breaks either requirement, returns a fault.
 fn search(needle: &Value, haystack: &Value, what: &str) -> Result<bool, Refusal> {
-    let refused = || {
-        Refusal::fault(text!(
-            "the acceptance check searches ",
-            what,
-            ", which holds no member of that kind"
-        ))
-    };
     match (haystack, needle) {
         (Value::Object(object), _) => {
             hashable(needle, what)?;
@@ -239,7 +236,11 @@ fn search(needle: &Value, haystack: &Value, what: &str) -> Result<bool, Refusal>
         }
         (Value::Array(items), _) => Ok(holds(items, needle)),
         (Value::String(text), Value::String(needle)) => Ok(text.contains(needle)),
-        _ => Err(refused()),
+        _ => Err(Refusal::fault(text!(
+            "the acceptance check searches ",
+            what,
+            ", which holds no member of that kind"
+        ))),
     }
 }
 
@@ -256,9 +257,7 @@ fn listed<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
 }
 
 fn keys_are(object: &Object, keys: &[&str]) -> bool {
-    let held: BTreeSet<&Text> = object.iter().map(|(key, _)| key).collect();
-    let wanted: BTreeSet<Text> = keys.iter().map(|&key| Text::from(key)).collect();
-    held.len() == wanted.len() && held.iter().all(|key| wanted.contains(*key))
+    object.len() == keys.len() && keys.iter().all(|&key| object.get(key).is_some())
 }
 
 fn texts_in(value: &Value, names: &[&str]) -> bool {
@@ -288,6 +287,10 @@ fn field<'v>(object: &'v Object, key: &str, what: &str) -> Result<&'v Value, Ref
         .ok_or_else(|| fault(&Text::from(what), &Text::from(key)))
 }
 
+fn cold(class: &Object) -> Result<bool, Refusal> {
+    field(class, "cold", "the class").map(truthy)
+}
+
 /// `check_source` applies the source rules in order and refuses at the first failure. After the
 /// common rules pass, a source with a judge other than `obligation` succeeds if its issue is other
 /// than `#122`; the rules over Quint cases run for a `model` source alone. Each record id the source
@@ -300,7 +303,7 @@ pub fn check_source(
     owner: &mut Object,
 ) -> Result<(), Refusal> {
     let Value::Object(s) = source else {
-        return refuse(false, || text!("source ", name, " is no object"));
+        return refused(|| text!("source ", name, " is no object"));
     };
     let mut keys = SOURCE_KEYS.to_vec();
     if s.get("judge").is_some_and(|judge| is(judge, "obligation")) {
@@ -386,7 +389,9 @@ fn obligation(
         at(&ctx.quint, "tests", "the Quint manifest")?,
         "the Quint manifest's tests",
     )?;
-    let records = field(s, "records", "the source")?;
+    let records = s
+        .get("records")
+        .expect("keys_are holds records in an obligation source");
     refuse(mf::texts(records), || {
         text!("source ", name, " records are no distinct non-empty list")
     })?;
@@ -419,7 +424,10 @@ fn obligation(
         hashable(job, "the job of a catalog record")?;
         let evidence = match JOBS.iter().find(|&&(at, _)| is(kind, at)) {
             Some(&(_, jobs)) => jobs.iter().any(|&at| is(job, at)),
-            None => !JOBS[0].1.iter().any(|&at| is(job, at)),
+            None => !JOBS
+                .iter()
+                .filter(|&&(at, _)| at == "model")
+                .any(|&(_, jobs)| jobs.iter().any(|&at| is(job, at))),
         };
         refuse(evidence, || {
             text!(
@@ -469,7 +477,9 @@ fn obligation(
             }
         }
     }
-    let families = field(s, "families", "the source")?;
+    let families = s
+        .get("families")
+        .expect("keys_are holds families in a model source");
     refuse(mf::texts(families), || {
         text!("source ", name, " families are no distinct non-empty list")
     })?;
@@ -576,7 +586,6 @@ pub fn check_citation(
         )?,
         || text!("class ", name, " cites source ", source, " under ", column),
     )?;
-    let cold = |class: &Object| field(class, "cold", "the class").map(truthy);
     refuse(!(*column == "retention" && cold(class)?), || {
         text!(
             "class ",
@@ -647,10 +656,8 @@ fn comparison(
     item: &Text,
     ctx: &Context,
 ) -> Result<(), Refusal> {
-    let frame = ctx.records.get(RecordKind::Frame).document();
     let (row, stratum) = item.partition(b'/');
-    let cold = truthy(field(class, "cold", "the class")?);
-    refuse(cold || row != "cold_refill", || {
+    refuse(cold(class)? || row != "cold_refill", || {
         text!(
             "class ",
             name,
@@ -674,45 +681,7 @@ fn comparison(
         )
     })?;
     let frame_class = field(class, "frame", "the class")?;
-    let measured = *frame_class != Value::Null
-        && {
-            let comparison = at(frame, "comparison", "the frame")?;
-            let cells = mapping(
-                at(comparison, "cells", "the frame's comparison")?,
-                "the comparison's cells",
-            )?;
-            match cells.get_text(&row) {
-                Some(strata) => search(&Value::String(stratum), strata, "a row's strata")?,
-                None => false,
-            }
-        }
-        && {
-            let comparison = at(frame, "comparison", "the frame")?;
-            let classes = mapping(
-                at(comparison, "row_classes", "the frame's comparison")?,
-                "the comparison's row classes",
-            )?;
-            match classes.get_text(&row) {
-                Some(classes) => search(frame_class, classes, "a row's classes")?,
-                None => {
-                    hashable(frame_class, "a class's frame class")?;
-                    ctx.classes.iter().any(|&at| is(frame_class, at))
-                }
-            }
-        }
-        && {
-            let fields = mapping(at(frame, "fields", "the frame")?, "the frame's fields")?;
-            let stages = mapping(at(frame, "stages", "the frame")?, "the frame's stages")?;
-            let entry = stages.get_text(&row).or_else(|| fields.get_text(&row));
-            let entry =
-                entry.ok_or_else(|| fault(&Text::from("the frame's fields and stages"), &row))?;
-            let evidence = at(entry, "evidence", "a frame field")?;
-            search(
-                &Value::String(kind.clone()),
-                evidence,
-                "a frame field's evidence",
-            )?
-        };
+    let measured = measured(frame_class, &row, stratum, kind, ctx)?;
     refuse(measured, || {
         text!(
             "class ",
@@ -724,6 +693,58 @@ fn comparison(
             " comparison row of its frame class"
         )
     })
+}
+
+/// `measured` reads the frame only where `frame_class` is non-null, and stops at the first of its
+/// three tests that fails: the strata of the cells, the row classes, and the evidence of the field
+/// or stage.
+fn measured(
+    frame_class: &Value,
+    row: &Text,
+    stratum: Text,
+    kind: &Text,
+    ctx: &Context,
+) -> Result<bool, Refusal> {
+    if *frame_class == Value::Null {
+        return Ok(false);
+    }
+    let frame = ctx.records.get(RecordKind::Frame).document();
+    let comparison = at(frame, "comparison", "the frame")?;
+    let cells = mapping(
+        at(comparison, "cells", "the frame's comparison")?,
+        "the comparison's cells",
+    )?;
+    let held = match cells.get_text(row) {
+        Some(strata) => search(&Value::String(stratum), strata, "a row's strata")?,
+        None => false,
+    };
+    if !held {
+        return Ok(false);
+    }
+    let classes = mapping(
+        at(comparison, "row_classes", "the frame's comparison")?,
+        "the comparison's row classes",
+    )?;
+    let classed = match classes.get_text(row) {
+        Some(classes) => search(frame_class, classes, "a row's classes")?,
+        None => {
+            hashable(frame_class, "a class's frame class")?;
+            ctx.classes.iter().any(|&at| is(frame_class, at))
+        }
+    };
+    if !classed {
+        return Ok(false);
+    }
+    let fields = mapping(at(frame, "fields", "the frame")?, "the frame's fields")?;
+    let stages = mapping(at(frame, "stages", "the frame")?, "the frame's stages")?;
+    let entry = stages.get_text(row).or_else(|| fields.get_text(row));
+    let entry = entry.ok_or_else(|| fault(&Text::from("the frame's fields and stages"), row))?;
+    let evidence = at(entry, "evidence", "a frame field")?;
+    search(
+        &Value::String(kind.clone()),
+        evidence,
+        "a frame field's evidence",
+    )
 }
 
 /// `check_class` requires `class` to hold the keys of [`CLASS_KEYS`] and a text `meaning`. It then
@@ -742,7 +763,7 @@ pub fn check_class(
         |class: &Object| keys_are(class, &CLASS_KEYS) && class.get("meaning").is_some_and(mf::text);
     let c = match class {
         Value::Object(class) if keyed(class) => class,
-        _ => return refuse(false, || text!("class ", name, " keys")),
+        _ => return refused(|| text!("class ", name, " keys")),
     };
     let held = |key: &str| c.get(key).expect("keys_are holds each class key in c");
     let frame_class = held("frame");
@@ -786,25 +807,7 @@ pub fn check_class(
     let packages = at(&ctx.document, "packages", "the manifest")?;
     let packages = at(packages, "packages", "the manifest's packages")?;
     let package = held("package");
-    let owned = *package == Value::Null || {
-        let packages = mapping(packages, "the manifest's packages")?;
-        hashable(package, "a class's package")?;
-        let entry = match package {
-            Value::String(package) => packages.get_text(package),
-            _ => None,
-        };
-        match entry {
-            None => false,
-            Some(Value::Object(entry)) => entry
-                .get("class")
-                .is_some_and(|at| matches!(at, Value::String(at) if at == name)),
-            Some(_) => {
-                return Err(Refusal::fault(Text::from(
-                    "the acceptance check reads the class of a manifest package that is no object",
-                )));
-            }
-        }
-    };
+    let owned = *package == Value::Null || package_owned(packages, package, name)?;
     refuse(owned, || {
         text!(
             "class ",
@@ -825,29 +828,14 @@ pub fn check_class(
         )
     };
     let (Value::Object(evidence), Value::Object(unrun)) = (held("evidence"), held("unrun")) else {
-        return refuse(false, declared);
+        return refused(declared);
     };
-    let disjoint = evidence
-        .iter()
-        .all(|(kind, _)| unrun.get_text(kind).is_none());
-    let kinds: BTreeSet<&Text> = evidence
-        .iter()
-        .chain(unrun.iter())
-        .map(|(kind, _)| kind)
-        .collect();
-    let every = kinds.len() == EVIDENCE.len()
-        && kinds
-            .iter()
-            .all(|kind| EVIDENCE.iter().any(|&at| **kind == at));
-    refuse(
-        disjoint && every && unrun.iter().all(|(_, why)| mf::text(why)),
-        declared,
-    )?;
+    refuse(declares_each_kind(evidence, unrun), declared)?;
     let mut rows = BTreeSet::new();
     for (kind, columns) in evidence.iter() {
         let message = || text!("class ", name, " ", kind, " columns");
         let Value::Object(columns) = columns else {
-            return refuse(false, message);
+            return refused(message);
         };
         refuse(
             !columns.is_empty()
@@ -880,6 +868,64 @@ pub fn check_class(
             }
         }
     }
+    let required = required_rows(frame)?;
+    refuse(rows.is_empty() || required.is_subset(&rows), || {
+        let missing = required
+            .difference(&rows)
+            .map(|row| Value::String(row.clone()))
+            .collect();
+        text!(
+            "class ",
+            name,
+            " cites hardware retention rows without ",
+            repr(&Value::Array(missing)),
+            ": retention accounts for damage and the recent unprotected suffix"
+        )
+    })
+}
+
+/// `package_owned` holds where the manifest package `package` names `name` as its class; a package
+/// the manifest lacks names no class.
+fn package_owned(packages: &Value, package: &Value, name: &Text) -> Result<bool, Refusal> {
+    let packages = mapping(packages, "the manifest's packages")?;
+    hashable(package, "a class's package")?;
+    let entry = match package {
+        Value::String(package) => packages.get_text(package),
+        _ => None,
+    };
+    match entry {
+        None => Ok(false),
+        Some(Value::Object(entry)) => Ok(entry
+            .get("class")
+            .is_some_and(|at| matches!(at, Value::String(at) if at == name))),
+        Some(_) => Err(Refusal::fault(Text::from(
+            "the acceptance check reads the class of a manifest package that is no object",
+        ))),
+    }
+}
+
+/// `declares_each_kind` holds where `evidence` and `unrun` share no kind, together hold each kind
+/// of [`EVIDENCE`] and nothing more, and each unrun reason is a text.
+fn declares_each_kind(evidence: &Object, unrun: &Object) -> bool {
+    let disjoint = evidence
+        .iter()
+        .all(|(kind, _)| unrun.get_text(kind).is_none());
+    let kinds: BTreeSet<&Text> = evidence
+        .iter()
+        .chain(unrun.iter())
+        .map(|(kind, _)| kind)
+        .collect();
+    let every = kinds.len() == EVIDENCE.len()
+        && kinds
+            .iter()
+            .all(|kind| EVIDENCE.iter().any(|&at| **kind == at));
+    disjoint && every && unrun.iter().all(|(_, why)| mf::text(why))
+}
+
+/// `required_rows` returns the row `term/stratum` of each stratum of each retention term whose
+/// evidence holds `hardware`. It reads `comparison.cells` before checking any term and looks up
+/// strata only for matching terms.
+fn required_rows(frame: &Value) -> Result<BTreeSet<Text>, Refusal> {
     let cells = at(
         at(frame, "comparison", "the frame")?,
         "cells",
@@ -904,19 +950,7 @@ pub fn check_class(
             }
         }
     }
-    refuse(rows.is_empty() || required.is_subset(&rows), || {
-        let missing = required
-            .difference(&rows)
-            .map(|row| Value::String(row.clone()))
-            .collect();
-        text!(
-            "class ",
-            name,
-            " cites hardware retention rows without ",
-            repr(&Value::Array(missing)),
-            ": retention accounts for damage and the recent unprotected suffix"
-        )
-    })
+    Ok(required)
 }
 
 #[cfg(test)]

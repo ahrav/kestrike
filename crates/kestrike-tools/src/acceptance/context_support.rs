@@ -95,7 +95,13 @@ pub(crate) fn context_of(members: &Value) -> Context {
         other => panic!("the records are an object, not {other:?}"),
     };
     let open = match member(members, "open") {
-        Value::Array(items) => items.iter().map(|item| Text::from(text(item))).collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(item) => item.clone(),
+                other => panic!("an open item is a text, not {other:?}"),
+            })
+            .collect(),
         other => panic!("the open items are an array, not {other:?}"),
     };
     let catalog = match member(members, "catalog") {

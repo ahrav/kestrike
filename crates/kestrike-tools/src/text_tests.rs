@@ -435,3 +435,9 @@ fn partition_cuts_at_the_first_separator_as_python_partitions_a_string() {
         "rpartition cuts at the last separator"
     );
 }
+
+#[test]
+#[should_panic(expected = "the separator is one ASCII byte")]
+fn partition_refuses_a_separator_that_is_no_ascii_byte() {
+    let _ = Text::from("\u{e9}").partition(0xc3);
+}

@@ -20,9 +20,12 @@ static VALUES: LazyLock<Object> = LazyLock::new(|| {
     }
 });
 
-/// The rows where the library faults and the script returns a result: a frame class's `cold` of
-/// `0` beside a class `cold` of `0`, which the script's identity test passes.
-const STATED: [&str; 1] = ["253 frame class cold that is no boolean"];
+/// The library faults on both rows. Each row places a frame class's `cold` of `0` beside a class
+/// `cold` of `0`, which the recorded identity test passes, or of `false`, which it refuses.
+const STATED: [&str; 2] = [
+    "253 frame class cold that is no boolean",
+    "253 frame class cold that is no boolean beside a false cold",
+];
 
 fn object(value: &Value) -> &Object {
     match value {
@@ -229,7 +232,7 @@ fn each_row_gives_the_recorded_sentence_result_or_fault() {
         }
     }
     assert!(differing.is_empty(), "rows that differ: {differing:#?}");
-    assert_eq!(rows().len(), 263, "the count of recorded rows");
+    assert_eq!(rows().len(), 308, "the count of recorded rows");
 }
 
 /// Each tuple holds a refusal's number, the row where it fires alone, and the control row that
@@ -386,29 +389,123 @@ fn each_refusal_fires_alone_beside_a_control_that_passes() {
     let lines: std::collections::BTreeSet<u32> =
         REFUSALS.iter().map(|&(line, _, _)| line).collect();
     assert_eq!(lines.len(), 35, "each refusal has its own row");
+    for (line, refused, control) in REFUSALS {
+        assert_eq!(
+            apart(row(refused), row(control)),
+            1,
+            "line {line}: {refused} beside {control}"
+        );
+    }
+}
+
+fn call_of(row: &Object) -> &[Value] {
+    let calls = items(row.get("calls").expect("a row holds its calls"));
+    assert_eq!(calls.len(), 1, "a row of one call");
+    items(&calls[0])
+}
+
+fn paths(row: &Object) -> Vec<(String, Vec<Value>)> {
+    let mut paths: Vec<(String, Vec<Value>)> = Vec::new();
+    for edit in items(row.get("edits").expect("a row holds its edits")) {
+        let path = json::line(&items(edit)[1]);
+        match paths.iter_mut().find(|(at, _)| *at == path) {
+            Some((_, edits)) => edits.push(edit.clone()),
+            None => paths.push((path, vec![edit.clone()])),
+        }
+    }
+    paths
+}
+
+/// For two single-call rows, `apart` returns `usize::MAX` if the checks they call differ.
+/// Otherwise it counts the paths with different edit sequences, the unequal arguments at shared
+/// positions, and one difference if the owners differ.
+fn apart(one: &Object, other: &Object) -> usize {
+    let (call, other_call) = (call_of(one), call_of(other));
+    if call[0] != other_call[0] {
+        return usize::MAX;
+    }
+    let arguments = call.iter().zip(other_call).filter(|(a, b)| a != b).count();
+    let (held, other_held) = (paths(one), paths(other));
+    let of = |paths: &[(String, Vec<Value>)], path: &String| {
+        paths
+            .iter()
+            .find(|(at, _)| at == path)
+            .map(|(_, edits)| edits.clone())
+    };
+    let named: std::collections::BTreeSet<&String> = held
+        .iter()
+        .chain(&other_held)
+        .map(|(path, _)| path)
+        .collect();
+    let edits = named
+        .into_iter()
+        .filter(|path| of(&held, path) != of(&other_held, path))
+        .count();
+    arguments + edits + usize::from(one.get("owner") != other.get("owner"))
+}
+
+/// The fault row whose fault reads a member that no passing value of the same call can hold: a
+/// column outside the five beside a class without a package refuses under any column of the five.
+const FAULTS_WITHOUT_CONTROL: [&str; 1] = ["235 a column outside the five beside no package"];
+
+fn single(row: &&Object) -> bool {
+    items(row.get("calls").expect("a row holds its calls")).len() == 1
+}
+
+/// Each single-call fault row outside [`FAULTS_WITHOUT_CONTROL`] has a passing single-call row one
+/// member apart.
+#[test]
+fn each_fault_fires_beside_a_control_that_passes() {
+    let passing: Vec<&Object> = rows()
+        .iter()
+        .map(object)
+        .filter(single)
+        .filter(|row| object(&expected(row)[0]).get("result").is_some())
+        .collect();
+    let mut faults = 0;
+    for row in rows().iter().map(object).filter(single) {
+        let raised = object(&expected(row)[0]).get("raised").is_some();
+        if !raised || FAULTS_WITHOUT_CONTROL.contains(&name(row)) {
+            continue;
+        }
+        faults += 1;
+        assert!(
+            passing.iter().any(|control| apart(row, control) == 1),
+            "{} stands beside a passing row one member apart",
+            name(row)
+        );
+    }
+    assert!(
+        faults > 70,
+        "the rows hold the recorded faults, {faults} of them"
+    );
 }
 
 /// A frame class's `cold` that is no boolean faults, where a class `cold` of `0` beside it passes
-/// the recorded identity test; the control with the boolean `false` on both sides passes.
+/// the recorded identity test and a class `cold` of `false` beside it is refused; the control with
+/// the boolean `false` on both sides passes and stands one member from the second row.
 #[test]
 fn a_frame_class_cold_that_is_no_boolean_is_a_fault() {
-    let stated = row(STATED[0]);
+    let raised = vec![json::parse(r#"{"raised": null}"#).expect("JSON")];
+    let passed = vec![json::parse(r#"{"result": null}"#).expect("JSON")];
+    let [beside_zero, beside_false] = STATED.map(row);
     assert_eq!(
-        expected(stated),
-        vec![json::parse(r#"{"result": null}"#).expect("JSON")],
+        expected(beside_zero),
+        passed,
         "the recorded outcome of {}",
         STATED[0]
     );
-    let (outcomes, _) = run(stated);
-    assert_eq!(
-        outcomes,
-        vec![json::parse(r#"{"raised": null}"#).expect("JSON")]
+    let refused = object(&expected(beside_false)[0]).get("refused").is_some();
+    assert!(
+        refused,
+        "the recorded outcome of {} is a refusal",
+        STATED[1]
     );
-    let (outcomes, _) = run(row("class host-loss passes"));
-    assert_eq!(
-        outcomes,
-        vec![json::parse(r#"{"result": null}"#).expect("JSON")]
-    );
+    assert_eq!(run(beside_zero).0, raised);
+    assert_eq!(run(beside_false).0, raised);
+    let control = row("class host-loss passes");
+    assert_eq!(run(control).0, passed);
+    assert_eq!(apart(beside_false, control), 1);
 }
 
 /// `need` builds its message only where the condition is false, and words the refusal
@@ -542,12 +639,10 @@ fn the_values_file_names_the_context_file_and_its_commit() {
     assert!(named.is_err(), "a values file of another commit is refused");
 }
 
-/// The recorded worksheet's bytes hash to the recorded digest. `keeping_digest` changes the
-/// document of one kind and keeps every digest.
+/// `keeping_digest` changes the document of one kind and keeps every digest.
 #[test]
 fn an_edit_of_a_record_document_keeps_its_digest() {
     let ctx = context();
-    assert_eq!(hexdigest(&ctx.sizing), ctx.sizing_sha256);
     let edited = keeping_digest(&ctx.records, RecordKind::Frame, |document| {
         *document = Value::Null;
     });
@@ -560,4 +655,60 @@ fn an_edit_of_a_record_document_keeps_its_digest() {
         ctx.records.get(RecordKind::Policy).document()
     );
     assert_ne!(ctx.records.get(RecordKind::Frame).document(), &Value::Null);
+}
+
+#[test]
+fn the_recorded_worksheet_hashes_to_its_recorded_digest() {
+    let ctx = context();
+    assert_eq!(hexdigest(&ctx.sizing), ctx.sizing_sha256);
+}
+
+/// `ctx.rows` decides which fields a column reads: a table without `s_membership` under retention
+/// refuses the citation that the recorded table passes.
+#[test]
+fn the_rows_a_column_reads_are_the_context_s_own() {
+    const NARROW: Table = &[("retention", &["fault_local_damage"])];
+    let (record, cite) = (
+        record(),
+        json::parse(r#""comparisons:s_membership/recovery""#).expect("JSON"),
+    );
+    let class = object(record.get("classes").expect("classes"))
+        .get("host-loss")
+        .expect("a class");
+    let (name, kind, column) = (
+        Text::from("host-loss"),
+        Text::from("hardware"),
+        Text::from("retention"),
+    );
+    let mut ctx = context();
+    assert!(check_citation(&name, object(class), &kind, &column, &cite, &record, &ctx).is_ok());
+    ctx.rows = NARROW;
+    let refusal = check_citation(&name, object(class), &kind, &column, &cite, &record, &ctx)
+        .expect_err("a field the context's rows leave out is refused");
+    assert_eq!(refusal.kind(), Kind::Refused);
+    assert!(
+        refusal
+            .sentence()
+            .to_str()
+            .is_some_and(|sentence| sentence.ends_with("which that row never measures"))
+    );
+}
+
+#[test]
+fn the_frame_classes_a_class_may_name_are_the_context_s_own() {
+    const NARROW: [&str; 2] = ["same-host-restart", "volume-loss-control"];
+    let record = record();
+    let class = object(record.get("classes").expect("classes"))
+        .get("host-loss")
+        .expect("a class");
+    let name = Text::from("host-loss");
+    let mut ctx = context();
+    assert!(check_class(&name, class, &record, &ctx).is_ok());
+    ctx.classes = &NARROW;
+    let refusal = check_class(&name, class, &record, &ctx)
+        .expect_err("a frame class outside the context's is refused");
+    assert_eq!(
+        *refusal.sentence(),
+        "malformed acceptance record: class host-loss frame class 'warm-takeover'"
+    );
 }
