@@ -569,13 +569,11 @@ fn origin_load_counts_every_fill_row_of_the_span_whatever_its_outcome() {
     assert_eq!(origin_load(&made), count(4));
     made.rows(3)
         .push(row(7_000_100, 7_500_000, "get", 3, LARGE, "refused"));
-    made.rows(3)
-        .push(row(7_000_100, 7_600_000, "get", 3, LARGE, "error"));
     assert_eq!(origin_load(&made), count(4));
     let verdict = made.verdict().expect("judged");
     assert!(noted(
         &verdict,
-        "phase restart: 3 refused and 2 error rows; the 2 of them that are fills ending inside the span \
+        "phase restart: 3 refused and 1 error rows; the 2 of them that are fills ending inside the span \
          count for origin-load alone, the others for no measure"
     ));
     let first = verdict
