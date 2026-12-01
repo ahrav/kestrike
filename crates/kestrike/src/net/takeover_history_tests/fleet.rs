@@ -5553,10 +5553,11 @@ impl<'c> Fleet<'c> {
             reconciled: self.reconciled,
             // `LostProbersCounted` counts as planted where a reconciler runs the zone loop that reads its control,
             // `AckOnUnknown` from the first unknown reply to a duty coverage write, an agent mutant from the first
-            // agent decision its hook changed, and `IgnoredShare` from the first charge the armed bypass admitted
-            // above its room.
+            // agent decision its hook changed, `IgnoredShare` from the first charge the armed bypass admitted
+            // above its room, and `DroppedFence` where a coverage page's history holds one of its write-backs.
             planted: self.planted
                 || self.uncommitted.get()
+                || (self.config.planted(Plant::DroppedFence) && self.fence_dropped())
                 || (self.repairs() && self.config.planted(Plant::LostProbersCounted))
                 || (self.config.planted(Plant::AckOnUnknown)
                     && (self.duty_unknowns.borrow().iter())

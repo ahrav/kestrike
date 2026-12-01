@@ -325,7 +325,8 @@ impl Fleet<'_> {
     /// (`actors::duties_between_reports`), and logs what it did. The turns lie between two Reports of the
     /// owner: the Report it submitted at that time is answered before the offer, and its Report table logs none
     /// over the offer. Under `DroppedFence` the harness first writes each of the shard's coverage pages back with
-    /// the fence the page held before the successor's fence ([`Fleet::drop_fence`]).
+    /// the fence the page held before the successor's fence ([`Fleet::drop_fence`]). The run's report reads planted
+    /// where the store's history holds one of those writes ([`Fleet::fence_dropped`]).
     fn stale_deposed(&mut self, live: &mut Live<'_>, at: usize) {
         let Some(Some(serving)) = live.last_mut() else {
             return;
@@ -335,7 +336,6 @@ impl Fleet<'_> {
         let reports = super::super::reports(serving);
         if self.config.planted(Plant::DroppedFence) {
             self.drop_fence(at);
-            self.planted = true;
         }
         let objects = 1..=self.config.shape.objects;
         let invalidated = &self.cells[at].invalidated;
@@ -379,8 +379,10 @@ impl Fleet<'_> {
 
     /// The `DroppedFence` plant: writes each coverage page of cell `at`'s shard back at its last version with the
     /// fence of the latest earlier version whose fence lies below the last one's, through the shared store, as a
-    /// takeover whose fence writes never reached the store would leave the pages.
-    fn drop_fence(&mut self, at: usize) {
+    /// takeover whose fence writes never reached the store would leave the pages. It writes nothing for a shard none
+    /// of whose pages holds such an earlier version, and it reads no reply: whether a write-back took effect is read
+    /// from the store's history ([`Fleet::fence_dropped`]).
+    pub(super) fn drop_fence(&mut self, at: usize) {
         use crate::failover::records::{CoveragePage, Record};
         use crate::storage::store::{Key, Store, Write};
         let shard = self.cells[at].placement.shard;
@@ -414,6 +416,21 @@ impl Fleet<'_> {
             let mut store = self.store.clone();
             let _ = store.write(&key, &write);
         }
+    }
+
+    /// Whether the `DroppedFence` plant changed the store: a coverage page of a cell holds a version whose fence lies
+    /// below the fence of the version before it, over the pages the report's evidence reads
+    /// ([`Fleet::page_fences`]). The serving duties refuse a coverage write under a fence below the page's, so a
+    /// write-back of [`Fleet::drop_fence`] is the one write that leaves such a version, and its exact version
+    /// condition lets it commit only behind the version the plant read. The history decides whenever the write
+    /// landed and whatever the store replied: a write-back the store applied under an unknown reply or held until a
+    /// later request counts, and one it acknowledged and did not keep, or parked and never released, does not. One
+    /// write-back in the history is enough; the live control asserts the whole effect it needs, each deposed
+    /// tenure's acknowledged INVALIDATE and page 0's history (`successive_tests::dropped_fence_on`).
+    pub(super) fn fence_dropped(&self) -> bool {
+        let pages = self.page_fences();
+        let mut pages = pages.iter().flat_map(|(_, pages)| pages);
+        pages.any(|fences| !fences.is_sorted())
     }
 }
 

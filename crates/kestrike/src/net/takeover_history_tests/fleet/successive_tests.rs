@@ -310,6 +310,238 @@ pub(super) fn dropped_fence_on(root: u64) {
     assert_eq!(judged(&report), Some(oracles::SUCCESSIVE_DEPOSED_ACK));
 }
 
+/// `Fleet::fence_dropped` reads the `DroppedFence` plant as having changed the store where a coverage page's history
+/// holds one of the write-backs of `Fleet::drop_fence`, and only there. Each case seeds the stale-view fleet, where
+/// s0's coverage page 0 holds the empty page and then the seeded session's fence and its page 1 the empty page
+/// alone, and reads no dropped fence before the plant. On the seeded pages the plant writes page 0 back to the empty
+/// page's fence and page 1 not at all; a second call finds no page with a lower earlier fence and writes nothing;
+/// and a write-back the store does not apply leaves the pages with no dropped fence. With a later fence on both
+/// pages: two write-backs the store does not apply read no dropped fence; one applied beside one that is not reads
+/// one, as the first of the two writes and as the second; and both applied read one. The store's history decides,
+/// not its replies or the moment: two write-backs applied under an unknown reply read a dropped fence, two commit
+/// replies for writes the store did not keep read none, a write-back held until the plant's next request reads
+/// one, two held past the plant's last request read none until the store's next request applies them, and two the
+/// store parks read none until their release.
+#[test]
+fn the_dropped_fence_plant_reads_planted_only_where_a_page_write_back_committed() {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store::{Outcome, Store, Write};
+    let config = Config::successive(1, Cell::StaleView).hostile(Plant::DroppedFence, 0);
+    // The fences of the committed versions of s0's two coverage pages, oldest first: the pages its record
+    // declares, and every page of the shard the store holds.
+    let fences = |fleet: &Fleet<'_>| -> [Vec<u64>; 2] {
+        let shard = fleet.cells[0].placement.shard;
+        let (of, pages) = fleet.page_fences().swap_remove(0);
+        assert_eq!(of, shard);
+        let store = fleet.store.0.borrow();
+        let stored = store
+            .keys()
+            .filter(|key| matches!(key, Key::Page(of, _) if *of == shard));
+        assert_eq!(stored.count(), pages.len());
+        pages.try_into().expect("two pages")
+    };
+    // The seeded fleet, with a later fence committed on both of s0's pages when `raised`, and the pages' fences.
+    let seeded = |raised: bool| {
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let fleet = seeded.expect("a recorded topology");
+        let [page, other] = fences(&fleet);
+        let [0, session] = page[..] else {
+            panic!("the empty page and the seeded fence: {page:?}");
+        };
+        assert!(session > 0 && other == [0], "{session} {other:?}");
+        let mut pages = [page, other];
+        for page in [0, 1].into_iter().filter(|_| raised) {
+            let key = Key::Page(fleet.cells[0].placement.shard, page);
+            let last = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored page");
+            let value = CoveragePage {
+                fence: session + 2,
+                ..CoveragePage::decode(&last.value).expect("a page")
+            };
+            let write = Write::Exact {
+                expect: last.version,
+                value: value.encode(),
+            };
+            let outcome = fleet.store.clone().write(&key, &write);
+            assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+            pages[usize::from(page)].push(session + 2);
+        }
+        assert_eq!(fences(&fleet), pages);
+        assert!(!fleet.fence_dropped(), "a dropped fence before the plant");
+        (fleet, pages)
+    };
+    // `pages` with each page of `written` written back: behind its last version, the fence of its latest earlier
+    // version below that one's, the seeded session's on a raised page 0 and the empty page's otherwise.
+    let behind = |pages: &[Vec<u64>; 2], written: &[usize]| {
+        let mut pages = pages.clone();
+        for &page in written {
+            let last = *pages[page].last().expect("a version");
+            let earlier = pages[page].iter().rev().find(|fence| **fence < last);
+            let earlier = *earlier.expect("a lower earlier fence");
+            pages[page].push(earlier);
+        }
+        pages
+    };
+    // The plant on the seeded pages: page 0 written back, and nothing at the second call.
+    let (mut fleet, pages) = seeded(false);
+    fleet.drop_fence(0);
+    assert!(fleet.fence_dropped(), "page 0 written back");
+    assert_eq!(fences(&fleet), behind(&pages, &[0]));
+    fleet.drop_fence(0);
+    assert_eq!(fences(&fleet), behind(&pages, &[0]), "a second write-back");
+    // Each case: the pages' start, the arms of the plant's writes, and the pages written back when the plant
+    // returns, with a dropped fence read exactly where that list holds a page.
+    let unknown = [Arm::Timeout { commit: true }, Arm::Failure { commit: true }];
+    let cases: [(bool, &[Arm], &[usize]); 9] = [
+        (false, &[Arm::Unavailable], &[]),
+        (true, &[Arm::Unavailable, Arm::Unavailable], &[]),
+        (true, &[Arm::Unavailable], &[1]),
+        (true, &[Arm::Pass, Arm::Unavailable], &[0]),
+        (true, &[], &[0, 1]),
+        (true, &unknown, &[0, 1]),
+        (true, &[Arm::LostWrite, Arm::LostWrite], &[]),
+        (true, &[Arm::Delay], &[0, 1]),
+        (true, &[Arm::Delay, Arm::Delay], &[]),
+    ];
+    for (raised, arms, written) in cases {
+        let (mut fleet, pages) = seeded(raised);
+        for arm in arms {
+            fleet.store.schedule(*arm);
+        }
+        fleet.drop_fence(0);
+        assert_eq!(fleet.fence_dropped(), !written.is_empty(), "{arms:?}");
+        assert_eq!(fences(&fleet), behind(&pages, written), "{arms:?}");
+    }
+    // Two write-backs the store holds past the plant's last request: its next request applies both.
+    let (mut fleet, pages) = seeded(true);
+    fleet.store.schedule(Arm::Delay);
+    fleet.store.schedule(Arm::Delay);
+    fleet.drop_fence(0);
+    assert!(!fleet.fence_dropped(), "two write-backs held");
+    let shard = fleet.cells[0].placement.shard;
+    assert!(fleet.store.clone().read(&Key::Page(shard, 0)).is_ok());
+    assert!(fleet.fence_dropped(), "two held write-backs applied");
+    assert_eq!(fences(&fleet), behind(&pages, &[0, 1]));
+    // Two write-backs the store parks: a request leaves them parked, and their release applies both.
+    let (mut fleet, pages) = seeded(true);
+    fleet.store.schedule(Arm::Hold);
+    fleet.store.schedule(Arm::Hold);
+    fleet.drop_fence(0);
+    assert!(fleet.store.clone().read(&Key::Page(shard, 0)).is_ok());
+    assert!(!fleet.fence_dropped(), "two write-backs parked");
+    assert_eq!(fences(&fleet), pages);
+    let released = fleet.store.release();
+    assert!(
+        matches!(released[..], [Outcome::Committed(_), Outcome::Committed(_)]),
+        "{released:?}"
+    );
+    assert!(fleet.fence_dropped(), "two parked write-backs released");
+    assert_eq!(fences(&fleet), behind(&pages, &[0, 1]));
+}
+
+/// A stale-view offer under `DroppedFence` reads planted from the store's page histories, not from the plant being
+/// armed. On the booted stale-view fleet with no script, s0's serving tenure is offered as
+/// `Fleet::successive_deposed` offers a deposed one, with no takeover before the offer, and the fleet reads no
+/// dropped fence before it. Where the store gives neither write-back a reply, both pages end under the tenure's
+/// session, the tenure's INVALIDATE is acknowledged and the fleet reads no dropped fence. Where the store gives the
+/// first write-back alone no reply, page 0 ends under the tenure's session and the INVALIDATE is acknowledged, as
+/// in that case, and the fleet reads a dropped fence: the write-back of page 1 committed and that page ends at the
+/// empty page's fence. Where both commit, the fleet reads a dropped fence, page 0 ends below the tenure's session
+/// and the INVALIDATE, whose coverage write meets that fence, is unacknowledged. Where the store holds both
+/// write-backs past the plant's last request, the offer's first request applies them, and the offer reads as where
+/// both commit.
+#[test]
+fn a_dropped_fence_offer_reads_planted_only_where_a_write_back_of_the_plant_committed() {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::store::sim::Arm;
+    use std::cmp::Ordering::{Equal, Less};
+    // The arms of the plant's two write-backs, then what the offer reads: whether the fleet reads a dropped fence,
+    // whether the INVALIDATE was acknowledged, page 0's last fence against the tenure's session, and whether page 1
+    // ends at the empty page's fence.
+    let cases: [(&[Arm], _); 4] = [
+        (
+            &[Arm::Unavailable, Arm::Unavailable],
+            (false, true, Equal, false),
+        ),
+        (&[Arm::Unavailable], (true, true, Equal, true)),
+        (&[], (true, false, Less, true)),
+        (&[Arm::Delay, Arm::Delay], (true, false, Less, true)),
+    ];
+    for (arms, read) in cases {
+        let config = Config::successive(1, Cell::StaleView).hostile(Plant::DroppedFence, 0);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a recorded topology");
+        fleet.faults = super::faults::Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        let _inline = Inline::set();
+        let mut offered = None;
+        let _ = fleet.play_script_with(draws, |fleet, live, _| {
+            assert!(hosts::acknowledged_on_h0(fleet), "H0's boot workload");
+            assert!(!fleet.fence_dropped(), "no offer yet");
+            fleet.stale_report_answered(live, 0);
+            let serving = live[0].take();
+            live.push(serving);
+            for arm in arms {
+                fleet.store.schedule(*arm);
+            }
+            fleet.successive_deposed(live, 0);
+            let [of] = &fleet.degraded.successive.deposed[..] else {
+                panic!("one offer: {:?}", fleet.degraded.successive.deposed);
+            };
+            // The fence of the last committed version of s0's coverage page `page`.
+            let last = |page: u16| {
+                let key = Key::Page(fleet.cells[0].placement.shard, page);
+                let item = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored page");
+                CoveragePage::decode(&item.value).expect("a page").fence
+            };
+            let own = super::degraded::fence_of(of.tenure);
+            // Page 1 ends at the empty page's fence or, with no write-back committed, under the tenure's session.
+            let other = last(1);
+            assert!(own > 0 && [0, own].contains(&other), "{other} {own}");
+            let pages = (last(0).cmp(&own), other == 0);
+            assert!(of.held, "{of:?}");
+            assert!(!fleet.planted, "the flag is read at the report");
+            offered = Some((fleet.fence_dropped(), of.acknowledged, pages.0, pages.1));
+            Err(Stopped::Stalled(Stall {
+                identity: String::new(),
+                shard: None,
+                waited: "the test's end",
+                round: fleet.round,
+            }))
+        });
+        assert_eq!(offered, Some(read), "{arms:?}");
+    }
+}
+
+/// A run under `DroppedFence` whose plant wrote no page back reads unplanted. The isolated cell deposes its tenures
+/// with no stale-view offer, so the armed plant never writes: the report reads `planted` false and holds the page
+/// fences of the legal run, in which fences rose on a page and none fell.
+#[test]
+fn a_run_whose_dropped_fence_plant_wrote_no_page_back_reads_unplanted() {
+    let config = Config::successive(1, Cell::Isolated);
+    let legal = run_shared(&config).expect("a run inside the limits");
+    let report = run(&config.hostile(Plant::DroppedFence, 0)).expect("a run inside the limits");
+    assert!(!report.planted, "{}", report.summary());
+    assert_eq!(report.evidence.fences, legal.evidence.fences);
+    let mut pages = report.evidence.fences.iter().flat_map(|(_, pages)| pages);
+    assert!(pages.clone().all(|fences| fences.is_sorted()));
+    assert!(pages.any(|fences| fences.first() < fences.last()));
+}
+
+/// A stale-view run under `DroppedFence` reads planted at its report. The plant writes the coverage pages of each
+/// deposed tenure's shard back before the tenure's offer, no store fault meets those writes, and the report's page
+/// fences hold a fence below the one before it.
+#[test]
+fn a_stale_view_run_under_the_dropped_fence_plant_reads_planted() {
+    let config = Config::successive(1, Cell::StaleView).hostile(Plant::DroppedFence, 0);
+    let report = run(&config).expect("a run inside the limits");
+    assert!(report.planted, "{}", report.summary());
+    let mut pages = report.evidence.fences.iter().flat_map(|(_, pages)| pages);
+    assert!(pages.any(|fences| !fences.is_sorted()));
+}
+
 /// The fences of the committed versions of page 0 of shard number `shard`, oldest first, from `report`'s evidence.
 fn page_fences(report: &Report, shard: u32) -> &[u64] {
     let mut fences = report.evidence.fences.iter();
@@ -770,20 +1002,27 @@ fn each_successive_rule_fails_an_altered_report_and_each_witness_needs_its_event
         Some(hosts::DEPOSED_FENCED)
     );
     // A second activation of s0 that no takeover of s0 returned, with the deposed tenure's cause at that
-    // activation's fence: the fence is bound to the tenure a takeover of the shard returned.
+    // activation's fence and every version of s0's coverage pages that carried the successor's fence at it: the
+    // fence is bound to the tenure a takeover of the shard returned.
     assert_eq!(judged(&stale), None);
     let unreturned = |r: &mut Report| {
         let shard = r.degraded.successive.deposed[0].shard;
         let mut activated =
             (r.evidence.activations.iter_mut()).filter(|(at, ..)| at.get() == shard);
         let (_, tenure, _) = activated.nth(1).expect("s0's second activation");
+        let was = super::degraded::fence_of(*tenure);
         tenure.a += 2;
         let fence = super::degraded::fence_of(*tenure);
         r.degraded.successive.deposed[0].withdrawal = Some(Cause::NewerFence { page: 0, fence });
+        for of in pages_of(r, 0).iter_mut().flatten() {
+            if *of == was {
+                *of = fence;
+            }
+        }
     };
     assert_eq!(missing(&stale, &unreturned), Some(hosts::DEPOSED_FENCED));
     // The duties' request evidence over the offer names a read of the shard's record, on a key of its own and
-    // beside the page's requests on one key.
+    // beside a write on that key.
     let key_of =
         |of: &successive::Deposed| Key::Shard(Shard::new(of.shard).expect("a shard number"));
     let read = |r: &mut Report| {
@@ -3165,10 +3404,12 @@ fn stale_effect_is_after_the_fence(report: &Report) {
 type Named<'a> = (&'static str, &'a dyn Fn(&mut Report));
 
 /// The deposed-fenced witness binds each deposed tenure's offer, activations and page histories whole: a read of
-/// coverage page 1, a missing read of page 0, a first activation on another host than the seeded owner's, a third
-/// activation of the shard, a Reservation Conflict, an owner Report over the offer, a page count the shard's last record shortens with the second
-/// page's history gone, and a session between the deposed tenure's and its successor's on page 0 each read
-/// `deposed-fenced` `Unrun`.
+/// coverage page 1, a missing read of page 0, a first activation on another host than the seeded owner's, a first
+/// activation of another tenure than the seeded record's boot tenure, a second activation on another host than the
+/// takeover's, a third activation of the shard, a Reservation Conflict, an owner Report over the offer, a page count
+/// the shard's last record shortens with the second page's history gone, a session between the deposed tenure's and
+/// its successor's on page 0, and a version of the deposed tenure's session and then the successor's fence again
+/// after the successor's fence on page 0 each read `deposed-fenced` `Unrun`.
 #[test]
 fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
     let stale =
@@ -3194,6 +3435,23 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
             .find(|(of, ..)| *of == at)
             .expect("the first activation");
         first.2 = crate::failover::records::Host::new(H5).expect("a host");
+    };
+    // The tenure of the shard's first activation alone, two attempts above the boot tenure of the seeded record.
+    let first_tenure = |r: &mut Report| {
+        let at = shard(r);
+        let mut activations = r.evidence.activations.iter_mut();
+        let first = activations
+            .find(|(of, ..)| *of == at)
+            .expect("the first activation");
+        first.1.a += 4;
+    };
+    // The host of the shard's second activation alone: H3's takeover returned its tenure.
+    let successor_elsewhere = |r: &mut Report| {
+        let at = shard(r);
+        let mut activations = (r.evidence.activations.iter_mut()).filter(|(of, ..)| *of == at);
+        let second = activations.nth(1).expect("the second activation");
+        assert_eq!(second.2.get(), H3);
+        second.2 = crate::failover::records::Host::new(H5).expect("a host");
     };
     let third = |r: &mut Report| {
         let at = shard(r);
@@ -3225,16 +3483,29 @@ fn each_binding_of_the_deposed_fenced_witness_reads_unrun_when_broken() {
         let last = pages[0].len() - 1;
         pages[0].insert(last, own + 1);
     };
+    // Page 0 ends with the deposed tenure's session and the successor's fence again: a history out of order that
+    // holds those two fences alone from the deposed tenure's first version on and ends at the successor's.
+    let recommitted = |r: &mut Report| {
+        let own = super::degraded::fence_of(r.degraded.successive.deposed[0].tenure);
+        let at = shard(r);
+        let mut fences = r.evidence.fences.iter_mut();
+        let (_, pages) = fences.find(|(of, _)| *of == at).expect("the shard's pages");
+        let fence = *pages[0].last().expect("the successor's fence");
+        pages[0].extend([own, fence]);
+    };
     let reported = |r: &mut Report| r.degraded.successive.deposed[0].reports.1 += 1;
-    let alterations: [Named<'_>; 8] = [
+    let alterations: [Named<'_>; 11] = [
         ("reported", &reported),
         ("other page", &other_page),
         ("unread", &unread),
         ("elsewhere", &elsewhere),
+        ("first tenure", &first_tenure),
+        ("successor elsewhere", &successor_elsewhere),
         ("third", &third),
         ("conflicted", &conflicted),
         ("shortened", &shortened),
         ("between", &between),
+        ("recommitted", &recommitted),
     ];
     for (name, alter) in alterations {
         assert_eq!(missing(alter), Some(hosts::DEPOSED_FENCED), "{name}");
