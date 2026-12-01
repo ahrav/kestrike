@@ -146,8 +146,8 @@ impl Kind {
     /// checks the tenure once more; `Attach` reads the shard record, the census and the volume record before its
     /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the census and
     /// the serving tenure, and writes the shard record; `End` reads the shard record, reads and writes the volume
-    /// record and reads the shard record again; `Detach` reads the volume record for its witness; `ReleaseAttach`
-    /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
+    /// record and reads the shard record again; `Detach` reads the shard and volume records for its witness;
+    /// `ReleaseAttach` reads both twice and writes the volume record once. `None` for `Replace`, whose
     /// effects this table does not hold. A release waits for two listings `detach_settle_us` apart, above 120 s
     /// where a fleet round is 100 µs, so a `ReleaseAttach` step of a fleet run waits and sends none of its row.
     fn footprint(self) -> Option<[(u64, u64); 5]> {
@@ -158,8 +158,8 @@ impl Kind {
             Self::Attach => [(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
             Self::Designate => [(2, 0), (1, 1), (2, 0), (0, 0), (1, 0)],
             Self::End => [(0, 0), (2, 0), (1, 1), (0, 0), (0, 0)],
-            Self::Detach => [(0, 0), (0, 0), (1, 0), (0, 0), (0, 0)],
-            Self::ReleaseAttach => [(0, 0), (0, 0), (2, 1), (0, 0), (0, 0)],
+            Self::Detach => [(0, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
+            Self::ReleaseAttach => [(0, 0), (2, 0), (2, 1), (0, 0), (0, 0)],
             Self::Replace => return None,
         })
     }

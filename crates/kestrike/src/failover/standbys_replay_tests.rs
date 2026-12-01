@@ -1374,7 +1374,7 @@ impl Replay<'_> {
             keep: self.driver == Driver::EndStaysEnded,
         }));
         let witness = reconciler
-            .detachable(volume, host(h))
+            .detachable(shard_of(s), volume, host(h))
             .map_err(|error| format!("detachable {error:?}"))?;
         let listings = [
             Listing {
@@ -1390,6 +1390,7 @@ impl Replay<'_> {
             reconciler
                 .release_attach(
                     &StandbyGate::qualified(),
+                    shard_of(s),
                     &witness,
                     &listings,
                     Settle {
@@ -1401,7 +1402,15 @@ impl Replay<'_> {
         }
         let cleanup = log.take();
         let key = Key::Volume(volume);
-        if cleanup != [("read", key), ("read", key), ("write", key)] {
+        let record = Key::Shard(shard_of(s));
+        let reclaim = [
+            ("read", record),
+            ("read", key),
+            ("read", record),
+            ("read", key),
+            ("write", key),
+        ];
+        if cleanup != reclaim {
             return Err(format!("the end's cleanup requests {cleanup:?}"));
         }
         self.requests
@@ -1934,7 +1943,9 @@ fn each_standby_request_falls_on_its_model_step_and_page_zero_reads_pass_through
         [
             (10, "write", volume),
             (10, "read", shard),
+            (10, "read", shard),
             (10, "read", volume),
+            (10, "read", shard),
             (10, "read", volume),
             (10, "write", volume),
         ]
@@ -2033,7 +2044,7 @@ fn negative_control_a_driver_that_breaks_a_compared_fact_fails_the_standbys_repl
         replay(fixture("replay_endRecordedAttach"), Driver::SkipsGoneMark).err(),
         Some(format!(
             "endWrite at 10: the end's cleanup requests {:?}",
-            [("read", volume)]
+            [("read", Key::Shard(shard_of(1))), ("read", volume)]
         ))
     );
     let ended = replay(fixture("replay_endRecordedAttach"), Driver::EndStaysEnded)

@@ -5,12 +5,13 @@ use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::loss::{CreateError, Provider};
 use kestrike::failover::reconcile::{Detachable, Reconciler, Relisted};
 use kestrike::failover::records::{
-    AttachmentEvent, CreationSource, EventKind, Host, Layout, Lineage, MIN_ERA, Namespace,
-    VolumeId, VolumeRecord, VolumeState,
+    AttachmentEvent, CreationSource, EventKind, Host, Layout, Lineage, MIN_ERA, Namespace, Reach,
+    ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::zone_loop::sources::{
     AttachRefusal, AttachReply, Attacher, DetachReply, Witness,
 };
+use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
     self, Item, Key, Outcome, Store, Tracked, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
@@ -71,13 +72,20 @@ fn instance() -> InstanceId {
     InstanceId::new(INSTANCE).unwrap()
 }
 
-struct Held(Vec<u8>);
+struct Held {
+    shard: Vec<u8>,
+    volume: Vec<u8>,
+}
 
 impl Store for Held {
-    fn read(&mut self, _: &Key) -> Result<Option<Item>, Unavailable> {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        let value = match key {
+            Key::Shard(_) => self.shard.clone(),
+            _ => self.volume.clone(),
+        };
         Ok(Some(Item {
             version: Version::FIRST,
-            value: self.0.clone(),
+            value,
         }))
     }
 
@@ -126,7 +134,28 @@ fn reconciler(kind: EventKind) -> Reconciler<Held, Unmarked> {
         shard: None,
     };
     let key = Key::Volume(volume());
-    let held = Held(record.encoded(&key).unwrap());
+    let owning = ShardRecord {
+        shard: shard(),
+        generation: ShardGeneration::new(3).unwrap(),
+        active: volume(),
+        owner: Host::new(11).unwrap(),
+        attempts: 1,
+        spare: None,
+        checkpoint: None,
+        cut: 0,
+        pages: std::num::NonZeroU16::new(2).unwrap(),
+        page_cap: std::num::NonZeroU32::new(4096).unwrap(),
+        namespace: Namespace::new([1; 16]).unwrap(),
+        ancestry: Default::default(),
+        standby: None,
+        reach: Reach::Shared,
+        label: None,
+        binding: None,
+    };
+    let held = Held {
+        shard: owning.encoded(&Key::Shard(shard())).unwrap(),
+        volume: record.encoded(&key).unwrap(),
+    };
     Reconciler::new(store::Client::open(held, Unmarked).unwrap())
 }
 
@@ -134,9 +163,13 @@ fn host() -> Host {
     Host::new(7).unwrap()
 }
 
+fn shard() -> Shard {
+    Shard::new(7).unwrap()
+}
+
 fn witness() -> Detachable {
     let witness = reconciler(EventKind::Ended)
-        .detachable(volume(), host())
+        .detachable(shard(), volume(), host())
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),
@@ -1193,7 +1226,7 @@ fn a_detach_names_the_instance_without_force_and_maps_its_replies() {
 
 fn relisted() -> Relisted {
     let witness = reconciler(EventKind::Gone)
-        .relisted(volume(), host())
+        .relisted(shard(), volume(), host())
         .unwrap();
     assert_eq!(
         (witness.volume(), witness.instance()),

@@ -20,6 +20,12 @@
 //!   [`Reconciler::flip`], [`Reconciler::flip_to`] and [`Reconciler::flip_for`] on the read its caller checked, for
 //!   a shard record of
 //!   `Instance` or `Attached` reach, each before any write.
+//!   [`Reconciler::end_attach`] returns it directly behind its shard read, ahead of its volume read.
+//!   [`Reconciler::detachable`], [`Reconciler::relisted`] and [`Reconciler::release_attach`] read the shard record
+//!   first and return it there, ahead of the volume read.
+//!   [`Reconciler::release`] returns it behind its census read and its shard read, before any write.
+//!   [`Reconciler::abandon`], [`Reconciler::create_replacement`] and [`Reconciler::create_attempt`] return it
+//!   behind their receipt read and their shard read; a create's hold write for `others > 0` precedes that read.
 //! - END-RECORDED-FIRST: the end write precedes every other effect on the attach it ends. [`Reconciler::end_attach`]
 //!   ends only an attach of a host the shard record names neither owner nor standby at `E > 0`, keeps its pair
 //!   recorded, and rereads the shard record, reporting a designation that committed after a read made before the end.
@@ -802,6 +808,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// carries a pair whose key differs from [`attachment_key`] of the entry's number and is no spent key.
     /// If the shard's active volume differs from `volume` or `host` has no latest entry matching `seq`, `end_attach`
     /// returns [`ReconcileError::Conflict`] before writing.
+    /// A shard record of `Instance` or `Attached` reach returns [`ReconcileError::SingleReach`] ahead of every write.
     pub fn end_attach(
         &mut self,
         _gate: &StandbyGate,
@@ -853,11 +860,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The store client's errors; [`ReconcileError::Conflict`] when the host's latest entry is not ended, binds no
     /// instance or still has its pair recorded, or when another attach entry, or another entry with a recorded pair,
     /// binds its instance.
+    /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
+    /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
     pub fn detachable(
         &mut self,
+        shard: Shard,
         volume: VolumeId,
         host: Host,
     ) -> Result<Detachable, ReconcileError> {
+        self.reclaims(shard, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let (seq, instance) = detach_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
         Ok(Detachable {
@@ -876,7 +887,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ///
     /// The store client's errors; [`ReconcileError::Conflict`] when the host's latest entry is not gone or binds no
     /// instance, or when an attach or ended entry of the record binds its instance.
-    pub fn relisted(&mut self, volume: VolumeId, host: Host) -> Result<Relisted, ReconcileError> {
+    /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
+    /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
+    pub fn relisted(
+        &mut self,
+        shard: Shard,
+        volume: VolumeId,
+        host: Host,
+    ) -> Result<Relisted, ReconcileError> {
+        self.reclaims(shard, volume)?;
         let read = self.client.read::<VolumeRecord>(Key::Volume(volume))?;
         let (seq, instance) = relist_ready(read.value(), host).ok_or(ReconcileError::Conflict)?;
         Ok(Relisted {
@@ -909,13 +928,17 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`Reconciler::detachable`]; or when `timing.settle` is zero, the listings are not two, lie less than
     /// `timing.settle` apart, the earlier precedes `timing.requested + timing.settle`, or a listing contains the
     /// instance or holds a row that [`InstanceId::new`] refuses, since an unreadable row may name the instance.
+    /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
+    /// [`ReconcileError::Conflict`] for one that names another active volume, each ahead of the volume read.
     pub fn release_attach(
         &mut self,
         _gate: &StandbyGate,
+        shard: Shard,
         witness: &Detachable,
         listings: &[Listing<'_>],
         timing: Settle,
     ) -> Result<(), ReconcileError> {
+        self.reclaims(shard, witness.volume)?;
         let read = self
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
@@ -952,6 +975,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         }
         let next = moved(held, seq, EventKind::Gone).ok_or(ReconcileError::Conflict)?;
         self.client.replace(&read, next)?;
+        Ok(())
+    }
+
+    fn reclaims(&mut self, shard: Shard, volume: VolumeId) -> Result<(), ReconcileError> {
+        let record = self.client.read::<ShardRecord>(Key::Shard(shard))?;
+        shared(record.value())?;
+        if record.value().active != volume {
+            return Err(ReconcileError::Conflict);
+        }
         Ok(())
     }
 
@@ -1045,6 +1077,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// # Errors
     ///
     /// The store client's errors, a lost version condition included, after which the caller retries.
+    /// A shard record of `Instance` or `Attached` reach returns [`ReconcileError::SingleReach`] ahead of every write.
     pub fn release(
         &mut self,
         _gate: &StandbyGate,

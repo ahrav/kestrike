@@ -3551,7 +3551,13 @@ fn an_attach_end_between_the_transfer_s_two_requests_names_the_ended_target_and_
         // DETACH-AFTER-DROP: C's attachment stays attached while its pair is recorded.
         let mut reclaim = Reconciler::new(crate::storage::store_tests::client(&store));
         assert_eq!(
-            reclaim.detachable(volume.volume, c_host()).map(drop),
+            reclaim
+                .detachable(
+                    crate::storage::store_tests::shard(),
+                    volume.volume,
+                    c_host()
+                )
+                .map(drop),
             Err(ReconcileError::Conflict),
             "{label}"
         );

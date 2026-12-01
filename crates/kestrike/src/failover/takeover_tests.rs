@@ -4304,7 +4304,9 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
         dropped.pairs.retain(|recorded| recorded.host != b_host());
         writer.replace(&read, dropped).unwrap();
         if gone {
-            let witness = reconciler.detachable(volume_id(), b_host()).unwrap();
+            let witness = reconciler
+                .detachable(shard(), volume_id(), b_host())
+                .unwrap();
             let others: Vec<String> = [owner_host(), c_host()]
                 .map(|host| instance_of(host).as_str().to_owned())
                 .to_vec();
@@ -4323,7 +4325,7 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                 settle: 300,
             };
             reconciler
-                .release_attach(&gate, &witness, &listings, settle)
+                .release_attach(&gate, shard(), &witness, &listings, settle)
                 .unwrap();
         }
         let record = volume_now(&store);

@@ -589,6 +589,150 @@ fn a_direct_end_of_an_attach_refuses_a_single_reach_shard_behind_its_shard_read(
 }
 
 #[test]
+fn an_end_beside_a_single_reach_shard_refuses_ahead_of_the_volume_conflict() {
+    let gate = StandbyGate::qualified();
+    let other = vol("vol-0b");
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let store = standby_world(&[SPARE], &[SPARE]);
+        let seq = latest_seq(&store, SPARE);
+        rewrite(&store, |record| ShardRecord { reach, ..record });
+        let before = all_commits(&store);
+        let recorder = Recorder::new(&store);
+        let answer = recorded(&recorder).end_attach(&gate, sid(), other, host(SPARE), seq);
+        let refusal = match reach {
+            Reach::Shared => ReconcileError::Conflict,
+            Reach::Instance | Reach::Attached => ReconcileError::SingleReach,
+        };
+        assert_eq!(answer.map(drop), Err(refusal), "{reach:?}");
+        assert_eq!(
+            recorder.take(),
+            [Request::Read(Key::Shard(sid()))],
+            "{reach:?}"
+        );
+        assert_eq!(all_commits(&store), before, "{reach:?}");
+    }
+}
+
+/// A store whose active volume holds host `SPARE`'s entry ended with its pair dropped, or gone, with the detach
+/// witness of the ended entry, and the shard record rewritten to `reach`.
+fn reclaimed(reach: Reach, gone: bool) -> (Shared, Detachable) {
+    let store = standby_world(&[SPARE], &[SPARE]);
+    let seq = latest_seq(&store, SPARE);
+    reconciler(&store)
+        .end_attach(
+            &StandbyGate::qualified(),
+            sid(),
+            record().active,
+            host(SPARE),
+            seq,
+        )
+        .unwrap();
+    drop_ended_pair(&store, SPARE);
+    let witness = reconciler(&store)
+        .detachable(sid(), record().active, host(SPARE))
+        .unwrap();
+    if gone {
+        detach_and_release(&store, SPARE);
+    }
+    rewrite(&store, |record| ShardRecord { reach, ..record });
+    (store, witness)
+}
+
+fn settled_listings(store: &Shared, witness: &Detachable) -> Vec<String> {
+    let detached = witness.instance().as_str().to_owned();
+    (attached_now(store).into_iter())
+        .filter(|listed| *listed != detached)
+        .collect()
+}
+
+#[test]
+fn each_reclaim_step_refuses_a_single_reach_shard_behind_its_shard_read() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let reads = [
+        Request::Read(Key::Shard(sid())),
+        Request::Read(Key::Volume(active)),
+    ];
+    for gone in [false, true] {
+        for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+            let context = format!("{reach:?} gone {gone}");
+            let single = reach != Reach::Shared;
+            let (store, witness) = reclaimed(reach, gone);
+            let held = stored_volume(&store, active);
+            let before = all_commits(&store);
+
+            let recorder = Recorder::new(&store);
+            let detach = recorded(&recorder).detachable(sid(), active, host(SPARE));
+            let expected = match (single, gone) {
+                (true, _) => Err(ReconcileError::SingleReach),
+                (false, true) => Err(ReconcileError::Conflict),
+                (false, false) => Ok(()),
+            };
+            assert_eq!(detach.map(drop), expected, "detachable {context}");
+            let requests = recorder.take();
+            assert_eq!(
+                requests,
+                reads[..2 - usize::from(single)],
+                "detachable {context}"
+            );
+
+            let recorder = Recorder::new(&store);
+            let relist = recorded(&recorder).relisted(sid(), active, host(SPARE));
+            let expected = match (single, gone) {
+                (true, _) => Err(ReconcileError::SingleReach),
+                (false, true) => Ok(()),
+                (false, false) => Err(ReconcileError::Conflict),
+            };
+            assert_eq!(relist.map(drop), expected, "relisted {context}");
+            let requests = recorder.take();
+            assert_eq!(
+                requests,
+                reads[..2 - usize::from(single)],
+                "relisted {context}"
+            );
+
+            let clean = settled_listings(&store, &witness);
+            let listings = [
+                Listing {
+                    at: 400,
+                    instances: &clean,
+                },
+                Listing {
+                    at: 800,
+                    instances: &clean,
+                },
+            ];
+            let recorder = Recorder::new(&store);
+            let release =
+                recorded(&recorder).release_attach(&gate, sid(), &witness, &listings, SETTLE);
+            let requests = recorder.take();
+            if single {
+                assert_eq!(
+                    release,
+                    Err(ReconcileError::SingleReach),
+                    "release {context}"
+                );
+                assert_eq!(requests, reads[..1], "release {context}");
+                assert_eq!(all_commits(&store), before, "{context}");
+                assert_eq!(stored_volume(&store, active), held, "{context}");
+                continue;
+            }
+            assert_eq!(release, Ok(()), "release {context}");
+            assert_eq!(requests[..2], reads, "release {context}");
+            assert_eq!(
+                all_commits(&store),
+                before + usize::from(!gone),
+                "release {context}"
+            );
+            let kind = stored_volume(&store, active)
+                .latest(host(SPARE))
+                .map(|(_, event)| event.kind);
+            assert_eq!(kind, Some(EventKind::Gone), "release {context}");
+        }
+    }
+}
+
+#[test]
 fn a_reach_that_changes_behind_the_standby_write_returns_no_witness_and_no_single_reach() {
     let gate = StandbyGate::qualified();
     let active = record().active;

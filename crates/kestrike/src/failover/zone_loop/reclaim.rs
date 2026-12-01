@@ -163,13 +163,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (Verdict::Wait(Reason::Settling), None);
         }
         let (ended, relisted) = if gone {
-            match self.reconciler.relisted(volume, host) {
+            match self.reconciler.relisted(shard, volume, host) {
                 Ok(witness) if witness.seq() == seq => (None, Some(witness)),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
             }
         } else {
-            match self.reconciler.detachable(volume, host) {
+            match self.reconciler.detachable(shard, volume, host) {
                 Ok(witness) if witness.seq() == seq => (Some(witness), None),
                 Ok(_) => return (Verdict::Wait(Reason::Moved), None),
                 Err(error) => return (self.failed(error), None),
@@ -263,7 +263,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         if at.saturating_sub(kept.at) < settle_us {
             return (Verdict::Wait(Reason::Settling), None);
         }
-        let witness = match self.reconciler.detachable(volume, host) {
+        let witness = match self.reconciler.detachable(shard, volume, host) {
             Ok(witness) if witness.seq() == seq && witness.instance() == instance => witness,
             Ok(_) => return (Verdict::Wait(Reason::Moved), None),
             Err(error) => return (self.failed(error), None),
@@ -282,7 +282,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             requested,
             settle: settle_us,
         };
-        let released = (self.reconciler).release_attach(gate, &witness, &listings, timing);
+        let released = (self.reconciler).release_attach(gate, shard, &witness, &listings, timing);
         match released {
             Ok(()) => {
                 self.clean.remove(&(volume, seq));
