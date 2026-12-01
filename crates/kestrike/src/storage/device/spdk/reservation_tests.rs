@@ -1303,9 +1303,13 @@ fn report_output_identity_type_and_bound_refusals_are_distinct() {
 }
 
 /// `parse_above_bound` under `N_reg = 3` reads a count of `N_reg + 1` whose one own-host row is the own pair holding
-/// nothing as the other three rows at count 3, in key order, and refuses as `Inconclusive` with the header's count:
-/// an own-host row under another key beside the own row, holding or not, a row that fails decoding, and a count of
-/// `N_reg` or `N_reg + 2`.
+/// nothing as the other three rows at count 3, whole and in key order, into a slice of `N_reg + 1` rows, with the
+/// own key above, between and below the other keys. It refuses as `Inconclusive` with the header's count:
+/// an own-host row under another key beside the own row, holding or not, a row that fails decoding, a count of
+/// `N_reg` or `N_reg + 2`, one own-host row under another key, holding or not, a second own-host row under the own
+/// key or under a key above it, and another host ID under the own key. The second own-host row sorts at or above
+/// the own row, so the own row is the first the parse reads. Bytes shorter than the header refuse as `Truncated`,
+/// and a slice of `N_reg` rows under the `Beside` bytes refuses as `OutputShort`.
 #[test]
 fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
     use crate::storage::AboveBound;
@@ -1315,37 +1319,75 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
     };
     let foreign = |n: u8, holder| (10 + u16::from(n), n, key(u64::from(n)), holder);
     let own_row = |holder| (20, 9, key(9), holder);
+    let listed = |(cntlid, host, key, holder): (u16, u8, Key, bool)| Registrant {
+        cntlid,
+        holder,
+        pair: Pair {
+            exhid: Exhid::new([host; 16]).unwrap(),
+            key,
+        },
+    };
     let mut entries = vec![
         Registrant {
             cntlid: 0,
             holder: false,
             pair: own,
         };
-        5
+        bounds().registrants() as usize + 1
     ];
-    let beside = rows_at(&[
+    let beside = [
         own_row(false),
         foreign(1, true),
         foreign(2, false),
         foreign(3, false),
-    ]);
-    let Ok(AboveBound::Beside(report)) =
-        crate::storage::parse_above_bound(&beside, bounds(), own, &mut entries)
-    else {
-        panic!("the own Register beside a full table reads as the table at the bound");
-    };
-    assert_eq!(
-        (report.regctl, report.rtype),
-        (3, ReservationType::ExclusiveAccess)
-    );
-    assert_eq!(
-        report
-            .entries
-            .iter()
-            .map(|entry| (entry.cntlid, entry.pair.key, entry.holder))
-            .collect::<Vec<_>>(),
-        [(11, key(1), true), (12, key(2), false), (13, key(3), false)]
-    );
+    ];
+    for (case, own_key, rows, kept) in [
+        (
+            "the own key above every other key",
+            9,
+            beside,
+            [foreign(1, true), foreign(2, false), foreign(3, false)],
+        ),
+        (
+            "the own key between two other keys",
+            2,
+            [
+                foreign(1, true),
+                (20, 9, key(2), false),
+                foreign(3, false),
+                foreign(4, false),
+            ],
+            [foreign(1, true), foreign(3, false), foreign(4, false)],
+        ),
+        (
+            "the own key below every other key",
+            1,
+            [
+                (20, 9, key(1), false),
+                foreign(2, true),
+                foreign(3, false),
+                foreign(4, false),
+            ],
+            [foreign(2, true), foreign(3, false), foreign(4, false)],
+        ),
+    ] {
+        let own = Pair {
+            key: key(own_key),
+            ..own
+        };
+        let Ok(AboveBound::Beside(report)) =
+            crate::storage::parse_above_bound(&rows_at(&rows), bounds(), own, &mut entries)
+        else {
+            panic!("{case}: the own Register beside a full table reads as the table at the bound");
+        };
+        assert_eq!(
+            (report.regctl, report.rtype),
+            (3, ReservationType::ExclusiveAccess),
+            "{case}"
+        );
+        assert_eq!(report.entries, kept.map(listed), "{case}");
+    }
+    let beside = rows_at(&beside);
     let mut undecodable = rows_at(&[
         foreign(1, true),
         foreign(2, false),
@@ -1391,6 +1433,56 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
             ]),
             5,
         ),
+        (
+            "one own-host row under another key, holding nothing",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                foreign(3, false),
+                (21, 9, key(8), false),
+            ]),
+            4,
+        ),
+        (
+            "one own-host row under another key, holding",
+            rows_at(&[
+                foreign(1, false),
+                foreign(2, false),
+                foreign(3, false),
+                (21, 9, key(8), true),
+            ]),
+            4,
+        ),
+        (
+            "two rows of the own pair",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                own_row(false),
+                (21, 9, key(9), false),
+            ]),
+            4,
+        ),
+        (
+            "an own-host row under a higher key beside the own row",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                own_row(false),
+                (21, 9, key(10), false),
+            ]),
+            4,
+        ),
+        (
+            "another host ID under the own key",
+            rows_at(&[
+                foreign(1, true),
+                foreign(2, false),
+                (21, 5, key(9), false),
+                own_row(false),
+            ]),
+            4,
+        ),
     ] {
         assert!(
             matches!(
@@ -1400,6 +1492,18 @@ fn the_own_register_beside_a_full_table_reads_as_the_table_at_the_bound() {
             "{case}"
         );
     }
+    assert!(
+        matches!(
+            crate::storage::parse_above_bound(&beside[..63], bounds(), own, &mut entries),
+            Err(ReportError::Truncated)
+        ),
+        "bytes one short of the header"
+    );
+    assert_eq!(
+        crate::storage::parse_above_bound(&beside, bounds(), own, &mut entries[..3]).err(),
+        Some(ReportError::OutputShort),
+        "a slice of N_reg rows under a header that counts N_reg + 1"
+    );
 }
 
 /// `parse_above_bound` under `N_reg = 3` reads a count of `N_reg + 1` with no own-host row as a full table listing
