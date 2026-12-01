@@ -25,7 +25,7 @@ fn single(reach: Reach, label: Option<Label>, binding: Option<TenureBinding>) ->
 fn labels() -> [Option<Label>; 3] {
     let label = |state| Label {
         state,
-        id: FormatId::new(core::array::from_fn(|i| 0x50 + i as u8)),
+        id: FormatId(core::array::from_fn(|i| 0x50 + i as u8)),
     };
     [
         None,
@@ -63,7 +63,7 @@ fn expected(record: &ShardRecord) -> Vec<u8> {
         Some(LabelState::Pending) => 1,
         Some(LabelState::Committed) => 2,
     });
-    bytes.extend(record.label.map_or([0; LABEL_ID], |label| label.id.bytes()));
+    bytes.extend(record.label.map_or([0; LABEL_ID], |label| label.id.0));
     bytes.extend(
         record
             .binding
@@ -121,6 +121,7 @@ const BINDING_AT: usize = SHARD_MAX + 1 + 1 + LABEL_ID;
 #[test]
 fn format_4_decoding_refuses_each_malformed_part() {
     let bound = single(Reach::Attached, labels()[2], bindings()[1]);
+    let pending = single(Reach::Instance, labels()[1], None);
     let bare = single(Reach::Instance, None, None);
     let patched = |record: &ShardRecord, at: usize, value: &[u8]| {
         let mut bytes = record.encode();
@@ -151,6 +152,16 @@ fn format_4_decoding_refuses_each_malformed_part() {
         (
             "an ID under no label",
             patched(&bare, SHARD_MAX + 2, &[1]),
+            CodecError::Flag,
+        ),
+        (
+            "a zero ID under a pending label",
+            patched(&pending, SHARD_MAX + 2, &[0; LABEL_ID]),
+            CodecError::Flag,
+        ),
+        (
+            "a zero ID under a committed label",
+            patched(&bound, SHARD_MAX + 2, &[0; LABEL_ID]),
             CodecError::Flag,
         ),
         (
@@ -284,7 +295,7 @@ fn a_reach_label_or_binding_change_breaks_the_tenure_rule() {
         },
         ShardRecord {
             label: Some(Label {
-                id: FormatId::new([0xa5; LABEL_ID]),
+                id: FormatId([0xa5; LABEL_ID]),
                 ..label
             }),
             ..prior

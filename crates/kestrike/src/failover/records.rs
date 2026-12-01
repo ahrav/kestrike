@@ -71,6 +71,12 @@
 //! - A shard record's spare is a volume other than its active volume, and its standby a host other than its owner. A
 //!   record whose reach is not [`Reach::Shared`] names no spare and no standby, and a replacement keeps the record's
 //!   reach, label and binding ([`SuccessorRule::Tenure`]).
+//! - CREATE-WITHIN-WRITES: [`ShardRecord::creatable`] holds for a record whose format is at most
+//!   [`SHARD_CREATE_MAX`], the highest shard version `FormatSet::current` declares written. The store client's
+//!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
+//!   and its encoding's error otherwise.
+//! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
+//!   ID under a pending or committed state.
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
 //! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint and at most `LSN_LIMIT + 1`, one past
 //!   [`LSN_LIMIT`], the last LSN a journal issues. Its ancestry holds at most [`MAX_CHAIN`] suffixes, each of an
@@ -95,7 +101,7 @@ use crate::failover::identity::{
     Exhid, Incarnation, Key, MAX_VOLUME_LEN, is_volume, is_volume_field,
 };
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
-use crate::storage::LSN_LIMIT;
+use crate::storage::{FormatId, LSN_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
 pub const ATTEMPTS_MAX: u32 = (1 << 31) - 2;
@@ -410,19 +416,6 @@ pub struct Label {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FormatId([u8; LABEL_ID]);
-
-impl FormatId {
-    pub const fn new(bytes: [u8; LABEL_ID]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn bytes(self) -> [u8; LABEL_ID] {
-        self.0
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Execution([u8; EXECUTION]);
 
 impl Execution {
@@ -695,6 +688,7 @@ pub struct CoveragePage {
 pub(crate) const SHARD_VERSION: u16 = 2;
 pub(crate) const STANDBY_VERSION: u16 = 3;
 pub(crate) const SINGLE_REACH_VERSION: u16 = 4;
+pub(crate) const SHARD_CREATE_MAX: u16 = STANDBY_VERSION;
 pub(crate) const VOLUME_VERSION: u16 = 2;
 pub(crate) const ENTRY_VERSION: u16 = 3;
 pub(crate) const PAGE_VERSION: u16 = 1;
@@ -823,18 +817,18 @@ impl<'a> Reader<'a> {
             .ok_or(CodecError::Flag)
     }
 
-    /// `label` returns `None` when the state byte selects `None` from [`LABEL_STATES`] and the ID is zero. It returns
-    /// `Flag` for a state byte outside [`LABEL_STATES`] or a nonzero ID under the `None` state.
+    /// An all-zero ID encodes an absent label, and a volume's format ID is nonzero, so `label` returns `Flag` when
+    /// the state byte and the ID disagree.
     #[inline(always)]
     fn label(&mut self) -> Result<Option<Label>, CodecError> {
         let (state, id) = (self.pick(&LABEL_STATES)?, self.take::<LABEL_ID>()?);
-        match state {
-            Some(state) => Ok(Some(Label {
+        match (state, id != [0; LABEL_ID]) {
+            (Some(state), true) => Ok(Some(Label {
                 state,
-                id: FormatId::new(id),
+                id: FormatId(id),
             })),
-            None if id == [0; LABEL_ID] => Ok(None),
-            None => Err(CodecError::Flag),
+            (None, false) => Ok(None),
+            (Some(_), false) | (None, true) => Err(CodecError::Flag),
         }
     }
 
@@ -1005,7 +999,7 @@ pub(crate) fn put_checkpoint(out: &mut impl Sink, checkpoint: Option<NamedCheckp
 
 fn put_label(out: &mut impl Sink, label: Option<Label>) {
     out.put([index(&LABEL_STATES, &label.map(|label| label.state))]);
-    out.put(label.map_or([0; LABEL_ID], |label| label.id.bytes()));
+    out.put(label.map_or([0; LABEL_ID], |label| label.id.0));
 }
 
 fn put_binding(out: &mut impl Sink, binding: Option<TenureBinding>) {
@@ -1056,16 +1050,27 @@ const REACHES: [Reach; 3] = [Reach::Shared, Reach::Instance, Reach::Attached];
 const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
+impl ShardRecord {
+    #[inline]
+    fn format(&self) -> (u16, usize) {
+        match (self.reach, self.standby) {
+            (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
+            (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
+            (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
+        }
+    }
+
+    pub(crate) fn creatable(&self) -> bool {
+        self.format().0 <= SHARD_CREATE_MAX
+    }
+}
+
 impl Record for ShardRecord {
     fn encode(&self) -> Vec<u8> {
         let mut out = [0; SINGLE_REACH_LEN];
         let mut w = Writer(&mut out);
         w.put(*b"SHRD");
-        let (version, len) = match (self.reach, self.standby) {
-            (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
-            (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
-            (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
-        };
+        let (version, len) = self.format();
         w.put(version.to_be_bytes());
         w.put(self.shard.get().to_be_bytes());
         w.put((self.generation.get() as u32).to_be_bytes());

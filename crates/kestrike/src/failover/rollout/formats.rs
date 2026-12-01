@@ -209,7 +209,7 @@ impl FormatSet {
                 ),
                 writes: (
                     version(records::SHARD_VERSION),
-                    version(records::STANDBY_VERSION),
+                    version(records::SHARD_CREATE_MAX),
                 ),
             },
             Family::VolumeRecord => Versions::both(

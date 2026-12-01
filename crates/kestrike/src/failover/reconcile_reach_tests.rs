@@ -6,8 +6,9 @@
 use super::*;
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{StandbyRefusal, enroll_standby, records_admit_standby};
-use crate::failover::records::{Enrollment, Execution, FormatId, Reach};
+use crate::failover::records::{CodecError, Enrollment, Execution, Reach};
 use crate::failover::takeover::tests::rewrite;
+use crate::storage::FormatId;
 use crate::storage::store::sim::{Recorder, Request};
 
 const SINGLE: [Reach; 2] = [Reach::Instance, Reach::Attached];
@@ -323,7 +324,7 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
     use crate::failover::records::{Label, LabelState, TenureBinding};
     let label = Label {
         state: LabelState::Pending,
-        id: FormatId::new([1; 16]),
+        id: FormatId([1; 16]),
     };
     let binding = TenureBinding {
         instance: crate::failover::sim::instance_of_host(host(OWNER)),
@@ -360,8 +361,11 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
         assert_eq!(all_commits(&store), 0);
     }
     let store = Shared::new();
-    let created = provisioner(&store).create_shard(single).unwrap();
-    assert_eq!(created.value().reach, Reach::Instance);
+    provisioner(&store).create_shard(empty()).unwrap();
+    rewrite(&store, |record| ShardRecord {
+        reach: Reach::Instance,
+        ..record
+    });
     assert_eq!(
         provisioner(&store)
             .create_shard(single)
@@ -379,6 +383,24 @@ fn create_shard_refuses_a_label_or_a_binding_and_compares_the_reach_it_finds() {
             "{other:?}"
         );
         assert_eq!(all_commits(&store), before);
+    }
+}
+
+#[test]
+fn create_shard_over_an_absent_record_writes_no_single_reach_record() {
+    for reach in SINGLE {
+        let store = Shared::new();
+        let recorder = Recorder::new(&store);
+        let single = ShardRecord { reach, ..empty() };
+        assert_eq!(
+            recorded(&recorder).create_shard(single).map(drop),
+            Err(ReconcileError::Store(StoreError::Codec(
+                CodecError::Version
+            ))),
+            "{reach:?}"
+        );
+        assert_eq!(recorder.take(), [Request::Read(Key::Shard(sid()))]);
+        assert_eq!(all_commits(&store), 0, "{reach:?}");
     }
 }
 
