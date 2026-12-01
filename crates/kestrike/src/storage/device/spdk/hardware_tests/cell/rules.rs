@@ -266,13 +266,7 @@ impl Case<'_> {
     }
 
     fn admissible(&self, acts: &[Act]) -> Result<(), String> {
-        let header = &self.ledger.header;
-        if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
-            return Err("the ledger is of another seed or key count than the pattern".to_owned());
-        }
-        if !follows_acts(acts, self.ledger) {
-            return Err("the ledger's lines are not the pattern's".to_owned());
-        }
+        self.histories(acts)?;
         let keys = usize::try_from(self.pattern.keys).map_err(|error| error.to_string())?;
         let counted = match self.open.open {
             Opened::Refused => self.answers.is_empty() || self.answers.len() == keys,
@@ -287,6 +281,17 @@ impl Case<'_> {
         });
         if !slotted {
             return Err("a hit stands in the slot of another key".to_owned());
+        }
+        Ok(())
+    }
+
+    fn histories(&self, acts: &[Act]) -> Result<(), String> {
+        let header = &self.ledger.header;
+        if (header.seed, header.keys) != (self.pattern.seed, self.pattern.keys) {
+            return Err("the ledger is of another seed or key count than the pattern".to_owned());
+        }
+        if !follows_acts(acts, self.ledger) {
+            return Err("the ledger's lines are not the pattern's".to_owned());
         }
         let opens = std::iter::once(self.open).chain(self.peer.map(|(peer, _)| peer));
         if !opens.into_iter().all(Opening::consistent) {
@@ -324,6 +329,15 @@ impl Case<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `history` holds the ledgers and open records to the checks `verdict` runs ahead of the answers, so a caller refuses them before its first request.
+    ///
+    /// # Errors
+    ///
+    /// `history` returns the first check that fails, in `verdict`'s words.
+    pub(crate) fn history(&self) -> Result<(), String> {
+        self.histories(&self.pattern.acts())
     }
 
     fn judged(&self) -> Result<Judged<'_>, String> {
