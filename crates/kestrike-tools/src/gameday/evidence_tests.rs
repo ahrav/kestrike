@@ -396,20 +396,28 @@ fn the_seal_names_each_mark_that_stands_but_a_restoration_after_observation() {
         "\"time\": 420,",
         "\"time\": 390,",
     );
-    let refused: [(&[Op], &str); 2] = [
+    let stop_at_111 = Op::Replace("injection/stop.json", "\"time\": 110,", "\"time\": 111,");
+    let (stop, restoration) = (
+        Op::Unseal("injection/stop.json"),
+        Op::Unseal("injection/restoration.json"),
+    );
+    let unsealed_stop = "injection/stop.json stands unsealed, and only a restoration may: the seal \
+                         names each mark that stands when it is written";
+    let unsealed_restoration = "injection/restoration.json stands unsealed and dates 390, less than \
+                                the clock error after the run window's end 400, so the seal must \
+                                name it";
+    let refused: [(&[Op], bool, &str); 4] = [
+        (&[stop], true, unsealed_stop),
+        (&[ends, restoration], true, unsealed_restoration),
+        (&[ends, stop, restoration], true, unsealed_stop),
         (
-            &[Op::Unseal("injection/stop.json")],
-            "injection/stop.json stands unsealed, and only a restoration may: the seal names each \
-             mark that stands when it is written",
-        ),
-        (
-            &[ends, Op::Unseal("injection/restoration.json")],
-            "injection/restoration.json stands unsealed and dates 390, less than the clock error \
-             after the run window's end 400, so it may end observation",
+            &[ends, stop_at_111, restoration],
+            false,
+            unsealed_restoration,
         ),
     ];
-    for (ops, expected) in refused {
-        assert_eq!(refusal(ops, true), expected, "{ops:?}");
+    for (ops, sealed, expected) in refused {
+        assert_eq!(refusal(ops, sealed), expected, "{ops:?}");
     }
     let after = load(&[Op::Unseal("injection/restoration.json")], true);
     assert!(

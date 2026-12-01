@@ -108,12 +108,30 @@ pub unsafe trait Native {
     /// The caller meets the named SPDK functions' requirements.
     unsafe fn pci_ids(ctrlr: *mut sys::spdk_nvme_ctrlr) -> Option<(u16, u16)>;
 
-    /// The namespace `nsid` as `spdk_nvme_ctrlr_get_ns` returns it when SPDK's
-    /// list of active namespaces holds `nsid`, and null otherwise.
+    /// `spdk_nvme_ctrlr_get_first_active_ns`.
     ///
     /// # Safety
     ///
-    /// The caller meets the named SPDK function's requirements.
+    /// The caller must meet the requirements of
+    /// `spdk_nvme_ctrlr_get_first_active_ns` and serialize this call with
+    /// other walks, lookups, and polls on `ctrlr`.
+    unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32;
+
+    /// `spdk_nvme_ctrlr_get_next_active_ns`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must meet the requirements of
+    /// `spdk_nvme_ctrlr_get_next_active_ns` and serialize this call with
+    /// other walks, lookups, and polls on `ctrlr`.
+    unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32;
+
+    /// `spdk_nvme_ctrlr_get_ns`.
+    ///
+    /// # Safety
+    ///
+    /// The caller must meet the requirements of `spdk_nvme_ctrlr_get_ns` and
+    /// serialize this call with other walks, lookups, and polls on `ctrlr`.
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns;
 
     /// `spdk_nvme_ns_get_data`.
@@ -361,19 +379,19 @@ unsafe impl Native for Spdk {
         }
     }
 
+    unsafe fn first_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr) -> u32 {
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe { sys::spdk_nvme_ctrlr_get_first_active_ns(ctrlr) }
+    }
+
+    unsafe fn next_active_namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, previous: u32) -> u32 {
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe { sys::spdk_nvme_ctrlr_get_next_active_ns(ctrlr, previous) }
+    }
+
     unsafe fn namespace(ctrlr: *mut sys::spdk_nvme_ctrlr, nsid: u32) -> *mut sys::spdk_nvme_ns {
-        // SAFETY: the caller meets the SPDK functions' requirements for the active-namespace walk and the lookup.
-        unsafe {
-            let first = sys::spdk_nvme_ctrlr_get_first_active_ns(ctrlr);
-            let listed = super::checks::namespace_listed(nsid, first, |id| {
-                sys::spdk_nvme_ctrlr_get_next_active_ns(ctrlr, id)
-            });
-            if listed {
-                sys::spdk_nvme_ctrlr_get_ns(ctrlr, nsid)
-            } else {
-                std::ptr::null_mut()
-            }
-        }
+        // SAFETY: the caller meets the SPDK function's requirements.
+        unsafe { sys::spdk_nvme_ctrlr_get_ns(ctrlr, nsid) }
     }
 
     unsafe fn namespace_data(ns: *mut sys::spdk_nvme_ns) -> *const sys::spdk_nvme_ns_data {
@@ -389,8 +407,21 @@ unsafe impl Native for Spdk {
         // SAFETY: the caller meets the SPDK functions' requirements, and `opts` is sized.
         unsafe {
             sys::spdk_nvme_ctrlr_get_default_io_qpair_opts(ctrlr, opts, size_of_val(opts));
+            if !sys::spdk_nvme_ns_is_active(ns) {
+                // For an inactive namespace, zeroes stand in for unqueried namespace properties; `max_queue_size` still comes from the controller.
+                return NamespaceFacts {
+                    active: false,
+                    sector_size: 0,
+                    sectors: 0,
+                    metadata_size: 0,
+                    protection_type: 0,
+                    max_transfer: 0,
+                    boundary: 0,
+                    max_queue_size: opts.io_queue_size,
+                };
+            }
             NamespaceFacts {
-                active: sys::spdk_nvme_ns_is_active(ns),
+                active: true,
                 sector_size: sys::spdk_nvme_ns_get_sector_size(ns),
                 sectors: sys::spdk_nvme_ns_get_num_sectors(ns),
                 metadata_size: sys::spdk_nvme_ns_get_md_size(ns),

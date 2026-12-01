@@ -130,6 +130,7 @@ pub(crate) use metadata::{PLANT, Plant};
 #[cfg(test)]
 mod no_room_order_tests;
 mod open;
+pub(crate) use open::Coded;
 pub use open::OpenReason;
 mod placement;
 pub use placement::PlacementRefusal;

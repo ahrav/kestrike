@@ -183,11 +183,12 @@ pub(crate) struct Lane {
 }
 
 impl Lane {
-    /// The lane of the episode `e1` under `profile`, logging to `observer`, reading the marks
-    /// `started` and `ended`.
+    /// The owner and `plan.foreign_role` observers log `episode` under `profile`; the lane reads
+    /// the marks `started` and `ended`.
     pub(crate) fn new(
         plan: LanePlan,
         observer: PathBuf,
+        episode: &str,
         profile: &str,
         started: PathBuf,
         ended: PathBuf,
@@ -195,7 +196,7 @@ impl Lane {
         let log = |role: &str| {
             Observer::new(
                 observer.as_os_str(),
-                "e1".as_ref(),
+                episode.as_ref(),
                 Text::from(profile),
                 Text::from(role),
                 Duration::from_secs(1),
@@ -862,6 +863,7 @@ impl Scene {
         let lane = Lane::new(
             lane,
             self.path("observer"),
+            &self.episode,
             &self.lane_profile(),
             self.mark("started"),
             self.mark("ended"),

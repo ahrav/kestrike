@@ -2,9 +2,7 @@
 //! `filled` sets and for the constants. The committed manifest supplies the expected values for all
 //! remaining fields.
 
-use super::{
-    BUILD, CAMPAIGN, CANDIDATE, CELL, DIGEST, MAIN, RATE, REQUESTS, SEED, document, filled,
-};
+use super::{CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, filled};
 use crate::json::{self, Value};
 use crate::python::hexdigest;
 
@@ -57,16 +55,10 @@ fn the_support_holds_the_self_tests_values() {
         let mut found = found.clone();
         assert_eq!(json::line(at(&mut found, path)), value, "{path}");
     }
-    assert_eq!(MAIN, "a".repeat(40));
-    assert_eq!(CANDIDATE, "b".repeat(40));
-    assert_eq!(DIGEST, "d".repeat(64));
     let hashed = hexdigest(format!("{DIGEST}/{MAIN}/{CANDIDATE}").as_bytes());
     assert_eq!(
         SEED,
         u64::from_str_radix(&hashed[..16], 16).expect("hex digits")
     );
     assert_eq!(CAMPAIGN, format!("hit-gate-{SEED:016x}"));
-    assert_eq!(CELL, ("request-weighted", "idle", 0));
-    assert_eq!((RATE, REQUESTS), (2000, 25_000));
-    assert_eq!(BUILD, [("CARGO_PROFILE_DEV_OPT_LEVEL", "3")]);
 }

@@ -1,0 +1,17 @@
+diff --git a/crates/kestrike/src/storage/volume/warm.rs b/crates/kestrike/src/storage/volume/warm.rs
+index 97ea7360..95b9641c 100644
+--- a/crates/kestrike/src/storage/volume/warm.rs
++++ b/crates/kestrike/src/storage/volume/warm.rs
+@@ -501,11 +501,7 @@ pub(super) fn convert(job: Convert) -> Converted {
+                 true => Ok(u32::MAX - 1),
+                 false => deadline,
+             };
+-            if deadline == Err(Withheld::Expired)
+-                || job
+-                    .coverage
+-                    .excludes(&named.key, CacheVersion(named.version))
+-            {
++            if deadline == Err(Withheld::Expired) {
+                 out.omitted += 1;
+                 continue;
+             }

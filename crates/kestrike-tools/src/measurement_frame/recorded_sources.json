@@ -1,0 +1,5434 @@
+{
+ "recorded": {
+  "commit": "69d106d868c0db1fd32b91f84cd00464499c50d4",
+  "python": "3.9.25",
+  "unicode": "13.0.0",
+  "machine": "aarch64",
+  "libc": "glibc 2.34",
+  "program_sha256": "f556eea729baebd47292a10326f1dead57704f5474a8c941f6d132fb2b69397e"
+ },
+ "cases": [
+  {
+   "name": "source_anchors_outside_the_repository_loops_fifos_and_docstrings_are_refused",
+   "trees": [
+    {
+     "label": "t539",
+     "tree": "repo",
+     "files": [
+      [
+       "doc.py",
+       "\"\"\"A module.\n\ndef ghost(x)\n\"\"\"\n\ndef real():\n    pass\n"
+      ],
+      [
+       "single.py",
+       "'''A module.\n\ndef ghost(x)\n'''\n\ndef real():\n    pass\n"
+      ],
+      [
+       "mixed.py",
+       "r'''A module, \"\"\"quoted.\n\ndef ghost(x)\n'''\n\ndef real():\n    pass\n"
+      ],
+      [
+       "escaped.py",
+       "\"\"\"An escaped \\\"\"\" quote.\n\ndef ghost(x)\n\"\"\"\n\ndef real():\n    pass\n"
+      ],
+      [
+       "comment.py",
+       "# A \"\"\" in a comment.\nNOTE = \"'''\"\n\ndef real():\n    pass\n"
+      ],
+      [
+       "broken.py",
+       "\"\"\"An unterminated string.\n\ndef ghost(x)\n"
+      ],
+      [
+       "dead.py",
+       "if False:\n    def ghost():\n        pass\n\n\ndef outer():\n    def inner():\n        pass\n\n\nclass Judge:\n    def decide(self):\n        pass\n\n\nasync def real():\n    pass\n"
+      ],
+      [
+       "scoped.rs",
+       "pub(super) fn moved() {}\npub(in crate::storage) fn placed() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       ""
+      ]
+     ],
+     "links": [
+      [
+       "loop",
+       "<root>/loop"
+      ]
+     ],
+     "fifos": [
+      "pipe.rs"
+     ],
+     "above": [
+      [
+       "outside.rs",
+       "pub x: u64,\n"
+      ],
+      [
+       "repo.rs",
+       "pub fn beside_the_repository() {}\n"
+      ]
+     ],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "../outside.rs",
+        "symbol": "pub x"
+       },
+       "problem": "path ../outside.rs is outside the repository"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "loop/a.rs",
+        "symbol": "pub x"
+       },
+       "upto": "does not resolve",
+       "problem": "path loop/a.rs does not resolve: Symlink loop from '<root>/loop'"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "pipe.rs",
+        "symbol": "pub x"
+       },
+       "problem": "source pipe.rs PosixPath('<root>/pipe.rs') is not a regular file"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "doc.py",
+        "symbol": "def ghost"
+       },
+       "problem": "doc.py declares no 'def ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "doc.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "single.py",
+        "symbol": "def ghost"
+       },
+       "problem": "single.py declares no 'def ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "single.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "mixed.py",
+        "symbol": "def ghost"
+       },
+       "problem": "mixed.py declares no 'def ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "mixed.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "escaped.py",
+        "symbol": "def ghost"
+       },
+       "problem": "escaped.py declares no 'def ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "escaped.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "comment.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "broken.py",
+        "symbol": "def ghost"
+       },
+       "problem": "source broken.py does not parse as Python: EOF while scanning triple-quoted string literal (<unknown>, line 3)"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "dead.py",
+        "symbol": "def ghost"
+       },
+       "problem": "dead.py declares no 'def ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "dead.py",
+        "symbol": "def inner"
+       },
+       "problem": "dead.py declares no 'def inner' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "dead.py",
+        "symbol": "def outer"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "dead.py",
+        "symbol": "class Judge"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "dead.py",
+        "symbol": "def decide"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "dead.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "scoped.rs",
+        "symbol": "pub(crate) fn moved"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "scoped.rs",
+        "symbol": "pub(crate) fn placed"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "scoped.rs",
+        "symbol": "pub fn placed"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "scoped.rs",
+        "symbol": "fn moved"
+       },
+       "problem": "scoped.rs declares no 'fn moved' outside docstrings and test items"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_producer_inside_a_cfg_test_item_is_refused_and_the_item_after_it_resolves",
+   "trees": [
+    {
+     "label": "t590",
+     "tree": "tree",
+     "files": [
+      [
+       "item.rs",
+       "#[cfg(test)]\nimpl Report {\n    pub fn only_in_tests(&self) {}\n}\n\n#[cfg(all(test, feature = \"sim\"))]\n#[allow(dead_code)]\nfn helper(\n    a: u8,\n) -> u8 {\n    fn nested() {}\n    a\n}\n\npub struct Kept {\n    #[cfg(test)]\n    pub scratch: u64,\n    pub held: u64,\n}\n\n#[cfg(test)]\nconst TABLE: &[u8] = &[\n    1,\n];\n\npub fn after() {}\n\n#[cfg(test)]\nuse std::fmt;\n\n#[cfg(all(unix, test))]\nfn second_conjunct() {}\n\n#[cfg(all(feature = \"sim\", not(loom), test))]\nfn last_conjunct() {}\n\n#[cfg(not(test))]\nfn production_only() {}\n\n#[cfg(any(test, kani))]\nfn either() {}\n\npub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       ""
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn only_in_tests"
+       },
+       "problem": "item.rs declares no 'pub fn only_in_tests' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "fn nested"
+       },
+       "problem": "item.rs declares no 'fn nested' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub scratch"
+       },
+       "problem": "item.rs declares no 'pub scratch' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "const TABLE"
+       },
+       "problem": "item.rs declares no 'const TABLE' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "fn second_conjunct"
+       },
+       "problem": "item.rs declares no 'fn second_conjunct' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "fn last_conjunct"
+       },
+       "problem": "item.rs declares no 'fn last_conjunct' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "fn production_only"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "fn either"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub held"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn after"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "text_that_is_no_rust_declaration_is_refused_and_the_declaration_beside_it_resolves",
+   "trees": [
+    {
+     "label": "t652",
+     "tree": "tree",
+     "files": [
+      [
+       "item.rs",
+       "pub struct Report {\n    pub kept: u64, /*\n    pub commented: u64,\n    */\n}\npub const DOC: &str = \"\npub fn in_string() {}\n\";\nmacro_rules! unused {\n    () => {\n        pub fn in_macro() {}\n    };\n}\n#[cfg(all(\n    test,\n    target_os = \"linux\",\n))]\nmod tests {\n    macro_rules! m {\n        ($($x:tt)*) => { $($x)* }\n}\n    pub fn in_test_module() {}\n}\n#[test]\npub fn a_test() {}\n#[cfg(any(test))]\npub fn any_test() {}\npub fn outer() {\n    pub fn in_function_body() {}\n}\npub enum Kind {\n    Real = core::mem::size_of::<Box<dyn core::ops::Add<u8, Output = u8>>>() as isize,\n}\npub struct Output;\npub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "broken.rs",
+       "pub fn real( {\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub commented"
+       },
+       "problem": "item.rs declares no 'pub commented' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn in_string"
+       },
+       "problem": "item.rs declares no 'pub fn in_string' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn in_macro"
+       },
+       "problem": "item.rs declares no 'pub fn in_macro' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn in_test_module"
+       },
+       "problem": "item.rs declares no 'pub fn in_test_module' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn a_test"
+       },
+       "problem": "item.rs declares no 'pub fn a_test' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn any_test"
+       },
+       "problem": "item.rs declares no 'pub fn any_test' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn in_function_body"
+       },
+       "problem": "item.rs declares no 'pub fn in_function_body' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "Output"
+       },
+       "problem": "item.rs declares no 'Output' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "Report"
+       },
+       "problem": "item.rs declares no 'Report' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub kept"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub const DOC"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn outer"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "Real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub struct Output"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "item.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "item.rs",
+        "symbol": "pub fn in_test_module"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "broken.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source broken.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_producer_in_a_module_its_parent_gates_is_refused",
+   "trees": [
+    {
+     "label": "t716",
+     "tree": "tree",
+     "files": [
+      [
+       "src/lib.rs",
+       "#[cfg(test)]\nmod fixture;\npub mod live;\nmod deep;\nmod alt;\nmod r#type;\n#[cfg(test)]\npub(crate) mod r#match;\n#[cfg(test)]\nmod gated_tree;\n#[cfg(test)]\nmod shared;\nmod broken;\n#[cfg(test)]\nmod support;\npub mod client {\n    pub mod support {}\n}\n"
+      ],
+      [
+       "src/support.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/type.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/match.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/orphan.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/gone/stray.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "scratch/lib.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "scratch/main.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "mod part;\npub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/part.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "build.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/deep/stray.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "#[cfg(test)]\nmod bin_only;\nmod shared;\n"
+      ],
+      [
+       "src/bin_only.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/shared.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/broken/mod.rs",
+       "mod leaf;\npub fn broken( {\n"
+      ],
+      [
+       "src/broken/leaf.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/fixture.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/live.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/deep/mod.rs",
+       "#[cfg(all(test, unix))]\nmod inner;\npub mod open;\n"
+      ],
+      [
+       "src/deep/inner.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/deep/open.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/alt.rs",
+       "#[cfg(test)]\npub(crate) mod child;\n"
+      ],
+      [
+       "src/alt/child.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/gated_tree/mod.rs",
+       "pub mod leaf;\n"
+      ],
+      [
+       "src/gated_tree/leaf.rs",
+       "pub fn ghost() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/fixture.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/fixture.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/deep/inner.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/deep/inner.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/alt/child.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/alt/child.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/gated_tree/leaf.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/gated_tree/leaf.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin_only.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/bin_only.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/support.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/support.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/match.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/match.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/live.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/deep/open.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "src/fixture.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/shared.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/type.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/broken/leaf.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/broken/leaf.rs: its parent module src/broken/mod.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/orphan.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/orphan.rs: no `mod orphan;` line in src/lib.rs or src/main.rs declares src/orphan.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/deep/stray.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/deep/stray.rs: no `mod stray;` line in src/deep/mod.rs declares src/deep/stray.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/gone/stray.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/gone/stray.rs: no file above src/gone/stray.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub mod live"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "build.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "src/orphan.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/part.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "scratch/lib.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source scratch/lib.rs: no `mod lib;` line in scratch/main.rs declares scratch/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "scratch/main.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source scratch/main.rs: no `mod main;` line in scratch/lib.rs declares scratch/main.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/fixture.rs",
+        "symbol": "pub fn absent"
+       },
+       "problem": "producer src/fixture.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/orphan.rs",
+        "symbol": "pub fn absent"
+       },
+       "problem": "source src/orphan.rs: no `mod orphan;` line in src/lib.rs or src/main.rs declares src/orphan.rs"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_module_declared_with_a_path_attribute_is_placed_by_the_line_that_declares_it",
+   "trees": [
+    {
+     "label": "t792",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "mod duties;\n#[cfg(test)]\nmod checks;\n#[cfg(test)]\nmod twice;\n#[cfg_attr(not(test), path = \"live.rs\")]\nmod worker;\n#[cfg_attr(test, path = \"worker_double.rs\")]\nmod served;\n#[path = \"moved.rs\"]\nmod stay;\n#[path = \"./dotted.rs\"]\nmod here;\n#[path = \"sub/../turned.rs\"]\nmod back;\n#[cfg_attr(unix, path = \"on_unix.rs\")]\n#[cfg_attr(not(unix), path = \"elsewhere.rs\")]\nmod split;\n"
+      ],
+      [
+       "src/on_unix.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/elsewhere.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/split.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/live.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/worker.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/worker_double.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/served.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/moved.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/dotted.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/turned.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/stay.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/duties.rs",
+       "#[path = \"duties_capture.rs\"]\nmod capture;\n#[path = \"duties_raw.rs\"]\nmod r#type;\n#[path = \"twice.rs\"]\nmod live;\n#[path = \"escap\\x65d.rs\"]\nmod escaped;\n#[cfg(test)]\n#[path = \"duties_probe.rs\"]\npub(crate) mod probe;\n#[path = \"shared_part.rs\"]\nmod shared;\n#/**/[path = \"commented.rs\"]\nmod commented;\n#[// a note\n path /* of the file */ = \"spaced.rs\"]\nmod spaced;\n#[path = \"sub/deep.rs\"]\nmod deep;\n// #[path = \"duties_noted.rs\"] mod noted;\nconst NOTE: &str = \"duties_noted.rs\";\nmod inline {\n    #[path = \"duties_inner.rs\"]\n    mod inner;\n}\n"
+      ],
+      [
+       "src/duties_capture.rs",
+       "pub enum CaptureRefusal { Held }\n"
+      ],
+      [
+       "src/duties_raw.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/twice.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/escaped.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/duties_probe.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/shared_part.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/commented.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/spaced.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/alone.rs",
+       "#[path = \"shared_part.rs\"]\nmod early;\n#[path = \"lone_part.rs\"]\nmod lone;\n"
+      ],
+      [
+       "src/stray.rs",
+       "#[path = \"shared_part.rs\"]\nmod late;\n"
+      ],
+      [
+       "src/lone_part.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/sub/deep.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/duties_noted.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/duties_inner.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/checks.rs",
+       "#[path = \"checks_part.rs\"]\nmod part;\n"
+      ],
+      [
+       "src/checks_part.rs",
+       "pub fn ghost() {}\n"
+      ],
+      [
+       "src/ring_a.rs",
+       "#[path = \"ring_b.rs\"]\nmod b;\n"
+      ],
+      [
+       "src/ring_b.rs",
+       "#[path = \"ring_a.rs\"]\nmod a;\npub fn ghost() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/duties_capture.rs",
+        "symbol": "pub enum CaptureRefusal"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/duties_raw.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/twice.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/escaped.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/live.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/served.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/moved.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/dotted.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/turned.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/worker_double.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/worker_double.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/shared_part.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/commented.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/spaced.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/duties_probe.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/duties_probe.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/checks_part.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "producer src/checks_part.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/duties_noted.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/duties_noted.rs: no `mod duties_noted;` line in src/lib.rs declares src/duties_noted.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/duties_inner.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/duties_inner.rs: no `mod duties_inner;` line in src/lib.rs declares src/duties_inner.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/sub/deep.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/sub/deep.rs: no file above src/sub/deep.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/ring_b.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/ring_b.rs: no `mod ring_a;` line in src/lib.rs declares src/ring_a.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lone_part.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/lone_part.rs: no `mod alone;` line in src/lib.rs declares src/alone.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/worker.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/worker.rs: no `mod worker;` line in src/lib.rs declares src/worker.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/stay.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/stay.rs: no `mod stay;` line in src/lib.rs declares src/stay.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/split.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "source src/split.rs: no `mod split;` line in src/lib.rs declares src/split.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/on_unix.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/on_unix.rs: no `mod on_unix;` line in src/lib.rs declares src/on_unix.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/elsewhere.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/elsewhere.rs: no `mod elsewhere;` line in src/lib.rs declares src/elsewhere.rs"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_manifest_that_places_a_target_elsewhere_makes_no_root_of_the_default_file",
+   "trees": [
+    {
+     "label": "t903 manifest 0",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 1",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[lib]\npath = \"live.rs\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 2",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[ lib ]\npath = 'live.rs'  # elsewhere\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 3",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[lib]\npath = \"./src/lib.rs\" # the default\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 4",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[lib]\nname = \"x\"\n\n[dependencies.y]\npath = \"../y\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 5",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[lib]\npath = \"\"\"live.rs\"\"\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 6",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[lib]\npath = \"li\\u0076e.rs\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 7",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "lib = { path = \"live.rs\" }\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 8",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "lib.path = \"live.rs\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 9",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 10",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[[bin]]\nname = \"x\"\npath = \"src/main.rs\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 11",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[[bin]]\nname = \"x\"\npath = \"src/other.rs\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 12",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\nbin = [{ name = \"x\", path = \"src/main.rs\" }]\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 13",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "bin = [{ name = \"x\", path = \"src/main.rs\" }]\n[package]\nautobins = false\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 14",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = true\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 15",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 16",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"y\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 17",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[lib]\n\"p\\u0061th\" = \"live.rs\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 18",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[\"l\\u0069b\"]\npath = \"live.rs\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 19",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "package.autobins = false\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 20",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "package = { name = \"x\", autobins = false }\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 21",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\ndescription = \"\"\"\\\"\"\"\n[lib]\npath = \"live.rs\"\n\"\"\" # \"\"\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 22",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\" # \"\"\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 23",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[lib]\npath = live.rs\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no `mod main;` line in src/lib.rs declares src/main.rs"
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 24",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "lib = \"src/lib.rs\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t903 manifest 25",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[lib]\npath = 7\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/lib.rs: no `mod lib;` line in src/main.rs declares src/lib.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_file_under_src_bin_is_a_root_only_where_its_manifest_builds_it",
+   "trees": [
+    {
+     "label": "t953 manifest 0",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 1",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 2",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[[bin]]\nname = \"tool\"\npath = \"./src/bin/tool.rs\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 3",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 4",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"multi\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 5",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"other\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 6",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[[bin]]\nname = \"tool\"\npath = concat\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 7",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[[test]]\nname = \"tool\"\npath = \"src/bin/tool.rs\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 8",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[[example]]\nname = \"tool\"\npath = \"src/bin/tool.rs\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 9",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\ndescription = \"\"\"\n[[bin]]\npath = \"src/bin/tool.rs\"\n\"\"\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 10",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\ndescription = '''\n[[bin]]\npath = \"src/bin/tool.rs\"\n'''\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 11",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\ndescription = \"\"\"\nA tool.\n\"\"\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 12",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\ndescription = \"\"\"\\\"\"\"\n[[bin]]\npath = \"src/bin/tool.rs\"\n\"\"\" # \"\"\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 13",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false # \"\"\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/bin/tool.rs\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 14",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[[bin]]\nname = \"tool\"\npath = 7\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 15",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[package.metadata.x]\nmatrix = [\n  [[\"bin\"]]\n]\npath = \"src/bin/tool.rs\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 16",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\nkeywords = [\n  \"a\", # ]\n  \"[[bin]]\",\n]\n\n[[bin]]\nname = \"tool\"\npath = \"src/bin/tool.rs\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 17",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[bin]\nname = \"tool\"\npath = \"src/bin/tool.rs\"\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t953 manifest 18",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/multi/main.rs: no file above src/bin/multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_pathless_bin_is_a_root_only_where_one_tracked_file_gives_its_name",
+   "trees": [
+    {
+     "label": "t1014 bin 0",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 1",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/tool/main.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool/main.rs: no `mod main;` line in src/bin/tool.rs declares src/bin/tool/main.rs"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 2",
+     "tree": "tree",
+     "files": [
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 3",
+     "tree": "tree",
+     "files": [
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/x.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no file above src/main.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/x.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/x.rs: no file above src/bin/x.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 4",
+     "tree": "tree",
+     "files": [
+      [
+       "src/main.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/x/main.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"x\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/main.rs: no file above src/main.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/x/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/x/main.rs: no file above src/bin/x/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 5",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool/main.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool/main\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool/main.rs: no file above src/bin/tool/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 6",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 7",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 8",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = 7\nautobins = false\n\n[[bin]]\nname = \"tool\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 9",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n\n[[bin]]\nname = \"tool\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1014 bin 10",
+     "tree": "tree",
+     "files": [
+      [
+       "src/bin/tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/other.rs\"\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/tool.rs: no file above src/bin/tool.rs declares it, and it is no crate root"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_dot_named_file_under_src_bin_is_a_root_only_where_a_bin_names_its_path",
+   "trees": [
+    {
+     "label": "t1053 manifest 0",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\n"
+      ],
+      [
+       "src/bin/.tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/.multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/.tool.rs: no file above src/bin/.tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/.multi/main.rs: no file above src/bin/.multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1053 manifest 1",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \".tool\"\n"
+      ],
+      [
+       "src/bin/.tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/.multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/.tool.rs: no file above src/bin/.tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/.multi/main.rs: no file above src/bin/.multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1053 manifest 2",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \".multi\"\n"
+      ],
+      [
+       "src/bin/.tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/.multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/.tool.rs: no file above src/bin/.tool.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/.multi/main.rs: no file above src/bin/.multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1053 manifest 3",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\nautobins = false\n\n[[bin]]\nname = \"tool\"\npath = \"src/bin/.tool.rs\"\n"
+      ],
+      [
+       "src/bin/.tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/.multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/.multi/main.rs: no file above src/bin/.multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1053 manifest 4",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/bin/.tool.rs\"\n"
+      ],
+      [
+       "src/bin/.tool.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/bin/.multi/main.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.tool.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/bin/.multi/main.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/bin/.multi/main.rs: no file above src/bin/.multi/main.rs declares it, and it is no crate root"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_file_git_does_not_track_declares_no_module",
+   "trees": [
+    {
+     "label": "t1081 hidden",
+     "tree": "repo",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/main.rs",
+       "fn main() {}\n"
+      ],
+      [
+       "src/orphan.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/child.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "tools/probe.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "pkg/src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       ".crate/Cargo.toml",
+       ""
+      ],
+      [
+       ".crate/src/lib.rs",
+       "mod part;\n#[path = \"moved.rs\"]\nmod other;\n"
+      ],
+      [
+       ".crate/src/part.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       ".crate/src/moved.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "..up/Cargo.toml",
+       ""
+      ],
+      [
+       "..up/src/main.rs",
+       "mod part;\n"
+      ],
+      [
+       "..up/src/part.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": ".crate/src/part.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": ".crate/src/moved.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "..up/src/part.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    },
+    {
+     "label": "t1081 linked",
+     "tree": "repo",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/main.rs",
+       "fn main() {}\n"
+      ],
+      [
+       "src/orphan.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/child.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "tools/probe.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "pkg/src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       ".crate/Cargo.toml",
+       ""
+      ],
+      [
+       ".crate/src/lib.rs",
+       "mod part;\n#[path = \"moved.rs\"]\nmod other;\n"
+      ],
+      [
+       ".crate/src/part.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       ".crate/src/moved.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "..up/Cargo.toml",
+       ""
+      ],
+      [
+       "..up/src/main.rs",
+       "mod part;\n"
+      ],
+      [
+       "..up/src/part.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [
+      [
+       "src/mod.rs",
+       "<above>/repo-outside.rs"
+      ]
+     ],
+     "fifos": [],
+     "above": [
+      [
+       "repo-outside.rs",
+       "#[path = \"orphan.rs\"]\nmod far;\nmod child;\n"
+      ]
+     ],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/orphan.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/orphan.rs: no `mod orphan;` line in src/main.rs declares src/orphan.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/child.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/child.rs: no `mod child;` line in src/main.rs declares src/child.rs"
+      }
+     ]
+    },
+    {
+     "label": "t1081 outside",
+     "tree": "repo",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/main.rs",
+       "fn main() {}\n"
+      ],
+      [
+       "src/orphan.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/child.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "tools/probe.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "pkg/src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       ".crate/Cargo.toml",
+       ""
+      ],
+      [
+       ".crate/src/lib.rs",
+       "mod part;\n#[path = \"moved.rs\"]\nmod other;\n"
+      ],
+      [
+       ".crate/src/part.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       ".crate/src/moved.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "..up/Cargo.toml",
+       ""
+      ],
+      [
+       "..up/src/main.rs",
+       "mod part;\n"
+      ],
+      [
+       "..up/src/part.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/lib.rs",
+       "#[path = \"orphan.rs\"]\nmod hidden;\nmod child;\n"
+      ],
+      [
+       "tools/Cargo.toml",
+       ""
+      ],
+      [
+       "pkg/Cargo.toml",
+       ""
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [
+      "pkg/Cargo.toml",
+      "src/lib.rs",
+      "tools/Cargo.toml"
+     ],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/orphan.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/orphan.rs: no `mod orphan;` line in src/main.rs declares src/orphan.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/child.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source src/child.rs: no `mod child;` line in src/main.rs declares src/child.rs"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tools/probe.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source tools/probe.rs: no file above tools/probe.rs declares it, and it is no crate root"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "pkg/src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "source pkg/src/lib.rs: no file above pkg/src/lib.rs declares it, and it is no crate root"
+      }
+     ]
+    },
+    {
+     "label": "t1081 inside",
+     "tree": "repo",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/main.rs",
+       "fn main() {}\n"
+      ],
+      [
+       "src/orphan.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/child.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "tools/probe.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "pkg/src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       ".crate/Cargo.toml",
+       ""
+      ],
+      [
+       ".crate/src/lib.rs",
+       "mod part;\n#[path = \"moved.rs\"]\nmod other;\n"
+      ],
+      [
+       ".crate/src/part.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       ".crate/src/moved.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "..up/Cargo.toml",
+       ""
+      ],
+      [
+       "..up/src/main.rs",
+       "mod part;\n"
+      ],
+      [
+       "..up/src/part.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "src/lib.rs",
+       "#[path = \"orphan.rs\"]\nmod hidden;\nmod child;\n"
+      ],
+      [
+       "tools/Cargo.toml",
+       ""
+      ],
+      [
+       "pkg/Cargo.toml",
+       ""
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/orphan.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/child.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tools/probe.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "pkg/src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_source_that_is_neither_rust_nor_python_is_refused",
+   "trees": [
+    {
+     "label": "t1129",
+     "tree": "tree",
+     "files": [
+      [
+       "notes.md",
+       "class Producer\n"
+      ],
+      [
+       "tool.sh",
+       "fn producer\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "notes.md",
+        "symbol": "class Producer"
+       },
+       "problem": "source notes.md is neither Rust nor Python, the sources this check reads"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tool.sh",
+        "symbol": "fn producer"
+       },
+       "problem": "source tool.sh is neither Rust nor Python, the sources this check reads"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_rust_source_is_refused_when_the_lister_does_not_run",
+   "trees": [
+    {
+     "label": "t1188",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub struct Report {\n    pub held_units: u64,\n}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub held_units"
+       },
+       "unrun": true,
+       "upto": "did not run",
+       "problem": "source src/lib.rs: `cargo build --quiet --release --message-format=json-render-diagnostics --package source-anchors --target host-tuple` did not run: cargo"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub held_units"
+       },
+       "problem": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "an_over_limit_source_file_is_refused",
+   "trees": [
+    {
+     "label": "t1201",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "pub struct Report {\n    pub abandoned: bool,\n}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": 10,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub abandoned"
+       },
+       "problem": "source src/lib.rs PosixPath('<root>/src/lib.rs') exceeds 10 bytes"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "each_test_of_a_source_fires_alone_beside_a_source_that_resolves",
+   "trees": [
+    {
+     "label": "shapes",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       "[package]\nname = \"x\"\n"
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "tests/probe.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "scripts/tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "tests/probe.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "test-tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "tests/notes.md",
+       "fn producer\n"
+      ],
+      [
+       "bom.py",
+       "﻿def real():\n    pass\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [
+      "pipe.py",
+      "tests/pipe.rs"
+     ],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "tool.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": "#12",
+        "draft": "d"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published"
+         ],
+         "bound": [
+          "entries",
+          "words"
+         ]
+        }
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "abandoned"
+         ]
+        }
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "bound": [
+          "words"
+         ]
+        }
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "other",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "kind is not one of ('producer', 'campaign', 'ticket', 'handoff')"
+      },
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "kind is not one of ('producer', 'campaign', 'ticket', 'handoff')"
+      },
+      {
+       "source": {
+        "kind": 7
+       },
+       "problem": "kind is not one of ('producer', 'campaign', 'ticket', 'handoff')"
+      },
+      {
+       "source": [
+        "producer",
+        "src/lib.rs",
+        "pub fn real"
+       ],
+       "problem": "kind is not one of ('producer', 'campaign', 'ticket', 'handoff')"
+      },
+      {
+       "source": "producer",
+       "problem": "kind is not one of ('producer', 'campaign', 'ticket', 'handoff')"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real",
+        "draft": "d"
+       },
+       "problem": "a producer names other keys than a path and a symbol"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs"
+       },
+       "problem": "a producer names other keys than a path and a symbol"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "src/lib.rs"
+       },
+       "problem": "a campaign source names no computation or more than one anchor"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "owner": "#12"
+       },
+       "problem": "a campaign source names no computation or more than one anchor"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": ""
+       },
+       "problem": "a campaign source names no computation or more than one anchor"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": 7,
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "a campaign source names no computation or more than one anchor"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "draft": "d"
+       },
+       "problem": "a ticket source names no owner or no draft text"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": "#12",
+        "draft": ""
+       },
+       "problem": "a ticket source names no owner or no draft text"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": "",
+        "draft": "d"
+       },
+       "problem": "a ticket source names no owner or no draft text"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published"
+         ],
+         "bound": [
+          "entries",
+          "words"
+         ]
+        }
+       },
+       "problem": "a handoff source names no owner or no draft text"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": 12,
+        "draft": "d"
+       },
+       "problem": "a ticket source names no owner or no draft text"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": "12",
+        "draft": "d"
+       },
+       "problem": "a ticket source names other keys or an owner that is not a #number"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": "#0",
+        "draft": "d"
+       },
+       "problem": "a ticket source names other keys or an owner that is not a #number"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": "#12",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published"
+         ],
+         "bound": [
+          "entries",
+          "words"
+         ]
+        }
+       },
+       "problem": "a ticket source names other keys or an owner that is not a #number"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "labels": {
+         "state": [
+          "published"
+         ],
+         "bound": [
+          "entries",
+          "words"
+         ]
+        }
+       },
+       "problem": "a handoff source names no owner or no draft text"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U4",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published"
+         ],
+         "bound": [
+          "entries",
+          "words"
+         ]
+        }
+       },
+       "problem": "an unowned gap hands off to another owner than completion-plan U5 or without labels"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d"
+       },
+       "problem": "an unowned gap hands off to another owner than completion-plan U5 or without labels"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "drafted"
+         ]
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "phase": [
+          "published"
+         ]
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published",
+          "published"
+         ]
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": []
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {}
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": "published"
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": [
+         "state"
+        ]
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published",
+          1
+         ]
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "",
+        "symbol": "pub fn real"
+       },
+       "problem": "names no path and symbol"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": 7,
+        "symbol": "pub fn real"
+       },
+       "problem": "names no path and symbol"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": ""
+       },
+       "problem": "names no path and symbol"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "real"
+       },
+       "problem": "symbol 'real' is no declaration or enum variant"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real\n"
+       },
+       "problem": "symbol 'pub fn real\\n' is no declaration or enum variant"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/probe.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "producer tests/probe.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "tests/probe.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tool.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tool.py",
+        "symbol": "def ghost"
+       },
+       "problem": "tool.py declares no 'def ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "src/lib.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "tool.py",
+        "symbol": "def ghost"
+       },
+       "problem": "tool.py declares no 'def ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "gone.rs",
+        "symbol": "pub fn real"
+       },
+       "upto": "does not resolve",
+       "problem": "path gone.rs does not resolve: [Errno 2] No such file or directory: '<root>/gone.rs'"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "entries"
+         ]
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "completion-plan U5",
+        "draft": "d",
+        "labels": {
+         "bound": [
+          "published"
+         ]
+        }
+       },
+       "problem": "labels are not drawn from the closed label table {'state': ('published', 'abandoned'), 'bound': ('entries', 'words')}"
+      },
+      {
+       "source": {
+        "kind": "ticket",
+        "owner": "completion-plan U5",
+        "draft": "d"
+       },
+       "problem": "a ticket source names other keys or an owner that is not a #number"
+      },
+      {
+       "source": {
+        "kind": "handoff",
+        "owner": "#12",
+        "draft": "d",
+        "labels": {
+         "state": [
+          "published"
+         ],
+         "bound": [
+          "entries",
+          "words"
+         ]
+        }
+       },
+       "problem": "an unowned gap hands off to another owner than completion-plan U5 or without labels"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "scripts/tool.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/probe.py",
+        "symbol": "def real"
+       },
+       "problem": "producer tests/probe.py is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "test-tool.py",
+        "symbol": "def real"
+       },
+       "problem": "producer test-tool.py is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "pipe.py",
+        "symbol": "def real"
+       },
+       "problem": "source pipe.py PosixPath('<root>/pipe.py') is not a regular file"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "gone.rs",
+        "symbol": "real"
+       },
+       "problem": "symbol 'real' is no declaration or enum variant"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/notes.md",
+        "symbol": "fn producer"
+       },
+       "problem": "source tests/notes.md is neither Rust nor Python, the sources this check reads"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/pipe.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "producer tests/pipe.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "bom.py",
+        "symbol": "def real"
+       },
+       "problem": "source bom.py does not parse as Python: invalid non-printable character U+FEFF (<unknown>, line 1)"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_variant_is_found_among_variants_alone",
+   "trees": [
+    {
+     "label": "variants",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "pub struct Live;\npub struct Fields {\n    Held: u8,\n}\npub enum Kind {\n    Gone,\n}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "Gone"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "Live"
+       },
+       "problem": "src/lib.rs declares no 'Live' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "Held"
+       },
+       "problem": "src/lib.rs declares no 'Held' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub struct Live"
+       },
+       "problem": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_scoped_symbol_stands_for_each_visibility_of_its_row",
+   "trees": [
+    {
+     "label": "scopes",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "pub fn a() {}\npub(crate) fn b() {}\npub(super) fn c() {}\npub(in crate::x) fn d() {}\npub(self) fn e() {}\nfn g() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub(crate) fn a"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub(crate) fn b"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub(crate) fn c"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub(crate) fn d"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub(crate) fn e"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub(crate) fn g"
+       },
+       "problem": "src/lib.rs declares no 'pub(crate) fn g' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn b"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub(super) fn d"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "fn b"
+       },
+       "problem": "src/lib.rs declares no 'fn b' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "fn g"
+       },
+       "problem": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_gated_row_fails_a_producer_and_serves_a_campaign",
+   "trees": [
+    {
+     "label": "gated",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "#[cfg(test)]\npub fn probe() {}\npub fn real() {}\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn probe"
+       },
+       "problem": "src/lib.rs declares no 'pub fn probe' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "src/lib.rs",
+        "symbol": "pub fn probe"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "given_content_is_judged_in_the_given_target",
+   "trees": [
+    {
+     "label": "given",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "tool.py",
+       "def real():\n    pass\n"
+      ]
+     ],
+     "links": [],
+     "fifos": [],
+     "above": [],
+     "untracked": [],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn given"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn given() {}\n",
+        "target": "src/lib.rs"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn given() {}\n",
+        "target": "src/lib.rs"
+       },
+       "problem": "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "path": "missing.md",
+        "symbol": "pub fn given"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn given() {}\n",
+        "target": "src/lib.rs"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "path": "missing.md",
+        "symbol": "def given"
+       },
+       "resolve": {
+        "producer": false,
+        "content": "def given():\n    pass\n",
+        "target": "tool.py"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "path": "tool.py",
+        "symbol": "def real"
+       },
+       "resolve": {
+        "producer": false,
+        "content": "def given():\n    pass\n",
+        "target": "tool.py"
+       },
+       "problem": "tool.py declares no 'def real' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "path": "gone.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "",
+        "target": null
+       },
+       "upto": "does not resolve",
+       "problem": "path gone.rs does not resolve: [Errno 2] No such file or directory: '<root>/gone.rs'"
+      },
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "",
+        "target": null
+       },
+       "problem": "src/lib.rs declares no 'pub fn real' outside docstrings and test items"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "a_linked_or_untracked_source_resolves_by_its_target",
+   "trees": [
+    {
+     "label": "linked",
+     "tree": "tree",
+     "files": [
+      [
+       "Cargo.toml",
+       ""
+      ],
+      [
+       "src/lib.rs",
+       "#[cfg(test)]\nmod fixture;\npub fn real() {}\n"
+      ],
+      [
+       "src/fixture.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "tests/probe.rs",
+       "pub fn real() {}\n"
+      ],
+      [
+       "notes.md",
+       "fn producer\n"
+      ],
+      [
+       "tool.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "extra.py",
+       "def real():\n    pass\n"
+      ],
+      [
+       "extra.rs",
+       "pub fn real() {}\n"
+      ]
+     ],
+     "links": [
+      [
+       "alias.rs",
+       "<root>/src/lib.rs"
+      ],
+      [
+       "alias_notes.rs",
+       "<root>/notes.md"
+      ],
+      [
+       "linked.py",
+       "<root>/tool.py"
+      ],
+      [
+       "alias_probe.rs",
+       "<root>/tests/probe.rs"
+      ],
+      [
+       "alias_fixture.rs",
+       "<root>/src/fixture.rs"
+      ],
+      [
+       "tests/alias.rs",
+       "<root>/src/lib.rs"
+      ]
+     ],
+     "fifos": [],
+     "above": [],
+     "untracked": [
+      "extra.py",
+      "extra.rs"
+     ],
+     "limit": null,
+     "asks": [
+      {
+       "source": {
+        "kind": "producer",
+        "path": "alias.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "alias_notes.rs",
+        "symbol": "fn producer"
+       },
+       "problem": "source alias_notes.rs is neither Rust nor Python, the sources this check reads"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "linked.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "extra.py",
+        "symbol": "def real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "campaign",
+        "computation": "c",
+        "path": "extra.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "src/lib.rs",
+        "symbol": "pub fn ghost"
+       },
+       "problem": "src/lib.rs declares no 'pub fn ghost' outside docstrings and test items"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "alias_probe.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "producer alias_probe.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "alias_fixture.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": "producer alias_fixture.rs is test code"
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "tests/alias.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "kind": "producer",
+        "path": "extra.rs",
+        "symbol": "pub fn real"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn real() {}\n",
+        "target": "tests/probe.rs"
+       },
+       "problem": "producer src/lib.rs is test code"
+      },
+      {
+       "source": {
+        "path": "tests/probe.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn real() {}\n",
+        "target": "src/lib.rs"
+       },
+       "problem": null
+      },
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn real() {}\n",
+        "target": "src/fixture.rs"
+       },
+       "problem": "producer src/lib.rs is test code"
+      },
+      {
+       "source": {
+        "path": "src/lib.rs",
+        "symbol": "pub fn real"
+       },
+       "resolve": {
+        "producer": true,
+        "content": "pub fn real( {\n",
+        "target": "src/fixture.rs"
+       },
+       "problem": "source src/lib.rs: source-anchors: the source does not parse as Rust: cannot parse string into token stream"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "rows": {
+  "098bef289088929d9bbbc42516e10bf74020db2122174e6de7996adad107fc02": "production\titem\tmod part\nproduction\tpath\tmod part = checks_part.rs\n",
+  "0c45d9104f7e07b6045ec5d4d0fdc11db16c4165d15c67d063b5eeb8aced0626": "production\titem\tmod hidden\nproduction\tpath\tmod hidden = orphan.rs\nproduction\tmodule\tmod child\n",
+  "0fd54888f804cbed6bb8397f25cf607d13b48d5c1241bfb265410f89fbe0849d": "gated\tmodule\tmod fixture\nproduction\titem\tpub fn real\n",
+  "1ec13c5f236a9d14ca4d70c38630b86cab1dda1d982529f4382ba7cfc05a41ab": "production\titem\tpub fn real\n",
+  "2b6c7e5b3a79d145397de539f3ab00a2eb1253b14f6d2d734107dffd60855c19": "production\titem\tmod early\nproduction\tpath\tmod early = shared_part.rs\nproduction\titem\tmod lone\nproduction\tpath\tmod lone = lone_part.rs\n",
+  "33cfab5d51fa0b069e21728b1203097dfaad4c6d6057cb589f1bec717d93f6fd": "production\tmodule\tmod part\nproduction\titem\tmod other\nproduction\tpath\tmod other = moved.rs\n",
+  "35a84fe8aecb99a472d90dae76bd36127d2f5dc34435f4644f082c5654c2ee79": "gated\tmodule\tmod fixture\nproduction\tmodule\tpub mod live\nproduction\tmodule\tmod deep\nproduction\tmodule\tmod alt\nproduction\tmodule\tmod r#type\ngated\tmodule\tpub(crate) mod r#match\ngated\tmodule\tmod gated_tree\ngated\tmodule\tmod shared\nproduction\tmodule\tmod broken\ngated\tmodule\tmod support\nproduction\titem\tpub mod client\nproduction\titem\tpub mod support\n",
+  "5008cf22e8dd329f646e3ba99f7bdb8e6d3d255f038dcc43f5241cfb64452fbf": "gated\titem\tpub fn only_in_tests\ngated\titem\tfn helper\nproduction\titem\tpub struct Kept\ngated\tfield\tpub scratch\nproduction\tfield\tpub held\ngated\titem\tconst TABLE\nproduction\titem\tpub fn after\ngated\titem\tfn second_conjunct\ngated\titem\tfn last_conjunct\nproduction\titem\tfn production_only\nproduction\titem\tfn either\nproduction\titem\tpub fn real\n",
+  "536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4": "production\titem\tfn main\n",
+  "58fd4aab8dbffc148f23fa2fe52f61dac564ec817871a6de5505991eba06e218": "production\titem\tmod capture\nproduction\tpath\tmod capture = duties_capture.rs\nproduction\titem\tmod r#type\nproduction\tpath\tmod r#type = duties_raw.rs\nproduction\titem\tmod live\nproduction\tpath\tmod live = twice.rs\nproduction\titem\tmod escaped\nproduction\tpath\tmod escaped = escaped.rs\ngated\titem\tpub(crate) mod probe\ngated\tpath\tpub(crate) mod probe = duties_probe.rs\nproduction\titem\tmod shared\nproduction\tpath\tmod shared = shared_part.rs\nproduction\titem\tmod commented\nproduction\tpath\tmod commented = commented.rs\nproduction\titem\tmod spaced\nproduction\tpath\tmod spaced = spaced.rs\nproduction\titem\tmod deep\nproduction\tpath\tmod deep = sub/deep.rs\nproduction\titem\tconst NOTE\nproduction\titem\tmod inline\nproduction\titem\tmod inner\n",
+  "61e4e0e906ca2df929e6caf134373ba09cb249fcde44c1ad06fc2da0d4d45617": "production\titem\tpub struct Live\nproduction\titem\tpub struct Fields\nproduction\tfield\tHeld\nproduction\titem\tpub enum Kind\nproduction\tvariant\tGone\n",
+  "66914a36c11816a6c8c148acbe2d618d64167d1675e6944ba1ba18ecab3e70ed": "gated\titem\tpub fn probe\nproduction\titem\tpub fn real\n",
+  "8088bcdc5d770cd31c10d272361e3d8f60cc5b30d5dad5555f2387e5e4f99ea6": "gated\tmodule\tmod inner\nproduction\tmodule\tpub mod open\n",
+  "83f43717420eb882d2c7f4ecb7e1a28374388e0852f8910a6634dd235b5949fe": "production\titem\tmod late\nproduction\tpath\tmod late = shared_part.rs\n",
+  "8c83ef49a388e65c1ce0ac4d73a66d23c59ef6069c216939c5f4fc65a8c9ef97": "production\tmodule\tpub mod leaf\n",
+  "8f2d2b0731f942956ef2b67c2d79408acf692cc6af4ba4be8f1b2863ca4e929f": "production\titem\tpub struct Report\nproduction\tfield\tpub held_units\n",
+  "9a8afc3e9aa00ee9226e7cfa7aa3090aa386399c349a31e8c6c607b5a1b62ce7": "production\titem\tpub fn ghost\n",
+  "ac7f170ee6e4c7d2ac6d386575d98a5de89f3d1c774fe470acf0a288bc98ea8f": "production\titem\tmod b\nproduction\tpath\tmod b = ring_b.rs\n",
+  "aced8909bf1f22b435153d6a6742cd45d7bb49c7a1d2649c125eff2c0b9315fd": "production\titem\tpub fn a\nproduction\titem\tpub(crate) fn b\nproduction\titem\tpub(super) fn c\nproduction\titem\tpub(in crate::x) fn d\nproduction\titem\tpub(self) fn e\nproduction\titem\tfn g\n",
+  "b03364b81b1b72e64090fa9874a049021ad6fe17cdc7b134d9e4f6841dc3d7fd": "production\tmodule\tmod part\n",
+  "b3655bedcd7a1d0b969a6989e214a95400b0a29703d1a989b62278dc83abcba5": "gated\tmodule\tmod bin_only\nproduction\tmodule\tmod shared\n",
+  "c8957af3c515aad922d6e1e9c3afc064ae6a846fae3a5b2b365a580de0d296f1": "production\tmodule\tmod part\nproduction\titem\tpub fn real\n",
+  "d54af6cdaa0f58933f982223065a313523718fcc2010286f5c8d0d82e07f33b5": "production\titem\tmod a\nproduction\tpath\tmod a = ring_a.rs\nproduction\titem\tpub fn ghost\n",
+  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": "",
+  "e7c144bb71e3119afbced114aa7f33b36dc9eae772c1e7a5a8b5cf76d401f91f": "production\tmodule\tmod duties\ngated\tmodule\tmod checks\ngated\tmodule\tmod twice\nproduction\titem\tmod worker\nproduction\tpath\tmod worker = live.rs\nproduction\tmodule\tmod served\ngated\tpath\tmod served = worker_double.rs\nproduction\titem\tmod stay\nproduction\tpath\tmod stay = moved.rs\nproduction\titem\tmod here\nproduction\tpath\tmod here = ./dotted.rs\nproduction\titem\tmod back\nproduction\tpath\tmod back = sub/../turned.rs\nproduction\titem\tmod split\n",
+  "e9910ec10a9da7d69680ed656188754c4a117cbc43de4f5fd1ea9b766a11d106": "production\titem\tpub fn given\n",
+  "ec176de7ffaef9728186cc06ab6ff40e849b28b02e76d57ea391cfcaa7fdf54b": "production\titem\tpub struct Report\nproduction\tfield\tpub kept\nproduction\titem\tpub const DOC\ngated\titem\tmod tests\ngated\titem\tpub fn in_test_module\ngated\titem\tpub fn a_test\ngated\titem\tpub fn any_test\nproduction\titem\tpub fn outer\nproduction\titem\tpub enum Kind\nproduction\tvariant\tReal\nproduction\titem\tpub struct Output\nproduction\titem\tpub fn real\n",
+  "edffc5f785b0c8e79c65a73a6b11a57633eb8abb41f7fb12fa7f2ae0f6e8e016": "production\titem\tpub enum CaptureRefusal\nproduction\tvariant\tHeld\n",
+  "eebfc55f462421146b1d7a9426dbb2649bbc31c6d300f68ea9026d49958b8df3": "production\titem\tpub(super) fn moved\nproduction\titem\tpub(in crate::storage) fn placed\n",
+  "fb02a9fa9bcdf5f7b91250e617fa34f8a26418093ca2effee8bd5e02619e967c": "gated\tmodule\tpub(crate) mod child\n"
+ },
+ "refused": {
+  "4cdaacd6d768b4e5287e0f8721e23cb0750b60174ec355cd0e1391436ea3a269": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n",
+  "9ede0f6b6d7f5f01c5eb6721bb4cc1b20feeb70fa8c227e959cfa22e344e71f7": "source-anchors: the source does not parse as Rust: cannot parse string into token stream\n"
+ },
+ "declared": {
+  "073a34e6c85b5c47450c81032306e993074832cff7bc4654b688da51bb514f3a": "refused\ninvalid non-printable character U+FEFF (<unknown>, line 1)\n",
+  "0da1a100a33b2834f7da0ff8417191af7b9fc99da2c502ac41b26fd63cdc443d": "declared\ndef real\n",
+  "3cfe7932b3cb00f42366d4343676692f8c7ebd60b88edeedacbd234125adef42": "declared\ndef outer\nclass Judge\ndef real\ndef decide\n",
+  "7000b580816af4ade49ad1cacf2ad2e235432375d8313cbc70e3b3f11aeaf077": "declared\ndef real\n",
+  "77186eb4cc97a5c9c3579e09985bb3f4d2a7c83fef515d2fd3a110327918478e": "declared\ndef real\n",
+  "843414394a88c2302215da690c9e57ab67075222d10654aaec2ac3b36dbd8133": "declared\ndef given\n",
+  "8ad4a36fd1589fea0d75f32238011add8df0323b9b875be72988538b9aea27b6": "declared\ndef real\n",
+  "92cdd6711249ae6516b7d34fd435dff69366c62012cd6e0155e5c977e1a9cb89": "declared\ndef real\n",
+  "b0cd7ae47ab2af2d9b72b56a5462bd4b50e83a0c0246feb31849dc5b6a149e68": "refused\nEOF while scanning triple-quoted string literal (<unknown>, line 3)\n",
+  "be32daf0541777581057a521f4b337f6e0b480cdc615aed0aa7dbda602f5a723": "declared\ndef real\n"
+ }
+}

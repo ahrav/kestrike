@@ -131,14 +131,15 @@ impl Recorded {
             kind: self.kind,
             serial: self.serial.to_owned(),
             pci: self.pci,
+            sector_size: 1 << self.fields.lbads,
             capacity,
             ..binding(bdf)
         }
     }
 }
 
-/// The Identify pages and `NamespaceFacts` use the same sector count, and the controller page carries
-/// `live.serial`.
+/// The Identify namespace page and `NamespaceFacts` both use `2^lbads` bytes per logical block.
+/// `NamespaceFacts.sectors` counts complete logical blocks in `sectors * 512` bytes.
 fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
     let fields = Fields {
         serial: live.serial,
@@ -165,7 +166,12 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
             ),
         )
     };
-    let mut namespace_facts = NamespaceFacts { sectors, ..facts() };
+    let sector_size = 1 << fields.lbads;
+    let mut namespace_facts = NamespaceFacts {
+        sector_size,
+        sectors: sectors * 512 / u64::from(sector_size),
+        ..facts()
+    };
     if live.kind != DeviceKind::Ebs {
         namespace_facts.max_transfer = fields.limits.namespace_max;
         namespace_facts.boundary = fields.limits.boundary;
@@ -272,6 +278,8 @@ enum Absent {
     Nothing,
     Namespace,
     OtherNamespace,
+    BetweenActive,
+    NoActive,
     Controller,
     ControllerAndNamespace,
 }
@@ -431,6 +439,18 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                 SpdkAttachError::Identity(IdentityPart::Namespace),
             ),
             (
+                "inactive-id-between-active-ids",
+                *recorded,
+                Absent::BetweenActive,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
+                "no-active-namespace",
+                *recorded,
+                Absent::NoActive,
+                SpdkAttachError::Identity(IdentityPart::Namespace),
+            ),
+            (
                 "serial-and-model",
                 Recorded {
                     serial: other_serial,
@@ -490,20 +510,41 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
             SCRIPT.with_borrow_mut(|script| match absent {
                 Absent::Nothing => {}
                 Absent::Namespace => script.no_namespace = true,
-                Absent::OtherNamespace => script.namespace_id = Some(2),
+                Absent::OtherNamespace => script.active = Some(vec![2]),
+                Absent::BetweenActive => script.active = Some(vec![1, 3]),
+                Absent::NoActive => script.active = Some(Vec::new()),
                 Absent::Controller => script.controller = None,
                 Absent::ControllerAndNamespace => {
                     script.controller = None;
                     script.no_namespace = true;
                 }
             });
+            let (nsid, walk) = match absent {
+                Absent::OtherNamespace | Absent::NoActive => (1, Some(1)),
+                Absent::BetweenActive => (2, Some(2)),
+                _ => (1, None),
+            };
             let refused = configure_binding(
-                &recorded.binding(&bdf, 1 << 30),
+                &NvmeBinding {
+                    nsid,
+                    ..recorded.binding(&bdf, 1 << 30)
+                },
                 &mut registration,
                 CONFIG,
                 crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
             );
             let order = calls();
+            let walked = match (absent, walk) {
+                (Absent::Controller | Absent::ControllerAndNamespace, _) => {
+                    vec![Call::ControllerData]
+                }
+                (_, Some(steps)) => {
+                    let mut order = vec![Call::ControllerData, Call::Pci];
+                    order.resize(2 + steps, Call::ActiveNamespace);
+                    order
+                }
+                (_, None) => EARLY_DETACH[..4].to_vec(),
+            };
             let field = matches!(
                 error,
                 SpdkAttachError::Identity(
@@ -518,6 +559,7 @@ fn each_attach_refusal_detaches_the_controller_and_frees_its_address() {
                     .iter()
                     .any(|call| order.contains(call))
                 || (field && order.contains(&Call::NamespaceData))
+                || order != [&walked[..], &[Call::Detach]].concat()
                 || attached().contains(&bdf)
             {
                 wrong.push(format!(
@@ -736,6 +778,7 @@ fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_test
     nvme.kind = recorded.kind;
     nvme.serial = recorded.serial.into();
     nvme.pci = recorded.pci;
+    nvme.sector_size = 1 << recorded.fields.lbads;
     mappings.write(&setup.state.join("mappings")).unwrap();
     bind_driver(setup.host(), bdf, crate::bind::VFIO);
     setup
@@ -774,6 +817,11 @@ pub(crate) fn recorded_attach(
     }
     assert!(attached().remove(bdf));
     setup
+}
+
+/// `hook` runs on this thread's next scripted detach, before the script answers it.
+pub(crate) fn on_detach(hook: Box<dyn FnOnce()>) {
+    SCRIPT.with_borrow_mut(|script| script.detaching = Some(hook));
 }
 
 /// `unit` comes from the derived profile.
@@ -817,9 +865,10 @@ const NO_MECHANISM: SupplyVerdict = SupplyVerdict::Refused(SupplyRefusal::NoMech
 
 const SINGLE_REACH: SupplyVerdict = SupplyVerdict::Accepted(Mechanism::SingleReach);
 
-const EARLY_DETACH: [Call; 6] = [
+const EARLY_DETACH: [Call; 7] = [
     Call::ControllerData,
     Call::Pci,
+    Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceData,
     Call::NamespaceFacts,
@@ -854,13 +903,108 @@ fn unsupplied_record() -> DeviceAcceptance {
     )
 }
 
+struct Local {
+    name: &'static str,
+    recorded: Recorded,
+    registrants: u32,
+    report_bytes: u32,
+    ownership: OwnershipReading,
+    verdicts: [SupplyVerdict; 4],
+}
+
+fn local_cases() -> [Local; 7] {
+    let (nvme, cd02, hdd) = (RECORDED[1], RECORDED[2], RECORDED[3]);
+    let reads = |extended_host_id, reservations, share_fits| OwnershipReading {
+        extended_host_id,
+        reservations,
+        share_fits,
+    };
+    let (durable, atomic) = (ACCEPTED[0], ACCEPTED[1]);
+    let cached = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::VolatileWriteCache,
+    )));
+    [
+        Local {
+            name: "nvme cd01",
+            recorded: nvme,
+            registrants: 2048,
+            report_bytes: 131_200,
+            ownership: reads(false, false, false),
+            verdicts: [durable, NO_MECHANISM, SINGLE_REACH, NO_MECHANISM],
+        },
+        Local {
+            name: "nvme cd01 with one 4096-byte block",
+            recorded: Recorded {
+                fields: Fields {
+                    lbads: 12,
+                    ..NVME_CD01
+                },
+                ..nvme
+            },
+            registrants: 2048,
+            report_bytes: 131_200,
+            ownership: reads(false, false, false),
+            verdicts: [durable, atomic, SINGLE_REACH, NO_MECHANISM],
+        },
+        Local {
+            name: "hdd cd02",
+            recorded: cd02,
+            registrants: 2048,
+            report_bytes: 131_200,
+            ownership: reads(false, false, true),
+            verdicts: [cached, cached, SINGLE_REACH, NO_MECHANISM],
+        },
+        Local {
+            name: "hdd cd02 with a Report of the 262144-byte command cap",
+            recorded: cd02,
+            registrants: 4094,
+            report_bytes: 262_144,
+            ownership: reads(false, false, true),
+            verdicts: [cached, cached, SINGLE_REACH, NO_MECHANISM],
+        },
+        Local {
+            name: "hdd cd02 with a Report one row above the command cap",
+            recorded: cd02,
+            registrants: 4095,
+            report_bytes: 262_208,
+            ownership: reads(false, false, false),
+            verdicts: [cached, cached, SINGLE_REACH, NO_MECHANISM],
+        },
+        Local {
+            name: "hdd 8061",
+            recorded: hdd,
+            registrants: 2048,
+            report_bytes: 131_200,
+            ownership: reads(false, false, true),
+            verdicts: [durable, atomic, SINGLE_REACH, NO_MECHANISM],
+        },
+        Local {
+            name: "hdd 8061 with CTRATT bit 0 and ONCS bit 5",
+            recorded: Recorded {
+                fields: Fields {
+                    ctratt: 1,
+                    oncs: 1 << 5,
+                    ..HDD_8061
+                },
+                ..hdd
+            },
+            registrants: 2048,
+            report_bytes: 131_200,
+            ownership: reads(true, true, true),
+            verdicts: [durable, atomic, SINGLE_REACH, NO_MECHANISM],
+        },
+    ]
+}
+
 #[test]
 fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_and_the_qpair() {
     let mut wrong = Vec::new();
-    let entries = RECORDED.iter().enumerate().skip(1);
-    let each = |row| [(row, "fresh"), (row, "qualification"), (row, "restart")];
-    for (entry, ((index, recorded), name)) in entries.flat_map(each).enumerate() {
-        let bdf = format!("0000:ab:0{index}.{}", entry % 3);
+    let cases = local_cases();
+    let each = |case| [(case, "fresh"), (case, "qualification"), (case, "restart")];
+    let entries = cases.iter().enumerate().flat_map(each);
+    for (entry, ((index, case), name)) in entries.enumerate() {
+        let recorded = &case.recorded;
+        let bdf = format!("0000:ac:0{index}.{}", entry % 3);
         let setup = recorded_setup(recorded, &bdf);
         let authority = std::fs::read(setup.state.join("authority")).unwrap();
         let host = setup.host().clone();
@@ -869,8 +1013,8 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
         SCRIPT.take();
         script_recorded(&bdf, recorded, super::super::identify_fixture::SECTORS);
         assert!(attached().remove(&bdf));
-        let limits = crate::storage::ReservationLimits::new(2048, 2, 10, 10).unwrap();
-        let share_fits = limits.report_bytes() <= recorded.fields.limits.command;
+        let limits = crate::storage::ReservationLimits::new(case.registrants, 2, 10, 10).unwrap();
+        assert_eq!(limits.report_bytes(), case.report_bytes, "{}", case.name);
         let refused = match name {
             "fresh" => SpdkDisk::<Scripted>::attach(
                 &host,
@@ -904,18 +1048,15 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
             model: recorded.fields.model.to_owned(),
             pci: recorded.pci,
             nsid: 1,
-            sector_size: 512,
+            sector_size: 1 << recorded.fields.lbads,
             capacity: 64 << 30,
         };
+        let (cache, atomic, _) = readings(recorded, recorded.unit, case.ownership.share_fits);
         let unsupplied = match &refused {
             Err(SpdkAttachError::Unsupplied(record)) => {
                 record.kind() == recorded.kind
                     && *record.identity() == identity
-                    && holds(
-                        record,
-                        readings(recorded, recorded.unit, share_fits),
-                        local_verdicts(recorded),
-                    )
+                    && holds(record, (cache, atomic, case.ownership), case.verdicts)
             }
             _ => false,
         };
@@ -928,7 +1069,7 @@ fn unsupplied_ends_each_nvme_and_hdd_attach_at_the_record_before_get_features_an
         {
             wrong.push(format!(
                 "{} {name} {bdf}: {:?} {order:?}",
-                recorded.kind,
+                case.name,
                 refused.err()
             ));
         }
@@ -965,6 +1106,33 @@ fn a_record_without_a_table_row_or_against_the_volume_id_serial_rule_is_refused_
             Recorded {
                 pci: nvme.pci,
                 ..ebs
+            },
+            IdentityPart::Row,
+            vfio,
+        ),
+        (
+            "an ebs record whose nvme.pci differs from its row in the vendor alone",
+            Recorded {
+                pci: (0x144d, ebs.pci.1),
+                ..ebs
+            },
+            IdentityPart::Row,
+            vfio,
+        ),
+        (
+            "an nvme record whose nvme.pci differs from its row in the vendor alone",
+            Recorded {
+                pci: (0x144d, nvme.pci.1),
+                ..nvme
+            },
+            IdentityPart::Row,
+            vfio,
+        ),
+        (
+            "an nvme record whose nvme.pci differs from its row in the device alone",
+            Recorded {
+                pci: (nvme.pci.0, 0xcd00),
+                ..nvme
             },
             IdentityPart::Row,
             vfio,
@@ -1124,6 +1292,7 @@ fn an_ebs_attach_over_the_ebs_fixture_accepts_every_supply_in_the_baseline_call_
         [
             Call::ControllerData,
             Call::Pci,
+            Call::ActiveNamespace,
             Call::Namespace,
             Call::NamespaceData,
             Call::NamespaceFacts,
@@ -1173,6 +1342,63 @@ fn an_ebs_write_cache_refuses_s1_and_s2_as_derive_and_leaves_the_driver_attached
     assert!(calls().contains(&Call::AllocQpair), "the driver attached");
     assert!(attached().contains(bdf));
     stop(disk, registration);
+}
+
+#[test]
+fn an_undecodable_snapshot_reads_undecodable_in_the_record_of_each_kind_s_attach() {
+    let malformed = super::super::IdentifyMalformed::SectorSize(8);
+    let derive = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::Malformed(malformed),
+    )));
+    let undecodable = |record: &DeviceAcceptance, verdicts: [SupplyVerdict; 4]| {
+        *record.durable().reading() == Observation::Undecodable(malformed)
+            && *record.atomic().reading() == Observation::Undecodable(malformed)
+            && *record.ownership().reading() == Observation::Undecodable(malformed)
+            && *record.loss().reading() == LossReading::NothingAtAttach
+            && record.verdicts() == verdicts
+    };
+    let mut wrong = Vec::new();
+    for (index, recorded) in RECORDED.iter().enumerate() {
+        let bdf = format!("scripted:undecodable-{index}");
+        let live = Recorded {
+            fields: Fields {
+                lbads: 8,
+                ..recorded.fields
+            },
+            ..*recorded
+        };
+        SCRIPT.take();
+        script_recorded(&bdf, &live, 1 << 21);
+        SCRIPT.with_borrow_mut(|script| {
+            let facts = script.facts.as_mut().unwrap();
+            facts.sector_size = 512;
+            facts.sectors = 1 << 21;
+        });
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let outcome = configure_binding(
+            &recorded.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+        );
+        let order = calls();
+        match (recorded.kind, outcome) {
+            (DeviceKind::Ebs, Ok(disk)) => {
+                let accepted = [derive, derive, ACCEPTED[2], ACCEPTED[3]];
+                if !undecodable(disk.acceptance(), accepted) || !order.contains(&Call::AllocQpair) {
+                    wrong.push(format!("ebs: {:?} {order:?}", disk.acceptance()));
+                }
+                stop(disk, registration);
+            }
+            (DeviceKind::Nvme | DeviceKind::Hdd, Err(SpdkAttachError::Unsupplied(record)))
+                if undecodable(&record, [derive, derive, SINGLE_REACH, NO_MECHANISM])
+                    && order == EARLY_DETACH
+                    && !attached().contains(&bdf) => {}
+            (kind, other) => wrong.push(format!("{kind}: {:?} {order:?}", other.err())),
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]
@@ -1303,7 +1529,7 @@ fn a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme
             };
             let order = calls();
             let calls = match name {
-                "capture" => &[&EARLY_DETACH[..4], &[Call::Detach]].concat(),
+                "capture" => &[&EARLY_DETACH[..5], &[Call::Detach]].concat(),
                 _ => &EARLY_DETACH[..],
             };
             if !expected || order != calls || attached().contains(&bdf) {
@@ -1349,6 +1575,71 @@ fn attach_refuses_a_held_device_lock_before_connecting() {
     assert!(!attached().contains(bdf));
     assert!(calls().is_empty(), "no native call");
     drop(held);
+}
+
+#[test]
+fn an_inspection_refuses_a_file_that_differs_from_its_checked_read_before_the_driver_check() {
+    use crate::failover::admission::AdmissionError;
+    use crate::storage::Provenance;
+    let setup = crate::bind::authority_tests::Setup::new();
+    let bdf = "0000:ab:1f.6";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    let host = setup.host().clone();
+    bind_driver(&host, bdf, "nvme");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let mut inspected = |instance: &str, boot: &str, nvme: &NvmeBinding| {
+        SCRIPT.take();
+        let provenance = Provenance {
+            instance,
+            boot,
+            own: own(),
+        };
+        let refused = SpdkDisk::<Scripted>::inspect(
+            &host,
+            &setup.lock,
+            &mut registration,
+            CONFIG,
+            provenance,
+            nvme,
+            limits,
+        );
+        (refused.err(), calls(), attached().contains(bdf))
+    };
+    let (instance, boot) = (mappings.instance.as_str(), mappings.boot.as_str());
+    let nvme = mappings.nvme.as_ref().unwrap();
+    assert_eq!(
+        inspected(instance, boot, nvme),
+        (Some(SpdkAttachError::KernelBinding), vec![], false),
+        "the checked read reaches the driver check"
+    );
+    let renamed = NvmeBinding {
+        volume: "vol-0fedcba9876543210".into(),
+        ..nvme.clone()
+    };
+    for (name, instance, boot, nvme) in [
+        ("instance", "i-0fedcba9876543210", boot, nvme),
+        (
+            "boot",
+            instance,
+            "6f2a9a1c-0000-4000-8000-000000000002",
+            nvme,
+        ),
+        ("binding", instance, boot, &renamed),
+    ] {
+        assert_eq!(
+            inspected(instance, boot, nvme),
+            (
+                Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+                vec![],
+                false
+            ),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -1520,7 +1811,7 @@ fn teardown_after_a_refused_attach(
     .unwrap();
     let undone = registration.unregister(&watchdog).is_ok();
     let mut finalized = 0;
-    drop(env.finish_with(|| false, |_| finalized += 1));
+    drop(env.finish_with(&watchdog, |_| finalized += 1));
     (undone, finalized, attached().contains(bdf))
 }
 
@@ -1607,7 +1898,7 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let mut wrong = Vec::new();
-    for (ctratt, reservations) in [(true, false), (false, true), (true, true)] {
+    for (ctratt, reservations) in [(true, false), (false, true), (true, true), (false, false)] {
         let bdf = format!("scripted:s3-apart-{ctratt}-{reservations}");
         let live = Recorded {
             fields: Fields {
@@ -1658,13 +1949,211 @@ fn the_s3_reading_holds_ctratt_bit_0_and_oncs_bit_5_apart_on_nvme() {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+/// Both Identify pages are complete, but FLBAS selects format 1 when NLBAF permits only format 0.
+#[test]
+fn a_complete_identify_page_that_does_not_decode_reads_its_malformation_in_the_attach_record() {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let malformed = super::super::IdentifyMalformed::LbaFormat { index: 1, last: 0 };
+    let derive = SupplyVerdict::Refused(SupplyRefusal::Derive(DeriveRefusal::Ineligible(
+        ProfileRefusal::Malformed(malformed),
+    )));
+    let script = |bdf: &str, recorded: &Recorded| {
+        SCRIPT.take();
+        script_recorded(bdf, recorded, 1 << 21);
+        SCRIPT.with_borrow_mut(|script| {
+            let namespace = script.namespace_data.as_mut().unwrap();
+            let mut flbas = namespace.flbas;
+            flbas.set_format(1);
+            namespace.flbas = flbas;
+        });
+    };
+    let undecodable = |record: &DeviceAcceptance| {
+        *record.durable().reading() == Observation::Undecodable(malformed)
+            && *record.atomic().reading() == Observation::Undecodable(malformed)
+            && *record.ownership().reading() == Observation::Undecodable(malformed)
+            && *record.loss().reading() == LossReading::NothingAtAttach
+    };
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    for (index, recorded) in RECORDED.iter().enumerate().skip(1) {
+        let bdf = format!("scripted:undecodable-{index}");
+        script(&bdf, recorded);
+        let refused = configure_binding(
+            &recorded.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            limits,
+        )
+        .err();
+        let Some(SpdkAttachError::Unsupplied(record)) = &refused else {
+            panic!("{} on {:04x?}: {refused:?}", recorded.kind, recorded.pci);
+        };
+        assert!(undecodable(record), "{record:?}");
+        assert_eq!(
+            record.verdicts(),
+            [derive, derive, SINGLE_REACH, NO_MECHANISM],
+            "{} on {:04x?}",
+            recorded.kind,
+            recorded.pci
+        );
+        assert_eq!(calls(), EARLY_DETACH, "{}", recorded.kind);
+        assert!(!attached().contains(&bdf));
+    }
+    let bdf = "scripted:undecodable-ebs";
+    let ebs = RECORDED[0];
+    script(bdf, &ebs);
+    let disk = configure_binding(
+        &ebs.binding(bdf, 1 << 30),
+        &mut registration,
+        CONFIG,
+        limits,
+    )
+    .expect("a derive refusal leaves the ebs driver attached");
+    let record = disk.acceptance().clone();
+    assert!(undecodable(&record), "{record:?}");
+    assert_eq!(
+        record.verdicts(),
+        [derive, derive, ACCEPTED[2], ACCEPTED[3]]
+    );
+    assert!(calls().contains(&Call::AllocQpair), "the driver attached");
+    stop(disk, registration);
+}
+
+/// The scripted namespace takes 128 KiB commands and `CONFIG` asks for a depth of 8. A Report buffer of
+/// `64 * (registrants + 2)` bytes equals the 128 KiB limit at 2046 registrants.
+#[test]
+fn the_reservation_share_fits_up_to_one_command_below_the_depth_and_a_report_of_the_transfer_limit()
+{
+    let (ebs, nvme) = (RECORDED[0], RECORDED[1]);
+    let mut wrong = Vec::new();
+    for (registrants, commands, fits) in [
+        (2046, 7, true),
+        (2047, 7, false),
+        (2046, 8, false),
+        (1, 2, true),
+    ] {
+        let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+        let mut registration = registration_tests::ready(&env, &arena);
+        let limits = crate::storage::ReservationLimits::new(registrants, commands, 10, 10).unwrap();
+        let bdf = format!("scripted:share-bound-nvme-{registrants}-{commands}");
+        SCRIPT.take();
+        script_recorded(&bdf, &nvme, 1 << 21);
+        let refused = configure_binding(
+            &nvme.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            limits,
+        )
+        .err();
+        let read = match &refused {
+            Some(SpdkAttachError::Unsupplied(record)) => match record.ownership().reading() {
+                Observation::Read(reading) => Some(reading.share_fits),
+                Observation::Undecodable(_) => None,
+            },
+            _ => None,
+        };
+        if read != Some(fits) {
+            wrong.push(format!("nvme {registrants} {commands}: {refused:?}"));
+        }
+        let bdf = format!("scripted:share-bound-ebs-{registrants}-{commands}");
+        SCRIPT.take();
+        script_recorded(&bdf, &ebs, 1 << 21);
+        let attached = configure_binding(
+            &ebs.binding(&bdf, 1 << 30),
+            &mut registration,
+            CONFIG,
+            limits,
+        );
+        let read = match &attached {
+            Ok(disk) => match disk.acceptance().ownership().reading() {
+                Observation::Read(reading) => Ok(reading.share_fits),
+                Observation::Undecodable(_) => Ok(false),
+            },
+            Err(error) => Err(error.clone()),
+        };
+        let expected = match fits {
+            true => Ok(true),
+            false => Err(SpdkAttachError::ReservationLimits),
+        };
+        if read != expected {
+            wrong.push(format!("ebs {registrants} {commands}: {read:?}"));
+        }
+        if let Ok(disk) = attached {
+            stop(disk, registration);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+#[test]
+fn the_scripted_lookup_answers_a_handle_for_an_inactive_id_within_the_namespace_count() {
+    SCRIPT.take();
+    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![2, 4]));
+    let held = |nsid| {
+        // SAFETY: `Scripted` treats the dangling controller handle as opaque.
+        !unsafe {
+            <Scripted as super::native::Native>::namespace(NonNull::dangling().as_ptr(), nsid)
+        }
+        .is_null()
+    };
+    assert_eq!(
+        [0, 1, 2, 3, 4, 5].map(held),
+        [false, true, true, true, true, false],
+        "IDs 1 and 3 are inactive and within the count of 4"
+    );
+    SCRIPT.with_borrow_mut(|script| script.no_namespace = true);
+    assert_eq!([1, 2, 4].map(held), [false; 3]);
+}
+
+#[test]
+fn an_nvme_attach_walks_the_active_list_to_a_namespace_behind_two_others() {
+    let bdf = "scripted:nvme-namespace-4";
+    let nvme = RECORDED[1];
+    SCRIPT.take();
+    script_recorded(bdf, &nvme, 1 << 21);
+    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![1, 2, 4]));
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let refused = configure_binding(
+        &NvmeBinding {
+            nsid: 4,
+            ..nvme.binding(bdf, 1 << 30)
+        },
+        &mut registration,
+        CONFIG,
+        crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
+    )
+    .err();
+    let Some(SpdkAttachError::Unsupplied(record)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(record.identity().nsid, 4);
+    assert_eq!(
+        calls(),
+        [
+            Call::ControllerData,
+            Call::Pci,
+            Call::ActiveNamespace,
+            Call::ActiveNamespace,
+            Call::ActiveNamespace,
+            Call::Namespace,
+            Call::NamespaceData,
+            Call::NamespaceFacts,
+            Call::Detach,
+        ],
+        "one walk call for each of the IDs 1, 2 and 4, then the lookup"
+    );
+    assert_eq!(SCRIPT.with_borrow(|script| script.lookups.clone()), [4]);
+    assert!(!attached().contains(bdf));
+}
+
 #[test]
 fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
     let bdf = "scripted:ebs-namespace-2";
     let ebs = RECORDED[0];
     SCRIPT.take();
     script_recorded(bdf, &ebs, 1 << 21);
-    SCRIPT.with_borrow_mut(|script| script.namespace_id = Some(2));
+    SCRIPT.with_borrow_mut(|script| script.active = Some(vec![1, 2]));
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let disk = configure_binding(
@@ -1677,6 +2166,22 @@ fn an_ebs_attach_reads_its_namespace_and_record_at_the_recorded_namespace_id() {
         crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap(),
     )
     .unwrap();
+    assert_eq!(
+        calls()[..5],
+        [
+            Call::ControllerData,
+            Call::Pci,
+            Call::ActiveNamespace,
+            Call::ActiveNamespace,
+            Call::Namespace,
+        ],
+        "the walk reaches namespace 2 behind namespace 1, and the lookup follows it"
+    );
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.lookups.clone()),
+        [2],
+        "the lookup names the recorded namespace"
+    );
     assert_eq!(disk.acceptance().identity().nsid, 2);
     assert_eq!(disk.attach_facts().unwrap().identity.nsid, 2);
     assert_eq!(disk.attach_facts().unwrap().identify.raw().record().nsid, 2);
@@ -1689,99 +2194,117 @@ fn every_attach_refusal_writes_its_code_and_the_values_it_carries() {
     use crate::failover::admission::AdmissionError;
     let record = unsupplied_record();
     let cases = [
-        (SpdkAttachError::Config, "config".to_owned()),
+        (
+            SpdkAttachError::Config,
+            "SpdkAttachError::Config".to_owned(),
+        ),
         (
             SpdkAttachError::Authority(AdmissionError::Binding),
-            "authority error=Binding".to_owned(),
+            "SpdkAttachError::Authority error=Binding".to_owned(),
         ),
         (
             SpdkAttachError::ExtendedReportUnsupported,
-            "extended-report-unsupported".to_owned(),
+            "SpdkAttachError::ExtendedReportUnsupported".to_owned(),
         ),
         (
             SpdkAttachError::ReservationLimits,
-            "reservation-limits".to_owned(),
+            "SpdkAttachError::ReservationLimits".to_owned(),
         ),
-        (SpdkAttachError::Mappings, "mappings".to_owned()),
-        (SpdkAttachError::Stale, "stale".to_owned()),
+        (
+            SpdkAttachError::Mappings,
+            "SpdkAttachError::Mappings".to_owned(),
+        ),
+        (SpdkAttachError::Stale, "SpdkAttachError::Stale".to_owned()),
         (
             SpdkAttachError::AlreadyAttached,
-            "already-attached".to_owned(),
+            "SpdkAttachError::AlreadyAttached".to_owned(),
         ),
         (
             SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock),
-            "device-lock error=WouldBlock".to_owned(),
+            "SpdkAttachError::DeviceLock error=WouldBlock".to_owned(),
         ),
-        (SpdkAttachError::Connect, "connect".to_owned()),
+        (
+            SpdkAttachError::Connect,
+            "SpdkAttachError::Connect".to_owned(),
+        ),
         (
             SpdkAttachError::Identity(IdentityPart::Record),
-            "identity part=record".to_owned(),
+            "SpdkAttachError::Identity part=record".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Row),
-            "identity part=row".to_owned(),
+            "SpdkAttachError::Identity part=row".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::SerialRule),
-            "identity part=serial-rule".to_owned(),
+            "SpdkAttachError::Identity part=serial-rule".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Controller),
-            "identity part=controller".to_owned(),
+            "SpdkAttachError::Identity part=controller".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Namespace),
-            "identity part=namespace".to_owned(),
+            "SpdkAttachError::Identity part=namespace".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Serial {
                 read: Some("AWS 1".to_owned()),
             }),
-            "identity part=serial read=\"AWS 1\"".to_owned(),
+            "SpdkAttachError::Identity part=serial read=\"AWS 1\"".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Serial { read: None }),
-            "identity part=serial read=unreadable".to_owned(),
+            "SpdkAttachError::Identity part=serial read=unreadable".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Model {
                 read: Some(INSTANCE_MODEL.to_owned()),
             }),
-            format!("identity part=model read={INSTANCE_MODEL:?}"),
+            format!("SpdkAttachError::Identity part=model read={INSTANCE_MODEL:?}"),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Model { read: None }),
-            "identity part=model read=unreadable".to_owned(),
+            "SpdkAttachError::Identity part=model read=unreadable".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Pci {
                 read: Some((0x1d0f, 0xcd00)),
             }),
-            "identity part=pci read=1d0f:cd00".to_owned(),
+            "SpdkAttachError::Identity part=pci read=1d0f:cd00".to_owned(),
         ),
         (
             SpdkAttachError::Identity(IdentityPart::Pci { read: None }),
-            "identity part=pci read=unreadable".to_owned(),
+            "SpdkAttachError::Identity part=pci read=unreadable".to_owned(),
         ),
         (
             SpdkAttachError::Limits(LimitsError::SectorSize(3)),
-            "limits error=SectorSize(3)".to_owned(),
+            "SpdkAttachError::Limits error=SectorSize(3)".to_owned(),
         ),
-        (SpdkAttachError::Geometry, "geometry".to_owned()),
-        (SpdkAttachError::Capture, "capture".to_owned()),
-        (SpdkAttachError::Qpair, "qpair".to_owned()),
+        (
+            SpdkAttachError::Geometry,
+            "SpdkAttachError::Geometry".to_owned(),
+        ),
+        (
+            SpdkAttachError::Capture,
+            "SpdkAttachError::Capture".to_owned(),
+        ),
+        (SpdkAttachError::Qpair, "SpdkAttachError::Qpair".to_owned()),
         (
             SpdkAttachError::HostIdMismatch,
-            "host-id-mismatch".to_owned(),
+            "SpdkAttachError::HostIdMismatch".to_owned(),
         ),
         (
             SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Poll(-5)),
-            "host-id-unconfirmed failure=Poll(-5)".to_owned(),
+            "SpdkAttachError::HostIdUnconfirmed failure=Poll(-5)".to_owned(),
         ),
-        (SpdkAttachError::KernelBinding, "kernel-binding".to_owned()),
+        (
+            SpdkAttachError::KernelBinding,
+            "SpdkAttachError::KernelBinding".to_owned(),
+        ),
         (
             SpdkAttachError::Unsupplied(Box::new(record.clone())),
-            format!("unsupplied\n{record}"),
+            format!("SpdkAttachError::Unsupplied\n{record}"),
         ),
     ];
     for (error, text) in cases {
@@ -1811,7 +2334,7 @@ fn attach_refusal(setup: &crate::bind::authority_tests::Setup) -> Option<SpdkAtt
 
 #[test]
 fn spdk_attach_error_mappings() {
-    let bdf = "0000:ac:00.0";
+    let bdf = "0000:ae:00.0";
     let setup = recorded_attach(0, Live::Recorded, bdf);
     std::fs::remove_file(setup.state.join("mappings")).unwrap();
     assert_eq!(attach_refusal(&setup), Some(SpdkAttachError::Mappings));
@@ -1821,7 +2344,7 @@ fn spdk_attach_error_mappings() {
 
 #[test]
 fn spdk_attach_error_stale() {
-    let bdf = "0000:ac:00.1";
+    let bdf = "0000:ae:00.1";
     let setup = recorded_attach(0, Live::Recorded, bdf);
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.boot = "6f2a9a1c-0000-4000-8000-0000000000ff".to_owned();
@@ -1833,7 +2356,7 @@ fn spdk_attach_error_stale() {
 
 #[test]
 fn spdk_attach_error_connect() {
-    let bdf = "0000:ac:00.2";
+    let bdf = "0000:ae:00.2";
     let setup = recorded_attach(0, Live::Recorded, bdf);
     SCRIPT.with_borrow_mut(|script| script.controller = None);
     assert_eq!(attach_refusal(&setup), Some(SpdkAttachError::Connect));
@@ -1845,7 +2368,7 @@ fn spdk_attach_error_connect() {
 
 #[test]
 fn an_ebs_attach_issues_the_baseline_s_native_calls_in_their_order_with_the_persisted_host_id() {
-    let bdf = "0000:ac:01.0";
+    let bdf = "0000:ae:01.0";
     let setup = recorded_attach(0, Live::Recorded, bdf);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -1865,11 +2388,12 @@ fn an_ebs_attach_issues_the_baseline_s_native_calls_in_their_order_with_the_pers
     stop(disk, registration);
 }
 
-const EBS_ATTACH: [Call; 11] = [
+const EBS_ATTACH: [Call; 12] = [
     Call::ConnectOptions,
     Call::Connect,
     Call::ControllerData,
     Call::Pci,
+    Call::ActiveNamespace,
     Call::Namespace,
     Call::NamespaceData,
     Call::NamespaceFacts,

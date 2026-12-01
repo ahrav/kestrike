@@ -5424,7 +5424,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         Ok(()),
         "premise: the host under a stock mount table is admitted"
     );
-    let rows: [(&str, &'static str); 13] = [
+    let rows: [(&str, &'static str); 14] = [
         ("/sys/class/block/nvme1n1/dev", "dev"),
         ("/sys/block/nvme1n1", "partitions"),
         ("/proc/swaps", "swaps"),
@@ -5439,6 +5439,7 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         ("/sys/class/nvme/nvme1/dev", "devices"),
         ("/proc/loadavg", "processes"),
         ("/proc/uptime", "processes"),
+        ("/proc/stat", "processes"),
         ("/proc/sys/kernel/osrelease", "processes"),
         ("/proc/sys", "processes"),
     ];
@@ -6846,4 +6847,64 @@ fn a_parent_step_keeps_the_cover_of_the_directory_it_leaves() {
         assert_eq!(refused(&fixture, entry), expected, "{table:?}");
         assert!(!refused(&fixture, "example/result"));
     }
+}
+
+#[test]
+fn the_instance_and_boot_reads_refuse_a_file_one_byte_past_their_bound() {
+    let fixture = Fixture::new(512);
+    let (instance, boot) = fixture.host.instance_and_boot().unwrap();
+    for (file, first) in [
+        ("sys/devices/virtual/dmi/id/board_asset_tag", true),
+        ("proc/sys/kernel/random/boot_id", false),
+    ] {
+        fixture.file(file, &"i".repeat(4096));
+        let fits = fixture.host.instance_and_boot().unwrap();
+        assert_eq!(if first { fits.0 } else { fits.1 }, "i".repeat(4096));
+        fixture.file(file, &"i".repeat(4097));
+        assert_eq!(fixture.host.instance_and_boot(), None, "{file}");
+        fixture.file(file, if first { &instance } else { &boot });
+    }
+    assert_eq!(fixture.host.instance_and_boot(), Some((instance, boot)));
+}
+
+#[test]
+fn the_mount_table_read_refuses_a_file_one_byte_past_its_bound() {
+    let fixture = Fixture::new(512);
+    let table = fixture.host.mount_table().unwrap();
+    let mounts = fs::OpenOptions::new()
+        .write(true)
+        .open(fixture.host.proc.join("self/mounts"))
+        .unwrap();
+    mounts.set_len(super::host::MOUNT_TABLE_BYTES).unwrap();
+    let fits = fixture.host.mount_table().unwrap();
+    assert!(fits.starts_with(&table) && fits.len() == 64 << 20);
+    mounts.set_len(super::host::MOUNT_TABLE_BYTES + 1).unwrap();
+    let refused = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(
+        refused,
+        Err("the mount table exceeds 67108864 bytes".to_owned())
+    );
+    fs::remove_file(fixture.host.proc.join("self/mounts")).unwrap();
+    let absent = fixture
+        .host
+        .mount_table()
+        .map_err(|error| error.to_string());
+    assert_eq!(absent, Err("the mount table is unreadable".to_owned()));
+}
+
+#[test]
+fn the_walk_s_status_reads_refuse_a_file_one_byte_past_their_bound() {
+    let fixture = Fixture::new(512);
+    let limit = usize::try_from(super::host::STATUS_BYTES).unwrap();
+    let status = format!("Name:\ttest\nNStgid:\t{}\n{TRACER}", std::process::id());
+    let fits = format!("{status}{}", " ".repeat(limit - status.len()));
+    fixture.file("proc/self/status", &fits);
+    assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert!(fixture.host.opened(|_| true).is_some());
+    fixture.file("proc/self/status", &format!("{fits} "));
+    assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
+    assert_eq!(fixture.host.opened(|_| true), None);
 }

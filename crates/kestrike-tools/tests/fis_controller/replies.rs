@@ -281,7 +281,7 @@ fn an_experiment_id_no_argument_can_carry_is_no_reply_where_a_plain_id_s_limit_i
         let got = experiment(&mut plane, &wide, &mut record, &contract(), &id, None);
         if refused {
             assert!(
-                matches!(got, Err(Failure::Refused(_))),
+                matches!(got, Err(Failure::Overflow(_))),
                 "{point:#x}: {got:?}"
             );
             assert!(clock.sleeps().is_empty(), "{point:#x}");
@@ -441,7 +441,7 @@ fn an_experiment_poll_ends_on_a_signal_a_clock_error_or_a_limit_refusal() {
         &Text::from("EXP1"),
         None,
     );
-    assert!(matches!(got, Err(Failure::Refused(_))), "{got:?}");
+    assert!(matches!(got, Err(Failure::Overflow(_))), "{got:?}");
     assert!(plane.calls.log.is_empty() && clock.sleeps().is_empty());
 }
 

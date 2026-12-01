@@ -466,6 +466,12 @@ impl ServingAuthority {
         self.warm.take()
     }
 
+    /// The warm source a restart or takeover named, until the attach takes it.
+    #[cfg(test)]
+    pub(crate) fn warm(&self) -> Option<&super::warm::WarmSource> {
+        self.warm.as_deref()
+    }
+
     fn crossed(
         bounds: Bounds,
         clock: Box<dyn ServingClock>,

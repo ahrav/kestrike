@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 
 use spdk_sys as sys;
 
-use crate::bind::Host;
+use crate::bind::{Host, STATUS_BYTES};
 use crate::storage::{LinuxPlatform, Platform};
 
 /// DPDK's effective IOVA mode.
@@ -204,6 +204,12 @@ fn frame_address(entry: u64, va: usize, base_page: usize) -> Option<u64> {
         .checked_add((va % base_page) as u64)
 }
 
+/// When the status read exceeds `STATUS_BYTES`, `thread_status` returns an empty string and `lock_limit` retains the
+/// soft limit.
+fn thread_status(source: impl std::io::Read) -> String {
+    Host::bounded(source, STATUS_BYTES).unwrap_or_default()
+}
+
 /// The locked-memory ceiling VFIO enforces on a mapping thread with soft
 /// `RLIMIT_MEMLOCK` `soft` and `/proc` status `status`. The kernel lifts the
 /// ceiling when the thread holds `CAP_IPC_LOCK` effective in the initial user
@@ -284,7 +290,9 @@ impl DmaPort for NativeDma {
         } else {
             0
         };
-        let status = fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
+        let status = File::open("/proc/thread-self/status")
+            .map(thread_status)
+            .unwrap_or_default();
         // The initial user namespace has the fixed proc inode number 0xEFFFFFFD.
         let initial_user_ns =
             fs::metadata("/proc/thread-self/ns/user").is_ok_and(|ns| ns.ino() == 0xEFFF_FFFD);
@@ -663,6 +671,38 @@ mod tests {
         assert_eq!(lock_limit(8 << 20, &status(!(1 << 14)), true), 8 << 20);
         assert_eq!(lock_limit(8 << 20, "", true), 8 << 20);
         assert_eq!(lock_limit(8 << 20, "CapEff:\tnot-hex\n", true), 8 << 20);
+    }
+
+    #[test]
+    fn a_thread_status_with_65536_ten_digit_groups_ahead_of_capeff_reads_the_capability() {
+        let groups = vec!["4294967295"; 65536].join(" ");
+        let status = format!(
+            "Name:\tcache\nGroups:\t{groups} \nCapInh:\t0000000000000000\nCapEff:\t{:016x}\n",
+            1u64 << 14
+        );
+        assert!(status.len() > 720_896 && status.len() < 1 << 20);
+        assert_eq!(thread_status(status.as_bytes()), status);
+        assert_eq!(
+            lock_limit(8 << 20, &thread_status(status.as_bytes()), true),
+            u64::MAX
+        );
+    }
+
+    #[test]
+    fn a_thread_status_one_byte_past_its_bound_keeps_the_soft_limit() {
+        let status = status(1 << 14);
+        let fits = format!("{status}{}", " ".repeat((1 << 20) - status.len()));
+        assert_eq!(thread_status(fits.as_bytes()), fits);
+        assert_eq!(
+            lock_limit(8 << 20, &thread_status(fits.as_bytes()), true),
+            u64::MAX
+        );
+        let oversized = format!("{fits} ");
+        assert_eq!(thread_status(oversized.as_bytes()), "");
+        assert_eq!(
+            lock_limit(8 << 20, &thread_status(oversized.as_bytes()), true),
+            8 << 20
+        );
     }
 
     #[test]

@@ -904,6 +904,59 @@ pub(super) fn scheduled_controls_on(root: u64) {
     assert_eq!(judged(&report), Some(oracles::TAKEOVER_UNRECOVERED));
 }
 
+/// The Report the `DeviceAhead` plant logs after a refused incarnation carries that incarnation's pair, as each
+/// command its own device double logged does. s3's reservation table shows a foreign pair holding, so H3's restart
+/// issues its Report #1 and refuses; the plant then logs one more Report, and the tally by issuing pair counts both
+/// for H3's pair. An incarnation of s3's named standby that ends unread logs the plant's Report under the standby's
+/// pair, and the table holds an issuer for each logged command.
+#[test]
+fn the_report_logged_after_a_refused_incarnation_carries_the_incarnations_pair() {
+    use crate::failover::fresh::tests::registrant;
+    const AT: usize = hosts::FAULTED;
+    let config = Config::restart(1, Cell::Outage).hostile(Plant::DeviceAhead, 0);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    fleet.start_hosts();
+    let _inline = Inline::set();
+    let (member, pair) = (fleet.cells[AT].placement.owner, fleet.cells[AT].pair);
+    let foreign = fleet.cells[(AT + 1) % fleet.cells.len()].pair;
+    fleet.cells[AT].world.reservation.borrow_mut().entries =
+        vec![registrant(foreign, 1, true), registrant(pair, 2, false)];
+
+    let grounds = [Grounds::over(storage_shared(1, fleet.share_on(member)))];
+    let pools = [Pools::new(&grounds[0])];
+    let mut slots = Slots {
+        grounds: &grounds,
+        pools: &pools,
+        members: vec![member],
+        used: vec![false],
+    };
+    let mut live: Live<'_> = fleet.cells.iter().map(|_| None).collect();
+    let restarted = fleet.restart_by(&mut live, &mut slots, (AT, false, false), member);
+    assert!(matches!(restarted, Ok(super::volumes::Restarted::Held)));
+    assert_eq!(fleet.cells[AT].blockers, ["NotHolding"]);
+    assert!(fleet.planted, "the plant logged its Report");
+
+    let table = std::rc::Rc::clone(&fleet.cells[AT].world.reservation);
+    let logged = super::owners::commands_since(&table, 0);
+    assert_eq!(logged, ["report", "report"], "Report #1, then the plant's");
+    assert_eq!(table.borrow().reports_by(pair), 2);
+
+    let (standby, standby_pair) = (
+        fleet.cells[AT].placement.standby,
+        fleet.cells[AT].standby_pair,
+    );
+    assert_ne!(standby_pair, pair);
+    let start = fleet.restart_start((AT, standby), false);
+    let closed = fleet.restart_close(AT, start);
+    let unread = Ending::Unread {
+        store: StoreClass::Unavailable,
+    };
+    fleet.restart_end(AT, closed, unread);
+    assert_eq!(table.borrow().reports_by(standby_pair), 1);
+    assert_eq!(table.borrow().issuers, [pair, pair, standby_pair]);
+}
+
 #[test]
 fn each_restart_rule_fails_an_altered_report_and_each_witness_needs_its_event() {
     let texts = [
@@ -3485,11 +3538,12 @@ fn each_takeover_clause_fails_alone_and_each_takeover_witness_reads_unreached_wi
 
 /// On `large` root 6, under [`Kinds::ELEVEN`] and a restart with an unknown reply to the shard-record write of the
 /// first shard the host restarts, H1003's restart of shard 6 holds on its attempt bump (`RecoveryCheck::Bump`) after
-/// the bump committed, which leaves the record one attempt above the boot tenure's. The fleet runs no rerun of the
-/// held restart (`refused-reruns 0`); the zone's hosts read the moved record, so H1006, the shard's named standby,
-/// takes shard 6 over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5
-/// passes with every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no
-/// takeover commits, the record stays at the bumped attempt, and F5 fails the run at shard 6 by its name.
+/// the bump committed, which leaves the record one attempt above the boot tenure's. The draw names that restart of
+/// H1003, and H1003's report starts a held entry of shard 6. The fleet runs no rerun of the held restart
+/// (`refused-reruns 0`); the zone's hosts read the moved record, so H1006, the shard's named standby, takes shard 6
+/// over at the record's attempt: its tenure is one attempt above the bumped record, and fleet oracle F5 passes with
+/// every other oracle. Under [`Plant::UnreadBump`] the hosts keep the record they read before the bump, no takeover
+/// commits, the record stays at the bumped attempt, and F5 alone fails the run, at shard 6 by its name.
 #[test]
 #[ignore = "a drawn root of the held restart after an unknown bump reply; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_s_attempt() {
@@ -3510,6 +3564,14 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
             .collect()
     };
     let report = run(&config).expect("a run inside the limits");
+    // H1003 is member 2 of the layout.
+    let drawn = &report.cycles.kinds;
+    assert!(drawn.contains(&(Kind::RestartUnknown, 2)), "{drawn:?}");
+    let held = &report.hosts.held;
+    assert!(
+        (held.iter()).any(|&(_, host, shard)| (host, shard) == (1003, 6)),
+        "{held:?}"
+    );
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     assert_eq!(report.verdicts.settles, Verdict::Pass);
     assert_eq!(report.hosts.refused_reruns, 0);
@@ -3532,6 +3594,14 @@ fn a_restart_held_on_an_unknown_bump_is_taken_over_by_its_standby_at_the_record_
         "{}",
         planted.summary()
     );
+    // The plant breaks the settle rule alone: every other verdict the scenario judges passes, and none fails.
+    for (name, verdict) in planted.verdicts.named() {
+        match (name, planted.config.scenario.judges(name)) {
+            ("settle or blocker", _) => {}
+            (_, true) => assert_eq!(*verdict, Verdict::Pass, "{name}"),
+            (_, false) => assert_eq!(verdict.rule(), None, "{name}"),
+        }
+    }
     let shard = shard_6(&planted);
     assert_eq!(tenures(&shard), [(10, 1003)]);
     assert_eq!(shard.attempts, 6);
