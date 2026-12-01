@@ -2650,3 +2650,49 @@ fn the_rows_held_under_a_case_are_its_calls_in_order_and_nothing_else() {
     let skipped = rows(&["g/0", "g/2"]);
     assert_ne!(calls_held(&skipped, "g"), calls);
 }
+
+#[test]
+#[should_panic(expected = "a recorded key is no UTF-8 text: 'g/\\ud800'")]
+fn a_recorded_key_with_a_lone_surrogate_fails_the_rows_held() {
+    let mut rows = crate::json::Object::new();
+    rows.insert("g/0", Value::Null);
+    rows.insert(surrogate("g/"), Value::Null);
+    calls_held(&rows, "g");
+}
+
+/// One admitted repeat whose identity holds 100,000 characters of U+007F, which the sorted JSON line
+/// writes as six bytes each. `judge` asks the allocator for 3,000,124 bytes on this campaign; with the
+/// identity's sorted line made at the first admission it asks for 6,297,308, so the bound of 4,500,000
+/// fails where `judge` writes that line before a second admitted repeat needs it.
+#[test]
+fn one_admitted_repeat_leaves_its_identitys_sorted_line_unwritten() {
+    let mut c = Campaigns::new("one-admitted-repeat");
+    let document = filled();
+    let only = c.run(
+        1,
+        &edited(&document, |section| {
+            section.insert(
+                "toolchain",
+                object([("rustc", string(&"\u{7f}".repeat(100_000)))]),
+            );
+        }),
+    );
+    let campaign = Value::Object(campaign_of("CR-1", vec![only]));
+    let (receipt, bytes) = crate::heap::asked(|| {
+        super::judge(
+            &document,
+            &Text::from(DIGEST),
+            &campaign,
+            &stand_in,
+            None,
+            &Text::from("a".repeat(64)),
+        )
+    });
+    let receipt = receipt.expect("the campaign is judged");
+    assert!(missing(&receipt, 0).is_empty());
+    assert_eq!(
+        *at(&receipt, "identity.toolchain.rustc"),
+        string(&"\u{7f}".repeat(100_000))
+    );
+    assert!(bytes < 4_500_000, "judge asked for {bytes} bytes");
+}

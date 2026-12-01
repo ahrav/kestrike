@@ -374,10 +374,15 @@ pub(crate) fn manifest() -> Value {
     MANIFEST.clone()
 }
 
-/// `calls_held` is the key suffix of each row under `<name>/`, in the document's order.
+/// `calls_held` is the key suffix of each row under `<name>/`, in the document's order. It panics with
+/// the key's debug form at a key that is no UTF-8 text, under any prefix.
 pub(crate) fn calls_held<'a>(rows: &'a Object, name: &str) -> Vec<&'a str> {
     let prefix = format!("{name}/");
     rows.iter()
-        .filter_map(|(key, _)| key.to_str()?.strip_prefix(prefix.as_str()))
+        .filter_map(|(key, _)| {
+            key.to_str()
+                .unwrap_or_else(|| panic!("a recorded key is no UTF-8 text: {key:?}"))
+                .strip_prefix(prefix.as_str())
+        })
         .collect()
 }
