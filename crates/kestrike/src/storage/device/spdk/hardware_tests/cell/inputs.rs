@@ -9,7 +9,7 @@ use super::owner::Shape;
 use super::phases::Plan;
 use super::tape::Tape;
 use super::timed::Row;
-use crate::storage::EXTENT_PAYLOAD;
+use crate::storage::layout::ObjectGeometry;
 
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
@@ -181,6 +181,21 @@ pub(crate) struct Workload {
 fn integers(field: &Field<'_>, low: u64) -> Result<Vec<u64>, String> {
     let items = field.items()?;
     (items.iter().map(|item| item.integer(low, u64::MAX))).collect()
+}
+
+fn room(shape: &Shape) -> Result<(u64, Vec<u64>), String> {
+    let named = |error: String| format!("KESTRIKE_CELL_BYTES: {error}");
+    let (_, config, _) = shape.plan(false).map_err(named)?;
+    let payload = config.geometry().payload_units();
+    let offered = payload.saturating_sub(config.volume().reserve_units);
+    let record = config.record();
+    let charge = |class: &Class| {
+        let geometry = ObjectGeometry::new(class.staged() as u64, &record);
+        geometry.map(|geometry| geometry.total_units())
+    };
+    let charges = (shape.classes.iter().map(charge)).collect::<Option<Vec<_>>>();
+    let charges = charges.ok_or("classes: a record past the object limit");
+    Ok((offered, charges.map_err(|error| named(error.to_owned()))?))
 }
 
 impl Workload {
@@ -355,24 +370,17 @@ impl Workload {
     }
 
     pub(crate) fn held(&self, shape: &Shape) -> Result<(), String> {
-        let named = |error: String| format!("KESTRIKE_CELL_BYTES: {error}");
-        shape.prefix().map_err(named)?;
-        let held = shape.large_objects().map_err(named)?;
-        let records = self.object_bytes.iter().zip(&self.metadata_bytes);
-        let weighed = records
-            .zip(&self.weights)
-            .map(|((&body, &metadata), &weight)| {
-                let large = body.saturating_add(metadata) > EXTENT_PAYLOAD;
-                (u128::from(weight) * u128::from(large), u128::from(weight))
-            });
-        let (large, sum) = weighed.fold((0, 0), |(large, sum), (above, weight)| {
-            (large + above, sum + weight)
-        });
-        let share = u128::from(self.population_objects) * large;
-        let objects = share.checked_div(sum).unwrap_or(0);
-        match objects > u128::from(held) {
+        let (offered, charges) = room(shape)?;
+        let weighed = charges.iter().zip(&self.weights);
+        let least = (weighed.filter(|&(_, &weight)| weight > 0))
+            .map(|(&charge, _)| charge)
+            .min()
+            .expect("`parse` admits weights whose sum is above zero");
+        let need = u128::from(self.population_objects) * u128::from(least);
+        match need > u128::from(offered) {
             true => Err(format!(
-                "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: {objects} of its objects are above one extent, and a tenure holds {held}"
+                "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its {} objects charge at least {need} units, {least} each in the smallest class with a weight, and a tenure's payload offers {offered}",
+                self.population_objects
             )),
             false => Ok(()),
         }
@@ -463,7 +471,14 @@ impl Workload {
             keys,
             ..plan.shape.clone()
         };
-        self.held(&shape)?;
+        let (offered, charges) = room(&shape)?;
+        let charged = |row: &Row| u128::from(charges[row.request.class]);
+        let need: u128 = tape.load.iter().map(charged).sum();
+        if need > u128::from(offered) {
+            return Err(format!(
+                "the tape: its load rows charge {need} units, and a tenure's payload offers {offered}"
+            ));
+        }
         Ok(Plan {
             shape,
             ..plan.clone()

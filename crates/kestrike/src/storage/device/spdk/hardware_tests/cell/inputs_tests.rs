@@ -280,7 +280,7 @@ fn a_workload_whose_fills_in_flight_pass_the_staged_bound_is_refused_before_any_
 }
 
 #[test]
-fn a_workload_with_more_objects_above_one_extent_than_a_tenure_holds_is_refused() {
+fn a_workload_whose_load_charges_more_units_than_a_tenure_offers_is_refused() {
     let sized = |population: u64, weights: &str| {
         let text = changed(
             "\"population_objects\":8",
@@ -291,38 +291,61 @@ fn a_workload_with_more_objects_above_one_extent_than_a_tenure_holds_is_refused(
     let read = |population: u64, weights: &str| {
         let workload = Workload::parse(sized(population, weights).as_bytes()).unwrap();
         let plan = workload.plan("made-run-1", 1 << 26, u64::MAX).unwrap();
-        let held = plan.shape.large_objects().unwrap();
-        (workload.held(&plan.shape), held)
+        let offered = ((1 << 26) - plan.shape.prefix().unwrap()) / 4096 - 1;
+        (workload.held(&plan.shape), offered)
     };
-    let (few, held) = read(8, "[0,1]");
-    assert_eq!((few, held), (Ok(()), 9));
-    let over = |objects: u64, held: u64| {
+    let over = |population: u64, least: u64, offered: u64| {
         Err(format!(
-            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: {objects} of its objects are above one extent, and a tenure holds {held}"
+            "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its {population} objects charge at least {} units, {least} each in the smallest class with a weight, and a tenure's payload offers {offered}",
+            population * least
         ))
     };
-    let (most, held) = read(300, "[0,1]");
-    assert!((100..300).contains(&held), "{held}");
-    assert_eq!(most, over(300, held));
-    let (half, _) = read(300, "[1,1]");
-    assert_eq!(half, Ok(()));
-    let (half, held) = read(700, "[1,1]");
-    assert_eq!(half, over(350, held));
-    let (third, held) = read(1000, "[2,1]");
-    assert_eq!(third, over(333, held));
-    let (none, _) = read(3000, "[1,0]");
-    assert_eq!(none, Ok(()));
+    let (fitting, offered) = read(62, "[0,1]");
+    assert_eq!((fitting, offered, 62 * 261), (Ok(()), 16307, 16182));
+    let (most, offered) = read(63, "[0,1]");
+    assert_eq!((offered, 63 * 261), (16307, 16443));
+    assert_eq!(most, over(63, 261, offered));
+    let (mixed, offered) = read(700, "[1,1]");
+    assert_eq!((mixed, offered), (Ok(()), 16027));
+    let (small, offered) = read(6697, "[1,0]");
+    assert_eq!((small, offered, 6697 * 2), (Ok(()), 13395, 13394));
+    let (small, offered) = read(6698, "[1,0]");
+    assert_eq!((offered, 6698 * 2), (13395, 13396));
+    assert_eq!(small, over(6698, 2, offered));
 
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     let path = scratch.path().join("workload.json");
-    std::fs::write(&path, sized(4000, "[0,1]")).unwrap();
+    std::fs::write(&path, sized(1002, "[0,1]")).unwrap();
     assert_eq!(refusal(&whole, &[]), None);
-    std::fs::write(&path, sized(5000, "[0,1]")).unwrap();
-    let refused = refusal(&whole, &[]).unwrap();
-    let named = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: 5000 of its objects are above one extent, and a tenure holds 4";
-    assert!(refused.starts_with(named), "{refused}");
+    std::fs::write(&path, sized(1003, "[0,1]")).unwrap();
+    assert_eq!(Err(refusal(&whole, &[]).unwrap()), over(1003, 261, 261655));
+    std::fs::write(&path, sized(4000, "[0,1]")).unwrap();
+    assert_eq!(Err(refusal(&whole, &[]).unwrap()), over(4000, 261, 260339));
     assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn a_tape_whose_load_rows_charge_more_units_than_a_tenure_offers_is_refused() {
+    let mixed = changed("\"population_objects\":8", "\"population_objects\":100");
+    let mixed = mixed.replacen("\"weights\":[0,1]", "\"weights\":[1,1]", 1);
+    let workload = Workload::parse(mixed.as_bytes()).unwrap();
+    let plan = workload.plan("made-run-1", 1 << 26, u64::MAX).unwrap();
+    assert_eq!(workload.held(&plan.shape), Ok(()));
+    let offered = ((1 << 26) - plan.shape.prefix().unwrap()) / 4096 - 1;
+    assert_eq!(offered, 16291);
+    let loaded = |large: usize| {
+        let load: Vec<usize> = (0..100).map(|key| usize::from(key < large)).collect();
+        let hits: Vec<(u64, usize)> = (0..9).map(|key| (key, load[key as usize])).collect();
+        let saturation: Vec<(u64, usize)> = (0..100).map(|key| (key, load[key as usize])).collect();
+        workload.sized(&plan, &taped(&load, 3, &hits, &saturation))
+    };
+    assert_eq!(62 * 261 + 38 * 2, 16258);
+    assert_eq!(loaded(62), Ok(plan.clone()));
+    assert_eq!(63 * 261 + 37 * 2, 16517);
+    let refused = "the tape: its load rows charge 16517 units, and a tenure's payload offers 16291";
+    assert_eq!(loaded(63), Err(refused.to_owned()));
+    assert_eq!(loaded(0), Ok(plan.clone()));
 }
 
 #[test]
@@ -795,14 +818,18 @@ fn a_tape_of_single_extent_classes_whose_new_keys_fill_the_volume_is_refused() {
         "\"requests_per_second\":500",
         1,
     );
+    let heavy = Workload::parse(small.as_bytes()).unwrap();
+    let small = small.replacen("\"weights\":[0,1]", "\"weights\":[1,0]", 1);
     let workload = Workload::parse(small.as_bytes()).unwrap();
     let plan = workload.plan("made-run-1", 1 << 20, u64::MAX).unwrap();
     assert_eq!(plan.shape.large_objects(), Ok(0));
     assert_eq!(workload.held(&plan.shape), Ok(()));
-    let (load, saturation) = ([1; 8], [(7, 1); 8]);
+    let unheld = "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: its 8 objects charge at least 392 units, 49 each in the smallest class with a weight, and a tenure's payload offers 207";
+    assert_eq!(heavy.held(&plan.shape), Err(unheld.to_owned()));
+    let (load, saturation) = ([0; 8], [(7, 0); 8]);
     let opened = |new: u64| -> Vec<(u64, usize)> {
-        let hits = (0..1500 - new).map(|at| (at % 8, 1));
-        hits.chain((0..new).map(|at| (8 + at, 1))).collect()
+        let hits = (0..1500 - new).map(|at| (at % 8, 0));
+        hits.chain((0..new).map(|at| (8 + at, 0))).collect()
     };
     let fitting = workload.sized(&plan, &taped(&load, 500, &opened(200), &saturation));
     assert_eq!(fitting.unwrap().shape.keys, 208);
