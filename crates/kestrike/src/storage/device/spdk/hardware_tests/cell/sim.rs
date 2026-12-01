@@ -3,13 +3,13 @@
 use std::rc::Rc;
 
 use super::cap::Capped;
-use super::owner::{CellRig, Cut, Refused, variant};
+use super::owner::{BUFFER_BYTES, CellRig, Cut, Refused, variant};
 use crate::storage::device::sim::{
     Media, QuiesceMode, SimConfig, SimControl, SimDisk, media, sim_attached,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::session_at;
-use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, config_for, facts_for, step};
+use crate::storage::volume_fixture::{DEPTH, TICK, config_for, facts_for, step};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, EngineBudget, IO_UNIT, ReadEvent, ServingAuthority, Storage, Volume,
@@ -27,10 +27,12 @@ pub(crate) struct Sim<'a> {
     pub(crate) store_refuses: bool,
     pub(crate) halted: bool,
     pub(crate) quiesce: Option<QuiesceMode>,
+    pub(crate) contained: u32,
     /// `stop_driver` and `close` each add one.
     pub(crate) stops: u32,
     /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
     pub(crate) stop_refuses: bool,
+    pub(crate) stop_refused_at: Option<u32>,
 }
 
 impl<'a> Sim<'a> {
@@ -45,8 +47,10 @@ impl<'a> Sim<'a> {
             store_refuses: false,
             halted: false,
             quiesce: None,
+            contained: 0,
             stops: 0,
             stop_refuses: false,
+            stop_refused_at: None,
         }
     }
 
@@ -65,7 +69,7 @@ impl<'a> Sim<'a> {
             capacity,
             ..config_for(7)
         };
-        let facts = facts_for(capacity, BUFFER);
+        let facts = facts_for(capacity, BUFFER_BYTES);
         let (disk, control) = sim_attached(config, Rc::clone(&self.media), facts);
         control.set_halted(self.halted);
         if let Some(mode) = self.quiesce {
@@ -163,11 +167,16 @@ impl<'a> CellRig<'a> for Sim<'a> {
         }
     }
 
+    fn contain<T>(&mut self, held: T) {
+        self.contained += 1;
+        std::mem::forget(held);
+    }
+
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         drop(disk);
         self.control = None;
         self.stops += 1;
-        if self.stop_refuses {
+        if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
             return Err(Cut::new("stop-driver"));
         }
         Ok(())

@@ -1,4 +1,4 @@
-use super::device::{admitted_volume, arena, authorities, standing};
+use super::device::{admitted_volume, arena, authorities, same_namespace, standing};
 use super::owner::{Refused, Shape};
 use super::owner_tests::{Scratch, shape};
 use crate::bind::mappings_tests::sample;
@@ -29,15 +29,43 @@ fn the_rig_attaches_the_admitted_volume_of_this_boot_alone() {
     mappings.write(&path).unwrap();
     let lock = OwnerLock::acquire(scratch.path()).unwrap();
     let host = (mappings.instance.as_str(), mappings.boot.as_str());
-    let admitted = admitted_volume(&lock, host, "vol0123456789abcdef0");
-    assert_eq!(admitted.as_ref(), Ok(mappings.nvme.as_ref().unwrap()));
-    let replaced = admitted_volume(&lock, host, "vol0123456789abcdef1");
+    let held = mappings.nvme.as_ref().unwrap();
+    let admitted = admitted_volume(&lock, host, "vol0123456789abcdef0", Some(held));
+    assert_eq!(admitted.as_ref(), Ok(held));
+    let replaced = admitted_volume(&lock, host, "vol0123456789abcdef1", None);
     assert_eq!(replaced, Err(Refused::new("mappings-volume")));
+    let mut moved = held.clone();
+    moved.bdf = "0000:00:1e.0".to_owned();
+    let elsewhere = admitted_volume(&lock, host, "vol0123456789abcdef0", Some(&moved));
+    assert_eq!(elsewhere, Err(Refused::new("mappings-volume")));
+    let by_serial = admitted_volume(&lock, host, "vol0123456789abcdef0", None);
+    assert_eq!(by_serial.as_ref(), Ok(held));
+    let controller = crate::bind::Controller {
+        bdf: held.bdf.clone(),
+        namespace: "nvme1n1".to_owned(),
+        nsid: held.nsid,
+        sector_size: held.sector_size,
+        capacity: held.capacity,
+        kind: held.kind,
+        serial: held.serial.clone(),
+        pci: held.pci,
+    };
+    assert!(same_namespace(&controller, held));
+    let second = crate::bind::Controller {
+        nsid: held.nsid + 1,
+        ..controller.clone()
+    };
+    assert!(!same_namespace(&second, held));
+    let resized = crate::bind::Controller {
+        capacity: held.capacity + 4096,
+        ..controller
+    };
+    assert!(!same_namespace(&resized, held));
     let rebooted = (mappings.instance.as_str(), "another boot");
-    let stale = admitted_volume(&lock, rebooted, "vol0123456789abcdef0");
+    let stale = admitted_volume(&lock, rebooted, "vol0123456789abcdef0", None);
     assert_eq!(stale, Err(Refused::new("mappings")));
     std::fs::remove_file(&path).unwrap();
-    let absent = admitted_volume(&lock, host, "vol0123456789abcdef0");
+    let absent = admitted_volume(&lock, host, "vol0123456789abcdef0", None);
     assert_eq!(absent, Err(Refused::new("mappings")));
 }
 
@@ -55,6 +83,7 @@ fn a_refused_session_draw_and_a_refused_arena_are_values() {
         ..shape()
     };
     let refused = arena(&oversized, TestPlatform::heap(4096)).err();
-    assert_eq!(refused, Some(Refused::new("arena")));
+    let named = Refused::new("arena concurrency: the buffer pools");
+    assert_eq!(refused, Some(named));
     assert!(arena(&shape(), TestPlatform::heap(4096)).is_ok());
 }

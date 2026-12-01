@@ -9,6 +9,7 @@ use super::owner::Shape;
 use super::phases::Plan;
 use super::tape::Tape;
 use super::timed::Row;
+use crate::storage::EXTENT_PAYLOAD;
 
 pub(crate) const USAGE: &str = "\
 measure: one workload file against a bound EBS volume in five phases.
@@ -34,7 +35,7 @@ Required variables:
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path
   KESTRIKE_CELL_SEED         one of the workload's seeds
   KESTRIKE_CELL_COMMIT       the commit the executable was built from, 40 lowercase hexadecimal digits
-  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an absolute path
+  KESTRIKE_CELL_TOOLS        the kestrike-tools binary, an ELF executable, an absolute path
   KESTRIKE_CELL_TOP          the checkout the tools binary runs on, an absolute path
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other
@@ -213,6 +214,8 @@ const KIND_MAX_BYTES: usize = 32;
 const WEIGHT_SUM_MAX: u64 = 1 << 32;
 const VOLUME_GIB_LIMIT: u64 = 1 << 20;
 const MEASURE_ROWS_MAX: u64 = 1 << 25;
+const TAPE_ROW_BYTES: u64 = 64;
+const TAPE_HEAD_BYTES: u64 = 4096;
 
 #[derive(Debug)]
 pub(crate) struct Workload {
@@ -290,10 +293,8 @@ impl Workload {
             }
         };
         let metadata_bytes = per_class(&metadata)?;
-        let class_weights = per_class(&weights)?;
-        let sum: u128 = (class_weights.iter())
-            .map(|&weight| u128::from(weight))
-            .sum();
+        let weights_read = per_class(&weights)?;
+        let sum: u128 = weights_read.iter().map(|&weight| u128::from(weight)).sum();
         if sum == 0 || sum > u128::from(WEIGHT_SUM_MAX) {
             return Err(weights.refuse("do not sum to a value from 1 to 4294967296"));
         }
@@ -335,9 +336,10 @@ impl Workload {
         let refill_cap_s = refill_cap.integer(1, DURATION_MAX_S)?;
 
         let mut read_seeds: Vec<u64> = Vec::new();
+        let mut seen = HashSet::new();
         for item in seeds.items()? {
             let seed = item.integer(0, SEED_LIMIT - 1)?;
-            if read_seeds.contains(&seed) {
+            if !seen.insert(seed) {
                 return Err(item.refuse("repeats an earlier item"));
             }
             read_seeds.push(seed);
@@ -373,7 +375,7 @@ impl Workload {
             seeds: read_seeds,
             object_bytes,
             metadata_bytes,
-            weights: class_weights,
+            weights: weights_read,
             volume_gib,
             population_objects,
             concurrency: u32::try_from(concurrency_read).unwrap_or(CONCURRENCY_MAX),
@@ -399,6 +401,41 @@ impl Workload {
 
     pub(crate) fn weights(&self) -> &[u64] {
         &self.weights
+    }
+
+    pub(crate) fn tape_bytes(&self) -> u64 {
+        let open =
+            (self.requests_per_second).saturating_mul(self.steady_s.max(self.restart_span_s));
+        let rows = self
+            .population_objects
+            .saturating_mul(2)
+            .saturating_add(open);
+        rows.saturating_mul(TAPE_ROW_BYTES)
+            .saturating_add(TAPE_HEAD_BYTES)
+    }
+
+    pub(crate) fn held(&self, shape: &Shape) -> Result<(), String> {
+        let named = |error: String| format!("KESTRIKE_CELL_BYTES: {error}");
+        shape.prefix().map_err(named)?;
+        let held = shape.large_objects().map_err(named)?;
+        let records = self.object_bytes.iter().zip(&self.metadata_bytes);
+        let weighed = records
+            .zip(&self.weights)
+            .map(|((&body, &metadata), &weight)| {
+                let large = body.saturating_add(metadata) > EXTENT_PAYLOAD;
+                (u128::from(weight) * u128::from(large), u128::from(weight))
+            });
+        let (large, sum) = weighed.fold((0, 0), |(large, sum), (above, weight)| {
+            (large + above, sum + weight)
+        });
+        let share = u128::from(self.population_objects) * large;
+        let objects = share.checked_div(sum).unwrap_or(0);
+        match objects > u128::from(held) {
+            true => Err(format!(
+                "KESTRIKE_CELL_WORKLOAD: sizes.population_objects: {objects} of its objects are above one extent, and a tenure holds {held}"
+            )),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn volume_bytes(&self) -> u64 {
@@ -479,7 +516,7 @@ impl Workload {
             keys,
             ..plan.shape.clone()
         };
-        shape.layout()?;
+        self.held(&shape)?;
         Ok(Plan {
             shape,
             ..plan.clone()
