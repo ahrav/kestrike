@@ -317,7 +317,7 @@ pub enum Refusal {
     Samples(&'static str),
     Order(&'static str),
     Short(&'static str),
-    Partial(&'static str),
+    Partial(&'static str, &'static str, &'static str),
     Overrun(&'static str),
     Sync(&'static str),
     Counts(&'static str, u128, u128),
@@ -373,7 +373,7 @@ impl fmt::Display for Refusal {
                     "job {job}: job_runtime is below its configured seconds less 1 ms"
                 )
             }
-            Refusal::Partial(job) => write!(f, "job {job}: short_ios or drop_ios is above 0"),
+            Refusal::Partial(job, side, key) => write!(f, "job {job}: {side}.{key} is above 0"),
             Refusal::Overrun(job) => write!(f, "job {job}: runtime is above job_runtime plus 1 ms"),
             Refusal::Sync(job) => write!(
                 f,
@@ -555,10 +555,10 @@ pub fn judge(workload: &Workload, output: &[u8]) -> Result<Verdict, Refusal> {
     for job in &expected {
         for word in ["read", "write", "trim"] {
             let (members, path) = side(job.name, word)?;
-            let partial =
-                integer(members, "short_ios", &path)? + integer(members, "drop_ios", &path)?;
-            if partial != 0 {
-                return Err(Refusal::Partial(job.name));
+            for key in ["short_ios", "drop_ios"] {
+                if integer(members, key, &path)? != 0 {
+                    return Err(Refusal::Partial(job.name, word, key));
+                }
             }
             let moved =
                 integer(members, "total_ios", &path)? + integer(members, "io_bytes", &path)?;

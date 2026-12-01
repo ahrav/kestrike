@@ -1535,7 +1535,8 @@ fn a_side_that_reports_a_short_transfer_is_refused_in_every_job() {
         for side in ["read", "write", "trim"] {
             let short = member(OUTPUT, job, side, "short_ios", 1);
             assert_ne!(short, OUTPUT);
-            assert_eq!(refused(&short), Refusal::Partial(job), "{job} {side}");
+            let named = Refusal::Partial(job, side, "short_ios");
+            assert_eq!(refused(&short), named, "{job} {side}");
         }
     }
 }
@@ -2056,12 +2057,13 @@ fn a_side_that_reports_a_dropped_request_is_refused_in_every_job() {
         for side in ["read", "write", "trim"] {
             let dropped = member(OUTPUT, job, side, "drop_ios", 1);
             assert_ne!(dropped, OUTPUT);
-            assert_eq!(refused(&dropped), Refusal::Partial(job), "{job} {side}");
+            let named = Refusal::Partial(job, side, "drop_ios");
+            assert_eq!(refused(&dropped), named, "{job} {side}");
         }
     }
     assert_eq!(
-        Refusal::Partial("read").to_string(),
-        "job read: short_ios or drop_ios is above 0"
+        Refusal::Partial("read", "trim", "drop_ios").to_string(),
+        "job read: trim.drop_ios is above 0"
     );
 }
 
