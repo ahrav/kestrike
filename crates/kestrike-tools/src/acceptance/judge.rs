@@ -10,7 +10,7 @@
 //! wrong kind.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use super::record::{at, hashable, is, keys_are, mapping, word};
@@ -21,7 +21,7 @@ use crate::measurement_frame::{COMMIT, RecordKind, canonical, text as nonempty};
 use crate::python::{iterated, less, repr, same, truthy};
 use crate::text::{Text, text};
 
-/// The receipt uses `ENVELOPE` as its `envelope` member.
+/// The receipt's `envelope` member, `{"version": 1, "section": "acceptance"}`.
 pub static ENVELOPE: LazyLock<Value> = LazyLock::new(|| {
     let mut envelope = Object::new();
     envelope.insert("version", Value::Integer(Integer::from(1_u64)));
@@ -41,13 +41,16 @@ const INPUTS: &str = "inputs file";
 /// evidence in each citation of it, with that value as the one reason; [`identities`] names the
 /// entry by a truthy `missing` value and by its own members otherwise, and a `missing` value that
 /// is no text ends [`judge`] with a fault where the reopen claim joins it as a reason. A lane,
-/// package or comparison entry that is no object, like a truthy sizing entry that is no object,
-/// ends [`judge`] with a fault.
+/// package or comparison entry that is no object, `null` included, like a truthy sizing entry that
+/// is no object, ends [`judge`] with a fault.
 ///
 /// Each `Ok` value nests within [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: [`judge`]
 /// copies and digests it by recursion, once per level.
 pub trait Judges {
-    /// The credit of the lane of `job` and `module` whose evidence `evidence` names, at `revision`.
+    /// The credit of the lane of `job` and `module` whose evidence `evidence` names, at `revision`:
+    /// an object whose `receipt_sha256`, `judge_sha256`, `obligations` and `refusals`
+    /// [`lane_verdict`] reads, with `blocked` where the lane holds one. [`identities`] writes its
+    /// `credited`, `refusals`, `blocked`, `receipt_sha256` and `judge_sha256`.
     fn lane(
         &mut self,
         job: &Text,
@@ -98,6 +101,13 @@ fn a_text(value: &Value) -> Option<&Text> {
     }
 }
 
+fn string(value: &Value) -> Option<&Text> {
+    match value {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
 fn set_form(names: &[&str]) -> String {
     let written: Vec<String> = names.iter().map(|&name| Text::from(name).repr()).collect();
     format!("{{{}}}", written.join(", "))
@@ -111,9 +121,15 @@ fn fault(what: &str) -> Refusal {
     ))
 }
 
-/// `ordered` sorts `values` by insertion with [`less`], starting from input order, and faults
-/// where two values it compares do not order.
+/// `ordered` sorts `values` under [`less`] into the order an insertion sort from input order gives,
+/// and faults where two values it compares do not order.
 fn ordered(mut values: Vec<Value>, what: &str) -> Result<Vec<Value>, Refusal> {
+    if values.iter().all(|value| string(value).is_some()) {
+        // [`less`] orders two texts as [`Text`] does, so a stable sort of texts alone gives the
+        // insertion sort's order.
+        values.sort_by(|left, right| string(left).cmp(&string(right)));
+        return Ok(values);
+    }
     for next in 1..values.len() {
         let mut at = next;
         while at > 0 {
@@ -150,12 +166,20 @@ fn class_objects(classes: &Object) -> Result<Vec<(&Text, &Object)>, Refusal> {
 /// first occurrence under [`same`].
 fn packages(classes: &[(&Text, &Object)]) -> Result<Vec<Value>, Refusal> {
     let mut values: Vec<Value> = Vec::new();
+    let mut texts = BTreeSet::new();
     for (_, class) in classes {
         let value = class
             .get("package")
             .ok_or_else(|| fault("a class's package"))?;
         hashable(value, "a class's package")?;
-        if *value != Value::Null && !values.iter().any(|held| same(held, value)) {
+        // A text is the same only as an equal text, so `texts` tells texts apart and [`same`]
+        // compares the other values.
+        let first = match value {
+            Value::Null => false,
+            Value::String(name) => texts.insert(name),
+            _ => !values.iter().any(|held| same(held, value)),
+        };
+        if first {
             values.push(value.clone());
         }
     }
@@ -189,7 +213,7 @@ fn required<T>(found: Option<T>, message: impl FnOnce() -> Text) -> Result<T, Re
 fn paths<'v>(
     inputs: &'v Object,
     key: &str,
-    allowed: &[Value],
+    allowed: &BTreeSet<&Text>,
 ) -> Option<Vec<(&'v Text, &'v Text)>> {
     let value = match inputs.get(key) {
         None => return Some(Vec::new()),
@@ -198,9 +222,7 @@ fn paths<'v>(
     };
     let mut held = Vec::new();
     for (name, path) in value.iter() {
-        let among = allowed
-            .iter()
-            .any(|at| matches!(at, Value::String(at) if at == name));
+        let among = allowed.contains(name);
         held.push((name, a_text(path).filter(|_| among)?));
     }
     Some(held)
@@ -252,7 +274,7 @@ fn checked<'v>(inputs: &'v Value, record: &'v Object) -> Result<Checked<'v>, Ref
     let lanes = required(lanes, || {
         Text::from("a lane is not {job, module, evidence}")
     })?;
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     let distinct = lanes
         .iter()
         .all(|lane| seen.insert((lane.job, lane.module)));
@@ -264,7 +286,10 @@ fn checked<'v>(inputs: &'v Value, record: &'v Object) -> Result<Checked<'v>, Ref
     let (allowed_packages, allowed_classes) = (packages(&classes)?, framed(&classes)?);
     let named_paths = |key: &str, allowed: Vec<Value>| {
         let allowed = ordered(allowed, "the allowed names")?;
-        let found = paths(inputs, key, &allowed);
+        let found = {
+            let names: BTreeSet<&Text> = allowed.iter().filter_map(string).collect();
+            paths(inputs, key, &names)
+        };
         required(found, || {
             text!(
                 key,
@@ -361,7 +386,7 @@ fn missing(entry: &Object) -> Option<&Value> {
 /// `missing` lacks a `receipt` object containing `campaign_sha256`, or when a truthy sizing value
 /// is not an object.
 pub fn identities(evidence: &Evidence) -> Result<Object, Refusal> {
-    let mut standing = HashMap::new();
+    let mut standing = BTreeMap::new();
     for (place, lane) in evidence.lanes.iter().enumerate() {
         standing.insert((&lane.job, lane.module.as_ref()), place);
     }
@@ -574,7 +599,9 @@ fn closed(reopen: &Object, lanes: &[LaneEntry], catalog: &Object) -> Result<Vec<
 /// its `reopen` claim with `verdict` and `reasons`, the evidence's [`identities`], [`judge_class`]
 /// of each class in document order, `verdict`, which [`combine`] gives over the classes'
 /// verdicts, and `accepted`, which holds where that verdict is `pass` and no gate stands. The three
-/// digest members preserve the caller's values verbatim.
+/// digest members preserve the caller's values verbatim. `judge` meets the condition of
+/// [`judge_class`] that the record passes [`check`] against the same `ctx`, since its first step
+/// runs that check.
 ///
 /// The record, the context and each judge's `Ok` value nest within
 /// [`json::MAX_DEPTH`](crate::json::MAX_DEPTH) levels: `judge` copies and digests them by
@@ -612,7 +639,8 @@ fn copied(record: &Value, key: &str) -> Result<Value, Refusal> {
 }
 
 /// `receipt` builds the receipt of [`judge`] with `check` in place of [`check`] and `classes` in
-/// place of [`judge_class`].
+/// place of [`judge_class`]. A caller that passes another `check` takes on the condition of
+/// [`judge_class`] that the record passes [`check`] against `ctx`.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is one input of the receipt or one of the two rules a case replaces"
