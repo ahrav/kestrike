@@ -280,17 +280,17 @@ fn suffix_store(own: Suffix) -> Shared {
     restart_tests::store(shard, volume)
 }
 
-/// REFUSE-BEFORE-ACK on the fill and removal paths: a fill whose record the suffix refuses at its reserved end
-/// returns `History`, which followers see as object pressure, and publishes nothing, moves no membership word and
-/// leaves the log as it was; a removal the suffix refuses returns `History` and the entry still serves; an
-/// extension admits both. The refused fill's slot is retired with `ABANDONED`, the tables pass the
-/// conservation judge, and one service pass frees the slot.
 fn atomic(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
     let verdict = super::super::super::device::BlockWrite::Atomic;
     storage.set_block_write(verdict);
     storage
 }
 
+/// REFUSE-BEFORE-ACK on the fill and removal paths: a fill whose record the suffix refuses at its reserved end
+/// returns `History`, which followers see as object pressure, and publishes nothing, moves no membership word and
+/// leaves the log as it was; a removal the suffix refuses returns `History` and the entry still serves; an
+/// extension admits both. The refused fill's slot is retired with `ABANDONED`, the tables pass the
+/// conservation judge, and one service pass frees the slot.
 #[test]
 fn a_refused_append_refuses_the_fill_or_removal_before_acknowledgment_and_changes_nothing() {
     let storage = storage(1);
