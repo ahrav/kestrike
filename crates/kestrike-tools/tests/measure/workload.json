@@ -1,12 +1,17 @@
 {
   "kind": "made",
   "inputs": [
+    {"path": "crates/kestrike-tools/src/measure/bounds.rs", "sha256": "8888888888888888888888888888888888888888888888888888888888888888"},
+    {"path": "crates/kestrike-tools/src/measure/input.rs", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    {"path": "crates/kestrike-tools/src/measure/judge.rs", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
     {"path": "crates/kestrike-tools/src/measure/mod.rs", "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
     {"path": "crates/kestrike-tools/src/measure/reader.rs", "sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
     {"path": "crates/kestrike-tools/src/measure/samples.rs", "sha256": "7777777777777777777777777777777777777777777777777777777777777777"},
     {"path": "crates/kestrike-tools/src/measure/sha256.rs", "sha256": "3333333333333333333333333333333333333333333333333333333333333333"},
     {"path": "crates/kestrike-tools/src/measure/tape.rs", "sha256": "4444444444444444444444444444444444444444444444444444444444444444"},
+    {"path": "crates/kestrike-tools/src/measure/targets.rs", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
     {"path": "crates/kestrike-tools/src/measure/workload.rs", "sha256": "5555555555555555555555555555555555555555555555555555555555555555"},
+    {"path": "crates/kestrike-tools/src/tools/measure_judge.rs", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},
     {"path": "crates/kestrike-tools/src/tools/measure_tape.rs", "sha256": "6666666666666666666666666666666666666666666666666666666666666666"}
   ],
   "sizes": {
