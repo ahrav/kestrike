@@ -1308,7 +1308,18 @@ class Runbooks(unittest.TestCase):
                       "<!--\n### Hidden\n<b>\n-->\n", '\n<a id="more"></a>\n#### More\n\n',
                       '\n- <a name="more" ></a> A note.\n\n',
                       "Read `shard#<shard>` and ``a ` <b>`` of it.\n", "<!-- a note -->\n",
-                      "<!--\nnote <b>\n<i> --> the end\n", "```\na --> <b>\n```\n"):
+                      "<!--\nnote <b>\n<i> --> the end\n", "```\na --> <b>\n```\n",
+                      # A line the scan pairs no span on is outside the form for a `<` alone, and a run of
+                      # such lines ends at a blank line, at a fenced block and at a comment block.
+                      "A span `that\nwraps` holds no tag.\n", "A span `that\nwraps.\n\nRead `shard#<shard>` of it.\n",
+                      "A span `that\n```\nls\n```\nRead `shard#<shard>` of it.\n",
+                      "A span `that\n<!--\nnote\n-->\nRead `shard#<shard>` of it.\n",
+                      # Behind the last span of a line no span opens, so a link of another form there
+                      # leaves the line read.
+                      "Read `shard#<shard>` of it, as [the note][note] states.\n",
+                      # A link of another form stands ahead of no span behind the blank line that ends its
+                      # run of lines.
+                      "See [the note][note].\n\nRead `shard#<shard>` of it.\n"):
             with self.subTest(block):
                 shared = plain.format(block)
                 readme.write_text(shared)
@@ -1336,6 +1347,29 @@ class Runbooks(unittest.TestCase):
                       '<a id=target></a>\n## One', '<a id="target"></a\n>\n## One',
                       '<a id="one" title=\'a note\'></a>\n## One',
                       "- Note:\n  <!--\n\n## Target\n\nStep zero.\n\n-->", "  <!-- a note -->"):
+            with self.subTest(first):
+                shared = f"# Runbooks\n\n{first}\n\nStep one.\n\n## Target\n\nStep two.\n\n## Other\n\nRead it.\n"
+                self.assertFalse(rd.sectioned(shared))
+                unresolved(shared, "README.md#target", "target", form)
+        # A code span is one the scan pairs on one line (`rd.unspanned`). The page pairs a backtick with one on a
+        # later line of its paragraph, and opens a span behind a backslash that another backslash escapes. So
+        # where a line keeps a backtick outside the spans of its line, the page can show a tag with an `id` that
+        # the scan reads as code between two backticks, on that line or on a later one of its run of lines, and
+        # can show as code the anchor that leads such a line, which the scan counts.
+        for first in ('See `foo\nbar` <i id="target">x</i> `baz`',
+                      'See `foo\nbar\nbaz` <i id="target">x</i> `qux` and `quux',
+                      'See \\\\`a` <i id="target">x</i> `b`', 'See \\``a` <i id="target">x</i> `b`',
+                      'See `foo\n<a id="target"></a> bar` baz',
+                      # A backtick inside markup the page has begun to read opens no span there: a link's
+                      # destination, its title, the label of a reference link, the tag of the anchor that
+                      # leads the line, and a web address.
+                      'See [a](x`y) <i id="target">x</i> [b](z`w)', 'See [a](x "t`") <i id="target">x</i> `z',
+                      'See [a][x`y] <i id="target">x</i> [b][x`y]\n\n[x`y]: other.md',
+                      '<a id="a`b"></a> <i id="target">x</i> `c"></a>',
+                      'See https://a.example/`b <i id="target">x</i> `c',
+                      # The page reads a link's destination and its title on the line after the one that opens
+                      # the link too.
+                      'See [a](\nx`y) <i id="target">x</i> [b](z`w)', 'See [a](x\n"t`") <i id="target">x</i> `z'):
             with self.subTest(first):
                 shared = f"# Runbooks\n\n{first}\n\nStep one.\n\n## Target\n\nStep two.\n\n## Other\n\nRead it.\n"
                 self.assertFalse(rd.sectioned(shared))
@@ -2181,8 +2215,11 @@ class Runbooks(unittest.TestCase):
         # off the first column. Under other markup the page can show a class that the text spells another way.
         marked = lead + ("its text, holding what this check does not read in full (an HTML tag outside a code "
                          "span, a comment opener anywhere, a run of three backticks or tildes off the first column "
-                         "of a line, a link other than `[text](destination)` with a plain destination, or a "
-                         "character outside ASCII), asks of it before the first writable wave")
+                         "of a line, a link other than `[text](destination)` with a plain destination, a `<` or "
+                         "such a link on a line that keeps a backtick outside its code spans or opens one inside "
+                         "a link, a tag, a web address or a footnote's label, or after such a line, up to the next "
+                         "blank line or fenced block, or a character outside ASCII), asks of it before the first "
+                         "writable wave")
         for text in (b"- **Effect:** IRRE[](https://x/foo(and(bar)))VERSIBLE\n", b"Read <b>this</b> first.\n",
                      b'- **Effect:** IRRE[VERS](https://example.com "a title")IBLE\n',
                      b"- **Effect:** IRRE[VERS](https://example.com/a_(b))IBLE\n",
@@ -2214,7 +2251,32 @@ class Runbooks(unittest.TestCase):
                      # A comment opener is held inside a code span, as inside the fenced block above, and a run
                      # of three backticks or tildes off the first column inside either and in a sentence.
                      b"Write `<!--` first.\n", b"Run ```ls``` now.\n", b"Strike ~~~this~~~ out.\n",
-                     b"~~~\nprintf '```'\n~~~\n"):
+                     b"~~~\nprintf '```'\n~~~\n",
+                     # A code span is one the scan pairs on one line. The page pairs a backtick with one on a
+                     # later line of its paragraph, and opens a span behind a backslash that another backslash
+                     # escapes, so it can show as a tag what the scan reads as code between two backticks of a
+                     # line: here the tag that splits a class name. A line that keeps a backtick outside the
+                     # spans of its line is held with every `<` on it, a `<` ahead of that backtick too, and so
+                     # is each line after it in its run of lines: a span that wraps over one line end, one that
+                     # wraps over two and leaves the last line's backticks in pairs, and a span behind an
+                     # escaped backslash or an escaped backtick. A line that holds a form feed alone is no
+                     # blank line on the page and ends no run.
+                     b"See `foo\nbar` I<span></span>RREVERSIBLE `baz`\n",
+                     b"See `foo\nbar\nbaz` I<span></span>RREVERSIBLE `qux` and `quux\n",
+                     b"See \\\\`a` I<span></span>RREVERSIBLE `b`\n", b"See \\``a` I<span></span>RREVERSIBLE `b`\n",
+                     b"See `foo\n\x0c\nbar `<dir>` baz\n", b"Run `ls <dir>` now and `ls\n-l` then.\n",
+                     # The page takes a backtick into the markup it has begun to read, and pairs the others
+                     # without it: a link's destination, with a title behind it too, the tag of the anchor
+                     # that leads a line, and a web address, which runs to the next blank. The scan pairs
+                     # that backtick with the next one and reads as code the tag between them.
+                     b"See [a](x`y) I<span></span>RREVERSIBLE [b](z`w).\n",
+                     b'See [a](x`y "t") I<span></span>RREVERSIBLE `z).\n',
+                     b'<a id="a`b"></a> I<span></span>RREVERSIBLE `c"></a>\n',
+                     b"See https://a.example/`b I<span></span>RREVERSIBLE https://a.example/`c.\n",
+                     b"See www.a.example/`b I<span></span>RREVERSIBLE `c.\n",
+                     # The page reads the label of a footnote's definition ahead of the line's text, a
+                     # backtick in it too, and shows the text behind the label with the footnotes.
+                     b"See [^a`b].\n\n[^a`b]: `c` I<span></span>RREVERSIBLE `d\n"):
             with self.subTest(text):
                 body = title + header() + rest + b"\n" + text
                 self.assertEqual(rung_reasons(body), [marked])
@@ -2227,7 +2289,22 @@ class Runbooks(unittest.TestCase):
                      # A quote marker joins words and no two letters of one.
                      b"IRRE>VERSIBLE and HIGH-BLA>ST-RADIUS name no class.\n",
                      # A `>` inside a line is text the page shows, alone or as the head of an arrow.
-                     b"HIGH > BLAST RADIUS and high -> blast > radius name no class.\n"):
+                     b"HIGH > BLAST RADIUS and high -> blast > radius name no class.\n",
+                     # A line the scan pairs no span on is held for a `<` or a link of another form alone, and
+                     # a run of such lines ends at a blank line, of spaces and tabs too, and at a fenced block,
+                     # where the page's paragraph has ended.
+                     b"Run `ls\n-l` now, then [the note](other.md).\n", b"See `foo\nbar\n\nRun `ls <dir>` now.\n",
+                     b"See `foo\nbar\n \t\nRun `ls <dir>` now.\n", b"See `foo\n```\nls\n```\nRun `ls <dir>` now.\n",
+                     # A span opens behind a link its line has closed and behind an address a blank has
+                     # ended, and a span that holds the opening of a link is code on the page too.
+                     b"See [the note](other.md) and run `ls <dir>` now.\n",
+                     b"See https://example.com/a and run `ls <dir>` now.\n",
+                     b"Write `[a](b` and `c) <dir>` so.\n",
+                     # A span opens behind a footnote's label that its bracket has closed.
+                     b"A note[^1] and run `ls <dir>` now.\n",
+                     # The scan models no table: the page ends a cell at a pipe inside a span, so the tag of
+                     # this row is live there, and the scan reads the span whole.
+                     b"| a | b |\n| --- | --- |\n| x ` y | <b>z</b> | v ` w |\n"):
             with self.subTest(text):
                 self.assertEqual(rung_reasons(title + header() + rest + b"\n" + text), [])
         # Each character begins at most one form of markup, so a long run of it after the letters of a class name
@@ -2380,7 +2457,11 @@ class Runbooks(unittest.TestCase):
                      f"{head}| `{alarm}` | page | x | y | [repair](x\\) |\n\n[repair]: {name}\n",
                      f'{head}| `{alarm}` | page | x | y | [repair](x "t\\") |\n\n[repair]: {name}\n',
                      f"The alarm `{alarm}` opens [the procedure](\n{name}).\n",
-                     f"{head}{line}\nSee the caf\u00e9 note.\n", f"{head}{line}\nSee <b>this</b> first.\n"):
+                     f"{head}{line}\nSee the caf\u00e9 note.\n", f"{head}{line}\nSee <b>this</b> first.\n",
+                     # A tag the scan reads as code between two backticks of a line is live on the page where
+                     # a span wraps onto that line, or onto an earlier line of its run of lines.
+                     f"{head}{line}\nSee `foo\nbar` <b>this</b> `baz`.\n",
+                     f"{head}{line}\nSee `foo\nbar\nbaz` <b>this</b> `qux` and `quux\n"):
             with self.subTest(text):
                 self.assertEqual(through(text), [SLUG, "RB-other"])
         both = f"| `{alarm}` | page | x | y | [Open][repair] |\n\n[repair]: {name}\n\nSee also [RB-other](other.md).\n"
@@ -2990,7 +3071,22 @@ class Runbooks(unittest.TestCase):
                      b"See scripts/hit-gate.[p](\nx)y.\n", b"See scripts/hit-gate.p[y][\nref].\n",
                      b'See [the reader](scripts/hit-gate.py "The reader").\n',
                      b"See ![x](a.png) and scripts/hit-gate.py.\n",
-                     "See scripts/hit-gate.py \u2014 the reader.\n".encode(), b"<!-- scripts/hit-gate.py -->\n"):
+                     "See scripts/hit-gate.py \u2014 the reader.\n".encode(), b"<!-- scripts/hit-gate.py -->\n",
+                     # A link's destination resolves without the tab and the line feed inside it, so a name
+                     # that one of them splits, or a form feed, as written or as a character reference, is a
+                     # name on its line, in a tag's `href` and in an inline link.
+                     b'See <a href="../../../scripts/hit-gate.p&#9;y">the reader</a>.\n',
+                     b'See <a href="../../../scripts/hit-gate.p&Tab;y">the reader</a>.\n',
+                     b'See <a href="../../../scripts/hit-gate.p\ty">the reader</a>.\n',
+                     b'See <a href="../../../scripts/hit-gate.p&#10;y">the reader</a>.\n',
+                     b'See <a href="../../../scripts/hit-gate.p&NewLine;y">the reader</a>.\n',
+                     b'See <a href="../../../scripts/hit-gate.p&#12;y">the reader</a>.\n',
+                     b'See <a href="../../../scripts/hit-gate.p\x0cy">the reader</a>.\n',
+                     b"See [the reader](../../../scripts/hit-gate.p&#9;y).\n",
+                     b"See [the reader](../../../scripts/hit-gate.&#10;rs).\n",
+                     # The reading that keeps a line feed still counts: with the line feed dropped the quoted
+                     # value closes, and the tag takes the name out with it.
+                     b'See <a title="&#10;scripts/hit-gate.p<i>y">the reader</a>.\n'):
             with self.subTest(text):
                 for actions in ((one,), (one, reader)):
                     self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
@@ -3107,6 +3203,60 @@ class Runbooks(unittest.TestCase):
                 for actions in ((one,), (one, reader)):
                     self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
                                 f"(line {self.body.count(bytes([10])) + line})", cited(text, *actions))
+        # A line that names a source file is read only where the scan pairs its code spans as the page does
+        # (`rd.unspanned`). Where a line keeps a backtick outside the spans of its line (a span that wraps, a
+        # span behind an escaped backslash or an escaped backtick), the page can show as text what the scan
+        # reads as code between two backticks of that line or of a later one in its run of lines: a name that
+        # a tag splits, and a link to a file git does not track. A `<` on such a line also leaves no line of
+        # the text fenced, since the tag may be live on the page.
+        for text, line in ((b"See `foo\nbar` scripts/hit-<b>gate</b>.py `baz`\n", 2),
+                           (b"See `foo\nbar\nbaz` scripts/hit-<b>gate</b>.py `qux` and `quux\n", 3),
+                           (b"See \\\\`a` scripts/hit-<b>gate</b>.py `b`\n", 1),
+                           (b"See \\``a` scripts/hit-<b>gate</b>.py `b`\n", 1),
+                           (b"See `foo\nbar` [the reader](../../../scripts/hit-gates.py) `baz`\n", 2),
+                           (b"See `foo\nbar` <b>x</b> `baz`\n" + fenced, 4),
+                           # A backtick inside a link's destination or a web address opens no span on the
+                           # page, which shows the name and the link behind it.
+                           (b"See [a](x`y) scripts/hit-<b>gate</b>.py [b](z`w)\n", 1),
+                           (b"See [a](x`y) [the reader](../../../scripts/hit-gates.py) [b](z`w)\n", 1),
+                           (b"See https://a.example/`b scripts/hit-<b>gate</b>.py `c\n", 1),
+                           (b'See [a](x\n"t`") scripts/hit-<b>gate</b>.py `z\n', 2),
+                           # A backtick inside the label of a footnote's definition opens no span either.
+                           (b"See [^a`b].\n\n[^a`b]: `c` scripts/hit-<b>gate</b>.py `d\n", 3),
+                           # The tag that opens a raw HTML block stands ahead of the spans of its run.
+                           (b"<div>\nSee `scripts/hit-<b>gate</b>.py`.\n</div>\n", 2)):
+            with self.subTest(text):
+                for actions in ((one,), (one, reader)):
+                    self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
+                                f"(line {self.body.count(bytes([10])) + line})", cited(text, *actions))
+        # A line that names no source file is not read, so a span that wraps asks for nothing, and a run of
+        # lines the scan pairs no span on ends at a blank line and at a fenced block, whose lines stay code.
+        self.assertEqual(self.check(cited(b"A span `that\nwraps` names no file.\n"))["runbooks"], {SLUG: "DRAFT"})
+        for text in (b"A span `that\nwraps.\n\nSee scripts/hit-gate.py.\n", b"A span `that\n" + fenced):
+            with self.subTest(text):
+                self.refuse(loose(gate_py), cited(text))
+                self.assertEqual(self.check(cited(text, one, reader))["runbooks"], {SLUG: "DRAFT"})
+        # Where no line of a text counts as fenced, a line that a fence run leads ends a run of lines: three
+        # backticks or tildes behind at most three spaces, the backticks with no backtick behind them on the
+        # line. The page reads such a line as a fence or, inside a raw HTML block, as text, and pairs none of its
+        # backticks with one of another line. A run with a backtick behind it, and a run behind four spaces
+        # under a line of text, are text of that paragraph, and a span that wraps runs on through them.
+        self.refuse(loose(gate_py), cited(b"<pre>\nA span `that\n~~~\n</pre>\nSee scripts/hit-*gate*.py.\n"))
+        for text, line in ((b"```a` b\nc` scripts/hit-<b>gate</b>.py `d` e `f\n", 2),
+                           (b"A span `that\n    ```\nwraps` scripts/hit-<b>gate</b>.py `x` y `z\n", 3)):
+            with self.subTest(text):
+                for actions in ((one,), (one, reader)):
+                    self.refuse(f"runbook {SLUG} names a source file on a line this check does not read in full "
+                                f"(line {self.body.count(bytes([10])) + line})", cited(text, *actions))
+        # The scan models no raw HTML block and no table (`rd.unspanned`). Inside such a block the page pairs no
+        # backticks, and it ends a table cell at a pipe inside a span: on these lines it shows whole a name that
+        # the scan reads as code a tag splits, and the entry is asked for no anchor. A raw HTML block that a
+        # blank line ends holds its tag ahead of each span in it, so only one that runs on over a blank line
+        # is read so.
+        for text in (b"<pre>\n\nSee `scripts/hit-<b>gate</b>.py`.\n</pre>\n",
+                     b"| a | b |\n| --- | --- |\n| x ` y | scripts/hit-<b>gate</b>.py | v ` w |\n"):
+            with self.subTest(text):
+                self.assertEqual(self.check(cited(text))["runbooks"], {SLUG: "DRAFT"})
         # A cited Rust file that the module tree does not place in a build is refused with the reason, whatever
         # the entry anchors: the file may be in a build by a declaration this check does not read.
         for text in (b"See `crates/spdk-sys/native/metadata.rs`.\n", b"See `spdk-sys/native/metadata.rs`.\n"):
@@ -9510,6 +9660,11 @@ class Judge(unittest.TestCase):
                          {"grade": "UNVERIFIED", "citations": ["gameday:GD-9"], "unjudged": ["census-full-staging"]})
         self.assertEqual(receipt["recommended_verdict"], "NOT READY")
         self.assertFalse(receipt["ready"])
+        # With every age null, as the committed record holds them, the run record's VERIFIED grade leaves
+        # `grade_item` where no age is read, and reads unjudged there too.
+        unaged(record)
+        drill = judged(record, ctx, inputs, results)["items"]["paging-route-drill-staging"]
+        self.assertEqual((drill["grade"], drill.get("unjudged")), ("UNVERIFIED", True))
         self.assertEqual(judged(*passing())["items"]["paging-route-drill-staging"]["grade"], "VERIFIED")
 
     def test_an_unjudged_run_record_ages_and_doubts_before_it_reads_unjudged(self):
