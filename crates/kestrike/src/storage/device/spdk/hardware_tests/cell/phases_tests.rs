@@ -1158,8 +1158,9 @@ fn an_open_refused_at_its_attach_leaves_its_phase_begun_and_a_failed_reading_nam
 
 #[test]
 fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
+    let ceiling = crate::storage::geometry::OBJECT_LIMIT as usize;
     let mut plan = plan();
-    plan.shape.classes[1].body = 513 << 20;
+    plan.shape.classes[1].body = ceiling + 1 - plan.shape.classes[1].metadata;
     assert!(plan.shape.prefix().is_ok() && plan.shape.storage().is_err());
     let scratch = Scratch::new();
     state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
@@ -1209,6 +1210,44 @@ fn the_samples_writer_releases_its_staged_rows_once_they_are_written() {
         assert_eq!(samples.staged_bytes(), 0);
     }
     assert_eq!(samples.text().lines().count(), 1 + 2 * 1_002);
+}
+
+#[test]
+fn a_reading_at_the_attach_that_fails_or_reaches_the_limit_starts_no_attach() {
+    let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+    let (_, _, phases) = form(whole.ran.samples.text());
+    let refill = &phases[4];
+    let command_us = refill.command_us.unwrap();
+    assert!(refill.begin_us + PREPARE_US < command_us);
+
+    let late = Plan {
+        limit_us: refill.begin_us + PREPARE_US,
+        ..plan()
+    };
+    let clock = Faults {
+        failed_reading: Some(reading_of(&whole, command_us)),
+        ..Faults::default()
+    };
+    for (plan, faults, named) in [(late, Faults::default(), "limit"), (plan(), clock, "clock")] {
+        let cut = watched(&plan, TAPE, &Scratch::new(), faults);
+        assert_eq!(cut.ran.cut.as_deref(), Some(named));
+        assert_eq!(
+            cut.attached_at,
+            whole.attached_at[..whole.attached_at.len() - 1]
+        );
+        assert_eq!(
+            (cut.starts, cut.stops),
+            (whole.starts - 1, whole.starts - 1)
+        );
+        let (_, _, begun) = form(cut.ran.samples.text());
+        assert_eq!(names(&begun), names(&phases[..4]));
+        let last = cut.ran.opens.last().unwrap();
+        assert_eq!(
+            (last.open, last.reason_code.as_str()),
+            (Opened::Refused, named)
+        );
+        assert_eq!(cut.ran.opens.len(), whole.ran.opens.len());
+    }
 }
 
 #[test]
