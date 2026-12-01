@@ -1929,3 +1929,27 @@ fn a_driver_that_fails_to_start_behind_the_removal_leaves_a_cold_device() {
     assert!(rig.media.borrow()[..] == whole[..]);
     assert_eq!((rig.stops, rig.contained), (stops, 0));
 }
+
+#[test]
+fn a_warm_tenure_retires_its_owner_file_as_a_fill_is_prepared() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    drive(&mut rig, scratch.path(), &mut tenure, &all(Op::Fill));
+    clean_stop(&mut rig, tenure).unwrap();
+    let storages = Storages::default();
+    let (record, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    assert_eq!(record.open, Opened::Warm);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let standing = || state::read(scratch.path(), state::OWNER).unwrap().is_some();
+    ops.prepare(request(Op::Get, 0));
+    assert!(standing(), "a get keeps the owner file");
+    ops.prepare(request(Op::Fill, KEYS + 1));
+    assert!(!standing(), "a fill's preparation removes the owner file");
+    drop(ops);
+    assert!(tenure.marks.retired);
+    stop(&mut rig, tenure).unwrap();
+}
