@@ -1,3 +1,6 @@
+//! [`controls`] judges a campaign's controls into the reasons that withhold credit from its receipt,
+//! one reason per control in [`CONTROLS`] order.
+
 use super::bound::{index, object};
 use super::measure::Derived;
 use super::records::evidence_problem;
