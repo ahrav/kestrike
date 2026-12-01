@@ -956,7 +956,7 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     (storage, ends): (&super::Storage<P>, &[(u64, u64)]),
     bounds: SuffixBounds,
 ) -> Result<(Read<ShardRecord>, bool), WriteRefused> {
-    if read.value().checkpoint.is_none() {
+    if read.value().checkpoint.is_none() || storage.block_write().is_none() {
         return Ok((read, false));
     }
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;

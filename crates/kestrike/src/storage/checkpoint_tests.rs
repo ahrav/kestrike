@@ -3741,6 +3741,8 @@ fn open_bounds() -> SuffixBounds {
 fn a_tenure_over_a_full_chain_publishes_past_it_and_then_opens_its_suffix() {
     use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    s.set_block_write(atomic);
     let (bound, _) = observed_completed(&s, key(1));
     bound.publish(TRIES, &mut budget()).unwrap();
     let four: Vec<_> = [(2u64, 0u64), (4, 10), (6, 20), (8, 30)]
@@ -3801,6 +3803,8 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
     use crate::storage::LSN_LIMIT;
     use crate::storage::publish_tests::{index_config, storage};
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let atomic = crate::storage::device::BlockWrite::Atomic;
+    s.set_block_write(atomic);
     let store = Shared::new();
     let cut = LSN_LIMIT - 1;
     client(&store)
@@ -3827,6 +3831,50 @@ fn open_suffix_reserves_up_to_the_last_lsn() {
     let mine = suffix(SESSION, cut, cut, LSN_LIMIT + 1);
     assert_eq!(reserved.value().ancestry.as_slice(), &[mine]);
     assert_eq!(s.with_suffix(|log| log.recorded()), Ok(mine));
+}
+
+#[test]
+fn open_suffix_over_a_storage_with_no_verdict_sends_no_request_and_leaves_the_record_and_the_log() {
+    use crate::storage::publish_tests::{index_config, storage};
+    let s = storage(4, &index_config(&[4], (1, 1), 2));
+    assert_eq!(s.block_write(), None, "no attach stored a verdict");
+    let store = Shared::new();
+    let predecessor = suffix((3 << 32) | 2, 0, 0, 10);
+    client(&store)
+        .create_shard(ShardRecord {
+            attempts: 1,
+            checkpoint: Some(prior()),
+            ancestry: crate::failover::records::Ancestry::new(&[predecessor]).unwrap(),
+            ..record()
+        })
+        .unwrap();
+    let mut host = client(&store);
+    let layout = *suffix_set(1).layout();
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
+    let current = read(&mut host);
+    let before = (
+        *current.value(),
+        store.0.borrow().requests(&Key::Shard(shard())),
+    );
+    let (returned, opened) = open_suffix(
+        &mut host,
+        &mut possible,
+        (current, own()),
+        (&s, &[(predecessor.session, 4)]),
+        open_bounds(),
+    )
+    .expect("the open leaves the log closed");
+    assert!(!opened);
+    assert_eq!(*returned.value(), before.0);
+    let requests = store.0.borrow().requests(&Key::Shard(shard()));
+    assert_eq!(requests, before.1, "no certify and no reserve request");
+    assert_eq!(
+        *read(&mut host).value(),
+        before.0,
+        "the record is unchanged"
+    );
+    let unopened = suffix(0, 0, 0, 0);
+    assert_eq!(s.with_suffix(|log| log.recorded()), Ok(unopened));
 }
 
 /// A reader holds at most `WINDOWS` windows from a read's issue until every destination applied the window: with
