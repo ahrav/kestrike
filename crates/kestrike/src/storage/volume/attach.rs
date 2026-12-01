@@ -1651,6 +1651,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         &mut self.table
     }
 
+    #[cfg(test)]
+    pub(crate) fn fenced(&self) -> bool {
+        self.metadata.fenced.is_some()
+    }
+
     pub fn table_report(&self) -> TableReport {
         self.table.report()
     }

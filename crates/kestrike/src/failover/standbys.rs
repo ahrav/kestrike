@@ -56,7 +56,7 @@
 
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{
-    ATTEMPTS_MAX, CodecError, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reader, Record,
+    ATTEMPTS_MAX, CodecError, EventKind, Host, MAX_ATTACHED, MAX_EVENTS, Reach, Reader, Record,
     ShardRecord, SuccessorRule, VolumeId, VolumeRecord, attachment_key, head,
 };
 use crate::failover::report::{Gauge, HostReport, RecordedRole, VolumeEntry};
@@ -415,11 +415,15 @@ pub enum Need {
 }
 
 /// The need of the shard `record` holds, judged with `lost`, the reconciler's evidence that a host is gone. A record
-/// at `E = 0`, whose fresh first acquisition has not run, and a record naming a standby `lost` does not show gone
-/// need nothing. [`need_of`] also counts the owner or named standby as lost if its attach to the active volume has
-/// ended, and, with the owner lost, a named standby whose live attach of the active volume holds no enrolled pair.
+/// of `Instance` or `Attached` reach, a record at `E = 0`, whose fresh first acquisition has not run, and a record
+/// naming a standby `lost` does not show gone need nothing. [`need_of`] also counts the owner or named standby as lost
+/// if its attach to the active volume has ended, and, with the owner lost, a named standby whose live attach of the
+/// active volume holds no enrolled pair.
 pub fn need(record: &ShardRecord, lost: impl Fn(Host) -> bool) -> Option<Need> {
-    if record.attempts == 0 || record.standby.is_some_and(|standby| !lost(standby)) {
+    if record.reach != Reach::Shared
+        || record.attempts == 0
+        || record.standby.is_some_and(|standby| !lost(standby))
+    {
         return None;
     }
     Some(if lost(record.owner) {
