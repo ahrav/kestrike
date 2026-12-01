@@ -2769,8 +2769,8 @@ fn a_lapsed_deferral_keeps_the_immediate_flip_of_a_foreign_holder_and_a_duplicat
 /// After a lapsed deferral withdrew the tenure with `Cause::Unverified`, a Report of a reservation type NVMe defines
 /// other than Exclusive Access (1, 6) shows the reservation held under that type and requests the flip naming the
 /// tenure's own `(g, owner, E)`. A Report of a type value NVMe reserves (7, 255) is no observation: the withdrawal
-/// keeps `Cause::Unverified` with no flip request and the refusal reads `ReportMalformed`, so the owner's poll
-/// still judges the lapsed pair.
+/// keeps `Cause::Unverified` with no flip request, so the owner's poll still judges the lapsed pair. The parse
+/// refuses all four types, so no Report is judged and the refusal reads `ReportMalformed` for each.
 #[test]
 fn a_report_of_a_reserved_reservation_type_after_a_lapse() {
     use super::gate_fixture::{arena, attach_reserving, limits, own};
@@ -2822,7 +2822,7 @@ fn a_report_of_a_reserved_reservation_type_after_a_lapse() {
             (
                 ReportTrigger::new(NotSole::ReservationType).map(Cause::Report),
                 Some(target),
-                report.refusal,
+                Some(AuthorityRefusal::ReportMalformed),
             )
         } else {
             (

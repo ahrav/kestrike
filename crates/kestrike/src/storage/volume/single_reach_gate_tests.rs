@@ -355,6 +355,11 @@ fn a_single_reach_gate_ends_not_holder_for_a_pending_value_or_token_of_another_p
         );
         assert!(volume.metadata.fenced.is_none());
         assert_eq!(
+            volume.authority_state(),
+            crate::failover::serving::State::PreBoundary,
+            "statement {stated:?}, token {token:?}, pending {pending:?}: the machine crossed no boundary"
+        );
+        assert_eq!(
             control.admissions(),
             0,
             "statement {stated:?}, token {token:?}, pending {pending:?}"
@@ -406,6 +411,11 @@ fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_res
             "token {held:?}"
         );
         assert!(volume.metadata.fenced.is_none(), "token {held:?}");
+        assert_eq!(
+            volume.authority_state(),
+            crate::failover::serving::State::PreBoundary,
+            "token {held:?}: the machine crossed no boundary"
+        );
         assert!(
             registry.borrow().admissions.is_empty(),
             "token {held:?}: the refused gate admits nothing"
@@ -448,6 +458,11 @@ fn a_pending_value_under_a_held_token_of_another_pair_ends_not_holder_on_the_ung
             "token {held:?}"
         );
         assert!(volume.metadata.fenced.is_none(), "token {held:?}");
+        assert_eq!(
+            volume.authority_state(),
+            crate::failover::serving::State::PreBoundary,
+            "token {held:?}: the machine crossed no boundary"
+        );
         assert_eq!(control.admissions(), 0, "token {held:?}");
         assert_eq!(medium(&control), 0, "token {held:?}");
     }
@@ -484,43 +499,84 @@ fn the_ungated_pass_under_a_held_token_of_another_pair_passes_for_that_pair_and_
 }
 
 #[test]
-fn a_statement_that_begins_while_the_gate_s_report_is_outstanding_ends_unfenced_unsupported() {
-    use super::metadata::Phase;
+fn the_driver_s_admission_follows_the_machine_s_boundary_crossing() {
+    use crate::failover::serving::State as Serving;
     let (arena, storage) = (super::gate_fixture::arena(), plain(2));
     let (mut volume, control, registry) =
         super::gate_fixture::attach_reserving(&storage, &arena, ServingAuthority::fixture());
-    registry.borrow_mut().budget = Some(2);
-    ticks(&mut volume, &control, 32);
-    assert!(
-        matches!(
-            volume.metadata.phase,
-            Phase::Gate {
-                step: super::GateStep::Report,
-                pending: Some(_),
-            }
-        ),
-        "the Register and the Acquire completed and the Report is outstanding: {:?}",
-        registry.borrow().log
-    );
-    assert!(volume.table.single_reach().is_none());
-    control.state_single_reach(super::gate_fixture::own());
-    registry.borrow_mut().budget = None;
-    ticks(&mut volume, &control, 32);
+    registry.borrow_mut().admission_panics = true;
+    assert_eq!(volume.authority_state(), Serving::PreBoundary);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ticks(&mut volume, &control, 32);
+    }));
+    assert!(unwound.is_err(), "the gate reached the driver's admission");
+    assert_eq!(registry.borrow().admissions.len(), 1);
     assert_eq!(
-        volume.metadata_outcome(),
-        MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+        volume.authority_state(),
+        Serving::Recovering,
+        "the machine crossed its boundary ahead of the driver's admission"
     );
-    assert!(volume.metadata.fenced.is_none());
-    assert!(
-        registry.borrow().admissions.is_empty(),
-        "the refused gate admits nothing"
-    );
-    assert_eq!(
-        registry.borrow().log,
-        super::gate_fixture::gate_log(),
-        "the gate issued its three commands and no other"
-    );
-    assert_eq!(medium(&control), 0);
+}
+
+#[test]
+fn a_statement_that_begins_while_the_gate_s_report_is_outstanding_ends_unfenced_unsupported() {
+    use super::metadata::Phase;
+    for owner_turn in [false, true] {
+        let (arena, storage) = (super::gate_fixture::arena(), plain(2));
+        let (mut volume, control, registry) =
+            super::gate_fixture::attach_reserving(&storage, &arena, ServingAuthority::fixture());
+        registry.borrow_mut().budget = Some(2);
+        ticks(&mut volume, &control, 32);
+        assert!(
+            matches!(
+                volume.metadata.phase,
+                Phase::Gate {
+                    step: super::GateStep::Report,
+                    pending: Some(_),
+                }
+            ),
+            "the Register and the Acquire completed and the Report is outstanding: {:?}",
+            registry.borrow().log
+        );
+        assert!(volume.table.single_reach().is_none());
+        {
+            let mut registry = registry.borrow_mut();
+            registry.reach_at_report = Some((control.clone(), super::gate_fixture::own()));
+            registry.budget = None;
+        }
+        let mut out = Vec::with_capacity(16);
+        control.tick(64);
+        if owner_turn {
+            volume.poll_terminals(0, &out);
+        } else {
+            let _ = volume.poll_storage(0, &mut out);
+        }
+        assert!(
+            registry.borrow().reach_at_report.is_none(),
+            "owner turn {owner_turn}: the statement began inside the poll that delivered the Report"
+        );
+        assert_eq!(
+            volume.metadata_outcome(),
+            MetadataOutcome::Unfenced(GateRefusal::Unsupported),
+            "owner turn {owner_turn}: the verdict reads the statement as it stands at the verdict"
+        );
+        ticks(&mut volume, &control, 32);
+        assert_eq!(
+            volume.metadata_outcome(),
+            MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+        );
+        assert!(volume.metadata.fenced.is_none());
+        assert!(
+            registry.borrow().admissions.is_empty(),
+            "the refused gate admits nothing"
+        );
+        assert_eq!(
+            registry.borrow().log,
+            super::gate_fixture::gate_log(),
+            "the gate issued its three commands and no other"
+        );
+        assert_eq!(medium(&control), 0);
+    }
 }
 
 fn both_statements_refuse_unsupported(authority: ServingAuthority) {
@@ -655,12 +711,19 @@ fn a_single_reach_gate_passes_a_pending_value_under_a_held_token_of_the_same_pai
     );
     let token = volume.serving_token().map(|token| (token.exhid, token.key));
     assert_eq!(token, Some((own.exhid, own.key)));
-    ticks(&mut volume, &control, 32);
-    assert!(volume.metadata.fenced.is_some(), "the gate passed");
+    let reads = control.statement_reads();
+    let _ = volume.gate_step();
+    assert!(volume.metadata.fenced.is_some(), "the gate step passed");
     assert!(
         volume.authority.pending_fence.is_none(),
-        "the gate passed the pending value and minted none"
+        "the gate step took the pending value"
     );
+    assert_eq!(
+        control.statement_reads() - reads,
+        1,
+        "the pending arm reads the statement once to compare the pairs, and a mint would read it again"
+    );
+    ticks(&mut volume, &control, 32);
     assert_eq!(control.admissions(), 1);
     assert_eq!(
         control.refused(Origin::Model),

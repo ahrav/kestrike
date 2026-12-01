@@ -445,7 +445,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// A suffix step holds the set on the lane.
     stepping: bool,
     /// The signals of the last suffix step that sampled them, `None` until one did and after a step whose one try of
-    /// the capture mutex failed.
+    /// the capture mutex failed. A Publish that commits after that step clears the publication bit
+    /// ([`Duties::publication_settled`]).
     due: Option<SuffixDue>,
     /// The refusal of the last step adopted, `None` once a step committed.
     #[cfg(test)]
@@ -1408,13 +1409,23 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     fn fulfilled(&mut self) {
+        self.publication_settled();
+        #[cfg(test)]
+        if let Some(capture) = self.capture.as_mut() {
+            capture.published += 1;
+            capture.refusal = None;
+        }
+    }
+
+    /// A committed Publish settles the publication the tenure owed. It clears the capture's flag and the publication
+    /// bit of the last suffix step's signal: that step sampled the log before the Publish, and the next one samples
+    /// the floor the Publish raised. The handoff bit stays as sampled.
+    fn publication_settled(&mut self) {
         if let Some(capture) = self.capture.as_mut() {
             capture.publish_due = false;
-            #[cfg(test)]
-            {
-                capture.published += 1;
-                capture.refusal = None;
-            }
+        }
+        if let Some(due) = self.due.as_mut() {
+            due.publication = false;
         }
     }
 
@@ -1442,7 +1453,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.roll_due
     }
 
-    /// The signals of the last suffix step, `None` until a step sampled them and for a step that sampled none.
+    /// The signals of the last suffix step, `None` until a step sampled them and for a step that sampled none. A
+    /// Publish that commits after that step clears the publication bit ([`Duties::publication_settled`]); the handoff
+    /// bit stays as sampled.
     pub fn suffix_due(&self) -> Option<SuffixDue> {
         self.due
     }

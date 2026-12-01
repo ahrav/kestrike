@@ -320,7 +320,7 @@ struct Publication {
 
 impl Publication {
     fn new(old: bool) -> Self {
-        let dir = crate::scratch::own_dir(&tmpfs_or_temp_dir(), "bind-faults", 0o777);
+        let dir = crate::scratch::own_dir(&tmpfs_or_temp_dir(), "bind-faults", 0o700);
         fs::create_dir(dir.join("state")).unwrap();
         let path = dir.join("state/mappings");
         let mut next = sample(Some("nvme"));
@@ -1435,7 +1435,7 @@ fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {
     let shm = Path::new("/dev/shm");
     if on_writable_tmpfs(shm) {
         assert_eq!(tmpfs_or_temp_dir(), shm);
-        let dir = crate::scratch::own_dir(shm, "bind-faults-file", 0o777);
+        let dir = crate::scratch::own_dir(shm, "bind-faults-file", 0o700);
         let file = dir.join("file");
         fs::write(&file, b"").unwrap();
         let taken = on_writable_tmpfs(&file);
