@@ -2220,3 +2220,38 @@ fn a_close_that_quiesces_on_its_last_allowed_step_stops_the_driver() {
         }
     }
 }
+
+#[test]
+fn fills_in_flight_stage_no_more_bytes_than_the_seam_allows() {
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.staged_limit = 300_000;
+    assert_eq!(ops.start(0, request(Op::Fill, 1)), None);
+    assert_eq!(ops.start(1, request(Op::Fill, 3)), Some(Outcome::Refused));
+    assert_eq!(
+        ops.start(2, request(Op::Fill, 0)),
+        None,
+        "a small body fits"
+    );
+    let mut ended = Vec::new();
+    while ops.in_flight() > 0 {
+        ops.step(&mut ended);
+    }
+    ended.sort_by_key(|&(id, _)| id);
+    assert_eq!(ended, [(0, Outcome::Acked), (2, Outcome::Acked)]);
+    assert_eq!(
+        ops.start(3, request(Op::Fill, 3)),
+        None,
+        "the ended fills gave their bytes back"
+    );
+    while ops.in_flight() > 0 {
+        ops.step(&mut ended);
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}

@@ -15,6 +15,7 @@ use crate::storage::{
 
 pub(crate) const TRIES: usize = 2;
 pub(crate) const SHARDS: usize = 1;
+const STAGED_LIMIT: usize = 1 << 30;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -183,6 +184,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     settling: Vec<u64>,
     events: Vec<ReadEvent<'a>>,
     departed: bool,
+    staged: usize,
+    pub(super) staged_limit: usize,
     prepared: Option<(Request, Vec<u8>)>,
 }
 
@@ -213,6 +216,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             settling: Vec::new(),
             events: Vec::with_capacity(16),
             departed: true,
+            staged: 0,
+            staged_limit: STAGED_LIMIT,
             prepared: None,
         })
     }
@@ -266,6 +271,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     fn fill(&mut self, id: u64, request: Request, class: Class) -> Option<Outcome> {
         let Request { key, version, .. } = request;
+        let len = class.metadata + class.body;
+        if self.staged.saturating_add(len) > self.staged_limit {
+            return Some(Outcome::Refused);
+        }
         self.reclaim();
         let attempt = match (self.storage).begin_fill(
             &key_bytes(key),
@@ -295,6 +304,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     Some((prepared, bytes)) if prepared == request => bytes,
                     _ => content(self.seed, key, version, class.metadata + class.body),
                 };
+                self.staged += bytes.len();
                 self.fills.push(Filling {
                     id,
                     fill,
@@ -350,7 +360,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 at += 1;
                 continue;
             }
-            let Filling { id, fill, .. } = self.fills.swap_remove(at);
+            let Filling {
+                id, fill, bytes, ..
+            } = self.fills.swap_remove(at);
+            self.staged -= bytes.len();
+            drop(bytes);
             self.departed = true;
             if matches!(stage, Stage::Failed) {
                 ended.push((id, Outcome::Error));
