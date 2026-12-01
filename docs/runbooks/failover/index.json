@@ -163,6 +163,36 @@
      "path": "scripts/readiness.py",
      "symbol": "def judge",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "pub struct Duties",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "pub fn rolling",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/gate.rs",
+     "symbol": "pub enum Reason",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/report.rs",
+     "symbol": "pub const SCHEMA",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/grade.rs",
+     "symbol": "pub fn grade",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/rollout/formats.rs",
+     "symbol": "pub fn compatible",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -1582,6 +1612,21 @@
      "path": "crates/kestrike/src/failover/planned/machine.rs",
      "symbol": "fn withdrawn",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties.rs",
+     "symbol": "fn stepped",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "pub(super) fn roll_starts",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "pub fn captures",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1740,6 +1785,11 @@
     {
      "path": "crates/kestrike/src/host/duties.rs",
      "symbol": "fn settle",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "pub fn rolling",
      "sha256": null
     }
    ],
@@ -2713,6 +2763,11 @@
     {
      "path": "crates/kestrike-reconciler/src/status.rs",
      "symbol": "pub fn document",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_roll.rs",
+     "symbol": "pub(super) fn roll_starts",
      "sha256": null
     }
    ],
