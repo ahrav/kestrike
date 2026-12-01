@@ -406,10 +406,14 @@ fn fifo(scratch: &Path, name: &str) -> PathBuf {
     fifo
 }
 
-struct Opens(fs::File);
+struct Opens(fs::File, u32);
 
 impl Opens {
     fn watch(path: &Path) -> Opens {
+        Opens::of(path, libc::IN_OPEN)
+    }
+
+    fn of(path: &Path, mask: u32) -> Opens {
         use std::os::fd::{AsRawFd, FromRawFd};
         let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL byte");
         // SAFETY: the call takes flags alone and returns a new descriptor or -1.
@@ -418,15 +422,14 @@ impl Opens {
         // SAFETY: `queue` is an open descriptor that this function alone holds.
         let queue = unsafe { fs::File::from_raw_fd(queue) };
         // SAFETY: `queue` is open, and `name` is a NUL-terminated string that outlives the call.
-        let watch =
-            unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), libc::IN_OPEN) };
+        let watch = unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), mask) };
         assert!(watch >= 0, "{}", std::io::Error::last_os_error());
-        Opens(queue)
+        Opens(queue, mask)
     }
 
-    /// `taken` drains the queue and returns the number of `IN_OPEN` events read. An event is a
-    /// header of 16 bytes, with the mask at byte 4 and the name's length at byte 12, followed by
-    /// the name.
+    /// `taken` drains the queue and returns the number of events whose masks share at least one
+    /// bit with the watch mask. An event is a header of 16 bytes, with the mask at byte 4 and the
+    /// name's length at byte 12, followed by the name.
     fn taken(&mut self) -> usize {
         use std::io::Read;
         let word = |bytes: &[u8]| u32::from_ne_bytes(bytes.try_into().expect("four bytes"));
@@ -440,7 +443,7 @@ impl Opens {
             };
             let mut at = 0;
             while at + 16 <= length {
-                opens += usize::from(word(&events[at + 4..at + 8]) & libc::IN_OPEN != 0);
+                opens += usize::from(word(&events[at + 4..at + 8]) & self.1 != 0);
                 at += 16 + word(&events[at + 12..at + 16]) as usize;
             }
         }

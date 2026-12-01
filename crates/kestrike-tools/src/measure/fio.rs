@@ -87,9 +87,12 @@ fn percents(groups: &[Group]) -> Vec<u128> {
     shares.into_iter().map(|share| share.0).collect()
 }
 
-/// `fit` returns `Refusal::Unfit` where a class of positive weight takes 0 percent, a rounded
-/// block exceeds the span, or dividing the span by the write split's sole size leaves a
-/// remainder.
+/// `fit` returns `Refusal::Unfit` for a workload whose job file fio cannot run as stated: a span
+/// above `SPAN_MAX`, a class of positive weight that takes 0 percent, a rounded block above
+/// `BLOCK_MAX` or above 1/`SPAN_PARTS` of the span, a split for which the span's end can force
+/// the size of more than 1 in 100 writes of a pass, a split of more than `SPLIT_MAX` entries, a
+/// sole write size that leaves a remainder of the span, a miss share of 0, or a large class of
+/// weight 0.
 pub fn fit(workload: &Workload) -> Result<(), Refusal> {
     let span = u128::from(workload.volume_gib()) << 30;
     if span > SPAN_MAX {

@@ -22,25 +22,41 @@ const USAGE: &str = "usage: measure-judge samples --workload FILE --samples FILE
 The raw- figures are fio's: fio times an operation from its submission on its own clock. Under a
 rate it does not count from the intended issue of an operation that starts late, and its lat_ns
 holds no wait for a free slot of the queue depth. Under raw_flush, raw-write-p99 holds the write
-alone and raw-write-rate holds the write and its sync; both write jobs then run at depth 1. In a job with a size split fio draws the
+alone and raw-write-rate holds the write and its sync; both write jobs then run at depth 1, and
+measure-judge fio requires each of them to report a count of syncs equal to its count of writes or
+one fewer.
+read runs at requests_per_second, read-large at the share of that rate its class's weight gives, and
+write at requests_per_second times rates.miss_share, each rounded up to at least one request a
+second; read-rate and write-rate run with no rate.
+In a job with a size split fio draws the
 offset before the size, so a block of L bytes starts only at an offset up to span - L; offsets past
 that take a smaller block. fio-job and measure-judge fio refuse a split block above 1/1024 of the
 span, so in the random reads a class loses under 1/1024 of its whole-percent share to that. In write
 and write-rate at most 1 in 100 of a pass's sequential writes is of a size the span's end forced;
 both words refuse a split that could pass that bound. A rated job with a size split is paced in
-bytes: rate caps the bytes a second, the gap after a request grows with its size, and the requests
-a second match requests_per_second on average alone.
+bytes: fio starts a request once the bytes before it fit the rate, so a section's bytes can pass
+rate times its runtime by one request, the gap after a request grows with its size, and the
+requests a second match requests_per_second on average alone. measure-judge fio refuses a rated
+section that moved more than its rate plus 1 percent and one request.
+Both words refuse a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
+2,147,418,112 bytes. measure-judge fio refuses a timed job whose job_runtime or whose side's runtime
+is below its seconds less 1 ms, whose side's runtime is above its job_runtime plus 1 ms, or whose
+side reports a short transfer.
 The job file writes the whole span of DEVICE, the prefill first; its data is lost.
 raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
 windows in which a byte completed.
-The fio output is the JSON file of
+The fio output is the file that fio writes under --output in
   fio --filename=DEVICE --size=BYTES --output-format=json --output=FILE JOBFILE
-where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. Each job
+where BYTES is sizes.volume_gib * 2^30 in decimal digits and JOBFILE is the fio-job text. JSON from
+fio's standard output can hold notice lines ahead of it, which measure-judge fio refuses. Each job
 of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and
 measure-judge fio refuses an output whose jobs hold another digest or none: an output is judged
 with the workload file its job file was printed from. DEVICE
 is one path: no colon unless a backslash stands right before it, no ';', '#' or control byte, no
 white space at either end, and not '-'; measure-judge fio refuses an output that names another.
+It checks that one name alone and no identity of the device behind it. DEVICE is a block device or
+an existing regular file: the job file makes no file at an absent path, and the prefill extends a
+regular file that is shorter than the span.
 A samples file is read up to 8 GiB, each of its lines up to 4,096 bytes, an fio output up to 16 MiB
 and a workload or targets file up to 1 MiB; a larger file or line is refused with exit 1.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard output

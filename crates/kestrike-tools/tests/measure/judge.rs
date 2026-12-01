@@ -481,6 +481,12 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "intended issue of an operation that starts late",
             "holds no wait for a free slot of the queue depth",
             "refuses an output whose jobs hold another digest or none",
+            "write at requests_per_second times rates.miss_share",
+            "its rate plus 1 percent and one request",
+            "a count of syncs equal to its count of writes",
+            "the file that fio writes under --output",
+            "no identity of the device behind it",
+            "the job file makes no file at an absent path",
         ] {
             assert!(text.contains(sentence), "{sentence}: {text}");
         }
@@ -708,41 +714,51 @@ fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filt
 }
 
 #[test]
-fn a_sparse_file_past_its_limit_is_refused_by_its_length_before_it_is_read() {
+fn a_sparse_file_past_its_limit_is_refused_by_its_length_with_no_read_of_it() {
+    use std::io::Read;
     let scratch = Scratch::new();
-    let sized = |name: &str, length: u64| {
-        let path = scratch.0.join(name);
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .expect("the sparse file is made");
-        file.set_len(length).expect("the sparse length is set");
-        path.to_str().expect("UTF-8").to_owned()
+    let (made, golden_samples) = (path("workload.json"), path("samples.jsonl"));
+    let args = |word: &str, file: &str| -> Vec<String> {
+        let args: [&str; 5] = match word {
+            "samples" => ["samples", "--workload", &made, "--samples", file],
+            "workload" => ["samples", "--workload", file, "--samples", &golden_samples],
+            _ => ["fio", "--workload", &made, "--output", file],
+        };
+        args.map(str::to_owned).into()
     };
-    let samples = sized("samples.jsonl", (1 << 33) + 1);
-    let workload = sized("workload.json", (1 << 20) + 1);
-    let output = sized("fio.json", (1 << 24) + 1);
-    let made = path("workload.json");
-    let cases = [
-        (
-            vec!["samples", "--workload", &made, "--samples", &samples],
-            1u64 << 33,
-        ),
-        (
-            vec!["samples", "--workload", &workload, "--samples", &samples],
-            1 << 20,
-        ),
-        (
-            vec!["fio", "--workload", &made, "--output", &output],
-            1 << 24,
-        ),
-    ];
-    for (args, limit) in cases {
-        let run = judge(&args);
+    let judged = |word: &str, file: &str| {
+        let args = args(word, file);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        judge(&args)
+    };
+    for (word, limit) in [
+        ("samples", 1u64 << 33),
+        ("workload", 1 << 20),
+        ("fio", 1 << 24),
+    ] {
+        let past = scratch.sparse(&format!("past-{word}"), limit + 1);
+        let mut reads = super::Opens::of(Path::new(&past), libc::IN_ACCESS);
+        let run = judged(word, &past);
         assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
         assert!(run.stdout.is_empty());
         let reason = format!("the file is longer than {limit} bytes");
         assert!(stderr(&run).contains(&reason), "{}", stderr(&run));
+        assert_eq!(reads.taken(), 0, "{word}: the run read the file");
+        let mut byte = [0_u8; 1];
+        let control = fs::File::open(&past).and_then(|mut file| file.read(&mut byte));
+        assert_eq!(control.expect("the control reads the file"), 1);
+        assert_eq!(
+            reads.taken(),
+            1,
+            "{word}: the watch counts the control's read"
+        );
+    }
+    for (word, limit) in [("workload", 1u64 << 20), ("fio", 1 << 24)] {
+        let edge = scratch.sparse(&format!("edge-{word}"), limit);
+        let mut reads = super::Opens::of(Path::new(&edge), libc::IN_ACCESS);
+        let run = judged(word, &edge);
+        assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
+        assert!(!stderr(&run).contains("longer than"), "{}", stderr(&run));
+        assert!(reads.taken() >= 1, "{word}: a file at its limit is read");
     }
 }
