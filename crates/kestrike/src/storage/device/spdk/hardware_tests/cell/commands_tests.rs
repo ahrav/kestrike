@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 
-use super::commands::{blank, ceased, custody_exit, custody_held, peer, stated, stopped, unit_env};
+use super::channel::SOCKET;
+use super::commands::{
+    answering, blank, ceased, custody_exit, custody_held, peer, stated, stopped, unit_env,
+};
 use super::exercise::{Exercise, open_record};
 use super::exercise_tests::base;
 use super::ledger::{Book, Header, LEDGER};
@@ -169,6 +172,7 @@ fn a_peer_ledger_of_another_run_than_its_open_record_is_refused() {
 /// `blank` accepts an absent ledger and leaves it absent; an existing ledger must hold only the expected header.
 #[test]
 fn fill_refuses_a_foreign_or_written_ledger_as_input() {
+    let _live = crate::bind::fixture::Live::enter();
     let scratch = Scratch::new();
     let own = Header::new("made-run-1", 4, 7, 12);
     assert_eq!(blank(scratch.path(), &own), Ok(()));
@@ -259,16 +263,43 @@ fn a_custody_mark_of_this_boot_holds_stop_at_1_and_refuses_start() {
         exit, 0,
         "no start left an open record and stop ended no unit"
     );
-    assert_eq!(custody_exit(exit, dir, Some("b1")), 0);
+    assert_eq!(custody_exit(exit, dir, Some("b1"), true), 0);
     super::measure::custody_begun(dir, "b1", true).unwrap();
     for run in 0..2 {
-        assert_eq!(custody_exit(exit, dir, Some("b1")), 1, "stop {run}");
+        assert_eq!(custody_exit(exit, dir, Some("b1"), true), 1, "stop {run}");
     }
     let refused = super::measure::marked(dir, "b1").unwrap_err();
     assert!(refused.contains("reboot the host"), "{refused}");
     let ended = Ok(((), super::measure::Stopped::Clean));
     super::measure::custody_ended(dir, "b1", true, ended).unwrap();
     assert!(!custody_held(dir, Some("b1")));
-    assert_eq!(custody_exit(exit, dir, Some("b1")), 0);
+    assert_eq!(custody_exit(exit, dir, Some("b1"), true), 0);
     assert!(custody_held(dir, None), "an unknown boot holds stop at 1");
+}
+
+/// On a host with an IOMMU, `stop` exits 0 for both known and unknown boot IDs when the owner dies between attach and publication of its open record.
+#[test]
+fn an_owner_killed_ahead_of_its_open_record_on_a_host_with_an_iommu_reads_stop_0() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let start = super::exercise::start_record(&base, 1, "b1", (1, None, None));
+    let name = super::exercise::record_name("start", 1);
+    super::state::publish(dir, &name, start.as_bytes()).unwrap();
+    super::measure::custody_begun(dir, "b1", false).unwrap();
+    assert!(super::measure::marked(dir, "b1").is_ok(), "no mark stands");
+    let exit = super::units::stop_exit(dir, &base, false).unwrap();
+    for boot in [Some("b1"), None] {
+        assert_eq!(custody_exit(exit, dir, boot, false), 0, "{boot:?}");
+    }
+}
+
+#[test]
+fn answering_reads_an_owner_only_where_one_listens_on_the_socket() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    assert_eq!(answering(dir), Ok(false), "no socket");
+    let listener = std::os::unix::net::UnixListener::bind(dir.join(SOCKET)).unwrap();
+    assert_eq!(answering(dir), Ok(true));
+    drop(listener);
+    assert_eq!(answering(dir), Ok(false), "a socket no owner listens on");
 }

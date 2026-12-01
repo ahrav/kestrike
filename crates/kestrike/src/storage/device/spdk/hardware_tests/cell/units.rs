@@ -184,12 +184,14 @@ impl<C: FnMut() -> Option<u64>> Systemd<C> {
         } else {
             Stdio::null()
         };
-        let mut child = Command::new(program)
+        let quiet = crate::bind::fixture::spawn_quiet();
+        let spawned = Command::new(program)
             .args(words)
             .stdin(Stdio::null())
             .stdout(out)
-            .spawn()
-            .map_err(failed)?;
+            .spawn();
+        drop(quiet);
+        let mut child = spawned.map_err(failed)?;
         let reader = (child.stdout.take()).map(|out| std::thread::spawn(move || drained(out)));
         let status = loop {
             match child.try_wait() {

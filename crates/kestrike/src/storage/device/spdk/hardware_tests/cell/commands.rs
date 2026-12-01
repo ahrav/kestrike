@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::channel::{Call, Remote};
+use super::channel::{Call, Remote, SOCKET};
 use super::device::{Spdk, arena, authorities, bound, finish, no_iommu_allowed, unbound};
 use super::exercise::{
     Ended, Exercise, Scene, USAGE, clean, end_record, end_status, last_start, open_record, opening,
@@ -190,9 +190,13 @@ pub(crate) fn custody_held(dir: &Path, boot: Option<&str>) -> bool {
     boot.is_none_or(|boot| marked(dir, boot).is_err())
 }
 
-/// `stop` exits 1 while the custody mark of this boot stands, on every run of the boot, and otherwise exits `exit`.
-pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>) -> i32 {
-    if custody_held(dir, boot) { 1 } else { exit }
+/// `stop` exits 1 when the host lacks an IOMMU and the current boot's custody mark holds; otherwise `stop` exits `exit`.
+pub(crate) fn custody_exit(exit: i32, dir: &Path, boot: Option<&str>, no_iommu: bool) -> i32 {
+    if no_iommu && custody_held(dir, boot) {
+        1
+    } else {
+        exit
+    }
 }
 
 /// The owner removes the custody mark behind a proven stop, on a host with no IOMMU, where `start` wrote it.
@@ -302,16 +306,22 @@ fn tenure(exercise: &Exercise, ordinal: u64, serial: &str, shape: &Shape) -> boo
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
-    let read = stated(var).and_then(|exercise| {
-        let ordinal = Reader(var).number(ORDINAL)?;
+    let exercise = match stated(var) {
+        Ok(exercise) => exercise,
+        Err(reason) => return usage(&reason),
+    };
+    let read = Reader(var).number(ORDINAL).and_then(|ordinal| {
         let (_, shape) = exercise.loaded()?;
         let serial = serial_held(&exercise.base.state, &exercise.base)?;
         started(&exercise.base.state, ordinal, &exercise.base)?;
-        Ok((exercise, ordinal, shape, serial))
+        Ok((ordinal, shape, serial))
     });
-    let (exercise, ordinal, shape, serial) = match read {
+    let (ordinal, shape, serial) = match read {
         Ok(read) => read,
-        Err(reason) => return usage(&reason),
+        Err(reason) => {
+            custody_cleared(&exercise.base.state);
+            return usage(&reason);
+        }
     };
     let serving = Serving::start(Duration::MAX);
     let ended = match tenure(&exercise, ordinal, &serial, &shape) {
@@ -448,7 +458,7 @@ fn stop_command(var: Var<'_>) -> i32 {
         })
     });
     match stopped {
-        Ok(exit) => custody_exit(exit, &base.state, boot_id().as_deref()),
+        Ok(exit) => custody_exit(exit, &base.state, boot_id().as_deref(), no_iommu_allowed()),
         Err(error) => failed(&error),
     }
 }
@@ -486,6 +496,26 @@ fn last_open(exercise: &Exercise) -> Result<(u64, Opening), String> {
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     let (opening, _) = opening(dir, last, base)?.ok_or("the last start left no open record")?;
     Ok((last, opening))
+}
+
+/// `answering` tries once to connect to `dir/owner.sock`. It returns `Ok(true)` on connection success and `Ok(false)` on `NotFound` or `ConnectionRefused`.
+///
+/// # Errors
+///
+/// `answering` returns any other connect error by its kind.
+pub(crate) fn answering(dir: &Path) -> Result<bool, String> {
+    match std::os::unix::net::UnixStream::connect(dir.join(SOCKET)) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(format!("the owner's socket: {:?}", error.kind())),
+    }
 }
 
 fn remote(exercise: &Exercise, pattern: &Pattern, opening: &Opening) -> Result<impl Call, String> {
@@ -597,8 +627,13 @@ fn check_command(var: Var<'_>) -> i32 {
         peer: peer.as_ref().map(|(opening, ledger)| (opening, ledger)),
         start_us: same.then_some(start.monotonic_us),
     };
-    let mut call = match opening.open {
-        Opened::Refused => None,
+    let mut call = match (opening.open, answering(&exercise.base.state)) {
+        (Opened::Refused, Ok(false)) => None,
+        (Opened::Refused, Ok(true)) => match remote(&exercise, &pattern, &opening) {
+            Ok(call) => Some(call),
+            Err(error) => return failed(&error),
+        },
+        (Opened::Refused, Err(error)) => return failed(&error),
         _ => match ended.and_then(|()| remote(&exercise, &pattern, &opening)) {
             Ok(call) => Some(call),
             Err(error) => return failed(&error),
