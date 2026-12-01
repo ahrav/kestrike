@@ -53,10 +53,18 @@ struct Step {
     covers: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Record {
+    number: u64,
+    /// `Record::write` identifies a write by its first record's execution number.
+    write: u64,
+    range: Uncovered,
+}
+
 #[derive(Debug)]
 pub(super) struct Cache {
     setting: CacheSetting,
-    journal: VecDeque<(u64, Uncovered)>,
+    journal: VecDeque<Record>,
     preimages: VecDeque<u8>,
     kept: VecDeque<bool>,
     taken: u64,
@@ -96,25 +104,25 @@ impl Cache {
     }
 
     /// Writes back every record of the oldest write when `len` more preimage bytes exceed the journal's space, and returns that write's token.
-    /// Matching both token and acceptance ordinal keeps each write's consecutive journal records together during writeback.
     pub(super) fn write_back_for(&mut self, len: usize) -> Option<CommandToken> {
         if self.preimages.len() + len <= self.setting.journal_bytes {
             return None;
         }
-        let &(_, oldest) = self.journal.front()?;
-        while let Some(&(number, record)) = self.journal.front() {
-            if (record.token, record.ordinal) != (oldest.token, oldest.ordinal) {
+        let oldest = *self.journal.front()?;
+        while let Some(&record) = self.journal.front() {
+            if record.write != oldest.write {
                 break;
             }
             self.journal.pop_front();
-            self.preimages.drain(..record.len);
-            self.kept.drain(..record.len);
-            self.durable = self.durable.max(number + 1);
+            self.preimages.drain(..record.range.len);
+            self.kept.drain(..record.range.len);
+            self.durable = self.durable.max(record.number + 1);
         }
-        Some(oldest.token)
+        Some(oldest.range.token)
     }
 
-    pub(super) fn take(&mut self, write: Uncovered, preimage: &[u8]) -> u64 {
+    /// `of` names the write's first record by its execution number; `None` starts a new write.
+    pub(super) fn take(&mut self, write: Uncovered, preimage: &[u8], of: Option<u64>) -> u64 {
         let number = self.taken;
         self.taken += 1;
         if preimage.is_empty() {
@@ -126,7 +134,11 @@ impl Cache {
             return number;
         }
         debug_assert!(self.preimages.len() + preimage.len() <= self.setting.journal_bytes);
-        self.journal.push_back((number, write));
+        self.journal.push_back(Record {
+            number,
+            write: of.unwrap_or(number),
+            range: write,
+        });
         self.preimages.extend(preimage);
         self.kept.extend(std::iter::repeat_n(false, preimage.len()));
         number
@@ -135,7 +147,8 @@ impl Cache {
     /// A later media change outside the journal takes precedence over each journaled write at overlapping offsets in `start..start + len`.
     pub(super) fn overwrite(&mut self, start: usize, len: usize) {
         let mut at = 0;
-        for (_, write) in &self.journal {
+        for record in &self.journal {
+            let write = record.range;
             let first = start.max(write.start);
             let end = (start + len).min(write.start + write.len);
             for index in first..end {
@@ -155,13 +168,13 @@ impl Cache {
         self.step = None;
         self.covered = self.covered.max(step.covers);
         self.durable = self.durable.max(step.covers);
-        while let Some(&(number, oldest)) = self.journal.front() {
-            if number >= self.durable {
+        while let Some(&oldest) = self.journal.front() {
+            if oldest.number >= self.durable {
                 break;
             }
             self.journal.pop_front();
-            self.preimages.drain(..oldest.len);
-            self.kept.drain(..oldest.len);
+            self.preimages.drain(..oldest.range.len);
+            self.kept.drain(..oldest.range.len);
         }
         true
     }
@@ -197,9 +210,11 @@ impl Cache {
         self.covered = self.taken;
         self.preimages.clear();
         self.kept.clear();
+        let mut last = None;
         self.journal
             .drain(..)
-            .map(|(_, write)| write.token)
+            .filter(|record| last.replace(record.write) != Some(record.write))
+            .map(|record| record.range.token)
             .collect()
     }
 
@@ -208,7 +223,8 @@ impl Cache {
         self.durable = self.taken;
         self.covered = self.taken;
         let mut lost = Vec::with_capacity(self.journal.len());
-        while let Some((_, newest)) = self.journal.pop_back() {
+        while let Some(record) = self.journal.pop_back() {
+            let newest = record.range;
             let at = self.preimages.len() - newest.len;
             let preimage = self.preimages.drain(at..).collect();
             lost.push((newest, preimage, self.kept.drain(at..).collect()));

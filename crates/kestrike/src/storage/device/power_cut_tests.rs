@@ -1855,6 +1855,95 @@ fn the_runs_of_one_landing_fit_the_journal_together() {
 }
 
 #[test]
+fn a_write_that_reuses_a_token_after_a_rebase_stays_journaled_when_the_first_is_written_back() {
+    let arena = arena();
+    let seeded = seeded();
+    let new = pattern(1);
+    let mut lost = 0;
+    for seed in 0..SEEDS {
+        let mut run = Run::new(&arena, Kind::Hiding, 0, 2 * LEN as usize);
+        run.write(1, block(0));
+        run.control.post(token(1));
+        run.pick();
+        assert_eq!(run.delivered, tokens(&[1]));
+        run.control.rebase();
+        run.write(1, block(1));
+        run.control.post(token(1));
+        assert_eq!(
+            (run.writes[0].ordinal, run.writes[0].token),
+            (run.writes[1].ordinal, run.writes[1].token),
+            "the rebase gives the second write the first one's token and ordinal"
+        );
+        run.write(3, block(2));
+        run.control.post(token(3));
+        let written_back: Vec<Event> = (run.control.events().into_iter())
+            .filter(|event| matches!(event, Event::WrittenBack(_)))
+            .collect();
+        assert_eq!(
+            written_back,
+            [Event::WrittenBack(token(1))],
+            "the third write finds the journal full and writes the first one back"
+        );
+        let qualified = (run.control.profile()).is_some_and(|profile| profile.qualifies(block(1)));
+        let draw = Draw::of(seed, run.writes[1].ordinal);
+        run.control.cut(seed);
+        assert!(
+            run.control.device(0, LEN as usize) == new,
+            "seed {seed}: the first write is written back and keeps its bytes"
+        );
+        let second = run.control.device(LEN as usize, LEN as usize);
+        for (index, sector) in second.chunks(SECTOR).enumerate() {
+            let at = index * SECTOR..(index + 1) * SECTOR;
+            let (class, garbage) = draw.sector(index, qualified);
+            let landed = match class {
+                OLD => &seeded[LEN as usize..][at],
+                NEW => &new[at],
+                _ => &garbage[..],
+            };
+            lost += usize::from(class != NEW);
+            assert!(
+                sector == landed,
+                "seed {seed}: sector {index} of the second write takes the cut's draw\n{}",
+                run.control.describe()
+            );
+        }
+    }
+    assert!(lost > 0, "a seed draws a sector of the second write old");
+}
+
+#[test]
+fn a_reset_stop_writes_back_a_landing_of_several_runs_once() {
+    let arena = arena();
+    let seeded = seeded();
+    let old = &seeded[LEN as usize..2 * LEN as usize];
+    let mut run = Run::new(&arena, Kind::Hiding, 0, REPORTED.journal_bytes);
+    run.write(2, block(1));
+    run.control
+        .fault(token(2), Fault::UnqualifiedLanding { seed: 9 });
+    run.control.execute(token(2));
+    let landed = run.control.device(LEN as usize, LEN as usize);
+    let changed: Vec<bool> = (landed.chunks(SECTOR).zip(old.chunks(SECTOR)))
+        .map(|(new, old)| new != old)
+        .collect();
+    let runs = usize::from(changed[0])
+        + (changed.windows(2))
+            .filter(|pair| !pair[0] && pair[1])
+            .count();
+    assert!(runs > 1, "the landing changes {runs} runs of sectors");
+    run.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(run.disk.quiesce(), QuiesceStatus::Stopped);
+    let written_back: Vec<Event> = (run.control.events().into_iter())
+        .filter(|event| matches!(event, Event::WrittenBack(_)))
+        .collect();
+    assert_eq!(
+        written_back,
+        [Event::WrittenBack(token(2))],
+        "the stop writes the landing back once\n{}",
+        run.control.describe()
+    );
+}
+
+#[test]
 fn a_landing_that_a_later_write_writes_back_keeps_every_run() {
     let arena = arena();
     let seeded = seeded();

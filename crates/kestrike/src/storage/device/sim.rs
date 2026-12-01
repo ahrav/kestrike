@@ -1322,18 +1322,21 @@ impl Core {
                 self.log(Event::WrittenBack(oldest));
             }
             let mut run = None;
+            let mut lead = None;
             for index in 0..=sectors {
                 match (index < sectors && changed(index), run) {
                     (true, None) => run = Some(index),
                     (false, Some(first)) => {
-                        let _ = self.journal(Uncovered {
+                        let record = Uncovered {
                             token,
                             ordinal,
                             start: start + first * SECTOR,
                             len: (index - first) * SECTOR,
                             first,
                             qualified: false,
-                        });
+                        };
+                        let taken = self.journal(record, lead);
+                        lead = lead.or(taken.map(|(number, _)| number));
                         run = None;
                     }
                     _ => {}
@@ -1396,16 +1399,16 @@ impl Core {
             first: 0,
             qualified: self.qualified(command.device),
         };
-        self.journal(write)
+        self.journal(write, None)
     }
 
-    fn journal(&mut self, write: Uncovered) -> Option<(u64, bool)> {
+    fn journal(&mut self, write: Uncovered, of: Option<u64>) -> Option<(u64, bool)> {
         while let Some(token) = self.cache.as_mut()?.write_back_for(write.len) {
             self.log(Event::WrittenBack(token));
         }
         let media = self.store.borrow();
         let cache = self.cache.as_mut()?;
-        let number = cache.take(write, &media[write.start..write.start + write.len]);
+        let number = cache.take(write, &media[write.start..write.start + write.len], of);
         Some((number, cache.is_durable(number)))
     }
 
