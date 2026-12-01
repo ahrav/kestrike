@@ -224,12 +224,10 @@ fn serve_notice(change: impl FnOnce(&mut Script)) {
     });
 }
 
-pub(super) fn notice(change: impl FnOnce(&mut Script) + 'static) -> Box<dyn FnOnce()> {
-    Box::new(move || serve_notice(change))
-}
-
 pub(super) fn notice_at_next_admin_poll(change: impl FnOnce(&mut Script) + 'static) {
-    SCRIPT.with_borrow_mut(|script| script.polling = Some(notice(change)));
+    SCRIPT.with_borrow_mut(|script| {
+        script.polling = Some(Box::new(move || serve_notice(change)));
+    });
 }
 
 thread_local! {
@@ -764,6 +762,7 @@ unsafe impl Native for Scripted {
                 script.features.drain(..).collect()
             }
         });
+        let reaped = features.len();
         for (callback, arg, payload) in features {
             let (host_id, raw) =
                 SCRIPT.with_borrow(|script| (script.feature_host_id, script.feature_status));
@@ -789,7 +788,7 @@ unsafe impl Native for Scripted {
         if let Some(polling) = SCRIPT.with_borrow_mut(|script| script.polling.take()) {
             polling();
         }
-        let rc = rc.unwrap_or(ready.len() as i32);
+        let rc = rc.unwrap_or((reaped + ready.len()) as i32);
         answered(rc, Answer::Rc(rc))
     }
 

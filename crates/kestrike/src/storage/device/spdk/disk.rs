@@ -565,9 +565,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// confirmation by Get Features shows the controller holds that ID. The
     /// caller must keep `ctrlr` exclusive through the call: active-list
     /// walks, namespace lookups and polls of `ctrlr` run on this thread alone.
-    /// When `N` is [`Spdk`], `ctrlr` was connected with
-    /// `disable_read_changed_ns_list_log_page` at 1, as [`confirm_host_id`]
-    /// requires.
+    /// When `N`'s admin poll runs SPDK's notice handler, the caller connected
+    /// `ctrlr` with `disable_read_changed_ns_list_log_page` set to 1, as
+    /// [`confirm_host_id`] requires.
     pub(super) unsafe fn configured(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
@@ -661,9 +661,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     /// [`confirm_host_id`], whose success alone shows the controller holds
     /// `exhid`. The caller must keep `ctrlr` exclusive through the call:
     /// active-list walks, namespace lookups and polls of `ctrlr` run on this
-    /// thread alone. When `N` is [`Spdk`], `ctrlr` was connected with
-    /// `disable_read_changed_ns_list_log_page` at 1, as [`confirm_host_id`]
-    /// requires.
+    /// thread alone. When `N`'s admin poll runs SPDK's notice handler, the
+    /// caller connected `ctrlr` with `disable_read_changed_ns_list_log_page`
+    /// set to 1, as [`confirm_host_id`] requires.
     unsafe fn configure(
         ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
         kind: DeviceKind,
@@ -691,9 +691,14 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if reserves && raw.ctratt() & 1 == 0 {
             return Err(SpdkAttachError::ExtendedReportUnsupported);
         }
-        let mut defaults = sys::spdk_nvme_io_qpair_opts::default();
         // SAFETY: The active-list walk found `expected.nsid` on `ctrlr`, and `ns` points to that namespace. Only this thread polls `ctrlr`.
-        let facts = unsafe { N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut defaults) };
+        let facts = unsafe {
+            N::namespace_facts(
+                ctrlr.as_ptr(),
+                ns.as_ptr(),
+                &mut sys::spdk_nvme_io_qpair_opts::default(),
+            )
+        };
         let limits = facts
             .limits(config.queue_depth)
             .map_err(SpdkAttachError::Limits)?;
@@ -1740,9 +1745,9 @@ const EXTENDED_HOST_ID: u32 = 1;
 /// `ctrlr` is connected and polled only on this thread, and no other application-submitted admin command is
 /// outstanding, so `admin_done` is the only callback during these polls that writes application memory.
 /// No callback SPDK runs inside these polls fails, resets or disconnects `ctrlr`.
-/// When `N` is [`Spdk`], `ctrlr` was connected with `disable_read_changed_ns_list_log_page` at 1. When these polls
-/// process a Namespace Attribute Changed notice, SPDK skips the Changed Namespace List read, whose late completion
-/// the pinned SPDK copies into a freed list.
+/// When `N`'s admin poll runs SPDK's notice handler, the caller must connect `ctrlr` with
+/// `disable_read_changed_ns_list_log_page` set to 1. When SPDK's notice handler processes a Namespace Attribute
+/// Changed notice, SPDK skips the Changed Namespace List read.
 /// `request` points to a live, unsubmitted `AdminRequest<16>` that stays allocated until its callback ran or the
 /// controller detached; the callback runs inside the submit, an admin poll or a detach on this thread.
 unsafe fn confirm_host_id<N: Native>(
@@ -1814,7 +1819,6 @@ unsafe fn namespace_unchanged<N: Native>(
     accepted_facts: NamespaceFacts,
 ) -> Result<(NonNull<sys::spdk_nvme_ns>, sys::spdk_nvme_io_qpair_opts), SpdkAttachError> {
     let changed = || SpdkAttachError::Identity(IdentityPart::Namespace);
-    let mut opts = sys::spdk_nvme_io_qpair_opts::default();
     // SAFETY: the caller keeps `ctrlr` attached and exclusive to this thread, and no native call in this block polls
     // a queue, so its controller data and namespace stay live and unwritten for these reads.
     unsafe {
@@ -1822,9 +1826,11 @@ unsafe fn namespace_unchanged<N: Native>(
         let identity = data.as_ref().ok_or_else(changed)?;
         let ns = active_namespace_handle::<N>(ctrlr, nsid).ok_or_else(changed)?;
         let raw = IdentifyRaw::capture(identity, N::namespace_data(ns.as_ptr()), nsid);
-        if raw.as_ref() != Some(accepted_raw)
-            || N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut opts) != accepted_facts
-        {
+        if raw.as_ref() != Some(accepted_raw) {
+            return Err(changed());
+        }
+        let mut opts = sys::spdk_nvme_io_qpair_opts::default();
+        if N::namespace_facts(ctrlr.as_ptr(), ns.as_ptr(), &mut opts) != accepted_facts {
             return Err(changed());
         }
         Ok((ns, opts))

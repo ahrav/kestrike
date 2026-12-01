@@ -12,9 +12,9 @@ use super::super::identify::AttachFacts;
 use super::super::identify_tests::SERIAL;
 use super::attach_tests::{CONFIG, bind_driver, own, script_controller};
 use super::checks::IdentityPart;
-use super::disk::{HostIdFailure, SpdkAttachError, SpdkDisk, attached};
+use super::disk::{HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{
-    Call, Notices, SCRIPT, Script, Scripted, calls, facts, notice, notice_at_next_admin_poll,
+    Answer, Call, Notices, SCRIPT, Script, Scripted, calls, notice_at_next_admin_poll,
 };
 use super::limits::NamespaceFacts;
 use super::native::Native;
@@ -65,11 +65,19 @@ fn attach<'l>(
     setup: &'l Setup,
     registration: &mut ArenaRegistration<'_>,
 ) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
+    attach_with(setup, registration, CONFIG)
+}
+
+fn attach_with<'l>(
+    setup: &'l Setup,
+    registration: &mut ArenaRegistration<'_>,
+    config: SpdkConfig,
+) -> Result<SpdkDisk<'l, Scripted>, SpdkAttachError> {
     SpdkDisk::<Scripted>::attach_qualification(
         setup.host(),
         &setup.lock,
         registration,
-        CONFIG,
+        config,
         own(),
         ReservationLimits::new(2, 2, 10, 10).unwrap(),
     )
@@ -155,17 +163,18 @@ fn a_connect_with_the_option_clear_reads_the_list_and_a_held_read_writes_into_th
 
 /// The `io_queue_requests` default a notice sets, distinct from the 4096 the noticed attaches start with.
 const NOTICED_REQUESTS: u32 = 8192;
+const START_REQUESTS: u32 = 4096;
 
 /// With `Some(change)`, the script holds list reads. At the next admin poll, the notice applies `change` before
 /// setting `default_requests` to [`NOTICED_REQUESTS`].
-fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, default_requests: u32) -> Accepted {
+fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Script)) -> Accepted {
     let setup = recorded(DeviceKind::Ebs, bdf);
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().nsid = 2;
     mappings.write(&setup.state.join("mappings")).unwrap();
     SCRIPT.with_borrow_mut(|script| {
         script.active = Some(vec![2]);
-        script.default_requests = default_requests;
+        prepare(script);
     });
     if let Some(change) = change {
         SCRIPT.with_borrow_mut(|script| script.list_held = true);
@@ -181,15 +190,18 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, default_requests: u3
     let mut disk = attach(&setup, &mut registration).unwrap();
     let facts = disk.attach_facts().unwrap().clone();
     let record = disk.acceptance().clone();
-    let (log, handles, notices, option, allocated) = SCRIPT.with_borrow(|script| {
-        (
-            calls(),
-            script.handles.clone(),
-            script.notices,
-            script.connected_list_option,
-            script.allocated,
-        )
-    });
+    let (log, handles, notices, option, allocated, lookups, answers) =
+        SCRIPT.with_borrow(|script| {
+            (
+                calls(),
+                script.handles.clone(),
+                script.notices,
+                script.connected_list_option,
+                script.allocated,
+                script.lookups.clone(),
+                script.answers.clone(),
+            )
+        });
     disk.mark_verified(memory);
     let device = DeviceRange::new(0, 4096).unwrap();
     // SAFETY: `Scripted` records the payload address and never touches `memory`.
@@ -201,6 +213,10 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, default_requests: u3
         .filter(|&(&call, _)| call == Call::NamespaceData)
         .map(|(_, &handle)| handle)
         .collect();
+    let polled = (answers.iter())
+        .filter(|&&(at, _)| log[at] == Call::Admin)
+        .map(|&(_, answer)| answer)
+        .collect();
     Accepted {
         facts,
         record,
@@ -208,6 +224,8 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, default_requests: u3
         notices,
         option,
         allocated,
+        lookups,
+        polled,
         kept_second: read.len() == 2 && submitted == read[1] && read[0] != read[1],
     }
 }
@@ -219,6 +237,8 @@ struct Accepted {
     notices: Notices,
     option: Option<u8>,
     allocated: Option<(u32, u32, bool)>,
+    lookups: Vec<u32>,
+    polled: Vec<Answer>,
     kept_second: bool,
 }
 
@@ -226,14 +246,21 @@ struct Accepted {
 fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of_the_attach_without_it()
  {
     let bdf = "0000:cd:02.0";
-    let limits = facts().limits(CONFIG.queue_depth).unwrap();
-    let sized = |requests| Some((limits.io_queue_size, requests, true));
-    assert!(limits.io_queue_requests < 4096);
-    let quiet = accepted_ebs(bdf, None, 0);
+    let quiet = accepted_ebs(bdf, None, |_| {});
     assert_eq!(quiet.notices, Notices::default());
-    assert_eq!(quiet.allocated, sized(limits.io_queue_requests));
+    assert_eq!(quiet.allocated, Some((256, 8, true)));
+    assert_eq!(quiet.lookups, [2, 2]);
+    assert_eq!(quiet.polled, [Answer::Rc(1)]);
     assert!(quiet.kept_second);
-    assert_eq!(accepted_ebs(bdf, None, 4096).allocated, sized(4096));
+    let started = accepted_ebs(bdf, None, |script| {
+        script.default_requests = START_REQUESTS;
+    });
+    assert_eq!(started.allocated, Some((256, START_REQUESTS, true)));
+    let split = accepted_ebs(bdf, None, |script| {
+        script.default_requests = 16;
+        script.facts.as_mut().unwrap().boundary = 256;
+    });
+    assert_eq!(split.allocated, Some((256, 24, true)));
     let second_read = |walk: usize| {
         let mut calls = vec![Call::GetFeature, Call::Admin, Call::ControllerData];
         calls.extend(std::iter::repeat_n(Call::ActiveNamespace, walk));
@@ -260,7 +287,9 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         ),
     ];
     for ((name, change), walk) in changes {
-        let noticed = accepted_ebs(bdf, Some(change), 4096);
+        let noticed = accepted_ebs(bdf, Some(change), |script| {
+            script.default_requests = START_REQUESTS;
+        });
         assert_eq!(noticed.option, Some(1), "{name}");
         assert_eq!(
             noticed.notices,
@@ -273,7 +302,13 @@ fn an_ebs_attach_under_a_notice_that_keeps_its_namespace_ends_with_the_record_of
         );
         assert_eq!(noticed.facts, quiet.facts, "{name}");
         assert_eq!(noticed.record, quiet.record, "{name}");
-        assert_eq!(noticed.allocated, sized(NOTICED_REQUESTS), "{name}");
+        assert_eq!(
+            noticed.allocated,
+            Some((256, NOTICED_REQUESTS, true)),
+            "{name}"
+        );
+        assert_eq!(noticed.lookups, [2, 2], "{name}");
+        assert_eq!(noticed.polled, [Answer::Rc(1)], "{name}");
         assert!(noticed.kept_second, "{name}");
         let first = quiet.log.len() - second_read(1).len();
         assert_eq!(noticed.log[..first], quiet.log[..first], "{name}");
@@ -327,7 +362,7 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
             script.facts.as_mut().unwrap().max_transfer /= 2;
         }),
         ("the boundary alone changes", |script| {
-            script.facts.as_mut().unwrap().boundary = 64 << 10;
+            script.facts.as_mut().unwrap().boundary = 256;
         }),
     ];
     let mut wrong = Vec::new();
@@ -370,39 +405,49 @@ fn an_ebs_attach_refuses_a_namespace_a_notice_changed_and_detaches_before_the_qp
     assert_eq!(wrong, Vec::<String>::new());
 }
 
-type Arm = (&'static str, fn(fn(&mut Script)), (SpdkAttachError, usize));
+type Arm = (
+    &'static str,
+    fn(fn(&mut Script)),
+    (SpdkAttachError, usize, bool),
+);
 
 #[test]
 fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wait() {
     let changed: fn(&mut Script) = |script| {
         script.namespace_data.as_mut().unwrap().nguid[0] ^= 1;
     };
-    let arms: [Arm; 3] = [
+    let config = SpdkConfig {
+        timeout_admin_us: 3_600_000_000,
+        ..CONFIG
+    };
+    let arms: [Arm; 5] = [
         (
             "the first poll serves the change and the second completes",
             |change| {
-                SCRIPT.with_borrow_mut(|script| script.feature_held = true);
+                SCRIPT.with_borrow_mut(|script| {
+                    script.feature_held = true;
+                    script.admin_rc.extend([0, 1, -libc::EIO]);
+                });
                 notice_at_next_admin_poll(move |script| {
                     change(script);
                     script.feature_held = false;
                 });
             },
-            (SpdkAttachError::Identity(IdentityPart::Namespace), 2),
+            (SpdkAttachError::Identity(IdentityPart::Namespace), 2, true),
         ),
         (
             "the completing second poll serves the change",
             |change| {
                 SCRIPT.with_borrow_mut(|script| {
                     script.feature_held = true;
+                    script.admin_rc.extend([0, 1, -libc::EIO]);
                     script.polling = Some(Box::new(move || {
-                        SCRIPT.with_borrow_mut(|script| {
-                            script.feature_held = false;
-                            script.polling = Some(notice(change));
-                        });
+                        SCRIPT.with_borrow_mut(|script| script.feature_held = false);
+                        notice_at_next_admin_poll(change);
                     }));
                 });
             },
-            (SpdkAttachError::Identity(IdentityPart::Namespace), 2),
+            (SpdkAttachError::Identity(IdentityPart::Namespace), 2, true),
         ),
         (
             "a failed poll serves the change",
@@ -413,30 +458,50 @@ fn an_ebs_attach_reads_the_namespace_again_behind_the_last_poll_of_a_two_poll_wa
             (
                 SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Poll(-libc::ENXIO)),
                 1,
+                false,
             ),
         ),
+        (
+            "the poll that completes an error status serves the change",
+            |change| {
+                SCRIPT.with_borrow_mut(|script| script.feature_status = 4);
+                notice_at_next_admin_poll(change);
+            },
+            (
+                SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Status(4)),
+                1,
+                false,
+            ),
+        ),
+        (
+            "the poll that completes another host ID serves the change",
+            |change| {
+                SCRIPT.with_borrow_mut(|script| script.feature_host_id = *b"another-host-id!");
+                notice_at_next_admin_poll(change);
+            },
+            (SpdkAttachError::HostIdMismatch, 1, false),
+        ),
     ];
-    for (index, (name, arm, (expected, polls))) in arms.into_iter().enumerate() {
+    for (index, (name, arm, (expected, polls, reread))) in arms.into_iter().enumerate() {
         let bdf = format!("0000:cd:05.{index}");
         let setup = recorded(DeviceKind::Ebs, &bdf);
         SCRIPT.with_borrow_mut(|script| script.list_held = true);
         arm(changed);
         let (env, arena) = (Environment::detached(), registration_tests::new_arena());
         let mut registration = registration_tests::ready(&env, &arena);
-        let refused = attach(&setup, &mut registration).err();
+        let refused = attach_with(&setup, &mut registration, config).err();
         let (log, notices) = SCRIPT.with_borrow(|script| (calls(), script.notices));
         let count = |wanted| log.iter().filter(|&&call| call == wanted).count();
         let last_admin = log.iter().rposition(|&call| call == Call::Admin);
+        let behind_last = last_admin.map(|at| log[at + 1]) == Some(Call::ControllerData);
         assert_eq!(refused, Some(expected), "{name}: {log:?}");
         assert_eq!(count(Call::Admin), polls, "{name}: {log:?}");
-        assert_eq!(count(Call::ControllerData), polls, "{name}: {log:?}");
-        if polls == 2 {
-            assert_eq!(
-                last_admin.map(|at| log[at + 1]),
-                Some(Call::ControllerData),
-                "{name}: {log:?}"
-            );
-        }
+        assert_eq!(
+            count(Call::ControllerData),
+            1 + usize::from(reread),
+            "{name}: {log:?}"
+        );
+        assert_eq!(behind_last, reread, "{name}: {log:?}");
         assert!(!log.contains(&Call::AllocQpair), "{name}");
         assert_eq!(log.last(), Some(&Call::Detach), "{name}");
         assert_eq!(

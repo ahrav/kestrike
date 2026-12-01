@@ -40,7 +40,9 @@ pub unsafe trait Native {
     /// `trid` and `opts` are valid, fully sized structures, `opts` filled by
     /// [`connect_options`](Self::connect_options). The SPDK environment is initialized, the caller does not
     /// connect concurrently from another thread, and no other driver of this process holds the controller at
-    /// `trid`.
+    /// `trid`. `opts.disable_read_changed_ns_list_log_page` is 1, set by the caller after `connect_options`: SPDK
+    /// then skips the Changed Namespace List read when an admin poll processes a Namespace Attribute Changed notice,
+    /// a read whose late completion can write into a freed list.
     unsafe fn connect(
         trid: &sys::spdk_nvme_transport_id,
         opts: &sys::spdk_nvme_ctrlr_opts,
